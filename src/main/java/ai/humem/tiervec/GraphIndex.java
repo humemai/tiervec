@@ -49,7 +49,7 @@ public final class GraphIndex implements VecIndex {
         public Params withAlpha(float a) { return new Params(M, efConstruction, efSearch, a, sq8, seed); }
     }
 
-    static final int CHUNK_SHIFT = 10, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;
+    static final int CHUNK_SHIFT = 6, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;
     static final int INIT = 0, LIVE = 1, DELETED = 2, REMOVED = 3, FREE = 4;
     static final int L2 = 0, COS = 1, DOT = 2;
     static final int[] EMPTY = new int[0];

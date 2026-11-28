@@ -197,7 +197,7 @@ All arms run in the same process shape, on the same JDK, cores, heap limit, data
 | The live graph, JVector, or Lucene keeps recall and latency at least as well at less write cost on the personal and large shapes | Segments are the wrong default there |
 | The exact arm wins at every personal size | No graph is needed for most collections, and the threshold moves up |
 | Recall falls over rounds in `INSERT` mode or the live graph | Graph reuse stays off until the repair of [#161](https://github.com/humemai/tiervec/issues/161) holds |
-| p99 grows with the batch rate | Batch visibility is redesigned ([#163](https://github.com/humemai/tiervec/issues/163)) |
+| p99 grows with the batch rate | Versioned reads ([#163](https://github.com/humemai/tiervec/issues/163)) do not keep searches clear of writes, and the cause has to be found |
 | Memory per vector is above the other arms | Compressed codes move ahead of new features ([#164](https://github.com/humemai/tiervec/issues/164)) |
 
 ## Order of building

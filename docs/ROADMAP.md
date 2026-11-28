@@ -23,7 +23,7 @@ The target is to be a good index, and if the measurements allow it the best one,
 | Step | Question | Issues |
 |---|---|---|
 | 1 | What happens to recall, freshness, latency, write cost, memory, and restart under churn, and against a live graph, JVector, and Lucene? | [#159](https://github.com/humemai/tiervec/issues/159), [#160](https://github.com/humemai/tiervec/issues/160) |
-| 2 | Do answers and recall hold under a steady stream of changes? Snapshot reads for batches, and the update rules of long-lived graphs | [#163](https://github.com/humemai/tiervec/issues/163), [#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16) |
+| 2 | Do answers and recall hold under a steady stream of changes? Snapshot reads for batches ([built](STATUS.md#atomic-batches)), and the update rules of long-lived graphs | [#163](https://github.com/humemai/tiervec/issues/163), [#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16) |
 | 3 | Is filtered search good at every share, also for filters that follow the data? | [#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12) |
 | 4 | Can a host keep thousands of collections, and restart without sealing first? | [#165](https://github.com/humemai/tiervec/issues/165), [#158](https://github.com/humemai/tiervec/issues/158) |
 | 5 | How much memory does a row need? | [#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74) |

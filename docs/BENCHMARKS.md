@@ -324,6 +324,31 @@ Heap that stays used after the file is opened, one JVM for each reader, in MiB (
 
 Runner: AMD EPYC 9V74 80-Core Processor, 4 processors.
 
+## The cost of reading a version
+
+Since [issue #163](https://github.com/humemai/tiervec/issues/163) a search reads one version of the tier ([DESIGN.md](DESIGN.md#batches)). The study below measured what that costs on a tier that receives no writes. Its [pass rules](https://github.com/humemai/tiervec/issues/163#issuecomment-7226814831) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/163#issuecomment-7245438662) was run on 2026-11-28 and 29. The harness and the result files of this study are not in the repository.
+
+- **Arms.** `38bd427`, before the three changes of the issue (before), against `1254364`, with all three (after), and `38bd427` a second time in its own JVMs as the A/A control.
+- **Figure.** The p50 of single-thread `search` (`k` = 10, default `efSearch`, no filter), 10,000 timed searches per run after 10 warm-up passes. A run is a fresh JVM. 24 rounds with 2 JVMs per arm, state, and JDK; a figure is the geometric mean of after / before over the rounds, with a 95% bootstrap interval over rounds.
+- **States.** 10,000 rows in 5 segments, with no hidden row or with 1,000 deleted ones, and with an empty tail or 1,999 new rows in it. Clustered synthetic vectors of dimension 128, cosine.
+- **Machine.** One x86-64 machine with AVX2 (8 float lanes), turbo off, every JVM on the same two cores, JDK 21.0.12 and 25.0.5 with a 1 GB heap and the Vector API module.
+- **Rule.** A figure is `WITHIN` when the upper end of its interval is at most 1.03.
+
+| JDK | State | Before (p50) | After (p50) | After / before [95% interval] | Verdict |
+| --- | --- | ---: | ---: | --- | --- |
+| 21 | no hidden rows, empty tail | 560.25 µs | 559.71 µs | 0.9991 [0.9959, 1.0023] | WITHIN |
+| 21 | no hidden rows, 1,999 rows in the tail | 615.11 µs | 614.77 µs | 1.0001 [0.9967, 1.0039] | WITHIN |
+| 21 | 1,000 hidden rows, empty tail | 656.60 µs | 607.99 µs | 0.9255 [0.9229, 0.9281] | WITHIN |
+| 21 | 1,000 hidden rows, 1,999 rows in the tail | 715.01 µs | 661.73 µs | 0.9259 [0.9231, 0.9287] | WITHIN |
+| 25 | no hidden rows, empty tail | 551.46 µs | 554.61 µs | 1.0057 [1.0027, 1.0087] | WITHIN |
+| 25 | no hidden rows, 1,999 rows in the tail | 608.52 µs | 610.69 µs | 1.0047 [1.0017, 1.0078] | WITHIN |
+| 25 | 1,000 hidden rows, empty tail | 648.23 µs | 597.86 µs | 0.9228 [0.9190, 0.9263] | WITHIN |
+| 25 | 1,000 hidden rows, 1,999 rows in the tail | 704.28 µs | 653.51 µs | 0.9278 [0.9251, 0.9305] | WITHIN |
+
+All 8 figures are within the margin. With hidden rows the code with versions was faster, by 7% to 8%. Without them it was about 0.5% slower on JDK 25 and showed no difference on JDK 21. Of 1152 runs none failed and none was unclean under the throttle rule, and the A/A control stayed between 0.9972 and 1.0033. The comparison covers the three changes together and says nothing about which of them moved a figure.
+
+Not covered: search while writes run, many search threads, filters, `SearchContext`, SQ8, mapped vector storage, a tail with replaced or deleted slots, a frozen tail, other dimensions, sizes, and shares of hidden rows, checkpoint and open, aarch64, 16 float lanes, and native images.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.

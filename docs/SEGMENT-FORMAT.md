@@ -4,7 +4,7 @@ This page describes what the code writes and reads today (the first cut of [#9](
 
 The records of the host stay the source of truth. Everything in the directory is derived data that can be deleted and rebuilt with `TieredIndex.rebuildFrom`. When `open` cannot trust the directory, it throws, and the host rebuilds from its records.
 
-The claim the format makes: a process kill at any point of a publish leaves generation N or generation N+1 of the directory, plus files that the next open removes. No claim is made about power loss (see "What a crash leaves behind").
+The claim the format makes: a process kill at any point of a publish leaves generation N or generation N+1 of the directory, plus files that the next open removes. The first publish into a directory is the exception: killed before its rename, it leaves no generation, and the next `checkpoint` removes its files. No claim is made about power loss (see "What a crash leaves behind").
 
 ## Files in an index directory
 
@@ -224,6 +224,8 @@ The table is for a process kill (the page cache survives). A crash after a step 
 | 4 or 5 | N | and a temporary manifest |
 | 6 or 7 | N+1 | the files of generation N, its tail file included |
 | 8 | N+1 | whatever the cleanup had not yet deleted |
+
+In the first publish into a directory there is no generation N. After a crash before the rename (steps 1 to 5), `open` throws `NoSuchFileException` and deletes nothing. The next `checkpoint` into the directory numbers its files above the leftover ones and removes them after its publish.
 
 `TierTombstoneTest` does the steps of the table with deleted, replaced and re-added ids in both generations. `TierHaltTest`, `TierKillLongTest`, `TierPowerCutTest`, and `SimulatedFsCrashTest` do their crashes with rows in the tail, and `TierTailTest` and `TierTailCorruptionTest` cover what a reopen brings back and what damage to a tail file does. `ManifestCrashTest` and `TierReopenTest` run the publish with a hook that throws after each step and check which generation `readLatest` and `open` find, that the segments serve the same results as the in-memory graphs, and that the next open leaves exactly the files of that generation. `TierHaltTest` does the same with a real process: a child JVM halts itself (`Runtime.halt`, so no shutdown hook and no cleanup) at each step of a publish, and the parent opens the directory and compares its answers with those of the child's in-memory index. `TierHaltLongTest` (slow) does that for every step in each of three checkpoints with eight seeds, and `TierKillLongTest` (slow) kills a child that publishes in a loop at random moments (`SIGKILL` on Linux), opens the directory after each kill, and goes on in the same directory with the next child. The slow tests run on JDK 21 and 25. `TierPowerCutTest` starts from the files at each step and takes away what the publish order does not yet make durable at that step (a name that was not flushed, the bytes of the temporary manifest), and it also breaks the order on purpose (the rename reached the disk and the bytes of the manifest, of the new segment or of the tombstone file did not). In every case `open` serves exactly generation N or exactly generation N+1 and leaves exactly its files. None of those checks that the flushes are issued in the right order.
 

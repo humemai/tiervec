@@ -58,6 +58,7 @@ public final class AgentMemory {
     private final List<String> lines = new ArrayList<>();
     private final List<String> table = new ArrayList<>();
     private final List<String> curve = new ArrayList<>();
+    private final List<String> graphs = new ArrayList<>();
     private final List<String> summary = new ArrayList<>();
     private final boolean counted = DistanceCount.active();
     private int failures;
@@ -131,11 +132,13 @@ public final class AgentMemory {
                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
                 "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow"));
         run.curve.add(String.join("\t", "shape", "variant", "checkpoint", "recall"));
+        run.graphs.add(String.join("\t", "shape", "variant", "checkpoint", GraphShape.HEADER));
         run.summary.add("## Agent-memory benchmark, preset " + o.get("preset"));
         run.summary.add("");
         run.summary.add("Seed " + o.get("seed") + ", " + o.get("dim") + " dimensions, " + o.get("mix") + " mix, generated data with latent "
                 + o.get("latent") + ". " + machine.replace(" ", ", ")
-                + ". No timing. A `*` marks an arm without atomic batches, whose batches in part do not fail the run.");
+                + ". No timing. A `*` marks an arm without atomic batches, whose batches in part do not fail the run. A `†` marks an arm that does not"
+                + " promise `k` ids, whose shorter answers do not fail the run.");
         for (int i = 0; i < shapes.size(); i++) run.shape(shapes.get(i), params.get(i), variants, floor, out);
         run.line("SUMMARY status=" + (run.failures == 0 ? "OK" : "FAILED") + " failures=" + run.failures);
         run.summary.add("");
@@ -143,6 +146,7 @@ public final class AgentMemory {
         Files.write(out.resolve("result.txt"), run.lines);
         Files.write(out.resolve("results.tsv"), run.table);
         Files.write(out.resolve("curve.tsv"), run.curve);
+        Files.write(out.resolve("graph.tsv"), run.graphs);
         Files.write(out.resolve("summary.md"), run.summary);
         System.exit(run.failures == 0 ? 0 : 1);
     }
@@ -169,8 +173,10 @@ public final class AgentMemory {
         for (MemoryArm.Variant v : variants) {
             String who = "shape=" + shape.name() + " variant=" + v.name();
             try {
+                PruneCount.reset();
                 MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery());
                 report(shape.name(), who, v, r, floor);
+                pruning(who);
             } catch (RuntimeException | OutOfMemoryError e) {
                 e.printStackTrace();
                 failure(who + " the replay stopped: " + e);
@@ -179,21 +185,38 @@ public final class AgentMemory {
         }
     }
 
+    /** what the neighbour selection did in the replay of one variant; no line in a build that does not count, or an arm without graphs */
+    private void pruning(String who) {
+        for (int s = 0; s < PruneCount.SITES.length; s++) {
+            if (PruneCount.count(s, 0) == 0) continue;
+            StringBuilder b = new StringBuilder("PRUNE " + who + " site=" + PruneCount.SITES[s]);
+            for (int c = 0; c < PruneCount.COUNTS.length; c++) b.append(' ').append(PruneCount.COUNTS[c]).append('=').append(PruneCount.count(s, c));
+            line(b.toString());
+        }
+    }
+
     /** a count of distances over a number of things, or "-" in a build that does not count */
     private String per(long distances, long things) { return counted ? Bench.f("%.1f", (double) distances / things) : "-"; }
 
     private void report(String shape, String who, MemoryArm.Variant v, MemoryReplay.Result r, double floor) {
-        line("VARIANT " + who + " arm=" + v.arm() + " atomicBatches=" + r.atomicBatches + " settings=" + v.describe());
+        line("VARIANT " + who + " arm=" + v.arm() + " atomicBatches=" + r.atomicBatches + " fullAnswers=" + r.fullAnswers + " settings=" + v.describe());
+        if (r.about != null) line("ABOUT " + who + " " + r.about);
+        if (!r.counters.isEmpty()) {
+            StringBuilder own = new StringBuilder("COUNTERS " + who);
+            r.counters.forEach((key, value) -> own.append(' ').append(key).append('=').append(value));
+            line(own.toString());
+        }
         for (int i = 0; i < r.recallSum.length; i++) {
             line(Bench.f("CHECKPOINT %s n=%d recall=%.4f", who, i, r.recall(i)));
             curve.add(Bench.f("%s\t%s\t%d\t%.4f", shape, v.name(), i, r.recall(i)));
+            if (r.shapes[i].graphs > 0) graphs.add(shape + "\t" + v.name() + "\t" + i + "\t" + r.shapes[i].row());
         }
         StringBuilder counts = new StringBuilder(), cells = new StringBuilder();
         for (Violations.Kind k : Violations.Kind.values()) {
             counts.append(' ').append(k.key).append('=').append(r.violations.count(k));
             cells.append('\t').append(r.violations.count(k));
         }
-        long failing = r.violations.failing(r.atomicBatches);
+        long failing = r.violations.failing(r.atomicBatches, r.fullAnswers);
         String recallFinal = Bench.f("%.4f", r.finalRecall()), recallLowest = Bench.f("%.4f", r.lowestRecall());
         String recallChurnMean = Bench.f("%.4f", r.churnMeanRecall());
         String perSearch = per(r.searchDistances, r.checkpointSearches), quantized = per(r.searchQuantized, r.checkpointSearches);
@@ -206,7 +229,7 @@ public final class AgentMemory {
                 + " quantizedPerSearch=" + quantized + " distancesPerRowWritten=" + perWrite + " heapBytesPerRow=" + heap);
         table.add(String.join("\t", shape, v.name(), v.arm(), v.describe(), String.valueOf(r.atomicBatches), String.valueOf(failing)) + cells + "\t"
                 + String.join("\t", recallFinal, recallLowest, recallChurnMean, perSearch, quantized, perWrite, built, rebuilt, held, heap));
-        summary.add("| " + String.join(" | ", v.name() + (r.atomicBatches ? "" : " \\*"), String.valueOf(failing),
+        summary.add("| " + String.join(" | ", v.name() + (r.atomicBatches ? "" : " \\*") + (r.fullAnswers ? "" : " †"), String.valueOf(failing),
                 String.valueOf(r.violations.count(Violations.Kind.PART_OF_BATCH)), recallLowest, recallChurnMean, recallFinal, perSearch, built, perWrite,
                 held, heap) + " |");
         for (String x : r.violations.examples) line("EXAMPLE " + who + " " + x);

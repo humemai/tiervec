@@ -46,6 +46,20 @@ All three ran on `a10k`, seed 1, on commit `d342987` ([#176](https://github.com/
 
 The lowest recall of `graph-a10` and `tier-m1` is at the first checkpoint, right after the load, which puts all rows into half of the clusters. A bar on `recallLowest` would so judge the load and not the churn. `results.tsv` has a new column, `recallChurnMean`, the mean recall of the ten checkpoints after the load, and the bars below use it.
 
+## When segments lose on a shape
+
+This is the rule for the comparison with one graph that is updated in place ([#160](https://github.com/humemai/tiervec/issues/160)). It was written on 2026-11-28, before any run of a JVector or Lucene arm. The numbers of the live graph on `a10k` were already known then ([S1](#s1-results)).
+
+The tier here is the variant `tier`, its default settings. The challengers are `graph-a10` and `graph-a12` (the live graph), `jvector` and `jvector-a10`, and the two Lucene variants once their arm exists, `lucene` and `lucene-int8`. Tier and challengers run in the screen preset on its data above, in the same run and on one commit, with each of the seeds 1, 2, and 3.
+
+- The rule judges a shape only if `tier` built graphs on it (`rowsBuiltPerRowWritten` above 0). Where it built none, the exact tail answers, and there are no segments to judge.
+- Segments lose to a challenger on a shape if, with each of the three seeds, the challenger has 0 violations that fail a run and no search with fewer than `k` ids (`tooFewHits`, which does not fail the run of the JVector arm; this condition was added on 2026-11-28, after a CI smoke on other data showed such searches, and before any run of the arm on the data of the screen), a `recallChurnMean` that is at most 0.005 below that of `tier`, a `distancesPerSearch` that is at most that of `tier`, and a `distancesPerRowWritten` that is below that of `tier`.
+- Segments lose on a shape if they lose to at least one challenger there. Every other outcome is reported as its numbers: a challenger can be better in one column and worse in another, and this rule does not rank that.
+- A distance computation is not a time. A computation on quantized codes counts as one, each library runs its own kernels, and the arms run at fixed settings, not at matched recall. The write cost of Lucene includes the refresh that the replay asks for before every search, which on a shape that probes every write is one refresh per write.
+- A shape that segments lose goes to a timed run, under rules written before that run. A screen changes no default.
+
+The rule was applied to screen runs on 2026-11-28: segments lose on none of the shapes that it judges ([results](#segments-against-one-graph-results)).
+
 ## How to add an idea
 
 1. Add a row below with its source, hypothesis, and pass bar, and the status `not run`. The bar names a shape, a column of `results.tsv`, and a number.
@@ -60,8 +74,71 @@ The lowest recall of `graph-a10` and `tier-m1` is at the first checkpoint, right
 | S1 | A live graph with `alpha` 1.2. [FreshDiskANN](https://arxiv.org/abs/2105.09613) reports stable recall under churn with its repair rules for the values of `alpha` it tried except 1; [#161](https://github.com/humemai/tiervec/issues/161) | Over three replacements of the live rows, `alpha` 1.2 keeps recall better than `alpha` 1.0 | On `a10k`, with each of the seeds 1, 2, and 3: `recallChurnMean` of `graph-a12` is at least 0.005 above that of `graph-a10`, with at most 1.25 times its `distancesPerSearch` | failed: `recallChurnMean` 0.023 to 0.059 lower with `alpha` 1.2 ([results](#s1-results)) |
 | S2 | Merge by insertion into the largest segment, `MergeMode.INSERT` ([#16](https://github.com/humemai/tiervec/issues/16), [#161](https://github.com/humemai/tiervec/issues/161)) | It keeps the recall of a rebuild and writes cost less graph work | On `a10k`, with each of the seeds 1, 2, and 3: `recallChurnMean` of `tier-m1-insert` is at most 0.005 below that of `tier-m1`, with at most 0.7 times its `distancesPerRowWritten` | failed: the recall bar was missed with seed 1 (0.0103 lower); the cost bar held with every seed ([results](#s2-results)) |
 | S3 | A live graph with chunks of 64 slots. On the first data, at 20 rows, the graph held about four times the bytes per row of the tier. The cause in the code: `GraphIndex` allocates a whole chunk of 1,024 slots (`CHUNK_SHIFT` 10) for its first node, with vectors, ids, link references, states, and in-degrees for every slot, and `bytesHeld` counts it all. At 768 dimensions one chunk is 3,166,224 bytes, or 158,311 bytes for each of 20 rows before any link list | The chunk is why a small live graph takes so much memory, and chunks of 64 slots remove most of it without changing the graph | With seed 1: `bytesHeldPerRow` of `graph-a10` with `CHUNK_SHIFT` 6 is at most 1.5 times that of `tier` on `p20` and on `p200`, and on every shape of the screen its `recallChurnMean`, `distancesPerSearch`, and `distancesPerRowWritten` equal those of a run with `CHUNK_SHIFT` 10 that reports the same vector lanes | passed: 0.30 and 0.23 times the tier on `p20` and `p200`, the other columns equal ([results](#s3-results)); not merged |
+| S4 | `alpha` above 1 in two passes over the candidates, as `occlude_list` of [DiskANN's code](https://github.com/microsoft/DiskANN/blob/cpp_main/src/index.cpp) does: the first pass keeps what the rule keeps at `alpha` 1, and only the room that is left goes to candidates that pass at the configured `alpha`. At `alpha` 1.0 nothing changes. [#161](https://github.com/humemai/tiervec/issues/161) | One pass at `alpha` 1.2 fills a list with the nearest candidates before it looks at the far ones ([measured](#why-alpha-12-failed)). Two passes keep the far ones, so the layer-0 graph stays connected under churn and recall at `alpha` 1.2 is no lower than at 1.0 | On the data of the screen, with each of the seeds 1, 2, and 3: on `a10k` and on `p2000`, `recallChurnMean` of `graph-a12` with the change is at least that of `graph-a10` minus 0.002, with at most 1.25 times its `distancesPerSearch`; and on `a10k`, `unreached` of `graph-a12` in `graph.tsv` is at most 10 at every checkpoint | passed: with every seed, `recallChurnMean` of `graph-a12` was within the bar of `graph-a10` on both shapes, and no checkpoint of `a10k` had more than 1 unreached row ([results](#s4-results)); the change is in the library |
+| S5 | Repair of low-degree nodes in `consolidate()`, after Lucene's [GITHUB#16552](https://github.com/apache/lucene/pull/16559): there, a node that lost a neighbor and fell below half of its limit searches from its neighbors, adds the candidates that the rule keeps beside them, and gets their reverse links. Here the loss is not asked for, because `consolidate()` already refills a list that lost a neighbor, and the low degrees measured here come from insertion: every live node with fewer than `M` layer-0 entries searches (beam `efConstruction`) and is repaired the same way | 21.6% of the rows of `graph-a10` have fewer than `M` live neighbors after the load. More ways in and out of them keep recall closer to a rebuild's over a long churn | The [long churn](#the-long-churn) with each of the seeds 1, 2, and 3: `recallChurnMean` of `graph-a10` with the repair is at least 0.005 above that of `graph-a10` without it, with at most 1.25 times its `distancesPerRowWritten` | not run: not built yet |
+| S6 | The [long churn](#the-long-churn) of the live graph and of the insert merge against a rebuild of the same live rows, the test that [#161](https://github.com/humemai/tiervec/issues/161) asks for. [FreshDiskANN](https://arxiv.org/abs/2105.09613) reports falling recall and degree over cycles at `alpha` 1; Lucene measured its decay over [100 generations](https://github.com/apache/lucene/issues/16552) | A graph that lives through 15 turnovers keeps the recall of a rebuild | On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a10` against `rebuild`, and for `tier-m1-insert` against `tier-m1`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; and `unreached` in `graph.tsv` is at most 10, 0.1% of the live rows, at every checkpoint | failed: `graph-a10` and `tier-m1-insert` missed the bound on unreached rows with every seed (up to 8,523 rows), and `graph-a10` also missed the mean-recall bound with seed 3; the final-recall bounds held ([results](#s6-results)) |
+| S7 | A filter-aware walk after Lucene's ACORN-1 based search: only rows that pass are scored, and neighbors that fail are expanded to their own neighbors. [ACORN](https://arxiv.org/abs/2403.04871) (section 5.3), Lucene's [`FilteredHnswGraphSearcher`](https://github.com/apache/lucene/blob/main/lucene/core/src/java/org/apache/lucene/util/hnsw/FilteredHnswGraphSearcher.java) ([apache/lucene#14160](https://github.com/apache/lucene/pull/14160)), arm `acorn`; [#162](https://github.com/humemai/tiervec/issues/162) | On the existing graph, where the shipped walk spends distances on rows that fail, this walk keeps its recall with fewer distance computations than both the walk and a scan | The three bars of the [filter screen](#the-filter-screen), with each of the seeds 1, 2, and 3 | failed: missed bar 1 at random 0.01 with every seed; missed bar 3 at positive 0.1 and negative 0.1 with every seed; bar 2 held ([results](#s7-and-s8-results)) |
+| S8 | The adaptive-local walk of [NaviX](https://arxiv.org/abs/2506.23397) (section 3): at each node, the share of its neighbors that pass picks one of three rules, arm `navix`; [#162](https://github.com/humemai/tiervec/issues/162) | As S7, and because the rule follows the share near each node, it holds when the filter is correlated with the query | The three bars of the [filter screen](#the-filter-screen), with each of the seeds 1, 2, and 3 | failed: missed bar 1 at random 0.01, positive 0.1, and negative 0.5 with every seed; missed bar 3 at negative 0.1 with every seed and at positive 0.1 with seed 3; bar 2 held ([results](#s7-and-s8-results)) |
+| S9 | The [long churn](#the-long-churn) of the live graph at `alpha` 1.2 in two passes ([S4](#s4-results)), [proposed on #161](https://github.com/humemai/tiervec/issues/161#issuecomment-7237301893) | A graph at `alpha` 1.2 in two passes lives through 15 turnovers with the recall of a rebuild. It is not expected to: at checkpoint 10 of S4 on `a10k` its share of edges between clusters was 0.0001 to 0.0003, below the 0.0004 to 0.0006 of `alpha` 1.0, which came apart in the long churn | The bar of S6 for the live graph, at `alpha` 1.2. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a12` against `rebuild`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; and `unreached` of `graph-a12` in `graph.tsv` is at most 10 at every checkpoint. The insert merge is not judged, because the long churn runs it at the default `alpha` only | failed: `graph-a12` missed the bound on unreached rows with every seed (up to 9,213 rows), and the mean-recall bound with seed 3 (0.0060 below `rebuild`); the final-recall bound held ([results](#s9-results)) |
+
+### The long churn
+
+`--turnover 15 --checkpoints 15` on `a10k`: 150 rounds, each retiring a tenth of the rows, with a checkpoint every 10 rounds, on the data and the write mix of the screen. The rows that arrive come from one cluster after another, so the distribution goes around the 8 clusters many times. The control of the live graph is the arm `rebuild`, a new graph from the live rows at every checkpoint; the control of the insert merge is `tier-m1`, whose every merge rebuilds the same layout. The variants are `graph-a10`, `graph-a12`, `rebuild`, `tier-m1`, and `tier-m1-insert`. The bars of S4, S5, and S6 were written on 2026-11-28, before any run of them. The bar of S9 was written on 2026-11-28, after the runs of S4 and S6 and before any long churn with two passes.
 
 The bars of S1 and S2 were changed on 2026-11-28, before their first run on `a10k`. They named `recallLowest` (see [above](#the-data-of-the-screen)), one seed, and for S2 the default tier. At the default `maxSegments` of 8 the count rule merges the smallest segments, so by the code the largest one, which `MergeMode.INSERT` needs, is not among them under churn. S2 is so judged with `maxSegments` 1, where every merge takes the largest segment; `tier` and `tier-insert` still run, to show what the default layout does.
+
+### The filter screen
+
+The screen of S7 and S8. It replays no runbook: the program `FilterScreen` (in `src/bench/java`) builds one graph and searches it with filters. `gh workflow run screen.yml --ref <branch> -f program=filtered-walk` runs it once for each of the seeds 1, 2, and 3. The cells, the arms, and the bars were written on 2026-11-28, before the program or any run of it existed.
+
+**Data and graph.** 100,000 rows of 768 dimensions, cosine, drawn as the screen draws them (8 clusters, noise of length 0.8 in every dimension), except that each row takes one of all 8 clusters at random (the load of a runbook fills half of them). A query is a new row of a random cluster. No row is deleted. One `GraphIndex` with the default parameters (`M` 16, `efConstruction` 200, `alpha` 1.0, fp32) is built on one thread and sealed, so it is a `SealedGraph`, what a tier searches as a segment. All arms search that one graph with `k` 10 and `ef` 100, and the same 500 queries are used in every cell.
+
+**Cells.** The allowed shares 0.5, 0.1, 0.01, and 0.001 (50,000, 10,000, 1,000, and 100 rows), each with three filters:
+
+- `random`: a new uniform choice of rows for each query.
+- `positive`: the clusters in the order of the similarity of their centre to the query, the most similar first. Whole clusters are allowed in this order until the next one does not fit, and from that one a uniform choice fills the share.
+- `negative`: the same with the least similar cluster first.
+
+Each cell reports its correlation as [NaviX](https://arxiv.org/abs/2506.23397) measures it, here with 100 neighbors: the share of the 100 nearest of all rows that are allowed, divided by the allowed share. 1 means no correlation.
+
+**Arms.**
+
+- `walk`: the shipped filtered search with `filterScanBelow` 0. The walk traverses every neighbor and collects those that pass. When it has computed more than `max(50 * ef, rows / 20)` distances, 5,000 here, and has collected fewer than `ef`, an exact scan follows.
+- `scanfirst`: the shipped filtered search with `filterScanBelow` 1: the upper layers, the 256-row sample of the share, then the exact scan.
+- `acorn` (S7) and `navix` (S8): benchmark code only. The upper layers are searched as shipped, without the filter. On layer 0 the node reached there is a candidate whether it passes or not, and apart from it only rows that pass become candidates. A walk stops when its nearest candidate is farther than the worst of `ef` collected rows, or when it has computed more than 5,000 distances on layer 0. A walk that ends with fewer than `ef` rows collected, for either reason or because no candidate is left, is followed by the exact scan. The predicate is asked at most once per row in a walk; a scan asks it again.
+
+`acorn`, from the Lucene source above, with `r` the share of the rows of the 256-row sample that pass (Lucene knows the count of its filter) and `M` 16:
+
+- At `r` of 0.6 or more (Lucene's default threshold) the shipped walk is used.
+- The expansion multiplier is `round(min(1 / r, M / 2))`, and the minimum to find is `round(min(max(0, 1 / r - 2 * M), M))`.
+- At each candidate, the neighbors not seen before are split into passing and failing ones. The target is the degree of the candidate times `min(multiplier, 1 / (1 - f))`, rounded down, where `f` is the number of failing ones over the degree. If `f` is above 0.10 and fewer passing rows than the target were found, the neighbors of the failing ones are read in list order, until the target is reached or the rows looked at reach `2 * M * multiplier - 1`. A failing row of this second step is expanded as well while fewer passing rows than the minimum were found.
+- The passing rows found this way are then scored.
+
+`navix`, from section 3 of the paper, with `D` 32, the degree limit of layer 0 (the paper writes `M` for the limit that its rule counts to):
+
+- At each candidate, `s` is the share of all its layer-0 neighbors that pass.
+- `s` of 0.5 or more (`onehop-s`): score the passing neighbors.
+- Otherwise, if `s * (D + 1) * D` is below `3 * D` (`blind`): score the passing neighbors, then read the neighbor lists of all neighbors in list order and score passing rows from them, until `D` rows were scored at this candidate.
+- Otherwise (`directed`): compute the distance of every neighbor, passing or not, score the passing ones, then read the neighbor lists in the order of increasing distance of the neighbor and score passing rows from them, until `D` rows were scored at this candidate.
+- "Scored at this candidate" counts passing rows that were not scored before in this walk.
+
+**Figures.** Per seed, cell, and arm, in `filter.tsv`:
+
+- `recall`: recall@10 against a brute force scan of the allowed rows, made by the benchmark's own loop.
+- `distancesPerQuery`: distance computations of a query on all layers, a scan included, counted by the instrumented kernels. The brute force of the benchmark is not counted.
+- `filterCallsPerQuery`: calls of the predicate, with those of the share sample and of a scan.
+- `scanRate`: the share of the queries answered by an exact scan (1 for `scanfirst`).
+- `shortAnswers`: queries with fewer than 10 hits.
+
+A hit that the filter does not allow fails the run.
+
+**Pass bars**, judged for S7 and for S8 separately. Each holds with each of the seeds 1, 2, and 3, with the arm and `walk` from the same run:
+
+1. Recall: in each of the 12 cells, `recall` of the arm is at least that of `walk` minus 0.01.
+2. Cost: in each of the 12 cells, `distancesPerQuery` of the arm is at most 1.1 times that of `walk`.
+3. Gain: in each of the three cells with share 0.1, `distancesPerQuery` of the arm is at most 0.7 times the smaller of those of `walk` and `scanfirst`.
+
+An idea passes when all three hold. `filterCallsPerQuery` and `scanRate` have no bar: what a call costs depends on the predicate of the host, so the timed comparison has to weigh them. A screen times nothing. A pass only sends an arm to the timed comparison of [#162](https://github.com/humemai/tiervec/issues/162), under the adoption rule that is to be written there before it, and no default or threshold changes.
 
 ## Results
 
@@ -79,7 +156,37 @@ All runs are the screen preset on its data above, and none has a violation. Noth
 
 It also computed 2.0 to 2.1 times the distances per written row. The gap was larger on `p2000`: `recallChurnMean` 0.7694, 0.7565, and 0.7653 for `graph-a12` against 0.9994, 0.9994, and 0.9997 for `graph-a10` with the seeds 1, 2, and 3.
 
-A possible cause, read from the code and not measured: `GraphIndex` drops a candidate neighbour only when `alpha` times its distance to a kept neighbour is at most its distance to the node. If most candidates are about as far from each other as from the node, `alpha` 1.2 drops few of them, and a list fills with the nearest candidates, without the spread that leads a search across the graph. No data with a lower intrinsic dimension at these sizes was run. The result is about `alpha` in this graph, which does not have the repair rules of FreshDiskANN. It belongs to [#161](https://github.com/humemai/tiervec/issues/161).
+The cause was measured afterwards ([next section](#why-alpha-12-failed)). No data with a lower intrinsic dimension at these sizes was run. The result is about `alpha` in this graph, which does not have the repair rules of FreshDiskANN. It belongs to [#161](https://github.com/humemai/tiervec/issues/161).
+
+### Why alpha 1.2 failed
+
+Until the change of [S4](#s4-results), `GraphIndex` took the candidates of a list in increasing distance and dropped one only when `alpha` times its distance to a kept neighbor was at most its distance to the node. It did this in one pass and stopped when the list was full. On this data the candidates of a node are nearly all about as far from each other as from the node, so at `alpha` 1.2 the rule dropped almost none, the list was full before the far candidates were looked at, and the far candidates are the ones that lead to other clusters. The layer-0 graph then came apart under churn. Low out-degrees were not the cause: they were no more common at `alpha` 1.2.
+
+Measured on `a10k` with seed 1, on commit `79199be`, run [46123331066](https://github.com/humemai/tiervec/actions/runs/46123331066), with the [shape of the graphs](AGENT-MEMORY-BENCHMARK.md#the-shape-of-the-graphs). The recall of both variants equals that of S1, so the counting changed nothing.
+
+| Checkpoint | Variant | Recall | Degree, median | Degree, 10th percentile | Share below `M` | Cross-cluster share | Live rows listed by no live row | Live rows unreached at layer 0 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | `graph-a10` | 0.9530 | 21 | 10 | 0.2164 | 0.0037 | 0 | 0 |
+| 0 | `graph-a12` | 0.9330 | 19 | 16 | 0.0005 | 0.0003 | 0 | 0 |
+| 1 | `graph-a10` | 0.9750 | 28 | 16 | 0.0969 | 0.0044 | 7 | 0 |
+| 1 | `graph-a12` | 0.9260 | 28 | 17 | 0.0330 | 0.0006 | 253 | 6147 |
+| 4 | `graph-a10` | 0.9790 | 25 | 14 | 0.1280 | 0.0027 | 51 | 0 |
+| 4 | `graph-a12` | 0.9420 | 25 | 16 | 0.0697 | 0.0010 | 354 | 5090 |
+| 7 | `graph-a10` | 0.9710 | 29 | 16 | 0.0876 | 0.0012 | 21 | 2 |
+| 7 | `graph-a12` | 0.8640 | 29 | 18 | 0.0319 | 0.0004 | 722 | 6363 |
+| 10 | `graph-a10` | 0.9830 | 25 | 14 | 0.1386 | 0.0006 | 33 | 0 |
+| 10 | `graph-a12` | 0.9140 | 26 | 16 | 0.0864 | 0.0027 | 672 | 8215 |
+
+| Caller | Variant | Selections | Stopped at the limit before the last candidate | Candidates examined | Kept entries that came from the fill |
+|---|---|---|---|---|---|
+| insert | `graph-a10` | 42,687 | 51.7% | 62.1% | 0.0% |
+| insert | `graph-a12` | 42,687 | 98.1% | 9.3% | 0.0% |
+| reverse | `graph-a10` | 303,345 | 15.1% | 99.5% | 33.5% |
+| reverse | `graph-a12` | 479,210 | 99.6% | 96.9% | 0.1% |
+| repair | `graph-a10` | 127,701 | 2.4% | 98.7% | 54.3% |
+| repair | `graph-a12` | 131,066 | 99.1% | 26.8% | 0.2% |
+
+An unreached row can still be found, because a search starts on layer 0 at the node that the upper layers lead to. Read from the code and not measured: `consolidate()` links an unreached row only when a search through those upper layers finds a row that the walk from the entry reaches, so it does not join a part that the upper layers lead into. At `alpha` 1.0 the graph stayed in one piece in these three turnovers, but its share of cross-cluster edges fell from 0.0044 at checkpoint 1 to 0.0006 at checkpoint 10; the [long churn](#the-long-churn) follows it further.
 
 ### S2 results
 
@@ -105,3 +212,259 @@ The change is `CHUNK_SHIFT` from 10 to 6 in `GraphIndex.java` (commit `570cfcc`,
 | `a10k` | 4,403 | 4,067 | 3,988 | 0.91 | 5670 | 4071 | 3994 |
 
 On every shape `recallChurnMean`, `distancesPerSearch`, `distancesPerRowWritten`, and the recall curve of `graph-a10` were equal in the two runs, so the bar was passed. The factor of about four is a matter of small collections: at 200 rows the graph with 1,024 slots already held less than the tier. A pass here changes no default. The screen runs none of the library's tests and times nothing, so the change needs both before it can ship.
+
+### S4 results
+
+Two passes passed with every seed. The runs are on commit `7995ddd`, once per seed, all on runners with 16 vector lanes, and none has a violation. `graph-a12` and `graph-a10` are compared in the same run.
+
+| Seed | Shape | `recallChurnMean` `graph-a12` | `graph-a10` | Difference (needs -0.002 or more) | `distancesPerSearch` ratio (at most 1.25) | Holds | Run |
+|---|---|---|---|---|---|---|---|
+| 1 | `a10k` | 0.9743 | 0.9747 | -0.0004 | 1.035 | yes | [46125751544](https://github.com/humemai/tiervec/actions/runs/46125751544) |
+| 1 | `p2000` | 0.9998 | 0.9994 | +0.0004 | 0.994 | yes | [46125751544](https://github.com/humemai/tiervec/actions/runs/46125751544) |
+| 2 | `a10k` | 0.9771 | 0.9741 | +0.0030 | 1.033 | yes | [46125754168](https://github.com/humemai/tiervec/actions/runs/46125754168) |
+| 2 | `p2000` | 0.9999 | 0.9994 | +0.0005 | 0.992 | yes | [46125754168](https://github.com/humemai/tiervec/actions/runs/46125754168) |
+| 3 | `a10k` | 0.9741 | 0.9733 | +0.0008 | 1.033 | yes | [46125756314](https://github.com/humemai/tiervec/actions/runs/46125756314) |
+| 3 | `p2000` | 0.9999 | 0.9997 | +0.0002 | 0.990 | yes | [46125756314](https://github.com/humemai/tiervec/actions/runs/46125756314) |
+
+| Seed | Most unreached rows of `graph-a12` on `a10k` at any checkpoint (at most 10) | Checkpoints above 10 | First of them | Holds |
+|---|---|---|---|---|
+| 1 | 1 | 0 of 11 | none | yes |
+| 2 | 0 | 0 of 11 | none | yes |
+| 3 | 0 | 0 of 11 | none | yes |
+
+| Seed | Shape | `distancesPerRowWritten` ratio | `recallFinal`, `graph-a12` / `graph-a10` | Most unreached rows, `graph-a12` / `graph-a10` | Cross-cluster share at checkpoint 10, `graph-a12` / `graph-a10` |
+|---|---|---|---|---|---|
+| 1 | `a10k` | 2.516 | 0.9850 / 0.9830 | 1 / 2 | 0.0003 / 0.0006 |
+| 1 | `p2000` | 3.594 | 0.9990 / 0.9990 | 0 / 0 | 0.0150 / 0.0202 |
+| 2 | `a10k` | 2.521 | 0.9760 / 0.9560 | 0 / 3 | 0.0001 / 0.0006 |
+| 2 | `p2000` | 3.611 | 1.0000 / 1.0000 | 0 / 0 | 0.0156 / 0.0203 |
+| 3 | `a10k` | 2.515 | 0.9830 / 0.9830 | 0 / 1 | 0.0002 / 0.0004 |
+| 3 | `p2000` | 3.614 | 0.9995 / 0.9995 | 0 / 1 | 0.0161 / 0.0203 |
+
+With one pass, in the runs of [S1](#s1-results), `recallChurnMean` of `graph-a12` was 0.9140 to 0.9508 on `a10k` and 0.7565 to 0.7694 on `p2000`; with two passes it was 0.9741 to 0.9771 and 0.9998 to 0.9999. At `alpha` 1.0 nothing moved: with every seed and on both shapes, `recallChurnMean`, `recallFinal`, `recallLowest`, `distancesPerSearch`, and `distancesPerRowWritten` of `graph-a10` equal those of the S1 runs on commit `9754ef8`.
+
+Two passes bring `alpha` 1.2 level with `alpha` 1.0 in recall, not clearly above it: the difference was -0.0004 to +0.0030 on `a10k` and +0.0002 to +0.0005 on `p2000`. The writes cost much more. A written row took 2.5 times the distance computations of `graph-a10` on `a10k` and 3.6 times on `p2000`, which is 1.19 to 1.23 and 1.29 to 1.30 times those of one pass at `alpha` 1.2. The default `alpha` stays 1.0. The runs cover three turnovers. At checkpoint 10 `graph-a12` had a smaller share of edges between clusters than `graph-a10` in every run and shape, and the [long churn](#the-long-churn), in which `graph-a10` came apart, was not part of these runs; it ran with two passes afterwards ([S9](#s9-results)). Nothing is timed. The library's fast tests passed on the same commit (run [46125748729](https://github.com/humemai/tiervec/actions/runs/46125748729)).
+
+### S6 results
+
+The [long churn](#the-long-churn) ran on commit `7ab31fd`, once per seed, with seed 1 on a runner with 8 vector lanes and the seeds 2 and 3 on runners with 16. No run has a failing violation. Each variant is compared with its control in the same run.
+
+| Seed | Variant / control | `recallChurnMean` | Difference (needs -0.005 or more) | `recallFinal` | Difference (needs -0.01 or more) | Most unreached rows at any checkpoint (at most 10) | Run |
+|---|---|---|---|---|---|---|---|
+| 1 | `graph-a10` / `rebuild` | 0.9772 / 0.9799 | -0.0027 (holds) | 0.9800 / 0.9850 | -0.0050 (holds) | 8523 / 0 (fails) | [46123693234](https://github.com/humemai/tiervec/actions/runs/46123693234) |
+| 1 | `tier-m1-insert` / `tier-m1` | 0.9836 / 0.9869 | -0.0033 (holds) | 0.9860 / 0.9870 | -0.0010 (holds) | 7954 / 0 (fails) | [46123693234](https://github.com/humemai/tiervec/actions/runs/46123693234) |
+| 2 | `graph-a10` / `rebuild` | 0.9750 / 0.9800 | -0.0050 (holds) | 0.9720 / 0.9730 | -0.0010 (holds) | 6836 / 2 (fails) | [46123694997](https://github.com/humemai/tiervec/actions/runs/46123694997) |
+| 2 | `tier-m1-insert` / `tier-m1` | 0.9824 / 0.9865 | -0.0041 (holds) | 0.9760 / 0.9710 | +0.0050 (holds) | 8391 / 0 (fails) | [46123694997](https://github.com/humemai/tiervec/actions/runs/46123694997) |
+| 3 | `graph-a10` / `rebuild` | 0.9700 / 0.9793 | -0.0093 (fails) | 0.9730 / 0.9790 | -0.0060 (holds) | 8469 / 0 (fails) | [46123696956](https://github.com/humemai/tiervec/actions/runs/46123696956) |
+| 3 | `tier-m1-insert` / `tier-m1` | 0.9810 / 0.9850 | -0.0040 (holds) | 0.9800 / 0.9830 | -0.0030 (holds) | 8105 / 0 (fails) | [46123696956](https://github.com/humemai/tiervec/actions/runs/46123696956) |
+
+| Seed | Variant | First checkpoint with more than 10 unreached rows | Checkpoints above 10 | Cross-cluster share at checkpoint 15 | The control's |
+|---|---|---|---|---|---|
+| 1 | `graph-a10` | 5 | 8 of 16 | 0.0008 | 0.0142 |
+| 1 | `tier-m1-insert` | 5 | 9 of 16 | 0.0004 | 0.0116 |
+| 2 | `graph-a10` | 7 | 8 of 16 | 0.0001 | 0.0153 |
+| 2 | `tier-m1-insert` | 4 | 12 of 16 | 0.0006 | 0.0130 |
+| 3 | `graph-a10` | 5 | 9 of 16 | 0.0002 | 0.0148 |
+| 3 | `tier-m1-insert` | 5 | 11 of 16 | 0.0002 | 0.0118 |
+
+S6 failed, also at the default `alpha` 1.0. The live graph and the insert merge both came apart on layer 0 with every seed, while no control had more than 2 unreached rows at any checkpoint, and they ended with far fewer edges between clusters than their controls. Recall stayed within its bounds in all comparisons but one while this happened. A probable reason, read from the code and not measured, is that a search starts layer 0 at the node that the upper layers lead to. `graph-a12`, which the bar does not judge and which here still selected in one pass, had a `recallChurnMean` 0.0448 to 0.0751 below that of `rebuild`, and up to 9,223 unreached rows. `INSERT` so stays off by default.
+
+### S7 and S8 results
+
+Both failed. Each held bar 2 in every cell and missed bars 1 and 3. The bars are those of commit `3dfa6b6`, written before the code and before the run, and are unchanged.
+
+The run is on commit `fb2fd59` ([#189](https://github.com/humemai/tiervec/pull/189)), [46135128948](https://github.com/humemai/tiervec/actions/runs/46135128948), one job per seed. The vector lanes of the runners were 16 with seed 1, 16 with seed 2, and 8 with seed 3. No job has a failure, and no query of any arm had fewer than 10 hits. Without a filter, the graph at `ef` 100 has a recall of 0.7128 to 0.7238 with 2,244 to 2,249 distances per query, so this data is hard for the graph before any filter. The recall of the exact scan is 0.9998 or more and not always 1; a probable reason, not checked, is that the brute force of the benchmark and the kernels of the library round differently where two rows are about equally near.
+
+| Idea | Bar | Cells that hold, seed 1 | seed 2 | seed 3 | Holds |
+|---|---|---|---|---|---|
+| S7 `acorn` | 1, recall | 11 of 12 | 11 of 12 | 11 of 12 | no |
+| S7 `acorn` | 2, cost | 12 of 12 | 12 of 12 | 12 of 12 | yes |
+| S7 `acorn` | 3, gain at share 0.1 | 1 of 3 | 1 of 3 | 1 of 3 | no |
+| S8 `navix` | 1, recall | 9 of 12 | 9 of 12 | 9 of 12 | no |
+| S8 `navix` | 2, cost | 12 of 12 | 12 of 12 | 12 of 12 | yes |
+| S8 `navix` | 3, gain at share 0.1 | 2 of 3 | 2 of 3 | 1 of 3 | no |
+
+Every miss:
+
+| Idea | Bar | Filter | Share | Seeds that miss it | Measured with those seeds |
+|---|---|---|---|---|---|
+| S7 `acorn` | 1 | random | 0.01 | 1, 2, 3 | recall below that of `walk` by 0.0432 to 0.0510 |
+| S7 `acorn` | 3 | positive | 0.1 | 1, 2, 3 | 1.029 to 1.041 times the distances of the cheaper plan |
+| S7 `acorn` | 3 | negative | 0.1 | 1, 2, 3 | 1.000 times the distances of the cheaper plan |
+| S8 `navix` | 1 | random | 0.01 | 1, 2, 3 | recall below that of `walk` by 0.0246 to 0.0262 |
+| S8 `navix` | 1 | positive | 0.1 | 1, 2, 3 | recall below that of `walk` by 0.0544 to 0.0580 |
+| S8 `navix` | 1 | negative | 0.5 | 1, 2, 3 | recall below that of `walk` by 0.0300 to 0.0442 |
+| S8 `navix` | 3 | positive | 0.1 | 3 | 0.702 times the distances of the cheaper plan |
+| S8 `navix` | 3 | negative | 0.1 | 1, 2, 3 | 0.989 to 0.997 times the distances of the cheaper plan |
+
+Recall@10, the lowest to the highest of the three seeds:
+
+| Filter | Share | Correlation | `walk` | `scanfirst` | `acorn` | `navix` |
+|---|---|---|---|---|---|---|
+| random | 0.5 | 1.00 | 0.8314 to 0.8366 | 1.0000 | 0.8774 to 0.8828 | 0.8396 to 0.8488 |
+| random | 0.1 | 0.99 to 1.00 | 0.8602 to 0.8660 | 1.0000 | 0.9044 to 0.9120 | 0.9854 to 0.9884 |
+| random | 0.01 | 0.96 to 1.04 | 0.9998 to 1.0000 | 0.9998 to 1.0000 | 0.9490 to 0.9566 | 0.9738 to 0.9754 |
+| random | 0.001 | 0.94 to 1.04 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| positive | 0.5 | 2.00 | 0.7150 to 0.7238 | 0.9998 to 1.0000 | 0.7168 to 0.7238 | 0.7168 to 0.7238 |
+| positive | 0.1 | 7.99 to 8.00 | 0.7606 to 0.7670 | 1.0000 | 0.7930 to 0.8020 | 0.7032 to 0.7096 |
+| positive | 0.01 | 7.85 to 8.12 | 0.8596 to 0.8662 | 0.9998 to 1.0000 | 0.9666 to 0.9736 | 0.9880 to 0.9906 |
+| positive | 0.001 | 7.12 to 8.00 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| negative | 0.5 | 0.00 | 0.9968 to 1.0000 | 1.0000 | 0.9950 to 1.0000 | 0.9526 to 0.9700 |
+| negative | 0.1 | 0.00 | 1.0000 | 1.0000 | 1.0000 | 0.9904 to 0.9968 |
+| negative | 0.01 | 0.00 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| negative | 0.001 | 0.00 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+
+Distance computations per query:
+
+| Filter | Share | `walk` | `scanfirst` | `acorn` | `navix` |
+|---|---|---|---|---|---|
+| random | 0.5 | 3,611 to 3,623 | 50,081 to 50,082 | 2,881 to 2,884 | 2,614 to 2,628 |
+| random | 0.1 | 5,086 to 5,088 | 10,081 to 10,082 | 866 to 868 | 2,349 to 2,368 |
+| random | 0.01 | 6,086 to 6,088 | 1,081 to 1,082 | 272 to 301 | 322 to 348 |
+| random | 0.001 | 5,186 to 5,188 | 181 to 182 | 181 to 182 | 182 to 183 |
+| positive | 0.5 | 2,245 to 2,255 | 50,081 to 50,082 | 2,245 to 2,435 | 2,245 to 2,435 |
+| positive | 0.1 | 2,634 to 2,636 | 10,081 to 10,082 | 2,710 to 2,743 | 1,822 to 1,850 |
+| positive | 0.01 | 5,086 to 5,089 | 1,081 to 1,082 | 929 to 934 | 1,871 to 1,877 |
+| positive | 0.001 | 5,186 to 5,188 | 181 to 182 | 252 to 255 | 275 to 276 |
+| negative | 0.5 | 54,875 to 55,088 | 50,081 to 50,082 | 49,794 to 50,082 | 47,591 to 48,458 |
+| negative | 0.1 | 15,086 to 15,088 | 10,081 to 10,082 | 10,081 to 10,082 | 9,965 to 10,049 |
+| negative | 0.01 | 6,086 to 6,088 | 1,081 to 1,082 | 1,081 to 1,082 | 1,081 to 1,082 |
+| negative | 0.001 | 5,186 to 5,188 | 181 to 182 | 181 to 182 | 181 to 182 |
+
+Filter calls per query:
+
+| Filter | Share | `walk` | `scanfirst` | `acorn` | `navix` |
+|---|---|---|---|---|---|
+| random | 0.5 | 673 to 675 | 100,256 | 5,841 to 5,867 | 3,816 to 3,841 |
+| random | 0.1 | 2,288 to 2,295 | 100,256 | 8,100 to 8,108 | 10,613 to 10,631 |
+| random | 0.01 | 105,007 | 100,256 | 19,402 to 22,212 | 21,756 to 24,599 |
+| random | 0.001 | 105,007 | 100,256 | 100,619 to 100,630 | 101,382 to 101,408 |
+| positive | 0.5 | 369 to 384 | 100,256 | 2,420 to 2,812 | 2,164 to 2,558 |
+| positive | 0.1 | 450 to 463 | 100,256 | 3,540 to 3,936 | 2,174 to 2,564 |
+| positive | 0.01 | 2,654 to 2,867 | 100,256 | 11,498 to 11,833 | 10,677 to 11,034 |
+| positive | 0.001 | 105,007 | 100,256 | 109,737 to 110,074 | 110,335 to 110,370 |
+| negative | 0.5 | 104,588 to 105,007 | 100,256 | 99,741 to 100,330 | 95,633 to 97,399 |
+| negative | 0.1 | 105,007 | 100,256 | 100,524 | 99,361 to 100,332 |
+| negative | 0.01 | 105,007 | 100,256 | 100,524 to 100,525 | 100,723 to 100,731 |
+| negative | 0.001 | 105,007 | 100,256 | 100,524 to 100,525 | 100,723 to 100,766 |
+
+Scan rate (`scanfirst` is 1 in every cell):
+
+| Filter | Share | `walk` | `acorn` | `navix` |
+|---|---|---|---|---|
+| random | 0.5 | 0.000 | 0.000 | 0.000 |
+| random | 0.1 | 0.000 | 0.000 | 0.000 |
+| random | 0.01 | 1.000 | 0.080 to 0.112 | 0.106 to 0.134 |
+| random | 0.001 | 1.000 | 1.000 | 1.000 |
+| positive | 0.5 | 0.000 | 0.000 to 0.004 | 0.000 to 0.004 |
+| positive | 0.1 | 0.000 | 0.000 to 0.004 | 0.000 to 0.004 |
+| positive | 0.01 | 0.000 to 0.002 | 0.000 to 0.004 | 0.000 to 0.004 |
+| positive | 0.001 | 1.000 | 1.000 | 1.000 |
+| negative | 0.5 | 0.996 to 1.000 | 0.994 to 1.000 | 0.948 to 0.966 |
+| negative | 0.1 | 1.000 | 1.000 | 0.986 to 0.996 |
+| negative | 0.01 | 1.000 | 1.000 | 1.000 |
+| negative | 0.001 | 1.000 | 1.000 | 1.000 |
+
+What the cells show:
+
+- Random filters, share 0.1: `acorn` computed 0.17 times the distances of `walk` with a recall of 0.9044 to 0.9120 against 0.8602 to 0.8660, and `navix` 0.46 to 0.47 times with 0.9854 to 0.9884.
+- Random filters, share 0.01: `walk` scans every query. The new walks computed 272 to 301 (`acorn`) and 322 to 348 (`navix`) distances against 1,081 to 1,082 of `scanfirst`, at a recall of 0.9490 to 0.9566 and 0.9738 to 0.9754, which misses bar 1.
+- Negatively correlated filters: the new walks ended in a scan in a share of 0.948 to 1.000 of the queries of a cell, with 0.95 to 1.00 times the distances of `scanfirst`, so they gained little or nothing over a scan. A probable reason, read from the code and not measured, is that only passing rows become candidates and few or none is within two hops of the node where layer 0 starts.
+- Filter calls are the price where no scan runs. With random filters at share 0.1, `walk` asked 2,288 to 2,295 times per query, `acorn` 8,100 to 8,108, and `navix` 10,613 to 10,631.
+
+Neither arm goes to a timed comparison as registered. A rule that uses a walk only where it gained here would be a new idea, with bars written before its run. The timed comparison and the adoption rule stay open on [#162](https://github.com/humemai/tiervec/issues/162), and the library is unchanged.
+
+### S9 results
+
+S9 failed. The runs are on commit `0191197` ([#188](https://github.com/humemai/tiervec/pull/188)), once per seed, all on runners with 16 vector lanes, and none has a failing violation. `graph-a12` selects in two passes here ([S4](#s4-results)) and is compared with `rebuild` in the same run. The columns for one pass come from the runs of [S6](#s6-results).
+
+| Seed | `recallChurnMean` `graph-a12` / `rebuild` | Difference (needs -0.005 or more) | `recallFinal` `graph-a12` / `rebuild` | Difference (needs -0.01 or more) | Most unreached rows at any checkpoint, `graph-a12` / `rebuild` (`graph-a12` at most 10) | Run |
+|---|---|---|---|---|---|---|
+| 1 | 0.9783 / 0.9799 | -0.0016 (holds) | 0.9800 / 0.9850 | -0.0050 (holds) | 9204 / 0 (fails) | [46134859212](https://github.com/humemai/tiervec/actions/runs/46134859212) |
+| 2 | 0.9769 / 0.9800 | -0.0031 (holds) | 0.9780 / 0.9730 | +0.0050 (holds) | 9213 / 2 (fails) | [46134861588](https://github.com/humemai/tiervec/actions/runs/46134861588) |
+| 3 | 0.9733 / 0.9793 | -0.0060 (fails) | 0.9770 / 0.9790 | -0.0020 (holds) | 9139 / 0 (fails) | [46134863884](https://github.com/humemai/tiervec/actions/runs/46134863884) |
+
+| Seed | First checkpoint with more than 10 unreached rows, two passes / one pass | Checkpoints above 10, two passes / one pass | Most unreached rows, two passes / one pass | Cross-cluster share at checkpoint 15, two passes / one pass / `rebuild` |
+|---|---|---|---|---|
+| 1 | 4 / 1 | 12 of 16 / 15 of 16 | 9204 / 9212 | 0.0003 / 0.0006 / 0.0142 |
+| 2 | 6 / 1 | 10 of 16 / 15 of 16 | 9213 / 9223 | 0.0000 / 0.0000 / 0.0153 |
+| 3 | 4 / 1 | 12 of 16 / 15 of 16 | 9139 / 9138 | 0.0000 / 0.0000 / 0.0148 |
+
+| Seed | `recallChurnMean` of `graph-a12`, two passes / one pass | `distancesPerSearch`, two passes over `rebuild` | over `graph-a10` | `distancesPerRowWritten`, two passes over `rebuild` | over `graph-a10` | over one pass |
+|---|---|---|---|---|---|---|
+| 1 | 0.9783 / 0.9313 | 1.140 | 1.041 | 7.236 | 2.460 | 1.357 |
+| 2 | 0.9769 / 0.9049 | 1.134 | 1.042 | 6.992 | 2.480 | 1.330 |
+| 3 | 0.9733 / 0.9345 | 1.129 | 1.039 | 7.246 | 2.678 | 1.360 |
+
+The bound on unreached rows failed with every seed: at its worst checkpoint `graph-a12` left 9,139 to 9,213 of 10,000 rows unreached at layer 0, and `rebuild` at most 2. The mean-recall bound failed with seed 3, and the final-recall bound held with every seed. The graph came apart, as was expected when the bar was registered. The default `alpha` stays 1.0.
+
+Two passes still did better than one. `recallChurnMean` was 0.0016 to 0.0060 below that of `rebuild`, against 0.0448 to 0.0751 with one pass, and more than 10 rows were first unreached at checkpoint 4 to 6, against checkpoint 1. The most unreached rows stayed about the same (9,138 to 9,223 with one pass). A written row took 1.33 to 1.36 times the distance computations of one pass, 2.46 to 2.68 times those of `graph-a10`, and 6.99 to 7.25 times those of `rebuild`.
+
+The other four variants repeat their runs of S6. With the seeds 2 and 3, every column of `results.tsv` but the heap and all of `graph.tsv` are equal. With seed 1, whose runner in S6 had 8 vector lanes, one `distancesPerRowWritten` differs by 0.1 and a few cells of `graph.tsv` differ, while the unreached rows are equal at every checkpoint.
+
+### Segments against one graph: results
+
+By the [rule](#when-segments-lose-on-a-shape), segments lose on no shape that it judges, so it sends no shape to a timed run. These are screen results on generated data: nothing is timed, and no default changes.
+
+The runs are on commit `86d0138` ([#187](https://github.com/humemai/tiervec/pull/187)), once per seed ([46135169572](https://github.com/humemai/tiervec/actions/runs/46135169572) with seed 1, [46135171683](https://github.com/humemai/tiervec/actions/runs/46135171683) with seed 2, [46135174329](https://github.com/humemai/tiervec/actions/runs/46135174329) with seed 3), all on runners with 16 vector lanes, and none has a failing violation. `tier` built no graph on `p20` and `p200` (`rowsBuiltPerRowWritten` 0.000 with every seed), so the rule judges neither; their numbers are in the summaries of the runs. It judges `p2000` and `a10k`.
+
+The cells of the first table say with how many of the three seeds a condition holds.
+
+| Shape | Challenger | No failing violation | No short search | `recallChurnMean` at most 0.005 below `tier` | `distancesPerSearch` at most that of `tier` | `distancesPerRowWritten` below that of `tier` | Segments lose to it |
+|---|---|---|---|---|---|---|---|
+| `p2000` | `graph-a10` | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 0 of 3 | no |
+| `p2000` | `graph-a12` | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 0 of 3 | no |
+| `p2000` | `jvector` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `p2000` | `jvector-a10` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `p2000` | `lucene` | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 0 of 3 | no |
+| `p2000` | `lucene-int8` | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | 0 of 3 | no |
+| `a10k` | `graph-a10` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `a10k` | `graph-a12` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `a10k` | `jvector` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `a10k` | `jvector-a10` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 3 of 3 | no |
+| `a10k` | `lucene` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+| `a10k` | `lucene-int8` | 3 of 3 | 3 of 3 | 0 of 3 | 3 of 3 | 0 of 3 | no |
+
+| Shape | Challenger | Seed | Failing violations (0) | Short searches (0) | `recallChurnMean`, challenger / `tier` | Difference (needs -0.005 or more) | `distancesPerSearch`, challenger / `tier` | Ratio (at most 1) | `distancesPerRowWritten`, challenger / `tier` | Ratio (below 1) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `p2000` | `graph-a10` | 1 | 0 (holds) | 0 (holds) | 0.9994 / 0.9999 | -0.0005 (holds) | 444.9 / 1559.1 | 0.285 (holds) | 2864.7 / 1388.6 | 2.063 (fails) |
+| `p2000` | `graph-a10` | 2 | 0 (holds) | 0 (holds) | 0.9994 / 0.9999 | -0.0005 (holds) | 448.6 / 1567.3 | 0.286 (holds) | 2863.4 / 1379.5 | 2.076 (fails) |
+| `p2000` | `graph-a10` | 3 | 0 (holds) | 0 (holds) | 0.9997 / 1.0000 | -0.0003 (holds) | 444.8 / 1570.2 | 0.283 (holds) | 2858.8 / 1390.0 | 2.057 (fails) |
+| `p2000` | `graph-a12` | 1 | 0 (holds) | 0 (holds) | 0.9998 / 0.9999 | -0.0001 (holds) | 442.2 / 1559.1 | 0.284 (holds) | 10294.9 / 1388.6 | 7.414 (fails) |
+| `p2000` | `graph-a12` | 2 | 0 (holds) | 0 (holds) | 0.9999 / 0.9999 | +0.0000 (holds) | 444.9 / 1567.3 | 0.284 (holds) | 10340.2 / 1379.5 | 7.496 (fails) |
+| `p2000` | `graph-a12` | 3 | 0 (holds) | 0 (holds) | 0.9999 / 1.0000 | -0.0001 (holds) | 440.3 / 1570.2 | 0.280 (holds) | 10332.0 / 1390.0 | 7.433 (fails) |
+| `p2000` | `jvector` | 1 | 0 (holds) | 0 (holds) | 0.9845 / 0.9999 | -0.0154 (fails) | 409.2 / 1559.1 | 0.262 (holds) | 5747.9 / 1388.6 | 4.139 (fails) |
+| `p2000` | `jvector` | 2 | 0 (holds) | 0 (holds) | 0.9904 / 0.9999 | -0.0095 (fails) | 411.5 / 1567.3 | 0.263 (holds) | 5781.8 / 1379.5 | 4.191 (fails) |
+| `p2000` | `jvector` | 3 | 0 (holds) | 0 (holds) | 0.9842 / 1.0000 | -0.0158 (fails) | 409.6 / 1570.2 | 0.261 (holds) | 5766.3 / 1390.0 | 4.148 (fails) |
+| `p2000` | `jvector-a10` | 1 | 0 (holds) | 0 (holds) | 0.9844 / 0.9999 | -0.0155 (fails) | 409.4 / 1559.1 | 0.263 (holds) | 1423.0 / 1388.6 | 1.025 (fails) |
+| `p2000` | `jvector-a10` | 2 | 0 (holds) | 0 (holds) | 0.9896 / 0.9999 | -0.0103 (fails) | 411.0 / 1567.3 | 0.262 (holds) | 1427.2 / 1379.5 | 1.035 (fails) |
+| `p2000` | `jvector-a10` | 3 | 0 (holds) | 0 (holds) | 0.9836 / 1.0000 | -0.0164 (fails) | 408.2 / 1570.2 | 0.260 (holds) | 1425.4 / 1390.0 | 1.025 (fails) |
+| `p2000` | `lucene` | 1 | 0 (holds) | 0 (holds) | 0.9999 / 0.9999 | +0.0000 (holds) | 763.7 / 1559.1 | 0.490 (holds) | 5793.7 / 1388.6 | 4.172 (fails) |
+| `p2000` | `lucene` | 2 | 0 (holds) | 0 (holds) | 0.9999 / 0.9999 | +0.0000 (holds) | 751.9 / 1567.3 | 0.480 (holds) | 5806.2 / 1379.5 | 4.209 (fails) |
+| `p2000` | `lucene` | 3 | 0 (holds) | 0 (holds) | 0.9999 / 1.0000 | -0.0001 (holds) | 759.2 / 1570.2 | 0.484 (holds) | 5780.2 / 1390.0 | 4.158 (fails) |
+| `p2000` | `lucene-int8` | 1 | 0 (holds) | 0 (holds) | 1.0000 / 0.9999 | +0.0001 (holds) | 819.6 / 1559.1 | 0.526 (holds) | 5922.4 / 1388.6 | 4.265 (fails) |
+| `p2000` | `lucene-int8` | 2 | 0 (holds) | 0 (holds) | 0.9999 / 0.9999 | +0.0000 (holds) | 842.2 / 1567.3 | 0.537 (holds) | 5908.0 / 1379.5 | 4.283 (fails) |
+| `p2000` | `lucene-int8` | 3 | 0 (holds) | 0 (holds) | 1.0000 / 1.0000 | +0.0000 (holds) | 834.3 / 1570.2 | 0.531 (holds) | 5835.5 / 1390.0 | 4.198 (fails) |
+| `a10k` | `graph-a10` | 1 | 0 (holds) | 0 (holds) | 0.9747 / 0.9991 | -0.0244 (fails) | 1218.4 / 5326.5 | 0.229 (holds) | 5256.9 / 3131.0 | 1.679 (fails) |
+| `a10k` | `graph-a10` | 2 | 0 (holds) | 0 (holds) | 0.9741 / 0.9993 | -0.0252 (fails) | 1228.9 / 5313.4 | 0.231 (holds) | 5214.7 / 3152.5 | 1.654 (fails) |
+| `a10k` | `graph-a10` | 3 | 0 (holds) | 0 (holds) | 0.9733 / 0.9991 | -0.0258 (fails) | 1231.0 / 5472.9 | 0.225 (holds) | 5264.8 / 3153.2 | 1.670 (fails) |
+| `a10k` | `graph-a12` | 1 | 0 (holds) | 0 (holds) | 0.9743 / 0.9991 | -0.0248 (fails) | 1261.1 / 5326.5 | 0.237 (holds) | 13228.3 / 3131.0 | 4.225 (fails) |
+| `a10k` | `graph-a12` | 2 | 0 (holds) | 0 (holds) | 0.9771 / 0.9993 | -0.0222 (fails) | 1269.1 / 5313.4 | 0.239 (holds) | 13145.2 / 3152.5 | 4.170 (fails) |
+| `a10k` | `graph-a12` | 3 | 0 (holds) | 0 (holds) | 0.9741 / 0.9991 | -0.0250 (fails) | 1271.8 / 5472.9 | 0.232 (holds) | 13238.5 / 3153.2 | 4.198 (fails) |
+| `a10k` | `jvector` | 1 | 0 (holds) | 0 (holds) | 0.9748 / 0.9991 | -0.0243 (fails) | 1279.0 / 5326.5 | 0.240 (holds) | 6728.0 / 3131.0 | 2.149 (fails) |
+| `a10k` | `jvector` | 2 | 0 (holds) | 0 (holds) | 0.9806 / 0.9993 | -0.0187 (fails) | 1284.9 / 5313.4 | 0.242 (holds) | 6725.5 / 3152.5 | 2.133 (fails) |
+| `a10k` | `jvector` | 3 | 0 (holds) | 0 (holds) | 0.9725 / 0.9991 | -0.0266 (fails) | 1290.8 / 5472.9 | 0.236 (holds) | 6742.1 / 3153.2 | 2.138 (fails) |
+| `a10k` | `jvector-a10` | 1 | 0 (holds) | 0 (holds) | 0.9732 / 0.9991 | -0.0259 (fails) | 1247.9 / 5326.5 | 0.234 (holds) | 3006.1 / 3131.0 | 0.960 (holds) |
+| `a10k` | `jvector-a10` | 2 | 0 (holds) | 0 (holds) | 0.9719 / 0.9993 | -0.0274 (fails) | 1255.8 / 5313.4 | 0.236 (holds) | 2995.8 / 3152.5 | 0.950 (holds) |
+| `a10k` | `jvector-a10` | 3 | 0 (holds) | 0 (holds) | 0.9649 / 0.9991 | -0.0342 (fails) | 1255.6 / 5472.9 | 0.229 (holds) | 3018.7 / 3153.2 | 0.957 (holds) |
+| `a10k` | `lucene` | 1 | 0 (holds) | 0 (holds) | 0.9926 / 0.9991 | -0.0065 (fails) | 1952.3 / 5326.5 | 0.367 (holds) | 9314.7 / 3131.0 | 2.975 (fails) |
+| `a10k` | `lucene` | 2 | 0 (holds) | 0 (holds) | 0.9861 / 0.9993 | -0.0132 (fails) | 1922.8 / 5313.4 | 0.362 (holds) | 9264.6 / 3152.5 | 2.939 (fails) |
+| `a10k` | `lucene` | 3 | 0 (holds) | 0 (holds) | 0.9872 / 0.9991 | -0.0119 (fails) | 1885.6 / 5472.9 | 0.345 (holds) | 9266.5 / 3153.2 | 2.939 (fails) |
+| `a10k` | `lucene-int8` | 1 | 0 (holds) | 0 (holds) | 0.9933 / 0.9991 | -0.0058 (fails) | 2002.6 / 5326.5 | 0.376 (holds) | 9237.0 / 3131.0 | 2.950 (fails) |
+| `a10k` | `lucene-int8` | 2 | 0 (holds) | 0 (holds) | 0.9903 / 0.9993 | -0.0090 (fails) | 2101.3 / 5313.4 | 0.395 (holds) | 9235.1 / 3152.5 | 2.929 (fails) |
+| `a10k` | `lucene-int8` | 3 | 0 (holds) | 0 (holds) | 0.9907 / 0.9991 | -0.0084 (fails) | 2090.6 / 5472.9 | 0.382 (holds) | 9218.1 / 3153.2 | 2.923 (fails) |
+
+- On `p2000`, `graph-a10`, `graph-a12`, `lucene`, and `lucene-int8` held the recall bound with every seed and computed 0.280 to 0.537 times the distances of `tier` per search, but 2.057 to 7.496 times per written row. `jvector` and `jvector-a10` missed the recall bound, 0.0095 to 0.0164 below `tier`, and computed 1.025 to 4.191 times the distances per written row. This shape probes every write, so the write cost of the Lucene arms includes one refresh per write.
+- On `a10k`, every challenger missed the recall bound with every seed, 0.0058 to 0.0342 below `tier`, and computed 0.225 to 0.395 times the distances per search. Only `jvector-a10` computed fewer distances per written row than `tier` (0.950 to 0.960 times); the others computed 1.654 to 4.225 times as many.
+
+This does not show that segments are better. Every challenger computed fewer distances per search than `tier` on both shapes, and the rule does not rank a trade between columns. A distance computation is not a time, and the arms ran at fixed settings, not at matched recall.

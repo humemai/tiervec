@@ -14,9 +14,9 @@ How to read it:
 tiervec cannot claim to be the best vector index for agent memory, and it cannot claim that its whole design follows the state of the art.
 
 - Its overall shape is established practice: an exact buffer for new rows, immutable index segments, delete markers, background merges, and the host's rows as the source of truth.
-- It is behind on filtered search, on memory per vector, on the update rules of graphs that live through deletes, and on batch visibility under a steady stream of commits.
-- Nothing is measured under churn: no recall over a long stream of updates and deletes, no latency under writes against another library, and nothing about thousands of small collections.
-- The largest open design question is whether segments beat one graph that is updated in place. Published work argues both ways, and no measurement here compares them.
+- It is behind on filtered search, on memory per vector, and on the update rules of graphs that live through deletes. At the time of the review it was also behind on batch visibility under a steady stream of commits; a search now reads one version ([#163](https://github.com/humemai/tiervec/issues/163)).
+- Under churn, only counts are measured so far: the [screen](SCREEN-IDEAS.md) scores recall and distance computations over streams of updates and deletes. There is no latency under writes against another library, and nothing about thousands of small collections.
+- The largest open design question is whether segments beat one graph that is updated in place. Published work argues both ways. A screen compares them by counts ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)); no timed measurement does.
 
 | # | Design choice | Verdict | What settles it |
 |---|---|---|---|
@@ -32,7 +32,7 @@ tiervec cannot claim to be the best vector index for agent memory, and it cannot
 | 10 | [Quantization and memory per vector](#quantization-and-memory-per-vector) | Behind | [#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74) |
 | 11 | [Hot and cold data](#hot-and-cold-data) | Behind, mostly not built | [#165](https://github.com/humemai/tiervec/issues/165), [#164](https://github.com/humemai/tiervec/issues/164) |
 | 12 | [Read-your-writes](#consistency-transactions-and-concurrency) | Matches | [#159](https://github.com/humemai/tiervec/issues/159) |
-| 13 | [Batch visibility by waiting and scanning again](#consistency-transactions-and-concurrency) | Behind | [#163](https://github.com/humemai/tiervec/issues/163) |
+| 13 | [Batch visibility by reading one version](#consistency-transactions-and-concurrency) | Matches, searches under writes unmeasured | [#159](https://github.com/humemai/tiervec/issues/159) |
 | 14 | [One write lock, many writers](#consistency-transactions-and-concurrency) | Unproven | [#60](https://github.com/humemai/tiervec/issues/60), [#159](https://github.com/humemai/tiervec/issues/159) |
 | 15 | [Host rows as the truth, id epoch, replay](#persistence-and-restart) | Matches | [#78](https://github.com/humemai/tiervec/issues/78) |
 | 16 | [The tail is written at a checkpoint](#persistence-and-restart) | Matches, restart time unmeasured | [#159](https://github.com/humemai/tiervec/issues/159) |
@@ -76,15 +76,15 @@ Two conclusions follow, both *(inference)*. A conversational memory per user is 
 
 **Sources say.** [hnswlib](https://github.com/nmslib/hnswlib) marks an element deleted, leaves it out of results, and can reuse its slot. [JVector](https://github.com/datastax/jvector) marks nodes deleted and removes them later with `removeDeletedNodes`, which its source says is not thread-safe against other modifications. FreshDiskANN shows recall falling over cycles of deletes and inserts with simple delete rules on HNSW, Vamana, and NSG graphs. With its own repair rules recall was stable for every pruning factor `alpha` it tried except 1. A [study of deletion in HNSW](https://arxiv.org/abs/2512.06200) reports that recall under delete markers alone falls as inserts and deletes repeat, and that a rebuild gives the best recall, ahead of physical deletion. [Another](https://arxiv.org/abs/2407.07871) reports that after about 3,000 rounds of delete and reinsert 3% to 4% of the points of an HNSW graph became unreachable and recall fell by about 3%. Lucene's [change log](https://github.com/apache/lucene/blob/main/lucene/CHANGES.txt) records a change (GITHUB#16552) that reconnects nodes whose out-degree decays across successive generations of reused graphs, to prevent a progressive recall loss at low delete rates.
 
-**tiervec today.** In a sealed segment a deleted or replaced row is hidden by the version floor, still walked, and dropped at the next merge. A segment is rebuilt when 30% of it is hidden (`deadFraction`). `GraphIndex.consolidate()` repairs the lists that point at deleted nodes from the survivors around them and reconnects unreachable nodes. The default `alpha` is 1.0. `MergeMode.INSERT`, off by default, copies the largest graph, deletes from the copy, and inserts the rest. Its first check held over 10 generations at 3,000 vectors of 32 dimensions (recall from 0.0040 below to 0.0125 above a rebuild, [#16](https://github.com/humemai/tiervec/issues/16)).
+**tiervec today.** In a sealed segment a deleted or replaced row is marked with the version that hid it, still walked, and dropped at the next merge. A segment is rebuilt when 30% of it is hidden (`deadFraction`). `GraphIndex.consolidate()` repairs the lists that point at deleted nodes from the survivors around them and reconnects unreachable nodes. The default `alpha` is 1.0; above 1 the selection runs in two passes ([results](SCREEN-IDEAS.md#s4-results)). `MergeMode.INSERT`, off by default, copies the largest graph, deletes from the copy, and inserts the rest. Its first check held over 10 generations at 3,000 vectors of 32 dimensions (recall from 0.0040 below to 0.0125 above a rebuild, [#16](https://github.com/humemai/tiervec/issues/16)).
 
-**Verdict.** Delete markers with periodic rebuild: **matches**, and the version floor also covers reused record ids, which the host contract needs. The mutable graph and the insert merge: **behind**, because the two findings that apply to long-lived graphs (`alpha` above 1, and degree repair across reuse) are not in the defaults or in any test. Whether they matter at these sizes is open ([#161](https://github.com/humemai/tiervec/issues/161)).
+**Verdict.** Delete markers with periodic rebuild: **matches**, and a marker on a row, not on an id, also covers reused record ids, which the host contract needs. The mutable graph and the insert merge: **behind**, because the two findings that apply to long-lived graphs (`alpha` above 1, and degree repair across reuse) are not in the defaults, and no test of the library covers a long churn with either. Whether they matter at these sizes is open ([#161](https://github.com/humemai/tiervec/issues/161)).
 
 ### Merging
 
 **Sources say.** Lucene reuses an existing graph when it merges segments and has made merges faster by joining the other graphs into the base graph (GITHUB#14331). It has also worked on the cost of searching many segment graphs (GITHUB#12962, GITHUB#13121; the method was not read). FreshDiskANN's merge costs in proportion to the change.
 
-**tiervec today.** The default merge builds a new graph from the live vectors of its inputs, which keeps graph quality and pays for the whole result. A search visits every segment with the full beam, one segment after the other, unless `splitBeam` is on. In single runs at 100,000 vectors the default layout of 6 segments answered at 1.70 (sift128) and 2.33 (dbpedia768) times the median latency of one graph at equal recall ([#4](https://github.com/humemai/tiervec/issues/4)).
+**tiervec today.** The default merge builds a new graph from the live vectors of its inputs, which keeps graph quality and pays for the whole result. A merge by insertion into the largest graph is an option and not the default ([study](BENCHMARKS.md#the-study-at-100000-rows)). A search visits every segment with the full beam, one segment after the other, unless `splitBeam` is on. In single runs at 100,000 vectors the default layout of 6 segments answered at 1.70 (sift128) and 2.33 (dbpedia768) times the median latency of one graph at equal recall ([#4](https://github.com/humemai/tiervec/issues/4)).
 
 **Verdict.** Rebuild merges: **behind** on write cost. The default policy: **unproven**, with a candidate and a registered study in [#4](https://github.com/humemai/tiervec/issues/4). Sharing a search bound between segments is an idea to test there.
 
@@ -124,11 +124,11 @@ Two conclusions follow, both *(inference)*. A conversational memory per user is 
 
 **Sources say.** Milvus defaults to [bounded staleness](https://milvus.io/docs/consistency.md). turbopuffer is strongly consistent by default. SingleStore reads a consistent snapshot with multiversion concurrency control, and [TigerVector](https://arxiv.org/abs/2501.11216) answers a query at a transaction id from index snapshots plus deltas.
 
-**tiervec today.** A search that starts after a write returns sees it. Searches take no lock, and writers share one short write lock. A batch (`apply`) is visible as a unit because a search waits while one is open and scans again if one overlapped it; a steady stream of batches can starve a search ([DESIGN.md](DESIGN.md#batches)). There is no snapshot read at an older version: uncommitted rows are the host's overlay, and a host with snapshot isolation has to drop rows that its transaction must not see, which can leave fewer than `k` *(inference)*.
+**tiervec today.** A search that starts after a write returns sees it. Searches take no lock, and writers share one short write lock. A search reads one version of the tier when it starts, so it sees all of a batch (`apply`) or none of it, never waits for one, and cannot be starved by a stream of them ([DESIGN.md](DESIGN.md#batches)). There is no search at an older version that the caller chooses: uncommitted rows are the host's overlay, and a host with snapshot isolation has to drop rows that its transaction must not see, which can leave fewer than `k` *(inference)*.
 
-**Verdict.** Read-your-writes **matches**, and is stricter than a bounded-staleness default. Batch visibility is **behind** multiversion reads ([#163](https://github.com/humemai/tiervec/issues/163)). Many concurrent writers are **unproven**.
+**Verdict.** Read-your-writes **matches**, and is stricter than a bounded-staleness default. Batch visibility **matches** multiversion reads, and no measurement times searches while writes run. Many concurrent writers are **unproven**.
 
-**Changed since this review** ([#163](https://github.com/humemai/tiervec/issues/163)): a search now reads one version of the tier when it starts, so no search waits for a batch or can be starved ([DESIGN.md](DESIGN.md#batches)). The verdict above, row 13, and the starvation line under [Where tiervec is not best today](#where-tiervec-is-not-best-today) describe `df857c3`. For that change, SingleStore-V and TigerVector were read in full: neither measures searches while writes run, and SingleStore-V does not say how its delete bit vector is versioned.
+**Changed since this review** ([#163](https://github.com/humemai/tiervec/issues/163)): at `df857c3` a search waited while a batch was applied and scanned again when one overlapped its scan, so a steady stream of batches could starve it, and batch visibility was **behind**. For the change, SingleStore-V and TigerVector were read in full: neither measures searches while writes run, and SingleStore-V does not say how its delete bit vector is versioned. On a tier with no writes, the p50 of a single-thread search was nowhere more than 3% above what it was before ([BENCHMARKS.md](BENCHMARKS.md#the-cost-of-reading-a-version)).
 
 ### Persistence and restart
 
@@ -148,7 +148,7 @@ Only what the linked sources state. A dash means that nothing was checked.
 
 | System | Runs inside a JVM host | New rows | Deletes | Filters |
 |---|---|---|---|---|
-| tiervec | Yes | Exact tail | Version floor, rebuild at merge | Predicate walk, exact fallback |
+| tiervec | Yes | Exact tail | Versioned delete markers, rebuild at merge | Predicate walk, exact fallback |
 | Lucene | Yes | Segments | Delete markers, graphs reused at merge | ACORN-1 based strategy available |
 | JVector | Yes | Concurrent inserts into one graph | Mark, then `removeDeletedNodes` | Allowed-node bits ([BENCHMARKS.md](BENCHMARKS.md#the-jvector-arm)) |
 | hnswlib | No (C++ and Python) | Inserts into one graph | Mark deleted, replace deleted | - |
@@ -162,7 +162,6 @@ Only what the linked sources state. A dash means that nothing was checked.
 - Filtered search has no filter-aware walk and untested thresholds.
 - Memory per vector is bound by fp32, and was higher than JVector's in the one posted comparison.
 - Restart time is unknown.
-- A search can be starved by a steady stream of batches.
 - The default merge rewrites whole graphs, and the default merge policy searches several segments.
 - There is no evidence for any size above 1,000,000 vectors, for concurrent writers at scale, or for many collections.
 
@@ -173,7 +172,7 @@ What speaks for it is narrow. In one static comparison at 100,000 vectors (one d
 In this order, because each step decides what the next one is worth:
 
 1. Measure the workload: the runbook benchmark ([#159](https://github.com/humemai/tiervec/issues/159)) and its baselines, a live graph, JVector, and Lucene ([#160](https://github.com/humemai/tiervec/issues/160)).
-2. Keep answers right and recall stable under change: snapshot reads for batches ([#163](https://github.com/humemai/tiervec/issues/163)), and the update rules of long-lived graphs ([#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16)).
+2. Keep answers right and recall stable under change: snapshot reads for batches (built since this review, [#163](https://github.com/humemai/tiervec/issues/163)), and the update rules of long-lived graphs ([#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16)).
 3. Filtered search ([#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12)).
 4. Many collections, idle ones included, and restart ([#165](https://github.com/humemai/tiervec/issues/165), [#158](https://github.com/humemai/tiervec/issues/158)).
 5. Memory per vector ([#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74)).

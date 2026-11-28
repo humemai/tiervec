@@ -193,6 +193,33 @@ java -Xms6g -Xmx6g -Xlog:gc:file=gc.log:uptimemillis,level,tags --add-modules jd
 
 A `GEN` line per generation has the seconds of the seal and of the merge, the uptime of the JVM around the merge and around the collection forced before and after it (to match the lines of the GC log), the rows the merge built, and recall at `--ef` against exact search over the live rows. The exact answers are kept up to date with the harness's own scalar dot product, and the `TRUTH-CHECK` line compares them with a full scan at the end. The `SEARCH-FINAL` line has p50, p99 and the mean of one search thread after the last generation. The vectors are held outside the heap, so the heap holds the tier, the queries and the exact answers. The run fails when a merge did not take the path of its mode (an insert merge builds the added rows only, a rebuild builds every live row), when a count is wrong, when an answer is malformed or holds a deleted id, or when recall is below `--min-recall`. The options and their defaults are the method `MergeGenerations.defaults()`.
 
+### The study at 100,000 rows
+
+`REBUILD` stays the default. The question was whether `MergeMode.INSERT` can replace it, and the answer had to be yes on every judged figure in every cell. The [rules, pins, and checksums](https://github.com/humemai/tiervec/issues/16#issuecomment-7211257104) were written before the first run, and the numbers below are those of the [result comment](https://github.com/humemai/tiervec/issues/16#issuecomment-7237049465). The run files are not in `results/`.
+
+| What | Pin |
+|---|---|
+| tiervec | commit `96f56d9c08a6c6e3c92446ca2e28e4f35123f1ce` |
+| JDK and heap | Temurin 25.0.5, Vector API module on, `-Xms6g -Xmx6g -Xmn512m -XX:+UseG1GC -XX:+AlwaysPreTouch` |
+| Host | i9-12900HK, turbo off, governor `powersave`, cores 0 and 2, 2 build threads |
+| Data | the [real data set](#real-data) of DBpedia embeddings, 768 dimensions, cosine |
+| Graph | `M` 16, `efConstruction` 200, float32 |
+| Cells | 100,000 rows built with one `rebuildFrom`, then 10 generations that each add 1% or 10% of that count and delete 0% or 10% of the live rows |
+| Runs | 45 timed runs in 5 rounds, each in a fresh JVM, none unclean. A/A (rebuild again over rebuild): p50 1.0024, merge time 1.0063, peak heap 1.0000, all inside their bands |
+
+Each figure is `INSERT` against `REBUILD`, as the median ratio over rounds with its 95% interval. Search p50 is taken after generation 10, at `ef` 100 with one search thread. Recall is `INSERT` minus `REBUILD` at `ef` 100. Bounds: p50 at most 1.05, merge time (judged with 10% added) at most 0.50, peak heap at most 1.00, recall at least -0.01. GRAY means that the interval holds the bound, and counts as not shown.
+
+| Writes per generation | Search p50 | Merge time | Peak heap | Recall, worst generation |
+| --- | --- | --- | --- | --- |
+| 1% added | 1.02 (0.9903, 1.1570) GRAY | not judged | 0.94 (0.9391, 0.9421) PASS | -0.0018 PASS |
+| 1% added, 10% deleted | 1.09 (1.0885, 1.1041) FAIL | not judged | 0.73 (0.7319, 0.7479) PASS | -0.0009 PASS |
+| 10% added | 1.00 (0.9914, 1.1562) GRAY | 0.07 (0.0724, 0.0957) PASS | 0.99 (0.9841, 1.0814) GRAY | -0.0019 PASS |
+| 10% added, 10% deleted | 1.07 (1.0585, 1.0750) FAIL | 0.27 (0.2029, 0.3403) PASS | 1.02 (0.7532, 1.3589) GRAY | -0.0010 PASS |
+
+`INSERT` missed the latency bound in both cells with deletes, while its merges took much less time with 10% added and its recall held in all four cells. By the rules, a fail at 100,000 rows ends the question, so the stage at 999,000 rows was not run. Some runs had a p50 more than 5% above the median of their arm, which widens the intervals behind the p50 GRAY words; the two FAIL intervals are narrow.
+
+The result covers one real data set, 100,000 base rows, one search thread, merges that the harness called and the merge policy did not pick, no writes or searches during a merge, and the heap only: the rows stay outside the heap, and process memory was not judged.
+
 ## Paced writes
 
 `PacedWrites`, in `src/bench`, writes into one tier at a fixed rate while searches run at a fixed rate, to compare merge policies ([issue #4](https://github.com/humemai/tiervec/issues/4)). It reads a [real data set](#real-data), cosine or l2, builds the first `--base` rows with one `rebuildFrom`, searches the idle index for `--idle-seconds`, adds the next `--inserts` rows at `--rate` per second, waits until no seal or merge is due, searches the idle index again, and then measures the layout that the policy left against exact answers that it computes itself. The policy is set with `--max-segments`, `--merge-fan`, `--merge-trigger-ratio`, and `--tail-limit`. The tail is not sealed by age. `--split-beam both` alternates the full and the split beam during the paced searches and measures both at the end. `--sealed true` builds all `base + inserts` rows into one graph with no stream, the reference a policy is compared with.
@@ -297,6 +324,31 @@ Heap that stays used after the file is opened, one JVM for each reader, in MiB (
 
 Runner: AMD EPYC 9V74 80-Core Processor, 4 processors.
 
+## The cost of reading a version
+
+Since [issue #163](https://github.com/humemai/tiervec/issues/163) a search reads one version of the tier ([DESIGN.md](DESIGN.md#batches)). The study below measured what that costs on a tier that receives no writes. Its [pass rules](https://github.com/humemai/tiervec/issues/163#issuecomment-7226814831) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/163#issuecomment-7245438662) was run on 2026-11-28 and 29. The harness and the result files of this study are not in the repository.
+
+- **Arms.** `38bd427`, before the three changes of the issue (before), against `1254364`, with all three (after), and `38bd427` a second time in its own JVMs as the A/A control.
+- **Figure.** The p50 of single-thread `search` (`k` = 10, default `efSearch`, no filter), 10,000 timed searches per run after 10 warm-up passes. A run is a fresh JVM. 24 rounds with 2 JVMs per arm, state, and JDK; a figure is the geometric mean of after / before over the rounds, with a 95% bootstrap interval over rounds.
+- **States.** 10,000 rows in 5 segments, with no hidden row or with 1,000 deleted ones, and with an empty tail or 1,999 new rows in it. Clustered synthetic vectors of dimension 128, cosine.
+- **Machine.** One x86-64 machine with AVX2 (8 float lanes), turbo off, every JVM on the same two cores, JDK 21.0.12 and 25.0.5 with a 1 GB heap and the Vector API module.
+- **Rule.** A figure is `WITHIN` when the upper end of its interval is at most 1.03.
+
+| JDK | State | Before (p50) | After (p50) | After / before [95% interval] | Verdict |
+| --- | --- | ---: | ---: | --- | --- |
+| 21 | no hidden rows, empty tail | 560.25 µs | 559.71 µs | 0.9991 [0.9959, 1.0023] | WITHIN |
+| 21 | no hidden rows, 1,999 rows in the tail | 615.11 µs | 614.77 µs | 1.0001 [0.9967, 1.0039] | WITHIN |
+| 21 | 1,000 hidden rows, empty tail | 656.60 µs | 607.99 µs | 0.9255 [0.9229, 0.9281] | WITHIN |
+| 21 | 1,000 hidden rows, 1,999 rows in the tail | 715.01 µs | 661.73 µs | 0.9259 [0.9231, 0.9287] | WITHIN |
+| 25 | no hidden rows, empty tail | 551.46 µs | 554.61 µs | 1.0057 [1.0027, 1.0087] | WITHIN |
+| 25 | no hidden rows, 1,999 rows in the tail | 608.52 µs | 610.69 µs | 1.0047 [1.0017, 1.0078] | WITHIN |
+| 25 | 1,000 hidden rows, empty tail | 648.23 µs | 597.86 µs | 0.9228 [0.9190, 0.9263] | WITHIN |
+| 25 | 1,000 hidden rows, 1,999 rows in the tail | 704.28 µs | 653.51 µs | 0.9278 [0.9251, 0.9305] | WITHIN |
+
+All 8 figures are within the margin. With hidden rows the code with versions was faster, by 7% to 8%. Without them it was about 0.5% slower on JDK 25 and showed no difference on JDK 21. Of 1152 runs none failed and none was unclean under the throttle rule, and the A/A control stayed between 0.9972 and 1.0033. The comparison covers the three changes together and says nothing about which of them moved a figure.
+
+Not covered: search while writes run, many search threads, filters, `SearchContext`, SQ8, mapped vector storage, a tail with replaced or deleted slots, a frozen tail, other dimensions, sizes, and shares of hidden rows, checkpoint and open, aarch64, 16 float lanes, and native images.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.
@@ -307,6 +359,6 @@ The same job also runs the two paths of issue #108 on a small data set that it g
 
 It also runs [`MergeGenerations`](#successive-merges) in both merge modes on the same files, and [`PacedWrites`](#paced-writes), with its sealed reference, on those files and on a small Euclidean set that it generates (`.github/scripts/make-smoke-hdf5.py`, converted by `scripts/prep_ann_hdf5.py`), each with controls.
 
-`AgentMemorySelfCheck` runs the tests of the [agent-memory benchmark](AGENT-MEMORY-BENCHMARK.md): the runbook file and its workload, the exact answers on a small case with deletes and replacements, every violation counter, and replays with arms that are wrong on purpose. Then `AgentMemory` replays runbooks of 3,000 rows and of 50 times 20 rows into the exact arm, three settings of the tier, and the live graph at `alpha` 1.0 and 1.2. The step requires no failing violation, recall of at least 0.90 at every checkpoint, recall 1 for the exact arm, a batch seen in part on the arms without atomic batches and never on the tier, and exit codes 1 and 2 for a floor that cannot be met and for a wrong variant. A last step compiles the copy of the library that counts distance computations (`scripts/instrument_distances.py`) and runs the [screen preset](AGENT-MEMORY-BENCHMARK.md#the-screen) on its two smallest shapes. It requires one distance per live row for the exact arm, the same result files from two runs of one seed apart from the heap, and exit code 2 for a screen on a build that does not count.
+`AgentMemorySelfCheck` runs the tests of the [agent-memory benchmark](AGENT-MEMORY-BENCHMARK.md): the runbook file and its workload, the exact answers on a small case with deletes and replacements, every violation counter, replays with arms that are wrong on purpose, the shape of the graphs of a live graph, of a tier, and of the rebuild arm, and the counts of the neighbor selection. Then `AgentMemory` replays runbooks of 3,000 rows and of 50 times 20 rows into the exact arm, three settings of the tier, and the live graph at `alpha` 1.0 and 1.2. The step requires no failing violation, recall of at least 0.90 at every checkpoint, recall 1 for the exact arm, a batch seen in part on the arms without atomic batches and never on the tier, and exit codes 1 and 2 for a floor that cannot be met and for a wrong variant. A step then runs `JVectorMemoryArmCheck` (a write that waits during a removal, and threads beside removals) and replays the same two shapes into the [JVector arm](AGENT-MEMORY-BENCHMARK.md#the-jvector-arm) at `alpha` 1.2 and 1.0, with the floor on the 3,000 rows, and requires no failing violation, no short answer on the 3,000 rows, that removals ran, that the `ABOUT` line names the jar and the Panama provider, and exit code 2 without the jars. The next step runs `LuceneMemoryArmCheck` and replays the two shapes into the [Lucene arm](AGENT-MEMORY-BENCHMARK.md#the-lucene-arm) on float32 and on 8-bit vectors, and requires recall of at least 0.90, no violation of any kind, an `ABOUT` line that names the jar and the SIMD scorer, and graphs on the 3,000 rows. A last step compiles the copy of the library that counts distance computations (`scripts/instrument_distances.py`) and runs the [screen preset](AGENT-MEMORY-BENCHMARK.md#the-screen) on its two smallest shapes, and the Lucene arm also on the 3,000 rows. It requires one distance per live row for the exact arm, no distance in the writes of the Lucene arm on collections of 200 rows and distances in its writes and searches on the 3,000 rows, the same result files from two runs of one seed apart from the heap and the rows of the JVector arm, rows in `graph.tsv` for the live graph and the rebuild arm, counts of the neighbor selection, and exit code 2 for a screen on a build that does not count.
 
 The options of issue #118 run on the same files: the tier rebuilt in float32 and in SQ8 (with `--targets`, `--disk` and `--props`), and JVector in float32 and in int8. The job requires `status=OK`, a `MATCHED` line for the lower target, a non-empty index on disk, no written vector missed by the next search, both search modes of the int8 arm, and exit code 2 for `--quant sq8` with JVector. One more int8 run forces the Vector API provider and checks the provider name.

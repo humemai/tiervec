@@ -23,7 +23,7 @@ The target is to be a good index, and if the measurements allow it the best one,
 | Step | Question | Issues |
 |---|---|---|
 | 1 | What happens to recall, freshness, latency, write cost, memory, and restart under churn, and against a live graph, JVector, and Lucene? | [#159](https://github.com/humemai/tiervec/issues/159), [#160](https://github.com/humemai/tiervec/issues/160) |
-| 2 | Do answers and recall hold under a steady stream of changes? Snapshot reads for batches, and the update rules of long-lived graphs | [#163](https://github.com/humemai/tiervec/issues/163), [#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16) |
+| 2 | Do answers and recall hold under a steady stream of changes? Snapshot reads for batches ([built](STATUS.md#atomic-batches)), and the update rules of long-lived graphs | [#163](https://github.com/humemai/tiervec/issues/163), [#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16) |
 | 3 | Is filtered search good at every share, also for filters that follow the data? | [#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12) |
 | 4 | Can a host keep thousands of collections, and restart without sealing first? | [#165](https://github.com/humemai/tiervec/issues/165), [#158](https://github.com/humemai/tiervec/issues/158) |
 | 5 | How much memory does a row need? | [#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74) |
@@ -51,7 +51,7 @@ Library work that follows from the items above. CI already runs the fast and the
 - [#18](https://github.com/humemai/tiervec/issues/18): Configuration map, fingerprint, capability bits, and contract version. `Config.toMap`, `fromMap`, `fingerprint`, `reconfigure`, `contractVersion`, `capabilities`, `metrics`, `health`, and the unchecked exceptions are built, see [DESIGN.md](DESIGN.md#configuration-as-a-map).
 - [#14](https://github.com/humemai/tiervec/issues/14): Scalar twin of the graph kernel. `Kern` follows the same once-per-JVM switch as the flat kernels, so the graph and the tier also run without the Vector API module.
 - [#15](https://github.com/humemai/tiervec/issues/15): Native-image build and smoke test in CI. The job `native image smoke` builds an image of the library with a small program that covers the flat, IVF, graph, and tiered indexes without the Vector API and compares every answer with an exact scan; the jobs `native image smoke (vector, ...)` do the same with the fp32 dot and squared L2 ([#44](https://github.com/humemai/tiervec/issues/44)) and the int8, SQ8, and block16 kernels ([#48](https://github.com/humemai/tiervec/issues/48)) on the Vector API. Segment files and concurrent writers are not in it.
-- [#16](https://github.com/humemai/tiervec/issues/16): Merge by insertion into the largest segment
+- [#16](https://github.com/humemai/tiervec/issues/16): Merge by insertion into the largest segment. `MergeMode.INSERT` is built and was measured; `REBUILD` stays the default, see [BENCHMARKS.md](BENCHMARKS.md#the-study-at-100000-rows).
 - [#17](https://github.com/humemai/tiervec/issues/17): Crash and corruption tests for the segment format
 
 ## Later

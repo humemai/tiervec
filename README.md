@@ -12,7 +12,7 @@ The design aims at the workload of an agent's memory: many small and medium coll
 
 - **Exact tail.** Recent writes sit in a bounded buffer that is scanned exactly, so a write is visible to the next query without waiting for an index build.
 - **Sealed segments.** Older vectors live in immutable HNSW graph segments. Below a size threshold no graph is built and every search is an exact scan. Segments are merged in the background and swapped in atomically.
-- **Tombstones with a version floor** handle deletes and updates, including ids that a database reuses after a delete.
+- **Tombstones that carry a version** handle deletes and updates, including ids that a database reuses after a delete. A search reads one version of the index and never waits for a write.
 - **Scalar twins of every kernel** (flat, IVF, and graph), chosen once per JVM, so every index, the graph tier and the tiered index included, also runs without the Vector API module.
 - **Pure Java**, no native dependencies. It also builds into a GraalVM native image, where every kernel except hamming (fp32, int8, SQ8, and block) uses the Vector API too (see [Native image](#native-image)).
 

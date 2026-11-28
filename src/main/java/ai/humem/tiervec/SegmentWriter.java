@@ -134,7 +134,7 @@ public final class SegmentWriter {
             return new SegmentInfo(major, minor, dim, g.metric, n, fileLength, headerCrc, verMin, verMax, p, g.entryRow, g.maxLevel, s.sections);
         } catch (IOException | RuntimeException e) {
             try {
-                Files.deleteIfExists(file); // a half-written file is never useful; a crash (no catch) leaves it as an orphan that open removes
+                Files.deleteIfExists(file); // a half-written file is never useful; a crash (no catch) leaves it for a later cleanup
             } catch (IOException suppressed) {
                 e.addSuppressed(suppressed);
             }

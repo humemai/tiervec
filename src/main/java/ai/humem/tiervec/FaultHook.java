@@ -4,8 +4,9 @@ import java.io.IOException;
 
 /**
  * A test seam in {@link Manifest#publish}: the publisher calls {@link #at} after each step of the publish order. A hook that throws stops
- * the publish at that point and leaves exactly the files a process kill after that step would leave (the publisher does no cleanup of its
- * own when it fails, because the next open removes whatever no manifest names).
+ * the publish at that point and leaves exactly the files a process kill after that step would leave. The publisher does no cleanup of its
+ * own when it fails: {@link Manifest#gc} removes the files that the live manifest does not name, at the end of the next successful open
+ * and after the next publish. A directory whose first publish was cut off before the rename has no manifest, so only a publish clears it.
  */
 @Internal
 public interface FaultHook {

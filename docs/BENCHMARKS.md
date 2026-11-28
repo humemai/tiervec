@@ -195,7 +195,7 @@ A `GEN` line per generation has the seconds of the seal and of the merge, the up
 
 ### The study at 100,000 rows
 
-`REBUILD` stays the default. The question was whether `MergeMode.INSERT` can replace it, and the answer had to be yes on every judged figure in every cell. The [rules, pins, and checksums](https://github.com/humemai/tiervec/issues/16#issuecomment-7211257104) were written before the first run, and the numbers below are those of the [result comment](https://github.com/humemai/tiervec/issues/16#issuecomment-7237049465). The run files are not in `results/`.
+`REBUILD` stays the default. The question was whether `MergeMode.INSERT` can replace it, and the answer had to be yes on every judged figure in every cell. The [rules, pins, and checksums](https://github.com/humemai/tiervec/issues/16#issuecomment-7211257104) were written before the first run, and the numbers below are those of the [result comment](https://github.com/humemai/tiervec/issues/16#issuecomment-7237049465). The run files are in [`results/16/`](../results/16), with the script that computes every figure from them.
 
 | What | Pin |
 |---|---|

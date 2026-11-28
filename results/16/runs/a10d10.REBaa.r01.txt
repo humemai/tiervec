@@ -1,0 +1,29 @@
+GEN-RESULT format=1 harness=ai.humem.tiervec.MergeGenerations
+RUN started=2026-11-28T01:28:16.216269862Z host=i9-12900HK-compare1
+COMMIT sha=unknown
+CPU model="12th Gen Intel(R) Core(TM) i9-12900HK" cpusAllowedList=0,2 availableProcessors=2
+CPUFREQ governor=powersave noTurbo=1
+RAM totalKiB=64267564 availableKiB=55713520
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=6144 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms6g, -Xmx6g, -Xmn512m, -XX:+UseG1GC, -XX:+AlwaysPreTouch, -Xlog:gc:file=main100k/runs/a10d10.REBaa.r01.gc.log:uptimemillis,level,tags, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS add-pct=10 base=100000 build-threads=2 data=study-106/data/real1m delete-pct=10 ef=100 efc=200 generations=10 host-label=i9-12900HK-compare1 k=10 m=16 merge-mode=rebuild min-recall=0 out=main100k/runs/a10d10.REBaa.r01.txt queries=1000 repo=. reps=5 seed=42 threads=0
+DATASET path=study-106/data/real1m column=text-embedding-3-large-1536-embedding count=999000 created=2026-11-23T11:30:13Z dim=768 format=1 heldout=random metric=cosine normalized=true prep-script=study-106 prep_set.py dbpedia over scripts/prep_real_dataset.py sha256 4c6b1cf2041d5d55f6ae501666dec53b3fd61e016f76202398c2ff9054c821e3 queries=1000 seed=42 source=shards source-norm-max=0.83288433 source-norm-min=0.72868086 source-rows=1000000 truncate-dim=768 truncate-rule=the first 768 coordinates of every vector, then scaled to length 1 (norms before scaling are those of the first 768 coordinates) truncate-source-dim=1536 truth-k=10
+DATA rows=200000 base=100000 addPerGeneration=10000 queries=1000 dim=768 orderCrc=bd2dedcc first1000Crc=b385857c loadSeconds=0.8
+CONFIG Config[tailLimit=100000000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=0, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=2, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD]
+BASE rows=100000 seconds=104.667 segments=1
+GEN g=1 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=6.098 mergeSeconds=104.976 uptimeGcBeforeMs=137489 uptimeStartMs=137513 uptimeEndMs=242490 uptimeGcAfterMs=242509 gcCount=471 gcMillis=1322 bytesHeld=322387204 recall=0.98550 recallMin=0.70
+GEN g=2 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.905 mergeSeconds=104.319 uptimeGcBeforeMs=251671 uptimeStartMs=251698 uptimeEndMs=356017 uptimeGcAfterMs=356037 gcCount=470 gcMillis=1300 bytesHeld=322390852 recall=0.98300 recallMin=0.10
+GEN g=3 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.780 mergeSeconds=104.486 uptimeGcBeforeMs=364706 uptimeStartMs=364726 uptimeEndMs=469212 uptimeGcAfterMs=469233 gcCount=470 gcMillis=1336 bytesHeld=322392032 recall=0.98340 recallMin=0.50
+GEN g=4 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.700 mergeSeconds=104.194 uptimeGcBeforeMs=477831 uptimeStartMs=477849 uptimeEndMs=582043 uptimeGcAfterMs=582064 gcCount=469 gcMillis=1348 bytesHeld=322394176 recall=0.98270 recallMin=0.60
+GEN g=5 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=6.703 mergeSeconds=104.438 uptimeGcBeforeMs=591738 uptimeStartMs=591762 uptimeEndMs=696200 uptimeGcAfterMs=696218 gcCount=470 gcMillis=1346 bytesHeld=322391024 recall=0.98380 recallMin=0.60
+GEN g=6 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=6.634 mergeSeconds=104.160 uptimeGcBeforeMs=705757 uptimeStartMs=705778 uptimeEndMs=809938 uptimeGcAfterMs=809959 gcCount=470 gcMillis=1355 bytesHeld=322388672 recall=0.98290 recallMin=0.50
+GEN g=7 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.943 mergeSeconds=104.614 uptimeGcBeforeMs=818760 uptimeStartMs=818775 uptimeEndMs=923388 uptimeGcAfterMs=923404 gcCount=470 gcMillis=1330 bytesHeld=322387832 recall=0.98510 recallMin=0.50
+GEN g=8 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.722 mergeSeconds=104.446 uptimeGcBeforeMs=931986 uptimeStartMs=932005 uptimeEndMs=1036451 uptimeGcAfterMs=1036468 gcCount=470 gcMillis=1374 bytesHeld=322387820 recall=0.98580 recallMin=0.70
+GEN g=9 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.747 mergeSeconds=104.048 uptimeGcBeforeMs=1045105 uptimeStartMs=1045128 uptimeEndMs=1149176 uptimeGcAfterMs=1149195 gcCount=469 gcMillis=1299 bytesHeld=322389536 recall=0.98560 recallMin=0.50
+GEN g=10 deleted=10000 added=10000 live=100000 rowsBefore=110000 built=100000 sealSeconds=5.752 mergeSeconds=104.162 uptimeGcBeforeMs=1157803 uptimeStartMs=1157824 uptimeEndMs=1261986 uptimeGcAfterMs=1262008 gcCount=469 gcMillis=1333 bytesHeld=322389252 recall=0.98600 recallMin=0.50
+TRUTH-CHECK mismatchedQueries=0 rescans=0 queries=1000
+SEARCH-FINAL k=10 ef=100 live=100000 segments=1 recall=0.98600 p50us=812.0 p99us=992.5 meanUs=793.3 samples=5000
+MEMORY end rssPeakMB=6971
+GEN-SUMMARY status=OK failures=0 wallSeconds=1289.7
+GEN-END

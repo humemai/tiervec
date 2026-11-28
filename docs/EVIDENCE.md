@@ -12,6 +12,17 @@ A study is listed when its files are in the repository.
 |---|---|---|
 | [#106](https://github.com/humemai/tiervec/issues/106), generated data | clustered Gaussian, 768 dimensions, 100,000 and 1,000,000 vectors | [`results/106/synthetic/`](../results/106/synthetic) |
 | [#106](https://github.com/humemai/tiervec/issues/106), real embeddings | DBpedia entities, OpenAI embeddings cut to 768 dimensions, 100,000 and 999,000 vectors | [`results/106/real/`](../results/106/real) |
+| [#16](https://github.com/humemai/tiervec/issues/16), merge by insertion | the same real embeddings, 100,000 base rows and 10 generations of writes | [`results/16/`](../results/16) |
+
+## #16, merge by insertion
+
+| Field | Content |
+|---|---|
+| Question | Can `MergeMode.INSERT` replace `MergeMode.REBUILD` as the default? |
+| Claims | At 100,000 base rows, `INSERT` misses the search latency bound in both cells with deletes, so `REBUILD` stays the default. Its recall stayed within the bound in all four cells, and its merges took much less time with 10% added per generation. The figures are in [BENCHMARKS.md](BENCHMARKS.md#the-study-at-100000-rows). |
+| Does not claim | Nothing about 999,000 rows (that stage did not run), longer churn than 10 generations, other `alpha` values, more than one search thread, or other hardware. |
+| Pin | Commit [`96f56d9`](https://github.com/humemai/tiervec/commit/96f56d9c08a6c6e3c92446ca2e28e4f35123f1ce), JDK 25. The [rules, pins, and checksums](https://github.com/humemai/tiervec/issues/16#issuecomment-7211257104) were written before the first run. |
+| Command and tables | [`results/16/README.md`](../results/16/README.md). The tables come from `report.py` in that folder, not from `evidence_tables.py`. |
 
 ## #106, generated data
 

@@ -1,0 +1,24 @@
+[4ms][info][gc] Using G1
+[5734ms][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 549M->335M(6144M) 39.761ms
+[72850ms][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 1103M->679M(6144M) 20.920ms
+[107105ms][info][gc] GC(2) Pause Full (System.gc()) 1179M->324M(6144M) 26.401ms
+[116779ms][info][gc] GC(3) Pause Full (System.gc()) 1093M->291M(6144M) 21.026ms
+[118166ms][info][gc] GC(4) Pause Full (System.gc()) 365M->297M(6144M) 18.295ms
+[129280ms][info][gc] GC(5) Pause Full (System.gc()) 1001M->268M(6144M) 17.225ms
+[130528ms][info][gc] GC(6) Pause Full (System.gc()) 350M->273M(6144M) 16.344ms
+[140833ms][info][gc] GC(7) Pause Full (System.gc()) 918M->248M(6144M) 22.446ms
+[142001ms][info][gc] GC(8) Pause Full (System.gc()) 310M->251M(6144M) 20.429ms
+[151584ms][info][gc] GC(9) Pause Full (System.gc()) 844M->227M(6144M) 20.243ms
+[152735ms][info][gc] GC(10) Pause Full (System.gc()) 289M->231M(6144M) 23.278ms
+[161499ms][info][gc] GC(11) Pause Full (System.gc()) 768M->207M(6144M) 20.333ms
+[162715ms][info][gc] GC(12) Pause Full (System.gc()) 269M->219M(6144M) 24.129ms
+[170910ms][info][gc] GC(13) Pause Full (System.gc()) 712M->191M(6144M) 18.400ms
+[172113ms][info][gc] GC(14) Pause Full (System.gc()) 253M->194M(6144M) 19.820ms
+[179618ms][info][gc] GC(15) Pause Full (System.gc()) 648M->173M(6144M) 16.742ms
+[180802ms][info][gc] GC(16) Pause Full (System.gc()) 235M->178M(6144M) 21.739ms
+[188029ms][info][gc] GC(17) Pause Full (System.gc()) 597M->162M(6144M) 14.864ms
+[189101ms][info][gc] GC(18) Pause Full (System.gc()) 224M->166M(6144M) 15.866ms
+[195247ms][info][gc] GC(19) Pause Full (System.gc()) 554M->150M(6144M) 15.589ms
+[196292ms][info][gc] GC(20) Pause Full (System.gc()) 210M->153M(6144M) 18.218ms
+[202041ms][info][gc] GC(21) Pause Full (System.gc()) 515M->141M(6144M) 16.654ms
+[211868ms][info][gc] GC(22) Pause Full (System.gc()) 177M->141M(6144M) 16.513ms

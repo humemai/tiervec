@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last five read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last six read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -67,6 +67,7 @@ on:
           - filtered-pick
           - filtered-budget
           - filtered-deleted
+          - filtered-range
           - connectivity
 
 permissions:
@@ -297,4 +298,75 @@ jobs:
             target/connectivity/out/result.txt
             target/connectivity/out/trace.tsv
             target/connectivity/out/summary.md
+          if-no-files-found: ignore
+
+  # The filter range screen ("The filter range screen", idea S19, issue #12): gh workflow run screen.yml --ref <branch> -f program=filtered-range
+  # One job per data set and seed, each at 10,000 and 100,000 rows. The data sets are downloaded and prepared in the job (nothing is cached);
+  # the DBpedia shards are pinned to one revision of the data set. The result files are the artifacts "filtered-range-results-<data>-seed-<seed>".
+  filtered-range:
+    name: filter range screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    if: ${{ inputs.program == 'filtered-range' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        data: [sift128, dbpedia768, dbpedia1536]
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filter-range/src
+          mkdir -p target/filter-range/classes
+          find target/filter-range/src src/bench/java -name '*.java' > target/filter-range/sources.txt
+          javac -d target/filter-range/classes --add-modules jdk.incubator.vector @target/filter-range/sources.txt
+      - name: Get and prepare the data
+        env:
+          DATA: ${{ matrix.data }}
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          mkdir -p target/filter-range/dl
+          if [ "$DATA" = sift128 ]; then
+            curl -sSfL --retry 3 -o target/filter-range/dl/sift.hdf5 https://ann-benchmarks.com/sift-128-euclidean.hdf5
+            uv run --python 3.12 scripts/prep_ann_hdf5.py target/filter-range/dl/sift.hdf5 target/filter-range/data/sift
+          else
+            base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+            for shard in 00000 00001 00002; do
+              curl -sSfL --retry 3 -o "target/filter-range/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+            done
+            uv run --python 3.12 scripts/prep_real_dataset.py target/filter-range/dl target/filter-range/data/dbpedia --limit 101000
+          fi
+          mkdir -p target/filter-range/out
+          sha256sum target/filter-range/data/*/vectors.f32 target/filter-range/data/*/queries.f32 | tee target/filter-range/out/data.sha256
+      - name: Run the filter range screen
+        env:
+          DATA: ${{ matrix.data }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          case "$DATA" in
+            sift128) args=(--data target/filter-range/data/sift) ;;
+            dbpedia768) args=(--data target/filter-range/data/dbpedia --dim 768) ;;
+            *) args=(--data target/filter-range/data/dbpedia) ;;
+          esac
+          for rows in 10000 100000; do
+            java -Xmx10g --add-modules jdk.incubator.vector -cp target/filter-range/classes ai.humem.tiervec.FilterRange \
+              "${args[@]}" --seed "$SEED" --rows "$rows" --out "target/filter-range/out/$rows"
+          done
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+          path: target/filter-range/out
           if-no-files-found: ignore

@@ -122,22 +122,13 @@ interface MemoryArm extends AutoCloseable {
                     refuse(settings, List.of());
                     yield new Exact(dim);
                 }
-                case "tier" -> {
-                    // reachable is a knob of the open index and not part of its configuration (idea S12)
-                    Map<String, String> rest = new LinkedHashMap<>(settings);
-                    boolean reachable = reachable(rest.remove("reachable"));
-                    Tier tier = new Tier(dim, tierConfig(rest));
-                    tier.index.keepGraphsReachable(reachable);
-                    yield tier;
-                }
+                case "tier" -> new Tier(dim, tierConfig(settings));
                 case "graph" -> {
-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt", "reachable"));
+                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
                     GraphIndex.Params p = graphParams();
                     double at = Double.parseDouble(value("consolidateAt", 0.2));
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
-                    Graph graph = new Graph(dim, p, at);
-                    graph.index.keepReachable(reachable(settings.get("reachable")));
-                    yield graph;
+                    yield new Graph(dim, p, at);
                 }
                 case "rebuild" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8"));
@@ -168,11 +159,6 @@ interface MemoryArm extends AutoCloseable {
             if (!sq8.equals("true") && !sq8.equals("false")) throw new IllegalArgumentException("graph.sq8 must be true or false");
             return new GraphIndex.Params(Integer.parseInt(value("graph.M", d.M())), Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
                     Integer.parseInt(value("graph.efSearch", d.efSearch())), Float.parseFloat(value("graph.alpha", d.alpha())), sq8.equals("true"), d.seed());
-        }
-
-        private static boolean reachable(String value) {
-            if (value != null && !value.equals("true") && !value.equals("false")) throw new IllegalArgumentException("reachable must be true or false");
-            return "true".equals(value);
         }
 
         private String value(String key, Object otherwise) { return settings.getOrDefault(key, String.valueOf(otherwise)); }

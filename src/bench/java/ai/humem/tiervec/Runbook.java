@@ -112,6 +112,15 @@ final class Runbook {
     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
     static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
 
+    /** research only (S18): {@code n} new rows of one cluster of the first collection, drawn from a random stream of their own */
+    static float[][] queriesOf(Params p, int cluster, int n, long seed) {
+        Generator g = new Generator(p, 0);
+        g.r = new SplittableRandom(seed);
+        float[][] all = new float[n][];
+        for (int i = 0; i < n; i++) all[i] = g.draw(cluster);
+        return all;
+    }
+
     // ---- the file ----
 
     /** writes the runbook and returns the SHA-256 of the file */
@@ -244,7 +253,7 @@ final class Runbook {
 
     private static final class Generator {
         private final Params p;
-        private final SplittableRandom r;
+        private SplittableRandom r;
         private final float[][] centres;
         /** the directions that the noise of the rows spans, or null when it spans every dimension */
         private final float[][] directions;

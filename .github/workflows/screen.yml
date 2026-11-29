@@ -68,6 +68,7 @@ on:
           - filtered-budget
           - filtered-deleted
           - connectivity
+          - filter-churn
 
 permissions:
   contents: read
@@ -297,4 +298,43 @@ jobs:
             target/connectivity/out/result.txt
             target/connectivity/out/trace.tsv
             target/connectivity/out/summary.md
+          if-no-files-found: ignore
+
+  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screen S18, research branch). One job per seed.
+  filter-churn:
+    name: filter churn, seed ${{ matrix.seed }} (JDK 25)
+    if: ${{ inputs.program == 'filter-churn' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Compile the benchmark with the library
+        run: |
+          mkdir -p target/filter-churn/classes
+          find src/main/java src/bench/java -name '*.java' > target/filter-churn/sources.txt
+          javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
+      - name: Run the screen
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.FilterChurn \
+            --seed "$SEED" --out target/filter-churn/out
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: filter-churn-results-seed-${{ matrix.seed }}
+          path: |
+            target/filter-churn/out/result.txt
+            target/filter-churn/out/s18.tsv
           if-no-files-found: ignore

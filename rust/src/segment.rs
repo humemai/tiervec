@@ -1,0 +1,581 @@
+//! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap.
+//!
+//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: Java would throw out of a
+//! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use crate::crc32c::{Crc32c, crc32c};
+use crate::error::Error;
+use crate::graph::{self, Hit, Scratch, SearchParams};
+use crate::kernel::{Kernel, SumOrder};
+
+const MAGIC: &[u8; 8] = b"TVSEG001";
+const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
+const MAJOR: u16 = 1;
+const HEADER_BLOCK: u64 = 4096;
+const HEADER_LEN: u32 = 52;
+const LOCATOR_LEN: u64 = 32;
+const ENDIAN_PROBE: u32 = 0x0102_0304;
+const META_LEN: u64 = 64;
+const ENTRY_LEN: u64 = 40;
+const MAX_FOOTER: u64 = 1 << 20;
+const MAX_ELEMENTS: u64 = i32::MAX as u64 - 8;
+
+const IDS: u16 = 1;
+const VERS: u16 = 2;
+const BYID: u16 = 3;
+const VEC: u16 = 4;
+const LEVEL: u16 = 5;
+const L0_OFF: u16 = 6;
+const L0_EDGES: u16 = 7;
+const UP_IDX: u16 = 8;
+const UP_OFF: u16 = 9;
+const UP_EDGES: u16 = 10;
+const SQ8_CODES: u16 = 11;
+const SQ8_PARAMS: u16 = 12;
+const REQUIRED: [u16; 9] = [
+    IDS, BYID, VEC, LEVEL, L0_OFF, L0_EDGES, UP_IDX, UP_OFF, UP_EDGES,
+];
+
+fn section_name(id: u16) -> String {
+    const NAMES: [&str; 12] = [
+        "IDS",
+        "VERS",
+        "BYID",
+        "VEC",
+        "LEVEL",
+        "L0_OFF",
+        "L0_EDGES",
+        "UP_IDX",
+        "UP_OFF",
+        "UP_EDGES",
+        "SQ8_CODES",
+        "SQ8_PARAMS",
+    ];
+    match NAMES.get(usize::from(id).wrapping_sub(1)) {
+        Some(name) => (*name).to_string(),
+        None => format!("UNKNOWN_{id}"),
+    }
+}
+
+/// The element width of a known section.
+fn width_of(id: u16) -> Option<u32> {
+    match id {
+        IDS | VERS => Some(8),
+        BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS => Some(4),
+        LEVEL | SQ8_CODES => Some(1),
+        _ => None,
+    }
+}
+
+/// The similarity of an index. A score is higher for a better match under every metric.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    /// the cosine of the angle between two vectors
+    Cosine,
+    /// the dot product
+    Dot,
+    /// the Euclidean distance; the score is the negative squared distance
+    L2,
+}
+
+impl Metric {
+    pub(crate) fn of_code(code: u8) -> Result<Metric, Error> {
+        match code {
+            0 => Ok(Metric::Cosine),
+            1 => Ok(Metric::Dot),
+            2 => Ok(Metric::L2),
+            _ => Err(Error::Unsupported(format!("unknown metric code {code}"))),
+        }
+    }
+}
+
+/// One entry of the section table.
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub id: u16,
+    pub flags: u16,
+    pub width: u32,
+    pub count: u64,
+    pub offset: u64,
+    pub length: u64,
+    pub crc: u32,
+}
+
+/// What the header, the footer, and the locator of a segment file say.
+#[derive(Clone, Debug)]
+pub struct SegmentInfo {
+    pub major: u16,
+    pub minor: u16,
+    pub dim: usize,
+    pub metric: Metric,
+    /// number of rows
+    pub n: usize,
+    pub file_length: u64,
+    pub header_crc: u32,
+    pub ver_min: i64,
+    pub ver_max: i64,
+    pub m: u32,
+    pub ef_construction: u32,
+    /// a default for searches that the writer recorded; the searches of this crate take `ef` from the caller
+    pub ef_search: u32,
+    pub alpha: f32,
+    pub seed: i64,
+    /// the graph walks the SQ8 codes
+    pub sq8: bool,
+    pub entry_row: usize,
+    pub max_level: usize,
+    pub sections: Vec<Section>,
+}
+
+impl SegmentInfo {
+    pub fn section(&self, id: u16) -> Option<&Section> {
+        self.sections.iter().find(|s| s.id == id)
+    }
+
+    /// Reads the header block, the locator, and the footer only: the same work for a file of any size.
+    pub fn inspect(path: impl AsRef<Path>) -> Result<SegmentInfo, Error> {
+        let path = path.as_ref();
+        let mut file = File::open(path).map_err(Error::io(path))?;
+        inspect(&mut file, path)
+    }
+}
+
+fn le_u16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+pub(crate) fn le_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+pub(crate) fn le_u64(b: &[u8], at: usize) -> u64 {
+    u64::from(le_u32(b, at)) | u64::from(le_u32(b, at + 4)) << 32
+}
+
+fn read_at(file: &mut File, path: &Path, at: u64, len: usize) -> Result<Vec<u8>, Error> {
+    let mut buf = vec![0; len];
+    file.seek(SeekFrom::Start(at)).map_err(Error::io(path))?;
+    file.read_exact(&mut buf).map_err(Error::io(path))?;
+    Ok(buf)
+}
+
+fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
+    let size = file.metadata().map_err(Error::io(path))?.len();
+    let short = || {
+        Error::corrupt(
+            "HEADER",
+            format!("file too short for a segment ({size} bytes)"),
+        )
+    };
+    if size < 8 {
+        return Err(short());
+    }
+    let h = read_at(file, path, 0, size.min(HEADER_BLOCK) as usize)?;
+    if &h[..8] != MAGIC {
+        return Err(Error::corrupt(
+            "HEADER",
+            format!("bad magic in {}", path.display()),
+        ));
+    }
+    if size < HEADER_BLOCK + LOCATOR_LEN {
+        return Err(short());
+    }
+
+    // the CRC of the header is checked before its version is believed: a damaged version field is damage, not a newer format
+    let major = le_u16(&h, 8);
+    let minor = le_u16(&h, 10);
+    if le_u32(&h, 16) == ENDIAN_PROBE.swap_bytes() {
+        return Err(Error::Unsupported(format!(
+            "segment format major version {major} is not supported: the header is big-endian"
+        )));
+    }
+    let header_len = le_u32(&h, 12);
+    if header_len < HEADER_LEN || u64::from(header_len) > HEADER_BLOCK {
+        return Err(Error::corrupt(
+            "HEADER",
+            format!("bad header length {header_len}"),
+        ));
+    }
+    let hl = header_len as usize;
+    let header_crc = le_u32(&h, hl - 4);
+    if crc32c(&h[..hl - 4]) != header_crc {
+        return Err(Error::corrupt("HEADER", "CRC32C mismatch"));
+    }
+    if !(1..=MAJOR).contains(&major) {
+        return Err(Error::Unsupported(format!(
+            "segment format major version {major} is not supported (this reader supports {MAJOR})"
+        )));
+    }
+    if le_u32(&h, 16) != ENDIAN_PROBE {
+        return Err(Error::Unsupported(
+            "the byte-order probe does not read back as little-endian".to_string(),
+        ));
+    }
+    let dim = u64::from(le_u32(&h, 24));
+    let stride = u64::from(le_u32(&h, 28));
+    let n = le_u64(&h, 32);
+    if !(1..=1 << 20).contains(&dim) {
+        return Err(Error::corrupt("HEADER", format!("bad dimension {dim}")));
+    }
+    if stride != dim {
+        return Err(Error::Unsupported(format!(
+            "row stride {stride} differs from the dimension {dim}"
+        )));
+    }
+    if n.checked_mul(dim).is_none_or(|v| v > MAX_ELEMENTS) {
+        return Err(Error::Unsupported(format!("row count {n} is too large")));
+    }
+    let metric = Metric::of_code(h[40])?;
+    if h[41] != 8 {
+        return Err(Error::Unsupported(format!(
+            "id width {} is not supported",
+            h[41]
+        )));
+    }
+    if h[42] != 0 {
+        return Err(Error::Unsupported(format!(
+            "layer 0 layout {} is not supported",
+            h[42]
+        )));
+    }
+    let align = u64::from(le_u32(&h, 44));
+    if !(8..=1 << 30).contains(&align) || !align.is_power_of_two() {
+        return Err(Error::corrupt(
+            "HEADER",
+            format!("bad section alignment {align}"),
+        ));
+    }
+
+    let l = read_at(file, path, size - LOCATOR_LEN, LOCATOR_LEN as usize)?;
+    if &l[..8] != LOCATOR_MAGIC {
+        return Err(Error::corrupt(
+            "LOCATOR",
+            "locator not found at the end of the file (truncated, or bytes appended)",
+        ));
+    }
+    let footer_off = le_u64(&l, 8);
+    let footer_len = u64::from(le_u32(&l, 16));
+    let footer_crc = le_u32(&l, 20);
+    let file_len = le_u64(&l, 24);
+    if file_len != size {
+        return Err(Error::corrupt(
+            "LOCATOR",
+            format!("the locator says {file_len} bytes, the file has {size}"),
+        ));
+    }
+    if footer_off < HEADER_BLOCK
+        || !(META_LEN..=MAX_FOOTER).contains(&footer_len)
+        || footer_off.checked_add(footer_len + LOCATOR_LEN) != Some(size)
+    {
+        return Err(Error::corrupt(
+            "LOCATOR",
+            "the footer position does not fit the file",
+        ));
+    }
+
+    let f = read_at(file, path, footer_off, footer_len as usize)?;
+    if crc32c(&f) != footer_crc {
+        return Err(Error::corrupt("FOOTER", "CRC32C mismatch"));
+    }
+    let entry_row = le_u32(&f, 0) as i32;
+    let max_level = le_u32(&f, 4) as i32;
+    let count = u64::from(le_u32(&f, 52));
+    let entries_off = u64::from(le_u32(&f, 56));
+    if entries_off < META_LEN || count > 4096 || entries_off + count * ENTRY_LEN > footer_len {
+        return Err(Error::corrupt("FOOTER", "bad section table"));
+    }
+    if n > 0 && (entry_row < 0 || entry_row as u64 >= n || !(0..=127).contains(&max_level)) {
+        return Err(Error::corrupt("FOOTER", "bad entry row or top level"));
+    }
+
+    let mut sections: Vec<Section> = Vec::new();
+    let mut previous_end = HEADER_BLOCK;
+    for i in 0..count {
+        let at = (entries_off + i * ENTRY_LEN) as usize;
+        let s = Section {
+            id: le_u16(&f, at),
+            flags: le_u16(&f, at + 2),
+            width: le_u32(&f, at + 4),
+            count: le_u64(&f, at + 8),
+            offset: le_u64(&f, at + 16),
+            length: le_u64(&f, at + 24),
+            crc: le_u32(&f, at + 32),
+        };
+        let name = section_name(s.id);
+        let fits = s.offset >= previous_end
+            && s.offset.is_multiple_of(align)
+            && s.offset
+                .checked_add(s.length)
+                .is_some_and(|end| end <= footer_off)
+            && (1..=8).contains(&s.width)
+            && s.count.checked_mul(u64::from(s.width)) == Some(s.length);
+        if !fits {
+            return Err(Error::corrupt(
+                &name,
+                format!(
+                    "bad section table entry (offset {}, length {})",
+                    s.offset, s.length
+                ),
+            ));
+        }
+        previous_end = s.offset + s.length;
+        match width_of(s.id) {
+            // a section this reader does not know: ignored unless the writer marked it required
+            None if s.flags & 1 != 0 => {
+                return Err(Error::Unsupported(format!(
+                    "the file has a required section {name} that this reader does not know"
+                )));
+            }
+            None => {}
+            Some(width) => {
+                if s.width != width {
+                    return Err(Error::corrupt(
+                        &name,
+                        format!("element width {}, expected {width}", s.width),
+                    ));
+                }
+                let expected = match s.id {
+                    IDS | VERS | BYID | LEVEL | UP_IDX => Some(n),
+                    VEC | SQ8_CODES => Some(n * dim),
+                    L0_OFF => Some(n + 1),
+                    SQ8_PARAMS => Some(3 * n),
+                    _ => None,
+                };
+                if expected.is_some_and(|e| e != s.count) {
+                    return Err(Error::corrupt(&name, format!("element count {}", s.count)));
+                }
+                if s.count > MAX_ELEMENTS {
+                    return Err(Error::Unsupported(format!("section {name} is too large")));
+                }
+            }
+        }
+        if sections.iter().any(|o| o.id == s.id) {
+            return Err(Error::corrupt(&name, "section listed twice"));
+        }
+        sections.push(s);
+    }
+    let has = |id: u16| sections.iter().any(|s| s.id == id);
+    if let Some(&missing) = REQUIRED.iter().find(|&&id| !has(id)) {
+        return Err(Error::corrupt(
+            &section_name(missing),
+            "required section is missing",
+        ));
+    }
+    if has(SQ8_CODES) != has(SQ8_PARAMS) {
+        return Err(Error::corrupt(
+            "SQ8_PARAMS",
+            "SQ8 codes and SQ8 parameters must both be present or both absent",
+        ));
+    }
+    Ok(SegmentInfo {
+        major,
+        minor,
+        dim: dim as usize,
+        metric,
+        n: n as usize,
+        file_length: size,
+        header_crc,
+        m: le_u32(&f, 8),
+        ef_construction: le_u32(&f, 12),
+        ef_search: le_u32(&f, 16),
+        alpha: f32::from_bits(le_u32(&f, 20)),
+        seed: le_u64(&f, 24) as i64,
+        ver_min: le_u64(&f, 32) as i64,
+        ver_max: le_u64(&f, 40) as i64,
+        sq8: le_u32(&f, 48) & 1 != 0,
+        entry_row: entry_row.max(0) as usize,
+        max_level: max_level.max(0) as usize,
+        sections,
+    })
+}
+
+/// Reads a section into a typed array, a chunk at a time, and compares its CRC32C.
+fn read_array<T, const W: usize>(
+    file: &mut File,
+    path: &Path,
+    s: &Section,
+    from: fn([u8; W]) -> T,
+) -> Result<Vec<T>, Error> {
+    let mut out = Vec::with_capacity(s.count as usize);
+    let mut crc = Crc32c::new();
+    let mut chunk = vec![0u8; 1 << 20];
+    let mut left = s.length as usize;
+    file.seek(SeekFrom::Start(s.offset))
+        .map_err(Error::io(path))?;
+    while left > 0 {
+        let len = left.min(chunk.len());
+        file.read_exact(&mut chunk[..len])
+            .map_err(Error::io(path))?;
+        crc.update(&chunk[..len]);
+        out.extend(chunk[..len].as_chunks::<W>().0.iter().map(|&b| from(b)));
+        left -= len;
+    }
+    if crc.value() != s.crc {
+        return Err(Error::corrupt(&section_name(s.id), "CRC32C mismatch"));
+    }
+    Ok(out)
+}
+
+pub(crate) struct Sq8 {
+    pub(crate) codes: Vec<i8>,
+    pub(crate) base: Vec<f32>,
+    pub(crate) delta: Vec<f32>,
+    pub(crate) norm: Vec<f32>,
+}
+
+/// One sealed graph, read from a segment file. Immutable.
+pub struct Segment {
+    pub(crate) info: SegmentInfo,
+    pub(crate) kernel: Kernel,
+    pub(crate) ids: Vec<i64>,
+    /// the version of each row; a graph that was written alone has none
+    pub(crate) versions: Option<Vec<i64>>,
+    /// the rows in increasing id order
+    pub(crate) by_id: Vec<u32>,
+    pub(crate) vectors: Vec<f32>,
+    pub(crate) off0: Vec<u32>,
+    pub(crate) edges0: Vec<u32>,
+    pub(crate) up_idx: Vec<i32>,
+    pub(crate) up_off: Vec<u32>,
+    pub(crate) up_edges: Vec<u32>,
+    pub(crate) sq8: Option<Sq8>,
+}
+
+/// Row numbers or offsets as unsigned values, refused when one is not below `limit` (a negative number is above any limit).
+fn below(values: Vec<u32>, limit: usize, name: &str) -> Result<Vec<u32>, Error> {
+    match values.iter().find(|&&v| v as usize >= limit) {
+        Some(&v) => Err(Error::corrupt(
+            name,
+            format!("value {} out of range", v as i32),
+        )),
+        None => Ok(values),
+    }
+}
+
+impl Segment {
+    /// Loads a segment file with the summation order of a default JVM on this CPU.
+    pub fn load(path: impl AsRef<Path>) -> Result<Segment, Error> {
+        Segment::load_with(path, SumOrder::jvm_default())
+    }
+
+    /// Loads a segment file whose searches add in the given order.
+    pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
+        let path = path.as_ref();
+        let mut file = File::open(path).map_err(Error::io(path))?;
+        let info = inspect(&mut file, path)?;
+        let (n, dim) = (info.n, info.dim);
+        let table = info.sections.clone();
+        let section = |id: u16| table.iter().find(|s| s.id == id);
+        // `inspect` has checked that every required section is there
+        let need = |id: u16| {
+            section(id)
+                .ok_or_else(|| Error::corrupt(&section_name(id), "required section is missing"))
+        };
+        let f = &mut file;
+        let ids = read_array(f, path, need(IDS)?, i64::from_le_bytes)?;
+        let versions = section(VERS)
+            .map(|s| read_array(f, path, s, i64::from_le_bytes))
+            .transpose()?;
+        let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
+        let vectors = read_array(f, path, need(VEC)?, f32::from_le_bytes)?;
+        read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?; // checked; a search does not read the levels
+        let off0 = read_array(f, path, need(L0_OFF)?, u32::from_le_bytes)?;
+        let edges0 = read_array(f, path, need(L0_EDGES)?, u32::from_le_bytes)?;
+        let up_idx = read_array(f, path, need(UP_IDX)?, i32::from_le_bytes)?;
+        let up_off = read_array(f, path, need(UP_OFF)?, u32::from_le_bytes)?;
+        let up_edges = read_array(f, path, need(UP_EDGES)?, u32::from_le_bytes)?;
+        let sq8 = match (section(SQ8_CODES), section(SQ8_PARAMS)) {
+            (Some(codes), Some(params)) => {
+                let codes = read_array(f, path, codes, i8::from_le_bytes)?;
+                let mut base = read_array(f, path, params, f32::from_le_bytes)?;
+                let mut delta = base.split_off(n);
+                let norm = delta.split_off(n);
+                Some(Sq8 {
+                    codes,
+                    base,
+                    delta,
+                    norm,
+                })
+            }
+            _ => None,
+        };
+
+        if off0[0] != 0 || off0[n] as usize != edges0.len() {
+            return Err(Error::corrupt(
+                "L0_OFF",
+                "layer 0 offsets disagree with the edge count",
+            ));
+        }
+        let off0 = below(off0, edges0.len() + 1, "L0_OFF")?;
+        let by_id = below(by_id, n, "BYID")?;
+        if by_id
+            .windows(2)
+            .any(|w| ids[w[1] as usize] <= ids[w[0] as usize])
+        {
+            return Err(Error::corrupt(
+                "BYID",
+                "rows are not in strictly increasing id order",
+            ));
+        }
+        let edges0 = below(edges0, n, "L0_EDGES")?;
+        if up_idx.iter().any(|&b| b >= 0 && b as usize >= up_off.len()) {
+            return Err(Error::corrupt("UP_IDX", "index out of range"));
+        }
+        let up_off = below(up_off, up_edges.len() + 1, "UP_OFF")?;
+        let up_edges = below(up_edges, n, "UP_EDGES")?;
+        debug_assert_eq!(vectors.len(), n * dim);
+        Ok(Segment {
+            info,
+            kernel: Kernel::of(order),
+            ids,
+            versions,
+            by_id,
+            vectors,
+            off0,
+            edges0,
+            up_idx,
+            up_off,
+            up_edges,
+            sq8,
+        })
+    }
+
+    pub fn info(&self) -> &SegmentInfo {
+        &self.info
+    }
+
+    pub(crate) fn row_vector(&self, row: usize) -> &[f32] {
+        &self.vectors[row * self.info.dim..(row + 1) * self.info.dim]
+    }
+
+    /// the row of an id
+    pub(crate) fn row_of(&self, id: i64) -> Option<usize> {
+        let at = self
+            .by_id
+            .binary_search_by_key(&id, |&row| self.ids[row as usize])
+            .ok()?;
+        Some(self.by_id[at] as usize)
+    }
+
+    /// Searches this graph alone, as `SealedGraph.search` of Java does. Best hit first.
+    pub fn search(
+        &self,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Vec<Hit>, Error> {
+        params.check(query, self.info.dim)?;
+        Ok(graph::search(
+            self,
+            query,
+            params,
+            params.ef.max(params.k),
+            None,
+            scratch,
+        ))
+    }
+}

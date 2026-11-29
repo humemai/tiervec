@@ -1,0 +1,15 @@
+[package]
+name = "tiervec"
+version = "0.0.0"
+description = "Pilot: read and search the sealed segments that the Java library tiervec writes"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/humemai/tiervec"
+# The pilot is not published (issue #71).
+publish = false
+
+[dependencies]
+
+[profile.release]
+debug = "line-tables-only"

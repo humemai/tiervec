@@ -72,6 +72,7 @@ The checks of an ordinary pull request should end in about 10 minutes, counted f
 | --- | --- |
 | Every pull request | The documentation build and the workflow check. The fast tests (x86-64 Linux on JDK 21 and 25, Windows x64) without the tests tagged `postmerge`, and the benchmark smoke, each when the pull request changes a file it reads (below). The Maven Central dry run and the measurement workflows start only when the files they cover change. |
 | A pull request that changes `src/smoke`, `META-INF/native-image`, `Kern.java`, `Kernels.java`, `NKernels.java` or `native-image.yml` | The same, and the native image jobs. |
+| A pull request or a push to `main` that changes `rust/`, `src/main`, `pom.xml` or `rust.yml` | The same, and the Rust jobs on x86-64 and arm64 Linux: format, lints, the tests of the crate, and the [test in which Java writes and Rust reads](rust/README.md#test). |
 | A pull request from a `release/` branch | The same with all fast tests, and the fast tests on arm64 Linux and arm64 macOS. |
 | A pull request with the label `ci:slow` | The same, the slow tests on JDK 21 and 25 (about 40 minutes each), and the two slow crash tests on Windows x64. |
 | A push to `main` | The documentation build and the workflow check. Every job of `ci.yml` (all fast tests, the arm64 fast tests, the benchmark smoke), unless the push changes only text or the results of past runs. The slow tests when it changes `src/main`, `src/test`, `pom.xml` or `slow-tests.yml`. The native image jobs when it changes `src/main`, `src/smoke` or their workflow file. |
@@ -79,7 +80,7 @@ The checks of an ordinary pull request should end in about 10 minutes, counted f
 
 The organization can run a limited number of jobs at once, so a job runs only when it can say something new ([#205](https://github.com/humemai/tiervec/issues/205)). On a pull request the job `changed files` of `ci.yml` decides:
 
-- Neither the fast tests nor the benchmark smoke read text (`docs/`, `docs-site/`, the Markdown files in the root), `research/`, `results/`, `src/smoke/`, or the other workflows. The one exception is `docs/API.md`, which a fast test reads.
+- Neither the fast tests nor the benchmark smoke read text (`docs/`, `docs-site/`, the Markdown files in the root), `research/`, `results/`, `rust/`, `src/smoke/`, or the other workflows. The one exception is `docs/API.md`, which a fast test reads.
 - The benchmark smoke alone reads `src/bench/`, `scripts/` and `.github/scripts/`. The fast tests alone read `src/test/`.
 - Every other file, `src/main/`, `pom.xml` and `ci.yml` included, runs both. So does a pull request from a `release/` branch, and a failure of the job `changed files`.
 

@@ -2,6 +2,8 @@
 
 This page describes what the code writes and reads today (the first cut of [#9](https://github.com/humemai/tiervec/issues/9)). A tier is written to a directory with `TieredIndex.checkpoint(dir)` and read back with `TieredIndex.open(dir, config)`: its sealed segments, the rows that deletes and replaces have hidden, and the rows of its tail ([#158](https://github.com/humemai/tiervec/issues/158)). One sealed graph can also be written alone with `SealedGraph.serialize(file)` and read with `SealedGraph.load(file)`.
 
+A second reader, in Rust, is a pilot ([rust/README.md](../rust/README.md), [#71](https://github.com/humemai/tiervec/issues/71)). It reads segment files, manifests, and tombstone files, and refuses a directory with a tail. CI checks that it returns the same ids and scores as this library, so a change to the format changes both.
+
 The records of the host stay the source of truth. Everything in the directory is derived data that can be deleted and rebuilt with `TieredIndex.rebuildFrom`. When `open` cannot trust the directory, it throws, and the host rebuilds from its records.
 
 The claim the format makes: a process kill at any point of a publish leaves generation N or generation N+1 of the directory, plus files that the next open removes. The first publish into a directory is the exception: killed before its rename, it leaves no generation, and the next `checkpoint` removes its files. No claim is made about power loss (see "What a crash leaves behind").

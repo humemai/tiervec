@@ -1,0 +1,248 @@
+//! The sealed segments of an index directory, searched together as `TieredIndex` of Java searches them after `open`.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use crate::error::Error;
+use crate::graph::{self, Hit, Scratch, SearchParams};
+use crate::kernel::SumOrder;
+use crate::manifest::{self, segment_name};
+use crate::segment::{Metric, Segment};
+
+struct Part {
+    segment: Segment,
+    /// one bit per row, set for a hidden row
+    hidden: Vec<u64>,
+    hidden_rows: usize,
+}
+
+fn is_set(bits: &[u64], row: usize) -> bool {
+    bits[row >> 6] >> (row & 63) & 1 != 0
+}
+
+/// One generation of an index directory, read into memory. Immutable: it does not see what is written to the directory afterwards.
+pub struct SealedIndex {
+    dim: usize,
+    metric: Metric,
+    generation: i64,
+    /// oldest first, the order of the manifest
+    parts: Vec<Part>,
+}
+
+impl SealedIndex {
+    /// Opens the newest valid generation with the summation order of a default JVM on this CPU.
+    pub fn open(dir: impl AsRef<Path>) -> Result<SealedIndex, Error> {
+        SealedIndex::open_with(dir, SumOrder::jvm_default())
+    }
+
+    /// Opens the newest valid generation; searches add in the given order.
+    ///
+    /// Nothing in the directory is changed or deleted, and no lock is taken. A directory whose generation has a tail is refused
+    /// ([`Error::Unsupported`]): the rows of a tail are the newest copies of their ids, and this reader does not read them.
+    pub fn open_with(dir: impl AsRef<Path>, order: SumOrder) -> Result<SealedIndex, Error> {
+        let dir = dir.as_ref();
+        let (m, bitmaps) = manifest::read_latest(dir)?;
+        if m.tail_rows > 0 {
+            return Err(Error::Unsupported(format!(
+                "generation {} has a tail of {} rows, and this reader reads sealed segments only: seal the tail before the checkpoint",
+                m.generation, m.tail_rows
+            )));
+        }
+        let mut parts = Vec::with_capacity(m.entries.len());
+        for (e, hidden) in m.entries.iter().zip(bitmaps) {
+            let segment = Segment::load_with(dir.join(segment_name(e.segment_id)), order)?;
+            let info = segment.info();
+            if segment.versions.is_none() {
+                return Err(Error::corrupt(
+                    "VERS",
+                    format!("segment {} has no version section", e.segment_id),
+                ));
+            }
+            if info.n as u64 != e.n
+                || info.file_length != e.file_length
+                || info.header_crc != e.header_crc
+            {
+                return Err(Error::corrupt(
+                    "MANIFEST",
+                    format!(
+                        "segment {} changed since the manifest was read",
+                        e.segment_id
+                    ),
+                ));
+            }
+            if info.ver_max > m.version_counter {
+                return Err(Error::corrupt(
+                    "MANIFEST",
+                    "a segment holds a version above the counter of the manifest",
+                ));
+            }
+            let hidden_rows = hidden.iter().map(|w| w.count_ones() as usize).sum();
+            parts.push(Part {
+                segment,
+                hidden,
+                hidden_rows,
+            });
+        }
+        check_hidden(&parts)?;
+        Ok(SealedIndex {
+            dim: m.dim as usize,
+            metric: m.metric,
+            generation: m.generation,
+            parts,
+        })
+    }
+
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+
+    pub fn metric(&self) -> Metric {
+        self.metric
+    }
+
+    /// the generation of the manifest that was opened
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    pub fn segment_count(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// the rows that no delete or replace has hidden
+    pub fn len(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|p| p.segment.info().n - p.hidden_rows)
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The hits of all segments, merged: at most `k`, best first, one hit per id.
+    pub fn search(
+        &self,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Vec<Hit>, Error> {
+        params.check(query, self.dim)?;
+        if params.k == 0 {
+            return Ok(Vec::new());
+        }
+        let ef = params.ef.max(params.k);
+        let small = graph::small_by_hint(params.filter, ef);
+        let mut lists = Vec::with_capacity(self.parts.len());
+        for part in self.parts.iter().rev() {
+            // newest segment first; a segment whose rows are all hidden is not searched
+            if part.hidden_rows >= part.segment.info().n {
+                continue;
+            }
+            let hidden = (part.hidden_rows > 0).then_some(part.hidden.as_slice());
+            let hits = if small {
+                graph::scan(&part.segment, query, params, hidden, scratch)
+            } else {
+                graph::search(&part.segment, query, params, ef, hidden, scratch)
+            };
+            if !hits.is_empty() {
+                lists.push(hits);
+            }
+        }
+        Ok(merge(lists, params.k))
+    }
+}
+
+/// `Float.compare` of Java: -0.0 is below 0.0, and every NaN is above everything.
+fn java_order(a: f32, b: f32) -> Ordering {
+    let canonical = |x: f32| {
+        if x.is_nan() {
+            f32::from_bits(0x7FC0_0000)
+        } else {
+            x
+        }
+    };
+    canonical(a).total_cmp(&canonical(b))
+}
+
+/// The lists come newest segment first, each best first. The first copy of an id wins. One list alone keeps its order among equal scores;
+/// several are sorted by score, then by id.
+fn merge(mut lists: Vec<Vec<Hit>>, k: usize) -> Vec<Hit> {
+    if lists.len() <= 1 {
+        let mut only = lists.pop().unwrap_or_default();
+        only.truncate(k);
+        return only;
+    }
+    let mut seen = HashSet::new();
+    let mut all: Vec<Hit> = lists
+        .into_iter()
+        .flatten()
+        .filter(|h| seen.insert(h.id))
+        .collect();
+    all.sort_by(|a, b| java_order(b.score, a.score).then(a.id.cmp(&b.id)));
+    all.truncate(k);
+    all
+}
+
+/// A tier hides only older copies of an id: a row that is left visible is newer than every hidden row of its id. A tombstone file that
+/// says otherwise was not written by a tier and is refused.
+fn check_hidden(parts: &[Part]) -> Result<(), Error> {
+    // per id with a hidden row: the newest hidden version
+    let mut newest: HashMap<i64, i64> = HashMap::new();
+    for part in parts {
+        let Some(versions) = &part.segment.versions else {
+            continue;
+        };
+        for (row, (&id, &version)) in part.segment.ids.iter().zip(versions).enumerate() {
+            if is_set(&part.hidden, row) {
+                let v = newest.entry(id).or_insert(version);
+                *v = (*v).max(version);
+            }
+        }
+    }
+    for (&id, &hidden_version) in &newest {
+        for part in parts {
+            let Some(versions) = &part.segment.versions else {
+                continue;
+            };
+            if part
+                .segment
+                .row_of(id)
+                .is_some_and(|row| versions[row] <= hidden_version && !is_set(&part.hidden, row))
+            {
+                return Err(Error::corrupt(
+                    "TOMBSTONES",
+                    format!(
+                        "the tombstone file hides a newer copy of id {id} and leaves an older one visible"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_the_newest_copy_and_breaks_ties_by_id() {
+        let hit = |id, score| Hit { id, score };
+        let newer = vec![hit(7, 0.5), hit(3, 0.25)];
+        let older = vec![hit(3, 0.9), hit(-1, 0.5), hit(2, 0.0), hit(1, -0.0)];
+        let merged = merge(vec![newer, older], 10);
+        assert_eq!(
+            merged,
+            [
+                hit(-1, 0.5),
+                hit(7, 0.5),
+                hit(3, 0.25),
+                hit(2, 0.0),
+                hit(1, -0.0)
+            ]
+        );
+    }
+}

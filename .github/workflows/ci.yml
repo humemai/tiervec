@@ -24,6 +24,7 @@ on:
       - "!docs-site/**"
       - "!research/**"
       - "!results/**"
+      - "!rust/**"
       - "!mkdocs.yml"
       - "!*.md"
       - "!LICENSE"
@@ -81,6 +82,7 @@ jobs:
               .github/workflows/ci.yml) fast=true; bench=true ;;
               .github/workflows/*) ;; # another workflow
               src/smoke/*) ;; # native-image.yml
+              rust/*) ;; # rust.yml
               src/test/*) fast=true ;;
               src/bench/* | scripts/* | .github/scripts/*) bench=true ;;
               */*) fast=true; bench=true ;;

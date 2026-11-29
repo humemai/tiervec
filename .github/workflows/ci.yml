@@ -575,6 +575,16 @@ jobs:
           test "$(wc -l < target/filtered-walk/pick/filter.tsv)" -eq 109
           test "$(wc -l < target/filtered-walk/pick/pick.tsv)" -eq 37
           grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/pick/result.txt
+          # the budget scan screen (idea S15) at a smoke size: a header and 3 filters x 6 shares x 3 arms, and in every cell the shipped
+          # walk scans exactly the share of the queries whose walk of the rule before the budget stopped
+          timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterScreen \
+            --rows 10000 --dim 32 --queries 20 --shares 0.5,0.3,0.1,0.03,0.01,0.001 --arms walk-ef,walk,scanfirst \
+            --out target/filtered-walk/budget
+          b=target/filtered-walk/budget/filter.tsv
+          cat "$b"
+          test "$(wc -l < "$b")" -eq 55
+          grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/budget/result.txt
+          awk -F'\t' 'NR > 1 && $5 == "walk-ef" { past[$2 FS $3] = $11; n++ } NR > 1 && $5 == "walk" { if ($9 != past[$2 FS $3]) bad = 1; m++ } END { exit bad || n != 18 || m != 18 }' "$b"
           code=0
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterScreen \
             --rows 12000 --dim 32 --queries 1 --out target/filtered-walk/uncounted > target/filtered-walk/uncounted.log 2>&1 || code=$?

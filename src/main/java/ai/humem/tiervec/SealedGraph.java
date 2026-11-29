@@ -158,7 +158,8 @@ public final class SealedGraph implements VecIndex {
         }
         int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
         beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
-        if (filtered && s.exhausted && s.outCount < ef) return scanExact(s, k, allow, rows, poll);
+        // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
+        if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll);
         return collect(s, k, q8, poll);
     }
 

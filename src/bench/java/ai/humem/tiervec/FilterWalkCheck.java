@@ -85,6 +85,7 @@ public final class FilterWalkCheck {
         }
 
         plans(graph, data, queries, centres, members);
+        budget(graph, queries);
 
         // deleted rows are never returned
         for (int id = 0; id < ROWS; id += 3) graph.delete(id);
@@ -113,6 +114,27 @@ public final class FilterWalkCheck {
      * The plan per query of idea S13: only allowed ids, as many hits as there can be, the exact answer of a scan, a scan when few rows pass,
      * and the hits of the shipped walk when the walk is the plan.
      */
+    /**
+     * The budget scan of idea S15: where the budget does not stop the walk of the rule before ({@link FilterWalkEf}), the shipped search
+     * answers as that rule does, and where it stops it, the shipped search answers with the hits of the scan.
+     */
+    private static void budget(SealedGraph graph, float[][] queries) {
+        FilterWalkEf before = new FilterWalkEf(graph);
+        int past = 0, within = 0;
+        for (int every : new int[] {2, 50, 500}) {
+            LongPredicate filter = id -> id % every == 0;
+            for (int q = 0; q < queries.length; q++) {
+                FilterWalkEf.Result old = before.search(queries[q], K, filter, EF);
+                Hit[] want = old.pastBudget() ? graph.scan(queries[q], K, filter, null) : old.hits();
+                check(Arrays.equals(graph.search(queries[q], K, filter, EF, 0.0), want), "budget, one id in " + every + ", query " + q
+                        + (old.pastBudget() ? ": not the hits of the scan past the budget" : ": not the hits of before within the budget"));
+                if (old.pastBudget()) past++;
+                else within++;
+            }
+        }
+        check(past > 0 && within > 0, "budget: " + past + " walks past it and " + within + " within it, and both are needed");
+    }
+
     private static void plans(SealedGraph graph, float[][] data, float[][] queries, float[][] centres, int[][] members) {
         FilterPick pick = new FilterPick(graph, new FilterWalk(graph, FilterWalk.Rule.NAVIX));
         check(pick.search(queries[0], K, id -> false, EF).hits().length == 0, "pick: a filter that allows nothing returns nothing");

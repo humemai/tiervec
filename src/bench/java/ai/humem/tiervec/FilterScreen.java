@@ -24,13 +24,15 @@ import java.util.stream.IntStream;
  *
  * <p>Options, each with a value: {@code --seed}, {@code --rows}, {@code --dim}, {@code --clusters}, {@code --queries}, {@code --shares},
  * {@code --arms}, {@code --out}. The registered run of S7 and S8 uses the defaults, with the seeds 1, 2 and 3. The filter pick screen (idea
- * S13) runs the arms {@code pick} and {@code pick-current} of {@link FilterPick} on a smaller graph, and also writes {@code pick.tsv}.
+ * S13) runs the arms {@code pick} and {@code pick-current} of {@link FilterPick} on a smaller graph, and also writes {@code pick.tsv}. The
+ * budget scan screen (idea S15, issue #209) runs the arm {@code walk-ef} of {@link FilterWalkEf} beside the shipped walk on the same cells;
+ * the column {@code budgetRate} says for it how many of the walks of a cell their budget stopped.
  */
 public final class FilterScreen {
     static final double[] SHARES = {0.5, 0.1, 0.01, 0.001};
     static final String[] KINDS = {"random", "positive", "negative"};
     static final String[] ARMS = {"walk", "scanfirst", "acorn", "navix"};
-    private static final List<String> KNOWN_ARMS = List.of("walk", "scanfirst", "acorn", "navix", "pick", "pick-current");
+    private static final List<String> KNOWN_ARMS = List.of("walk", "scanfirst", "acorn", "navix", "pick", "pick-current", "walk-ef");
     private static final int K = 10, EF = 100, NEIGHBOURS = 100;
     /** as the screen draws its rows (Runbook): the length of the noise around the centre of a cluster */
     private static final double SPREAD = 0.8;
@@ -144,15 +146,17 @@ public final class FilterScreen {
         line(Bench.f("UNFILTERED recall=%.4f distancesPerQuery=%.1f", recall / queries, (double) distances / queries));
 
         table.add(String.join("\t", "seed", "filter", "share", "correlation", "arm", "recall", "distancesPerQuery", "filterCallsPerQuery", "scanRate",
-                "shortAnswers"));
+                "shortAnswers", "budgetRate"));
         summary.add("## Filter screen, seed " + seed);
         summary.add("");
         summary.add(rows + " rows, " + dim + " dimensions, " + clusters + " clusters, " + queries + " queries per cell, k " + K + ", ef " + EF + ". "
                 + machine.replace(" ", ", ") + ". No timing.");
         summary.add("");
-        summary.add("| Filter | Share | Correlation | Arm | Recall@10 | Distances per query | Filter calls per query | Scan rate | Short answers |");
-        summary.add("|---|---|---|---|---|---|---|---|---|");
+        summary.add("| Filter | Share | Correlation | Arm | Recall@10 | Distances per query | Filter calls per query | Scan rate | Short answers | "
+                + "Past budget |");
+        summary.add("|---|---|---|---|---|---|---|---|---|---|");
 
+        FilterWalkEf walkEf = new FilterWalkEf(graph);
         FilterWalk acorn = new FilterWalk(graph, FilterWalk.Rule.ACORN);
         FilterWalk navix = new FilterWalk(graph, FilterWalk.Rule.NAVIX);
         FilterPick planner = new FilterPick(graph, navix);
@@ -167,7 +171,7 @@ public final class FilterScreen {
                 int m = (int) Math.round(shares[s] * rows);
                 double[] recalls = new double[arms.length], sampled = new double[arms.length], local = new double[arms.length];
                 long[] dist = new long[arms.length], calls = new long[arms.length];
-                int[] scans = new int[arms.length], shortOnes = new int[arms.length], locals = new int[arms.length];
+                int[] scans = new int[arms.length], shortOnes = new int[arms.length], locals = new int[arms.length], past = new int[arms.length];
                 int[][] planned = new int[arms.length][FilterPick.Plan.values().length];
                 double correlation = 0;
                 for (int i = 0; i < queries; i++) {
@@ -198,6 +202,11 @@ public final class FilterScreen {
                             hits = graph.search(asked[i], K, filter, EF, 1.0);
                             scanned = asks[0] >= rows;
                             if (!scanned) fail("scanfirst did not scan");
+                        } else if (arms[a].equals("walk-ef")) {
+                            FilterWalkEf.Result result = walkEf.search(asked[i], K, filter, EF);
+                            hits = result.hits();
+                            scanned = result.scanned();
+                            if (result.pastBudget()) past[a]++;
                         } else if (arms[a].equals("acorn") || arms[a].equals("navix")) {
                             FilterWalk.Result result = (arms[a].equals("acorn") ? acorn : navix).search(asked[i], K, filter, EF);
                             hits = result.hits();
@@ -236,11 +245,12 @@ public final class FilterScreen {
                     }
                     String[] cells = {Long.toString(seed), KINDS[kind], Double.toString(shares[s]), Bench.f("%.3f", correlation / queries), arms[a],
                             Bench.f("%.4f", recalls[a] / queries), Bench.f("%.1f", (double) dist[a] / queries), Bench.f("%.1f", (double) calls[a] / queries),
-                            Bench.f("%.4f", (double) scans[a] / queries), Integer.toString(shortOnes[a])};
+                            Bench.f("%.4f", (double) scans[a] / queries), Integer.toString(shortOnes[a]),
+                            arms[a].equals("walk-ef") ? Bench.f("%.4f", (double) past[a] / queries) : "-"};
                     table.add(String.join("\t", cells));
                     line("RESULT seed=" + cells[0] + " filter=" + cells[1] + " share=" + cells[2] + " correlation=" + cells[3] + " arm=" + cells[4]
                             + " recall=" + cells[5] + " distancesPerQuery=" + cells[6] + " filterCallsPerQuery=" + cells[7] + " scanRate=" + cells[8]
-                            + " shortAnswers=" + cells[9]);
+                            + " shortAnswers=" + cells[9] + " budgetRate=" + cells[10]);
                     summary.add("| " + String.join(" | ", Arrays.copyOfRange(cells, 1, cells.length)) + " |");
                 }
             }

@@ -617,7 +617,8 @@ public final class TieredIndex implements VecIndex {
     private volatile double filterScanBelow;
     /**
      * Filtered searches: a segment whose allowed share is estimated at or below this fraction is scanned exactly instead of walked first
-     * (see FilterPlan and {@link GraphIndex#filterScanBelow(double)}). Default 0 = off, the walk with its fallback after the visit budget.
+     * (see FilterPlan and {@link GraphIndex#filterScanBelow(double)}). Default 0 = off: the segment is walked, and scanned when the walk
+     * passes its visit budget.
      * The tails are always scanned exactly. Takes effect for the next search.
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }

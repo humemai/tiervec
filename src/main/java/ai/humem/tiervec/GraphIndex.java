@@ -32,8 +32,9 @@ import java.util.function.LongPredicate;
  *    prune), marks the tombstones REMOVED, repairs orphans (BFS from the entry), waits in the background thread (never blocking a
  *    reader) until searches that started earlier have finished (epoch), then recycles the slots. Searches never lock.
  *  - Search: beam search at layer 0 (ef), greedy descent above. Filtered-out and deleted nodes are traversed but not collected. Stop rules:
- *    (1) frontier head worse than the worst of ef collected nodes, or frontier empty; (2) with a filter, after a visit budget of
- *    max(50 ef, n/20) nodes with fewer than k collected, fall back to an exact scan over the nodes that pass the filter.
+ *    (1) frontier head worse than the worst of ef collected nodes, or frontier empty; (2) with a filter, a visit budget of
+ *    max(50 ef, n/20) nodes. A walk that the budget stops is replaced by an exact scan over the nodes that pass the filter, whatever
+ *    the walk has collected.
  *  - Optional SQ8 (Params.sq8): per-vector min/max scalar quantization (signed byte codes; x ~ base + delta * code). Traversal distances
  *    use the codes; the ef collected candidates are re-scored in fp32 at the end. The fp32 vectors stay in memory (bytesHeld counts both),
  *    construction always uses fp32.
@@ -141,7 +142,7 @@ public final class GraphIndex implements VecIndex {
     private volatile double filterScanBelow;
     /**
      * Filtered searches whose allowed share is estimated at or below this fraction scan the allowed ids exactly instead of walking the graph
-     * first (see FilterPlan). Default 0 = off: a filtered search then walks and falls back to the scan after its visit budget, as before.
+     * first (see FilterPlan). Default 0 = off: a filtered search then walks, and scans when the walk passes its visit budget.
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
@@ -522,7 +523,8 @@ public final class GraphIndex implements VecIndex {
             }
             int budget = allow == null ? 0 : Math.max(50 * ef, nextOrd.get() / 20);
             beam(s, cur, curD, ef, 0, allow, q8, budget);
-            if (allow != null && s.exhausted && s.outCount < ef) return scanExact(s, k, allow);
+            // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
+            if (allow != null && s.exhausted) return scanExact(s, k, allow);
             return collect(s, k, q8);
         } finally { exit(s); }
     }

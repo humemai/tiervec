@@ -122,7 +122,15 @@ interface MemoryArm extends AutoCloseable {
                     refuse(settings, List.of());
                     yield new Exact(dim);
                 }
-                case "tier" -> new Tier(dim, tierConfig(settings));
+                case "tier" -> {
+                    // sharedBeam is a knob of the open index and not part of its configuration (idea S11)
+                    Map<String, String> rest = new LinkedHashMap<>(settings);
+                    String shared = rest.containsKey("sharedBeam") ? rest.remove("sharedBeam") : "false";
+                    if (!shared.equals("true") && !shared.equals("false")) throw new IllegalArgumentException("sharedBeam must be true or false");
+                    Tier tier = new Tier(dim, tierConfig(rest));
+                    tier.index.sharedBeam(shared.equals("true"));
+                    yield tier;
+                }
                 case "graph" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
                     GraphIndex.Params p = graphParams();

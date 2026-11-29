@@ -89,6 +89,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | failed: bars 1 and 2 held in all 18 cells with every seed; bar 3 was missed with every seed (0.944 to 0.996 times the distances of the best current plan on the random filter at shares of 0.1 or more) ([results](#s13-results)) |
 | S14 | SQ8 codes on the heap and the fp32 vectors left in the mapped segment files: the existing settings `graph.sq8=true` and `vectorStorage=MAPPED`, on a tier that is reopened from its checkpoint; the first step of [#164](https://github.com/humemai/tiervec/issues/164) | Most of the memory of a row in a segment is its fp32 vector, so this holds at most half the bytes per row of fp32 on the heap, and with the rerank in fp32 the recall stays | The four bars of the [storage screen](#the-storage-screen), with each of the seeds 1, 2, and 3 | passed with every seed: on `a10k`, 0.437 times the bytes per row held and 0.316 to 0.339 times the heap; passed [at 100,000 rows](#the-storage-screen-at-100000-rows) too with every seed, on commit `c7ea44d`: 0.306 times the bytes held, 0.308 to 0.309 times the heap, 1.055 times the distances per search, and `recallChurnMean` from 0.0011 below to 0.0014 above the control; without codes (`tier-mapped`) 266 to 271 bytes per row against 1,178 to 1,184 with them (runs [46222058386](https://github.com/humemai/tiervec/actions/runs/46222058386), [46222060463](https://github.com/humemai/tiervec/actions/runs/46222060463), [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566); [results at the small sizes](#s14-results)) |
 | S15 | Scan whenever a filtered walk passes its budget, whatever it collected ([the rules](#the-budget-scan-screen)). Lucene 10.6.0 also replaces a filtered search that passes its visit limit with an exact search: [`AbstractKnnVectorQuery.getLeafResults`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java) returns the hits of the approximate search only when its count of visited vectors is exact and it holds enough of them, and a search that [reached the limit](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnCollector.java) [does not report one](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/TopKnnCollector.java). There the limit is the number of documents that pass the filter plus one; here the budget stays as it is. [#209](https://github.com/humemai/tiervec/issues/209) | A walk that its budget stops has not finished, so the rows that it holds can miss much of the answer, and the scan returns the exact answer | The two bars of the [budget scan screen](#the-budget-scan-screen), with each of the seeds 1, 2, and 3 | passed with every seed: recall@10 of at least 0.9998 in each of the 10 cells past the budget, and the recall and distances of the rule before in the other 8 ([results](#s15-results)); the change is in the library |
+| S16 | The filter-aware walks of [S7 and S8](#s7-and-s8-results) against the walk of [S15](#s15-results), on a segment with and without hidden rows, with the beam of the walk and with twice that beam, arms `acorn`, `navix`, `acorn-wide`, and `navix-wide`; [#162](https://github.com/humemai/tiervec/issues/162) | Since S15 the shipped walk is followed by a scan whenever it passes its budget, so a filter-aware walk that ends within the budget saves both. A beam of twice the size may close the gap in recall that failed S7 and S8. In a segment with hidden rows, these walks compute no distance for a hidden row | The three bars of the [deleted filter screen](#the-deleted-filter-screen), with each of the seeds 1, 2, and 3 | failed with every seed: each arm missed the recall bar, in 16 (`acorn`), 27 (`navix`), 15 (`acorn-wide`), 10 (`navix-wide`) of the 76 cells of the two sizes (a cell counts when any seed misses it); `acorn` and `navix` held the cost bar and the wide arms missed it; `navix` and `navix-wide` also missed the gain bar in one cell ([results](#s16-results)) |
 
 ### The long churn
 
@@ -253,6 +254,48 @@ The screen of S15. It is the [filter pick screen](#the-filter-pick-screen) with 
 Reported, without a bar: for every cell that passes its budget, what `walk` computes more than `walk-ef`, in distances and in filter calls per query.
 
 S15 passes when both hold. It is a fix of a low recall, decided on [#209](https://github.com/humemai/tiervec/issues/209), and not a tuning: a pass merges the change, and nothing is timed.
+
+### The deleted filter screen
+
+The screen of S16. These rules were written on 2026-11-29, before the program, the changed arms, or any run of them existed. Known then: the cells of [S7 and S8](#s7-and-s8-results) at 100,000 rows and of [S13](#s13-results) at 10,000 rows (the filter-aware walks with their first rule for the scan, without hidden rows), and those of [S15](#s15-results) (the shipped walk of today at 10,000 rows, without hidden rows). `gh workflow run screen.yml --ref <branch> -f program=filtered-deleted` runs it once for each size and each of the seeds 1, 2, and 3.
+
+**Data and graph.** As the [filter screen](#the-filter-screen): 768 dimensions, cosine, 8 clusters, noise of length 0.8, each row in one of the clusters at random, queries that are new rows of a random cluster, one `GraphIndex` with the default parameters built on one thread and sealed, `k` 10, `ef` 100, and the same 500 queries in every cell. Two sizes: 10,000 and 100,000 rows.
+
+**States.** Hidden rows are passed to the search as a tier passes the rows of a segment that a delete or a replace has hidden (`rows` of the search of `SealedGraph` that the tier calls). The graph does not change, and a search with hidden rows is a filtered search with a budget, with or without a filter of the host.
+
+- `fresh`: no hidden row.
+- `random30`: 30% of the rows hidden, a uniform choice. 30% is the default of `deadFraction`, above which a tier compacts a segment.
+- `cluster30`: 30% of the rows hidden by whole clusters in a random order, and from the first cluster that does not fit a uniform choice, as when one user or topic is forgotten.
+
+The hidden rows are drawn once for each seed and state and are the same in every cell of it.
+
+**Cells.** In each state, the allowed shares 0.5, 0.1, 0.01, and 0.001 of the rows that are not hidden, each with the random, positive, and negative filters of the filter screen, drawn among those rows. The two states with hidden rows also have one cell without a filter of the host (`none`, share 1). That is 38 cells for each size.
+
+**Arms.**
+
+- `walk`: the shipped search with `filterScanBelow` 0, from the library of the commit of the run, so with the rule of S15. A copy of it in the benchmark runs beside it to count rows and list entries. A query on which the two differ in a hit, a score, the distances, or the filter calls fails the run.
+- `scanfirst`: the shipped search with `filterScanBelow` 1. Reported. In the cells without a filter of the host it is the scan of the rows that are not hidden.
+- `acorn` and `navix`: the walks of S7 and S8 with three changes. The exact scan follows a walk that its budget stops, as it follows the shipped walk since S15, and, as before, a walk that ends with fewer than 100 (`ef`) rows collected. A hidden row fails like a row that the filter does not allow, and the filter of the host is not asked about it. Without a filter of the host, a row passes when it is not hidden. The share `r` of `acorn` is that of the passing rows in its 256-row sample, hidden rows counted as failing, and at `r` of 0.6 or more `acorn` is the shipped walk.
+- `acorn-wide` and `navix-wide`: the same with a beam of 200 in place of 100: the walk collects up to 200 rows and stops against the farthest of 200. The budget stays at 5,000 distances, `max(50 * ef, rows / 20)` with `ef` 100 at both sizes, and the scan follows under the same two conditions, with the same 100. Where `acorn-wide` takes the shipped walk, it takes it with the beam of 100.
+
+**Figures** per size, seed, state, cell, and arm, in `deleted.tsv`:
+
+- `recall`: recall@10 against a brute force scan, made by the benchmark's own loop, of the rows that are allowed and not hidden.
+- `distancesPerQuery` (all layers, a scan included), `filterCallsPerQuery` (calls of the filter of the host), and `scanRate` (the share of the queries answered by an exact scan).
+- `walkRowsPerQuery`: rows of layer 0 that the walk looked at (its mark, the filter, or a distance), each once, without those of a scan.
+- `rowsVisitedPerQuery`: `walkRowsPerQuery`, plus all rows of the segment for a query that a scan answered, because a scan reads each of them.
+- `listEntriesPerQuery`: entries of layer-0 neighbor lists that the walk read.
+- `shortAnswers`: queries with fewer hits than 10 or, if fewer rows are allowed and not hidden, than that many.
+
+A hit that is hidden or not allowed fails the run.
+
+**Pass bars**, judged for each of `acorn`, `navix`, `acorn-wide`, and `navix-wide` on its own. Each holds at both sizes with each of the seeds 1, 2, and 3, with the arm and `walk` from the same run:
+
+1. Recall: in each of the 38 cells, `recall` of the arm is at least that of `walk` minus 0.01.
+2. Cost: in each of the 38 cells, `distancesPerQuery` of the arm is at most 1.1 times that of `walk`.
+3. Gain: at 100,000 rows, in each of the three states, with the random filter at the share 0.1 and at the share 0.01, `distancesPerQuery` of the arm is at most 0.7 times the smaller of those of `walk` and `scanfirst`.
+
+An arm passes when all three hold. `filterCallsPerQuery`, `scanRate`, the rows, and the list entries have no bar: what they cost depends on the predicate and the machine, which a timed run has to weigh. A pass only sends the arm to the timed comparison of [#162](https://github.com/humemai/tiervec/issues/162), under rules written there before it, and no default, threshold, or API changes.
 
 ## Results
 
@@ -777,6 +820,167 @@ All 18 cells. The share of the queries past the budget and the added distances a
 - The copy agrees with the library that had the rule before: with the seeds 1 and 3, on runners with the 16 lanes of the [S13](#s13-results) run, `walk-ef` has the recall, distances, filter calls, scan rate, and short answers that `walk` had there in all 18 cells. With seed 2, on 8 lanes here and 16 there, it does in 11 of 18.
 - At 100,000 rows the change reaches more filters. This is read from the numbers of [S7 and S8](#s7-and-s8-results) and not measured. With the random filter at 0.1 and the positive filter at 0.01, the walk of the rule before computed 5,086 to 5,089 distances per query, the budget of 5,000 plus the upper layers, and scanned at most 0.2% of the queries, at a recall of 0.8596 to 0.8662. Such walks are now followed by a scan, which adds a distance for every allowed row (10,000 and 1,000) and a filter call for every row.
 - Nothing is timed. What the added filter calls cost depends on the predicate of the host. A segment with rows hidden by a replace or a delete is also searched as a filtered search, and the screen has no such cell.
+
+### S16 results
+
+S16 failed: each of its four arms missed bar 1, so none goes to a timed comparison, and the library is unchanged. The bars are those of commit `3d3ff89`, written before the program and the first run, and are unchanged.
+
+The run is on commit `f6ecf2d` ([#212](https://github.com/humemai/tiervec/pull/212)), [46269155629](https://github.com/humemai/tiervec/actions/runs/46269155629), one job per size and seed. Vector lanes of the runners: 10,000 rows: 16 with seed 1, 8 with seed 2, 8 with seed 3; 100,000 rows: 8 with seed 1, 16 with seed 2, 16 with seed 3. No job has a failure: no hit was hidden or not allowed, and the copy of the shipped walk returned the hits of the library with the same distances and filter calls on every query. No query had too few hits.
+
+| Arm | Bar | 10,000 rows: cells that hold, seeds 1 / 2 / 3 | 100,000 rows: cells that hold, seeds 1 / 2 / 3 | Holds | Worst miss |
+|---|---|---|---|---|---|
+| S16 `acorn` | 1, recall | 32 of 38 / 31 of 38 / 31 of 38 | 29 of 38 / 29 of 38 / 29 of 38 | no | recall 0.1052 below `walk` (100,000 rows, random30, random 0.1) |
+| S16 `acorn` | 2, cost | 38 of 38 / 38 of 38 / 38 of 38 | 38 of 38 / 38 of 38 / 38 of 38 | yes | - |
+| S16 `acorn` | 3, gain | not judged | 6 of 6 / 6 of 6 / 6 of 6 | yes | - |
+| S16 `navix` | 1, recall | 32 of 38 / 30 of 38 / 33 of 38 | 20 of 38 / 21 of 38 / 19 of 38 | no | recall 0.3788 below `walk` (10,000 rows, fresh, negative 0.5) |
+| S16 `navix` | 2, cost | 38 of 38 / 38 of 38 / 38 of 38 | 38 of 38 / 38 of 38 / 38 of 38 | yes | - |
+| S16 `navix` | 3, gain | not judged | 5 of 6 / 5 of 6 / 5 of 6 | no | 0.914 times the distances of the cheaper current plan (100,000 rows, random30, random 0.01) |
+| S16 `acorn-wide` | 1, recall | 33 of 38 / 34 of 38 / 33 of 38 | 29 of 38 / 29 of 38 / 29 of 38 | no | recall 0.0686 below `walk` (100,000 rows, random30, random 0.1) |
+| S16 `acorn-wide` | 2, cost | 36 of 38 / 37 of 38 / 37 of 38 | 34 of 38 / 34 of 38 / 34 of 38 | no | 1.658 times the distances of `walk` (100,000 rows, fresh, positive 0.5) |
+| S16 `acorn-wide` | 3, gain | not judged | 6 of 6 / 6 of 6 / 6 of 6 | yes | - |
+| S16 `navix-wide` | 1, recall | 34 of 38 / 34 of 38 / 34 of 38 | 32 of 38 / 32 of 38 / 32 of 38 | no | recall 0.2240 below `walk` (10,000 rows, fresh, negative 0.5) |
+| S16 `navix-wide` | 2, cost | 34 of 38 / 34 of 38 / 34 of 38 | 33 of 38 / 33 of 38 / 33 of 38 | no | 8.353 times the distances of `walk` (100,000 rows, random30, random 0.5) |
+| S16 `navix-wide` | 3, gain | not judged | 5 of 6 / 5 of 6 / 5 of 6 | no | 0.932 times the distances of the cheaper current plan (100,000 rows, random30, random 0.01) |
+
+What the cells show:
+
+- At 100,000 rows with the random filter at 0.1, today's walk scanned every query in all three states and computed 1.50 to 1.71 times the distances of `scanfirst`. `navix-wide` held bars 1 and 3 in those cells: recall@10 of 0.9940 to 0.9974 with 0.32 to 0.59 times the distances of `scanfirst`. The other three arms computed fewer distances there, but `acorn` and `acorn-wide` missed the recall bar in all three states, and `navix` in at least two seeds of each.
+- At the share 0.01 with the random filter, `navix-wide` missed the recall bar in all three states, with a recall@10 of 0.9762 to 0.9860 against 0.9998 to 1.0000 of the walk, which scans there. `navix` and `navix-wide` missed the gain bar in one cell, 30% hidden at random with the random filter at 0.01: they scanned 0.700 to 0.776 of the queries there. A probable reason, read from the code and not measured, is that only passing rows become candidates, and with 700 of 100,000 rows passing a walk often ends with fewer than 100.
+- Without hidden rows, the walk of today pays what [S15](#s15-results) expected at this size. With the random filter at 0.1 the walk before S15 had a recall@10 of 0.8602 to 0.8660 with 5,086 to 5,088 distances and no scan ([S7 and S8](#s7-and-s8-results), the same data and seeds). It now has 1.0000 with 15,086 to 15,088 distances and 102,288 to 102,295 filter calls.
+- Rows hidden by whole clusters cost far more than rows hidden at random. Without a filter at 100,000 rows, the walk scanned 0.234 to 0.260 of the queries and computed 19,403 to 21,290 distances, against no scan and 2,872 to 2,890 distances with the same share hidden at random. Two of the 8 clusters were hidden whole; that the scans are those of queries about them is a probable reason and not checked. At 10,000 rows, where the budget is half the segment, the walk scanned no query and had a recall@10 of 0.9222 to 0.9438, against 0.9938 at random. No arm removed the scans: at 100,000 rows `navix`, the cheapest arm in that cell, scanned 0.226 to 0.244.
+- With rows hidden at random and no filter, `navix` computed 0.56 to 0.57 times the distances of the walk at 100,000 rows but its recall@10 was 0.6882 to 0.6978 against 0.7730 to 0.7882. `navix-wide` had 0.8362 to 0.8424 with 0.91 times the distances. No arm runs the shipped walk with a beam of 200, so this does not show that `navix-wide` is better than the walk at the same recall. `acorn` and `acorn-wide` are the shipped walk in this cell.
+- A beam of 200 under a budget set by `ef` can end in a scan where the walk of 100 did not: with 30% hidden at random and the random filter at 0.5, `navix-wide` scanned every query at 100,000 rows and computed 8.22 to 8.35 times the distances of the walk. The wide arms also missed the cost bar on cells that the shipped walk answers cheaply.
+- `navix` and `navix-wide` lose recall on negatively correlated filters at 10,000 rows: at the share 0.5, where they ended in a scan for 0.166 to 0.250 of the queries, their recall@10 was 0.6212 to 0.7090 and 0.7760 to 0.8570, where the walk, with the scan of S15, had 0.9806 to 1.0000.
+- Nothing is timed. The data is generated, each cell searches one sealed fp32 segment, and 30% is the only hidden share. The rows were hidden by marks on a sealed graph, so the live graph and `consolidate()` are not covered.
+
+Recall@10 / distance computations per query, 100,000 rows, the means of the three seeds:
+
+| State | Filter, share | `walk` | `scanfirst` | `acorn` | `navix` | `acorn-wide` | `navix-wide` |
+|---|---|---|---|---|---|---|---|
+| fresh | random, 0.5 | 0.8345 / 3,682 | 1.0000 / 50,081 | 0.8795 / 2,916 | 0.8456 / 2,623 | 0.9460 / 3,880 | 0.9618 / 9,315 |
+| fresh | random, 0.1 | 1.0000 / 15,087 | 1.0000 / 10,081 | 0.9080 / 867 | 0.9874 / 2,357 | 0.9470 / 996 | 0.9969 / 3,370 |
+| fresh | random, 0.01 | 0.9999 / 6,087 | 0.9999 / 1,081 | 0.9533 / 291 | 0.9747 / 334 | 0.9547 / 443 | 0.9768 / 417 |
+| fresh | random, 0.001 | 1.0000 / 5,187 | 1.0000 / 181 | 1.0000 / 182 | 1.0000 / 183 | 1.0000 / 182 | 1.0000 / 183 |
+| fresh | positive, 0.5 | 0.7199 / 2,316 | 0.9999 / 50,081 | 0.7199 / 2,310 | 0.7199 / 2,310 | 0.8566 / 3,719 | 0.8566 / 3,719 |
+| fresh | positive, 0.1 | 0.7641 / 2,655 | 1.0000 / 10,081 | 0.7961 / 2,726 | 0.7063 / 1,835 | 0.9039 / 4,097 | 0.8478 / 2,940 |
+| fresh | positive, 0.01 | 0.9999 / 6,087 | 0.9999 / 1,081 | 0.9703 / 931 | 0.9895 / 1,875 | 0.9783 / 953 | 0.9975 / 2,679 |
+| fresh | positive, 0.001 | 1.0000 / 5,187 | 1.0000 / 181 | 1.0000 / 253 | 1.0000 / 276 | 1.0000 / 253 | 1.0000 / 276 |
+| fresh | negative, 0.5 | 0.9989 / 55,016 | 1.0000 / 50,081 | 0.9983 / 49,985 | 0.9596 / 47,976 | 0.9984 / 49,988 | 0.9629 / 48,139 |
+| fresh | negative, 0.1 | 1.0000 / 15,087 | 1.0000 / 10,081 | 1.0000 / 10,081 | 0.9927 / 9,998 | 1.0000 / 10,081 | 0.9941 / 10,010 |
+| fresh | negative, 0.01 | 1.0000 / 6,087 | 1.0000 / 1,081 | 1.0000 / 1,081 | 1.0000 / 1,081 | 1.0000 / 1,081 | 1.0000 / 1,081 |
+| fresh | negative, 0.001 | 1.0000 / 5,187 | 1.0000 / 181 | 1.0000 / 181 | 1.0000 / 181 | 1.0000 / 181 | 1.0000 / 181 |
+| random30 | random, 0.5 | 0.8773 / 4,828 | 0.9999 / 35,081 | 0.9035 / 2,455 | 0.9713 / 4,371 | 0.9529 / 3,008 | 0.9999 / 40,095 |
+| random30 | random, 0.1 | 0.9999 / 12,087 | 0.9999 / 7,081 | 0.8980 / 636 | 0.9859 / 1,618 | 0.9371 / 726 | 0.9950 / 2,310 |
+| random30 | random, 0.01 | 1.0000 / 5,787 | 1.0000 / 781 | 0.9583 / 407 | 0.9823 / 688 | 0.9589 / 491 | 0.9823 / 704 |
+| random30 | random, 0.001 | 1.0000 / 5,157 | 1.0000 / 151 | 1.0000 / 151 | 1.0000 / 152 | 1.0000 / 151 | 1.0000 / 152 |
+| random30 | positive, 0.5 | 0.7827 / 2,932 | 0.9999 / 35,081 | 0.8395 / 3,134 | 0.6945 / 1,673 | 0.9252 / 4,430 | 0.8399 / 2,667 |
+| random30 | positive, 0.1 | 0.8230 / 3,373 | 0.9999 / 7,081 | 0.8867 / 3,194 | 0.7668 / 1,945 | 0.9458 / 4,147 | 0.9049 / 3,358 |
+| random30 | positive, 0.01 | 1.0000 / 5,787 | 1.0000 / 781 | 0.9690 / 680 | 0.9872 / 1,234 | 0.9767 / 694 | 0.9961 / 1,746 |
+| random30 | positive, 0.001 | 1.0000 / 5,157 | 1.0000 / 151 | 1.0000 / 186 | 1.0000 / 205 | 1.0000 / 186 | 1.0000 / 205 |
+| random30 | negative, 0.5 | 0.9989 / 40,037 | 1.0000 / 35,081 | 0.9983 / 35,017 | 0.9701 / 33,990 | 0.9985 / 35,020 | 0.9721 / 34,047 |
+| random30 | negative, 0.1 | 1.0000 / 12,087 | 1.0000 / 7,081 | 1.0000 / 7,081 | 0.9967 / 7,058 | 1.0000 / 7,081 | 0.9979 / 7,065 |
+| random30 | negative, 0.01 | 1.0000 / 5,787 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 |
+| random30 | negative, 0.001 | 0.9999 / 5,157 | 0.9999 / 151 | 0.9999 / 151 | 0.9999 / 151 | 0.9999 / 151 | 0.9999 / 151 |
+| random30 | none | 0.7813 / 2,883 | 0.9999 / 70,081 | 0.7813 / 2,883 | 0.6937 / 1,629 | 0.7813 / 2,883 | 0.8391 / 2,624 |
+| cluster30 | random, 0.5 | 0.8893 / 14,256 | 0.9999 / 35,081 | 0.9211 / 10,880 | 0.8928 / 10,613 | 0.9614 / 11,483 | 0.9739 / 18,353 |
+| cluster30 | random, 0.1 | 1.0000 / 12,087 | 1.0000 / 7,081 | 0.9259 / 2,364 | 0.9872 / 3,390 | 0.9567 / 2,455 | 0.9964 / 4,114 |
+| cluster30 | random, 0.01 | 1.0000 / 5,787 | 1.0000 / 781 | 0.9676 / 416 | 0.9810 / 471 | 0.9678 / 510 | 0.9825 / 510 |
+| cluster30 | random, 0.001 | 1.0000 / 5,157 | 1.0000 / 151 | 1.0000 / 151 | 1.0000 / 152 | 1.0000 / 151 | 1.0000 / 152 |
+| cluster30 | positive, 0.5 | 0.7989 / 11,739 | 0.9999 / 35,081 | 0.8069 / 10,500 | 0.7841 / 10,109 | 0.9025 / 11,500 | 0.8895 / 11,132 |
+| cluster30 | positive, 0.1 | 0.8637 / 5,529 | 1.0000 / 7,081 | 0.9103 / 4,152 | 0.8208 / 3,210 | 0.9579 / 4,874 | 0.9257 / 4,288 |
+| cluster30 | positive, 0.01 | 0.9999 / 5,787 | 0.9999 / 781 | 0.9767 / 705 | 0.9878 / 1,128 | 0.9819 / 715 | 0.9961 / 1,512 |
+| cluster30 | positive, 0.001 | 1.0000 / 5,157 | 1.0000 / 151 | 1.0000 / 179 | 1.0000 / 192 | 1.0000 / 179 | 1.0000 / 192 |
+| cluster30 | negative, 0.5 | 0.9989 / 40,037 | 1.0000 / 35,081 | 0.9989 / 35,038 | 0.9670 / 33,874 | 0.9990 / 35,039 | 0.9687 / 33,923 |
+| cluster30 | negative, 0.1 | 1.0000 / 12,087 | 1.0000 / 7,081 | 1.0000 / 7,081 | 0.9970 / 7,054 | 1.0000 / 7,081 | 0.9977 / 7,061 |
+| cluster30 | negative, 0.01 | 1.0000 / 5,787 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 | 1.0000 / 781 |
+| cluster30 | negative, 0.001 | 1.0000 / 5,157 | 1.0000 / 151 | 1.0000 / 151 | 1.0000 / 151 | 1.0000 / 151 | 1.0000 / 151 |
+| cluster30 | none | 0.7976 / 20,321 | 0.9999 / 70,081 | 0.7976 / 20,321 | 0.7796 / 18,283 | 0.7976 / 20,321 | 0.8863 / 19,408 |
+
+The same at 10,000 rows:
+
+| State | Filter, share | `walk` | `scanfirst` | `acorn` | `navix` | `acorn-wide` | `navix-wide` |
+|---|---|---|---|---|---|---|---|
+| fresh | random, 0.5 | 0.9971 / 1,248 | 0.9999 / 5,055 | 0.9951 / 690 | 0.9998 / 1,181 | 0.9992 / 757 | 0.9999 / 1,458 |
+| fresh | random, 0.1 | 1.0000 / 1,528 | 1.0000 / 1,055 | 0.9885 / 228 | 0.9999 / 945 | 0.9904 / 552 | 1.0000 / 2,051 |
+| fresh | random, 0.01 | 1.0000 / 5,161 | 1.0000 / 155 | 1.0000 / 238 | 1.0000 / 223 | 1.0000 / 238 | 1.0000 / 223 |
+| fresh | random, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 65 | 1.0000 / 66 | 1.0000 / 65 | 1.0000 / 66 |
+| fresh | positive, 0.5 | 0.9837 / 1,056 | 0.9999 / 5,055 | 0.9837 / 1,060 | 0.9837 / 1,049 | 0.9975 / 1,244 | 0.9975 / 1,232 |
+| fresh | positive, 0.1 | 0.9903 / 1,127 | 0.9999 / 1,055 | 0.9902 / 913 | 0.9809 / 848 | 0.9987 / 1,002 | 0.9977 / 987 |
+| fresh | positive, 0.01 | 1.0000 / 1,588 | 1.0000 / 155 | 1.0000 / 248 | 1.0000 / 701 | 1.0000 / 248 | 1.0000 / 701 |
+| fresh | positive, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 73 | 1.0000 / 75 | 1.0000 / 73 | 1.0000 / 75 |
+| fresh | negative, 0.5 | 1.0000 / 10,061 | 1.0000 / 5,055 | 0.9516 / 4,623 | 0.6339 / 1,987 | 0.9732 / 4,693 | 0.7920 / 2,518 |
+| fresh | negative, 0.1 | 1.0000 / 6,061 | 1.0000 / 1,055 | 0.9852 / 1,034 | 0.9479 / 981 | 0.9947 / 1,047 | 0.9843 / 1,035 |
+| fresh | negative, 0.01 | 1.0000 / 5,161 | 1.0000 / 155 | 1.0000 / 157 | 1.0000 / 188 | 1.0000 / 157 | 1.0000 / 188 |
+| fresh | negative, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 65 | 1.0000 / 65 | 1.0000 / 65 | 1.0000 / 65 |
+| random30 | random, 0.5 | 0.9989 / 1,315 | 0.9999 / 3,555 | 0.9930 / 532 | 1.0000 / 1,339 | 0.9983 / 596 | 1.0000 / 1,666 |
+| random30 | random, 0.1 | 1.0000 / 3,074 | 1.0000 / 755 | 0.9813 / 276 | 1.0000 / 847 | 0.9813 / 475 | 1.0000 / 1,663 |
+| random30 | random, 0.01 | 1.0000 / 5,131 | 1.0000 / 125 | 1.0000 / 163 | 1.0000 / 147 | 1.0000 / 163 | 1.0000 / 147 |
+| random30 | random, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 |
+| random30 | positive, 0.5 | 0.9938 / 1,165 | 1.0000 / 3,555 | 0.9929 / 868 | 0.9841 / 796 | 0.9991 / 952 | 0.9987 / 950 |
+| random30 | positive, 0.1 | 0.9963 / 1,223 | 0.9999 / 755 | 0.9933 / 693 | 0.9993 / 979 | 0.9988 / 730 | 0.9998 / 1,120 |
+| random30 | positive, 0.01 | 0.9999 / 5,131 | 0.9999 / 125 | 0.9999 / 191 | 0.9999 / 463 | 0.9999 / 191 | 0.9999 / 463 |
+| random30 | positive, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 66 | 1.0000 / 68 | 1.0000 / 66 | 1.0000 / 68 |
+| random30 | negative, 0.5 | 1.0000 / 8,561 | 1.0000 / 3,555 | 0.9621 / 3,279 | 0.6784 / 1,678 | 0.9799 / 3,344 | 0.8323 / 2,083 |
+| random30 | negative, 0.1 | 1.0000 / 5,761 | 1.0000 / 755 | 0.9924 / 749 | 0.9958 / 818 | 0.9969 / 752 | 0.9992 / 857 |
+| random30 | negative, 0.01 | 1.0000 / 5,131 | 1.0000 / 125 | 1.0000 / 126 | 1.0000 / 142 | 1.0000 / 126 | 1.0000 / 142 |
+| random30 | negative, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 |
+| random30 | none | 0.9938 / 1,165 | 1.0000 / 7,055 | 0.9938 / 1,165 | 0.9839 / 797 | 0.9938 / 1,165 | 0.9987 / 958 |
+| cluster30 | random, 0.5 | 0.9704 / 1,822 | 1.0000 / 3,555 | 0.9887 / 1,208 | 0.9837 / 1,384 | 0.9958 / 1,273 | 0.9955 / 1,725 |
+| cluster30 | random, 0.1 | 0.9998 / 2,701 | 1.0000 / 755 | 0.9850 / 335 | 0.9983 / 925 | 0.9881 / 524 | 0.9999 / 1,722 |
+| cluster30 | random, 0.01 | 1.0000 / 5,131 | 1.0000 / 125 | 1.0000 / 162 | 1.0000 / 152 | 1.0000 / 162 | 1.0000 / 152 |
+| cluster30 | random, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 |
+| cluster30 | positive, 0.5 | 0.9363 / 1,520 | 0.9999 / 3,555 | 0.9715 / 1,468 | 0.9276 / 1,160 | 0.9907 / 1,622 | 0.9693 / 1,378 |
+| cluster30 | positive, 0.1 | 0.9873 / 1,830 | 1.0000 / 755 | 0.9922 / 704 | 0.9985 / 949 | 0.9980 / 734 | 0.9997 / 1,074 |
+| cluster30 | positive, 0.01 | 1.0000 / 5,131 | 1.0000 / 125 | 1.0000 / 176 | 1.0000 / 392 | 1.0000 / 176 | 1.0000 / 392 |
+| cluster30 | positive, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 65 | 1.0000 / 66 | 1.0000 / 65 | 1.0000 / 66 |
+| cluster30 | negative, 0.5 | 0.9889 / 8,320 | 1.0000 / 3,555 | 0.9571 / 3,227 | 0.7021 / 1,858 | 0.9809 / 3,297 | 0.8442 / 2,319 |
+| cluster30 | negative, 0.1 | 1.0000 / 5,761 | 1.0000 / 755 | 0.9934 / 749 | 0.9951 / 817 | 0.9971 / 752 | 0.9993 / 855 |
+| cluster30 | negative, 0.01 | 1.0000 / 5,131 | 1.0000 / 125 | 1.0000 / 126 | 1.0000 / 138 | 1.0000 / 126 | 1.0000 / 138 |
+| cluster30 | negative, 0.001 | 1.0000 / 5,068 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 | 1.0000 / 62 |
+| cluster30 | none | 0.9327 / 1,515 | 0.9999 / 7,055 | 0.9327 / 1,515 | 0.9142 / 1,196 | 0.9327 / 1,515 | 0.9605 / 1,439 |
+
+Share of the queries answered by a scan / rows visited per query / filter calls per query, 100,000 rows, the means of the three seeds (`scanfirst` scans every query and visits all 100,000 rows):
+
+| State | Filter, share | `walk` | `acorn` | `navix` | `acorn-wide` | `navix-wide` |
+|---|---|---|---|---|---|---|
+| fresh | random, 0.5 | 0.001 / 3,669 / 807 | 0.001 / 5,669 / 5,923 | 0.000 / 3,831 / 3,831 | 0.001 / 7,595 / 7,849 | 0.093 / 16,266 / 16,266 |
+| fresh | random, 0.1 | 1.000 / 105,007 / 102,292 | 0.000 / 7,847 / 8,103 | 0.000 / 10,624 / 10,624 | 0.000 / 9,137 / 9,393 | 0.001 / 11,903 / 11,903 |
+| fresh | random, 0.01 | 1.000 / 105,007 / 105,007 | 0.101 / 20,978 / 21,234 | 0.120 / 23,165 / 23,165 | 0.101 / 36,174 / 36,430 | 0.120 / 30,027 / 30,027 |
+| fresh | random, 0.001 | 1.000 / 105,007 / 105,007 | 1.000 / 100,367 / 100,623 | 1.000 / 101,397 / 101,397 | 1.000 / 100,367 / 100,623 | 1.000 / 101,397 / 101,397 |
+| fresh | positive, 0.5 | 0.001 / 2,303 / 508 | 0.001 / 2,296 / 2,552 | 0.001 / 2,297 / 2,297 | 0.002 / 3,739 / 3,995 | 0.002 / 3,739 / 3,739 |
+| fresh | positive, 0.1 | 0.002 / 2,755 / 656 | 0.002 / 3,482 / 3,738 | 0.002 / 2,368 / 2,368 | 0.002 / 5,198 / 5,454 | 0.002 / 3,750 / 3,750 |
+| fresh | positive, 0.01 | 1.000 / 105,007 / 102,661 | 0.002 / 11,399 / 11,655 | 0.002 / 10,855 / 10,855 | 0.002 / 11,886 / 12,142 | 0.002 / 11,957 / 11,957 |
+| fresh | positive, 0.001 | 1.000 / 105,007 / 105,007 | 1.000 / 109,667 / 109,923 | 1.000 / 110,356 / 110,356 | 1.000 / 109,667 / 109,923 | 1.000 / 110,356 / 110,356 |
+| fresh | negative, 0.5 | 0.999 / 104,870 / 104,867 | 0.998 / 99,878 / 100,134 | 0.956 / 96,421 / 96,421 | 0.998 / 99,881 / 100,137 | 0.958 / 96,684 / 96,684 |
+| fresh | negative, 0.1 | 1.000 / 105,007 / 105,007 | 1.000 / 100,268 / 100,524 | 0.990 / 99,748 / 99,748 | 1.000 / 100,268 / 100,524 | 0.990 / 99,762 / 99,762 |
+| fresh | negative, 0.01 | 1.000 / 105,007 / 105,007 | 1.000 / 100,269 / 100,525 | 1.000 / 100,726 / 100,726 | 1.000 / 100,269 / 100,525 | 1.000 / 100,726 / 100,726 |
+| fresh | negative, 0.001 | 1.000 / 105,007 / 105,007 | 1.000 / 100,269 / 100,525 | 1.000 / 100,740 / 100,740 | 1.000 / 100,269 / 100,525 | 1.000 / 100,740 / 100,740 |
+| random30 | random, 0.5 | 0.009 / 5,311 / 1,244 | 0.001 / 6,780 / 4,927 | 0.001 / 8,388 / 5,872 | 0.001 / 8,357 / 6,030 | 1.000 / 109,616 / 76,731 |
+| random30 | random, 0.1 | 1.000 / 105,007 / 72,027 | 0.000 / 7,933 / 5,732 | 0.000 / 10,707 / 7,496 | 0.000 / 9,233 / 6,642 | 0.000 / 11,807 / 8,266 |
+| random30 | random, 0.01 | 1.000 / 105,007 / 73,507 | 0.329 / 46,484 / 32,716 | 0.733 / 85,280 / 59,696 | 0.329 / 58,556 / 41,170 | 0.733 / 87,320 / 61,124 |
+| random30 | random, 0.001 | 1.000 / 105,007 / 73,507 | 1.000 / 100,342 / 70,420 | 1.000 / 101,144 / 70,801 | 1.000 / 100,342 / 70,420 | 1.000 / 101,144 / 70,801 |
+| random30 | positive, 0.5 | 0.001 / 2,939 / 450 | 0.002 / 4,460 / 3,304 | 0.001 / 2,327 / 1,629 | 0.002 / 6,315 / 4,602 | 0.001 / 3,730 / 2,612 |
+| random30 | positive, 0.1 | 0.002 / 3,479 / 573 | 0.002 / 5,739 / 4,198 | 0.002 / 2,975 / 2,084 | 0.002 / 7,451 / 5,397 | 0.002 / 5,035 / 3,526 |
+| random30 | positive, 0.01 | 1.000 / 105,007 / 72,324 | 0.002 / 11,477 / 8,214 | 0.002 / 10,923 / 7,647 | 0.002 / 11,936 / 8,535 | 0.002 / 11,997 / 8,400 |
+| random30 | positive, 0.001 | 1.000 / 105,007 / 73,507 | 1.000 / 106,670 / 74,848 | 1.000 / 108,964 / 76,274 | 1.000 / 106,670 / 74,848 | 1.000 / 108,964 / 76,274 |
+| random30 | negative, 0.5 | 0.999 / 104,871 / 73,409 | 0.998 / 99,925 / 70,128 | 0.967 / 97,534 / 68,274 | 0.998 / 99,928 / 70,130 | 0.968 / 97,649 / 68,355 |
+| random30 | negative, 0.1 | 1.000 / 105,007 / 73,507 | 1.000 / 100,269 / 70,368 | 0.995 / 100,274 / 70,192 | 1.000 / 100,269 / 70,368 | 0.995 / 100,284 / 70,200 |
+| random30 | negative, 0.01 | 1.000 / 105,007 / 73,507 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,509 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,509 |
+| random30 | negative, 0.001 | 1.000 / 105,007 / 73,507 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,509 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,509 |
+| random30 | none | 0.000 / 2,803 / 0 | 0.000 / 2,803 / 0 | 0.000 / 2,196 / 0 | 0.000 / 2,803 / 0 | 0.000 / 3,601 / 0 |
+| cluster30 | random, 0.5 | 0.289 / 32,983 / 20,755 | 0.247 / 29,356 / 21,774 | 0.240 / 27,710 / 19,909 | 0.248 / 30,658 / 22,981 | 0.421 / 47,960 / 34,685 |
+| cluster30 | random, 0.1 | 1.000 / 105,007 / 71,687 | 0.247 / 30,668 / 23,011 | 0.244 / 32,622 / 24,627 | 0.247 / 31,639 / 23,915 | 0.246 / 33,709 / 25,592 |
+| cluster30 | random, 0.01 | 1.000 / 105,007 / 73,544 | 0.367 / 45,088 / 33,700 | 0.423 / 50,862 / 37,542 | 0.367 / 55,081 / 43,129 | 0.423 / 54,252 / 40,752 |
+| cluster30 | random, 0.001 | 1.000 / 105,007 / 73,544 | 1.000 / 100,343 / 70,440 | 1.000 / 101,211 / 70,983 | 1.000 / 100,343 / 70,440 | 1.000 / 101,211 / 70,983 |
+| cluster30 | positive, 0.5 | 0.248 / 27,778 / 17,639 | 0.248 / 26,809 / 19,279 | 0.241 / 25,990 / 18,460 | 0.248 / 27,890 / 20,280 | 0.241 / 27,074 / 19,465 |
+| cluster30 | positive, 0.1 | 0.249 / 28,575 / 17,846 | 0.249 / 29,100 / 21,497 | 0.246 / 26,887 / 19,200 | 0.249 / 30,399 / 22,716 | 0.246 / 28,457 / 20,674 |
+| cluster30 | positive, 0.01 | 1.000 / 105,007 / 72,347 | 0.249 / 33,428 / 25,434 | 0.248 / 33,068 / 24,954 | 0.249 / 33,786 / 25,723 | 0.248 / 33,874 / 25,700 |
+| cluster30 | positive, 0.001 | 1.000 / 105,007 / 73,544 | 1.000 / 105,360 / 75,089 | 1.000 / 106,944 / 76,346 | 1.000 / 105,360 / 75,089 | 1.000 / 106,944 / 76,346 |
+| cluster30 | negative, 0.5 | 0.999 / 104,870 / 73,445 | 0.999 / 99,988 / 70,171 | 0.963 / 97,144 / 68,031 | 0.999 / 99,989 / 70,173 | 0.963 / 97,196 / 68,081 |
+| cluster30 | negative, 0.1 | 1.000 / 105,007 / 73,544 | 1.000 / 100,269 / 70,368 | 0.995 / 100,209 / 70,157 | 1.000 / 100,269 / 70,368 | 0.995 / 100,220 / 70,168 |
+| cluster30 | negative, 0.01 | 1.000 / 105,007 / 73,544 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,515 | 1.000 / 100,269 / 70,368 | 1.000 / 100,726 / 70,515 |
+| cluster30 | negative, 0.001 | 1.000 / 105,007 / 73,544 | 1.000 / 100,269 / 70,368 | 1.000 / 100,733 / 70,522 | 1.000 / 100,269 / 70,368 | 1.000 / 100,733 / 70,522 |
+| cluster30 | none | 0.247 / 27,641 / 0 | 0.247 / 27,641 / 0 | 0.237 / 25,597 / 0 | 0.247 / 27,641 / 0 | 0.239 / 26,824 / 0 |
 
 ### Segments against one graph: results
 

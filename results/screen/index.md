@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (45)
+## Runs with their result files here (46)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -53,6 +53,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46222060463](https://github.com/humemai/tiervec/actions/runs/46222060463) | S14, the storage screen at 100,000 rows (#164) | [folder](46222060463/) | `c7ea44db64` | #208 | 2026-11-29 | 2 | 8 | shapes=a100k latent=768 clusters=8 turnover=3 |
 | [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566) | S14, the storage screen at 100,000 rows (#164) | [folder](46222062566/) | `c7ea44db64` | #208 | 2026-11-29 | 3 | 16 | shapes=a100k latent=768 clusters=8 turnover=3 |
 | [46230569895](https://github.com/humemai/tiervec/actions/runs/46230569895) | S15, the budget scan screen (#209) | [folder](46230569895/) | `f6929e7409` | #211 | 2026-11-29 | 1, 2, 3 | 16, 8, 16 | - |
+| [46269155629](https://github.com/humemai/tiervec/actions/runs/46269155629) | S16, the deleted filter screen (#162) | [folder](46269155629/) | `f6ecf2da6f` | #212 | 2026-11-29 | 1, 2, 3, 1, 2, 3 | 16, 8, 8, 8, 16, 16 | - |
 
 ## Runs without result files (6)
 

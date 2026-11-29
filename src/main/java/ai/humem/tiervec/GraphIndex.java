@@ -302,24 +302,43 @@ public final class GraphIndex implements VecIndex {
             }
         }
         s.q = c.vec; s.qoff = off * dim;
-        int cur = e.node;
-        float curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
-        for (int l = e.level; l > level; l--) cur = greedy(s, cur, curD, l, false);
-        int top = Math.min(level, e.level);
         int[][] fwd = new int[level + 1][];
-        for (int l = 0; l <= level; l++) fwd[l] = EMPTY;
-        int[] firstCand0 = EMPTY;
-        for (int l = top; l >= 0; l--) {
-            float d0 = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
-            beam(s, cur, d0, p.efConstruction(), l, null, false, 0);
-            int n = s.outCount; // ascending
-            s.ensureSel(n + 1);
-            int m = 0;
-            for (int i = 0; i < n; i++) { if (s.outN[i] != o) { s.cn[m] = s.outN[i]; s.cd[m] = s.outD[i]; m++; } }
-            if (m > 0) cur = s.cn[0];
-            int k = select(s, s.cn, s.cd, m, M, false, s.sel);
-            fwd[l] = Arrays.copyOf(s.sel, k);
-            if (l == 0) { firstCand0 = Arrays.copyOf(s.cn, Math.min(m, 8)); }
+        int[] firstCand0;
+        while (true) {
+            int cur = e.node;
+            float curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
+            for (int l = e.level; l > level; l--) cur = greedy(s, cur, curD, l, false);
+            int top = Math.min(level, e.level);
+            for (int l = 0; l <= level; l++) fwd[l] = EMPTY;
+            firstCand0 = EMPTY;
+            for (int l = top; l >= 0; l--) {
+                float d0 = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
+                beam(s, cur, d0, p.efConstruction(), l, null, false, 0);
+                int n = s.outCount; // ascending
+                s.ensureSel(n + 1);
+                int m = 0;
+                for (int i = 0; i < n; i++) { if (s.outN[i] != o) { s.cn[m] = s.outN[i]; s.cd[m] = s.outD[i]; m++; } }
+                if (m > 0) cur = s.cn[0];
+                int k = select(s, s.cn, s.cd, m, M, false, s.sel);
+                fwd[l] = Arrays.copyOf(s.sel, k);
+                if (l == 0) { firstCand0 = Arrays.copyOf(s.cn, Math.min(m, 8)); }
+            }
+            if (firstCand0.length > 0) break;
+            // The walk reached no live node, so the new node would get no link, and no list would lead to it once another node is the entry
+            // point (issue #229). While the entry point that this walk started from is deleted, or there is none, the new node takes it, as the
+            // first node of an empty index does. An entry point that another call has set meanwhile may lead to live nodes: walk from there.
+            Runnable hook = hookBeforeLive;
+            if (hook != null) hook.run();
+            synchronized (entryLock) {
+                Entry cu = entry;
+                if (cu == null || cu == e && stateOf(cu.node) != LIVE) {
+                    VH_INT.setRelease(c.state, off, LIVE);
+                    entry = new Entry(o, level);
+                    return;
+                }
+                if (cu == e) break;
+                e = cu;
+            }
         }
         for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
         Runnable hook = hookBeforeLive;

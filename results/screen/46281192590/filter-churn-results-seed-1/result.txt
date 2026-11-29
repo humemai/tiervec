@@ -1,0 +1,2 @@
+RUN lanes=8 kernels=vector runbookSha256=fe44f195f0e610266db88121c65e021e5ce17966848f28b21d7a633867de4881 seed=1 dim=768 rows=10000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+REPLAY violations=0 added=160000 deleted=105000 recallChurnMean=0.9772 recallFinal=0.9800

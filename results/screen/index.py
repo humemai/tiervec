@@ -82,6 +82,8 @@ BELONGS = {
     "46270104648": "S5 and S17, the graph run (#161)",
     "46270107054": "S5 and S17, the tier run (#161)",
     "46279017547": "Which operation cuts a lost row off (#161)",
+    "46281192590": "S18, filtered queries across clusters over the long churn, judged (#161)",
+    "46281245213": "S18, the same on the library with the fix of #220, not judged (#161)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
@@ -96,7 +98,9 @@ NO_FILES = {
 
 # commits that neither main nor a pull request holds
 PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61d0c85c259cd14c0f6cc083ec78309a45c08e": "s5-bd61d0c.patch",
-           "345286c2417f1a564cd546a570368a92bdea765d": "lost-ways-345286c.patch"}
+           "345286c2417f1a564cd546a570368a92bdea765d": "lost-ways-345286c.patch",
+           "bd163b6fc0b9744f1eded9da3c71623ec768fcdb": "s18-bd163b6.patch",
+           "8c0eee602c9506d3081f1e06bf9423dd7a9c486b": "s18-8c0eee6.patch"}
 
 
 def cited() -> dict:

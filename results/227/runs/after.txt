@@ -1,0 +1,12 @@
+tiers=1000 rows=0 dim=384 heapPerTier=17977 bytesHeldPerTier=17360 difference=617
+tiers=1000 rows=20 dim=384 heapPerTier=149841 bytesHeldPerTier=149096 difference=745
+tiers=1000 rows=200 dim=384 heapPerTier=1044267 bytesHeldPerTier=1037464 difference=6803
+tiers=10000 rows=0 dim=384 heapPerTier=17772 bytesHeldPerTier=17360 difference=412
+flags -XX:G1HeapRegionSize=1m
+tiers=100 rows=2000 dim=384 heapPerTier=3536981 bytesHeldPerTier=3396228 difference=140752
+flags -XX:G1HeapRegionSize=4m
+tiers=100 rows=2000 dim=384 heapPerTier=4569493 bytesHeldPerTier=3396228 difference=1173264
+flags -XX:G1HeapRegionSize=16m
+tiers=100 rows=2000 dim=384 heapPerTier=3432094 bytesHeldPerTier=3396228 difference=35865
+flags -XX:+UseSerialGC
+tiers=100 rows=2000 dim=384 heapPerTier=3804977 bytesHeldPerTier=3396228 difference=408748

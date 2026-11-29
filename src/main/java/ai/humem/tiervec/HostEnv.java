@@ -36,8 +36,8 @@ public interface HostEnv {
     Executor executor();
 
     /**
-     * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters; it has not been
-     * compared with measurements.
+     * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters; the measured peak is above it for small builds
+     * and for a rebuild over records that the source creates one by one (results/13, issue 13).
      *
      * @param kind what is to be built
      * @param estimatedPeakBytes the memory that the build is expected to need at its peak, on top of what the index holds

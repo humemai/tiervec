@@ -132,7 +132,7 @@ The paragraph above is the standalone tier. A tier made with a `HostEnv` (`new T
 | `close` | Waits up to 30 s for a build that runs. A task that has not started does nothing. |
 | Health | FAILED while the executor refuses the tasks. |
 
-The estimate is arithmetic: for each row, twice the vector (with its SQ8 code) plus 12 times `M` bytes of links, and 200 bytes. It has not been compared with a measured peak ([#13](https://github.com/humemai/tiervec/issues/13)). The budget cannot shrink what the vectors themselves need, and it does not hold `add` back.
+The estimate is arithmetic: for each row, twice the vector (with its SQ8 code) plus 12 times `M` bytes of links, and 200 bytes. Against measured peaks ([results/13](https://github.com/humemai/tiervec/tree/main/results/13)): at 10,000 and 50,000 rows the live bytes of a seal or a merge stayed below it; a `rebuildFrom` over records that the source creates one by one reached 1.43 times it; a build of 100 rows reached 5.2 times it, because a graph is built in blocks of 1,024 slots; and under G1 a build needed up to 1.75 times it as free heap ([#13](https://github.com/humemai/tiervec/issues/13)). The budget cannot shrink what the vectors themselves need, and it does not hold `add` back.
 
 ## Kernels and the scalar twin
 

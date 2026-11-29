@@ -1,6 +1,7 @@
 package ai.humem.tiervec;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -51,6 +52,48 @@ final class Violations {
             if (promised) n += counts[k.ordinal()];
         }
         return n;
+    }
+
+    /** the live ids outside their filter that filtered searches returned, and the filtered searches that came back short */
+    private long notAllowed, filterShortfall;
+
+    long notAllowed() { return notAllowed; }
+
+    long filterShortfall() { return filterShortfall; }
+
+    /** every count, whether it fails a run or not */
+    long total() {
+        long n = notAllowed + filterShortfall;
+        for (long c : counts) n += c;
+        return n;
+    }
+
+    /**
+     * The violations that fail a run of an arm, filtered searches included: an id outside its filter always does, and a short filtered
+     * answer does on an arm that promises {@code k} ids under a filter.
+     */
+    long failing(boolean atomicBatches, boolean fullAnswers, boolean fullFilteredAnswers) {
+        return failing(atomicBatches, fullAnswers) + notAllowed + (fullFilteredAnswers ? filterShortfall : 0);
+    }
+
+    /**
+     * The answer of a search that allows only {@code allowed} (live ids, in increasing order). Every hit must be live, allowed, and scored
+     * with its current vector. Returns whether the answer is short: fewer than {@code min(k, allowed.length)} different allowed ids.
+     */
+    boolean filteredAnswer(LiveRows live, float[] q, Hit[] hits, long[] allowed, int k, String where) {
+        Set<Long> seen = new HashSet<>();
+        for (Hit h : hits) {
+            checkHit(live, q, h, where);
+            if (Arrays.binarySearch(allowed, h.id()) >= 0) {
+                seen.add(h.id());
+            } else if (live.holds(h.id()) && notAllowed++ < EXAMPLES_PER_KIND) {
+                examples.add("notAllowed: " + where + " returned the id " + h.id() + ", which its filter does not allow");
+            }
+        }
+        int expected = Math.min(k, allowed.length);
+        if (seen.size() >= expected) return false;
+        if (filterShortfall++ < EXAMPLES_PER_KIND) examples.add("filterShortfall: " + where + " returned " + seen.size() + " of " + expected + " allowed ids");
+        return true;
     }
 
     /** the answer of an unfiltered search for the {@code k} best */

@@ -1,6 +1,8 @@
 package ai.humem.tiervec;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,8 +47,26 @@ interface MemoryArm extends AutoCloseable {
     /** what an arm does only for a checkpoint, before its graphs are read and its searches are scored */
     default void beforeCheckpoint() {}
 
-    /** the search of a checkpoint, which an arm may answer from what it built for the checkpoint */
-    default Hit[] checkpointSearch(float[] q, int k) { return search(q, k, null); }
+    /** the search of a checkpoint, with or without a filter, which an arm may answer from what it built for the checkpoint */
+    default Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return search(q, k, allow); }
+
+    /**
+     * Whether a filtered search returns {@code k} ids whenever {@code k} allowed rows are live. On an arm that does not promise it, the
+     * shorter answers are counted ({@code filterShortfall}) and do not fail the run.
+     */
+    default boolean fullFilteredAnswers() { return false; }
+
+    /**
+     * Whether the arm writes its state to files and opens them again. At a restart an arm that does not is closed, opened empty, and loaded
+     * from the live rows.
+     */
+    default boolean persists() { return false; }
+
+    /** writes the state to the files of the arm; only on an arm that persists */
+    default void persist() { throw new UnsupportedOperationException("this arm persists nothing"); }
+
+    /** drops what is in memory, writing nothing, and opens what the last {@link #persist} wrote; only on an arm that persists */
+    default void reopen() { throw new UnsupportedOperationException("this arm persists nothing"); }
 
     /** adds the graphs of this arm, as they are at a checkpoint, to the counts of their shape */
     default void describe(GraphShape shape, float[][] centres) {}
@@ -200,7 +220,9 @@ interface MemoryArm extends AutoCloseable {
 
     /** every live row is scanned: {@link FlatIndex}, with its compaction run when its policy asks for it */
     final class Exact implements MemoryArm {
-        private final FlatIndex index;
+        private FlatIndex index;
+        /** the file that persist() writes and reopen() reads, made at the first persist */
+        private Path saved;
 
         Exact(int dim) { index = new FlatIndex(dim, Metric.COSINE); }
 
@@ -208,8 +230,37 @@ interface MemoryArm extends AutoCloseable {
         @Override public void delete(long id) { index.delete(id); }
         @Override public void maintain() { index.compactIfNeeded(); }
         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+        @Override public boolean fullFilteredAnswers() { return true; }
+        @Override public boolean persists() { return true; }
+
+        @Override public void persist() {
+            try {
+                if (saved == null) saved = Files.createTempFile("agent-memory-flat", ".bin");
+                try (OutputStream out = Files.newOutputStream(saved)) {
+                    index.serialize(out);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        @Override public void reopen() {
+            if (saved == null) throw new IllegalStateException("nothing was persisted");
+            try (InputStream in = Files.newInputStream(saved)) {
+                index.close();
+                index = FlatIndex.load(in);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
         @Override public long bytesHeld() { return index.bytesHeld(); }
-        @Override public void close() { index.close(); }
+
+        @Override public void close() {
+            index.close();
+            if (saved != null) saved.toFile().delete();
+            saved = null;
+        }
     }
 
     /**
@@ -226,8 +277,8 @@ interface MemoryArm extends AutoCloseable {
         private final TieredIndex.Config config;
         private final int dim;
         private final boolean reopen;
-        /** the directory of the checkpoints of an arm that reopens, made at the first of them */
-        private Path dir;
+        /** the directory of the checkpoints of an arm that reopens, made at the first of them, and the one of persist() */
+        private Path dir, saved;
         private long reopens;
         /** what the tiers that a reopen closed had counted, and the first failure of their maintenance */
         private long built, rebuilt;
@@ -249,13 +300,40 @@ interface MemoryArm extends AutoCloseable {
             try {
                 if (dir == null) dir = Files.createTempDirectory("agent-memory-tier");
                 index.checkpoint(dir);
-                TieredIndex.Stats s = index.stats();
-                built += s.sealedVectors() + s.mergedVectors();
-                rebuilt += s.mergedVectors();
-                if (earlier == null && index.lastError() != null) earlier = index.lastError().toString();
-                index.close();
-                index = TieredIndex.open(dir, config, INLINE);
+                openAgain(dir);
                 reopens++;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        /** closes the tier, which writes nothing, and opens the one that the directory holds; the counts of the closed one are kept */
+        private void openAgain(Path from) throws IOException {
+            TieredIndex.Stats s = index.stats();
+            built += s.sealedVectors() + s.mergedVectors();
+            rebuilt += s.mergedVectors();
+            if (earlier == null && index.lastError() != null) earlier = index.lastError().toString();
+            index.close();
+            index = TieredIndex.open(from, config, INLINE);
+        }
+
+        @Override public boolean fullFilteredAnswers() { return true; }
+        @Override public boolean persists() { return true; }
+
+        /** a checkpoint into a directory of its own, apart from the one of the setting {@code reopen} */
+        @Override public void persist() {
+            try {
+                if (saved == null) saved = Files.createTempDirectory("agent-memory-saved");
+                index.checkpoint(saved);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        @Override public void reopen() {
+            if (saved == null) throw new IllegalStateException("nothing was persisted");
+            try {
+                openAgain(saved);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -311,13 +389,19 @@ interface MemoryArm extends AutoCloseable {
 
         @Override public void close() {
             index.close();
-            if (dir == null) return;
-            try (Stream<Path> files = Files.walk(dir)) {
+            delete(dir);
+            delete(saved);
+            dir = null;
+            saved = null;
+        }
+
+        private static void delete(Path directory) {
+            if (directory == null) return;
+            try (Stream<Path> files = Files.walk(directory)) {
                 files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            dir = null;
         }
     }
 
@@ -348,6 +432,7 @@ interface MemoryArm extends AutoCloseable {
         }
 
         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+        @Override public boolean fullFilteredAnswers() { return true; }
         @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
         @Override public long rowsBuilt() { return added; }
         @Override public long bytesHeld() { return index.bytesHeld(); }
@@ -394,7 +479,8 @@ interface MemoryArm extends AutoCloseable {
         }
 
         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return exact.search(q, k, allow); }
-        @Override public Hit[] checkpointSearch(float[] q, int k) { return built.search(q, k, null); }
+        @Override public Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return built.search(q, k, allow); }
+        @Override public boolean fullFilteredAnswers() { return true; }
         @Override public void describe(GraphShape shape, float[][] centres) { shape.add(built, centres); }
         @Override public long rowsBuilt() { return builtRows; }
         @Override public long bytesHeld() { return built == null ? 0 : built.bytesHeld(); }

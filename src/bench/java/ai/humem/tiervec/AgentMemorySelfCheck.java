@@ -38,8 +38,142 @@ public final class AgentMemorySelfCheck {
         variants();
         graphShapes();
         selectionCounts();
+        rowFilters();
+        operationsInTheRunbook();
+        replayOfFiltersAndRestarts();
         System.out.println("SELFCHECK-SUMMARY checks=" + checks + " failures=" + failures);
         System.exit(failures == 0 && checks > 0 ? 0 : 1);
+    }
+
+    // ---- filtered searches and restarts ----
+
+    /** six rows, two at each of three centres: the allowed sets and what a filtered answer is counted for, with known answers */
+    private static void rowFilters() {
+        float[][] centres = {at(0), at(90), at(180)};
+        LiveRows live = new LiveRows();
+        double[] angles = {1, 5, 85, 95, 175, 182};
+        for (int i = 0; i < angles.length; i++) live.apply(create(i + 1, angles[i]));
+        RowFilter.Clusters clusters = new RowFilter.Clusters(centres);
+        float[] q = at(10);
+        long[] near = new RowFilter(RowFilter.Rows.NEAR, 0.5, 7).allowed(live, q, clusters);
+        check(near.length == 3 && near[0] == 1 && near[1] == 2 && (near[2] == 3 || near[2] == 4), "near takes the query's cluster, then the next: " + Arrays.toString(near));
+        long[] far = new RowFilter(RowFilter.Rows.FAR, 0.5, 7).allowed(live, q, clusters);
+        check(far.length == 3 && far[1] == 5 && far[2] == 6 && (far[0] == 3 || far[0] == 4), "far takes the farthest cluster first: " + Arrays.toString(far));
+        RowFilter random = new RowFilter(RowFilter.Rows.RANDOM, 0.5, 7);
+        check(random.allowed(live, q, clusters).length == 3 && Arrays.equals(random.allowed(live, q, clusters), random.allowed(live, at(120), clusters)),
+                "a random set does not depend on the query");
+        check(new RowFilter(RowFilter.Rows.RANDOM, 0.001, 7).count(20) == 1 && random.count(0) == 0 && random.count(3000) == 1500, "the number of allowed rows");
+        check(random.allowed(new LiveRows(), q, clusters).length == 0, "no row, no allowed row");
+        for (int cell = 0; cell < RowFilter.CELLS; cell++) check(RowFilter.cell(cell, 1).cell() == cell, "the cell " + cell);
+        LiveRows.Top top = live.top(q, 10, far);
+        check(top.ids().length == 3 && top.ids()[0] == far[0], "the exact answer among the allowed rows: " + Arrays.toString(top.ids()));
+        Violations v = new Violations();
+        Hit[] right = {new Hit(1, (float) LiveRows.cosine(q, live.vector(1))), new Hit(2, (float) LiveRows.cosine(q, live.vector(2)))};
+        check(!v.filteredAnswer(live, q, right, new long[] {1, 2}, 10, "right") && v.total() == 0, "a full filtered answer counts nothing");
+        check(v.filteredAnswer(live, q, right, new long[] {1, 3}, 10, "wrong") && v.notAllowed() == 1 && v.filterShortfall() == 1,
+                "an id outside the filter and a short answer: " + v.examples);
+        check(v.failing(true, true, false) == 1 && v.failing(true, true, true) == 2, "a short filtered answer fails only an arm that promises k");
+    }
+
+    private static Runbook.Params operations(double filtered, int filterQueries, int restarts) {
+        return new Runbook.Params(11, 8, 100, 2, 2.0, 4, 0.5, 3, 5, 8, 0, filtered, filterQueries, restarts);
+    }
+
+    private static void operationsInTheRunbook() throws IOException {
+        Path dir = Files.createTempDirectory("runbook-operations");
+        Path plain = dir.resolve("plain.rb"), full = dir.resolve("full.rb");
+        Runbook base = Runbook.generate(operations(0, 0, 0)), with = Runbook.generate(operations(0.5, 3, 4));
+        base.write(plain);
+        String sha = with.write(full);
+        check(Files.readAllBytes(plain)[7] == 2 && Files.readAllBytes(full)[7] == 3, "format 2 without the new operations, format 3 with them");
+        Runbook.Read read = Runbook.read(full);
+        check(read.sha256().equals(sha) && read.runbook().params.equals(with.params), "a runbook of format 3 is read back");
+        for (int c = 0; c < base.collections.size(); c++) {
+            List<Runbook.Op> a = base.collections.get(c), b = with.collections.get(c), again = read.runbook().collections.get(c);
+            boolean equal = again.size() == b.size();
+            for (int i = 0; equal && i < b.size(); i++) equal = same(b.get(i), again.get(i)) && java.util.Objects.equals(b.get(i).filter(), again.get(i).filter());
+            check(equal, "the operations that are read are those that were written");
+            List<Runbook.Op> rest = b.stream().filter(op -> op.kind().ordinal() <= Runbook.Kind.CHECKPOINT.ordinal()).toList();
+            boolean unchanged = rest.size() == a.size();
+            for (int i = 0; unchanged && i < a.size(); i++) unchanged = same(a.get(i), rest.get(i));
+            check(unchanged, "the new operations change no row, write, search, or query");
+            List<Runbook.Kind> stops = b.stream().map(Runbook.Op::kind).filter(k -> k.ordinal() >= Runbook.Kind.PERSIST.ordinal()).toList();
+            check(stops.equals(List.of(Runbook.Kind.RESTART, Runbook.Kind.PERSIST, Runbook.Kind.KILL, Runbook.Kind.RESTART, Runbook.Kind.PERSIST,
+                    Runbook.Kind.KILL)), "restarts and kills in turn: " + stops);
+            long searches = a.stream().filter(op -> op.kind() == Runbook.Kind.SEARCH).count();
+            long filtered = b.stream().filter(op -> op.kind() == Runbook.Kind.FILTERED).count();
+            check(filtered == searches / 2, "filtered searches: " + filtered + " for " + searches + " searches");
+        }
+        boolean refused = false;
+        try {
+            operations(0, 0, 1000);
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        check(refused, "more restarts than rounds are refused");
+    }
+
+    private enum OperationFault { NONE, REBUILT, IGNORES_THE_FILTER, FILTERED_SHORT, PERSISTS_ONCE }
+
+    /** the exact arm, wrong on purpose about a filter or about what it persists */
+    private static final class OperationArm implements MemoryArm {
+        private final MemoryArm.Exact exact = new MemoryArm.Exact(8);
+        private final OperationFault fault;
+        private boolean persisted;
+
+        OperationArm(OperationFault fault) { this.fault = fault; }
+
+        @Override public void put(long id, float[] v) { exact.put(id, v); }
+        @Override public void delete(long id) { exact.delete(id); }
+
+        @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+            // a filtered search of the runbook or of a checkpoint; a probe asks for as many ids as its filter allows, and stays right
+            boolean filtered = allow instanceof SizedIdFilter sized && sized.allowedCount() != k;
+            if (filtered && fault == OperationFault.IGNORES_THE_FILTER) return exact.search(q, k, null);
+            Hit[] hits = exact.search(q, k, allow);
+            return filtered && fault == OperationFault.FILTERED_SHORT && hits.length > 0 ? Arrays.copyOf(hits, hits.length - 1) : hits;
+        }
+
+        @Override public boolean fullFilteredAnswers() { return true; }
+        @Override public boolean persists() { return fault != OperationFault.REBUILT; }
+
+        @Override public void persist() {
+            if (fault == OperationFault.PERSISTS_ONCE && persisted) return;
+            exact.persist();
+            persisted = true;
+        }
+
+        @Override public void reopen() { exact.reopen(); }
+        @Override public long bytesHeld() { return exact.bytesHeld(); }
+        @Override public void close() { exact.close(); }
+    }
+
+    private static void replayOfFiltersAndRestarts() {
+        Runbook rb = Runbook.generate(operations(0.5, 3, 2));
+        MemoryReplay.Answers answers = new MemoryReplay.Answers(rb);
+        for (OperationFault fault : OperationFault.values()) {
+            MemoryReplay.Result r = MemoryReplay.run(rb, answers, () -> new OperationArm(fault), 1);
+            Violations v = r.violations;
+            String what = "the arm with " + fault + " " + v.examples;
+            check(r.filteredSearches > 0 && Arrays.stream(r.cellSearches).allMatch(n -> n > 0) && r.restarts.length == 2 && !r.restarts[0].kill
+                    && r.restarts[1].kill, "the filtered searches and restarts ran: " + what);
+            switch (fault) {
+                case NONE -> check(v.failing(false, true, true) == 0 && r.restarts[0].writesReplayed == 0 && r.restarts[1].writesReplayed > 0
+                        && r.restarts[1].rowsReloaded == 0 && r.restarts[1].recallAfter == r.restarts[1].queries, "a right arm that persists: " + what);
+                case REBUILT -> check(v.failing(false, true, true) == 0 && r.restarts[1].writesReplayed == 0 && r.restarts[1].rowsReloaded == 200
+                        && r.restarts[1].recallAfter == r.restarts[1].queries, "a right arm that is loaded again: " + what);
+                case IGNORES_THE_FILTER -> check(v.notAllowed() > 0, what);
+                case FILTERED_SHORT -> check(v.filterShortfall() > 0 && v.notAllowed() == 0, what);
+                case PERSISTS_ONCE -> check(v.count(Violations.Kind.WRITE_NOT_SEEN) > 0 && r.restarts[1].violations > 0, what);
+            }
+        }
+        for (String text : List.of("e exact", "t tier tailLimit=50 smallLimit=20 maxSegments=2", "r tier tailLimit=50 reopen=true", "g graph", "b rebuild")) {
+            MemoryArm.Variant variant = MemoryArm.Variant.parse(text);
+            MemoryReplay.Result r = MemoryReplay.run(rb, answers, () -> variant.open(8), 1);
+            check(r.violations.failing(r.atomicBatches, r.fullAnswers, r.fullFilteredAnswers) == 0 && r.failures.isEmpty(),
+                    "no violation under filters and restarts in " + text + " " + r.violations.examples);
+            check(r.persists == (variant.arm().equals("exact") || variant.arm().equals("tier")) && r.rowsBuilt >= 0, "what " + text + " persists");
+        }
     }
 
     // ---- the exact answers ----

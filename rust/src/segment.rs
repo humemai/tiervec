@@ -218,7 +218,7 @@ fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
     let dim = u64::from(le_u32(&h, 24));
     let stride = u64::from(le_u32(&h, 28));
     let n = le_u64(&h, 32);
-    if dim < 1 || dim > 1 << 20 {
+    if !(1..=1 << 20).contains(&dim) {
         return Err(Error::corrupt("HEADER", format!("bad dimension {dim}")));
     }
     if stride != dim {
@@ -243,7 +243,7 @@ fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
         )));
     }
     let align = u64::from(le_u32(&h, 44));
-    if align < 8 || align > 1 << 30 || !align.is_power_of_two() {
+    if !(8..=1 << 30).contains(&align) || !align.is_power_of_two() {
         return Err(Error::corrupt(
             "HEADER",
             format!("bad section alignment {align}"),
@@ -307,7 +307,7 @@ fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
         };
         let name = section_name(s.id);
         let fits = s.offset >= previous_end
-            && s.offset % align == 0
+            && s.offset.is_multiple_of(align)
             && s.offset
                 .checked_add(s.length)
                 .is_some_and(|end| end <= footer_off)

@@ -7,6 +7,9 @@
 //! `L` per step; the two are added lane by lane; the upper half of the lanes is added to the lower half until one lane is left; the rest of
 //! the elements is added one by one, without a fused multiply-add.
 
+// the number of a lane or of a register gives the offset of the elements too, so the loops index by it
+#![allow(clippy::needless_range_loop)]
+
 /// Which Java kernels the scores must be equal to. It is a property of the machine and the JVM that would read the files, not of the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SumOrder {

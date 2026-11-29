@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last three read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last four read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -65,6 +65,7 @@ on:
           - agent-memory
           - filtered-walk
           - filtered-pick
+          - filtered-budget
           - connectivity
 
 permissions:
@@ -143,9 +144,11 @@ jobs:
   # "filtered-walk-results-seed-<seed>". A hit that a filter does not allow makes the job red.
   # The filter pick screen ("The filter pick screen", idea S13), -f program=filtered-pick, is the same program with the settings of that section;
   # its artifacts are "filtered-pick-results-seed-<seed>" and also hold pick.tsv.
+  # The budget scan screen ("The budget scan screen", idea S15), -f program=filtered-budget, is the same program on the same cells with the
+  # arms of that section; its artifacts are "filtered-budget-results-seed-<seed>".
   filtered:
     name: filter screen, seed ${{ matrix.seed }} (JDK 25)
-    if: ${{ inputs.program == 'filtered-walk' || inputs.program == 'filtered-pick' }}
+    if: ${{ inputs.program == 'filtered-walk' || inputs.program == 'filtered-pick' || inputs.program == 'filtered-budget' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -178,6 +181,8 @@ jobs:
           args=(--seed "$SEED" --out target/filtered-walk/out)
           if [ "$PROGRAM" = filtered-pick ]; then
             args+=(--rows 10000 --shares 0.5,0.3,0.1,0.03,0.01,0.001 --arms walk,scanfirst,acorn,navix,pick,pick-current)
+          elif [ "$PROGRAM" = filtered-budget ]; then
+            args+=(--rows 10000 --shares 0.5,0.3,0.1,0.03,0.01,0.001 --arms walk-ef,walk,scanfirst)
           fi
           java -Xmx10g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterScreen "${args[@]}"
       - name: Summary

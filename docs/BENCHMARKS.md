@@ -401,6 +401,30 @@ Of the 14 figures 12 are `COST`, 1 is at the margin, and 1 is within it. Of 1152
 
 Not covered: aarch64, 16 float lanes, native images, other JDKs, search at 768 dimensions, SQ8 search, and concurrent search.
 
+## Many small collections
+
+**Lay out many small collections as one `TieredIndex` per collection on one `HostEnv`.** The study of [#165](https://github.com/humemai/tiervec/issues/165) compared that with one shared `TieredIndex` that holds every row and is searched with a `SizedIdFilter` for one collection. Its [rules](https://github.com/humemai/tiervec/issues/165#issuecomment-7256944338) were posted before the first timed run and named the three cells marked "decides". The files and the scripts are in [`results/165`](https://github.com/humemai/tiervec/tree/main/results/165).
+
+| Collections x rows | Per tier p50, µs | Shared p50, µs | Recall@10, per tier / shared | Heap, per tier / shared | Verdict |
+|---|---:|---:|---:|---:|---|
+| 1,000 x 200 (decides) | 57.2 | 4,059 | 1.0000 / 1.0000 | 1.33 | one tier per collection |
+| 1,000 x 2,000 (decides) | 149.8 | 4,361 | 1.0000 / 0.9920 | 1.02 | one tier per collection |
+| 10,000 x 200 (decides) | 57.4 | 52,826 | 1.0000 / 1.0000 | 1.34 | one tier per collection |
+| 10,000 x 20 | 6.5 | 741.1 | 1.0000 / 1.0000 | 4.53 | trade-off |
+| 100 x 200 | 45.9 | 1,069 | 1.0000 / 1.0000 | 1.29 | one tier per collection |
+| 100 x 2,000 | 146.4 | 506.0 | 1.0000 / 0.9998 | 1.33 | one tier per collection |
+
+The conditions: generated data, 384 dimensions, one search thread, 5 rounds per cell, one laptop with turbo on, JDK 25.0.5, code `7d954a3`. The skewed mix, 100 x 20, and 1,000 x 20 were not read, because p50 differed between rounds by more than the limit. No other library took part, and nothing was written while the searches ran.
+
+What a host should also know:
+
+- **Very small collections are a trade-off.** At 10,000 x 20, one tier per collection used 4.5 times the heap of the shared tier.
+- **An empty tier holds about 115 KiB of heap** ([#227](https://github.com/humemai/tiervec/issues/227)).
+- **Reopening an idle tier is cheap.** A cold open plus the first search took 1.2 to 6.6 ms at p50 (16.2 ms at the worst p99) for 20 to 2,000 rows, in 3 runs of 200 tiers per size.
+- **Unloading cost more.** `checkpoint` took 26.1 to 26.6 ms at p50, with or without a change since the last one, and `close` 0.024 to 0.027 ms ([#226](https://github.com/humemai/tiervec/issues/226)).
+- **Use a `HostEnv`.** Without one every tier starts its own thread (1,000 threads for 1,000 tiers).
+- **Raise the file limit.** A tier that was opened from a directory, or checkpointed into one, keeps the lock file of that directory open until `close` (see the Javadoc of `checkpoint` and `open`). A host with 10,000 such tiers needs a limit above that.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.

@@ -16,6 +16,8 @@ The design aims at the workload of an agent's memory: many small and medium coll
 - **Scalar twins of every kernel** (flat, IVF, and graph), chosen once per JVM, so every index, the graph tier and the tiered index included, also runs without the Vector API module.
 - **Pure Java**, no native dependencies. It also builds into a GraalVM native image, where every kernel except hamming (fp32, int8, SQ8, and block) uses the Vector API too (see [Native image](#native-image)).
 
+**Many small collections.** Use one `TieredIndex` per collection, all on one `HostEnv`. One study on generated data compared that with one shared tier and a filter, and gives the costs ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#many-small-collections)).
+
 The repository also holds a standalone IVF (inverted file) index, which is not a tier segment yet. The host engine would own persistence, transactions and recovery: the tier can rebuild all of its derived state from the raw vectors. Serialization exists for the flat index and, as a first cut, for a settled tier: segment files with a manifest, written by `TieredIndex.checkpoint` and read by `TieredIndex.open` ([docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md)). [docs/DESIGN.md](docs/DESIGN.md) describes what the code does.
 
 ## What is proven

@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (41)
+## Runs with their result files here (44)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -49,6 +49,9 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46221538368](https://github.com/humemai/tiervec/actions/runs/46221538368) | S14, the storage screen (#164) | [folder](46221538368/) | `5f1855decd` | #208 | 2026-11-29 | 2 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
 | [46221540515](https://github.com/humemai/tiervec/actions/runs/46221540515) | S14, the storage screen (#164) | [folder](46221540515/) | `5f1855decd` | #208 | 2026-11-29 | 3 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
 | [46221561641](https://github.com/humemai/tiervec/actions/runs/46221561641) | S13, the filter pick screen (#162) | [folder](46221561641/) | `907b7ed681` | #207 | 2026-11-29 | 1, 2, 3 | 16, 16, 16 | - |
+| [46222058386](https://github.com/humemai/tiervec/actions/runs/46222058386) | S14, the storage screen at 100,000 rows (#164) | [folder](46222058386/) | `c7ea44db64` | #208 | 2026-11-29 | 1 | 16 | shapes=a100k latent=768 clusters=8 turnover=3 |
+| [46222060463](https://github.com/humemai/tiervec/actions/runs/46222060463) | S14, the storage screen at 100,000 rows (#164) | [folder](46222060463/) | `c7ea44db64` | #208 | 2026-11-29 | 2 | 8 | shapes=a100k latent=768 clusters=8 turnover=3 |
+| [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566) | S14, the storage screen at 100,000 rows (#164) | [folder](46222062566/) | `c7ea44db64` | #208 | 2026-11-29 | 3 | 16 | shapes=a100k latent=768 clusters=8 turnover=3 |
 
 ## Runs without result files (6)
 

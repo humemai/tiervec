@@ -1,0 +1,4 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow
+a100k	tier-reopen	tier	reopen=true	true	0	0	0	0	0	0	0.9370	0.8920	0.9158	12876.6	0.0	17754.4	4.746	3.749	3864	4205
+a100k	tier-mapped	tier	reopen=true,vectorStorage=MAPPED	true	0	0	0	0	0	0	0.9370	0.8920	0.9158	12876.6	0.0	17754.4	4.746	3.749	271	263
+a100k	tier-sq8-mapped	tier	reopen=true,graph.sq8=true,vectorStorage=MAPPED	true	0	0	0	0	0	0	0.9370	0.8910	0.9172	13586.3	11397.5	17754.4	4.746	3.749	1184	1299

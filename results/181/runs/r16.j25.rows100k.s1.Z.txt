@@ -1,0 +1,11 @@
+IDENT jdk=25.0.5+8-LTS cpus=0,2 lanes=8 vector=true gc=G1_Young_Generation,G1_Concurrent_GC,G1_Old_Generation lib_sha256=62ff77c8e5f5174cee578524fb06f1a1b47b7561e8920d4821c922e3a8e0b698
+PARAMS rows=100000 warm_rows=10000 builds=1 queries=1000 warm_passes=10 timed_passes=10 k=10 ef=100 dim=768
+STATE rows=100000 size=100000 chunk=1024 tombstones=0
+INFO bytes_per_row=3320.0
+VALUE name=write_ns_per_row v=994852.8
+INFO write_last_tenth_ns_per_row=1116736.0 build_gc_collections=0 build_gc_ms=0
+BITS first=5cfdb5a4492ed78f last=5cfdb5a4492ed78f
+VALUE name=search_p50_ns v=439267
+INFO search_samples=10000 search_p99_ns=851311 search_mean_ns=469891.3 search_gc_collections=0 search_gc_ms=0
+SINK 200000
+END ok

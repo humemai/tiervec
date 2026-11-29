@@ -1,0 +1,101 @@
+PW-RESULT format=1 harness=ai.humem.tiervec.PacedWrites
+RUN started=2026-11-29T09:39:12.017354484Z host=bench-host-i9-12900HK-solo
+COMMIT sha=unknown
+CPU model="12th Gen Intel(R) Core(TM) i9-12900HK" cpusAllowedList=0-11 availableProcessors=12
+CPUFREQ governor=powersave noTurbo=1
+RAM totalKiB=64267564 availableKiB=62069084
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=8192 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms8g, -Xmx8g, -XX:+UseG1GC, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS base=100000 build-threads=0 data=study-106/data/real1m drain-timeout-s=1800 ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 efc=200 host-label=bench-host-i9-12900HK-solo idle-seconds=60 inserts=80000 k=10 m=16 max-segments=1 merge-fan=2 merge-trigger-ratio=0 min-recall=0 out=kit/main/runs/dbpedia.cap1.r05.txt queries=1000 rate=100 repo=. reps=5 sealed=false search-rate=100 seed=42 small-limit=1000 split-beam=both tail-limit=2000 targets=0.95,0.99 threads=0
+DATASET path=study-106/data/real1m column=text-embedding-3-large-1536-embedding count=999000 created=2026-11-23T11:30:13Z dim=768 format=1 heldout=random metric=cosine normalized=true prep-script=study-106 prep_set.py dbpedia over scripts/prep_real_dataset.py sha256 4c6b1cf2041d5d55f6ae501666dec53b3fd61e016f76202398c2ff9054c821e3 queries=1000 seed=42 source=shards source-norm-max=0.83288433 source-norm-min=0.72868086 source-rows=1000000 truncate-dim=768 truncate-rule=the first 768 coordinates of every vector, then scaled to length 1 (norms before scaling are those of the first 768 coordinates) truncate-source-dim=1536 truth-k=10
+DATA rows=180000 base=100000 inserts=80000 queries=1000 dim=768 metric=COSINE orderCrc=5a940684 first1000Crc=b385857c loadSeconds=0.7
+CONFIG Config[tailLimit=2000, tailAgeMs=0, smallLimit=1000, maxSegments=1, mergeFan=2, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD]
+BASE rows=100000 seconds=44.207 segments=1 buildThreads=4
+LAT phase=idle-before split=false samples=3001 p50us=1864.7 p99us=2825.8 p999us=3077.3 maxUs=3369.0
+LAT phase=idle-before split=true samples=3000 p50us=1853.4 p99us=2748.5 p999us=2992.1 maxUs=3218.3
+STREAM inserts=80000 rate=100.0 seconds=800.0 achievedRate=100.0 maxLagMs=10669 backpressureWaits=53157 seals=13 merges=12 bigMerges=12 busyShare=0.9750 sealSeconds=13.5 mergeSeconds=766.5 sealedVectors=78434 mergedVectors=1595338 searches=80000
+BIG i=1 atSeconds=66.2 adds=6621 mergedVectors=102000
+BIG i=2 atSeconds=115.0 adds=11503 mergedVectors=208621
+BIG i=3 atSeconds=166.2 adds=16621 mergedVectors=320124
+BIG i=4 atSeconds=219.9 adds=21986 mergedVectors=436745
+BIG i=5 atSeconds=277.6 adds=27762 mergedVectors=558731
+BIG i=6 atSeconds=338.1 adds=33813 mergedVectors=686493
+BIG i=7 atSeconds=403.0 adds=40299 mergedVectors=820306
+BIG i=8 atSeconds=472.5 adds=47248 mergedVectors=960605
+BIG i=9 atSeconds=546.2 adds=54619 mergedVectors=1107853
+BIG i=10 atSeconds=624.3 adds=62433 mergedVectors=1262472
+BIG i=11 atSeconds=707.0 adds=70433 mergedVectors=1424905
+BIG i=12 atSeconds=795.0 adds=78434 mergedVectors=1595338
+WINDOW bigMerges=12 writeAmp=20.7948 fromAdds=6621 toAdds=78434
+WHOLE adds=80000 mergedVectorsAfterDrain=1773772 mergeWriteAmp=22.1722
+LAT phase=stream-quiet split=false samples=1000 p50us=2249.7 p99us=3302.3 p999us=3578.2 maxUs=3578.2
+LAT phase=stream-quiet split=true samples=999 p50us=2239.6 p99us=3309.8 p999us=3517.5 maxUs=3517.5
+LAT phase=stream-seal split=false samples=676 p50us=2569.3 p99us=3782.7 p999us=4168.3 maxUs=4168.3
+LAT phase=stream-seal split=true samples=675 p50us=2519.4 p99us=3740.1 p999us=4017.7 maxUs=4017.7
+LAT phase=stream-merge split=false samples=38324 p50us=2968.7 p99us=4691.6 p999us=5046.5 maxUs=6984.6
+LAT phase=stream-merge split=true samples=38326 p50us=2308.6 p99us=3909.0 p999us=4172.4 maxUs=6126.5
+DRAIN seconds=84.3 idle=true merges=1
+LAT phase=idle-after split=false samples=3001 p50us=2452.1 p99us=3624.3 p999us=4025.3 maxUs=4110.4
+LAT phase=idle-after split=true samples=3000 p50us=2431.3 p99us=3575.4 p999us=3978.3 maxUs=4281.8
+FINAL live=180000 segments=1 segmentSizes=[178434] tail=1566 bytesHeld=586303118
+EXACT queries=1000 rows=180000 seconds=14.5 threads=12
+SEARCH split=false k=10 ef=100 recall=0.98230 p50us=938.009 p99us=1170.112 meanUs=920.117 samples=5000
+MATCH-SWEEP split=false ef=10 recall=0.78060
+MATCH-SWEEP split=false ef=12 recall=0.80910
+MATCH-SWEEP split=false ef=14 recall=0.83330
+MATCH-SWEEP split=false ef=16 recall=0.85460
+MATCH-SWEEP split=false ef=18 recall=0.87240
+MATCH-SWEEP split=false ef=20 recall=0.88450
+MATCH-SWEEP split=false ef=23 recall=0.89770
+MATCH-SWEEP split=false ef=26 recall=0.91040
+MATCH-SWEEP split=false ef=30 recall=0.92140
+MATCH-SWEEP split=false ef=35 recall=0.93430
+MATCH-SWEEP split=false ef=40 recall=0.94510
+MATCH-SWEEP split=false ef=46 recall=0.95090
+MATCH-SWEEP split=false ef=53 recall=0.95950
+MATCH-SWEEP split=false ef=60 recall=0.96660
+MATCH-SWEEP split=false ef=70 recall=0.97230
+MATCH-SWEEP split=false ef=80 recall=0.97460
+MATCH-SWEEP split=false ef=92 recall=0.98040
+MATCH-SWEEP split=false ef=106 recall=0.98370
+MATCH-SWEEP split=false ef=122 recall=0.98610
+MATCH-SWEEP split=false ef=140 recall=0.98850
+MATCH-SWEEP split=false ef=160 recall=0.99030
+MATCH-TIMED split=false ef=40 recall=0.94510 p50us=581.240 p99us=745.171 meanUs=581.364 samples=5000
+MATCH-TIMED split=false ef=46 recall=0.95090 p50us=593.129 p99us=779.371 meanUs=596.053 samples=5000
+MATCH-TIMED split=false ef=140 recall=0.98850 p50us=1198.745 p99us=1462.537 meanUs=1171.100 samples=5000
+MATCH-TIMED split=false ef=160 recall=0.99030 p50us=1323.484 p99us=1619.891 meanUs=1290.551 samples=5000
+MATCHED split=false target=0.95 status=ok efLo=40 efHi=46 recallLo=0.94510 recallHi=0.95090 p50us=591.284 p99us=774.064 meanUs=593.774
+MATCHED split=false target=0.99 status=ok efLo=140 efHi=160 recallLo=0.98850 recallHi=0.99030 p50us=1302.694 p99us=1593.665 meanUs=1270.642
+SEARCH split=true k=10 ef=100 recall=0.98230 p50us=935.562 p99us=1166.266 meanUs=918.787 samples=5000
+MATCH-SWEEP split=true ef=10 recall=0.78060
+MATCH-SWEEP split=true ef=12 recall=0.80910
+MATCH-SWEEP split=true ef=14 recall=0.83330
+MATCH-SWEEP split=true ef=16 recall=0.85460
+MATCH-SWEEP split=true ef=18 recall=0.87240
+MATCH-SWEEP split=true ef=20 recall=0.88450
+MATCH-SWEEP split=true ef=23 recall=0.89770
+MATCH-SWEEP split=true ef=26 recall=0.91040
+MATCH-SWEEP split=true ef=30 recall=0.92140
+MATCH-SWEEP split=true ef=35 recall=0.93430
+MATCH-SWEEP split=true ef=40 recall=0.94510
+MATCH-SWEEP split=true ef=46 recall=0.95090
+MATCH-SWEEP split=true ef=53 recall=0.95950
+MATCH-SWEEP split=true ef=60 recall=0.96660
+MATCH-SWEEP split=true ef=70 recall=0.97230
+MATCH-SWEEP split=true ef=80 recall=0.97460
+MATCH-SWEEP split=true ef=92 recall=0.98040
+MATCH-SWEEP split=true ef=106 recall=0.98370
+MATCH-SWEEP split=true ef=122 recall=0.98610
+MATCH-SWEEP split=true ef=140 recall=0.98850
+MATCH-SWEEP split=true ef=160 recall=0.99030
+MATCH-TIMED split=true ef=40 recall=0.94510 p50us=577.480 p99us=743.993 meanUs=577.371 samples=5000
+MATCH-TIMED split=true ef=46 recall=0.95090 p50us=567.921 p99us=718.015 meanUs=566.110 samples=5000
+MATCH-TIMED split=true ef=140 recall=0.98850 p50us=1225.174 p99us=1514.723 meanUs=1199.462 samples=5000
+MATCH-TIMED split=true ef=160 recall=0.99030 p50us=1334.416 p99us=1677.636 meanUs=1304.812 samples=5000
+MATCHED split=true target=0.95 status=ok efLo=40 efHi=46 recallLo=0.94510 recallHi=0.95090 p50us=569.404 p99us=722.046 meanUs=567.858
+MATCHED split=true target=0.99 status=ok efLo=140 efHi=160 recallLo=0.98850 recallHi=0.99030 p50us=1316.209 p99us=1650.484 meanUs=1287.254
+MEMORY end rssPeakMB=7051 heapUsedMB=602 bytesHeld=586303118
+PW-SUMMARY status=OK failures=0 wallSeconds=1147.9
+PW-END

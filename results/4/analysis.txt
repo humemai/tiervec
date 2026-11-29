@@ -1,0 +1,335 @@
+== tiervec#4 main (main)
+timed runs 80, rounds [1, 2, 3, 4, 5], unclean runs 3
+dbpedia.cap1.r01 rc=0 core_throttle_ms=15086 package_throttle_ms=25547 wall_s=1149 []
+dbpedia.cap1.r02 rc=0 core_throttle_ms=8928 package_throttle_ms=19813 wall_s=1149 []
+dbpedia.cap1.r03 rc=0 core_throttle_ms=10326 package_throttle_ms=12129 wall_s=1153 []
+
+-- sift: A/A, the current default again over the current default, p50 at matched recall
+target 0.95: pairs 5, median 1.0052 [0.9856, 1.0140], band 0.95 to 1.05
+target 0.99: pairs 5, median 1.0011 [0.9856, 1.0301], band 0.95 to 1.05
+sift: VALIDITY: valid
+
+-- dbpedia: A/A, the current default again over the current default, p50 at matched recall
+target 0.95: pairs 5, median 0.9994 [0.9705, 1.0227], band 0.95 to 1.05
+target 0.99: pairs 5, median 1.0212 [0.9942, 1.0304], band 0.95 to 1.05
+dbpedia: VALIDITY: valid
+
+-- sift: gate 1, p50 at matched recall@10, candidate (split beam on) over the current default (full beam), paired by round
+| target | default reached | candidate reached | pairs | median | 95% interval | word |
+|---|---|---|---|---|---|---|
+| 0.95 | 5/5 | 5/5 | 5 | 0.4727 | [0.4504, 0.5045] | PASS |
+| 0.99 | 5/5 | 5/5 | 5 | 0.4227 | [0.4130, 0.4461] | PASS |
+
+-- sift: gate 2, write amplification of the window, at most 13 in every clean candidate run: values 11.7608, 11.8499, 11.8936, 11.8151, 11.8538; big merges in the window 5, 5, 5, 5, 5 -> PASS
+-- sift: gate 3, busy share at most 0.8 and no back-pressure wait in every clean candidate run: busy 0.4615, 0.4568, 0.4530, 0.4644, 0.4612; waits 5405, 2883, 2964, 4948, 4515 -> FAIL
+
+-- sift: the revert line: a run fails it when the candidate's p50 at matched recall is above 1.3 times the sealed graph's, its recall at ef 100 is more than 0.01 below the sealed graph's, or it did not keep up
+round 1: p50 at 0.95 1.4909; p50 at 0.99 1.3601; recall at ef 100 -0.0025; fails: p50 at 0.95 1.4909, p50 at 0.99 1.3601, did not keep up
+round 2: p50 at 0.95 1.5075; p50 at 0.99 1.3601; recall at ef 100 -0.0029; fails: p50 at 0.95 1.5075, p50 at 0.99 1.3601, did not keep up
+round 3: p50 at 0.95 1.5511; p50 at 0.99 1.4075; recall at ef 100 -0.0037; fails: p50 at 0.95 1.5511, p50 at 0.99 1.4075, did not keep up
+round 4: p50 at 0.95 1.4132; p50 at 0.99 1.2815; recall at ef 100 -0.0023; fails: p50 at 0.95 1.4132, did not keep up
+round 5: p50 at 0.95 1.4903; p50 at 0.99 1.3421; recall at ef 100 -0.0028; fails: p50 at 0.95 1.4903, p50 at 0.99 1.3421, did not keep up
+sift: 5 of 5 clean runs fail the revert line -> FIRES
+-- sift: information, r10 (split true): in-merge p99 over the paced idle p99 0.665 (0.626 to 0.775, n=5), at most 2 in 5 of 5 runs; over the p99 of the stream searches with no task 0.700 (0.652 to 0.772, n=5)
+-- sift: information, def (split false): in-merge p99 over the paced idle p99 0.607 (0.559 to 0.667, n=5), at most 2 in 5 of 5 runs; over the p99 of the stream searches with no task 0.633 (0.584 to 0.707, n=5)
+
+-- sift: information per arm, median over its clean runs (min to max). p50 at matched recall also over the sealed graph, paired by round
+def: runs 5; first build s 10.965 (10.935 to 11.096, n=5); final segments 8 (8 to 8, n=5) (sizes of one run [100000,14000,14000,14000,14000,20000,2000,2000], tail 0); bytes held 1.16576e+08 (1.16574e+08 to 1.16579e+08, n=5); peak rss MB 1619 (1607 to 1667, n=5)
+  stream: busy 0.0436 (0.0435 to 0.0447, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 7 (6 to 11, n=5); seals 39 (39 to 39, n=5); merges 11 (11 to 11, n=5); merges into the largest 0 (0 to 0, n=5); merge s 6.4 (6.4 to 6.6, n=5); seal s 2.3 (2.3 to 2.4, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 1.625 (1.625 to 1.625, n=5); drain s 0.1 (0.1 to 0.1, n=5)
+  split false: recall at ef 100 0.99850 (0.99840 to 0.99850, n=5); p50us 1390.57 (1384.27 to 1406.44, n=5); p99us 1716.87 (1711.49 to 1752.37, n=5)
+    recall 0.95: reached 5/5; p50us 401.172 (393.465 to 405.732, n=5); over sealed 3.1373 [3.0558, 3.1577] over 5 rounds
+    recall 0.99: reached 5/5; p50us 795.753 (781.408 to 803.114, n=5); over sealed 3.1716 [3.0776, 3.2932] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 847.7 (826.9 to 884.4, n=5); p99us 1186.4 (1184.8 to 1233.3, n=5)
+    stream-quiet: samples 9559 (9550 to 9561, n=5); p50us 3163.9 (3133.8 to 3181.5, n=5); p99us 4641.6 (4566.2 to 4687.7, n=5)
+    stream-seal: samples 119 (119 to 120, n=5); p50us 1549.6 (1482.8 to 1615.3, n=5); p99us 3539 (3043.1 to 3827.7, n=5)
+    stream-merge: samples 323 (320 to 332, n=5); p50us 1741.6 (1680.7 to 1955.2, n=5); p99us 2966.1 (2728.8 to 3268.1, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 3547.3 (3478.1 to 3588.1, n=5); p99us 4888.8 (4878.8 to 4956, n=5)
+  split true: recall at ef 100 0.97470 (0.97340 to 0.97640, n=5); p50us 402.569 (400.344 to 406.074, n=5); p99us 494.365 (489.322 to 506.538, n=5)
+    recall 0.95: reached 5/5; p50us 307.879 (305.47 to 314.623, n=5); over sealed 2.3973 [2.3889, 2.4487] over 5 rounds
+    recall 0.99: reached 5/5; p50us 573.223 (562.32 to 579.766, n=5); over sealed 2.2823 [2.2412, 2.3757] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 846.7 (823.1 to 879.3, n=5); p99us 1182 (1174 to 1200.4, n=5)
+    stream-quiet: samples 9565 (9555 to 9566, n=5); p50us 1093.6 (1081.6 to 1097.3, n=5); p99us 1581.6 (1542.5 to 1583.4, n=5)
+    stream-seal: samples 117 (117 to 118, n=5); p50us 423.9 (404.1 to 451.6, n=5); p99us 777.2 (698.9 to 848.6, n=5)
+    stream-merge: samples 317 (317 to 327, n=5); p50us 519.6 (492.3 to 606.6, n=5); p99us 892.1 (865.4 to 1033.5, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 933.9 (930.3 to 936.2, n=5); p99us 1414.3 (1374.1 to 1429.1, n=5)
+defaa: runs 5; first build s 11.024 (10.967 to 11.305, n=5); final segments 8 (8 to 8, n=5) (sizes of one run [100000,14000,14000,14000,14000,20000,2000,2000], tail 0); bytes held 1.16575e+08 (1.16573e+08 to 1.16577e+08, n=5); peak rss MB 1609 (1596 to 1678, n=5)
+  stream: busy 0.0439 (0.0437 to 0.0439, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 8 (6 to 11, n=5); seals 39 (39 to 39, n=5); merges 11 (11 to 11, n=5); merges into the largest 0 (0 to 0, n=5); merge s 6.4 (6.4 to 6.5, n=5); seal s 2.3 (2.3 to 2.4, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 1.625 (1.625 to 1.625, n=5); drain s 0.1 (0.1 to 0.1, n=5)
+  split false: recall at ef 100 0.99850 (0.99840 to 0.99860, n=5); p50us 1406.96 (1392.67 to 1426.16, n=5); p99us 1739.95 (1730.23 to 1789.07, n=5)
+    recall 0.95: reached 5/5; p50us 398.97 (397.321 to 403.937, n=5); over sealed 3.1122 [3.0903, 3.1589] over 5 rounds
+    recall 0.99: reached 5/5; p50us 803.985 (790.501 to 806.492, n=5); over sealed 3.1787 [3.1474, 3.2460] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 866.9 (849.6 to 873.2, n=5); p99us 1208 (1181.9 to 1225, n=5)
+    stream-quiet: samples 9556 (9555 to 9560, n=5); p50us 3139 (3108.2 to 3177.3, n=5); p99us 4613.7 (4581.8 to 4666.3, n=5)
+    stream-seal: samples 120 (119 to 121, n=5); p50us 1510.8 (1477.2 to 1594, n=5); p99us 3393.9 (3007.8 to 3673, n=5)
+    stream-merge: samples 324 (322 to 326, n=5); p50us 1826.1 (1750.4 to 1915.5, n=5); p99us 2970.8 (2856.9 to 3233.1, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 3433.9 (3080.8 to 3478.3, n=5); p99us 4868.8 (4830.5 to 4950.5, n=5)
+  split true: recall at ef 100 0.97440 (0.97390 to 0.97510, n=5); p50us 403.74 (402.566 to 406.513, n=5); p99us 496.504 (488.797 to 513.958, n=5)
+    recall 0.95: reached 5/5; p50us 307.635 (306.757 to 311.163, n=5); over sealed 2.3943 [2.3857, 2.4433] over 5 rounds
+    recall 0.99: reached 5/5; p50us 578.922 (569.806 to 582.108, n=5); over sealed 2.2831 [2.2687, 2.3844] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 861.9 (849.1 to 867.7, n=5); p99us 1175.8 (1168.6 to 1204.1, n=5)
+    stream-quiet: samples 9563 (9562 to 9566, n=5); p50us 1088.8 (1086.9 to 1104.5, n=5); p99us 1563.2 (1550.2 to 1588.9, n=5)
+    stream-seal: samples 117 (117 to 118, n=5); p50us 415.5 (404.8 to 431.4, n=5); p99us 715.8 (622.9 to 1036, n=5)
+    stream-merge: samples 319 (317 to 321, n=5); p50us 529.4 (508.6 to 578.4, n=5); p99us 906.8 (873 to 1009.2, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 927.4 (854.4 to 932.8, n=5); p99us 1405.7 (1379.3 to 1440.3, n=5)
+r10: runs 5; first build s 11.049 (10.932 to 11.107, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [170393,8000], tail 1607); bytes held 1.18368e+08 (1.18351e+08 to 1.18381e+08, n=5); peak rss MB 3387 (3368 to 3437, n=5)
+  stream: busy 0.4612 (0.4530 to 0.4644, n=5); back-pressure waits 4515 (2883 to 5405, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 1128 (721 to 1352, n=5); seals 28 (28 to 28, n=5); merges 22 (22 to 22, n=5); merges into the largest 5 (5 to 5, n=5); merge s 89.5 (87.9 to 90.2, n=5); seal s 2.7 (2.7 to 2.7, n=5)
+  write amplification: window 11.8499 (11.7608 to 11.8936, n=5) (NA 0); whole stream after the drain 10.7064 (10.6827 to 10.7913, n=5); drain s 0 (0 to 0, n=5)
+  split false: recall at ef 100 0.99370 (0.99330 to 0.99370, n=5); p50us 449.087 (442.492 to 455.509, n=5); p99us 535.495 (527.034 to 545.523, n=5)
+    recall 0.95: reached 5/5; p50us 220.107 (210.181 to 225.87, n=5); over sealed 1.7094 [1.6437, 1.7566] over 5 rounds
+    recall 0.99: reached 5/5; p50us 392.885 (385.412 to 399.606, n=5); over sealed 1.5837 [1.5180, 1.6075] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 879.8 (860.8 to 893.8, n=5); p99us 1209 (1194.9 to 1228, n=5)
+    stream-quiet: samples 5387 (5349 to 5470, n=5); p50us 1561.2 (1497.1 to 1565.4, n=5); p99us 2065.5 (2021.5 to 2073.5, n=5)
+    stream-seal: samples 136 (134 to 139, n=5); p50us 594.7 (586.7 to 609.3, n=5); p99us 1544.3 (1394.7 to 1919.2, n=5)
+    stream-merge: samples 4476 (4397 to 4513, n=5); p50us 940.1 (894.9 to 969.2, n=5); p99us 1466.7 (1397.1 to 1582.7, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 1533.2 (1499.6 to 1551.9, n=5); p99us 2081.4 (2071 to 2128.5, n=5)
+  split true: recall at ef 100 0.99040 (0.98960 to 0.99150, n=5); p50us 352.553 (339.02 to 359.689, n=5); p99us 421.578 (409.024 to 432.524, n=5)
+    recall 0.95: reached 5/5; p50us 191.487 (180.707 to 199.441, n=5); over sealed 1.4909 [1.4132, 1.5511] over 5 rounds
+    recall 0.99: reached 5/5; p50us 339.455 (325.363 to 353.508, n=5); over sealed 1.3601 [1.2815, 1.4075] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 869.7 (863 to 886, n=5); p99us 1181.8 (1157.6 to 1195.3, n=5)
+    stream-quiet: samples 5390 (5358 to 5469, n=5); p50us 1106 (1042.2 to 1109.4, n=5); p99us 1455.2 (1424 to 1472.3, n=5)
+    stream-seal: samples 135 (134 to 136, n=5); p50us 408.5 (380.4 to 442.7, n=5); p99us 1062 (1002.8 to 1244.1, n=5)
+    stream-merge: samples 4475 (4395 to 4507, n=5); p50us 627.2 (598.1 to 641.2, n=5); p99us 1001.4 (949.2 to 1123.3, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1071.6 (1034.5 to 1089.4, n=5); p99us 1516.1 (1448.5 to 1550.4, n=5)
+ref: runs 5; first build s 23.161 (23.073 to 23.241, n=5); final segments 1 (1 to 1, n=5) (sizes of one run [180000], tail 0); bytes held 1.17474e+08 (1.17473e+08 to 1.17474e+08, n=5); peak rss MB 1040 (1032 to 1045, n=5)
+  split false: recall at ef 100 0.99330 (0.99280 to 0.99400, n=5); p50us 286.974 (284.739 to 287.319, n=5); p99us 350.197 (348.833 to 351.886, n=5)
+    recall 0.95: reached 5/5; p50us 128.488 (127.351 to 128.761, n=5); over sealed 1.0000 [1.0000, 1.0000] over 5 rounds
+    recall 0.99: reached 5/5; p50us 251.157 (243.661 to 253.9, n=5); over sealed 1.0000 [1.0000, 1.0000] over 5 rounds
+    idle: samples 6001 (6001 to 6001, n=5); p50us 952.8 (915.8 to 968.7, n=5); p99us 1319.8 (1289.6 to 1333.1, n=5)
+cap1: runs 5; first build s 10.996 (10.921 to 11.113, n=5); final segments 1 (1 to 1, n=5) (sizes of one run [180000], tail 0); bytes held 1.17473e+08 (1.17472e+08 to 1.17473e+08, n=5); peak rss MB 4269 (3511 to 4481, n=5)
+  stream: busy 0.9750 (0.9750 to 0.9750, n=5); back-pressure waits 3197 (2370 to 3345, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 799 (592 to 836, n=5); seals 13 (13 to 13, n=5); merges 12 (12 to 12, n=5); merges into the largest 12 (12 to 12, n=5); merge s 192.1 (192 to 192.1, n=5); seal s 2.9 (2.9 to 2.9, n=5)
+  write amplification: window 21.5205 (21.4751 to 21.6504, n=5) (NA 0); whole stream after the drain 24.1161 (24.0769 to 24.1355, n=5); drain s 32.4 (30.9 to 33.2, n=5)
+  split false: recall at ef 100 0.99330 (0.99310 to 0.99340, n=5); p50us 285.881 (285.58 to 287.199, n=5); p99us 352.63 (351.141 to 356.851, n=5)
+    recall 0.95: reached 5/5; p50us 128.055 (125.098 to 132.061, n=5); over sealed 1.0010 [0.9716, 1.0370] over 5 rounds
+    recall 0.99: reached 5/5; p50us 250.818 (249.642 to 253.718, n=5); over sealed 0.9993 [0.9905, 1.0245] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 828.1 (817.1 to 888.3, n=5); p99us 1175.5 (1167.8 to 1212.2, n=5)
+    stream-quiet: samples 250 (250 to 250, n=5); p50us 1059 (1020.7 to 1127.1, n=5); p99us 1594.5 (1574.8 to 1845.4, n=5)
+    stream-seal: samples 146 (145 to 150, n=5); p50us 567.6 (557.3 to 573.1, n=5); p99us 990.5 (901.4 to 1067.7, n=5)
+    stream-merge: samples 9605 (9601 to 9606, n=5); p50us 747.8 (716.6 to 759.9, n=5); p99us 1236.4 (1117.7 to 1281.9, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 949.8 (930.2 to 960.4, n=5); p99us 1263.1 (1206.1 to 1302.3, n=5)
+  split true: recall at ef 100 0.99330 (0.99310 to 0.99340, n=5); p50us 285.325 (284.68 to 287.141, n=5); p99us 351.832 (349.804 to 352.722, n=5)
+    recall 0.95: reached 5/5; p50us 127.914 (125.377 to 131.66, n=5); over sealed 0.9985 [0.9737, 1.0338] over 5 rounds
+    recall 0.99: reached 5/5; p50us 250.757 (248.874 to 252.123, n=5); over sealed 0.9984 [0.9871, 1.0214] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 820.2 (808.8 to 879.1, n=5); p99us 1157.5 (1152.9 to 1182.4, n=5)
+    stream-quiet: samples 250 (250 to 251, n=5); p50us 1066.8 (989.5 to 1107.5, n=5); p99us 1716.5 (1530.8 to 1897.4, n=5)
+    stream-seal: samples 145 (144 to 149, n=5); p50us 500.2 (493 to 506.6, n=5); p99us 976.7 (844.9 to 1087.8, n=5)
+    stream-merge: samples 9605 (9601 to 9606, n=5); p50us 590.2 (562.4 to 598.8, n=5); p99us 995.7 (883 to 1040.3, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 942.6 (924.6 to 951.7, n=5); p99us 1241.7 (1190.6 to 1265.9, n=5)
+cap2: runs 5; first build s 11.028 (10.921 to 11.122, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [100000,79835], tail 165); bytes held 1.17234e+08 (1.172e+08 to 1.1742e+08, n=5); peak rss MB 3806 (3612 to 3988, n=5)
+  stream: busy 0.5658 (0.5642 to 0.5675, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 6 (6 to 9, n=5); seals 38 (37 to 38, n=5); merges 36 (35 to 36, n=5); merges into the largest 0 (0 to 0, n=5); merge s 110.8 (110.5 to 111.1, n=5); seal s 2.4 (2.3 to 2.4, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 18.6571 (18.6475 to 18.6657, n=5); drain s 7.6 (7 to 7.7, n=5)
+  split false: recall at ef 100 0.99810 (0.99790 to 0.99830, n=5); p50us 538.403 (534.583 to 543.922, n=5); p99us 668.42 (662.1 to 675.501, n=5)
+    recall 0.95: reached 5/5; p50us 176.065 (175.962 to 182.997, n=5); over sealed 1.3769 [1.3671, 1.4232] over 5 rounds
+    recall 0.99: reached 5/5; p50us 342.943 (338.633 to 352.525, n=5); over sealed 1.3535 [1.3389, 1.4304] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 871.5 (829.3 to 880.3, n=5); p99us 1190.7 (1184 to 1228.2, n=5)
+    stream-quiet: samples 4336 (4318 to 4350, n=5); p50us 1619 (1548.4 to 1626.3, n=5); p99us 2175.8 (2146.9 to 2196.7, n=5)
+    stream-seal: samples 120 (115 to 120, n=5); p50us 718.2 (686.2 to 755.5, n=5); p99us 1547.5 (1321.5 to 1697.2, n=5)
+    stream-merge: samples 5550 (5531 to 5563, n=5); p50us 901.6 (884.6 to 929.4, n=5); p99us 1459.4 (1364.9 to 1604.5, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 1603.6 (1557.1 to 1614.1, n=5); p99us 2147.1 (2090.2 to 2194.4, n=5)
+  split true: recall at ef 100 0.98660 (0.98640 to 0.98690, n=5); p50us 308.375 (307.573 to 318.942, n=5); p99us 380.234 (376.813 to 391.701, n=5)
+    recall 0.95: reached 5/5; p50us 177.383 (175.856 to 183.508, n=5); over sealed 1.3872 [1.3658, 1.4272] over 5 rounds
+    recall 0.99: reached 5/5; p50us 341.692 (340.482 to 351.812, n=5); over sealed 1.3571 [1.3453, 1.4156] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 861.4 (822.2 to 884.7, n=5); p99us 1175.4 (1168 to 1193.4, n=5)
+    stream-quiet: samples 4347 (4330 to 4364, n=5); p50us 1074.9 (1054.4 to 1092.1, n=5); p99us 1407.6 (1396.9 to 1448.8, n=5)
+    stream-seal: samples 118 (116 to 120, n=5); p50us 319.1 (307.9 to 366.3, n=5); p99us 637.8 (598.9 to 653.6, n=5)
+    stream-merge: samples 5537 (5517 to 5550, n=5); p50us 505.3 (495.2 to 530.3, n=5); p99us 838.9 (790.4 to 916.6, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 908.9 (863.3 to 927.9, n=5); p99us 1247.4 (1218.3 to 1303.7, n=5)
+r05: runs 5; first build s 10.992 (10.941 to 11.178, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [170409,8000], tail 1591); bytes held 1.18375e+08 (1.18368e+08 to 1.18386e+08, n=5); peak rss MB 3752 (3365 to 4171, n=5)
+  stream: busy 0.7230 (0.7208 to 0.7306, n=5); back-pressure waits 4705 (3739 to 7563, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 1174 (935 to 1797, n=5); seals 20 (20 to 20, n=5); merges 10 (10 to 10, n=5); merges into the largest 9 (9 to 9, n=5); merge s 141.7 (141.2 to 143.2, n=5); seal s 2.9 (2.9 to 3, n=5)
+  write amplification: window 16.4811 (16.4209 to 16.5312, n=5) (NA 0); whole stream after the drain 15.35 (15.3437 to 15.3599, n=5); drain s 0 (0 to 0, n=5)
+  split false: recall at ef 100 0.99360 (0.99340 to 0.99370, n=5); p50us 444.607 (439.157 to 445.804, n=5); p99us 528.602 (524.119 to 537.048, n=5)
+    recall 0.95: reached 5/5; p50us 213.081 (207.223 to 221.337, n=5); over sealed 1.6664 [1.6094, 1.7226] over 5 rounds
+    recall 0.99: reached 5/5; p50us 389.101 (382.672 to 393.831, n=5); over sealed 1.5432 [1.5236, 1.6163] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 866 (831.3 to 886.1, n=5); p99us 1205.8 (1150 to 1207.5, n=5)
+    stream-quiet: samples 2769 (2691 to 2791, n=5); p50us 1496.8 (1467.2 to 1515.7, n=5); p99us 1998.6 (1982 to 2006, n=5)
+    stream-seal: samples 147 (144 to 152, n=5); p50us 584.7 (571 to 626.2, n=5); p99us 1375.7 (1269.1 to 1733.5, n=5)
+    stream-merge: samples 7085 (7063 to 7159, n=5); p50us 867.3 (856 to 887.3, n=5); p99us 1326.3 (1224.6 to 1529.7, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 1487.8 (1480.3 to 1517, n=5); p99us 2053 (2032.8 to 2088.6, n=5)
+  split true: recall at ef 100 0.99170 (0.99120 to 0.99180, n=5); p50us 351.357 (347.01 to 354.324, n=5); p99us 420.383 (415.236 to 422.519, n=5)
+    recall 0.95: reached 5/5; p50us 188.194 (184.247 to 192.833, n=5); over sealed 1.4647 [1.4309, 1.5142] over 5 rounds
+    recall 0.99: reached 5/5; p50us 327.86 (323.182 to 331.347, n=5); over sealed 1.3050 [1.2868, 1.3548] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 858 (827.2 to 878.1, n=5); p99us 1178.8 (1123.5 to 1194.1, n=5)
+    stream-quiet: samples 2768 (2695 to 2792, n=5); p50us 1109.4 (1097.3 to 1117.3, n=5); p99us 1474.5 (1421.8 to 1485.1, n=5)
+    stream-seal: samples 147 (144 to 149, n=5); p50us 488.7 (481.3 to 522.6, n=5); p99us 1076.1 (1045.8 to 1162.4, n=5)
+    stream-merge: samples 7083 (7064 to 7158, n=5); p50us 609.6 (599.7 to 620.8, n=5); p99us 930.5 (871.8 to 1135.5, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1057.5 (1044.7 to 1082.8, n=5); p99us 1494 (1463.7 to 1519.3, n=5)
+r20: runs 5; first build s 11.16 (10.968 to 11.405, n=5); final segments 1 (1 to 1, n=5) (sizes of one run [178494], tail 1506); bytes held 1.18482e+08 (1.18478e+08 to 1.18492e+08, n=5); peak rss MB 3409 (3271 to 3423, n=5)
+  stream: busy 0.3106 (0.3086 to 0.3111, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 400 (400 to 400, n=5); longest late add ms 7 (5 to 7, n=5); seals 35 (35 to 35, n=5); merges 31 (31 to 31, n=5); merges into the largest 2 (2 to 2, n=5); merge s 59.6 (59.3 to 59.7, n=5); seal s 2.5 (2.4 to 2.5, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 11.3079 (11.2944 to 11.3449, n=5); drain s 18.9 (18.4 to 19.4, n=5)
+  split false: recall at ef 100 0.99310 (0.99310 to 0.99390, n=5); p50us 328.867 (321.652 to 339.167, n=5); p99us 391.436 (386.492 to 405.414, n=5)
+    recall 0.95: reached 5/5; p50us 166.967 (163.349 to 175.33, n=5); over sealed 1.2995 [1.2774, 1.3636] over 5 rounds
+    recall 0.99: reached 5/5; p50us 290.649 (280.223 to 300.98, n=5); over sealed 1.1584 [1.1037, 1.1984] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 858.4 (818.5 to 882.6, n=5); p99us 1201.5 (1169.6 to 1220.3, n=5)
+    stream-quiet: samples 6898 (6883 to 6907, n=5); p50us 1611.7 (1485.8 to 1624, n=5); p99us 2119.1 (2103.3 to 2155.1, n=5)
+    stream-seal: samples 126 (122 to 127, n=5); p50us 624.1 (612.4 to 657.1, n=5); p99us 1583.4 (1407.1 to 1803.5, n=5)
+    stream-merge: samples 2981 (2969 to 2991, n=5); p50us 869.2 (832.6 to 1099.9, n=5); p99us 1445.6 (1217.7 to 1590.5, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 1072.3 (1050.3 to 1108.4, n=5); p99us 1468.5 (1420.4 to 1505.5, n=5)
+  split true: recall at ef 100 0.99310 (0.99310 to 0.99390, n=5); p50us 328.853 (321.844 to 337.824, n=5); p99us 393.031 (386.027 to 403.343, n=5)
+    recall 0.95: reached 5/5; p50us 166.641 (161.427 to 175.424, n=5); over sealed 1.2990 [1.2624, 1.3643] over 5 rounds
+    recall 0.99: reached 5/5; p50us 289.179 (279.843 to 300.639, n=5); over sealed 1.1484 [1.1022, 1.1998] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 863.2 (818.6 to 874.2, n=5); p99us 1187.6 (1137.7 to 1211.2, n=5)
+    stream-quiet: samples 6900 (6886 to 6914, n=5); p50us 1090.6 (1021.4 to 1113.6, n=5); p99us 1440.9 (1419.1 to 1459.2, n=5)
+    stream-seal: samples 126 (120 to 129, n=5); p50us 372.6 (309 to 412.4, n=5); p99us 1171 (695.4 to 1400.1, n=5)
+    stream-merge: samples 2975 (2966 to 2987, n=5); p50us 526.2 (499.2 to 663.1, n=5); p99us 867.1 (747.1 to 1036.8, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1067.8 (1038.4 to 1103.1, n=5); p99us 1436.7 (1403.8 to 1490.7, n=5)
+
+-- dbpedia: gate 1, p50 at matched recall@10, candidate (split beam on) over the current default (full beam), paired by round
+| target | default reached | candidate reached | pairs | median | 95% interval | word |
+|---|---|---|---|---|---|---|
+| 0.95 | 5/5 | 5/5 | 5 | 0.3461 | [0.3357, 0.3696] | PASS |
+| 0.99 | 5/5 | 5/5 | 5 | 0.3881 | [0.3681, 0.4257] | PASS |
+
+-- dbpedia: gate 2, write amplification of the window, at most 13 in every clean candidate run: values 11.8488, 11.8148, 11.7599, 11.7603, 11.8356; big merges in the window 5, 5, 5, 5, 5 -> PASS
+-- dbpedia: gate 3, busy share at most 0.8 and no back-pressure wait in every clean candidate run: busy 0.4721, 0.4768, 0.4696, 0.4717, 0.4704; waits 19070, 15711, 13502, 16456, 8723 -> FAIL
+
+-- dbpedia: the revert line: a run fails it when the candidate's p50 at matched recall is above 1.3 times the sealed graph's, its recall at ef 100 is more than 0.01 below the sealed graph's, or it did not keep up
+round 1: p50 at 0.95 1.5232; p50 at 0.99 1.2618; recall at ef 100 +0.0018; fails: p50 at 0.95 1.5232, did not keep up
+round 2: p50 at 0.95 1.3740; p50 at 0.99 1.3079; recall at ef 100 -0.0012; fails: p50 at 0.95 1.3740, p50 at 0.99 1.3079, did not keep up
+round 3: p50 at 0.95 1.5241; p50 at 0.99 1.4541; recall at ef 100 +0.0001; fails: p50 at 0.95 1.5241, p50 at 0.99 1.4541, did not keep up
+round 4: p50 at 0.95 1.5670; p50 at 0.99 1.3890; recall at ef 100 +0.0003; fails: p50 at 0.95 1.5670, p50 at 0.99 1.3890, did not keep up
+round 5: p50 at 0.95 1.2555; p50 at 0.99 1.1931; recall at ef 100 +0.0018; fails: did not keep up
+dbpedia: 5 of 5 clean runs fail the revert line -> FIRES
+-- dbpedia: information, r10 (split true): in-merge p99 over the paced idle p99 1.258 (1.207 to 1.411, n=5), at most 2 in 5 of 5 runs; over the p99 of the stream searches with no task 1.234 (1.206 to 1.408, n=5)
+-- dbpedia: information, def (split false): in-merge p99 over the paced idle p99 1.146 (1.110 to 1.197, n=5), at most 2 in 5 of 5 runs; over the p99 of the stream searches with no task 1.229 (1.181 to 1.314, n=5)
+
+-- dbpedia: information per arm, median over its clean runs (min to max). p50 at matched recall also over the sealed graph, paired by round
+def: runs 5; first build s 43.846 (43.8 to 44.156, n=5); final segments 8 (8 to 8, n=5) (sizes of one run [100000,14000,14000,14000,14000,20000,2000,2000], tail 0); bytes held 5.80318e+08 (5.80316e+08 to 5.80318e+08, n=5); peak rss MB 5938 (5921 to 5954, n=5)
+  stream: busy 0.0478 (0.0471 to 0.0484, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 100 (100 to 100, n=5); longest late add ms 3 (2 to 6, n=5); seals 39 (39 to 39, n=5); merges 11 (11 to 11, n=5); merges into the largest 0 (0 to 0, n=5); merge s 30.4 (30 to 30.8, n=5); seal s 7.8 (7.7 to 8, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 1.625 (1.625 to 1.625, n=5); drain s 0.2 (0.2 to 0.2, n=5)
+  split false: recall at ef 100 0.99350 (0.99330 to 0.99390, n=5); p50us 4639.55 (4633.73 to 5379.68, n=5); p99us 5489.66 (5465.12 to 6382.43, n=5)
+    recall 0.95: reached 5/5; p50us 1643 (1608.37 to 1665.04, n=5); over sealed 4.1241 [3.6755, 4.4011] over 5 rounds
+    recall 0.99: reached 5/5; p50us 3707.36 (3676.29 to 3779.46, n=5); over sealed 3.4159 [3.0743, 3.4277] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1953.8 (1905.1 to 2064.4, n=5); p99us 2890.3 (2828.1 to 2935.8, n=5)
+    stream-quiet: samples 38087 (38068 to 38114, n=5); p50us 4957 (4948.6 to 5023.5, n=5); p99us 6532.5 (6468.9 to 6603.2, n=5)
+    stream-seal: samples 383 (381 to 395, n=5); p50us 5011.3 (4939.3 to 5090.6, n=5); p99us 7212.7 (6951.8 to 7565.3, n=5)
+    stream-merge: samples 1526 (1505 to 1542, n=5); p50us 6137.8 (6025.8 to 6142.2, n=5); p99us 7983.4 (7768.5 to 8497.1, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 5554.3 (5541.4 to 5564.6, n=5); p99us 6967.4 (6885.3 to 7111.9, n=5)
+  split true: recall at ef 100 0.95200 (0.94970 to 0.95220, n=5); p50us 1234.38 (1229.04 to 1242.15, n=5); p99us 1490.81 (1461.65 to 1495.04, n=5)
+    recall 0.95: reached 5/5; p50us 1222.27 (1212.76 to 1241.08, n=5); over sealed 3.1082 [2.7116, 3.2804] over 5 rounds
+    recall 0.99: reached 5/5; p50us 2614.91 (2548.14 to 2693.83, n=5); over sealed 2.3715 [2.1487, 2.4808] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1922.4 (1871.9 to 2056, n=5); p99us 2816.2 (2760.2 to 2871.9, n=5)
+    stream-quiet: samples 38072 (38049 to 38100, n=5); p50us 1741.8 (1738.6 to 1749.5, n=5); p99us 2727.8 (2678 to 2780.9, n=5)
+    stream-seal: samples 407 (399 to 412, n=5); p50us 1891 (1861.4 to 1915.6, n=5); p99us 2616.1 (2426.8 to 2667.9, n=5)
+    stream-merge: samples 1521 (1501 to 1542, n=5); p50us 1870 (1849.1 to 1880, n=5); p99us 2458.3 (2357.3 to 2492.3, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1537 (1528 to 1540.5, n=5); p99us 1862.1 (1802.3 to 1908.2, n=5)
+defaa: runs 5; first build s 43.993 (43.869 to 44.104, n=5); final segments 8 (8 to 8, n=5) (sizes of one run [100000,14000,14000,14000,14000,20000,2000,2000], tail 0); bytes held 5.80317e+08 (5.80317e+08 to 5.80318e+08, n=5); peak rss MB 5942 (5915 to 5955, n=5)
+  stream: busy 0.0481 (0.0469 to 0.0485, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 100 (100 to 100, n=5); longest late add ms 3 (2 to 4, n=5); seals 39 (39 to 39, n=5); merges 11 (11 to 11, n=5); merges into the largest 0 (0 to 0, n=5); merge s 30.6 (29.7 to 30.8, n=5); seal s 7.8 (7.8 to 8, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 1.625 (1.625 to 1.625, n=5); drain s 0.2 (0.2 to 0.2, n=5)
+  split false: recall at ef 100 0.99360 (0.99320 to 0.99370, n=5); p50us 4658.51 (4650.58 to 4942.91, n=5); p99us 5524.86 (5498.56 to 6272.94, n=5)
+    recall 0.95: reached 5/5; p50us 1639.29 (1615.88 to 1644.91, n=5); over sealed 4.1853 [3.6303, 4.2987] over 5 rounds
+    recall 0.99: reached 5/5; p50us 3782.49 (3757.49 to 3787.9, n=5); over sealed 3.4834 [3.1398, 3.5012] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1922.3 (1865.1 to 1935.7, n=5); p99us 2875.5 (2823.6 to 2901.9, n=5)
+    stream-quiet: samples 38079 (38062 to 38126, n=5); p50us 4939.7 (4913.4 to 4953, n=5); p99us 6522.9 (6472.5 to 6679.7, n=5)
+    stream-seal: samples 386 (383 to 393, n=5); p50us 5029.7 (4925.2 to 5071.4, n=5); p99us 7326.1 (6965.2 to 7577.1, n=5)
+    stream-merge: samples 1536 (1491 to 1545, n=5); p50us 6110.1 (5961.8 to 6214.3, n=5); p99us 8417.6 (8049.8 to 9098.7, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 5569.4 (5538.6 to 5573.4, n=5); p99us 7018.4 (6969.8 to 7184.6, n=5)
+  split true: recall at ef 100 0.95290 (0.95220 to 0.95320, n=5); p50us 1233.06 (1224.61 to 1239.53, n=5); p99us 1496.06 (1452.83 to 1506.19, n=5)
+    recall 0.95: reached 5/5; p50us 1206.94 (1197.86 to 1396.88, n=5); over sealed 3.1359 [2.7163, 3.5542] over 5 rounds
+    recall 0.99: reached 5/5; p50us 2562.65 (2549.91 to 3035.97, n=5); over sealed 2.3576 [2.1275, 2.8025] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1900 (1862.1 to 1912.1, n=5); p99us 2798.1 (2748.6 to 2849.7, n=5)
+    stream-quiet: samples 38065 (38046 to 38109, n=5); p50us 1737.4 (1727.8 to 1741.5, n=5); p99us 2738.3 (2704.2 to 2758.7, n=5)
+    stream-seal: samples 407 (402 to 411, n=5); p50us 1881.5 (1866.1 to 1899.3, n=5); p99us 2600.6 (2536.2 to 2630.4, n=5)
+    stream-merge: samples 1533 (1489 to 1543, n=5); p50us 1864.4 (1829 to 1904.7, n=5); p99us 2502.1 (2343.5 to 2709.1, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1538.6 (1524.7 to 1539.7, n=5); p99us 1889.7 (1826.5 to 1925.7, n=5)
+r10: runs 5; first build s 44.086 (43.917 to 44.252, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [169034,10000], tail 966); bytes held 5.86325e+08 (5.83173e+08 to 5.86337e+08, n=5); peak rss MB 7215 (7196 to 7376, n=5)
+  stream: busy 0.4717 (0.4696 to 0.4768, n=5); back-pressure waits 15711 (8723 to 19070, n=5); achieved rate 100 (100 to 100, n=5); longest late add ms 3943 (2205 to 4787, n=5); seals 28 (28 to 28, n=5); merges 22 (22 to 22, n=5); merges into the largest 5 (5 to 5, n=5); merge s 367.2 (365.5 to 371, n=5); seal s 10.2 (10.1 to 10.5, n=5)
+  write amplification: window 11.8148 (11.7599 to 11.8488, n=5) (NA 0); whole stream after the drain 10.7705 (10.749 to 10.8297, n=5); drain s 0 (0 to 0, n=5)
+  split false: recall at ef 100 0.98460 (0.98360 to 0.98570, n=5); p50us 1428.21 (1389.78 to 1647.08, n=5); p99us 1717.47 (1677.55 to 1998.52, n=5)
+    recall 0.95: reached 5/5; p50us 747.466 (698.562 to 776.482, n=5); over sealed 1.9267 [1.6263, 2.0327] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1872.76 (1795.9 to 1915.37, n=5); over sealed 1.6578 [1.5580, 1.7639] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1895.9 (1883.3 to 1981.1, n=5); p99us 2831.9 (2805.3 to 2892.4, n=5)
+    stream-quiet: samples 21130 (20927 to 21209, n=5); p50us 3352.3 (3333.2 to 3441.7, n=5); p99us 4595.8 (4548.1 to 4609.3, n=5)
+    stream-seal: samples 510 (508 to 523, n=5); p50us 2260.4 (2191.4 to 2347, n=5); p99us 3395.7 (3265 to 3518.4, n=5)
+    stream-merge: samples 18361 (18283 to 18550, n=5); p50us 3526.2 (3497.5 to 3636, n=5); p99us 5109.3 (4972.1 to 5919, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 3310.1 (3199.2 to 3531.6, n=5); p99us 4637.3 (4542.2 to 4692, n=5)
+  split true: recall at ef 100 0.97950 (0.97850 to 0.98090, n=5); p50us 918.871 (879.117 to 946.829, n=5); p99us 1118.28 (1086.86 to 1166.5, n=5)
+    recall 0.95: reached 5/5; p50us 576.275 (540.004 to 599.743, n=5); over sealed 1.5232 [1.2555, 1.5670] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1437.16 (1391.25 to 1578.99, n=5); over sealed 1.3079 [1.1931, 1.4541] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1890.1 (1871 to 1942.6, n=5); p99us 2795.7 (2779 to 2825.6, n=5)
+    stream-quiet: samples 21130 (20920 to 21213, n=5); p50us 2273.6 (2270.8 to 2285, n=5); p99us 3021.2 (3014.8 to 3063.9, n=5)
+    stream-seal: samples 514 (508 to 527, n=5); p50us 2009.5 (1955.6 to 2036.4, n=5); p99us 3244.4 (2999.8 to 3284.6, n=5)
+    stream-merge: samples 18360 (18279 to 18553, n=5); p50us 2281.1 (2250.9 to 2342.7, n=5); p99us 3744.3 (3643.5 to 4252.9, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 2267.8 (2097 to 2294.8, n=5); p99us 3014.8 (2943.1 to 3057.1, n=5)
+ref: runs 5; first build s 86.316 (85.648 to 86.47, n=5); final segments 1 (1 to 1, n=5) (sizes of one run [180000], tail 0); bytes held 5.80228e+08 (5.80228e+08 to 5.80228e+08, n=5); peak rss MB 3575 (3502 to 3578, n=5)
+  split false: recall at ef 100 0.97910 (0.97800 to 0.97970, n=5); p50us 725.063 (721.662 to 837.025, n=5); p99us 908.402 (897.432 to 1035.63, n=5)
+    recall 0.95: reached 5/5; p50us 393.021 (378.326 to 451.551, n=5); over sealed 1.0000 [1.0000, 1.0000] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1085.86 (1081.88 to 1204.52, n=5); over sealed 1.0000 [1.0000, 1.0000] over 5 rounds
+    idle: samples 6001 (6001 to 6001, n=5); p50us 1985.3 (1936.2 to 2010.2, n=5); p99us 2971.1 (2915.9 to 3010.6, n=5)
+cap1: runs 2; first build s 44.0615 (43.916 to 44.207, n=2); final segments 1 (1 to 1, n=2) (sizes of one run [179590], tail 410); bytes held 5.83946e+08 (5.81589e+08 to 5.86303e+08, n=2); peak rss MB 7013.5 (6976 to 7051, n=2)
+  stream: busy 0.9751 (0.9750 to 0.9752, n=2); back-pressure waits 56397.5 (53157 to 59638, n=2); achieved rate 99.55 (99.1 to 100, n=2); longest late add ms 11091.5 (10669 to 11514, n=2); seals 12.5 (12 to 13, n=2); merges 12 (12 to 12, n=2); merges into the largest 12 (12 to 12, n=2); merge s 770.8 (766.5 to 775.1, n=2); seal s 12.9 (12.3 to 13.5, n=2)
+  write amplification: window 20.6728 (20.5507 to 20.7948, n=2) (NA 0); whole stream after the drain 22.2212 (22.1722 to 22.2701, n=2); drain s 86.9 (84.3 to 89.5, n=2)
+  split false: recall at ef 100 0.98050 (0.97870 to 0.98230, n=2); p50us 870.502 (802.995 to 938.009, n=2); p99us 1080.48 (990.848 to 1170.11, n=2)
+    recall 0.95: reached 2/2; p50us 521.526 (451.769 to 591.284, n=2); over sealed 1.2461 [1.1827, 1.3095] over 2 rounds
+    recall 0.99: reached 2/2; p50us 1222.21 (1141.72 to 1302.69, n=2); over sealed 1.0684 [1.0553, 1.0815] over 2 rounds
+    idle-before: samples 3001 (3001 to 3001, n=2); p50us 1883.8 (1864.7 to 1902.9, n=2); p99us 2819.15 (2812.5 to 2825.8, n=2)
+    stream-quiet: samples 1000 (1000 to 1000, n=2); p50us 2254.15 (2249.7 to 2258.6, n=2); p99us 3384 (3302.3 to 3465.7, n=2)
+    stream-seal: samples 643.5 (611 to 676, n=2); p50us 2580.25 (2569.3 to 2591.2, n=2); p99us 3582.25 (3381.8 to 3782.7, n=2)
+    stream-merge: samples 38542.5 (38324 to 38761, n=2); p50us 2999.65 (2968.7 to 3030.6, n=2); p99us 4669.6 (4647.6 to 4691.6, n=2)
+    idle-after: samples 3001 (3001 to 3001, n=2); p50us 2278.35 (2104.6 to 2452.1, n=2); p99us 3406.3 (3188.3 to 3624.3, n=2)
+  split true: recall at ef 100 0.98050 (0.97870 to 0.98230, n=2); p50us 869.917 (804.272 to 935.562, n=2); p99us 1082.56 (998.85 to 1166.27, n=2)
+    recall 0.95: reached 2/2; p50us 512.013 (454.622 to 569.404, n=2); over sealed 1.2256 [1.1902, 1.2610] over 2 rounds
+    recall 0.99: reached 2/2; p50us 1228.13 (1140.05 to 1316.21, n=2); over sealed 1.0732 [1.0538, 1.0927] over 2 rounds
+    idle-before: samples 3000 (3000 to 3000, n=2); p50us 1862.9 (1853.4 to 1872.4, n=2); p99us 2735.35 (2722.2 to 2748.5, n=2)
+    stream-quiet: samples 999 (999 to 999, n=2); p50us 2252.9 (2239.6 to 2266.2, n=2); p99us 3320.7 (3309.8 to 3331.6, n=2)
+    stream-seal: samples 644.5 (614 to 675, n=2); p50us 2528.75 (2519.4 to 2538.1, n=2); p99us 3559.85 (3379.6 to 3740.1, n=2)
+    stream-merge: samples 38542.5 (38326 to 38759, n=2); p50us 2326.7 (2308.6 to 2344.8, n=2); p99us 3893.25 (3877.5 to 3909, n=2)
+    idle-after: samples 3000 (3000 to 3000, n=2); p50us 2258.35 (2085.4 to 2431.3, n=2); p99us 3321.3 (3067.2 to 3575.4, n=2)
+cap2: runs 5; first build s 45.835 (45.343 to 46.488, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [100000,80000], tail 0); bytes held 5.80301e+08 (5.803e+08 to 5.92664e+08, n=5); peak rss MB 6958 (6826 to 7316, n=5)
+  stream: busy 0.6239 (0.6214 to 0.6268, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 100 (100 to 100, n=5); longest late add ms 8 (7 to 9, n=5); seals 36 (36 to 36, n=5); merges 34 (34 to 34, n=5); merges into the largest 0 (0 to 0, n=5); merge s 491.2 (489.2 to 493.2, n=5); seal s 8.1 (7.9 to 8.3, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 17.8625 (16.8967 to 17.8823, n=5); drain s 41.1 (14 to 48, n=5)
+  split false: recall at ef 100 0.98930 (0.98850 to 0.98990, n=5); p50us 1437.17 (1422.34 to 1926.85, n=5); p99us 1765.71 (1723.63 to 2357.91, n=5)
+    recall 0.95: reached 5/5; p50us 606.044 (586.083 to 787.691, n=5); over sealed 1.5866 [1.2979, 2.0042] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1481 (1450.2 to 1652.84, n=5); over sealed 1.3689 [1.2210, 1.5257] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1927.8 (1921.4 to 1968.5, n=5); p99us 2856.3 (2807.3 to 2951.6, n=5)
+    stream-quiet: samples 15046 (14929 to 15147, n=5); p50us 3410.3 (3396.3 to 3471.8, n=5); p99us 4637.4 (4601.3 to 4678.7, n=5)
+    stream-seal: samples 399 (393 to 407, n=5); p50us 2224.5 (2175.5 to 2268, n=5); p99us 3062.6 (2891.9 to 3101, n=5)
+    stream-merge: samples 24560 (24460 to 24664, n=5); p50us 3045 (3025.8 to 3084.8, n=5); p99us 4372.9 (4212 to 4627.5, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 3471.8 (3429.5 to 3808, n=5); p99us 4894.7 (4840.4 to 4911, n=5)
+  split true: recall at ef 100 0.97120 (0.96980 to 0.97350, n=5); p50us 819.724 (811.943 to 1032.38, n=5); p99us 1031.84 (998.475 to 1254.41, n=5)
+    recall 0.95: reached 5/5; p50us 598.268 (579.862 to 782.856, n=5); over sealed 1.5662 [1.2947, 1.9919] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1475.3 (1448.81 to 1664.97, n=5); over sealed 1.3586 [1.2028, 1.5369] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1910.6 (1887.6 to 1930.8, n=5); p99us 2833.2 (2737.8 to 2907.6, n=5)
+    stream-quiet: samples 15034 (14915 to 15129, n=5); p50us 2297.3 (2274.8 to 2320.7, n=5); p99us 2975.4 (2960.2 to 2994.5, n=5)
+    stream-seal: samples 406 (401 to 425, n=5); p50us 1426.2 (1396.9 to 1463.7, n=5); p99us 2599.5 (2524.8 to 2680.9, n=5)
+    stream-merge: samples 24561 (24470 to 24664, n=5); p50us 1681.6 (1663.3 to 1694, n=5); p99us 2555.3 (2465.5 to 2704.9, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1949.3 (1922 to 2506.4, n=5); p99us 2694.7 (2628.7 to 2963, n=5)
+r05: runs 5; first build s 44.154 (43.88 to 44.778, n=5); final segments 2 (2 to 2, n=5) (sizes of one run [171881,8000], tail 119); bytes held 5.80244e+08 (5.80243e+08 to 5.8318e+08, n=5); peak rss MB 6887 (6553 to 7242, n=5)
+  stream: busy 0.7395 (0.7368 to 0.7635, n=5); back-pressure waits 7344 (0 to 38348, n=5); achieved rate 100 (99.3 to 100, n=5); longest late add ms 1836 (14 to 7322, n=5); seals 19 (18 to 19, n=5); merges 9 (9 to 10, n=5); merges into the largest 8 (8 to 9, n=5); merge s 580.7 (578.9 to 600.3, n=5); seal s 10.8 (10.5 to 10.9, n=5)
+  write amplification: window 16.0968 (16.027 to 16.488, n=5) (NA 0); whole stream after the drain 15.4669 (15.4444 to 15.4787, n=5); drain s 8.7 (1.5 to 13.6, n=5)
+  split false: recall at ef 100 0.98320 (0.98230 to 0.98330, n=5); p50us 1277.42 (1265.87 to 1631.63, n=5); p99us 1577.38 (1545.63 to 1981.5, n=5)
+    recall 0.95: reached 5/5; p50us 635.602 (628.557 to 741.092, n=5); over sealed 1.6412 [1.6153, 1.9057] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1777.81 (1765.14 to 2036.63, n=5); over sealed 1.6256 [1.5973, 1.8825] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1882.1 (1840.1 to 1925.5, n=5); p99us 2854.9 (2772.3 to 2879, n=5)
+    stream-quiet: samples 10478 (9463 to 10528, n=5); p50us 3221.9 (3178.5 to 3283.1, n=5); p99us 4466.6 (4367.9 to 4503.1, n=5)
+    stream-seal: samples 537 (526 to 546, n=5); p50us 2339.4 (2323.2 to 2463, n=5); p99us 3353.6 (3305.1 to 3495.5, n=5)
+    stream-merge: samples 29036 (28944 to 30015, n=5); p50us 3492.6 (3463.5 to 3570.6, n=5); p99us 5208.2 (5138.5 to 5629.5, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 3107 (3099 to 3584.7, n=5); p99us 4488.6 (4383.9 to 4672.5, n=5)
+  split true: recall at ef 100 0.97920 (0.97890 to 0.97960, n=5); p50us 833.835 (814.089 to 941.018, n=5); p99us 1035.8 (1009.21 to 1169.24, n=5)
+    recall 0.95: reached 5/5; p50us 480.937 (473.589 to 580.207, n=5); over sealed 1.2445 [1.2050, 1.2913] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1406.21 (1359.59 to 1550.98, n=5); over sealed 1.2876 [1.2567, 1.2957] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1858.2 (1817.7 to 1891.2, n=5); p99us 2755.9 (2678.5 to 2811.9, n=5)
+    stream-quiet: samples 10476 (9461 to 10522, n=5); p50us 2280.1 (2254.8 to 2312.5, n=5); p99us 3060.6 (3006.3 to 3102.2, n=5)
+    stream-seal: samples 540 (525 to 546, n=5); p50us 2291.7 (2238.3 to 2372.9, n=5); p99us 3323 (3210.1 to 3412.9, n=5)
+    stream-merge: samples 29038 (28945 to 30015, n=5); p50us 2379.7 (2367.4 to 2467.5, n=5); p99us 3952.4 (3848.8 to 4178.1, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 1992.3 (1967.5 to 2343.8, n=5); p99us 2909.7 (2875.9 to 2973.6, n=5)
+r20: runs 5; first build s 44.125 (43.941 to 45.829, n=5); final segments 1 (1 to 1, n=5) (sizes of one run [178734], tail 1266); bytes held 5.86318e+08 (5.8631e+08 to 5.86321e+08, n=5); peak rss MB 6727 (6640 to 6765, n=5)
+  stream: busy 0.3363 (0.3346 to 0.3392, n=5); back-pressure waits 0 (0 to 0, n=5); achieved rate 100 (100 to 100, n=5); longest late add ms 14 (13 to 15, n=5); seals 35 (35 to 35, n=5); merges 31 (31 to 31, n=5); merges into the largest 2 (2 to 2, n=5); merge s 260.3 (259 to 262.4, n=5); seal s 8.7 (8.7 to 9, n=5)
+  write amplification: window n/a (NA 5); whole stream after the drain 11.3394 (11.3164 to 11.3627, n=5); drain s 73.3 (70.2 to 74.5, n=5)
+  split false: recall at ef 100 0.98090 (0.98040 to 0.98130, n=5); p50us 870.37 (847.527 to 880.716, n=5); p99us 1045.71 (1037.11 to 1109.14, n=5)
+    recall 0.95: reached 5/5; p50us 537.565 (516.056 to 584.383, n=5); over sealed 1.3768 [1.1905, 1.4851] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1199.58 (1181.08 to 1219.64, n=5); over sealed 1.1073 [0.9805, 1.1273] over 5 rounds
+    idle-before: samples 3001 (3001 to 3001, n=5); p50us 1910.4 (1866 to 2021.7, n=5); p99us 2862.8 (2850.1 to 2916.5, n=5)
+    stream-quiet: samples 26544 (26431 to 26613, n=5); p50us 3470.7 (3445 to 3732.2, n=5); p99us 4708.4 (4674.1 to 4842.5, n=5)
+    stream-seal: samples 437 (433 to 446, n=5); p50us 2190.9 (2086.7 to 2218.3, n=5); p99us 3610 (3285.6 to 3743.6, n=5)
+    stream-merge: samples 13019 (12953 to 13123, n=5); p50us 2976.4 (2909.7 to 3173.1, n=5); p99us 4932 (4833.8 to 4969.8, n=5)
+    idle-after: samples 3001 (3001 to 3001, n=5); p50us 2374.6 (2314 to 2527.1, n=5); p99us 3514.9 (3445.3 to 3570.8, n=5)
+  split true: recall at ef 100 0.98090 (0.98040 to 0.98130, n=5); p50us 870.499 (850.718 to 877.214, n=5); p99us 1084.36 (1039.8 to 1095.86, n=5)
+    recall 0.95: reached 5/5; p50us 517.534 (497.247 to 531.101, n=5); over sealed 1.3497 [1.1012, 1.3756] over 5 rounds
+    recall 0.99: reached 5/5; p50us 1203.3 (1189.58 to 1222.15, n=5); over sealed 1.0997 [0.9876, 1.1297] over 5 rounds
+    idle-before: samples 3000 (3000 to 3000, n=5); p50us 1884 (1867.3 to 2004.6, n=5); p99us 2796.2 (2785.5 to 2867.9, n=5)
+    stream-quiet: samples 26537 (26422 to 26609, n=5); p50us 2297.1 (2293.3 to 2401.4, n=5); p99us 3002.3 (2985.9 to 3034.2, n=5)
+    stream-seal: samples 437 (437 to 454, n=5); p50us 1442.9 (1417.5 to 1479.7, n=5); p99us 2856.3 (2770.5 to 3321.3, n=5)
+    stream-merge: samples 13016 (12954 to 13124, n=5); p50us 1654.6 (1619.5 to 1745.4, n=5); p99us 3404.7 (3386.4 to 3490.6, n=5)
+    idle-after: samples 3000 (3000 to 3000, n=5); p50us 2364.1 (2307.3 to 2507.8, n=5); p99us 3451.3 (3393.8 to 3499.1, n=5)
+
+DECISION: the revert line fires on sift, dbpedia: the default stays and the candidate stays opt-in; also sift gate 3, keeps up: FAIL; dbpedia gate 3, keeps up: FAIL

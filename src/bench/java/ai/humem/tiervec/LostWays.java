@@ -99,7 +99,10 @@ public final class LostWays {
         private final Map<Long, Integer> dropped = new HashMap<>();
         private int cap = 1024;
         private int[] birth = new int[cap], cluster = new int[cap], parent = new int[cap], cause = new int[cap], inherit = new int[cap],
-                cutAt = new int[cap], written = new int[cap], lastLoss = new int[cap], queue = new int[cap];
+                cutAt = new int[cap], written = new int[cap], lastLoss = new int[cap], queue = new int[cap],
+                clusterBefore = new int[cap];
+        /** the live rows of each cluster */
+        private final int[] liveByCluster;
         private boolean[] reached = new boolean[cap];
         /** the births of the candidates of the insert of a node, sorted, and of the layer-0 list it chose */
         private int[][] cand = new int[cap][], chosen = new int[cap][];
@@ -114,6 +117,7 @@ public final class LostWays {
             this.dim = dim;
             this.loadRows = loadRows;
             this.centres = centres;
+            this.liveByCluster = new int[centres.length];
             this.rows = rows;
             this.cuts = cuts;
             this.stats = stats;
@@ -121,7 +125,7 @@ public final class LostWays {
             this.index = new GraphIndex(dim, Metric.COSINE);
             index.probe = this;
             rows.println("checkpoint\tid\tcluster\tclusterLost\tclusterLive\tbirth\tfromLoad\tage\tcause\tinherit\tcutWrite\tlistedByNone\tlastListingLostBy"
-                    + "\tfrontier\tfrontierNewer\tfrontierCross\tuFromLoad\tvFromLoad\tuAge\tvAge\tfrontierEdge\tselfFound\thandoffReaches\tupperReaches\trebuildFound");
+                    + "\tfrontier\tfrontierNewer\tfrontierCross\tuFromLoad\tvFromLoad\tuAge\tvAge\tfrontierEdge\tnear\tnearCross\tnearNewer\tnearEdge\tnearNewerClusterRowsLive\tnearNewerClusterRowsRebuild\tselfFound\thandoffReaches\tupperReaches\trebuildFound");
             cuts.write("write\toperation\tcut\treconnected\ttreeEdgesDropped\tcrossDropped\ttargetsWithoutInEdge\ttargetMostInEdges\tcutClusters\n");
             stats.write("checkpoint\tkey\tvalue\n");
         }
@@ -134,7 +138,10 @@ public final class LostWays {
             live.put(id, v);
             Integer old = slotOf.get(id);
             index.add(id, v);
-            if (old != null) lostListings(old);
+            if (old != null) {
+                lostListings(old);
+                liveByCluster[cluster[old]]--;
+            }
         }
 
         @Override public void delete(long id) {
@@ -142,7 +149,10 @@ public final class LostWays {
             live.remove(id);
             Integer old = slotOf.remove(id);
             index.delete(id);
-            if (old != null) lostListings(old);
+            if (old != null) {
+                lostListings(old);
+                liveByCluster[cluster[old]]--;
+            }
         }
 
         /** the rows that a deleted row lists have lost a live listing */
@@ -228,6 +238,7 @@ public final class LostWays {
             birth[o] = ++births;
             written[o] = writes;
             cluster[o] = GraphShape.cluster(vector(index, o), centres);
+            clusterBefore[o] = liveByCluster[cluster[o]]++;
             reached[o] = false;
             parent[o] = -1;
             cause[o] = NEVER;
@@ -249,6 +260,7 @@ public final class LostWays {
             cutAt = Arrays.copyOf(cutAt, cap);
             written = Arrays.copyOf(written, cap);
             lastLoss = Arrays.copyOf(lastLoss, cap);
+            clusterBefore = Arrays.copyOf(clusterBefore, cap);
             queue = new int[cap];
             reached = Arrays.copyOf(reached, cap);
             cand = Arrays.copyOf(cand, cap);
@@ -408,6 +420,18 @@ public final class LostWays {
             return String.valueOf(a[a.length / 2]);
         }
 
+        /** why the live graph does not hold the edge a to b, which the rebuild holds; both rows are live */
+        private String why(int a, int b) {
+            Integer how = dropped.get(key(birth[a], birth[b]));
+            if (how != null) return "dropped:" + name(how);
+            int late = birth[a] > birth[b] ? a : b, early = late == a ? b : a;
+            if (late == b && Arrays.binarySearch(chosen[b] == null ? GraphIndex.EMPTY : chosen[b], birth[a]) >= 0) return "never:reverse-link-rejected";
+            if (Arrays.binarySearch(cand[late] == null ? GraphIndex.EMPTY : cand[late], birth[early]) >= 0) {
+                return late == a && Arrays.binarySearch(chosen[a], birth[b]) >= 0 ? "inconsistent" : "never:candidate-not-chosen";
+            }
+            return "never:not-a-candidate";
+        }
+
         private static boolean found(Hit[] hits, long id) {
             for (Hit h : hits) if (h.id() == id) return true;
             return false;
@@ -462,6 +486,19 @@ public final class LostWays {
             boolean[] rreached = walk(rn, new int[] {rebuilt.probeEntry().node()}, x -> true, x -> list(rebuilt, x), rparent);
             int runreached = 0;
             for (int r = 0; r < rn; r++) if (!rreached[r]) runreached++;
+            boolean[] source = new boolean[rn];
+            List<Integer> sources = new ArrayList<>();
+            int[] rank = new int[rn], seenOf = new int[centres.length];
+            for (int r = 0; r < rn; r++) {
+                int a = slotOf.get(rid[r]);
+                rank[r] = seenOf[cluster[a]]++;
+                if (reached[a]) {
+                    source[r] = true;
+                    sources.add(r);
+                }
+            }
+            int[] nearParent = new int[rn];
+            boolean[] nearSeen = walk(rn, sources.stream().mapToInt(Integer::intValue).toArray(), x -> true, x -> list(rebuilt, x), nearParent);
 
             // what the upper layers lead to
             List<Integer> upper = new ArrayList<>();
@@ -499,19 +536,8 @@ public final class LostWays {
                     int a = slotOf.get(rid[path.get(i - 1)]), b = slotOf.get(rid[path.get(i)]);
                     if (!(reached[a] && !reached[b])) continue;
                     if (holds(list(index, a), b)) throw new IllegalStateException("a reached row lists an unreached one");
-                    Integer how = dropped.get(key(birth[a], birth[b]));
-                    int late = birth[a] > birth[b] ? a : b, early = late == a ? b : a;
-                    newer = late == a ? "source" : "target";
-                    if (how != null) {
-                        frontier = "dropped:" + name(how);
-                    } else if (late == b && Arrays.binarySearch(chosen[b] == null ? GraphIndex.EMPTY : chosen[b], birth[a]) >= 0) {
-                        frontier = "never:reverse-link-rejected";
-                    } else if (Arrays.binarySearch(cand[late] == null ? GraphIndex.EMPTY : cand[late], birth[early]) >= 0) {
-                        if (late == a && Arrays.binarySearch(chosen[a], birth[b]) >= 0) frontier = "inconsistent";
-                        else frontier = "never:candidate-not-chosen";
-                    } else {
-                        frontier = "never:not-a-candidate";
-                    }
+                    newer = birth[a] > birth[b] ? "source" : "target";
+                    frontier = why(a, b);
                     edge = birth[a] + ">" + birth[b];
                     cross = cluster[a] != cluster[b] ? "1" : "0";
                     uLoad = birth[a] <= loadRows ? "1" : "0";
@@ -520,10 +546,26 @@ public final class LostWays {
                     vAge = String.valueOf(writes - written[b]);
                     break;
                 }
+                // the same from every row that the live graph reaches: the first edge of the rebuild's shortest path from them to this row
+                String near = "unreached-from-reached", nearCross = "-", nearNewer = "-", nearEdge = "-", liveRows = "-", rebuildRows = "-";
+                if (nearSeen[r]) {
+                    int y = r;
+                    while (!source[nearParent[y]]) y = nearParent[y];
+                    int a = slotOf.get(rid[nearParent[y]]), b = slotOf.get(rid[y]);
+                    if (holds(list(index, a), b)) throw new IllegalStateException("a reached row lists an unreached one");
+                    near = why(a, b);
+                    nearCross = cluster[a] != cluster[b] ? "1" : "0";
+                    int late = birth[a] > birth[b] ? a : b;
+                    nearNewer = late == a ? "source" : "target";
+                    nearEdge = birth[a] + ">" + birth[b];
+                    liveRows = String.valueOf(clusterBefore[late]);
+                    rebuildRows = String.valueOf(rank[late == a ? nearParent[y] : y]);
+                }
                 rows.println(checkpoint + "\t" + id + "\t" + cluster[u] + "\t" + clusterLost[cluster[u]] + "\t" + clusterLive[cluster[u]] + "\t" + birth[u] + "\t"
                         + (birth[u] <= loadRows ? 1 : 0) + "\t" + age + "\t" + name(cause[u]) + "\t" + name(inherit[u]) + "\t" + cutAt[u] + "\t"
                         + (held[u] ? 0 : 1) + "\t" + name(lastLoss[u]) + "\t" + frontier + "\t" + newer + "\t" + cross + "\t" + uLoad + "\t"
-                        + vLoad + "\t" + uAge + "\t" + vAge + "\t" + edge + "\t" + (selfFound ? 1 : 0) + "\t" + (set[u] ? 1 : 0) + "\t" + (fromUpper[u] ? 1 : 0) + "\t"
+                        + vLoad + "\t" + uAge + "\t" + vAge + "\t" + edge + "\t"
+                        + near + "\t" + nearCross + "\t" + nearNewer + "\t" + nearEdge + "\t" + liveRows + "\t" + rebuildRows + "\t" + (selfFound ? 1 : 0) + "\t" + (set[u] ? 1 : 0) + "\t" + (fromUpper[u] ? 1 : 0) + "\t"
                         + (found(rebuilt.search(v, 10, null), id) ? 1 : 0));
             }
             pooledLostAges.addAll(lostAges);

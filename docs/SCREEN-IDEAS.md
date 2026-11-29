@@ -1061,6 +1061,47 @@ What was observed:
 
 Read from the code and not measured: a probable reason that the repair finds so little is that `consolidate()` already fills a list that lost a neighbor with the nearest of its candidates, and that a new search mostly returns rows that the rule drops again, as it did at the insert. The counts of `graph.tsv` are of live neighbors, so a row also counts as below `M` while its deleted neighbors wait for a `consolidate()`, which the repair does not see before that call. These runs say nothing about latency, build time, or real embeddings. `alpha` stays 1.0 and `INSERT` stays off by default.
 
+### Which operation cuts a lost row off
+
+Measured on 2026-11-30 on the live graph at `alpha` 1.0 over the [long churn](#the-long-churn), seeds 1 to 3, with the program `LostWays` on commit [`345286c`](https://github.com/humemai/tiervec/commit/345286c2417f1a564cd546a570368a92bdea765d) of a research branch, run [46279017547](https://github.com/humemai/tiervec/actions/runs/46279017547). [The questions and what counts as an answer](https://github.com/humemai/tiervec/issues/161#issuecomment-7257968483) were written before the first run. It drives the graph as `graph-a10` does, keeps the set of rows that the walk from the entry reaches up to date after every change of a layer-0 list, and at every checkpoint builds the graph of `rebuild` from the same rows. A lost row is a live row that this walk does not reach at a checkpoint, and it counts once for each such checkpoint. With every seed the runbook, recall, and the unreached rows of both graphs at all 16 checkpoints equal those of the earlier runs. The program and the hooks that it needs in `GraphIndex` are not in the library; they are in [`lost-ways-345286c.patch`](../results/screen/lost-ways-345286c.patch). All tables are in [`results/161/lost_ways.txt`](../results/161/lost_ways.txt), which [`results/161/lost_ways.py`](../results/161/lost_ways.py) writes.
+
+The operation that last cut the row off. A row that was born unreached counts under the operation that cut off the rows it chose.
+
+| Seed | Lost rows (row and checkpoint) | `consolidate()`: list refill | `consolidate()`: new entry | Insert: a reverse link replaces an entry | Insert: new entry | Of all lost rows, born unreached |
+|---|---|---|---|---|---|---|
+| 1 | 29,535 | 64.1% | 32.8% | 0.0% | 3.0% | 38.8% |
+| 2 | 25,014 | 58.8% | 14.6% | 26.5% | 0.0% | 64.8% |
+| 3 | 23,042 | 59.8% | 40.2% | 0.1% | 0.0% | 42.2% |
+
+What the rebuild has: the first edge of its shortest path to a lost row from the rows that the live graph reaches.
+
+| Seed | Lost rows whose missing edge was never made | Missing edges (per checkpoint) | Of them between clusters | Rows of the newer end's cluster when it arrived, live graph (median) | The same in the rebuild (median) | Edges where the rebuild had under 200 / the live graph had |
+|---|---|---|---|---|---|---|
+| 1 | 99.97% | 2,060 | 95.1% | 1,088 | 86 | 96.2% / 0.0% |
+| 2 | 99.99% | 2,688 | 95.6% | 1,057 | 90 | 96.0% / 0.0% |
+| 3 | 99.98% | 2,600 | 78.7% | 1,095 | 110 | 79.2% / 0.0% |
+
+Searches, with `k` 10 and `efSearch` 100: each row's own vector, and the 100 queries of each checkpoint.
+
+| Seed | Own-vector search finds: reached rows | Lost rows | The same rows in the rebuild | Lost rows that layer 0 can reach from where their search starts it | Query neighbors returned: lost rows / reached rows | The same by the rebuild |
+|---|---|---|---|---|---|---|
+| 1 | 99.2% | 98.4% | 99.9% | 99.1% | 97.7% / 97.5% | 97.6% / 97.9% |
+| 2 | 99.2% | 98.5% | 99.9% | 99.0% | 97.4% / 97.3% | 97.7% / 97.8% |
+| 3 | 99.2% | 98.5% | 99.9% | 99.1% | 96.8% / 96.9% | 97.4% / 97.8% |
+
+What was observed:
+
+- Operation: the list refill of `consolidate()` cut off 58.8 to 64.1% of the lost rows, so by the registered rule it is the main cause. That holds with born rows counted under the cut that they joined; with born rows as their own kind (38.8 to 64.8%), no operation has more than half. The refill is judged from the old entry, also when that row is deleted, and the new entry after it.
+- Few calls do the damage: 104 to 111 calls in a run cut any row off, calls that cut 100 rows or more made 96.7 to 98.0% of all cuts, and the largest cut 8,318 rows. In each of the 30 inserts (all seeds) that cut rows off by dropping one edge, the target kept another incoming edge, necessarily from a row cut off with it, so `protect()`, which counts any incoming edge, did not act.
+- The last incoming edge: only 1.0 to 1.2% of the lost rows are listed by no live row. Of those, 63.0 to 64.9% lost their last live listing when the listing row was deleted, and 32.9 to 35.3% in the refill. All others are still listed, by rows that are lost too.
+- Node numbers: no list held a removed row after a `consolidate()`, no number was reachable when it was used again, and the in-degree counts equalled the lists at every checkpoint.
+- Against the rebuild: for 99.97 to 99.99% of the lost rows the missing edge had never been in the live graph, mostly because the older end was not among the candidates of the newer one when it arrived (99.8 to 99.9% of the rows). The rebuild made these edges while the newer end's cluster was small (median 86 to 110 rows, and `efConstruction` is 200); in the live graph that cluster held a median of 1,057 to 1,095 rows then. My inference: once a cluster has more rows than a search returns, an insert is no longer offered a row of another cluster. This count, from every reached row, was added after a first run on commit `d6164ec`. The registered count, along the path from the rebuild's entry, has no such edge for 45.0 to 69.2% of the rows, whose path starts in a lost part, so it shows "never made" for 30.8 to 55.0% of all lost rows (99.96 to 99.98% of those with an edge) and alone does not meet the rule.
+- Embedding space and age: 92.8 to 99.8% of the lost rows are in clusters that are lost at 99% or more, as [before](#why-rows-lose-all-ways-in). In the clusters lost in part (0.2 to 7.2% of the lost rows) the share of lost rows among the 10 nearest neighbors was 0.5%, 0.0%, 79.2% for lost rows and 0.0%, 0.1%, 0.9% for reached ones (seeds 1, 2, 3), which does not meet the rule with every seed. Lost rows are not older or younger: the median age is 1.05 to 1.12 times that of reached rows.
+- Searches: a search with its own vector finds 98.4 to 98.5% of the lost rows, and layer 0 can reach 99.0 to 99.1% of them from the node that the upper layers hand over. Of the searches that fail, 57.4 to 66.1% start layer 0 where the row cannot be reached, so by the rule they fail at an upper layer, and for 75.6 to 87.9% of those no row of an upper layer reaches it.
+- Recall: 14.6 to 18.6% of the true neighbors of the checkpoint queries were lost rows. The live graph returned 96.8 to 97.7% of them and 96.9 to 97.5% of the reached ones; the rebuild returned 97.4 to 97.7% and 97.8 to 97.9%. So the lost rows are not where the live graph's recall falls behind the rebuild.
+
+These runs use generated data with 8 clusters, one writer, and searches without a filter, and nothing is timed. Two next ideas are on [the issue](https://github.com/humemai/tiervec/issues/161), not run.
+
 ### Segments against one graph: results
 
 By the [rule](#when-segments-lose-on-a-shape), segments lose on no shape that it judges, so it sends no shape to a timed run. These are screen results on generated data: nothing is timed, and no default changes.

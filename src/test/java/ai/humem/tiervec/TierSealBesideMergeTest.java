@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.io.TempDir;
  * The tail is sealed while a large merge runs, by a thread of that merge (issue #216), so that an add does not wait for the end of the merge.
  * Most tests hold the merge at the places where it looks at the tail (the merge hook), write, and then let it look once. With one build
  * thread and no merge rate that is a fixed sequence: look, perhaps a seal, 64 inserts, look. No test here measures a time.
+ *
+ * <p>The later tests are about the fold: the merge that takes the segments sealed beside a merge, when no other rule picks one.
  */
 @Timeout(value = 3, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class TierSealBesideMergeTest {
@@ -402,6 +405,8 @@ class TierSealBesideMergeTest {
         final AtomicInteger tasks = new AtomicInteger(), merging = new AtomicInteger(), sealsBesideAMerge = new AtomicInteger();
         final AtomicBoolean oneBuildOnly = new AtomicBoolean(true);
         volatile long budget = Long.MAX_VALUE;
+        volatile boolean noMerge;
+        final AtomicInteger refusedMerges = new AtomicInteger();
 
         @Override
         public java.util.concurrent.Executor executor() {
@@ -418,6 +423,10 @@ class TierSealBesideMergeTest {
                 if (oneBuildOnly.get()) return null;
             }
             if (kind != BuildKind.MERGE) return () -> {};
+            if (noMerge) {
+                refusedMerges.incrementAndGet();
+                return null;
+            }
             merging.incrementAndGet();
             return merging::decrementAndGet;
         }
@@ -504,5 +513,198 @@ class TierSealBesideMergeTest {
         }
         assertTrue(beside > 0, "no seal ran beside a merge, so this run tested nothing of it: " + s.seals() + " seals, " + s.merges() + " merges");
         checkModel(t, "after the random writes");
+    }
+
+    /** a merge only when a rule asks: maxSegments 8, and a segment is compacted when 0.3 of it is hidden; ratio 0 is no size-ratio trigger */
+    private static TieredIndex.Config foldCfg(double ratio) {
+        return new TieredIndex.Config(TAIL, 0L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1, false,
+                ratio);
+    }
+
+    /** deletes the {@code count} ids from {@code from} on, 0.3 of their segment or more, and returns once the gate holds the compaction */
+    private void heldCompaction(TieredIndex t, Gate gate, long from, int count) throws InterruptedException {
+        for (long id = from; id < from + count; id++) delete(t, id);
+        gate.await();
+    }
+
+    /** lets the held merge go on look by look, until the gate holds the first look of the merge after it */
+    private static void stepToTheNextMerge(TieredIndex t, Gate gate) throws InterruptedException {
+        long merges = t.stats().merges();
+        while (t.stats().merges() == merges) gate.step();
+    }
+
+    /** {@code seals} times: fills the tail to half of the hard limit and lets the held merge seal it */
+    private long sealBeside(TieredIndex t, Gate gate, long next, int seals) throws InterruptedException {
+        for (int i = 0; i < seals; i++) {
+            long before = t.stats().seals();
+            addWithoutWaiting(t, next, next += HALF);
+            gate.step();
+            assertEquals(before + 1, t.stats().seals());
+        }
+        return next;
+    }
+
+    private static int[] sizes(TieredIndex t) {
+        int[] s = t.stats().segmentSizes().clone();
+        Arrays.sort(s);
+        return s;
+    }
+
+    private static String show(TieredIndex t) {
+        return Arrays.toString(sizes(t));
+    }
+
+    @Test
+    void theSegmentsSealedBesideAMergeAreFoldedRightAfterIt() throws Exception {
+        TieredIndex t = tier(foldCfg(0), HostEnv.standalone());
+        largeSegment(t);
+        Gate gate = new Gate();
+        t.setMergeHook(gate);
+        heldCompaction(t, gate, 0, 900);
+        sealBeside(t, gate, BASE, 3);
+        assertEquals(4, t.segmentCount(), "the large segment and three that no rule would merge: " + show(t));
+
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(2, t.stats().merges(), "the compaction and the fold");
+        assertEquals("[" + 3 * HALF + ", " + (BASE - 900) + "]", show(t));
+        assertEquals(0, t.stats().failures());
+        checkModel(t, "after the fold");
+    }
+
+    @Test
+    void oneSegmentSealedBesideAMergeIsLeftToTheOtherRules() throws Exception {
+        TieredIndex t = tier(foldCfg(0), HostEnv.standalone());
+        largeSegment(t);
+        Gate gate = new Gate();
+        t.setMergeHook(gate);
+        heldCompaction(t, gate, 0, 900);
+        sealBeside(t, gate, BASE, 1);
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(1, t.stats().merges(), "there is nothing to fold one segment with");
+        assertEquals("[" + HALF + ", " + (BASE - 900) + "]", show(t));
+        checkModel(t, "after the compaction");
+    }
+
+    @Test
+    void writesDuringTheFoldAreKeptAndAFoldedSegmentIsNotFoldedAgain() throws Exception {
+        TieredIndex t = tier(foldCfg(0), HostEnv.standalone());
+        largeSegment(t);
+        Gate gate = new Gate();
+        t.setMergeHook(gate);
+        heldCompaction(t, gate, 0, 900);
+        long next = sealBeside(t, gate, BASE, 2);
+        // rows of the segments that the fold will take, deleted before it reads them
+        for (long id = BASE; id < BASE + 20; id++) delete(t, id);
+        stepToTheNextMerge(t, gate);
+        assertEquals(1, t.stats().merges(), "the compaction has ended, and the fold is held at its first look");
+        assertEquals(3, t.segmentCount());
+        assertEquals(2, t.activity());
+        // while the fold runs: rows of its inputs are deleted and replaced, and it seals the tail beside itself like any background merge
+        for (long id = BASE + 20; id < BASE + 30; id++) delete(t, id);
+        for (long id = BASE + 30; id < BASE + 40; id++) add(t, id);
+        next = sealBeside(t, gate, next, 1);
+        checkModel(t, "while the fold is held");
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(2, t.stats().merges(), "one segment was sealed beside the fold: nothing to fold it with");
+        int folded = 2 * HALF - 20; // the 20 rows that were deleted before the fold read them are gone, the 20 later ones are marked
+        assertEquals("[" + (HALF + 10) + ", " + folded + ", " + (BASE - 900) + "]", show(t)); // the tail held the 10 replaced rows
+        checkModel(t, "after the fold");
+
+        // a second long merge: its two segments join the one that was left beside the fold; the folded segment stays as it is
+        Gate second = new Gate();
+        t.setMergeHook(second);
+        heldCompaction(t, second, 900, 700); // 900 and 700 of 3,000 rows: 700 of the 2,100 that were left
+        sealBeside(t, second, next, 2);
+        second.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(4, t.stats().merges());
+        assertEquals("[" + folded + ", " + (3 * HALF + 10) + ", " + (BASE - 1600) + "]", show(t));
+        assertEquals(0, t.stats().failures());
+        checkModel(t, "after the second fold");
+    }
+
+    @Test
+    void underTheSizeRatioTriggerTheFoldLeavesTheLargestSegment() throws Exception {
+        TieredIndex t = tier(foldCfg(100), HostEnv.standalone()); // a ratio that nothing here reaches
+        largeSegment(t);
+        Gate gate = new Gate();
+        t.setMergeHook(gate);
+        heldCompaction(t, gate, 0, BASE - HALF / 2); // what is left of the large segment is smaller than a segment sealed beside it
+        sealBeside(t, gate, BASE, 2);
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(1, t.stats().merges(), "one of the two is now the largest, and the other has nothing to be folded with");
+        assertEquals("[" + HALF / 2 + ", " + HALF + ", " + HALF + "]", show(t));
+        checkModel(t, "after the compaction");
+    }
+
+    @Test
+    void aFoldAsksForAMergePermitAndARefusedOneIsTriedAgain() throws Exception {
+        Host host = new Host();
+        host.oneBuildOnly.set(false);
+        try {
+            TieredIndex t = tier(foldCfg(0), host);
+            largeSegment(t);
+            Gate gate = new Gate();
+            t.setMergeHook(gate);
+            heldCompaction(t, gate, 0, 900);
+            sealBeside(t, gate, BASE, 2);
+            host.noMerge = true; // the compaction holds its permit already
+            gate.openForGood();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (host.refusedMerges.get() == 0 && System.nanoTime() < end) {
+                t.maintain();
+                LockSupport.parkNanos(1_000_000L);
+            }
+            assertTrue(host.refusedMerges.get() > 0, "the fold asked for a permit");
+            assertEquals(1, t.stats().merges());
+            assertEquals(3, t.segmentCount(), "without one nothing is folded");
+            host.noMerge = false;
+            assertTrue(t.awaitIdle(60_000));
+            assertEquals(2, t.stats().merges());
+            assertEquals(2, t.segmentCount());
+            assertEquals(0, host.merging.get());
+            checkModel(t, "hosted, after the fold");
+            t.close();
+        } finally {
+            for (Gate g : gates) g.openForGood();
+            host.one.shutdownNow();
+        }
+    }
+
+    @Test
+    void theMarkForTheFoldIsNotSaved() throws Exception {
+        Host host = new Host();
+        host.oneBuildOnly.set(false);
+        try {
+            TieredIndex t = tier(foldCfg(0), host);
+            largeSegment(t);
+            Gate gate = new Gate();
+            t.setMergeHook(gate);
+            heldCompaction(t, gate, 0, 900);
+            sealBeside(t, gate, BASE, 2);
+            host.noMerge = true;
+            gate.openForGood();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (host.refusedMerges.get() == 0 && System.nanoTime() < end) {
+                t.maintain();
+                LockSupport.parkNanos(1_000_000L);
+            }
+            assertTrue(host.refusedMerges.get() > 0);
+            t.checkpoint(dir);
+            t.close();
+            TieredIndex again = TieredIndex.open(dir, foldCfg(0));
+            opened.add(again);
+            assertTrue(again.awaitIdle(60_000));
+            assertEquals(0, again.stats().merges(), "after open these segments are like any other");
+            assertEquals(3, again.segmentCount());
+            checkModel(again, "reopened");
+        } finally {
+            for (Gate g : gates) g.openForGood();
+            host.one.shutdownNow();
+        }
     }
 }

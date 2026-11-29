@@ -79,6 +79,11 @@ import java.util.stream.LongStream;
  * than the merge rebuilds, and the merge does not leave its build before the last one has ended. A seal that fails there does not fail the merge. {@link #mergeNow} and the
  * rebuilds do not do this.
  *
+ * <p>Fold. A segment that was sealed beside a merge is marked. When neither the ratio, the count, nor the dead rule picks a merge and two or
+ * more marked segments are there, the next merge takes all of them, so what a long merge left behind is one segment soon after it. Under the
+ * size-ratio trigger the fold leaves the largest segment alone, as the count rule does. The merged segment is not marked. The mark is not
+ * saved: after {@code open} these segments are like any other.
+ *
  * <p>Delete and replace. Versions come from one counter under the write lock. A replace or a delete marks every visible copy of the id
  * in the segments as hidden, with the version at which it was hidden; a mark is set once and never removed. A copy in the frozen tail
  * that a seal is building into a segment gets its mark when the seal publishes the segment. Searches pass over marked rows inside the
@@ -439,6 +444,7 @@ public final class TieredIndex implements VecIndex {
         private int[] order; // the hidden rows in the order in which they were hidden, the first dead of them; guarded by mu
         private volatile long firstHidden = Long.MAX_VALUE, lastHidden = Long.MIN_VALUE; // the smallest and the largest mark; written under mu
         volatile long fileId = -1; // id of the segment file this segment was written to or loaded from (seg-<id>.tvs), -1 when it has none; written under the work lock
+        boolean sealedBeside; // sealed beside a merge, so a later merge folds it with the others (see pickMerge); set before the segment is published, never saved
 
         Segment(SealedGraph g, long[] idsIn, long[] versIn) {
             this.g = g;
@@ -1436,12 +1442,7 @@ public final class TieredIndex implements VecIndex {
             if ((double) smallLive > cfg.mergeTriggerRatio() * (double) bigLive) return new ArrayList<>(Arrays.asList(segs));
         }
         if (ns > cfg.maxSegments()) {
-            Segment[] cand = segs;
-            if (cfg.mergeTriggerRatio() > 0.0 && cfg.maxSegments() >= 2) { // the small segments merge among themselves; the big one only through the ratio rule above
-                int big = largestIndex(segs);
-                cand = new Segment[ns - 1];
-                for (int i = 0, j = 0; i < ns; i++) if (i != big) cand[j++] = segs[i];
-            }
+            Segment[] cand = countCandidates(segs);
             Segment[] byLive = cand.clone();
             Arrays.sort(byLive, (a, b) -> Integer.compare(a.n - a.dead, b.n - b.dead));
             int k = Math.max(2, Math.max(ns - cfg.maxSegments() + 1, Math.min(cfg.mergeFan(), cand.length)));
@@ -1459,10 +1460,28 @@ public final class TieredIndex implements VecIndex {
                 }
             }
         }
-        if (best == null) return null;
-        List<Segment> one = new ArrayList<>();
-        one.add(best);
-        return one;
+        if (best != null) {
+            List<Segment> one = new ArrayList<>();
+            one.add(best);
+            return one;
+        }
+        // the fold: when no rule above picks anything, the segments that were sealed beside a merge (see SealBeside) are merged into one. A
+        // merged segment carries no such mark, so the fold builds a row once more at most.
+        List<Segment> fold = new ArrayList<>();
+        for (Segment s : countCandidates(segs)) if (s.sealedBeside) fold.add(s);
+        return fold.size() >= 2 ? fold : null;
+    }
+
+    /**
+     * the segments that the count rule and the fold may take: all of them, but under the size-ratio trigger with maxSegments of 2 or more not
+     * the largest, which only that trigger rewrites (the dead rule aside)
+     */
+    private Segment[] countCandidates(Segment[] segs) {
+        if (cfg.mergeTriggerRatio() <= 0.0 || cfg.maxSegments() < 2 || segs.length < 2) return segs;
+        int big = largestIndex(segs);
+        Segment[] cand = new Segment[segs.length - 1];
+        for (int i = 0, j = 0; i < segs.length; i++) if (i != big) cand[j++] = segs[i];
+        return cand;
     }
 
     /** index of the segment with the most live rows (n - dead); ties go to the oldest (lowest index) */
@@ -1547,6 +1566,7 @@ public final class TieredIndex implements VecIndex {
             SealedGraph sg = build(ids, n, j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
             if (sg.n != n) throw new IllegalStateException("sealed rows " + sg.n + " != " + n);
             Segment seg = new Segment(sg, ids, vers);
+            seg.sealedBeside = besideMerge;
             Runnable before = hookBeforePublish;
             if (before != null) before.run();
             mu.lock();

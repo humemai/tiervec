@@ -659,7 +659,54 @@ Recall@10 / distances per query, the mean of the three seeds, and the plans that
 - At 10,000 rows a share of 0.1 or less allows at most 1,000 rows, so step 1 scans there whatever the filter is. `pick` computes 0.15 to 0.95 times the distances of the best current plan in those cells only because it does not search the upper layers before such a scan, which `scanfirst` does.
 - The walk of NaviX was chosen with the random filter at 0.5 and 0.3. It saved 0.4% to 5.6% of the distances of the shipped walk there, with a recall of 0.9998 against 0.9971 and 0.9992, and it asked the filter 4.3 and 3.7 times as often. At this size the shipped walk is already cheap on such a filter, which leaves little to gain.
 - `pick-current`, the rule without the walk of NaviX, held bars 1 and 2 too.
-- The run also shows a weakness of the shipped search. With the negative filter at the shares 0.5 and 0.3, `walk` had a recall of 0.37 to 0.41 and of 0.21 to 0.22, with 5,059 to 5,137 distances per query, and it scanned for at most 2.6% of the queries. In the code, a walk that goes past its budget, 5,000 distances here, is replaced by the scan only when it has collected fewer than `ef` rows; with `ef` rows it returns them. In the runs of [S7 and S8](#s7-and-s8-results) at 100,000 rows the negative filters ended in a scan. `pick` scanned these cells, with a recall of 0.996 to 1.000 and no more distances than `walk`.
+- The run also shows a weakness of the shipped search. With the negative filter at the shares 0.5 and 0.3, `walk` had a recall of 0.37 to 0.41 and of 0.21 to 0.22, with 5,059 to 5,137 distances per query, and it scanned for at most 2.6% of the queries. In the code, a walk that goes past its budget, 5,000 distances here, is replaced by the scan only when it has collected fewer than `ef` rows; with `ef` rows it returns them ([#209](https://github.com/humemai/tiervec/issues/209)). In the runs of [S7 and S8](#s7-and-s8-results) at 100,000 rows the negative filters ended in a scan. `pick` scanned these cells, with a recall of 0.996 to 1.000 and no more distances than `walk`.
+
+### S14 results
+
+S14 passed the [storage screen](#the-storage-screen): every bar held with every seed. The bars are those of commit `5f1855d`, written before the first run, and are unchanged. The library is unchanged, because both settings are in it already.
+
+The runs are on commit `5f1855d` ([#208](https://github.com/humemai/tiervec/pull/208)), once per seed, all on runners with 16 vector lanes, and none has a violation.
+
+| Seed | Shape | `bytesHeldPerRow` ratio (at most 0.5) | `heapBytesPerRow` ratio (at most 0.5) | `recallChurnMean`, idea / control (difference of -0.005 or more) | `distancesPerSearch` ratio (at most 1.25) | Holds | Run |
+|---|---|---|---|---|---|---|---|
+| 1 | `p2000` | 0.829, not judged | 0.835, not judged | 0.9999 / 0.9999 (+0.0000) | 1.060 | yes | [46221536230](https://github.com/humemai/tiervec/actions/runs/46221536230) |
+| 1 | `a10k` | 0.437 | 0.339 | 0.9992 / 0.9991 (+0.0001) | 1.130 | yes | [46221536230](https://github.com/humemai/tiervec/actions/runs/46221536230) |
+| 2 | `p2000` | 0.830, not judged | 0.826, not judged | 0.9999 / 0.9999 (+0.0000) | 1.060 | yes | [46221538368](https://github.com/humemai/tiervec/actions/runs/46221538368) |
+| 2 | `a10k` | 0.437 | 0.316 | 0.9993 / 0.9993 (+0.0000) | 1.131 | yes | [46221538368](https://github.com/humemai/tiervec/actions/runs/46221538368) |
+| 3 | `p2000` | 0.830, not judged | 0.833, not judged | 1.0000 / 1.0000 (+0.0000) | 1.059 | yes | [46221540515](https://github.com/humemai/tiervec/actions/runs/46221540515) |
+| 3 | `a10k` | 0.437 | 0.317 | 0.9991 / 0.9991 (+0.0000) | 1.126 | yes | [46221540515](https://github.com/humemai/tiervec/actions/runs/46221540515) |
+
+All variants, the lowest to the highest of the three seeds. Bytes are per live row; the distances of the last column are computed on codes.
+
+| Shape | Variant | `bytesHeldPerRow` | `heapBytesPerRow` | `recallChurnMean` | `distancesPerSearch` | Of them on codes |
+|---|---|---|---|---|---|---|
+| `p20` | `tier` | 33,699 to 33,700 | 38,377 to 39,281 | 1.0000 | 20 | 0 |
+| `p20` | `tier-reopen` | 13,903 | 19,015 to 19,188 | 1.0000 | 20 | 0 |
+| `p20` | `tier-mapped` | 13,903 | 18,882 to 19,179 | 1.0000 | 20 | 0 |
+| `p20` | `tier-sq8` | 13,903 | 18,882 to 19,075 | 1.0000 | 20 | 0 |
+| `p20` | `tier-sq8-mapped` | 13,903 | 18,882 | 1.0000 | 20 | 0 |
+| `p200` | `tier` | 18,088 | 18,599 to 18,739 | 1.0000 | 200 | 0 |
+| `p200` | `tier-reopen` | 10,164 | 10,666 to 10,765 | 1.0000 | 200 | 0 |
+| `p200` | `tier-mapped` | 10,164 | 10,719 to 10,858 | 1.0000 | 200 | 0 |
+| `p200` | `tier-sq8` | 10,164 | 10,685 to 10,891 | 1.0000 | 200 | 0 |
+| `p200` | `tier-sq8-mapped` | 10,164 | 10,724 to 10,798 | 1.0000 | 200 | 0 |
+| `p2000` | `tier` | 6,516 to 6,581 | 6,578 to 6,627 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-reopen` | 6,508 to 6,572 | 6,553 to 6,645 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-mapped` | 5,018 to 5,078 | 5,077 to 5,150 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-sq8` | 6,886 to 6,952 | 6,932 to 7,040 | 0.9999 to 1.0000 | 1,652 to 1,663 | 448 to 451 |
+| `p2000` | `tier-sq8-mapped` | 5,396 to 5,457 | 5,470 to 5,511 | 0.9999 to 1.0000 | 1,652 to 1,663 | 448 to 451 |
+| `a10k` | `tier` | 4,398 to 4,415 | 5,646 to 6,108 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-reopen` | 4,398 to 4,415 | 5,665 to 6,092 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-mapped` | 1,077 to 1,083 | 1,079 to 1,085 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-sq8` | 5,242 to 5,261 | 6,509 to 6,938 | 0.9991 to 0.9993 | 6,007 to 6,164 | 4,444 to 4,572 |
+| `a10k` | `tier-sq8-mapped` | 1,920 to 1,929 | 1,922 to 1,931 | 0.9991 to 0.9993 | 6,007 to 6,164 | 4,444 to 4,572 |
+
+- The fewest bytes on the heap are not those of the idea but of `tier-mapped`, without codes: on `a10k` the codes add 843 to 846 bytes per live row. What they buy is fewer fp32 distances, 1,544 to 1,591 per search against 5,313 to 5,473, and both counts include the exact scan of the tail on the heap. With `tier-mapped` every distance in a segment reads the mapped file; with codes the walk reads the heap, and the file is read for the rerank. Neither the pages that this touches nor the time is measured.
+- Codes without mapping (`tier-sq8`) hold more than today, 5,242 to 5,261 bytes per row against 4,398 to 4,415 on `a10k`.
+- On `p2000` the idea holds 0.83 times the bytes of the control: 5,903 to 6,090 of the 10,000 live rows of its five collections were in tails after the last reopen.
+- `p20` and `p200` build no segment, so the four reopened variants hold the same. The tier that is never reopened holds more there, 33,699 to 33,700 bytes per row against 13,903 on `p20` and 18,088 against 10,164 on `p200`. A probable reason, read from the design and not measured: a tail keeps the slots of replaced and deleted rows, and a tail that `open` restores holds the live rows only.
+- On `a10k` with the vectors on the heap, `heapBytesPerRow` is 1,267 to 1,683 above `bytesHeldPerRow`; with them mapped, the two differ by 2 bytes. Why the heap holds more than the index counts is not measured.
+- `vectorStorage` acts on the segments that `open` reads only. A tier that runs holds the vectors of the segments that it built since then on the heap, so these figures are those of a tier right after it was opened.
 
 ### Segments against one graph: results
 

@@ -67,6 +67,9 @@ BELONGS = {
     "46206016728": "S12",
     "46206019117": "S12",
     "46221561641": "S13, the filter pick screen (#162)",
+    "46221536230": "S14, the storage screen (#164)",
+    "46221538368": "S14, the storage screen (#164)",
+    "46221540515": "S14, the storage screen (#164)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.

@@ -1,0 +1,308 @@
+AGENT-MEMORY format=1
+RUN started=2026-11-29T03:42:35.758349051Z commit=5f1855decde343df961cac4b07ee6002efa2b842 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=p20,p200,p2000,a10k, variants=tier tier; tier-reopen tier reopen=true; tier-mapped tier reopen=true vectorStorage=MAPPED; tier-sq8 tier reopen=true graph.sq8=true; tier-sq8-mapped tier reopen=true graph.sq8=true vectorStorage=MAPPED, seed=3, dim=768, latent=768, clusters=8, mix=write, turnover=3, checkpoints=10, min-recall=0, out=target/agent-memory/screen}
+SHAPE name=p20 probeEvery=1 runbookSha256=abfdbecc3c664bbb3bb54db03f434bf623958bf729639f2631724b44a94865de seed=3 dim=768 rows=20 collections=50 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=20 maxBatch=50 latent=768
+DATA shape=p20 queries=11000 intrinsicDimension=9.6 dimensionNeighbours=19 contrast10=0.935
+VARIANT shape=p20 variant=tier arm=tier atomicBatches=true fullAnswers=true settings=defaults
+CHECKPOINT shape=p20 variant=tier n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=10 recall=1.0000
+RESULT shape=p20 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=185 searches=750 probes=5853 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=33700 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=38496
+VARIANT shape=p20 variant=tier-reopen arm=tier atomicBatches=true fullAnswers=true settings=reopen=true
+COUNTERS shape=p20 variant=tier-reopen reopens=550 segmentRows=0 tailRows=1000 mappedVectorBytes=0 segmentDirectoryBytes=3097800
+CHECKPOINT shape=p20 variant=tier-reopen n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-reopen n=10 recall=1.0000
+RESULT shape=p20 variant=tier-reopen violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=185 searches=750 probes=5853 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=13903 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=19188
+VARIANT shape=p20 variant=tier-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,vectorStorage=MAPPED
+COUNTERS shape=p20 variant=tier-mapped reopens=550 segmentRows=0 tailRows=1000 mappedVectorBytes=0 segmentDirectoryBytes=3097800
+CHECKPOINT shape=p20 variant=tier-mapped n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-mapped n=10 recall=1.0000
+RESULT shape=p20 variant=tier-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=185 searches=750 probes=5853 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=13903 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=18882
+VARIANT shape=p20 variant=tier-sq8 arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true
+COUNTERS shape=p20 variant=tier-sq8 reopens=550 segmentRows=0 tailRows=1000 mappedVectorBytes=0 segmentDirectoryBytes=3097800
+CHECKPOINT shape=p20 variant=tier-sq8 n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8 n=10 recall=1.0000
+RESULT shape=p20 variant=tier-sq8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=185 searches=750 probes=5853 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=13903 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=18882
+VARIANT shape=p20 variant=tier-sq8-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true,vectorStorage=MAPPED
+COUNTERS shape=p20 variant=tier-sq8-mapped reopens=550 segmentRows=0 tailRows=1000 mappedVectorBytes=0 segmentDirectoryBytes=3097800
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier-sq8-mapped n=10 recall=1.0000
+RESULT shape=p20 variant=tier-sq8-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=185 searches=750 probes=5853 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=13903 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=18882
+SHAPE name=p200 probeEvery=1 runbookSha256=e168bb5f39f196ae247937c07013e28149e5dddc8314ddc02f07259f1768845a seed=3 dim=768 rows=200 collections=20 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=20 maxBatch=50 latent=768
+DATA shape=p200 queries=4400 intrinsicDimension=7.4 dimensionNeighbours=100 contrast10=1.517
+VARIANT shape=p200 variant=tier arm=tier atomicBatches=true fullAnswers=true settings=defaults
+CHECKPOINT shape=p200 variant=tier n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=10 recall=1.0000
+RESULT shape=p200 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=601 searches=3040 probes=18474 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=18088 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=18638
+VARIANT shape=p200 variant=tier-reopen arm=tier atomicBatches=true fullAnswers=true settings=reopen=true
+COUNTERS shape=p200 variant=tier-reopen reopens=220 segmentRows=0 tailRows=4000 mappedVectorBytes=0 segmentDirectoryBytes=12355920
+CHECKPOINT shape=p200 variant=tier-reopen n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-reopen n=10 recall=1.0000
+RESULT shape=p200 variant=tier-reopen violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=601 searches=3040 probes=18474 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=10164 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=10728
+VARIANT shape=p200 variant=tier-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,vectorStorage=MAPPED
+COUNTERS shape=p200 variant=tier-mapped reopens=220 segmentRows=0 tailRows=4000 mappedVectorBytes=0 segmentDirectoryBytes=12355920
+CHECKPOINT shape=p200 variant=tier-mapped n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-mapped n=10 recall=1.0000
+RESULT shape=p200 variant=tier-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=601 searches=3040 probes=18474 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=10164 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=10858
+VARIANT shape=p200 variant=tier-sq8 arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true
+COUNTERS shape=p200 variant=tier-sq8 reopens=220 segmentRows=0 tailRows=4000 mappedVectorBytes=0 segmentDirectoryBytes=12355920
+CHECKPOINT shape=p200 variant=tier-sq8 n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8 n=10 recall=1.0000
+RESULT shape=p200 variant=tier-sq8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=601 searches=3040 probes=18474 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=10164 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=10685
+VARIANT shape=p200 variant=tier-sq8-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true,vectorStorage=MAPPED
+COUNTERS shape=p200 variant=tier-sq8-mapped reopens=220 segmentRows=0 tailRows=4000 mappedVectorBytes=0 segmentDirectoryBytes=12355920
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier-sq8-mapped n=10 recall=1.0000
+RESULT shape=p200 variant=tier-sq8-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=601 searches=3040 probes=18474 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=10164 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=10798
+SHAPE name=p2000 probeEvery=1 runbookSha256=2f7b3f4b7d37312fd2bd8ad2c53594374402e7abff0d0df67bc5587dcdf45e4f seed=3 dim=768 rows=2000 collections=5 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=40 maxBatch=50 latent=768
+DATA shape=p2000 queries=2200 intrinsicDimension=67.2 dimensionNeighbours=100 contrast10=1.571
+VARIANT shape=p2000 variant=tier arm=tier atomicBatches=true fullAnswers=true settings=defaults
+CHECKPOINT shape=p2000 variant=tier n=0 recall=0.9980
+CHECKPOINT shape=p2000 variant=tier n=1 recall=0.9995
+CHECKPOINT shape=p2000 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=10 recall=1.0000
+RESULT shape=p2000 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37116 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=1.366 rowsRebuiltPerWrite=0.866 bytesHeldPerRow=6581 distancesPerSearch=1570.2 quantizedPerSearch=0.0 distancesPerRowWritten=1390.0 heapBytesPerRow=6627
+PRUNE shape=p2000 variant=tier site=insert calls=58332 candidates=9725829 examined=8691976 keptByRule=522274 keptByFill=0 stoppedAtLimit=7540
+PRUNE shape=p2000 variant=tier site=reverse calls=35612 candidates=1166812 examined=1164539 keptByRule=681477 keptByFill=449723 stoppedAtLimit=2273
+VARIANT shape=p2000 variant=tier-reopen arm=tier atomicBatches=true fullAnswers=true settings=reopen=true
+COUNTERS shape=p2000 variant=tier-reopen reopens=55 segmentRows=4865 tailRows=6090 mappedVectorBytes=0 segmentDirectoryBytes=34337292
+CHECKPOINT shape=p2000 variant=tier-reopen n=0 recall=0.9980
+CHECKPOINT shape=p2000 variant=tier-reopen n=1 recall=0.9995
+CHECKPOINT shape=p2000 variant=tier-reopen n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-reopen n=10 recall=1.0000
+RESULT shape=p2000 variant=tier-reopen violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37116 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=1.366 rowsRebuiltPerWrite=0.866 bytesHeldPerRow=6572 distancesPerSearch=1570.2 quantizedPerSearch=0.0 distancesPerRowWritten=1390.0 heapBytesPerRow=6618
+PRUNE shape=p2000 variant=tier-reopen site=insert calls=58332 candidates=9725829 examined=8691976 keptByRule=522274 keptByFill=0 stoppedAtLimit=7540
+PRUNE shape=p2000 variant=tier-reopen site=reverse calls=35612 candidates=1166812 examined=1164539 keptByRule=681477 keptByFill=449723 stoppedAtLimit=2273
+VARIANT shape=p2000 variant=tier-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,vectorStorage=MAPPED
+COUNTERS shape=p2000 variant=tier-mapped reopens=55 segmentRows=4865 tailRows=6090 mappedVectorBytes=14945280 segmentDirectoryBytes=34337292
+CHECKPOINT shape=p2000 variant=tier-mapped n=0 recall=0.9980
+CHECKPOINT shape=p2000 variant=tier-mapped n=1 recall=0.9995
+CHECKPOINT shape=p2000 variant=tier-mapped n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-mapped n=10 recall=1.0000
+RESULT shape=p2000 variant=tier-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37116 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=1.366 rowsRebuiltPerWrite=0.866 bytesHeldPerRow=5078 distancesPerSearch=1570.2 quantizedPerSearch=0.0 distancesPerRowWritten=1390.0 heapBytesPerRow=5150
+PRUNE shape=p2000 variant=tier-mapped site=insert calls=58332 candidates=9725829 examined=8691976 keptByRule=522274 keptByFill=0 stoppedAtLimit=7540
+PRUNE shape=p2000 variant=tier-mapped site=reverse calls=35612 candidates=1166812 examined=1164539 keptByRule=681477 keptByFill=449723 stoppedAtLimit=2273
+VARIANT shape=p2000 variant=tier-sq8 arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true
+COUNTERS shape=p2000 variant=tier-sq8 reopens=55 segmentRows=4865 tailRows=6090 mappedVectorBytes=0 segmentDirectoryBytes=38153088
+CHECKPOINT shape=p2000 variant=tier-sq8 n=0 recall=0.9980
+CHECKPOINT shape=p2000 variant=tier-sq8 n=1 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8 n=10 recall=1.0000
+RESULT shape=p2000 variant=tier-sq8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37116 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=1.366 rowsRebuiltPerWrite=0.866 bytesHeldPerRow=6952 distancesPerSearch=1663.1 quantizedPerSearch=450.9 distancesPerRowWritten=1390.0 heapBytesPerRow=7040
+PRUNE shape=p2000 variant=tier-sq8 site=insert calls=58332 candidates=9725829 examined=8691976 keptByRule=522274 keptByFill=0 stoppedAtLimit=7540
+PRUNE shape=p2000 variant=tier-sq8 site=reverse calls=35612 candidates=1166812 examined=1164539 keptByRule=681477 keptByFill=449723 stoppedAtLimit=2273
+VARIANT shape=p2000 variant=tier-sq8-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true,vectorStorage=MAPPED
+COUNTERS shape=p2000 variant=tier-sq8-mapped reopens=55 segmentRows=4865 tailRows=6090 mappedVectorBytes=14945280 segmentDirectoryBytes=38153088
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=0 recall=0.9980
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=1 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier-sq8-mapped n=10 recall=1.0000
+RESULT shape=p2000 variant=tier-sq8-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37116 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=1.366 rowsRebuiltPerWrite=0.866 bytesHeldPerRow=5457 distancesPerSearch=1663.1 quantizedPerSearch=450.9 distancesPerRowWritten=1390.0 heapBytesPerRow=5511
+PRUNE shape=p2000 variant=tier-sq8-mapped site=insert calls=58332 candidates=9725829 examined=8691976 keptByRule=522274 keptByFill=0 stoppedAtLimit=7540
+PRUNE shape=p2000 variant=tier-sq8-mapped site=reverse calls=35612 candidates=1166812 examined=1164539 keptByRule=681477 keptByFill=449723 stoppedAtLimit=2273
+SHAPE name=a10k probeEvery=10 runbookSha256=b7d8e175160c0dc8e23a10c80768ae05c0eefb84138b530cfec3f783c1d02b3a seed=3 dim=768 rows=10000 collections=1 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=100 maxBatch=50 latent=768
+DATA shape=a10k queries=1100 intrinsicDimension=103.9 dimensionNeighbours=100 contrast10=1.592
+VARIANT shape=a10k variant=tier arm=tier atomicBatches=true fullAnswers=true settings=defaults
+CHECKPOINT shape=a10k variant=tier n=0 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=1 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=4 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=5 recall=0.9980
+CHECKPOINT shape=a10k variant=tier n=6 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=9 recall=0.9970
+CHECKPOINT shape=a10k variant=tier n=10 recall=0.9990
+RESULT shape=a10k variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1005 searches=7625 probes=4596 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.669 rowsRebuiltPerWrite=1.717 bytesHeldPerRow=4415 distancesPerSearch=5472.9 quantizedPerSearch=0.0 distancesPerRowWritten=3153.2 heapBytesPerRow=6081
+PRUNE shape=a10k variant=tier site=insert calls=114194 candidates=19994489 examined=16706926 keptByRule=1099230 keptByFill=0 stoppedAtLimit=23185
+PRUNE shape=a10k variant=tier site=reverse calls=110917 candidates=3640533 examined=3626217 keptByRule=2500616 keptByFill=1029000 stoppedAtLimit=14316
+VARIANT shape=a10k variant=tier-reopen arm=tier atomicBatches=true fullAnswers=true settings=reopen=true
+COUNTERS shape=a10k variant=tier-reopen reopens=11 segmentRows=10847 tailRows=1015 mappedVectorBytes=0 segmentDirectoryBytes=37791196
+CHECKPOINT shape=a10k variant=tier-reopen n=0 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-reopen n=1 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-reopen n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-reopen n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-reopen n=4 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-reopen n=5 recall=0.9980
+CHECKPOINT shape=a10k variant=tier-reopen n=6 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-reopen n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-reopen n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-reopen n=9 recall=0.9970
+CHECKPOINT shape=a10k variant=tier-reopen n=10 recall=0.9990
+RESULT shape=a10k variant=tier-reopen violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1005 searches=7625 probes=4596 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.669 rowsRebuiltPerWrite=1.717 bytesHeldPerRow=4415 distancesPerSearch=5472.9 quantizedPerSearch=0.0 distancesPerRowWritten=3153.2 heapBytesPerRow=6092
+PRUNE shape=a10k variant=tier-reopen site=insert calls=114194 candidates=19994489 examined=16706926 keptByRule=1099230 keptByFill=0 stoppedAtLimit=23185
+PRUNE shape=a10k variant=tier-reopen site=reverse calls=110917 candidates=3640533 examined=3626217 keptByRule=2500616 keptByFill=1029000 stoppedAtLimit=14316
+VARIANT shape=a10k variant=tier-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,vectorStorage=MAPPED
+COUNTERS shape=a10k variant=tier-mapped reopens=11 segmentRows=10847 tailRows=1015 mappedVectorBytes=33321984 segmentDirectoryBytes=37791196
+CHECKPOINT shape=a10k variant=tier-mapped n=0 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-mapped n=1 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-mapped n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-mapped n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-mapped n=4 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-mapped n=5 recall=0.9980
+CHECKPOINT shape=a10k variant=tier-mapped n=6 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-mapped n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-mapped n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-mapped n=9 recall=0.9970
+CHECKPOINT shape=a10k variant=tier-mapped n=10 recall=0.9990
+RESULT shape=a10k variant=tier-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1005 searches=7625 probes=4596 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.669 rowsRebuiltPerWrite=1.717 bytesHeldPerRow=1083 distancesPerSearch=5472.9 quantizedPerSearch=0.0 distancesPerRowWritten=3153.2 heapBytesPerRow=1085
+PRUNE shape=a10k variant=tier-mapped site=insert calls=114194 candidates=19994489 examined=16706926 keptByRule=1099230 keptByFill=0 stoppedAtLimit=23185
+PRUNE shape=a10k variant=tier-mapped site=reverse calls=110917 candidates=3640533 examined=3626217 keptByRule=2500616 keptByFill=1029000 stoppedAtLimit=14316
+VARIANT shape=a10k variant=tier-sq8 arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true
+COUNTERS shape=a10k variant=tier-sq8 reopens=11 segmentRows=10847 tailRows=1015 mappedVectorBytes=0 segmentDirectoryBytes=46279184
+CHECKPOINT shape=a10k variant=tier-sq8 n=0 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8 n=1 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8 n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8 n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8 n=4 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8 n=5 recall=0.9980
+CHECKPOINT shape=a10k variant=tier-sq8 n=6 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8 n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8 n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8 n=9 recall=0.9970
+CHECKPOINT shape=a10k variant=tier-sq8 n=10 recall=0.9990
+RESULT shape=a10k variant=tier-sq8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1005 searches=7625 probes=4596 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.669 rowsRebuiltPerWrite=1.717 bytesHeldPerRow=5261 distancesPerSearch=6163.6 quantizedPerSearch=4572.2 distancesPerRowWritten=3153.2 heapBytesPerRow=6938
+PRUNE shape=a10k variant=tier-sq8 site=insert calls=114194 candidates=19994489 examined=16706926 keptByRule=1099230 keptByFill=0 stoppedAtLimit=23185
+PRUNE shape=a10k variant=tier-sq8 site=reverse calls=110917 candidates=3640533 examined=3626217 keptByRule=2500616 keptByFill=1029000 stoppedAtLimit=14316
+VARIANT shape=a10k variant=tier-sq8-mapped arm=tier atomicBatches=true fullAnswers=true settings=reopen=true,graph.sq8=true,vectorStorage=MAPPED
+COUNTERS shape=a10k variant=tier-sq8-mapped reopens=11 segmentRows=10847 tailRows=1015 mappedVectorBytes=33321984 segmentDirectoryBytes=46279184
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=0 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=1 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=4 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=5 recall=0.9980
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=6 recall=0.9990
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=9 recall=0.9970
+CHECKPOINT shape=a10k variant=tier-sq8-mapped n=10 recall=0.9990
+RESULT shape=a10k variant=tier-sq8-mapped violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1005 searches=7625 probes=4596 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.669 rowsRebuiltPerWrite=1.717 bytesHeldPerRow=1929 distancesPerSearch=6163.6 quantizedPerSearch=4572.2 distancesPerRowWritten=3153.2 heapBytesPerRow=1931
+PRUNE shape=a10k variant=tier-sq8-mapped site=insert calls=114194 candidates=19994489 examined=16706926 keptByRule=1099230 keptByFill=0 stoppedAtLimit=23185
+PRUNE shape=a10k variant=tier-sq8-mapped site=reverse calls=110917 candidates=3640533 examined=3626217 keptByRule=2500616 keptByFill=1029000 stoppedAtLimit=14316
+SUMMARY status=OK failures=0

@@ -400,6 +400,11 @@ jobs:
           mkdir -p target/filter-churn/classes
           find target/filter-churn/src src/bench/java -name '*.java' > target/filter-churn/sources.txt
           javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
+      - name: Smoke of the research switch (invariants of the lists, and the program at 400 rows)
+        run: |
+          java -Xmx2g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.OutsideSmoke
+          java -Xmx2g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.FilterChurn \
+            --seed 1 --rows 400 --turnover 2 --checkpoints 2 --out target/filter-churn/smoke
       - name: Run the screen
         env:
           SEED: ${{ matrix.seed }}

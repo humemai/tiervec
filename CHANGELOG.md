@@ -44,6 +44,7 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
 - `TieredIndex.open` flushes the directory before it deletes the files of an older generation. Before, after a process was killed between the rename of a manifest and the flush that follows it, the next open removed the previous generation while the rename was still unflushed, so a power cut at that point could leave no generation at all ([#125](https://github.com/humemai/tiervec/issues/125)).
 - `checkpoint` flushes the name of a directory that it creates into its parent. Before, a power cut after the first `checkpoint` into a new directory had returned could lose the whole directory ([#126](https://github.com/humemai/tiervec/issues/126)).
 - A search of a `GraphIndex` or a `SealedGraph` that runs beside a `delete` no longer returns fewer than `k` hits while `k` or more rows qualify. Before, a row that was deleted after the search had picked it was dropped from the result and not replaced ([issue #230](https://github.com/humemai/tiervec/issues/230)).
+- A tier no longer reserves 96 KiB of heap for its task log when it is made: the log grows with the seals and merges that finish, still up to 4,096 slots. `bytesHeld` now counts it, so a host that compares `bytesHeld` with a memory budget sees up to 96 KiB more for a tier whose log is full ([issue #227](https://github.com/humemai/tiervec/issues/227)).
 
 ## 0.1.1 - 2026-11-13
 

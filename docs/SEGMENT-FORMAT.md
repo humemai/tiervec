@@ -211,7 +211,7 @@ These are the platforms that CI runs. "N or N+1" means that the directory opens 
 | Tested by many seeds and random process kills (slow: `TierHaltLongTest`, `TierKillLongTest`) | slow runs | no | no | slow runs |
 | Flush order tested on a simulated file system (`SimulatedFsCrashTest`) | every change | every change | every change | no, there is no directory flush to order |
 
-"Every change" is the fast tests of a pull request. "Slow runs" is a push to `main`, the daily run, and a pull request with the label `ci:slow`. None of these tests cuts the power. With the default heap reader no file is mapped while a merge replaces it; what the mapped reader changes, on Windows above all, is in [Mapped vectors](#mapped-vectors).
+"Every change" is the fast tests of a pull request. "Slow runs" is a push to `main` that changes the library or its tests, the daily run, and a pull request with the label `ci:slow`. None of these tests cuts the power. With the default heap reader no file is mapped while a merge replaces it; what the mapped reader changes, on Windows above all, is in [Mapped vectors](#mapped-vectors).
 
 ### What a crash leaves behind
 

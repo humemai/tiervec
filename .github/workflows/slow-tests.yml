@@ -3,7 +3,10 @@
 # without them it ends in about 12). The fast tests stay in ci.yml. Actions are pinned to full commit SHAs (see lint-workflows.yml).
 #
 # When the two jobs run:
-#   - On every push to main. Each commit on main gets its own result: a later push does not cancel the run of an earlier one.
+#   - On a push to main that changes a file they read (the paths below). One such run at a time (issue #205): a run in progress is never
+#     cancelled, the newest push waits for it, and it replaces an older push that was still waiting. So a series of merges holds three runners,
+#     not three for each merge, and the newest commit has every earlier change. A release commit (its message starts with "Release ") has a
+#     run of its own that nothing replaces.
 #   - Every day at 19:17 UTC, on the head of main. The slow tests are stress tests, so one more run a day can catch a rare race that a single
 #     run missed. The hour is a quiet one for this repository (of the 225 workflow runs read for issue #112, 2 started between 14:00 and 21:59 UTC), and
 #     minute 17 stays away from the top of the hour, when GitHub starts scheduled workflows late.
@@ -21,6 +24,12 @@ on:
   push:
     branches:
       - main
+    # Everything the slow tests are built from. Any other push leaves them as they were; the daily run still repeats them.
+    paths:
+      - "src/main/**"
+      - "src/test/**"
+      - "pom.xml"
+      - ".github/workflows/slow-tests.yml"
   schedule:
     - cron: "17 19 * * *"
   pull_request:
@@ -31,12 +40,14 @@ permissions:
   contents: read
 
 # A pull request has one group per pull request, so a new push cancels the run of the old one. Adding a label other than `ci:slow` starts a run
-# of this workflow that skips its jobs; it gets a group of its own, so it cannot cancel a slow run that is in progress. Every other event has
-# one group per event and commit, and nothing there is cancelled.
+# of this workflow that skips its jobs; it gets a group of its own, so it cannot cancel a slow run that is in progress. Pushes to main share
+# one group (see above), except a release commit. Every other event has one group per event and commit. Only a pull request run is cancelled
+# while in progress.
 concurrency:
   group: >-
     slow-tests-${{
-    github.event_name != 'pull_request' && format('{0}-{1}', github.event_name, github.sha)
+    github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Release ') && 'push-main'
+    || github.event_name != 'pull_request' && format('{0}-{1}', github.event_name, github.sha)
     || (github.event.action == 'labeled' && github.event.label.name != 'ci:slow') && format('other-label-{0}', github.run_id)
     || github.ref
     }}

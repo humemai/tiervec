@@ -6,13 +6,27 @@
 # The checks of an ordinary pull request end in about 10 minutes, 15 at the very most (issue #154). Its fast tests therefore leave out the tests
 # tagged "postmerge" (Maven profile "pr"). A push to main, a run by hand and a pull request from a release/ branch run the full fast set, and a
 # fast test job that is red on main opens an issue (job `report`).
+# The runners are shared by the whole organization, so a job runs only when a file it reads changed (issue #205): on a pull request the job
+# "changed files" decides, and a push that changes only text or past results starts no run.
 # Actions are pinned to full commit SHAs (see lint-workflows.yml).
 name: CI
 
 on:
+  # No job here reads the files excluded below; docs/API.md, which ApiSurfaceTest reads, is listed again after docs/. The job "changed files"
+  # applies the same rule to a pull request. Such a push starts no run, so it cancels none either: the run of the code before it goes on.
   push:
     branches:
       - main
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/API.md"
+      - "!docs-site/**"
+      - "!research/**"
+      - "!results/**"
+      - "!mkdocs.yml"
+      - "!*.md"
+      - "!LICENSE"
   pull_request:
   workflow_dispatch:
 
@@ -28,22 +42,81 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fast:
-    name: fast tests (JDK ${{ matrix.java }})
+  # Which jobs the files of a pull request can affect (issue #205). A push, a run by hand and a pull request from a release/ branch skip this
+  # job, and every job below then runs. A job below is skipped only when this job says "false", so they all run when it fails. A skipped job
+  # shows as a skipped check, never as a passed one. A file that no rule names runs everything.
+  changes:
+    name: changed files
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      fast: ${{ steps.files.outputs.fast }}
+      bench: ${{ steps.files.outputs.bench }}
+    steps:
+      - name: Which jobs the changed files can affect
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          COUNT: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/files.txt"
+          # both names of a renamed file: a file moved out of src/ changes what the jobs read
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$list"
+          fast=false
+          bench=false
+          # the API lists at most 3,000 files: with that many, or with none, everything runs
+          if [ "$COUNT" -ge 3000 ] || [ ! -s "$list" ]; then fast=true; bench=true; fi
+          # in these patterns "*" also matches "/", so the order of the lines matters
+          while IFS= read -r file; do
+            case "$file" in
+              docs/API.md) fast=true ;; # ApiSurfaceTest reads it
+              docs/* | docs-site/* | research/* | results/* | mkdocs.yml | LICENSE | .gitignore) ;;
+              .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE.md | .github/dependabot.yml) ;;
+              .github/workflows/ci.yml) fast=true; bench=true ;;
+              .github/workflows/*) ;; # another workflow
+              src/smoke/*) ;; # native-image.yml
+              src/test/*) fast=true ;;
+              src/bench/* | scripts/* | .github/scripts/*) bench=true ;;
+              */*) fast=true; bench=true ;;
+              *.md) ;; # text at the root
+              *) fast=true; bench=true ;;
+            esac
+          done < "$list"
+          {
+            echo "fast=$fast"
+            echo "bench=$bench"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "Changed files: $COUNT"
+            echo
+            echo "- fast tests run: $fast"
+            echo "- benchmark smoke runs: $bench"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The two x86-64 Linux jobs are written out, one per JDK, and share their steps. Both names are required checks, and a matrix job that is
+  # skipped reports one check under the name as written ("fast tests (JDK ${{ matrix.java }})"), so the required checks would never report.
+  fast-jdk21:
+    name: fast tests (JDK 21)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        java: ["21", "25"]
-    steps:
+    env:
+      FAST_JDK: "21"
+    steps: &fast_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
+          java-version: ${{ env.FAST_JDK }}
           cache: maven
       - name: Toolchain
         run: |
@@ -56,10 +129,20 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: surefire-reports-fast-jdk${{ matrix.java }}
+          name: surefire-reports-fast-jdk${{ env.FAST_JDK }}
           path: target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
+
+  fast-jdk25:
+    name: fast tests (JDK 25)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FAST_JDK: "25"
+    steps: *fast_steps
 
   # The benchmark harness (docs/BENCHMARKS.md, issues #12 and #68): the job compiles src/bench with the library (Maven does not compile it, as with
   # src/smoke) and runs it at n = 10,000 and dimension 768 as a smoke test. The harness compares every answer with an exact scan of its own and fails
@@ -71,6 +154,8 @@ jobs:
   # parquet set in the layout of the DBpedia shards), and the JVector arm (--engine jvector, src/bench/jvector, JVector from the profile "bench").
   bench-smoke:
     name: bench smoke (JDK ${{ matrix.java }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.bench != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -535,6 +620,8 @@ jobs:
   # of the fast job above; the slow tests do not run here. Steps run in bash (Git for Windows).
   fast-windows:
     name: fast tests (Windows x64, JDK 21)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -571,7 +658,7 @@ jobs:
   # to the jobs that build and run the code.
   report:
     name: report a red fast test run on main
-    needs: [fast, fast-windows, fast-arm64]
+    needs: [fast-jdk21, fast-jdk25, fast-windows, fast-arm64]
     if: >-
       !cancelled() && github.event_name == 'push' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
@@ -586,7 +673,7 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          X86_RESULTS: ${{ needs.fast.result }} ${{ needs.fast-windows.result }}
+          X86_RESULTS: ${{ needs.fast-jdk21.result }} ${{ needs.fast-jdk25.result }} ${{ needs.fast-windows.result }}
           ARM64_RESULT: ${{ needs.fast-arm64.result }}
         run: |
           set -euo pipefail

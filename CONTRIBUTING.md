@@ -25,7 +25,7 @@ mvn -B -ntp verify -Ppr       # the fast tests of an ordinary pull request (with
 mvn -B -ntp verify -Pslow     # the long concurrency and stress tests (tag "slow")
 ```
 
-The fast tests run on every pull request, on JDK 21 and 25. An ordinary pull request leaves out the few of them that carry the tag `postmerge`. The slow tests take about 40 minutes per JDK, so they do not run on an ordinary pull request either: see [What CI runs, and when](#what-ci-runs-and-when). You do not have to run them on your own machine.
+The fast tests run on every pull request that changes a file they read, on JDK 21 and 25. An ordinary pull request leaves out the few of them that carry the tag `postmerge`. The slow tests take about 40 minutes per JDK, so they do not run on an ordinary pull request either: see [What CI runs, and when](#what-ci-runs-and-when). You do not have to run them on your own machine.
 
 ### Build the documentation
 
@@ -62,18 +62,30 @@ Five checks are required before a merge:
 
 The other jobs (the benchmark smoke, and the arm64 and native image jobs where they run) are not required. A failure there is read like any other failure.
 
+A fast test check shows as skipped when the pull request changes no file the fast tests read. A skipped check is not a failure, and it is not a pass either: no test ran.
+
 ### What CI runs, and when
 
 The checks of an ordinary pull request should end in about 10 minutes, counted from the creation of the runs to the end of the last job, and never take more than 15 ([#154](https://github.com/humemai/tiervec/issues/154)). A test or a job that would make them longer runs on `main` after the merge, on a schedule, or on request instead.
 
 | When | What runs |
 | --- | --- |
-| Every pull request | The fast tests (x86-64 Linux on JDK 21 and 25, Windows x64) without the tests tagged `postmerge`, the benchmark smoke, the documentation build and the workflow check. The Maven Central dry run and the measurement workflows start only when the files they cover change. |
+| Every pull request | The documentation build and the workflow check. The fast tests (x86-64 Linux on JDK 21 and 25, Windows x64) without the tests tagged `postmerge`, and the benchmark smoke, each when the pull request changes a file it reads (below). The Maven Central dry run and the measurement workflows start only when the files they cover change. |
 | A pull request that changes `src/smoke`, `META-INF/native-image`, `Kern.java`, `Kernels.java`, `NKernels.java` or `native-image.yml` | The same, and the native image jobs. |
 | A pull request from a `release/` branch | The same with all fast tests, and the fast tests on arm64 Linux and arm64 macOS. |
 | A pull request with the label `ci:slow` | The same, the slow tests on JDK 21 and 25 (about 40 minutes each), and the two slow crash tests on Windows x64. |
-| Every push to `main` | The jobs of every pull request with all fast tests, the arm64 fast tests and the slow tests. The native image jobs run when the push changes `src/main`, `src/smoke` or their workflow file. |
+| A push to `main` | The documentation build and the workflow check. Every job of `ci.yml` (all fast tests, the arm64 fast tests, the benchmark smoke), unless the push changes only text or the results of past runs. The slow tests when it changes `src/main`, `src/test`, `pom.xml` or `slow-tests.yml`. The native image jobs when it changes `src/main`, `src/smoke` or their workflow file. |
 | Every day at 19:17 UTC | The slow tests, on the head of `main`. |
+
+The organization can run a limited number of jobs at once, so a job runs only when it can say something new ([#205](https://github.com/humemai/tiervec/issues/205)). On a pull request the job `changed files` of `ci.yml` decides:
+
+- Neither the fast tests nor the benchmark smoke read text (`docs/`, `docs-site/`, the Markdown files in the root), `research/`, `results/`, `src/smoke/`, or the other workflows. The one exception is `docs/API.md`, which a fast test reads.
+- The benchmark smoke alone reads `src/bench/`, `scripts/` and `.github/scripts/`. The fast tests alone read `src/test/`.
+- Every other file, `src/main/`, `pom.xml` and `ci.yml` included, runs both. So does a pull request from a `release/` branch, and a failure of the job `changed files`.
+
+When you add a test or a benchmark step that reads a file from one of the places a job does not read, change the rules in `ci.yml` in the same pull request.
+
+Slow tests of pushes to `main` run one at a time. A run in progress is never cancelled; the newest push waits for it and replaces an older push that was still waiting, which then shows as cancelled. A release commit (message starting with `Release `) has a run of its own.
 
 The tag `postmerge` is for a test of the fast set that takes long and that a pull request can merge without, because a cheaper run of the same check stays in the pull request. Today these are three of the four runs of `RidReuseTest`, about a minute each on a runner; the fourth runs on every pull request. To run all fast tests on a branch before the merge, use `gh workflow run ci.yml --ref <branch>` (it needs write access). On Linux the label `ci:slow` covers the same ground: `RidReuseLongTest` has those configurations and seeds, with every case of the probe.
 

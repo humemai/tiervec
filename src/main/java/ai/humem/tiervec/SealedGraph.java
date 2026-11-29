@@ -163,8 +163,9 @@ public final class SealedGraph implements VecIndex {
         if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll);
         Hit[] hits = collect(s, k, q8, poll);
         // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have missed rows that pass
-        // (issue #220)
-        return hits.length < k && s.seen < n ? scanExact(s, k, allow, rows, poll) : hits;
+        // (issue #220). A delete may also have taken a row between the walk that picked it and the collection (issue #230).
+        boolean lost = hits.length < Math.min(k, s.outCount);
+        return hits.length < k && (lost || s.seen < n) ? scanExact(s, k, allow, rows, poll) : hits;
     }
 
     /** the exact top {@code k} of the live rows that pass {@code allow} (not null), without a walk */
@@ -238,19 +239,23 @@ public final class SealedGraph implements VecIndex {
     }
 
     private Hit[] scanExact(Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll) {
-        Heap h = s.res; h.clear();
-        for (int from = 0; from < n; from += 64) { // counted by the block: a count per row costs more than a cheap predicate
-            int to = Math.min(n, from + 64);
-            if (poll != null) poll.before(to - from);
-            for (int r = from; r < to; r++) {
-                if (isDead(r) || !passes(r, allow, rows)) continue;
-                float d = distFp(s, r);
-                if (h.n < k) h.push(-d, r); else if (d < -h.topKey()) { h.pop(); h.push(-d, r); }
+        while (true) {
+            Heap h = s.res; h.clear();
+            for (int from = 0; from < n; from += 64) { // counted by the block: a count per row costs more than a cheap predicate
+                int to = Math.min(n, from + 64);
+                if (poll != null) poll.before(to - from);
+                for (int r = from; r < to; r++) {
+                    if (isDead(r) || !passes(r, allow, rows)) continue;
+                    float d = distFp(s, r);
+                    if (h.n < k) h.push(-d, r); else if (d < -h.topKey()) { h.pop(); h.push(-d, r); }
+                }
             }
+            int m = h.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
+            for (int i = m - 1; i >= 0; i--) { s.outD[i] = -h.topKey(); s.outN[i] = h.topVal(); h.pop(); }
+            Hit[] hits = collect(s, k, false, poll);
+            // a delete took a row that this pass had picked: pick again among the rows that are left (issue #230)
+            if (hits.length == m) return hits;
         }
-        int m = h.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
-        for (int i = m - 1; i >= 0; i--) { s.outD[i] = -h.topKey(); s.outN[i] = h.topVal(); h.pop(); }
-        return collect(s, k, false, poll);
     }
 
     @Override public long bytesHeld() {

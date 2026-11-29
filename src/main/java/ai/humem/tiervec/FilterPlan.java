@@ -6,7 +6,8 @@ import java.util.function.LongPredicate;
 
 /**
  * Plan of a filtered graph search: walk the graph, or scan the allowed ids exactly from the start.
- * A filtered walk that passes its visit budget is followed by the exact scan, which then runs on top of what the walk has spent.
+ * A filtered walk that passes its visit budget is followed by the exact scan, which then runs on top of what the walk has spent. So is any
+ * walk that ends with fewer than {@code k} hits while it may not have seen every row.
  * When the allowed share is small, the scan alone is cheaper and exact. The share is estimated from a fixed-size sample of the id slots, so
  * the cost of the estimate does not grow with the index (SAMPLE predicate calls) and the host does not have to count its allowed ids.
  */

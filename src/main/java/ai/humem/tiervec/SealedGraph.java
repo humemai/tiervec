@@ -62,6 +62,7 @@ public final class SealedGraph implements VecIndex {
     static final class Sc {
         int[] stamp = new int[0]; int gen; final Heap cand = new Heap(), res = new Heap();
         float[] q; float sumq, qq; int[] outN = new int[256]; float[] outD = new float[256]; int outCount; boolean exhausted;
+        int seen; // the rows that the last walk looked at, the one that it started from included
         float[] row; // the scratch of the vectors for this thread, null when their distances need none
         void prep(int n) { if (stamp.length < n) stamp = new int[n]; if (++gen == 0) { Arrays.fill(stamp, 0); gen = 1; } }
     }
@@ -160,7 +161,10 @@ public final class SealedGraph implements VecIndex {
         beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
         // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
         if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll);
-        return collect(s, k, q8, poll);
+        Hit[] hits = collect(s, k, q8, poll);
+        // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have missed rows that pass
+        // (issue #220)
+        return hits.length < k && s.seen < n ? scanExact(s, k, allow, rows, poll) : hits;
     }
 
     /** the exact top {@code k} of the live rows that pass {@code allow} (not null), without a walk */
@@ -212,6 +216,7 @@ public final class SealedGraph implements VecIndex {
                 }
             }
         }
+        s.seen = visited + 1;
         int m = res.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
         for (int i = m - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
     }

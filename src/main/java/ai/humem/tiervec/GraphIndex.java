@@ -142,7 +142,8 @@ public final class GraphIndex implements VecIndex {
     private volatile double filterScanBelow;
     /**
      * Filtered searches whose allowed share is estimated at or below this fraction scan the allowed ids exactly instead of walking the graph
-     * first (see FilterPlan). Default 0 = off: a filtered search then walks, and scans when the walk passes its visit budget.
+     * first (see FilterPlan). Default 0 = off: a filtered search then walks, and scans when the walk passes its visit budget. Any search,
+     * filtered or not, also scans when its walk ends with fewer than {@code k} hits.
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
@@ -525,7 +526,9 @@ public final class GraphIndex implements VecIndex {
             beam(s, cur, curD, ef, 0, allow, q8, budget);
             // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
             if (allow != null && s.exhausted) return scanExact(s, k, allow);
-            return collect(s, k, q8);
+            Hit[] hits = collect(s, k, q8);
+            // the lists may not lead to every row: when the walk holds fewer than k hits, the scan answers (issue #220)
+            return hits.length < k ? scanExact(s, k, allow) : hits;
         } finally { exit(s); }
     }
 
@@ -559,7 +562,7 @@ public final class GraphIndex implements VecIndex {
         int hi = nextOrd.get();
         for (int o = 0; o < hi; o++) {
             Chunk c = chunk(o); int off = o & MASK;
-            if (stateOf(c, off) != LIVE || !allow.test(c.ids[off])) continue;
+            if (stateOf(c, off) != LIVE || allow != null && !allow.test(c.ids[off])) continue;
             float d = distFp(s.q, 0, c, off);
             if (h.n < k) h.push(-d, o); else if (d < -h.topKey()) { h.pop(); h.push(-d, o); }
         }

@@ -1,0 +1,60 @@
+FILTER-SCREEN format=1
+RUN started=2026-11-29T05:46:38.883889330Z commit=f6929e7409a38ab1dcd8374edf1ce762ff2e3865 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {seed=3, rows=10000, dim=768, clusters=8, queries=500, shares=0.5,0.3,0.1,0.03,0.01,0.001, arms=walk-ef,walk,scanfirst, out=target/filtered-walk/out} k=10 ef=100
+GRAPH rows=10000 M=16 efConstruction=200 alpha=1.0 sq8=false maxLevel=3 layer0Edges=214115
+UNFILTERED recall=0.9838 distancesPerQuery=1060.0
+RESULT seed=3 filter=random share=0.5 correlation=0.997 arm=walk-ef recall=0.9966 distancesPerQuery=1251.4 filterCallsPerQuery=466.7 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=random share=0.5 correlation=0.997 arm=walk recall=0.9966 distancesPerQuery=1251.4 filterCallsPerQuery=466.7 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.5 correlation=0.997 arm=scanfirst recall=0.9998 distancesPerQuery=5057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.3 correlation=0.990 arm=walk-ef recall=0.9984 distancesPerQuery=1343.9 filterCallsPerQuery=654.9 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=random share=0.3 correlation=0.990 arm=walk recall=0.9984 distancesPerQuery=1343.9 filterCallsPerQuery=654.9 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.3 correlation=0.990 arm=scanfirst recall=1.0000 distancesPerQuery=3057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.1 correlation=1.010 arm=walk-ef recall=1.0000 distancesPerQuery=1533.6 filterCallsPerQuery=1194.3 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=random share=0.1 correlation=1.010 arm=walk recall=1.0000 distancesPerQuery=1533.6 filterCallsPerQuery=1194.3 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.1 correlation=1.010 arm=scanfirst recall=1.0000 distancesPerQuery=1057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.03 correlation=1.037 arm=walk-ef recall=1.0000 distancesPerQuery=5062.4 filterCallsPerQuery=4284.6 scanRate=0.0000 shortAnswers=0 budgetRate=0.9940
+RESULT seed=3 filter=random share=0.03 correlation=1.037 arm=walk recall=1.0000 distancesPerQuery=5360.6 filterCallsPerQuery=14224.6 scanRate=0.9940 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.03 correlation=1.037 arm=scanfirst recall=1.0000 distancesPerQuery=357.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.01 correlation=1.024 arm=walk-ef recall=1.0000 distancesPerQuery=5163.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=random share=0.01 correlation=1.024 arm=walk recall=1.0000 distancesPerQuery=5163.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.01 correlation=1.024 arm=scanfirst recall=1.0000 distancesPerQuery=157.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.001 correlation=1.020 arm=walk-ef recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=random share=0.001 correlation=1.020 arm=walk recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=random share=0.001 correlation=1.020 arm=scanfirst recall=1.0000 distancesPerQuery=67.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.5 correlation=2.000 arm=walk-ef recall=0.9838 distancesPerQuery=1060.0 filterCallsPerQuery=282.6 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=positive share=0.5 correlation=2.000 arm=walk recall=0.9838 distancesPerQuery=1060.0 filterCallsPerQuery=282.6 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.5 correlation=2.000 arm=scanfirst recall=1.0000 distancesPerQuery=5057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.3 correlation=3.333 arm=walk-ef recall=0.9838 distancesPerQuery=1060.0 filterCallsPerQuery=282.8 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=positive share=0.3 correlation=3.333 arm=walk recall=0.9838 distancesPerQuery=1060.0 filterCallsPerQuery=282.8 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.3 correlation=3.333 arm=scanfirst recall=1.0000 distancesPerQuery=3057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.1 correlation=7.983 arm=walk-ef recall=0.9914 distancesPerQuery=1131.5 filterCallsPerQuery=334.1 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=positive share=0.1 correlation=7.983 arm=walk recall=0.9914 distancesPerQuery=1131.5 filterCallsPerQuery=334.1 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.1 correlation=7.983 arm=scanfirst recall=1.0000 distancesPerQuery=1057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.03 correlation=8.041 arm=walk-ef recall=0.9994 distancesPerQuery=1375.8 filterCallsPerQuery=751.9 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=positive share=0.03 correlation=8.041 arm=walk recall=0.9994 distancesPerQuery=1375.8 filterCallsPerQuery=751.9 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.03 correlation=8.041 arm=scanfirst recall=1.0000 distancesPerQuery=357.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.01 correlation=8.254 arm=walk-ef recall=1.0000 distancesPerQuery=1601.3 filterCallsPerQuery=1386.9 scanRate=0.0000 shortAnswers=0 budgetRate=0.0000
+RESULT seed=3 filter=positive share=0.01 correlation=8.254 arm=walk recall=1.0000 distancesPerQuery=1601.3 filterCallsPerQuery=1386.9 scanRate=0.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.01 correlation=8.254 arm=scanfirst recall=1.0000 distancesPerQuery=157.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.001 correlation=8.280 arm=walk-ef recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=positive share=0.001 correlation=8.280 arm=walk recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=positive share=0.001 correlation=8.280 arm=scanfirst recall=1.0000 distancesPerQuery=67.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.5 correlation=0.000 arm=walk-ef recall=0.4064 distancesPerQuery=5063.2 filterCallsPerQuery=3742.7 scanRate=0.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.5 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=10063.2 filterCallsPerQuery=13742.7 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.5 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=5057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.3 correlation=0.000 arm=walk-ef recall=0.2194 distancesPerQuery=5111.2 filterCallsPerQuery=4886.2 scanRate=0.0160 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.3 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=8063.2 filterCallsPerQuery=14726.2 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.3 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=3057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.1 correlation=0.000 arm=walk-ef recall=0.9722 distancesPerQuery=6023.2 filterCallsPerQuery=14604.0 scanRate=0.9600 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.1 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=6063.2 filterCallsPerQuery=15004.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.1 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=1057.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.03 correlation=0.000 arm=walk-ef recall=1.0000 distancesPerQuery=5363.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.03 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=5363.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.03 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=357.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.01 correlation=0.000 arm=walk-ef recall=1.0000 distancesPerQuery=5163.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.01 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=5163.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.01 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=157.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.001 correlation=0.000 arm=walk-ef recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=1.0000
+RESULT seed=3 filter=negative share=0.001 correlation=0.000 arm=walk recall=1.0000 distancesPerQuery=5073.2 filterCallsPerQuery=15006.8 scanRate=1.0000 shortAnswers=0 budgetRate=-
+RESULT seed=3 filter=negative share=0.001 correlation=0.000 arm=scanfirst recall=1.0000 distancesPerQuery=67.5 filterCallsPerQuery=10256.0 scanRate=1.0000 shortAnswers=0 budgetRate=-
+SUMMARY status=OK failures=0

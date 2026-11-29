@@ -1,0 +1,27 @@
+snap163 (tiervec#163): single-thread search of a tier that receives no writes. B = snapshot-reads-163 (1254364) over A = 38bd427, before the series; Z = A again. Ratios above 1: B is slower.
+runs 1152, failed 0, unclean by the throttle rule 0
+
+| JDK | figure | clean rounds | A | B | B/A [95% interval] | upper/lower | A/A [95% interval] | verdict | why |
+| --- | --- | ---: | ---: | ---: | --- | ---: | --- | --- | --- |
+| j21 | clean-empty | 24 | 560.25 us | 559.71 us | 0.9991 [0.9959, 1.0023] | 1.0064 | 1.0008 [0.9985, 1.0031] | WITHIN | upper end at most 1.03 |
+| j21 | clean-tail | 24 | 615.11 us | 614.77 us | 1.0001 [0.9967, 1.0039] | 1.0072 | 1.0006 [0.9973, 1.0040] | WITHIN | upper end at most 1.03 |
+| j21 | hidden-empty | 24 | 656.60 us | 607.99 us | 0.9255 [0.9229, 0.9281] | 1.0056 | 1.0033 [1.0002, 1.0067] | WITHIN | upper end at most 1.03, faster |
+| j21 | hidden-tail | 24 | 715.01 us | 661.73 us | 0.9259 [0.9231, 0.9287] | 1.0060 | 1.0013 [0.9987, 1.0041] | WITHIN | upper end at most 1.03, faster |
+| j25 | clean-empty | 24 | 551.46 us | 554.61 us | 1.0057 [1.0027, 1.0087] | 1.0060 | 0.9983 [0.9953, 1.0015] | WITHIN | upper end at most 1.03 |
+| j25 | clean-tail | 24 | 608.52 us | 610.69 us | 1.0047 [1.0017, 1.0078] | 1.0060 | 1.0020 [0.9992, 1.0048] | WITHIN | upper end at most 1.03 |
+| j25 | hidden-empty | 24 | 648.23 us | 597.86 us | 0.9228 [0.9190, 0.9263] | 1.0080 | 0.9972 [0.9936, 1.0008] | WITHIN | upper end at most 1.03, faster |
+| j25 | hidden-tail | 24 | 704.28 us | 653.51 us | 0.9278 [0.9251, 0.9305] | 1.0059 | 1.0016 [0.9979, 1.0051] | WITHIN | upper end at most 1.03, faster |
+
+Information only (never deciding):
+j21 clean-empty (medians over runs): p99 us A 586.9, B 586.2; mean us A 560.1, B 561.2; collections in the timed searches A 0, B 0; bytes held by the tier A 6683596, B 6683596
+j21 clean-tail (medians over runs): p99 us A 648.6, B 646.1; mean us A 617.3, B 616.2; collections in the timed searches A 0, B 0; bytes held by the tier A 10052732, B 10052732
+j21 hidden-empty (medians over runs): p99 us A 689.6, B 640.5; mean us A 657.5, B 610.6; collections in the timed searches A 1, B 0; bytes held by the tier A 6763596, B 6768876
+j21 hidden-tail (medians over runs): p99 us A 751.0, B 694.2; mean us A 715.7, B 662.2; collections in the timed searches A 1, B 0; bytes held by the tier A 10132732, B 10138012
+j25 clean-empty (medians over runs): p99 us A 578.1, B 579.5; mean us A 552.4, B 555.5; collections in the timed searches A 0, B 0; bytes held by the tier A 6683596, B 6683596
+j25 clean-tail (medians over runs): p99 us A 637.8, B 641.2; mean us A 609.4, B 612.3; collections in the timed searches A 0, B 0; bytes held by the tier A 10052732, B 10052732
+j25 hidden-empty (medians over runs): p99 us A 682.0, B 624.9; mean us A 648.1, B 597.7; collections in the timed searches A 1, B 0; bytes held by the tier A 6763596, B 6768876
+j25 hidden-tail (medians over runs): p99 us A 741.0, B 688.0; mean us A 704.9, B 654.5; collections in the timed searches A 1, B 0; bytes held by the tier A 10132732, B 10138012
+
+figures: 8; read 8; COST 0; AT THE MARGIN 0; WITHIN 8; WEAK 0; INVALID 0
+STUDY VALID: every figure is read.
+MEASUREMENT COMPLETE: the acceptance line of #163 (the cost on the query path with no writes is measured and reported) has its figures. No figure is COST. The merge is a separate step, taken from the intervals.

@@ -1,0 +1,1 @@
+{"round": 2, "fam": "j25", "wl": "clean-tail", "runs": ["r02.j25.clean-tail.s1.Z", "r02.j25.clean-tail.s1.A", "r02.j25.clean-tail.s1.B", "r02.j25.clean-tail.s2.Z", "r02.j25.clean-tail.s2.B", "r02.j25.clean-tail.s2.A"], "gate_temp_c": 70, "gate_wait_s": 55.0}

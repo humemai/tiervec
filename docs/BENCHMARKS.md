@@ -272,7 +272,7 @@ run heap target/bench/segment.tvs MAPPED
 
 ### A run with the reader of the library
 
-[CI run 46011877820](https://github.com/humemai/tiervec/actions/runs/46011877820), the pull request that added the reader ([#156](https://github.com/humemai/tiervec/pull/156), head `ff1f894047`), on two shared GitHub runners. The two JDK jobs ran on different CPUs, so the JDKs cannot be compared. The two tables of each job are the output of `MappedRows summary`.
+[CI run 46011877820](https://github.com/humemai/tiervec/actions/runs/46011877820), the pull request that added the reader ([#156](https://github.com/humemai/tiervec/pull/156), head `ff1f894047`), on two shared GitHub runners. The two JDK jobs ran on different CPUs, so the JDKs cannot be compared. The two tables of each job are the output of `MappedRows summary`. The result files of the run are in [results/screen/46011877820/](../results/screen/46011877820/), since GitHub deletes the artifacts of a run after 90 days.
 
 In these tables a distance on a mapped row was slower in every row, and an fp32 walk was slower on mapped vectors in three of the four rows and faster in one (50,000 of dimension 768 on JDK 21). An earlier run with a mapped reader inside the harness gave 1.13 to 1.37 for the fp32 walk ([issue #27](https://github.com/humemai/tiervec/issues/27)). From the two runs I would not promise a factor on other hardware.
 
@@ -326,7 +326,7 @@ Runner: AMD EPYC 9V74 80-Core Processor, 4 processors.
 
 ## The cost of reading a version
 
-Since [issue #163](https://github.com/humemai/tiervec/issues/163) a search reads one version of the tier ([DESIGN.md](DESIGN.md#batches)). The study below measured what that costs on a tier that receives no writes. Its [pass rules](https://github.com/humemai/tiervec/issues/163#issuecomment-7226814831) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/163#issuecomment-7245438662) was run on 2026-11-28 and 29. The harness and the result files of this study are not in the repository.
+Since [issue #163](https://github.com/humemai/tiervec/issues/163) a search reads one version of the tier ([DESIGN.md](DESIGN.md#batches)). The study below measured what that costs on a tier that receives no writes. Its [pass rules](https://github.com/humemai/tiervec/issues/163#issuecomment-7226814831) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/163#issuecomment-7245438662) was run on 2026-11-28 and 29. The harness, the result files, and the script that computes the figures are in [results/163/](../results/163/README.md).
 
 - **Arms.** `38bd427`, before the three changes of the issue (before), against `1254364`, with all three (after), and `38bd427` a second time in its own JVMs as the A/A control.
 - **Figure.** The p50 of single-thread `search` (`k` = 10, default `efSearch`, no filter), 10,000 timed searches per run after 10 warm-up passes. A run is a fresh JVM. 24 rounds with 2 JVMs per arm, state, and JDK; a figure is the geometric mean of after / before over the rounds, with a 95% bootstrap interval over rounds.

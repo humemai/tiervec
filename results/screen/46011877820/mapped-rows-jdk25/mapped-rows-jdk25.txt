@@ -1,0 +1,64 @@
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=200000 dim=128 unit=ns heap=102.56 heapCopyRatio=1.1213 mappedRatio=1.2632
+MAPPEDROWS case=distance-in-order rows=200000 dim=128 unit=ns heap=15.29 heapCopyRatio=2.0084 mappedRatio=2.0754
+MAPPEDROWS case=walk-fp32 rows=200000 dim=128 unit=ms heap=0.4540 heapCopyRatio=- mappedRatio=1.3580
+MAPPEDROWS case=walk-sq8 rows=200000 dim=128 unit=ms heap=0.3776 heapCopyRatio=- mappedRatio=1.0166
+MAPPEDROWS case=exact-scan rows=200000 dim=128 unit=ms heap=5.2571 heapCopyRatio=- mappedRatio=1.5142
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=200000 dim=128 unit=ns heap=104.53 heapCopyRatio=1.1420 mappedRatio=1.2428
+MAPPEDROWS case=distance-in-order rows=200000 dim=128 unit=ns heap=19.60 heapCopyRatio=1.5702 mappedRatio=1.6957
+MAPPEDROWS case=walk-fp32 rows=200000 dim=128 unit=ms heap=0.4666 heapCopyRatio=- mappedRatio=1.3939
+MAPPEDROWS case=walk-sq8 rows=200000 dim=128 unit=ms heap=0.4044 heapCopyRatio=- mappedRatio=1.0264
+MAPPEDROWS case=exact-scan rows=200000 dim=128 unit=ms heap=5.1176 heapCopyRatio=- mappedRatio=1.4473
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=200000 dim=128 unit=ns heap=103.34 heapCopyRatio=1.1399 mappedRatio=1.1350
+MAPPEDROWS case=distance-in-order rows=200000 dim=128 unit=ns heap=20.05 heapCopyRatio=1.5447 mappedRatio=1.5666
+MAPPEDROWS case=walk-fp32 rows=200000 dim=128 unit=ms heap=0.4502 heapCopyRatio=- mappedRatio=1.4067
+MAPPEDROWS case=walk-sq8 rows=200000 dim=128 unit=ms heap=0.3895 heapCopyRatio=- mappedRatio=1.0213
+MAPPEDROWS case=exact-scan rows=200000 dim=128 unit=ms heap=5.1522 heapCopyRatio=- mappedRatio=1.5385
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=200000 dim=128 unit=ns heap=108.61 heapCopyRatio=1.1133 mappedRatio=1.1376
+MAPPEDROWS case=distance-in-order rows=200000 dim=128 unit=ns heap=19.99 heapCopyRatio=1.5419 mappedRatio=1.5841
+MAPPEDROWS case=walk-fp32 rows=200000 dim=128 unit=ms heap=0.4555 heapCopyRatio=- mappedRatio=1.4027
+MAPPEDROWS case=walk-sq8 rows=200000 dim=128 unit=ms heap=0.3681 heapCopyRatio=- mappedRatio=1.0761
+MAPPEDROWS case=exact-scan rows=200000 dim=128 unit=ms heap=5.0960 heapCopyRatio=- mappedRatio=1.5889
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=200000 dim=128 unit=ns heap=103.66 heapCopyRatio=1.1427 mappedRatio=1.1164
+MAPPEDROWS case=distance-in-order rows=200000 dim=128 unit=ns heap=20.31 heapCopyRatio=1.5682 mappedRatio=1.5978
+MAPPEDROWS case=walk-fp32 rows=200000 dim=128 unit=ms heap=0.4571 heapCopyRatio=- mappedRatio=1.3970
+MAPPEDROWS case=walk-sq8 rows=200000 dim=128 unit=ms heap=0.4255 heapCopyRatio=- mappedRatio=1.0463
+MAPPEDROWS case=exact-scan rows=200000 dim=128 unit=ms heap=5.0766 heapCopyRatio=- mappedRatio=1.5843
+MAPPEDHEAP storage=HEAP rows=200000 dim=128 vecBytes=102400000 heapBytes=161205888 bytesHeld=157006724 mappedBytes=0 java=25.0.5+8-LTS
+MAPPEDHEAP storage=MAPPED rows=200000 dim=128 vecBytes=102400000 heapBytes=58530840 bytesHeld=54606724 mappedBytes=102400000 java=25.0.5+8-LTS
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=50000 dim=768 unit=ns heap=293.56 heapCopyRatio=1.2610 mappedRatio=1.2087
+MAPPEDROWS case=distance-in-order rows=50000 dim=768 unit=ns heap=94.31 heapCopyRatio=1.3131 mappedRatio=1.4086
+MAPPEDROWS case=walk-fp32 rows=50000 dim=768 unit=ms heap=1.0376 heapCopyRatio=- mappedRatio=1.2073
+MAPPEDROWS case=walk-sq8 rows=50000 dim=768 unit=ms heap=0.6062 heapCopyRatio=- mappedRatio=1.0125
+MAPPEDROWS case=exact-scan rows=50000 dim=768 unit=ms heap=4.7121 heapCopyRatio=- mappedRatio=1.5737
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=50000 dim=768 unit=ns heap=293.20 heapCopyRatio=1.2677 mappedRatio=1.2074
+MAPPEDROWS case=distance-in-order rows=50000 dim=768 unit=ns heap=96.19 heapCopyRatio=1.3418 mappedRatio=1.3824
+MAPPEDROWS case=walk-fp32 rows=50000 dim=768 unit=ms heap=1.0676 heapCopyRatio=- mappedRatio=1.2014
+MAPPEDROWS case=walk-sq8 rows=50000 dim=768 unit=ms heap=0.5920 heapCopyRatio=- mappedRatio=1.0158
+MAPPEDROWS case=exact-scan rows=50000 dim=768 unit=ms heap=4.6494 heapCopyRatio=- mappedRatio=1.3140
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=50000 dim=768 unit=ns heap=300.81 heapCopyRatio=1.2584 mappedRatio=1.2130
+MAPPEDROWS case=distance-in-order rows=50000 dim=768 unit=ns heap=93.55 heapCopyRatio=1.5606 mappedRatio=1.6606
+MAPPEDROWS case=walk-fp32 rows=50000 dim=768 unit=ms heap=1.0511 heapCopyRatio=- mappedRatio=1.1980
+MAPPEDROWS case=walk-sq8 rows=50000 dim=768 unit=ms heap=0.6397 heapCopyRatio=- mappedRatio=1.0141
+MAPPEDROWS case=exact-scan rows=50000 dim=768 unit=ms heap=4.7286 heapCopyRatio=- mappedRatio=1.3074
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=50000 dim=768 unit=ns heap=295.79 heapCopyRatio=1.2694 mappedRatio=1.2238
+MAPPEDROWS case=distance-in-order rows=50000 dim=768 unit=ns heap=95.43 heapCopyRatio=1.2505 mappedRatio=1.4323
+MAPPEDROWS case=walk-fp32 rows=50000 dim=768 unit=ms heap=1.1054 heapCopyRatio=- mappedRatio=1.1989
+MAPPEDROWS case=walk-sq8 rows=50000 dim=768 unit=ms heap=0.6657 heapCopyRatio=- mappedRatio=1.0028
+MAPPEDROWS case=exact-scan rows=50000 dim=768 unit=ms heap=4.8813 heapCopyRatio=- mappedRatio=1.4524
+MAPPEDROWS-ENV jdk=25 java=25.0.5+8-LTS processors=4 vector=true lanes=16
+MAPPEDROWS case=distance-random rows=50000 dim=768 unit=ns heap=304.95 heapCopyRatio=1.2682 mappedRatio=1.2191
+MAPPEDROWS case=distance-in-order rows=50000 dim=768 unit=ns heap=98.27 heapCopyRatio=1.5455 mappedRatio=1.5332
+MAPPEDROWS case=walk-fp32 rows=50000 dim=768 unit=ms heap=1.0628 heapCopyRatio=- mappedRatio=1.1450
+MAPPEDROWS case=walk-sq8 rows=50000 dim=768 unit=ms heap=0.6004 heapCopyRatio=- mappedRatio=1.0189
+MAPPEDROWS case=exact-scan rows=50000 dim=768 unit=ms heap=4.6965 heapCopyRatio=- mappedRatio=1.3707
+MAPPEDHEAP storage=HEAP rows=50000 dim=768 vecBytes=153600000 heapBytes=203655408 bytesHeld=199227520 mappedBytes=0 java=25.0.5+8-LTS
+MAPPEDHEAP storage=MAPPED rows=50000 dim=768 vecBytes=153600000 heapBytes=48546552 bytesHeld=45627520 mappedBytes=153600000 java=25.0.5+8-LTS

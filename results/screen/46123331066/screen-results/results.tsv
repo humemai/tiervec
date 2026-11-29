@@ -1,0 +1,4 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow
+a10k	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	1015	0	0.9830	0.9530	0.9747	1218.4	0.0	5256.9	1.000	0.000	4067	4065
+a10k	graph-a12	graph	graph.alpha=1.2	false	0	0	0	0	1015	0	0.9140	0.8640	0.9176	1008.3	0.0	10953.5	1.000	0.000	4071	4075
+a10k	tier-m1-insert	tier	maxSegments=1,mergeMode=INSERT	true	0	0	0	0	0	0	0.9870	0.9430	0.9748	1964.1	0.0	6204.1	1.852	0.901	4176	4470

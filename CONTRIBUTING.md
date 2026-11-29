@@ -95,6 +95,8 @@ Every action in `.github/workflows/` is pinned to a full commit SHA, with the ve
 
 Do not put a performance number in a pull request or in the documentation unless you can say how it was measured: the hardware, the JDK, the data, the number of runs. Timing numbers from the shared GitHub runners are useful as ratios between two things measured in the same run. They are not absolute speed.
 
+Every study or screen records its rules before the run, and puts its result files in [`results/`](results/) in the same pull request that records the result. This holds for a failed idea too, and the record names the commit of any code that was removed. The files of a screen run go into [`results/screen/`](results/screen/README.md#add-a-run).
+
 ## Conduct
 
 Be polite and be specific. Disagree with the code or the idea, not with the person. Harassment is not tolerated, and the maintainer may remove comments and block people who harass others.

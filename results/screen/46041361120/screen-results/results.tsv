@@ -1,0 +1,9 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow
+p20	exact	exact	defaults	false	0	0	0	0	148	0	1.0000	1.0000	20.0	0.0	0.0	0.000	0.000	5844	5944
+p20	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	1.0000	20.0	0.0	0.0	0.000	0.000	6485	11401
+p200	exact	exact	defaults	false	0	0	0	0	538	0	1.0000	1.0000	200.0	0.0	0.0	0.000	0.000	2583	2581
+p200	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	1.0000	200.0	0.0	0.0	0.000	0.000	3201	3761
+p2000	exact	exact	defaults	false	0	0	0	0	1080	0	1.0000	1.0000	2000.0	0.0	0.0	0.000	0.000	1092	1092
+p2000	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	1.0000	1569.1	0.0	1496.8	1.449	0.949	1193	1244
+a10k	exact	exact	defaults	false	0	0	0	0	1041	0	1.0000	1.0000	10000.0	0.0	0.0	0.000	0.000	889	888
+a10k	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	0.9990	5499.5	0.0	2785.4	2.611	1.659	881	893

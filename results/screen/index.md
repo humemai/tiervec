@@ -1,0 +1,58 @@
+# Index of the cited runs
+
+Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
+
+## Runs with their result files here (37)
+
+`Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
+
+| Run | Belongs to | Files | Commit | Held by | Date | Seed | Lanes | Settings of the screen |
+|---|---|---|---|---|---|---|---|---|
+| [46011877820](https://github.com/humemai/tiervec/actions/runs/46011877820) | The mapped-rows reader, #156 (BENCHMARKS.md); not a screen | [folder](46011877820/) | `ff1f894047` | #156 | 2026-11-27 | - | 8, 16 | - |
+| [46041361120](https://github.com/humemai/tiervec/actions/runs/46041361120) | The data of the screen: the first run | [folder](46041361120/) | `b98a942d9f` | main | 2026-11-27 | 1 | 8 | shapes=p20,p200,p2000,a10k turnover=3 |
+| [46042784692](https://github.com/humemai/tiervec/actions/runs/46042784692) | The data of the screen: step 1, dimensions | [folder](46042784692/) | `d84f2c62c5` | #175 | 2026-11-27 | 1 | 16 | shapes=a10k latent=32 turnover=3 |
+| [46042789843](https://github.com/humemai/tiervec/actions/runs/46042789843) | The data of the screen: step 1, dimensions | [folder](46042789843/) | `d84f2c62c5` | #175 | 2026-11-27 | 1 | 16 | shapes=a10k latent=64 turnover=3 |
+| [46042794754](https://github.com/humemai/tiervec/actions/runs/46042794754) | The data of the screen: step 1, dimensions | [folder](46042794754/) | `d84f2c62c5` | #175 | 2026-11-27 | 1 | 16 | shapes=a10k latent=128 turnover=3 |
+| [46042798887](https://github.com/humemai/tiervec/actions/runs/46042798887) | The data of the screen: step 1, dimensions | [folder](46042798887/) | `d84f2c62c5` | #175 | 2026-11-27 | 1 | 8 | shapes=a10k latent=256 turnover=3 |
+| [46042803864](https://github.com/humemai/tiervec/actions/runs/46042803864) | The data of the screen: step 1, dimensions | [folder](46042803864/) | `d84f2c62c5` | #175 | 2026-11-27 | 1 | 8 | shapes=a10k latent=768 turnover=3 |
+| [46045542559](https://github.com/humemai/tiervec/actions/runs/46045542559) | The data of the screen: step 2, clusters | [folder](46045542559/) | `d342987a28` | #176 | 2026-11-27 | 1 | 16 | shapes=a10k latent=768 clusters=8 turnover=3 |
+| [46045546229](https://github.com/humemai/tiervec/actions/runs/46045546229) | The data of the screen: step 2, clusters | [folder](46045546229/) | `d342987a28` | #176 | 2026-11-27 | 1 | 8 | shapes=a10k latent=768 clusters=4 turnover=3 |
+| [46045549908](https://github.com/humemai/tiervec/actions/runs/46045549908) | The data of the screen: step 2, clusters | [folder](46045549908/) | `d342987a28` | #176 | 2026-11-27 | 1 | 8 | shapes=a10k latent=768 clusters=2 turnover=3 |
+| [46047276298](https://github.com/humemai/tiervec/actions/runs/46047276298) | S1 and S2 | [folder](46047276298/) | `9754ef8a79` | #177 | 2026-11-27 | 1 | 8 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46047279946](https://github.com/humemai/tiervec/actions/runs/46047279946) | S1 and S2 | [folder](46047279946/) | `9754ef8a79` | #177 | 2026-11-27 | 2 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46047284166](https://github.com/humemai/tiervec/actions/runs/46047284166) | S1 and S2 | [folder](46047284166/) | `9754ef8a79` | #177 | 2026-11-27 | 3 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46047308966](https://github.com/humemai/tiervec/actions/runs/46047308966) | S3, chunks of 64 slots; not used for the bar | [folder](46047308966/) | `570cfcc3e6` | [patch](s3-570cfcc.patch) | 2026-11-27 | 1 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46048690710](https://github.com/humemai/tiervec/actions/runs/46048690710) | S3, chunks of 1,024 slots | [folder](46048690710/) | `9754ef8a79` | #177 | 2026-11-27 | 1 | 8 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46048694959](https://github.com/humemai/tiervec/actions/runs/46048694959) | S3, chunks of 64 slots | [folder](46048694959/) | `570cfcc3e6` | [patch](s3-570cfcc.patch) | 2026-11-27 | 1 | 8 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46123331066](https://github.com/humemai/tiervec/actions/runs/46123331066) | Why alpha 1.2 failed (S1) | [folder](46123331066/) | `79199be5db` | #182 | 2026-11-28 | 1 | 16 | shapes=a10k latent=768 clusters=8 turnover=3 |
+| [46123693234](https://github.com/humemai/tiervec/actions/runs/46123693234) | S6, the long churn | [folder](46123693234/) | `7ab31fd639` | #182 | 2026-11-28 | 1 | 8 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46123694997](https://github.com/humemai/tiervec/actions/runs/46123694997) | S6, the long churn | [folder](46123694997/) | `7ab31fd639` | #182 | 2026-11-28 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46123696956](https://github.com/humemai/tiervec/actions/runs/46123696956) | S6, the long churn | [folder](46123696956/) | `7ab31fd639` | #182 | 2026-11-28 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46125751544](https://github.com/humemai/tiervec/actions/runs/46125751544) | S4 | [folder](46125751544/) | `7995dddea8` | #185 | 2026-11-28 | 1 | 16 | shapes=a10k,p2000 latent=768 clusters=8 turnover=3 |
+| [46125754168](https://github.com/humemai/tiervec/actions/runs/46125754168) | S4 | [folder](46125754168/) | `7995dddea8` | #185 | 2026-11-28 | 2 | 16 | shapes=a10k,p2000 latent=768 clusters=8 turnover=3 |
+| [46125756314](https://github.com/humemai/tiervec/actions/runs/46125756314) | S4 | [folder](46125756314/) | `7995dddea8` | #185 | 2026-11-28 | 3 | 16 | shapes=a10k,p2000 latent=768 clusters=8 turnover=3 |
+| [46134859212](https://github.com/humemai/tiervec/actions/runs/46134859212) | S9 | [folder](46134859212/) | `01911975c9` | #188 | 2026-11-28 | 1 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46134861588](https://github.com/humemai/tiervec/actions/runs/46134861588) | S9 | [folder](46134861588/) | `01911975c9` | #188 | 2026-11-28 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46134863884](https://github.com/humemai/tiervec/actions/runs/46134863884) | S9 | [folder](46134863884/) | `01911975c9` | #188 | 2026-11-28 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46135128948](https://github.com/humemai/tiervec/actions/runs/46135128948) | S7 and S8, the filter screen | [folder](46135128948/) | `fb2fd592ba` | #189 | 2026-11-28 | 1, 2, 3 | 16, 16, 8 | - |
+| [46135169572](https://github.com/humemai/tiervec/actions/runs/46135169572) | Segments against one graph (#160) | [folder](46135169572/) | `86d0138b00` | main | 2026-11-28 | 1 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46135171683](https://github.com/humemai/tiervec/actions/runs/46135171683) | Segments against one graph (#160) | [folder](46135171683/) | `86d0138b00` | main | 2026-11-28 | 2 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46135174329](https://github.com/humemai/tiervec/actions/runs/46135174329) | Segments against one graph (#160) | [folder](46135174329/) | `86d0138b00` | main | 2026-11-28 | 3 | 16 | shapes=p20,p200,p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46204347973](https://github.com/humemai/tiervec/actions/runs/46204347973) | S10 and S11 | [folder](46204347973/) | `4b104832d4` | #201 | 2026-11-29 | 1 | 8 | shapes=p2000,a10k,a100k latent=768 clusters=8 turnover=3 |
+| [46204350868](https://github.com/humemai/tiervec/actions/runs/46204350868) | S10 and S11 | [folder](46204350868/) | `4b104832d4` | #201 | 2026-11-29 | 2 | 16 | shapes=p2000,a10k,a100k latent=768 clusters=8 turnover=3 |
+| [46204353550](https://github.com/humemai/tiervec/actions/runs/46204353550) | S10 and S11 | [folder](46204353550/) | `4b104832d4` | #201 | 2026-11-29 | 3 | 16 | shapes=p2000,a10k,a100k latent=768 clusters=8 turnover=3 |
+| [46205112393](https://github.com/humemai/tiervec/actions/runs/46205112393) | Why rows lose all ways in: the connectivity trace (#161) | [folder](46205112393/) | `822d964025` | #200 | 2026-11-29 | 1, 2, 3 | 16, 16, 8 | - |
+| [46206014338](https://github.com/humemai/tiervec/actions/runs/46206014338) | S12 | [folder](46206014338/) | `c3b638c7b1` | #200 | 2026-11-29 | 1 | 8 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46206016728](https://github.com/humemai/tiervec/actions/runs/46206016728) | S12 | [folder](46206016728/) | `c3b638c7b1` | #200 | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46206019117](https://github.com/humemai/tiervec/actions/runs/46206019117) | S12 | [folder](46206019117/) | `c3b638c7b1` | #200 | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+
+## Runs without result files (6)
+
+| Run | Belongs to | Workflow | Commit | Held by | Why there is no file |
+|---|---|---|---|---|---|
+| [42411834063](https://github.com/humemai/tiervec/actions/runs/42411834063) | Run time quoted in `.github/workflows/native-image.yml` | `native-image.yml` | `c3962ac9e4` | #33 | no artifact; the time quoted from it is in its job log on GitHub only |
+| [42412345737](https://github.com/humemai/tiervec/actions/runs/42412345737) | Run time quoted in `.github/workflows/slow-tests.yml` | `ci.yml` | `51ec93ddab` | #34 | no artifact; cited for a cancelled job |
+| [43133522549](https://github.com/humemai/tiervec/actions/runs/43133522549) | First runs of the benchmark smoke (BENCHMARKS.md) | `ci.yml` | `ca5c092b6e` | #90 | no artifact; the figures quoted from it are in its job log on GitHub only |
+| [43165203453](https://github.com/humemai/tiervec/actions/runs/43165203453) | A failure described in `VKernFixedOrderTest` | `ci.yml` | `d7a790ab9c` | main | no artifact; cited for a test failure |
+| [46125658829](https://github.com/humemai/tiervec/actions/runs/46125658829) | A CI smoke quoted in AGENT-MEMORY-BENCHMARK.md | `ci.yml` | `0d0309679f` | #183 | no artifact; the lines quoted from it are in its job log on GitHub only |
+| [46125748729](https://github.com/humemai/tiervec/actions/runs/46125748729) | S4: the fast tests on the commit of its runs | `ci.yml` | `7995dddea8` | #185 | no artifact; cited for tests that passed |

@@ -12,6 +12,7 @@ Each run has a folder named by its id, and in it one folder for each artifact, w
 | `filter.tsv` of the [budget scan screen](../../docs/SCREEN-IDEAS.md#the-budget-scan-screen) | The same, with the column `budgetRate`: for the arm `walk-ef`, the share of the walks of a cell that passed their budget. |
 | `deleted.tsv` | The [deleted filter screen](../../docs/SCREEN-IDEAS.md#the-deleted-filter-screen), one folder per size and seed. |
 | `trace.tsv` | The [connectivity trace](../../docs/SCREEN-IDEAS.md#why-rows-lose-all-ways-in), one folder per seed. |
+| `stats.tsv`, `cuts.tsv`, `rows.tsv.gz` | The [trace of lost rows](../../docs/SCREEN-IDEAS.md#which-operation-cuts-a-lost-row-off), one folder per seed: the figures of each checkpoint, the calls that cut rows off, and one line per lost row and checkpoint. |
 | `summary.md` | The tables of the run page. |
 | `mapped-rows-jdk*.txt`, `.md` | The [mapped-rows](../../docs/BENCHMARKS.md) run, which is not a screen. |
 

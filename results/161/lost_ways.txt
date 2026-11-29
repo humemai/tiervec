@@ -1,0 +1,231 @@
+# The trace of lost rows, run 46279017547
+
+## Checks: each seed repeats the earlier runs
+
+Runbook SHA-256, recall, and the unreached rows of `graph-a10` and `rebuild` at all 16 checkpoints equal the earlier runs.
+
+| Seed | `recallChurnMean` / `recallFinal` | Lost rows, all checkpoints | Most at a checkpoint | Most in a rebuild | In-degree counts that differ | List entries to removed rows after `consolidate()` | Node numbers used again | Of them while reached | Largest gap of a checkpoint recall counted by row id |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.9772 / 0.9800 | 29,535 | 8,523 | 0 | 0 | 0 | 147,975 | 0 | 0.001 |
+| 2 | 0.9750 / 0.9720 | 25,014 | 6,836 | 2 | 0 | 0 | 147,982 | 0 | 0.000 |
+| 3 | 0.9700 / 0.9730 | 23,042 | 8,469 | 0 | 0 | 0 | 147,981 | 0 | 0.001 |
+
+## Question 1: which operation cuts the last way in
+
+Lost rows (row and checkpoint) by the operation that last made them unreached.
+
+| Operation | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `born` | 11,451 (38.8%) | 16,221 (64.8%) | 9,732 (42.2%) |
+| `consolidate-refill` | 11,013 (37.3%) | 5,343 (21.4%) | 5,826 (25.3%) |
+| `consolidate-new-entry` | 6,177 (20.9%) | 439 (1.8%) | 7,470 (32.4%) |
+| `insert-reverse-prune` | 2 (0.0%) | 3,010 (12.0%) | 12 (0.1%) |
+| `insert-new-entry` | 889 (3.0%) | 0 (0.0%) | 0 (0.0%) |
+| `consolidate-orphan-repair` | 3 (0.0%) | 1 (0.0%) | 2 (0.0%) |
+| all | 29,535 | 25,014 | 23,042 |
+
+The same with each row that was born unreached counted under the operation that cut off the rows it chose.
+
+| Operation | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `consolidate-refill` | 18,940 (64.1%) | 14,720 (58.8%) | 13,772 (59.8%) |
+| `consolidate-new-entry` | 9,701 (32.8%) | 3,655 (14.6%) | 9,254 (40.2%) |
+| `insert-reverse-prune` | 2 (0.0%) | 6,638 (26.5%) | 14 (0.1%) |
+| `insert-new-entry` | 889 (3.0%) | 0 (0.0%) | 0 (0.0%) |
+| `consolidate-orphan-repair` | 3 (0.0%) | 1 (0.0%) | 2 (0.0%) |
+| all | 29,535 | 25,014 | 23,042 |
+
+Rows born unreached, by the operation that cut off the rows they chose.
+
+| Born unreached, after | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `consolidate-refill` | 7,927 (69.2%) | 9,377 (57.8%) | 7,946 (81.6%) |
+| `consolidate-new-entry` | 3,524 (30.8%) | 3,216 (19.8%) | 1,784 (18.3%) |
+| `insert-reverse-prune` | 0 (0.0%) | 3,628 (22.4%) | 2 (0.0%) |
+| all | 11,451 | 16,221 | 9,732 |
+
+Every operation that cut live rows off, from the load to the end (`cuts.tsv`).
+
+| Operation | Seed | Calls that cut rows off | Rows cut off (share of all cuts) | Most by one call | Share cut by calls that cut 100 rows or more |
+|---|---|---|---|---|---|
+| `consolidate-new-entry` | 1 | 16 | 33,229 (45.1%) | 8,318 | 99.7% |
+| `consolidate-new-entry` | 2 | 12 | 16,381 (21.3%) | 7,562 | 99.5% |
+| `consolidate-new-entry` | 3 | 11 | 17,530 (29.2%) | 8,232 | 99.7% |
+| `consolidate-orphan-repair` | 1 | 7 | 7 (0.0%) | 1 | 0.0% |
+| `consolidate-orphan-repair` | 2 | 8 | 8 (0.0%) | 1 | 0.0% |
+| `consolidate-orphan-repair` | 3 | 16 | 16 (0.0%) | 1 | 0.0% |
+| `consolidate-refill` | 1 | 73 | 34,863 (47.3%) | 7,684 | 95.5% |
+| `consolidate-refill` | 2 | 74 | 51,610 (67.1%) | 7,736 | 97.3% |
+| `consolidate-refill` | 3 | 74 | 37,269 (62.1%) | 7,469 | 94.9% |
+| `insert-new-entry` | 1 | 1 | 1,228 (1.7%) | 1,228 | 100.0% |
+| `insert-new-entry` | 2 | 1 | 3,331 (4.3%) | 3,331 | 100.0% |
+| `insert-new-entry` | 3 | 0 | 0 (0.0%) | 0 | - |
+| `insert-reverse-prune` | 1 | 7 | 4,379 (5.9%) | 1,529 | 99.9% |
+| `insert-reverse-prune` | 2 | 13 | 5,564 (7.2%) | 2,896 | 99.6% |
+| `insert-reverse-prune` | 3 | 10 | 5,212 (8.7%) | 2,677 | 99.7% |
+
+One dropped edge: calls of an insert that cut rows off by changing one list (`insert-reverse-prune`, `insert-forced-link`).
+
+| Seed | After the drop | Calls | Rows cut off | Dropped edges of the walk between clusters | Median incoming edges left to the target |
+|---|---|---|---|---|---|
+| 1 | the target kept no incoming edge | 0 | 0 | 0 of 0 | - |
+| 1 | the target kept incoming edges | 7 | 4,379 | 3 of 7 | 1 |
+| 2 | the target kept no incoming edge | 0 | 0 | 0 of 0 | - |
+| 2 | the target kept incoming edges | 13 | 5,564 | 3 of 13 | 1 |
+| 3 | the target kept no incoming edge | 0 | 0 | 0 of 0 | - |
+| 3 | the target kept incoming edges | 10 | 5,212 | 2 of 10 | 1 |
+
+Lost rows that no live list holds, by what took the last live listing away.
+
+| Last live listing lost by | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `source-deleted` | 215 (64.4%) | 200 (64.9%) | 150 (63.0%) |
+| `consolidate-refill` | 110 (32.9%) | 102 (33.1%) | 84 (35.3%) |
+| `insert-reverse-prune` | 6 (1.8%) | 5 (1.6%) | 2 (0.8%) |
+| `consolidate-orphan-repair` | 3 (0.9%) | 1 (0.3%) | 2 (0.8%) |
+| all | 334 | 308 | 238 |
+
+| Seed | Lost rows that no live list holds | Lost rows that live rows (all lost too) still list |
+|---|---|---|
+| 1 | 334 (1.1%) | 29,201 (98.9%) |
+| 2 | 308 (1.2%) | 24,706 (98.8%) |
+| 3 | 238 (1.0%) | 22,804 (99.0%) |
+
+## Question 2: what the rebuild has that the live graph lacks
+
+The first edge on the rebuild's path to a lost row that goes from a row the live graph reaches to one it does not.
+
+| The live graph | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `rebuild-entry-lost` | 13,289 (45.0%) | 17,314 (69.2%) | 12,758 (55.4%) |
+| `never:not-a-candidate` | 16,215 (54.9%) | 7,681 (30.7%) | 10,262 (44.5%) |
+| `never:candidate-not-chosen` | 25 (0.1%) | 15 (0.1%) | 18 (0.1%) |
+| `dropped:consolidate-refill` | 3 (0.0%) | 2 (0.0%) | 3 (0.0%) |
+| `never:reverse-link-rejected` | 2 (0.0%) | 1 (0.0%) | 0 (0.0%) |
+| `dropped:insert-reverse-prune` | 1 (0.0%) | 1 (0.0%) | 1 (0.0%) |
+| all | 29,535 | 25,014 | 23,042 |
+
+| Seed | Lost rows with such an edge | Distinct edges (per checkpoint) | Rows whose edge is between clusters | Edges between clusters | Edges whose source is from the load | Edges whose target is from the load | Edges whose source is the newer row |
+|---|---|---|---|---|---|---|---|
+| 1 | 16,246 | 725 | 99.6% | 90.8% | 0.0% | 0.0% | 19.0% |
+| 2 | 7,700 | 558 | 99.3% | 90.3% | 0.0% | 0.0% | 31.2% |
+| 3 | 10,284 | 641 | 99.1% | 87.5% | 0.0% | 0.0% | 22.0% |
+
+The distinct edges, by case.
+
+| The live graph | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `never:not-a-candidate` | 696 (96.0%) | 539 (96.6%) | 619 (96.6%) |
+| `never:candidate-not-chosen` | 23 (3.2%) | 15 (2.7%) | 18 (2.8%) |
+| `dropped:consolidate-refill` | 3 (0.4%) | 2 (0.4%) | 3 (0.5%) |
+| `never:reverse-link-rejected` | 2 (0.3%) | 1 (0.2%) | 0 (0.0%) |
+| `dropped:insert-reverse-prune` | 1 (0.1%) | 1 (0.2%) | 1 (0.2%) |
+| all | 725 | 558 | 641 |
+
+The same from every row that the live graph reaches, not only along the path from the rebuild's entry: the first edge of the rebuild's shortest path from them to the lost row. This count was added after the first run.
+
+| The live graph | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `never:not-a-candidate` | 29,488 (99.8%) | 24,993 (99.9%) | 23,015 (99.9%) |
+| `never:candidate-not-chosen` | 32 (0.1%) | 17 (0.1%) | 21 (0.1%) |
+| `dropped:consolidate-refill` | 7 (0.0%) | 1 (0.0%) | 4 (0.0%) |
+| `never:reverse-link-rejected` | 6 (0.0%) | 1 (0.0%) | 1 (0.0%) |
+| `dropped:insert-reverse-prune` | 2 (0.0%) | 2 (0.0%) | 1 (0.0%) |
+| all | 29,535 | 25,014 | 23,042 |
+
+| Seed | Distinct edges (per checkpoint) | Rows whose edge is between clusters | Edges between clusters | Edges whose source is the newer row | Rows of the newer end's cluster at its insert, live graph, median | Edges where that is under 200 | The same in the rebuild, median | Edges where that is under 200 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2,060 | 99.5% | 95.1% | 25.3% | 1,088 | 0.0% | 86 | 96.2% |
+| 2 | 2,688 | 98.2% | 95.6% | 34.0% | 1,057 | 0.0% | 90 | 96.0% |
+| 3 | 2,600 | 95.8% | 78.7% | 25.9% | 1,095 | 0.0% | 110 | 79.2% |
+
+The distinct edges, by case.
+
+| The live graph | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| `never:not-a-candidate` | 2,019 (98.0%) | 2,667 (99.2%) | 2,573 (99.0%) |
+| `never:candidate-not-chosen` | 27 (1.3%) | 17 (0.6%) | 21 (0.8%) |
+| `dropped:consolidate-refill` | 6 (0.3%) | 1 (0.0%) | 4 (0.2%) |
+| `never:reverse-link-rejected` | 6 (0.3%) | 1 (0.0%) | 1 (0.0%) |
+| `dropped:insert-reverse-prune` | 2 (0.1%) | 2 (0.1%) | 1 (0.0%) |
+| all | 2,060 | 2,688 | 2,600 |
+
+## Question 3: embedding space and age
+
+Clusters cut off in part only (between 1 row and 99% of the cluster lost): the lost rows among the 10 nearest live rows.
+
+| Seed | Lost rows in such clusters | Rows sampled, lost / reached | Lost among the neighbors of a lost row | Of a reached row | Ratio | Share of those clusters that is lost |
+|---|---|---|---|---|---|---|
+| 1 | 82 of 29,535 | 82 / 2,600 | 0.5% | 0.0% | 126.83 | 0.5% |
+| 2 | 52 of 25,014 | 52 / 1,600 | 0.0% | 0.1% | 0.00 | 0.6% |
+| 3 | 1,664 of 23,042 | 251 / 2,422 | 79.2% | 0.9% | 86.07 | 10.3% |
+
+Age: writes (adds and deletes) since the row's last write, over all checkpoints.
+
+| Seed | Median age, lost | Median age, reached | Ratio | Checkpoints with more than 10 lost rows where lost are 1.5 times older / younger | Lost rows that are from the load | Lost rows born unreached |
+|---|---|---|---|---|---|---|
+| 1 | 10,332 | 9,252 | 1.12 | 3 / 1 of 8 | 0.0% | 38.8% |
+| 2 | 9,898 | 9,463 | 1.05 | 0 / 1 of 8 | 0.0% | 64.8% |
+| 3 | 9,980 | 9,389 | 1.06 | 2 / 3 of 9 | 0.0% | 42.2% |
+
+Lost rows by cluster, and how much of their cluster is lost with them.
+
+| Seed | 99% or more of the cluster lost | 50% to 99% | below 50% |
+|---|---|---|---|
+| 1 | 29,453 (99.7%) | 0 (0.0%) | 82 (0.3%) |
+| 2 | 24,962 (99.8%) | 0 (0.0%) | 52 (0.2%) |
+| 3 | 21,378 (92.8%) | 1,613 (7.0%) | 51 (0.2%) |
+
+## Question 4: where a search for a lost row fails
+
+A search with the row's own vector, `k` 10, `efSearch` 100, at every checkpoint.
+
+| Seed | Reached rows found | Lost rows found | The same rows found in the rebuild | Failed searches for lost rows | Layer 0 started where the row cannot be reached | Started where it can, and missed it | Of the first: no upper-layer row reaches it |
+|---|---|---|---|---|---|---|---|
+| 1 | 99.2% | 29,068 (98.4%) | 99.9% | 467 | 268 (57.4%) | 199 (42.6%) | 211 (78.7%) |
+| 2 | 99.2% | 24,651 (98.5%) | 99.9% | 363 | 240 (66.1%) | 123 (33.9%) | 211 (87.9%) |
+| 3 | 99.2% | 22,703 (98.5%) | 99.9% | 339 | 209 (61.7%) | 130 (38.3%) | 158 (75.6%) |
+
+| Seed | Lost rows that the handoff of their own search reaches | Lost rows that some upper-layer row reaches | Found lost rows whose handoff reaches them |
+|---|---|---|---|
+| 1 | 99.1% | 99.3% | 100.0% |
+| 2 | 99.0% | 99.2% | 100.0% |
+| 3 | 99.1% | 99.3% | 100.0% |
+
+The 100 queries of each checkpoint: the true 10 nearest rows that are returned.
+
+| Seed | True neighbors that are lost rows | Of them returned | The same by the rebuild | Of the reached ones returned | The same by the rebuild |
+|---|---|---|---|---|---|
+| 1 | 2,981 (18.6%) | 97.7% | 97.6% | 97.5% | 97.9% |
+| 2 | 2,392 (14.9%) | 97.4% | 97.7% | 97.3% | 97.8% |
+| 3 | 2,336 (14.6%) | 96.8% | 97.4% | 96.9% | 97.8% |
+
+## By checkpoint
+
+| Seed | Checkpoint | Lost rows | Lost rows by cluster 0 to 7 | Operations, born rows counted with the cut | Lost rows found by their own vector |
+|---|---|---|---|---|---|
+| 1 | 5 | 8,523 | [856,1036,0,1556,1671,1732,775,897] | `consolidate-refill` 59.9%, `consolidate-new-entry` 40.1%, `consolidate-orphan-repair` 0.0% | 98.4% |
+| 1 | 6 | 835 | [11,824,0,0,0,0,0,0] | `consolidate-refill` 98.7%, `consolidate-new-entry` 1.3% | 97.5% |
+| 1 | 7 | 8,418 | [1632,1756,787,821,881,1079,1462,0] | `consolidate-new-entry` 56.4%, `consolidate-refill` 43.6%, `consolidate-orphan-repair` 0.0% | 98.6% |
+| 1 | 8 | 4,105 | [1467,0,14,1763,0,848,7,6] | `consolidate-refill` 99.4%, `consolidate-new-entry` 0.6%, `consolidate-orphan-repair` 0.0% | 98.2% |
+| 1 | 9 | 1,473 | [0,6,1467,0,0,0,0,0] | `consolidate-new-entry` 99.9%, `consolidate-refill` 0.1% | 98.3% |
+| 1 | 10 | 906 | [7,0,889,0,0,0,6,4] | `insert-new-entry` 98.1%, `consolidate-new-entry` 1.5%, `consolidate-refill` 0.3% | 98.1% |
+| 1 | 12 | 5,254 | [0,1551,0,1742,0,0,876,1085] | `consolidate-refill` 100.0% | 98.8% |
+| 1 | 15 | 19 | [0,0,5,5,4,0,0,5] | `consolidate-new-entry` 73.7%, `consolidate-refill` 26.3% | 5.3% |
+| 2 | 7 | 2,456 | [1645,3,808,0,0,0,0,0] | `insert-reverse-prune` 67.0%, `consolidate-refill` 33.0% | 98.9% |
+| 2 | 8 | 4,859 | [1468,0,1655,11,0,825,900,0] | `consolidate-refill` 100.0%, `consolidate-orphan-repair` 0.0% | 98.5% |
+| 2 | 9 | 1,678 | [3,0,0,0,1665,0,0,10] | `consolidate-refill` 99.3%, `consolidate-new-entry` 0.7% | 98.2% |
+| 2 | 10 | 2,303 | [0,851,0,0,1452,0,0,0] | `consolidate-refill` 100.0% | 98.0% |
+| 2 | 11 | 1,946 | [6,0,0,0,892,1048,0,0] | `consolidate-refill` 100.0% | 98.5% |
+| 2 | 13 | 1,060 | [0,1060,0,0,0,0,0,0] | `consolidate-new-entry` 99.9%, `consolidate-refill` 0.1% | 99.2% |
+| 2 | 14 | 3,857 | [0,847,0,0,1459,1551,0,0] | `insert-reverse-prune` 78.0%, `consolidate-new-entry` 22.0% | 98.8% |
+| 2 | 15 | 6,836 | [1663,1738,0,0,932,1050,1453,0] | `consolidate-refill` 45.6%, `insert-reverse-prune` 29.0%, `consolidate-new-entry` 25.4% | 98.9% |
+| 3 | 5 | 1,562 | [0,0,0,1560,1,1,0,0] | `consolidate-refill` 99.9%, `consolidate-orphan-repair` 0.1% | 98.4% |
+| 3 | 6 | 3,083 | [5,2,0,0,1457,0,1613,6] | `consolidate-refill` 99.8%, `consolidate-new-entry` 0.2%, `consolidate-orphan-repair` 0.0% | 98.6% |
+| 3 | 7 | 900 | [0,0,8,0,890,2,0,0] | `consolidate-refill` 98.9%, `insert-reverse-prune` 1.1% | 97.6% |
+| 3 | 8 | 1,695 | [0,0,0,0,799,0,896,0] | `consolidate-refill` 100.0% | 99.0% |
+| 3 | 10 | 2,558 | [8,0,0,1036,0,1514,0,0] | `consolidate-refill` 100.0% | 98.2% |
+| 3 | 11 | 2,447 | [1650,0,797,0,0,0,0,0] | `consolidate-refill` 67.5%, `consolidate-new-entry` 32.5% | 98.4% |
+| 3 | 13 | 1,469 | [0,0,1453,0,4,0,8,4] | `consolidate-refill` 99.9%, `consolidate-new-entry` 0.1% | 97.8% |
+| 3 | 14 | 859 | [0,0,857,0,0,0,2,0] | `consolidate-refill` 99.8%, `insert-reverse-prune` 0.2% | 97.4% |
+| 3 | 15 | 8,469 | [1669,1777,760,823,901,1051,1488,0] | `consolidate-new-entry` 99.8%, `consolidate-refill` 0.2%, `insert-reverse-prune` 0.0% | 98.9% |

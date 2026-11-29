@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (52)
+## Runs with their result files here (53)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -60,6 +60,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46270102116](https://github.com/humemai/tiervec/actions/runs/46270102116) | S5 and S17, the tier run (#161) | [folder](46270102116/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
 | [46270104648](https://github.com/humemai/tiervec/actions/runs/46270104648) | S5 and S17, the graph run (#161) | [folder](46270104648/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
 | [46270107054](https://github.com/humemai/tiervec/actions/runs/46270107054) | S5 and S17, the tier run (#161) | [folder](46270107054/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46279017547](https://github.com/humemai/tiervec/actions/runs/46279017547) | Which operation cuts a lost row off (#161) | [folder](46279017547/) | `345286c241` | [patch](lost-ways-345286c.patch) | 2026-11-29 | 1, 2, 3 | 16, 16, 8 | - |
 
 ## Runs without result files (6)
 

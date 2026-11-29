@@ -1,11 +1,18 @@
 package ai.humem.tiervec;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.function.LongPredicate;
+import java.util.stream.Stream;
 
 /**
  * One design under test in the agent-memory benchmark (docs/AGENT-MEMORY-BENCHMARK.md, issue #159): an index of this library, driven the way
@@ -122,7 +129,17 @@ interface MemoryArm extends AutoCloseable {
                     refuse(settings, List.of());
                     yield new Exact(dim);
                 }
-                case "tier" -> new Tier(dim, tierConfig(settings));
+                case "tier" -> {
+                    // reopen is a setting of the arm, not of the tier: see Tier.beforeCheckpoint
+                    Map<String, String> ofTier = new LinkedHashMap<>(settings);
+                    String reopen = ofTier.containsKey("reopen") ? ofTier.remove("reopen") : "false";
+                    if (!reopen.equals("true") && !reopen.equals("false")) throw new IllegalArgumentException("reopen must be true or false");
+                    TieredIndex.Config c = tierConfig(ofTier);
+                    if (c.vectorStorage() == TieredIndex.VectorStorage.MAPPED && reopen.equals("false")) {
+                        throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
+                    }
+                    yield new Tier(dim, c, reopen.equals("true"));
+                }
                 case "graph" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
                     GraphIndex.Params p = graphParams();
@@ -205,9 +222,61 @@ interface MemoryArm extends AutoCloseable {
             @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
         };
 
-        private final TieredIndex index;
+        private TieredIndex index;
+        private final TieredIndex.Config config;
+        private final int dim;
+        private final boolean reopen;
+        /** the directory of the checkpoints of an arm that reopens, made at the first of them */
+        private Path dir;
+        private long reopens;
+        /** what the tiers that a reopen closed had counted, and the first failure of their maintenance */
+        private long built, rebuilt;
+        private String earlier;
 
-        Tier(int dim, TieredIndex.Config config) { index = new TieredIndex(dim, Metric.COSINE, config, INLINE); }
+        Tier(int dim, TieredIndex.Config config, boolean reopen) {
+            this.dim = dim;
+            this.config = config;
+            this.reopen = reopen;
+            index = new TieredIndex(dim, Metric.COSINE, config, INLINE);
+        }
+
+        /**
+         * With {@code reopen}, the tier is written to its directory, closed and opened again before the searches of a checkpoint, so that
+         * its segments are those that {@code open} reads, and their vectors are where {@code vectorStorage} says (idea S14).
+         */
+        @Override public void beforeCheckpoint() {
+            if (!reopen) return;
+            try {
+                if (dir == null) dir = Files.createTempDirectory("agent-memory-tier");
+                index.checkpoint(dir);
+                TieredIndex.Stats s = index.stats();
+                built += s.sealedVectors() + s.mergedVectors();
+                rebuilt += s.mergedVectors();
+                if (earlier == null && index.lastError() != null) earlier = index.lastError().toString();
+                index.close();
+                index = TieredIndex.open(dir, config, INLINE);
+                reopens++;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        /** with {@code reopen}: where the rows are, and the bytes of the files, of which the vectors of {@code MAPPED} are not on the heap */
+        @Override public Map<String, Long> counters() {
+            if (!reopen || dir == null) return Map.of();
+            long segmentRows = Arrays.stream(index.segmentSizes()).asLongStream().sum();
+            Map<String, Long> own = new LinkedHashMap<>();
+            own.put("reopens", reopens);
+            own.put("segmentRows", segmentRows);
+            own.put("tailRows", (long) index.stats().tailSize());
+            own.put("mappedVectorBytes", config.vectorStorage() == TieredIndex.VectorStorage.MAPPED ? 4L * dim * segmentRows : 0L);
+            try (Stream<Path> files = Files.list(dir)) {
+                own.put("segmentDirectoryBytes", files.mapToLong(f -> f.toFile().length()).sum());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return own;
+        }
 
         @Override public void put(long id, float[] v) { index.add(id, v); }
         @Override public void delete(long id) { index.delete(id); }
@@ -228,14 +297,28 @@ interface MemoryArm extends AutoCloseable {
 
         @Override public long rowsBuilt() {
             TieredIndex.Stats s = index.stats();
-            return s.sealedVectors() + s.mergedVectors();
+            return built + s.sealedVectors() + s.mergedVectors();
         }
 
-        @Override public long rowsRebuilt() { return index.stats().mergedVectors(); }
+        @Override public long rowsRebuilt() { return rebuilt + index.stats().mergedVectors(); }
         @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
         @Override public long bytesHeld() { return index.bytesHeld(); }
-        @Override public String failure() { return index.lastError() == null ? null : index.lastError().toString(); }
-        @Override public void close() { index.close(); }
+
+        @Override public String failure() {
+            if (earlier != null) return earlier;
+            return index.lastError() == null ? null : index.lastError().toString();
+        }
+
+        @Override public void close() {
+            index.close();
+            if (dir == null) return;
+            try (Stream<Path> files = Files.walk(dir)) {
+                files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            dir = null;
+        }
     }
 
     /**

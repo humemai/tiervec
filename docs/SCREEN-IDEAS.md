@@ -87,6 +87,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S11 | One beam over all segments (`sharedBeam`, new, off by default): the walks of the segments take turns, always the one whose nearest candidate is nearest of all, and a walk ends when that candidate is farther than both the `ef`-th nearest row found in all segments and the `k`-th nearest row found in its own. The shared queue and the floor per segment follow Lucene's [`MultiLeafKnnCollector`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/knn/MultiLeafKnnCollector.java), whose greediness of 0.9 leaves a tenth of the beam to each segment on its own (here `k` 10 of `ef` 100), and which Elastic [describes](https://www.elastic.co/search-labs/blog/multi-graph-vector-search) as faster at slightly lower recall. [#4](https://github.com/humemai/tiervec/issues/4) | The work goes to the segments that hold rows near the query, and the walks of the others end early, so the recall stays near that of the tier with far fewer distance computations | As S10, with `tier-shared` in place of `tier-split` | failed: with every seed, recall below `tier` by 0.0168 to 0.0197 on `a10k` and 0.1930 to 0.1978 on `a100k`; the distance bounds held ([results](#s10-and-s11-results)); not merged |
 | S12 | Keep a spanning tree of layer 0 (`keepReachable`, new, off by default), for the [measured causes](#why-rows-lose-all-ways-in): [the repair](#the-repair-of-s12). [NSG](https://arxiv.org/abs/1707.00143) spans its graph once after the build and links the nodes that the tree misses to their approximate nearest neighbors (section 3.5, step iv). Lucene 10.6.0 has a pass that connects the components of a finished graph and does not call it, as too expensive by the comment in [`HnswGraphBuilder`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/util/hnsw/HnswGraphBuilder.java). [#161](https://github.com/humemai/tiervec/issues/161) | The tree forbids or repairs each measured cause (removed rows, dropped edges, a moved entry), so no live row is unreached at any checkpoint, and recall stays within the bounds of S6 | The bar of S6 with the repair on. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a10-tree` against `rebuild`, and for `tier-m1-insert-tree` against `tier-m1`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; `unreached` of `graph-a10-tree` and of `tier-m1-insert-tree` in `graph.tsv` is at most 10 at every checkpoint; and no run has a failing violation. The controls run without the repair | failed: no checkpoint had an unreached row, but the mean-recall bound was missed with the seeds 2 and 3 by `graph-a10-tree` (0.0062 and 0.0066 below `rebuild`) and with seed 3 by `tier-m1-insert-tree` (0.0055 below `tier-m1`); the final-recall bounds held ([results](#s12-results)); not merged |
 | S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | failed: bars 1 and 2 held in all 18 cells with every seed; bar 3 was missed with every seed (0.944 to 0.996 times the distances of the best current plan on the random filter at shares of 0.1 or more) ([results](#s13-results)) |
+| S14 | SQ8 codes on the heap and the fp32 vectors left in the mapped segment files: the existing settings `graph.sq8=true` and `vectorStorage=MAPPED`, on a tier that is reopened from its checkpoint; the first step of [#164](https://github.com/humemai/tiervec/issues/164) | Most of the memory of a row in a segment is its fp32 vector, so this holds at most half the bytes per row of fp32 on the heap, and with the rerank in fp32 the recall stays | The four bars of the [storage screen](#the-storage-screen), with each of the seeds 1, 2, and 3 | passed with every seed: on `a10k`, 0.437 times the bytes per row held and 0.316 to 0.339 times the heap; the run at 100,000 rows has no result yet ([results](#s14-results)) |
 
 ### The long churn
 
@@ -172,6 +173,37 @@ A hit that the filter does not allow fails the run.
 3. Gain: in each of the three cells with share 0.1, `distancesPerQuery` of the arm is at most 0.7 times the smaller of those of `walk` and `scanfirst`.
 
 An idea passes when all three hold. `filterCallsPerQuery` and `scanRate` have no bar: what a call costs depends on the predicate of the host, so the timed comparison has to weigh them. A screen times nothing. A pass only sends an arm to the timed comparison of [#162](https://github.com/humemai/tiervec/issues/162), under the adoption rule that is to be written there before it, and no default or threshold changes.
+
+### The storage screen
+
+The screen of S14: the screen preset on its data above with its defaults (shapes `p20`, `p200`, `p2000`, and `a10k`, 3 turnovers, 10 checkpoints, the write mix), once for each of the seeds 1, 2, and 3, with these variants, given to the run. The bars were written on 2026-11-29, before the arm could reopen a tier and before any run of these variants.
+
+| Variant | Settings of the arm `tier` | |
+|---|---|---|
+| `tier` | none | Today's default, never reopened. Reported. |
+| `tier-reopen` | `reopen=true` | Today's storage after a reopen: fp32 vectors on the heap. The control. |
+| `tier-mapped` | `reopen=true vectorStorage=MAPPED` | Reported. |
+| `tier-sq8` | `reopen=true graph.sq8=true` | Reported. |
+| `tier-sq8-mapped` | `reopen=true graph.sq8=true vectorStorage=MAPPED` | The idea: SQ8 codes on the heap, fp32 vectors in the mapped segment files. |
+
+`reopen=true` is a setting of the benchmark arm, not of the library: before the searches of each checkpoint, the arm writes the tier with `checkpoint`, closes it, and opens it again. `vectorStorage` acts on the segments that `open` reads and on no others, so a segment that a seal or a merge builds between two reopens holds its vectors on the heap until the next one. The memory columns are read right after the last reopen. The tail is on the heap in fp32 with every variant.
+
+**Metrics.** `bytesHeldPerRow` is what the index says it holds on the heap, without mapped bytes, and `heapBytesPerRow` is the heap that a full collection gives back after the close; both are per live row. `recallChurnMean`, `distancesPerSearch`, and `quantizedPerSearch` are as in the screen, and a computation on codes counts as one. The `COUNTERS` lines of `result.txt` say how many rows are in segments and in tails after the last reopen, the bytes of the mapped vectors, and the bytes of the files. Resident memory is not measured. The pages of a mapped file that searches and merges read take memory too, which these columns leave out.
+
+**Pass bars.** Each holds with each of the seeds 1, 2, and 3, with `tier-sq8-mapped` and `tier-reopen` from the same run:
+
+1. Memory: on `a10k`, `bytesHeldPerRow` and `heapBytesPerRow` of `tier-sq8-mapped` are each at most 0.5 times those of `tier-reopen`. The other shapes are reported: `p20` and `p200` build no segment, and on `p2000` the tail limit of 2,000 rows is the size of a collection, so much of it is in the tail, which neither setting changes.
+2. Recall: on `p2000` and `a10k`, `recallChurnMean` of `tier-sq8-mapped` is at least that of `tier-reopen` minus 0.005.
+3. Cost: on `p2000` and `a10k`, `distancesPerSearch` of `tier-sq8-mapped` is at most 1.25 times that of `tier-reopen`.
+4. No run has a failing violation.
+
+S14 passes when all four hold. A pass sends it to a run at 100,000 rows, under bars written before that run, and no default changes.
+
+#### The storage screen at 100,000 rows
+
+S14 passed the storage screen with each of the three seeds. These rules were written on 2026-11-29, after those runs and before any run of the storage screen at this size.
+
+`gh workflow run screen.yml --ref <branch> -f shapes=a100k -f seed=<seed> -f variants=<variants>`, once for each of the seeds 1, 2, and 3, with the variants `tier-reopen` (the control), `tier-mapped` (reported), and `tier-sq8-mapped` (the idea), and everything else as in the storage screen. The four bars are those above, each judged on `a100k`: `bytesHeldPerRow` and `heapBytesPerRow` of `tier-sq8-mapped` are each at most 0.5 times those of `tier-reopen`; its `recallChurnMean` is at least that of `tier-reopen` minus 0.005; its `distancesPerSearch` is at most 1.25 times that of `tier-reopen`; and no run has a failing violation. Each holds with each seed. A pass changes no default and times nothing. The measurement of [#164](https://github.com/humemai/tiervec/issues/164), with latency at matched recall and resident bytes, stays open.
 
 ### The filter pick screen
 
@@ -627,7 +659,54 @@ Recall@10 / distances per query, the mean of the three seeds, and the plans that
 - At 10,000 rows a share of 0.1 or less allows at most 1,000 rows, so step 1 scans there whatever the filter is. `pick` computes 0.15 to 0.95 times the distances of the best current plan in those cells only because it does not search the upper layers before such a scan, which `scanfirst` does.
 - The walk of NaviX was chosen with the random filter at 0.5 and 0.3. It saved 0.4% to 5.6% of the distances of the shipped walk there, with a recall of 0.9998 against 0.9971 and 0.9992, and it asked the filter 4.3 and 3.7 times as often. At this size the shipped walk is already cheap on such a filter, which leaves little to gain.
 - `pick-current`, the rule without the walk of NaviX, held bars 1 and 2 too.
-- The run also shows a weakness of the shipped search. With the negative filter at the shares 0.5 and 0.3, `walk` had a recall of 0.37 to 0.41 and of 0.21 to 0.22, with 5,059 to 5,137 distances per query, and it scanned for at most 2.6% of the queries. In the code, a walk that goes past its budget, 5,000 distances here, is replaced by the scan only when it has collected fewer than `ef` rows; with `ef` rows it returns them. In the runs of [S7 and S8](#s7-and-s8-results) at 100,000 rows the negative filters ended in a scan. `pick` scanned these cells, with a recall of 0.996 to 1.000 and no more distances than `walk`.
+- The run also shows a weakness of the shipped search. With the negative filter at the shares 0.5 and 0.3, `walk` had a recall of 0.37 to 0.41 and of 0.21 to 0.22, with 5,059 to 5,137 distances per query, and it scanned for at most 2.6% of the queries. In the code, a walk that goes past its budget, 5,000 distances here, is replaced by the scan only when it has collected fewer than `ef` rows; with `ef` rows it returns them ([#209](https://github.com/humemai/tiervec/issues/209)). In the runs of [S7 and S8](#s7-and-s8-results) at 100,000 rows the negative filters ended in a scan. `pick` scanned these cells, with a recall of 0.996 to 1.000 and no more distances than `walk`.
+
+### S14 results
+
+S14 passed the [storage screen](#the-storage-screen): every bar held with every seed. The bars are those of commit `5f1855d`, written before the first run, and are unchanged. The library is unchanged, because both settings are in it already.
+
+The runs are on commit `5f1855d` ([#208](https://github.com/humemai/tiervec/pull/208)), once per seed, all on runners with 16 vector lanes, and none has a violation.
+
+| Seed | Shape | `bytesHeldPerRow` ratio (at most 0.5) | `heapBytesPerRow` ratio (at most 0.5) | `recallChurnMean`, idea / control (difference of -0.005 or more) | `distancesPerSearch` ratio (at most 1.25) | Holds | Run |
+|---|---|---|---|---|---|---|---|
+| 1 | `p2000` | 0.829, not judged | 0.835, not judged | 0.9999 / 0.9999 (+0.0000) | 1.060 | yes | [46221536230](https://github.com/humemai/tiervec/actions/runs/46221536230) |
+| 1 | `a10k` | 0.437 | 0.339 | 0.9992 / 0.9991 (+0.0001) | 1.130 | yes | [46221536230](https://github.com/humemai/tiervec/actions/runs/46221536230) |
+| 2 | `p2000` | 0.830, not judged | 0.826, not judged | 0.9999 / 0.9999 (+0.0000) | 1.060 | yes | [46221538368](https://github.com/humemai/tiervec/actions/runs/46221538368) |
+| 2 | `a10k` | 0.437 | 0.316 | 0.9993 / 0.9993 (+0.0000) | 1.131 | yes | [46221538368](https://github.com/humemai/tiervec/actions/runs/46221538368) |
+| 3 | `p2000` | 0.830, not judged | 0.833, not judged | 1.0000 / 1.0000 (+0.0000) | 1.059 | yes | [46221540515](https://github.com/humemai/tiervec/actions/runs/46221540515) |
+| 3 | `a10k` | 0.437 | 0.317 | 0.9991 / 0.9991 (+0.0000) | 1.126 | yes | [46221540515](https://github.com/humemai/tiervec/actions/runs/46221540515) |
+
+All variants, the lowest to the highest of the three seeds. Bytes are per live row; the distances of the last column are computed on codes.
+
+| Shape | Variant | `bytesHeldPerRow` | `heapBytesPerRow` | `recallChurnMean` | `distancesPerSearch` | Of them on codes |
+|---|---|---|---|---|---|---|
+| `p20` | `tier` | 33,699 to 33,700 | 38,377 to 39,281 | 1.0000 | 20 | 0 |
+| `p20` | `tier-reopen` | 13,903 | 19,015 to 19,188 | 1.0000 | 20 | 0 |
+| `p20` | `tier-mapped` | 13,903 | 18,882 to 19,179 | 1.0000 | 20 | 0 |
+| `p20` | `tier-sq8` | 13,903 | 18,882 to 19,075 | 1.0000 | 20 | 0 |
+| `p20` | `tier-sq8-mapped` | 13,903 | 18,882 | 1.0000 | 20 | 0 |
+| `p200` | `tier` | 18,088 | 18,599 to 18,739 | 1.0000 | 200 | 0 |
+| `p200` | `tier-reopen` | 10,164 | 10,666 to 10,765 | 1.0000 | 200 | 0 |
+| `p200` | `tier-mapped` | 10,164 | 10,719 to 10,858 | 1.0000 | 200 | 0 |
+| `p200` | `tier-sq8` | 10,164 | 10,685 to 10,891 | 1.0000 | 200 | 0 |
+| `p200` | `tier-sq8-mapped` | 10,164 | 10,724 to 10,798 | 1.0000 | 200 | 0 |
+| `p2000` | `tier` | 6,516 to 6,581 | 6,578 to 6,627 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-reopen` | 6,508 to 6,572 | 6,553 to 6,645 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-mapped` | 5,018 to 5,078 | 5,077 to 5,150 | 0.9999 to 1.0000 | 1,559 to 1,570 | 0 |
+| `p2000` | `tier-sq8` | 6,886 to 6,952 | 6,932 to 7,040 | 0.9999 to 1.0000 | 1,652 to 1,663 | 448 to 451 |
+| `p2000` | `tier-sq8-mapped` | 5,396 to 5,457 | 5,470 to 5,511 | 0.9999 to 1.0000 | 1,652 to 1,663 | 448 to 451 |
+| `a10k` | `tier` | 4,398 to 4,415 | 5,646 to 6,108 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-reopen` | 4,398 to 4,415 | 5,665 to 6,092 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-mapped` | 1,077 to 1,083 | 1,079 to 1,085 | 0.9991 to 0.9993 | 5,313 to 5,473 | 0 |
+| `a10k` | `tier-sq8` | 5,242 to 5,261 | 6,509 to 6,938 | 0.9991 to 0.9993 | 6,007 to 6,164 | 4,444 to 4,572 |
+| `a10k` | `tier-sq8-mapped` | 1,920 to 1,929 | 1,922 to 1,931 | 0.9991 to 0.9993 | 6,007 to 6,164 | 4,444 to 4,572 |
+
+- The fewest bytes on the heap are not those of the idea but of `tier-mapped`, without codes: on `a10k` the codes add 843 to 846 bytes per live row. What they buy is fewer fp32 distances, 1,544 to 1,591 per search against 5,313 to 5,473, and both counts include the exact scan of the tail on the heap. With `tier-mapped` every distance in a segment reads the mapped file; with codes the walk reads the heap, and the file is read for the rerank. Neither the pages that this touches nor the time is measured.
+- Codes without mapping (`tier-sq8`) hold more than today, 5,242 to 5,261 bytes per row against 4,398 to 4,415 on `a10k`.
+- On `p2000` the idea holds 0.83 times the bytes of the control: 5,903 to 6,090 of the 10,000 live rows of its five collections were in tails after the last reopen.
+- `p20` and `p200` build no segment, so the four reopened variants hold the same. The tier that is never reopened holds more there, 33,699 to 33,700 bytes per row against 13,903 on `p20` and 18,088 against 10,164 on `p200`. A probable reason, read from the design and not measured: a tail keeps the slots of replaced and deleted rows, and a tail that `open` restores holds the live rows only.
+- On `a10k` with the vectors on the heap, `heapBytesPerRow` is 1,267 to 1,683 above `bytesHeldPerRow`; with them mapped, the two differ by 2 bytes. Why the heap holds more than the index counts is not measured.
+- `vectorStorage` acts on the segments that `open` reads only. A tier that runs holds the vectors of the segments that it built since then on the heap, so these figures are those of a tier right after it was opened.
 
 ### Segments against one graph: results
 

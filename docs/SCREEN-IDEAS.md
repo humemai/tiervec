@@ -93,8 +93,8 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S17 | The [long churn](#the-long-churn) with `alpha` and a [repair of low-degree rows](#the-low-degree-repair) together, the arms that the acceptance test of [#161](https://github.com/humemai/tiervec/issues/161) names, with two triggers of the repair: every row below `M` ([S5](#ideas)), and only the rows that lost a neighbor, as [Lucene](https://github.com/apache/lucene/pull/16559) does | A graph that gets edges back keeps the recall of a rebuild. It is not expected to keep every row reached, because the repair looks for rows near a row, and what the long churn loses are the [links between clusters](#why-rows-lose-all-ways-in) | The bar of S6 for each repaired arm and each arm at `alpha` 1.2 on its own, with each of the seeds 1, 2, and 3 ([the arms](#the-low-degree-repair)) | failed: each of the 10 judged arms missed the bound on unreached rows with every seed (6,836 to 9,213 rows at the worst checkpoint); all 5 judged graph arms also missed the mean-recall bound with at least one seed, and the 5 judged tier arms held both recall bounds ([results](#s5-and-s17-results)); not merged |
 | S18 | Queries of one cluster filtered to the rows of another, over the [long churn](#the-long-churn), live graph against rebuild; measurement only, no change of the library ([proposal](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123)); [#161](https://github.com/humemai/tiervec/issues/161) | The rows that the live graph cannot reach matter to searches that start elsewhere, and a filtered walk that runs out of rows does not fall back to the scan | At every seed and checkpoint, recall@10 of `graph-a10` is at least that of `rebuild` minus 0.01, and no search of `graph-a10` returns fewer than 10 hits while 10 allowed rows are live ([the rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7258486522)) | failed with every seed: the largest recall@10 gap below `rebuild` was 0.6886 to 0.8791 by seed (the bound was missed at 14 of 16 checkpoints), and 5,513 to 6,705 of 21,700 searches returned fewer than 10 hits ([results](#s18-results)); the short answers were a bug ([#220](https://github.com/humemai/tiervec/issues/220)) |
 | S19 | Filtered search over a range of allowed shares on real embeddings of 128, 768, and 1536 dimensions: which plan answers, with what recall and work; measurement only, no change of the library; [#12](https://github.com/humemai/tiervec/issues/12) | Where the shipped walk always ends in a scan, its work is thrown away, and a scan from the start returns the same hits | [The filter range screen](#the-filter-range-screen) | the walk met its recall bound (lowest 0.9868); candidate shares went to timed runs; no change of the library ([results](#s19-results)) |
-| S20 | One sign bit per dimension of a rotated residual, two floats per row, a distance estimate in the way of [RaBitQ](https://arxiv.org/abs/2405.12497), and an exact fp32 rerank of the `ef` results, walked on the graph; arm `rabitq` of the [1-bit code screen](#the-1-bit-code-screen); [#164](https://github.com/humemai/tiervec/issues/164) | At most half the bytes per row of SQ8 codes with mapped fp32, for at most 3 times its fp32 reads at the same recall, and a centroid taken from part of the data costs at most 0.01 of recall | The six bars of the [1-bit code screen](#the-1-bit-code-screen), on both data sets with each of the seeds 1, 2, and 3 | not run |
-| S21 | As S20, but the rerank reads a row only while the error bound of the estimate allows it to be among the best 10; arm `rabitq-bound`; [#164](https://github.com/humemai/tiervec/issues/164) | Far fewer fp32 reads than S20 at about the same recall | As S20 | not run |
+| S20 | One sign bit per dimension of a rotated residual, two floats per row, a distance estimate in the way of [RaBitQ](https://arxiv.org/abs/2405.12497), and an exact fp32 rerank of the `ef` results, walked on the graph; arm `rabitq` of the [1-bit code screen](#the-1-bit-code-screen); [#164](https://github.com/humemai/tiervec/issues/164) | At most half the bytes per row of SQ8 codes with mapped fp32, for at most 3 times its fp32 reads at the same recall, and a centroid taken from part of the data costs at most 0.01 of recall | The six bars of the [1-bit code screen](#the-1-bit-code-screen), on both data sets with each of the seeds 1, 2, and 3 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.99 to 1.27 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
+| S21 | As S20, but the rerank reads a row only while the error bound of the estimate allows it to be among the best 10; arm `rabitq-bound`; [#164](https://github.com/humemai/tiervec/issues/164) | Far fewer fp32 reads than S20 at about the same recall | As S20 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.19 to 0.95 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
 
 ### The long churn
 
@@ -1284,3 +1284,68 @@ The table below was added to the analysis after the runs, as a summary of the re
 
 Scan first asks the filter about every row. In the least favorable cell up to 0.02 it stays ahead only while one filter call costs less than about 32 ns. The timed arm scans at every share (`filterScanBelow` 1). A threshold such as 0.02 decides from a sample of 256 rows and was not timed itself. These runs use one sealed graph of at most 100,000 vectors, not a tier, and a filter that is a lookup in an array. No default, threshold, or API changes.
 
+### S20 and S21 results
+
+S20 and S21 passed the [1-bit code screen](#the-1-bit-code-screen): `rabitq` and `rabitq-bound` held all six bars on both data sets with every seed, 144 of 144 checks. The bars are those of commit `9c02f90`, written before the first run, and are unchanged. The library is unchanged, and has no such code.
+
+The run is on commit `9c02f90` ([#243](https://github.com/humemai/tiervec/pull/243)), [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881), one job per data set and seed, on runners with 16 vector lanes, and with 8 for `dbpedia768` with seed 2. The copy of the walk returned the hits of the library in all 36,000 compared searches. Every figure below is the lowest to the highest of the three seeds.
+
+| Bar | `rabitq`, `dbpedia768` | `rabitq`, `dbpedia1536` | `rabitq-bound`, `dbpedia768` | `rabitq-bound`, `dbpedia1536` | Bound |
+|---|---|---|---|---|---|
+| 1. first `ef` with recall 0.99 | 200 | 200 | 200 to 280 | 200 | an `ef` of the grid |
+| 2. bytes per row over `sq8` | 0.288 | 0.255 | 0.288 | 0.255 | at most 0.5 |
+| 3. fp32 rows over `sq8`, at 0.95 / 0.99 | 1.17 to 1.27 / 1.14 to 1.25 | 0.99 to 1.11 / 1.07 to 1.08 | 0.88 to 0.95 / 0.35 to 0.37 | 0.56 to 0.65 / 0.19 to 0.21 | at most 3 |
+| 4. fp32 rows over `fp32`, at 0.95 / 0.99 | 0.053 to 0.057 / 0.066 to 0.074 | 0.046 to 0.050 / 0.063 to 0.065 | 0.040 to 0.042 / 0.020 to 0.021 | 0.026 to 0.029 / 0.011 to 0.013 | at most 0.25 |
+| 5. code distances over `sq8`, at 0.95 / 0.99 | 1.15 to 1.22 / 1.14 to 1.22 | 1.01 to 1.09 / 1.07 to 1.08 | 1.16 to 1.23 / 1.31 to 1.58 | 1.03 to 1.11 / 1.26 to 1.29 | at most 3 |
+| 6. lowest recall change with a centroid from a part, `-a` / `-one` | -0.0002 / -0.0060 | -0.0027 / -0.0008 | -0.0019 / -0.0057 | -0.0025 / -0.0006 | at least -0.01 |
+
+All variants, on all queries. Bytes are per row of one segment with its vectors mapped; the figures at 0.95 and 0.99 are at matched recall@10.
+
+| `dbpedia768` | Bytes per row | `ef` at 0.95 / 0.99 | fp32 rows read at 0.95 | at 0.99 | Distances on codes at 0.95 | at 0.99 |
+|---|---|---|---|---|---|---|
+| `fp32` | 136 | 40 to 60 / 140 | 902 to 972 | 2,227 to 2,332 | - | - |
+| `sq8` | 916 | 60 / 140 | 40 to 44 | 128 to 138 | 906 to 971 | 2,194 to 2,332 |
+| `ham` | 232 | 100 / 280 | 81 to 85 | 247 to 256 | 1,631 to 1,687 | 4,004 to 4,133 |
+| `ham-a` | 232 | 100 / 280 | 80 to 84 | 245 to 263 | 1,618 to 1,686 | 3,986 to 4,240 |
+| `ham-one` | 232 | 140 / 400 to 560 | 105 to 120 | 325 to 496 | 2,052 to 2,269 | 5,206 to 7,374 |
+| `rabitq` | 263 | 60 / 200 | 50 to 53 | 146 to 172 | 1,088 to 1,136 | 2,493 to 2,846 |
+| `rabitq-a` | 263 | 60 / 200 | 49 to 52 | 151 to 162 | 1,064 to 1,112 | 2,564 to 2,710 |
+| `rabitq-one` | 263 | 60 / 200 | 52 to 54 | 149 to 184 | 1,116 to 1,143 | 2,544 to 3,022 |
+| `rabitq-bound` | 263 | 60 / 200 to 280 | 38 to 39 | 47 to 48 | 1,102 to 1,150 | 2,974 to 3,676 |
+| `rabitq-bound-a` | 263 | 60 / 200 to 280 | 37 to 39 | 47 to 48 | 1,076 to 1,126 | 3,017 to 3,623 |
+| `rabitq-bound-one` | 263 | 60 / 200 to 280 | 41 to 42 | 52 to 57 | 1,127 to 1,150 | 2,999 to 3,768 |
+| `norot` | 240 | 60 / 200 | 51 to 53 | 148 to 158 | 1,092 to 1,128 | 2,517 to 2,668 |
+
+| `dbpedia1536` | Bytes per row | `ef` at 0.95 / 0.99 | fp32 rows read at 0.95 | at 0.99 | Distances on codes at 0.95 | at 0.99 |
+|---|---|---|---|---|---|---|
+| `fp32` | 136 | 60 / 140 to 200 | 930 to 1,030 | 2,287 to 2,532 | - | - |
+| `sq8` | 1,684 | 60 / 140 to 200 | 42 to 48 | 136 to 153 | 932 to 1,030 | 2,309 to 2,532 |
+| `ham` | 328 | 60 / 200 | 56 to 58 | 166 to 188 | 1,192 to 1,227 | 2,798 to 3,108 |
+| `ham-a` | 328 | 60 to 80 / 200 | 57 to 60 | 183 to 193 | 1,211 to 1,263 | 3,040 to 3,180 |
+| `ham-one` | 328 | 80 / 280 | 63 to 71 | 202 to 257 | 1,335 to 1,451 | 3,371 to 4,105 |
+| `rabitq` | 430 | 60 / 200 | 46 to 48 | 147 to 165 | 1,009 to 1,038 | 2,484 to 2,730 |
+| `rabitq-a` | 430 | 60 / 200 | 45 to 48 | 158 to 162 | 983 to 1,039 | 2,634 to 2,696 |
+| `rabitq-one` | 430 | 60 / 200 | 46 to 47 | 142 to 158 | 1,016 to 1,027 | 2,426 to 2,637 |
+| `rabitq-bound` | 430 | 60 / 200 | 27 | 29 | 1,032 to 1,066 | 2,982 to 3,196 |
+| `rabitq-bound-a` | 430 | 60 / 200 to 280 | 27 | 29 | 1,005 to 1,060 | 3,028 to 3,402 |
+| `rabitq-bound-one` | 430 | 60 / 200 | 29 to 30 | 31 to 34 | 1,036 to 1,041 | 2,853 to 3,160 |
+| `norot` | 336 | 60 / 200 | 46 to 50 | 150 to 160 | 1,007 to 1,075 | 2,545 to 2,670 |
+
+Parameters from a part of the data, on the queries outside that part:
+
+| Variant against the same with parameters from all rows | Queries | Lowest change of recall over all `ef`, `dbpedia768` | `dbpedia1536` | Lowest at `ef` 100 or more, `dbpedia768` | `dbpedia1536` |
+|---|---|---|---|---|---|
+| `ham-a` | `outsideA` | -0.0108 | -0.0132 | -0.0038 | -0.0040 |
+| `ham-one` | `outsideOne` | -0.0403 | -0.0271 | -0.0199 | -0.0087 |
+| `rabitq-a` | `outsideA` | -0.0025 | -0.0119 | -0.0012 | -0.0009 |
+| `rabitq-one` | `outsideOne` | -0.0205 | -0.0228 | -0.0026 | -0.0008 |
+| `rabitq-bound-a` | `outsideA` | -0.0029 | -0.0119 | -0.0029 | -0.0012 |
+| `rabitq-bound-one` | `outsideOne` | -0.0205 | -0.0228 | -0.0023 | -0.0012 |
+
+- On these embeddings and at matched recall, `rabitq` computed 1.01 to 1.22 times the code distances of `sq8` and read 0.99 to 1.27 times its fp32 rows, at 0.26 to 0.29 times the bytes per row of the segment.
+- `ham`, the sign bits that `quant=BINARY` uses today, read 1.86 to 1.93 times the fp32 rows of `sq8` at 0.99 on `dbpedia768` and 1.20 to 1.30 times on `dbpedia1536`. With its thresholds taken from 512 rows of one cluster it read 2.54 to 3.60 times on `dbpedia768`, and its mean recall at `ef` 100 there fell from 0.9618 to 0.9431.
+- A centroid from 512 rows of one cluster cost `rabitq` at most 0.0026 of recall at `ef` 100 or more, and up to 0.0228 at narrower beams.
+- `norot`, without the rotation, read 1.04 to 1.26 times the fp32 rows of `sq8` at 0.95 and 0.99, close to `rabitq`, and holds fewer bytes because it stores no matrix. This says something about these embeddings only: the error bound of RaBitQ rests on the rotation.
+- `rabitq-bound` read 0.19 to 0.37 times the fp32 rows of `sq8` at 0.99. Part of that gap comes from the control: the library rescores all `ef` results of an SQ8 walk, and a partial rescoring of SQ8 was not tried. The bound also skips some true neighbors: at `ef` 3200 its mean recall is 0.9969 and 0.9975, where `rabitq` reaches 0.9999 and 1.0000.
+- The bytes of `rabitq` include a dense rotation matrix of 2.4 MB or 9.4 MB shared by 100,000 rows. They do not include the id maps and the tail of a tier.
+- Not measured: time, resident memory, a SIMD kernel for the codes, a query reduced to a few bits as fast kernels do, any other embedding set (1-bit codes are known to be weak on the 128 dimensions of [#73](https://github.com/humemai/tiervec/issues/73)), a shift to another model or domain (the parts here are clusters of one set), updates, deletes, filters, and a tier of several segments.

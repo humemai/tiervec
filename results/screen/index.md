@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (56)
+## Runs with their result files here (57)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -64,6 +64,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46281192590](https://github.com/humemai/tiervec/actions/runs/46281192590) | S18, filtered queries across clusters over the long churn, judged (#161) | [folder](46281192590/) | `bd163b6fc0` | [patch](s18-bd163b6.patch) | 2026-11-29 | 1, 2, 3 | 8, 16, 16 | - |
 | [46281245213](https://github.com/humemai/tiervec/actions/runs/46281245213) | S18, the same on the library with the fix of #220, not judged (#161) | [folder](46281245213/) | `8c0eee602c` | [patch](s18-8c0eee6.patch) | 2026-11-29 | 1, 2, 3 | 16, 16, 16 | - |
 | [46287299837](https://github.com/humemai/tiervec/actions/runs/46287299837) | S19, the filter range screen (#12) | [folder](46287299837/) | `b424063aa8` | #233 | 2026-11-29 | 1, 2, 3, 1, 2, 3, 1, 2, 3 | 16, 16, 8, 16, 8, 16, 8, 16, 8 | - |
+| [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881) | S20 and S21, the 1-bit code screen (#164) | [folder](46319515881/) | `9c02f90c9e` | #243 | 2026-11-29 | 1, 2, 3, 1, 2, 3 | 16, 16, 16, 16, 8, 16 | - |
 
 ## Runs without result files (6)
 

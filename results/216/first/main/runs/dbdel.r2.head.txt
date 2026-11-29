@@ -1,0 +1,35 @@
+TV217M-RESULT format=1 mode=stream build=head
+RUN started=2026-11-29T18:29:57.796210444Z host=laptop
+COMMIT sha=unknown
+CPU model="Intel(R) Core(TM) Ultra X9 388H" cpusAllowedList=4-11 availableProcessors=8
+CPUFREQ governor=powersave noTurbo=0
+RAM totalKiB=31825356 availableKiB=15539800
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=6144 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms6g, -Xmx6g, -XX:+UseG1GC, -XX:+AlwaysPreTouch, -XX:+ExitOnOutOfMemoryError, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS base=100000 build-label=head build-threads=4 cool-cap=120 cool-to=65 data=data/dbpedia768 delete-fraction=0.31 dump=work/raw/full/dbdel.r2.head ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 host-label= idle-seconds=10 inserts=16000 k=10 layouts=0:8000,0:4000,1:4000,2:4000,4:4000,8:4000 max-segments=8 merge-fan=4 merge-trigger-ratio=0 mode=stream out=kit/main/runs/dbdel.r2.head.txt queries=1000 rate=500 repo=. reps=3 search-rate=100 seed=42 split-beam=false targets=0.95,0.99 warmup=true
+DATASET path=data/dbpedia768 count=200000 dim=768 format=1 metric=cosine normalized=true queries=1000 source=dbpedia-openai3-1536-1000000 shards 0,1 truncated to 768; queries shard 9 truth-k=10
+BASE rows=10000 seconds=2.085 segments=1
+BASE rows=10000 seconds=1.727 segments=1
+WARMUP seconds=18.3
+CONFIG Config[tailLimit=2000, tailAgeMs=0, smallLimit=1000, maxSegments=8, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=41.038 segments=1
+COOL seconds=1 tempC=58
+SEARCH scope=idle n=1001 p50us=2049.9 p99us=2706.4 meanUs=2002.8 maxUs=3847.5 recall=NA segmentsMean=1.00 segmentsMax=1 tailMean=0
+DELETES rows=31000 seconds=0.051
+HOST phase=stream wallSeconds=32.1 ownCores=3.89 foreignCores=0.11 throttleMs=0 startC=56 endC=60
+MERGE atSeconds=0.03 seconds=31.19 rows=69000 sealsBeside=3 besideSeconds=6.85 long=true
+STREAM inserts=16000 rate=500.0 seconds=32.00 backpressureWaits=0 seals=4 merges=1 longMerges=1 sealsBeside=3 mergedRows=69000 bigMerges=1 drainSeconds=0.0 searches=3201 peakBytesHeld=385637436
+ADD scope=all n=16000 delayP50ms=0.0766 delayP99ms=0.128 delayP999ms=0.573 delayMaxMs=2.760 callP50ms=0.0050 callP99ms=0.0077 callP999ms=0.126 callMaxMs=0.588 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+ADD scope=merge n=15595 delayP50ms=0.0766 delayP99ms=0.128 delayP999ms=0.564 delayMaxMs=2.760 callP50ms=0.0050 callP99ms=0.0075 callP999ms=0.126 callMaxMs=0.588 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+ADD scope=longmerge n=15595 delayP50ms=0.0766 delayP99ms=0.128 delayP999ms=0.564 delayMaxMs=2.760 callP50ms=0.0050 callP99ms=0.0075 callP999ms=0.126 callMaxMs=0.588 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+EXACT seconds=7.2
+SEARCH scope=all n=3201 p50us=2785.5 p99us=4706.5 meanUs=2742.0 maxUs=9244.3 recall=0.99157 segmentsMean=2.30 segmentsMax=5 tailMean=2811
+SEARCH scope=merge n=3119 p50us=2753.2 p99us=4012.4 meanUs=2705.0 maxUs=9244.3 recall=0.99150 segmentsMean=2.24 segmentsMax=4 tailMean=2836
+SEARCH scope=longmerge n=3119 p50us=2753.2 p99us=4012.4 meanUs=2705.0 maxUs=9244.3 recall=0.99150 segmentsMean=2.24 segmentsMax=4 tailMean=2836
+SEARCH scope=quiet n=82 p50us=3542.8 p99us=7385.4 meanUs=4150.7 maxUs=7385.4 recall=0.99390 segmentsMean=4.39 segmentsMax=5 tailMean=1848
+FINAL live=85000 segments=5 segmentSizes=[4007,4005,4016,69000,3583] tail=389 bytesHeld=275407367
+FIXED label=final split=false ef=100 recall=0.99150 p50us=2847.55 p99us=3393.51 segments=5 tail=389 live=85000
+MEMORY rssPeakMB=6726
+TV217M-SUMMARY status=OK failures=0 wallSeconds=131.5
+TV217M-END

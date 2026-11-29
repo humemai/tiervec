@@ -68,6 +68,7 @@ on:
           - filtered-budget
           - filtered-deleted
           - connectivity
+          - lost-ways
 
 permissions:
   contents: read
@@ -297,4 +298,50 @@ jobs:
             target/connectivity/out/result.txt
             target/connectivity/out/trace.tsv
             target/connectivity/out/summary.md
+          if-no-files-found: ignore
+
+  # Research branch only (issue #161): the rows that the long churn loses, row by row against the rebuild:
+  # gh workflow run screen.yml --ref <branch> -f program=lost-ways. One job per seed. The result files are "lost-ways-results-seed-<seed>".
+  lost-ways:
+    name: lost ways, seed ${{ matrix.seed }} (JDK 25)
+    if: ${{ inputs.program == 'lost-ways' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Compile the benchmark with the library and its hooks
+        run: |
+          mkdir -p target/lost-ways/classes
+          find src/main/java src/bench/java -name '*.java' > target/lost-ways/sources.txt
+          javac -d target/lost-ways/classes --add-modules jdk.incubator.vector @target/lost-ways/sources.txt
+      - name: Run the trace
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/lost-ways/classes ai.humem.tiervec.LostWays \
+            --seed "$SEED" --out target/lost-ways/out
+      - name: Summary
+        if: always()
+        run: cat target/lost-ways/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lost-ways-results-seed-${{ matrix.seed }}
+          path: |
+            target/lost-ways/out/result.txt
+            target/lost-ways/out/stats.tsv
+            target/lost-ways/out/cuts.tsv
+            target/lost-ways/out/rows.tsv.gz
+            target/lost-ways/out/summary.md
           if-no-files-found: ignore

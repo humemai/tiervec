@@ -253,6 +253,7 @@ public final class GraphIndex implements VecIndex {
             VH_INT.setRelease(c.state, off, INIT);
             VH_INT.setRelease(c.indeg, off, 0);
             writeNode(c, off, id, v);
+            if (probe != null) probe.born(o);
             int level = levelFor();
             int[][] ls = new int[level + 1][];
             Arrays.fill(ls, EMPTY);
@@ -261,6 +262,35 @@ public final class GraphIndex implements VecIndex {
             live.incrementAndGet();
             Integer old = idMap.put(id, o);
             if (old != null) tombstone(old);
+            if (probe != null) probe.phase(ADD_END, o);
+        } finally { exit(s); }
+    }
+
+    // ---------------------------------------------------------------- research only (issue #161), on a branch, never on main
+
+    /** Called on the writing thread after each change of the layer-0 graph, for the program LostWays. It must change nothing. */
+    interface Probe {
+        void born(int o);
+        void candidates(int o, int[] cn, int m);
+        void list(int kind, int o, int[] old, int[] nu);
+        void phase(int phase, int o);
+    }
+    static final int INS_FORWARD = 0, REV_APPEND = 1, REV_PRUNE = 2, FORCE = 3, REPAIR = 4;
+    static final int ENTRY_INSERT = 10, ADD_END = 11, CON_START = 12, CON_REPAIRED = 13, CON_ENTRY = 14, CON_REMOVED = 15, CON_END = 16;
+    Probe probe;
+    Chunk probeChunk(int o) { return chunk(o); }
+    int probeSlots() { return nextOrd.get(); }
+    Entry probeEntry() { return entry; }
+    /** the node that the upper layers hand to layer 0 for q, as search() finds it without sq8 */
+    int probeHandoff(float[] q) {
+        Scratch s = enter();
+        try {
+            prepareQuery(s, q);
+            Entry e = entry;
+            int cur = e.node;
+            float curD = distC(s, chunk(cur), cur & MASK, false);
+            for (int l = e.level; l >= 1; l--) { cur = greedy(s, cur, curD, l, false); curD = distC(s, chunk(cur), cur & MASK, false); }
+            return cur;
         } finally { exit(s); }
     }
 
@@ -317,8 +347,10 @@ public final class GraphIndex implements VecIndex {
             int k = select(s, s.cn, s.cd, m, M, false, s.sel);
             fwd[l] = Arrays.copyOf(s.sel, k);
             if (l == 0) { firstCand0 = Arrays.copyOf(s.cn, Math.min(m, 8)); }
+            if (l == 0 && probe != null) probe.candidates(o, s.cn, m);
         }
         for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
+        if (probe != null) probe.list(INS_FORWARD, o, EMPTY, fwd[0]);
         VH_INT.setRelease(c.state, off, LIVE);
         for (int l = 0; l <= level; l++) for (int x : fwd[l]) addReverse(s, x, l, o);
         if (indegOf(o) <= 0) {
@@ -326,6 +358,7 @@ public final class GraphIndex implements VecIndex {
         }
         if (level > e.level) {
             synchronized (entryLock) { Entry cu = entry; if (cu == null || level > cu.level) entry = new Entry(o, level); }
+            if (probe != null) probe.phase(ENTRY_INSERT, o);
         }
     }
 
@@ -375,6 +408,7 @@ public final class GraphIndex implements VecIndex {
             if (cur.length < maxDeg) {
                 int[] nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o;
                 setList(cx, ox, layer, cur, nu);
+                if (probe != null && layer == 0) probe.list(REV_APPEND, x, cur, nu);
                 return;
             }
             int n = 0; s.ensureSel(maxDeg + 2);
@@ -391,6 +425,7 @@ public final class GraphIndex implements VecIndex {
             if (layer == 0) protect(s, cur, n, m);
             int[] nu = Arrays.copyOf(s.sel, m);
             setList(cx, ox, layer, cur, nu);
+            if (probe != null && layer == 0) probe.list(REV_PRUNE, x, cur, nu);
         }
     }
 
@@ -424,6 +459,7 @@ public final class GraphIndex implements VecIndex {
                 else { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
             }
             setList(cx, ox, 0, cur, nu);
+            if (probe != null) probe.list(FORCE, x, cur, nu);
         }
     }
 
@@ -593,12 +629,14 @@ public final class GraphIndex implements VecIndex {
             }
             if (nd == 0) { repairOrphans(s, hi); return 0; }
             // 1. repair every live node that points at a tombstone
+            if (probe != null) probe.phase(CON_START, -1);
             for (int o = 0; o < hi; o++) {
                 Chunk c = chunk(o); int off = o & MASK;
                 if (stateOf(c, off) != LIVE) continue;
                 int levels = levelOf(o);
                 for (int l = 0; l <= levels; l++) repairNode(s, o, c, off, l, dead);
             }
+            if (probe != null) probe.phase(CON_REPAIRED, -1);
             // 2. new entry before any tombstone becomes unusable
             Entry e = entry;
             if (e != null && bit(dead, e.node)) {
@@ -607,9 +645,12 @@ public final class GraphIndex implements VecIndex {
                 synchronized (entryLock) { Entry cu = entry; if (cu != null && bit(dead, cu.node)) entry = best < 0 ? null : new Entry(best, bl); }
             }
             // 3. mark removed
+            if (probe != null) probe.phase(CON_ENTRY, -1);
             for (int i = 0; i < nd; i++) { int o = deadList[i]; Chunk c = chunk(o); if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet(); }
             // 4. orphans (nodes no list reaches from the entry)
+            if (probe != null) probe.phase(CON_REMOVED, -1);
             repairOrphans(s, hi);
+            if (probe != null) probe.phase(CON_END, -1);
             // 5. grace period, background thread only
             long target = globalEpoch.incrementAndGet();
             long deadline = System.nanoTime() + 10_000_000_000L;
@@ -671,7 +712,9 @@ public final class GraphIndex implements VecIndex {
             int m;
             if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
-            setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
+            int[] nu = Arrays.copyOf(s.sel, m);
+            setList(cx, ox, layer, cur, nu);
+            if (probe != null && layer == 0) probe.list(REPAIR, x, cur, nu);
         }
     }
 

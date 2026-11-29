@@ -17,7 +17,7 @@ Each run has a folder named by its id, and in it one folder for each artifact, w
 
 The runbooks are not in the artifacts. The same seed on the same commit writes them again, and the result file holds their SHA-256.
 
-[`s3-570cfcc.patch`](s3-570cfcc.patch) is the one-line change of idea S3, whose commit is on no branch or pull request.
+[`s3-570cfcc.patch`](s3-570cfcc.patch) is the one-line change of idea S3, whose commit is on no branch or pull request. [`s5-bd61d0c.patch`](s5-bd61d0c.patch) is the repair of low-degree rows of S5 and S17, with the arm setting `repair` that runs it; it is not part of the library.
 
 ## Add a run
 

@@ -75,6 +75,12 @@ BELONGS = {
     "46222062566": "S14, the storage screen at 100,000 rows (#164)",
     "46230569895": "S15, the budget scan screen (#209)",
     "46269155629": "S16, the deleted filter screen (#162)",
+    "46270094607": "S5 and S17, the graph run (#161)",
+    "46270097142": "S5 and S17, the tier run (#161)",
+    "46270099703": "S5 and S17, the graph run (#161)",
+    "46270102116": "S5 and S17, the tier run (#161)",
+    "46270104648": "S5 and S17, the graph run (#161)",
+    "46270107054": "S5 and S17, the tier run (#161)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
@@ -88,7 +94,7 @@ NO_FILES = {
 }
 
 # commits that neither main nor a pull request holds
-PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch"}
+PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61d0c85c259cd14c0f6cc083ec78309a45c08e": "s5-bd61d0c.patch"}
 
 
 def cited() -> dict:

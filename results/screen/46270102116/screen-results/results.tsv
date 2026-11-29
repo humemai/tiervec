@@ -1,0 +1,8 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow
+a10k	tier-m1	tier	maxSegments=1	true	0	0	0	0	0	0	0.9710	0.9400	0.9865	2121.5	0.0	12533.7	5.626	4.661	3652	3922
+a10k	tier-m1-insert	tier	maxSegments=1,mergeMode=INSERT	true	0	0	0	0	0	0	0.9760	0.9390	0.9824	2060.9	0.0	8798.8	1.918	0.953	3682	3985
+a10k	tier-m1-insert-low	tier	maxSegments=1,mergeMode=INSERT,repair=low	true	0	0	0	0	0	0	0.9750	0.9390	0.9827	2073.4	0.0	9047.5	1.918	0.953	3683	3955
+a10k	tier-m1-insert-fallen	tier	maxSegments=1,mergeMode=INSERT,repair=fallen	true	0	0	0	0	0	0	0.9760	0.9390	0.9824	2060.9	0.0	8782.1	1.918	0.953	3682	3972
+a10k	tier-m1-insert-a12	tier	maxSegments=1,mergeMode=INSERT,graph.alpha=1.2	true	0	0	0	0	0	0	0.9790	0.9400	0.9840	2101.3	0.0	21237.0	1.918	0.953	3685	3989
+a10k	tier-m1-insert-a12-low	tier	maxSegments=1,mergeMode=INSERT,graph.alpha=1.2,repair=low	true	0	0	0	0	0	0	0.9790	0.9400	0.9840	2101.3	0.0	21237.9	1.918	0.953	3685	3989
+a10k	tier-m1-insert-a12-fallen	tier	maxSegments=1,mergeMode=INSERT,graph.alpha=1.2,repair=fallen	true	0	0	0	0	0	0	0.9790	0.9400	0.9840	2101.3	0.0	21237.3	1.918	0.953	3685	3989

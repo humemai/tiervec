@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (46)
+## Runs with their result files here (52)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -54,6 +54,12 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566) | S14, the storage screen at 100,000 rows (#164) | [folder](46222062566/) | `c7ea44db64` | #208 | 2026-11-29 | 3 | 16 | shapes=a100k latent=768 clusters=8 turnover=3 |
 | [46230569895](https://github.com/humemai/tiervec/actions/runs/46230569895) | S15, the budget scan screen (#209) | [folder](46230569895/) | `f6929e7409` | #211 | 2026-11-29 | 1, 2, 3 | 16, 8, 16 | - |
 | [46269155629](https://github.com/humemai/tiervec/actions/runs/46269155629) | S16, the deleted filter screen (#162) | [folder](46269155629/) | `f6ecf2da6f` | #212 | 2026-11-29 | 1, 2, 3, 1, 2, 3 | 16, 8, 8, 8, 16, 16 | - |
+| [46270094607](https://github.com/humemai/tiervec/actions/runs/46270094607) | S5 and S17, the graph run (#161) | [folder](46270094607/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 1 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46270097142](https://github.com/humemai/tiervec/actions/runs/46270097142) | S5 and S17, the tier run (#161) | [folder](46270097142/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 1 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46270099703](https://github.com/humemai/tiervec/actions/runs/46270099703) | S5 and S17, the graph run (#161) | [folder](46270099703/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46270102116](https://github.com/humemai/tiervec/actions/runs/46270102116) | S5 and S17, the tier run (#161) | [folder](46270102116/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46270104648](https://github.com/humemai/tiervec/actions/runs/46270104648) | S5 and S17, the graph run (#161) | [folder](46270104648/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46270107054](https://github.com/humemai/tiervec/actions/runs/46270107054) | S5 and S17, the tier run (#161) | [folder](46270107054/) | `bd61d0c85c` | [patch](s5-bd61d0c.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
 
 ## Runs without result files (6)
 

@@ -1,0 +1,175 @@
+## Runs
+
+| Seed | Run of | Run | Commit | JDK | Vector lanes | Runbook | Status |
+|---|---|---|---|---|---|---|---|
+| 1 | graph | [46270094607](https://github.com/humemai/tiervec/actions/runs/46270094607) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `fe44f195f0e6` | OK |
+| 1 | tier | [46270097142](https://github.com/humemai/tiervec/actions/runs/46270097142) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `fe44f195f0e6` | OK |
+| 2 | graph | [46270099703](https://github.com/humemai/tiervec/actions/runs/46270099703) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `4a95eaa58908` | OK |
+| 2 | tier | [46270102116](https://github.com/humemai/tiervec/actions/runs/46270102116) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `4a95eaa58908` | OK |
+| 3 | graph | [46270104648](https://github.com/humemai/tiervec/actions/runs/46270104648) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `8be6237aa630` | OK |
+| 3 | tier | [46270107054](https://github.com/humemai/tiervec/actions/runs/46270107054) | `bd61d0c` | 25.0.5.1+2-LTS | 16 | `8be6237aa630` | OK |
+
+## S17, the bar of S6
+
+| Arm | Seed | `recallChurnMean` arm / control | Difference (needs -0.005 or more) | `recallFinal` arm / control | Difference (needs -0.01 or more) | Most unreached rows, arm / control (at most 10) | Violations |
+|---|---|---|---|---|---|---|---|
+| `graph-a10-low` | 1 | 0.9771 / 0.9799 | -0.0028 holds | 0.9800 / 0.9850 | -0.0050 holds | 8,523 / 0 fails | 0 |
+| `graph-a10-low` | 2 | 0.9738 / 0.9800 | -0.0062 fails | 0.9710 / 0.9730 | -0.0020 holds | 9,212 / 2 fails | 0 |
+| `graph-a10-low` | 3 | 0.9704 / 0.9793 | -0.0089 fails | 0.9720 / 0.9790 | -0.0070 holds | 8,469 / 0 fails | 0 |
+| `graph-a10-fallen` | 1 | 0.9772 / 0.9799 | -0.0027 holds | 0.9800 / 0.9850 | -0.0050 holds | 8,523 / 0 fails | 0 |
+| `graph-a10-fallen` | 2 | 0.9742 / 0.9800 | -0.0058 fails | 0.9720 / 0.9730 | -0.0010 holds | 6,836 / 2 fails | 0 |
+| `graph-a10-fallen` | 3 | 0.9699 / 0.9793 | -0.0094 fails | 0.9730 / 0.9790 | -0.0060 holds | 8,469 / 0 fails | 0 |
+| `graph-a12` | 1 | 0.9783 / 0.9799 | -0.0016 holds | 0.9800 / 0.9850 | -0.0050 holds | 9,204 / 0 fails | 0 |
+| `graph-a12` | 2 | 0.9769 / 0.9800 | -0.0031 holds | 0.9780 / 0.9730 | +0.0050 holds | 9,213 / 2 fails | 0 |
+| `graph-a12` | 3 | 0.9733 / 0.9793 | -0.0060 fails | 0.9770 / 0.9790 | -0.0020 holds | 9,139 / 0 fails | 0 |
+| `graph-a12-low` | 1 | 0.9783 / 0.9799 | -0.0016 holds | 0.9800 / 0.9850 | -0.0050 holds | 9,204 / 0 fails | 0 |
+| `graph-a12-low` | 2 | 0.9769 / 0.9800 | -0.0031 holds | 0.9780 / 0.9730 | +0.0050 holds | 9,213 / 2 fails | 0 |
+| `graph-a12-low` | 3 | 0.9733 / 0.9793 | -0.0060 fails | 0.9770 / 0.9790 | -0.0020 holds | 9,139 / 0 fails | 0 |
+| `graph-a12-fallen` | 1 | 0.9783 / 0.9799 | -0.0016 holds | 0.9800 / 0.9850 | -0.0050 holds | 9,204 / 0 fails | 0 |
+| `graph-a12-fallen` | 2 | 0.9769 / 0.9800 | -0.0031 holds | 0.9780 / 0.9730 | +0.0050 holds | 9,213 / 2 fails | 0 |
+| `graph-a12-fallen` | 3 | 0.9733 / 0.9793 | -0.0060 fails | 0.9770 / 0.9790 | -0.0020 holds | 9,139 / 0 fails | 0 |
+| `graph-a10` (not judged) | 1 | 0.9772 / 0.9799 | -0.0027 holds | 0.9800 / 0.9850 | -0.0050 holds | 8,523 / 0 fails | 0 |
+| `graph-a10` (not judged) | 2 | 0.9750 / 0.9800 | -0.0050 holds | 0.9720 / 0.9730 | -0.0010 holds | 6,836 / 2 fails | 0 |
+| `graph-a10` (not judged) | 3 | 0.9700 / 0.9793 | -0.0093 fails | 0.9730 / 0.9790 | -0.0060 holds | 8,469 / 0 fails | 0 |
+| `graph-a11` (not judged) | 1 | 0.9790 / 0.9799 | -0.0009 holds | 0.9830 / 0.9850 | -0.0020 holds | 9,204 / 0 fails | 0 |
+| `graph-a11` (not judged) | 2 | 0.9788 / 0.9800 | -0.0012 holds | 0.9770 / 0.9730 | +0.0040 holds | 9,213 / 2 fails | 0 |
+| `graph-a11` (not judged) | 3 | 0.9741 / 0.9793 | -0.0052 fails | 0.9810 / 0.9790 | +0.0020 holds | 9,101 / 0 fails | 0 |
+| `tier-m1-insert-low` | 1 | 0.9839 / 0.9869 | -0.0030 holds | 0.9860 / 0.9870 | -0.0010 holds | 7,954 / 0 fails | 0 |
+| `tier-m1-insert-low` | 2 | 0.9827 / 0.9865 | -0.0038 holds | 0.9750 / 0.9710 | +0.0040 holds | 7,905 / 0 fails | 0 |
+| `tier-m1-insert-low` | 3 | 0.9811 / 0.9850 | -0.0039 holds | 0.9800 / 0.9830 | -0.0030 holds | 8,105 / 0 fails | 0 |
+| `tier-m1-insert-fallen` | 1 | 0.9836 / 0.9869 | -0.0033 holds | 0.9870 / 0.9870 | +0.0000 holds | 7,954 / 0 fails | 0 |
+| `tier-m1-insert-fallen` | 2 | 0.9824 / 0.9865 | -0.0041 holds | 0.9760 / 0.9710 | +0.0050 holds | 8,391 / 0 fails | 0 |
+| `tier-m1-insert-fallen` | 3 | 0.9810 / 0.9850 | -0.0040 holds | 0.9800 / 0.9830 | -0.0030 holds | 8,105 / 0 fails | 0 |
+| `tier-m1-insert-a12` | 1 | 0.9844 / 0.9869 | -0.0025 holds | 0.9860 / 0.9870 | -0.0010 holds | 8,265 / 0 fails | 0 |
+| `tier-m1-insert-a12` | 2 | 0.9840 / 0.9865 | -0.0025 holds | 0.9790 / 0.9710 | +0.0080 holds | 8,656 / 0 fails | 0 |
+| `tier-m1-insert-a12` | 3 | 0.9817 / 0.9850 | -0.0033 holds | 0.9810 / 0.9830 | -0.0020 holds | 9,000 / 0 fails | 0 |
+| `tier-m1-insert-a12-low` | 1 | 0.9843 / 0.9869 | -0.0026 holds | 0.9860 / 0.9870 | -0.0010 holds | 8,265 / 0 fails | 0 |
+| `tier-m1-insert-a12-low` | 2 | 0.9840 / 0.9865 | -0.0025 holds | 0.9790 / 0.9710 | +0.0080 holds | 8,656 / 0 fails | 0 |
+| `tier-m1-insert-a12-low` | 3 | 0.9817 / 0.9850 | -0.0033 holds | 0.9810 / 0.9830 | -0.0020 holds | 9,000 / 0 fails | 0 |
+| `tier-m1-insert-a12-fallen` | 1 | 0.9843 / 0.9869 | -0.0026 holds | 0.9860 / 0.9870 | -0.0010 holds | 8,265 / 0 fails | 0 |
+| `tier-m1-insert-a12-fallen` | 2 | 0.9840 / 0.9865 | -0.0025 holds | 0.9790 / 0.9710 | +0.0080 holds | 8,656 / 0 fails | 0 |
+| `tier-m1-insert-a12-fallen` | 3 | 0.9817 / 0.9850 | -0.0033 holds | 0.9810 / 0.9830 | -0.0020 holds | 9,000 / 0 fails | 0 |
+| `tier-m1-insert` (not judged) | 1 | 0.9836 / 0.9869 | -0.0033 holds | 0.9860 / 0.9870 | -0.0010 holds | 7,954 / 0 fails | 0 |
+| `tier-m1-insert` (not judged) | 2 | 0.9824 / 0.9865 | -0.0041 holds | 0.9760 / 0.9710 | +0.0050 holds | 8,391 / 0 fails | 0 |
+| `tier-m1-insert` (not judged) | 3 | 0.9810 / 0.9850 | -0.0040 holds | 0.9800 / 0.9830 | -0.0030 holds | 8,105 / 0 fails | 0 |
+
+## S17, verdicts
+
+| Arm | Mean recall held (seeds) | Final recall held | Unreached held | Verdict |
+|---|---|---|---|---|
+| `graph-a10-low` | 1 of 3 | 3 of 3 | 0 of 3 | failed |
+| `graph-a10-fallen` | 1 of 3 | 3 of 3 | 0 of 3 | failed |
+| `graph-a12` | 2 of 3 | 3 of 3 | 0 of 3 | failed |
+| `graph-a12-low` | 2 of 3 | 3 of 3 | 0 of 3 | failed |
+| `graph-a12-fallen` | 2 of 3 | 3 of 3 | 0 of 3 | failed |
+| `tier-m1-insert-low` | 3 of 3 | 3 of 3 | 0 of 3 | failed |
+| `tier-m1-insert-fallen` | 3 of 3 | 3 of 3 | 0 of 3 | failed |
+| `tier-m1-insert-a12` | 3 of 3 | 3 of 3 | 0 of 3 | failed |
+| `tier-m1-insert-a12-low` | 3 of 3 | 3 of 3 | 0 of 3 | failed |
+| `tier-m1-insert-a12-fallen` | 3 of 3 | 3 of 3 | 0 of 3 | failed |
+
+## S5
+
+| Seed | `graph-a10-low` | `graph-a10` | Difference (needs +0.005 or more) | `distancesPerRowWritten` ratio (at most 1.25) |
+|---|---|---|---|---|
+| 1 | 0.9771 | 0.9772 | -0.0001 fails | 1.041 holds |
+| 2 | 0.9738 | 0.9750 | -0.0012 fails | 1.057 holds |
+| 3 | 0.9704 | 0.9700 | +0.0004 fails | 1.084 holds |
+
+S5 failed.
+
+## Work, degrees, and links between clusters (no bar)
+
+Means over the seeds. Ratios are against the control of the same run. Degrees and shares are means over checkpoints 1 to 15; the last column is checkpoint 15. The smallest and largest value over the seeds follow a mean in brackets where they matter.
+
+| Arm | `recallChurnMean` minus control | `distancesPerSearch` ratio | `distancesPerRowWritten` ratio | Out-degree, mean | Out-degree, 10th percentile | Share below `M` | Live rows listed by none | Cross-cluster share, checkpoint 15 |
+|---|---|---|---|---|---|---|---|---|
+| `rebuild` | +0.0000 (+0.0000 to +0.0000) | 1.000 (1.000 to 1.000) | 1.000 (1.000 to 1.000) | 21.40 | 10.2 | 0.2389 | 0.0 | 0.0148 (0.0142 to 0.0153) |
+| `graph-a10` | -0.0057 (-0.0093 to -0.0027) | 1.090 (1.087 to 1.096) | 2.822 (2.706 to 2.942) | 23.28 | 13.6 | 0.1393 | 49.0 | 0.0004 (0.0001 to 0.0008) |
+| `graph-a10-low` | -0.0060 (-0.0089 to -0.0028) | 1.096 (1.092 to 1.102) | 2.991 (2.933 to 3.061) | 23.37 | 14.0 | 0.1338 | 38.3 | 0.0004 (0.0002 to 0.0007) |
+| `graph-a10-fallen` | -0.0060 (-0.0094 to -0.0027) | 1.090 (1.087 to 1.096) | 2.803 (2.707 to 2.943) | 23.28 | 13.6 | 0.1394 | 47.2 | 0.0004 (0.0001 to 0.0008) |
+| `graph-a11` | -0.0024 (-0.0052 to -0.0009) | 1.142 (1.137 to 1.149) | 6.586 (6.508 to 6.674) | 24.39 | 16.3 | 0.0550 | 19.3 | 0.0001 (0.0000 to 0.0004) |
+| `graph-a12` | -0.0036 (-0.0060 to -0.0016) | 1.134 (1.129 to 1.140) | 7.158 (6.992 to 7.246) | 24.38 | 16.2 | 0.0552 | 30.6 | 0.0001 (0.0000 to 0.0003) |
+| `graph-a12-low` | -0.0036 (-0.0060 to -0.0016) | 1.134 (1.129 to 1.140) | 7.161 (7.024 to 7.246) | 24.38 | 16.2 | 0.0552 | 30.4 | 0.0001 (0.0000 to 0.0003) |
+| `graph-a12-fallen` | -0.0036 (-0.0060 to -0.0016) | 1.134 (1.129 to 1.140) | 7.158 (6.992 to 7.246) | 24.38 | 16.2 | 0.0552 | 30.6 | 0.0001 (0.0000 to 0.0003) |
+
+| Arm | `recallChurnMean` minus control | `distancesPerSearch` ratio | `distancesPerRowWritten` ratio | Out-degree, mean | Out-degree, 10th percentile | Share below `M` | Live rows listed by none | Cross-cluster share, checkpoint 15 |
+|---|---|---|---|---|---|---|---|---|
+| `tier-m1` | +0.0000 (+0.0000 to +0.0000) | 1.000 (1.000 to 1.000) | 1.000 (1.000 to 1.000) | 18.94 | 8.9 | 0.3531 | 3.3 | 0.0121 (0.0116 to 0.0130) |
+| `tier-m1-insert` | -0.0038 (-0.0041 to -0.0033) | 0.972 (0.971 to 0.973) | 0.671 (0.655 to 0.702) | 25.33 | 14.9 | 0.1133 | 40.5 | 0.0004 (0.0002 to 0.0006) |
+| `tier-m1-insert-low` | -0.0036 (-0.0039 to -0.0030) | 0.978 (0.977 to 0.979) | 0.709 (0.696 to 0.722) | 25.54 | 15.6 | 0.0991 | 25.2 | 0.0003 (0.0001 to 0.0005) |
+| `tier-m1-insert-fallen` | -0.0038 (-0.0041 to -0.0033) | 0.972 (0.971 to 0.973) | 0.667 (0.644 to 0.701) | 25.33 | 14.9 | 0.1133 | 38.5 | 0.0004 (0.0002 to 0.0006) |
+| `tier-m1-insert-a12` | -0.0028 (-0.0033 to -0.0025) | 0.991 (0.990 to 0.992) | 1.675 (1.639 to 1.694) | 26.22 | 17.0 | 0.0472 | 20.3 | 0.0001 (0.0000 to 0.0001) |
+| `tier-m1-insert-a12-low` | -0.0028 (-0.0033 to -0.0025) | 0.991 (0.990 to 0.992) | 1.677 (1.646 to 1.694) | 26.22 | 17.0 | 0.0472 | 20.3 | 0.0001 (0.0000 to 0.0001) |
+| `tier-m1-insert-a12-fallen` | -0.0028 (-0.0033 to -0.0025) | 0.991 (0.990 to 0.992) | 1.674 (1.639 to 1.694) | 26.22 | 17.0 | 0.0472 | 20.2 | 0.0001 (0.0000 to 0.0001) |
+
+## Counts per seed
+
+| Arm | Seed | `distancesPerSearch` | `distancesPerRowWritten` | Rows repaired | Entries added |
+|---|---|---|---|---|---|
+| `rebuild` | 1 | 1110.3 | 2411.4 | - | - |
+| `rebuild` | 2 | 1115.9 | 2427.4 | - | - |
+| `rebuild` | 3 | 1114.6 | 2418.4 | - | - |
+| `graph-a10` | 1 | 1216.6 | 7093.7 | - | - |
+| `graph-a10` | 2 | 1214.2 | 6843.1 | - | - |
+| `graph-a10` | 3 | 1211.5 | 6544.4 | - | - |
+| `graph-a10-low` | 1 | 1223.4 | 7381.1 | 19621 | 33467 |
+| `graph-a10-low` | 2 | 1220.8 | 7230.1 | 19524 | 33127 |
+| `graph-a10-low` | 3 | 1216.6 | 7093.4 | 19984 | 33776 |
+| `graph-a10-fallen` | 1 | 1216.6 | 7096.2 | 65 | 101 |
+| `graph-a10-fallen` | 2 | 1214.8 | 6698.6 | 96 | 138 |
+| `graph-a10-fallen` | 3 | 1211.5 | 6547.2 | 69 | 85 |
+| `graph-a11` | 1 | 1275.3 | 15692.5 | - | - |
+| `graph-a11` | 2 | 1272.2 | 16199.3 | - | - |
+| `graph-a11` | 3 | 1267.4 | 15908.9 | - | - |
+| `graph-a12` | 1 | 1266.1 | 17448.8 | - | - |
+| `graph-a12` | 2 | 1264.9 | 16972.3 | - | - |
+| `graph-a12` | 3 | 1258.3 | 17523.4 | - | - |
+| `graph-a12-low` | 1 | 1266.2 | 17395.8 | 4 | 58 |
+| `graph-a12-low` | 2 | 1264.6 | 17048.9 | 15 | 157 |
+| `graph-a12-low` | 3 | 1258.3 | 17523.8 | 1 | 10 |
+| `graph-a12-fallen` | 1 | 1266.1 | 17448.8 | 0 | 0 |
+| `graph-a12-fallen` | 2 | 1264.9 | 16972.7 | 0 | 0 |
+| `graph-a12-fallen` | 3 | 1258.3 | 17523.5 | 0 | 0 |
+| `tier-m1` | 1 | 2159.3 | 12499.3 | - | - |
+| `tier-m1` | 2 | 2121.5 | 12533.7 | - | - |
+| `tier-m1` | 3 | 2143.3 | 12507.5 | - | - |
+| `tier-m1-insert` | 1 | 2101.5 | 8189.2 | - | - |
+| `tier-m1-insert` | 2 | 2060.9 | 8798.8 | - | - |
+| `tier-m1-insert` | 3 | 2081.7 | 8201.0 | - | - |
+| `tier-m1-insert-low` | 1 | 2113.0 | 8700.8 | 30298 | 50628 |
+| `tier-m1-insert-low` | 2 | 2073.4 | 9047.5 | 30350 | 50999 |
+| `tier-m1-insert-low` | 3 | 2093.7 | 8856.5 | 30545 | 51266 |
+| `tier-m1-insert-fallen` | 1 | 2101.7 | 8043.4 | 89 | 178 |
+| `tier-m1-insert-fallen` | 2 | 2060.9 | 8782.1 | 94 | 115 |
+| `tier-m1-insert-fallen` | 3 | 2081.7 | 8200.6 | 83 | 112 |
+| `tier-m1-insert-a12` | 1 | 2141.2 | 20489.1 | - | - |
+| `tier-m1-insert-a12` | 2 | 2101.3 | 21237.0 | - | - |
+| `tier-m1-insert-a12` | 3 | 2122.0 | 21138.7 | - | - |
+| `tier-m1-insert-a12-low` | 1 | 2141.2 | 20575.4 | 14 | 137 |
+| `tier-m1-insert-a12-low` | 2 | 2101.3 | 21237.9 | 4 | 30 |
+| `tier-m1-insert-a12-low` | 3 | 2122.0 | 21139.1 | 3 | 44 |
+| `tier-m1-insert-a12-fallen` | 1 | 2141.2 | 20482.6 | 5 | 35 |
+| `tier-m1-insert-a12-fallen` | 2 | 2101.3 | 21237.3 | 3 | 15 |
+| `tier-m1-insert-a12-fallen` | 3 | 2122.0 | 21138.7 | 0 | 0 |
+
+## Out-degrees at checkpoints 0, 5, 10, and 15 (seed means: share below `M`, unreached rows)
+
+| Arm | 0 | 5 | 10 | 15 |
+|---|---|---|---|---|
+| `rebuild` | 0.2176, 0 | 0.2369, 0 | 0.2396, 0 | 0.2382, 0 |
+| `graph-a10` | 0.2176, 0 | 0.1400, 3,364 | 0.1421, 1,922 | 0.1318, 5,108 |
+| `graph-a10-low` | 0.2176, 0 | 0.1342, 5,888 | 0.1362, 785 | 0.1267, 6,193 |
+| `graph-a10-fallen` | 0.2176, 0 | 0.1400, 3,364 | 0.1420, 1,155 | 0.1318, 5,108 |
+| `graph-a11` | 0.0001, 0 | 0.0549, 3,560 | 0.0560, 6,637 | 0.0485, 8,685 |
+| `graph-a12` | 0.0000, 0 | 0.0549, 5,623 | 0.0555, 7,360 | 0.0478, 8,685 |
+| `graph-a12-low` | 0.0000, 0 | 0.0549, 7,040 | 0.0555, 7,917 | 0.0478, 8,685 |
+| `graph-a12-fallen` | 0.0000, 0 | 0.0549, 5,623 | 0.0555, 7,360 | 0.0478, 8,685 |
+| `tier-m1` | 0.2176, 0 | 0.2570, 0 | 0.2844, 0 | 0.3107, 0 |
+| `tier-m1-insert` | 0.2176, 0 | 0.0878, 3,618 | 0.0943, 4,104 | 0.0972, 5,864 |
+| `tier-m1-insert-low` | 0.2176, 0 | 0.0714, 824 | 0.0787, 5,333 | 0.0828, 5,864 |
+| `tier-m1-insert-fallen` | 0.2176, 0 | 0.0878, 3,618 | 0.0943, 4,187 | 0.0971, 5,864 |
+| `tier-m1-insert-a12` | 0.0000, 0 | 0.0075, 8,181 | 0.0162, 5,896 | 0.0288, 7,886 |
+| `tier-m1-insert-a12-low` | 0.0000, 0 | 0.0075, 8,181 | 0.0162, 6,174 | 0.0288, 7,886 |
+| `tier-m1-insert-a12-fallen` | 0.0000, 0 | 0.0075, 8,181 | 0.0162, 5,896 | 0.0288, 7,886 |
+

@@ -593,6 +593,18 @@ jobs:
           test "$(wc -l < "$d")" -eq 229
           grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/deleted/result.txt
           awk -F'\t' 'NR > 1 && $9 + 0 <= 0 { bad = 1 } NR > 1 && $7 == "scanfirst" && ($11 != "1.0000" || $8 != "1.0000") { bad = 1 } END { exit bad }' "$d"
+          # the filter range screen (idea S19) at a smoke size on generated vectors: a header and 3 filters x 11 shares x 3 arms with the
+          # counting copy, then a timed run with the library as it ships (a header and 3 filters x 2 shares x 2 arms; no figure is judged)
+          timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterRange \
+            --rows 8000 --dim 32 --queries 10 --out target/filtered-walk/range
+          g=target/filtered-walk/range/filter.tsv
+          test "$(wc -l < "$g")" -eq 100
+          grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/range/result.txt
+          awk -F'\t' 'NR > 1 && $11 + 0 <= 0 { bad = 1 } NR > 1 && $9 == "scanfirst" && ($14 != "1.0000" || $10 != "1.0000") { bad = 1 } END { exit bad }' "$g"
+          timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterRange \
+            --rows 8000 --dim 32 --queries 10 --shares 0.5,0.01 --arms walk,scanfirst --passes 1 --out target/filtered-walk/range-timed
+          test "$(wc -l < target/filtered-walk/range-timed/timed.tsv)" -eq 13
+          grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/range-timed/result.txt
           code=0
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterScreen \
             --rows 12000 --dim 32 --queries 1 --out target/filtered-walk/uncounted > target/filtered-walk/uncounted.log 2>&1 || code=$?

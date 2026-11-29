@@ -106,6 +106,12 @@ final class RealData {
         return readRows(dir.resolve(VECTORS), count);
     }
 
+    /** the first {@code rows} vectors of the index */
+    float[][] readVectors(int rows) throws IOException {
+        if (rows > count) throw new IllegalArgumentException(rows + " rows asked, the file holds " + count);
+        return readRows(dir.resolve(VECTORS), rows);
+    }
+
     /** the first {@code nq} queries */
     float[][] readQueries(int nq) throws IOException {
         if (nq > queries) throw new IllegalArgumentException(nq + " queries asked, the file holds " + queries);

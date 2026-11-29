@@ -1,0 +1,55 @@
+FILTER-RANGE format=1
+RUN started=2026-11-29T18:22:59.106566327Z commit=b424063aa8a4decf1eaf9233081592beac9573a3 jdk=25.0.5+8-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {seed=1, data=~/build-scratch/tv12/data/dbpedia, rows=10000, dim=0, clusters=8, queries=200, shares=0.5,0.3,0.2,0.1,0.05,0.02,0.01,0.001, kinds=random,positive,negative, arms=walk,scanfirst, passes=3, graph=~/build-scratch/tv12/graphs/dbpedia1536-10000.tvg, build-only=false, out=~/build-scratch/tv12/timed/r3/dbpedia1536-10000} k=10 ef=100
+DATASET path=~/build-scratch/tv12/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10
+CLUSTERS sizes=[1895, 886, 977, 2185, 1338, 837, 925, 957]
+GRAPH data=dbpedia-1536 metric=COSINE rows=10000 dim=1536 M=16 efConstruction=200 alpha=1.0 sq8=false layer0Edges=256525 bytesHeld=62803616
+TIMED 1 dbpedia-1536 10000 1536 random 0.5 5000 walk 0.9985 1484.3 1482.5 1771.7 476.7 0.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.5 5000 scanfirst 1.0000 2533.8 2540.9 2611.9 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.3 3000 walk 0.9980 2144.0 2140.7 2623.9 741.6 0.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.3 3000 scanfirst 1.0000 1650.3 1683.3 1832.9 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.2 2000 walk 0.9985 2744.5 3003.3 4135.5 3792.7 0.2750
+TIMED 1 dbpedia-1536 10000 1536 random 0.2 2000 scanfirst 1.0000 1127.3 1138.3 1232.6 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.1 1000 walk 1.0000 3560.3 3562.1 3672.1 11818.5 0.9950
+TIMED 1 dbpedia-1536 10000 1536 random 0.1 1000 scanfirst 1.0000 604.9 606.7 630.3 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.05 500 walk 1.0000 3317.6 3325.0 3432.0 13206.3 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.05 500 scanfirst 1.0000 330.1 331.7 351.7 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.02 200 walk 1.0000 3173.4 3177.4 3294.9 14991.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.02 200 scanfirst 1.0000 162.0 162.9 178.2 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.01 100 walk 1.0000 3119.0 3128.3 3245.6 15005.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.01 100 scanfirst 1.0000 105.7 106.7 121.0 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.001 10 walk 1.0000 3067.1 3087.2 3227.1 15005.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 random 0.001 10 scanfirst 1.0000 49.1 49.6 61.8 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.5 5000 walk 0.9950 925.1 943.9 1220.1 288.9 0.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.5 5000 scanfirst 1.0000 2529.5 2533.5 2603.5 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.3 3000 walk 0.9985 979.6 1050.6 1560.0 324.2 0.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.3 3000 scanfirst 1.0000 1620.8 1598.8 1680.3 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.2 2000 walk 0.9995 1116.9 1224.0 1976.4 380.8 0.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.2 2000 scanfirst 1.0000 1122.1 1095.7 1173.3 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.1 1000 walk 1.0000 1705.5 1850.1 3463.6 1473.4 0.0850
+TIMED 1 dbpedia-1536 10000 1536 positive 0.1 1000 scanfirst 1.0000 606.1 592.4 644.5 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.05 500 walk 1.0000 2898.7 2736.1 3338.2 5841.8 0.4650
+TIMED 1 dbpedia-1536 10000 1536 positive 0.05 500 scanfirst 1.0000 331.3 330.7 359.1 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.02 200 walk 1.0000 3134.5 3140.4 3284.0 12714.9 0.9800
+TIMED 1 dbpedia-1536 10000 1536 positive 0.02 200 scanfirst 1.0000 162.6 163.2 177.9 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.01 100 walk 1.0000 3102.5 3109.2 3229.5 15004.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.01 100 scanfirst 1.0000 102.7 103.5 116.3 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.001 10 walk 1.0000 3058.9 3065.1 3168.4 15005.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 positive 0.001 10 scanfirst 1.0000 48.8 49.5 61.9 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.5 5000 walk 1.0000 5452.5 5022.0 5631.7 9989.5 0.8350
+TIMED 1 dbpedia-1536 10000 1536 negative 0.5 5000 scanfirst 1.0000 2515.5 2521.3 2595.2 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.3 3000 walk 1.0000 4597.2 4605.9 4759.9 12447.2 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.3 3000 scanfirst 1.0000 1601.5 1588.2 1666.2 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.2 2000 walk 1.0000 4115.7 4123.4 4261.2 13124.4 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.2 2000 scanfirst 1.0000 1112.4 1081.6 1176.3 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.1 1000 walk 1.0000 3597.3 3608.6 3741.2 14131.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.1 1000 scanfirst 1.0000 592.1 581.4 637.5 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.05 500 walk 1.0000 3328.8 3335.9 3439.7 14833.3 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.05 500 scanfirst 1.0000 323.2 322.0 354.8 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.02 200 walk 1.0000 3152.3 3157.6 3258.2 15005.5 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.02 200 scanfirst 1.0000 159.2 159.5 175.8 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.01 100 walk 1.0000 3101.6 3108.9 3208.9 15005.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.01 100 scanfirst 1.0000 106.1 108.0 124.2 10256.0 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.001 10 walk 1.0000 3047.2 3051.4 3152.1 15005.6 1.0000
+TIMED 1 dbpedia-1536 10000 1536 negative 0.001 10 scanfirst 1.0000 48.7 49.4 61.5 10256.0 1.0000
+SUMMARY status=OK failures=0

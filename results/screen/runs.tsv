@@ -60,3 +60,4 @@ run	workflow	commit	kept_by	date	artifacts
 46279017547	screen.yml	345286c2417f1a564cd546a570368a92bdea765d	-	2026-11-29	lost-ways-results-seed-1,lost-ways-results-seed-2,lost-ways-results-seed-3
 46281192590	screen.yml	bd163b6fc0b9744f1eded9da3c71623ec768fcdb	-	2026-11-29	filter-churn-results-seed-1,filter-churn-results-seed-2,filter-churn-results-seed-3
 46281245213	screen.yml	8c0eee602c9506d3081f1e06bf9423dd7a9c486b	-	2026-11-29	filter-churn-results-seed-1,filter-churn-results-seed-2,filter-churn-results-seed-3
+46287299837	screen.yml	b424063aa8a4decf1eaf9233081592beac9573a3	#233	2026-11-29	filtered-range-results-dbpedia1536-seed-1,filtered-range-results-dbpedia1536-seed-2,filtered-range-results-dbpedia1536-seed-3,filtered-range-results-dbpedia768-seed-1,filtered-range-results-dbpedia768-seed-2,filtered-range-results-dbpedia768-seed-3,filtered-range-results-sift128-seed-1,filtered-range-results-sift128-seed-2,filtered-range-results-sift128-seed-3

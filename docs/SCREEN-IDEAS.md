@@ -92,6 +92,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S16 | The filter-aware walks of [S7 and S8](#s7-and-s8-results) against the walk of [S15](#s15-results), on a segment with and without hidden rows, with the beam of the walk and with twice that beam, arms `acorn`, `navix`, `acorn-wide`, and `navix-wide`; [#162](https://github.com/humemai/tiervec/issues/162) | Since S15 the shipped walk is followed by a scan whenever it passes its budget, so a filter-aware walk that ends within the budget saves both. A beam of twice the size may close the gap in recall that failed S7 and S8. In a segment with hidden rows, these walks compute no distance for a hidden row | The three bars of the [deleted filter screen](#the-deleted-filter-screen), with each of the seeds 1, 2, and 3 | failed with every seed: each arm missed the recall bar, in 16 (`acorn`), 27 (`navix`), 15 (`acorn-wide`), 10 (`navix-wide`) of the 76 cells of the two sizes (a cell counts when any seed misses it); `acorn` and `navix` held the cost bar and the wide arms missed it; `navix` and `navix-wide` also missed the gain bar in one cell ([results](#s16-results)) |
 | S17 | The [long churn](#the-long-churn) with `alpha` and a [repair of low-degree rows](#the-low-degree-repair) together, the arms that the acceptance test of [#161](https://github.com/humemai/tiervec/issues/161) names, with two triggers of the repair: every row below `M` ([S5](#ideas)), and only the rows that lost a neighbor, as [Lucene](https://github.com/apache/lucene/pull/16559) does | A graph that gets edges back keeps the recall of a rebuild. It is not expected to keep every row reached, because the repair looks for rows near a row, and what the long churn loses are the [links between clusters](#why-rows-lose-all-ways-in) | The bar of S6 for each repaired arm and each arm at `alpha` 1.2 on its own, with each of the seeds 1, 2, and 3 ([the arms](#the-low-degree-repair)) | failed: each of the 10 judged arms missed the bound on unreached rows with every seed (6,836 to 9,213 rows at the worst checkpoint); all 5 judged graph arms also missed the mean-recall bound with at least one seed, and the 5 judged tier arms held both recall bounds ([results](#s5-and-s17-results)); not merged |
 | S18 | Queries of one cluster filtered to the rows of another, over the [long churn](#the-long-churn), live graph against rebuild; measurement only, no change of the library ([proposal](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123)); [#161](https://github.com/humemai/tiervec/issues/161) | The rows that the live graph cannot reach matter to searches that start elsewhere, and a filtered walk that runs out of rows does not fall back to the scan | At every seed and checkpoint, recall@10 of `graph-a10` is at least that of `rebuild` minus 0.01, and no search of `graph-a10` returns fewer than 10 hits while 10 allowed rows are live ([the rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7258486522)) | failed with every seed: the largest recall@10 gap below `rebuild` was 0.6886 to 0.8791 by seed (the bound was missed at 14 of 16 checkpoints), and 5,513 to 6,705 of 21,700 searches returned fewer than 10 hits ([results](#s18-results)); the short answers were a bug ([#220](https://github.com/humemai/tiervec/issues/220)) |
+| S19 | Filtered search over a range of allowed shares on real embeddings of 128, 768, and 1536 dimensions: which plan answers, with what recall and work; measurement only, no change of the library; [#12](https://github.com/humemai/tiervec/issues/12) | Where the shipped walk always ends in a scan, its work is thrown away, and a scan from the start returns the same hits | [The filter range screen](#the-filter-range-screen) | the walk met its recall bound (lowest 0.9868); candidate shares went to timed runs; no change of the library ([results](#s19-results)) |
 
 ### The long churn
 
@@ -322,6 +323,18 @@ A hit that is hidden or not allowed fails the run.
 3. Gain: at 100,000 rows, in each of the three states, with the random filter at the share 0.1 and at the share 0.01, `distancesPerQuery` of the arm is at most 0.7 times the smaller of those of `walk` and `scanfirst`.
 
 An arm passes when all three hold. `filterCallsPerQuery`, `scanRate`, the rows, and the list entries have no bar: what they cost depends on the predicate and the machine, which a timed run has to weigh. A pass only sends the arm to the timed comparison of [#162](https://github.com/humemai/tiervec/issues/162), under rules written there before it, and no default, threshold, or API changes.
+
+## The filter range screen
+
+These rules of S19 were written on 2026-11-30, before any run on the data of this screen. The program is `src/bench/java/ai/humem/tiervec/FilterRange.java`, run with `-f program=filtered-range`. It times nothing here. Timed runs of the same program have their own rules on [#12](https://github.com/humemai/tiervec/issues/12), posted before the first of them.
+
+- Data: `sift128`, the first rows of `sift-128-euclidean.hdf5` of ann-benchmarks (L2). `dbpedia1536`, the first three shards of [the DBpedia set](BENCHMARKS.md#real-data) at the revision pinned in `screen.yml`, 100,000 rows and 1,000 held-out queries (cosine). `dbpedia768`, the first 768 coordinates of the same rows, scaled to length 1 again.
+- One sealed graph with the default build parameters, 10,000 and 100,000 rows, the sizes of a segment. `k` 10, `ef` 100, 500 queries, seeds 1, 2, and 3.
+- Filters: random, positive, and negative. A positive filter allows whole clusters, the most similar to the query first; a negative one the least similar first. The 8 clusters come from 5 rounds of k-means that start from rows drawn with the seed. Shares: 0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.002, and 0.001.
+- Arms: `walk`, the shipped search with a plain predicate and `filterScanBelow` 0; `scanfirst`, the same with `filterScanBelow` 1; `hint`, the shipped search with a `SizedIdFilter` that states the true count.
+- Reported per cell: recall@10 against a brute force scan of the allowed rows, distance computations per search, those computed outside the final scan, filter calls, the share of searches that a scan answered, and short answers.
+- Recall bound of the walk, which [#12](https://github.com/humemai/tiervec/issues/12) asks to write before its study: recall@10 of `walk` is at least 0.95 in every cell with every seed. The result says whether it holds.
+- Candidate for a fast path: for one data set and size, a share `T` such that at every share at or below `T`, with every kind of filter and every seed, `scanfirst` computes no more distances than `walk` and its recall@10 is at least that of `walk` minus 0.001. A candidate only goes to the timed runs. A threshold changes which hits a search can return, so this screen changes none.
 
 ## Results
 
@@ -1209,3 +1222,27 @@ The cells of the first table say with how many of the three seeds a condition ho
 - On `a10k`, every challenger missed the recall bound with every seed, 0.0058 to 0.0342 below `tier`, and computed 0.225 to 0.395 times the distances per search. Only `jvector-a10` computed fewer distances per written row than `tier` (0.950 to 0.960 times); the others computed 1.654 to 4.225 times as many.
 
 This does not show that segments are better. Every challenger computed fewer distances per search than `tier` on both shapes, and the rule does not rank a trade between columns. A distance computation is not a time, and the arms ran at fixed settings, not at matched recall.
+
+### S19 results
+
+The counting run is [46287299837](https://github.com/humemai/tiervec/actions/runs/46287299837) on `b424063`, nine jobs (three data sets, seeds 1, 2, and 3), all green, with no hit that a filter rejects and no short answer. Its files are in [`results/screen/46287299837`](../results/screen/46287299837). The timed runs are 18 runs on one laptop on 2026-11-30 under [the rules posted before them](https://github.com/humemai/tiervec/issues/12#issuecomment-7259373683), none of them invalid. All tables are in [`results/12/analysis.txt`](../results/12/analysis.txt), which [`results/12/analyze.py`](../results/12/analyze.py) writes.
+
+- The walk met the recall bound written before the study: recall@10 was at least 0.9868 in all 198 cells with every seed (bound 0.95).
+- Where the walk ends in a scan for every search, it first computes 5,056 to 5,100 distances (its budget) and throws them away.
+- At shares up to 0.02, scanning from the start had a p50 2.4 to 62.7 times lower than the shipped search, in every data set, size, and kind of filter.
+- Scanning first at every share is wrong: in the worst cell it was 19.5 times slower than the walk (dbpedia-1536, 100,000 rows, positive filter, share 0.5).
+- A filter with a count of at most `ef` led to a scan alone in all 135 cells and seeds that have such a count.
+
+The table below was added to the analysis after the runs, as a summary of the registered measures. T0 is the smallest candidate share of the six.
+
+| Data | Rows | Candidate T, all filters | Candidate T, random only | Walk p50 over scan first p50 at shares up to T0 | Lowest share of walks that end in a scan there | Smallest break-even cost of one filter call |
+|---|---|---|---|---|---|---|
+| sift-128 | 10,000 | 0.1 | 0.3 | 9.0 to 25.8 | 0.00 | 38 ns |
+| sift-128 | 100,000 | 0.02 | 0.1 | 2.4 to 4.7 | 0.73 | 32 ns |
+| dbpedia-768 | 10,000 | 0.2 | 0.3 | 17.5 to 41.9 | 0.99 | none (scan first asks no more often) |
+| dbpedia-768 | 100,000 | 0.05 | 0.2 | 2.9 to 8.3 | 0.93 | 395 ns |
+| dbpedia-1536 | 10,000 | 0.2 | 0.3 | 19.3 to 62.7 | 0.98 | none (scan first asks no more often) |
+| dbpedia-1536 | 100,000 | 0.05 | 0.2 | 3.1 to 10.8 | 0.97 | 7,223 ns |
+
+Scan first asks the filter about every row. In the least favorable cell up to 0.02 it stays ahead only while one filter call costs less than about 32 ns. The timed arm scans at every share (`filterScanBelow` 1). A threshold such as 0.02 decides from a sample of 256 rows and was not timed itself. These runs use one sealed graph of at most 100,000 vectors, not a tier, and a filter that is a lookup in an array. No default, threshold, or API changes.
+

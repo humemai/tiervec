@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""The index of results/screen/: one folder for each GitHub Actions run that a file of this repository cites.
+
+From the root of the repository:
+
+    uv run --no-project python results/screen/index.py --fetch   # ask GitHub (gh) about runs that runs.tsv does not have yet
+    uv run --no-project python results/screen/index.py           # write index.md from runs.tsv and the result files
+    uv run --no-project python results/screen/index.py --check   # fail when a cited run is missing, or index.md is out of date
+
+What a run belongs to, and why a run has no files, is written by hand below. Everything else comes from runs.tsv and the result files.
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+RUNS = HERE / "runs.tsv"
+INDEX = HERE / "index.md"
+COLUMNS = ("run", "workflow", "commit", "kept_by", "date", "artifacts")
+REPO = "humemai/tiervec"
+
+BELONGS = {
+    "42411834063": "Run time quoted in `.github/workflows/native-image.yml`",
+    "42412345737": "Run time quoted in `.github/workflows/slow-tests.yml`",
+    "43133522549": "First runs of the benchmark smoke (BENCHMARKS.md)",
+    "43165203453": "A failure described in `VKernFixedOrderTest`",
+    "46011877820": "The mapped-rows reader, #156 (BENCHMARKS.md); not a screen",
+    "46041361120": "The data of the screen: the first run",
+    "46042784692": "The data of the screen: step 1, dimensions",
+    "46042789843": "The data of the screen: step 1, dimensions",
+    "46042794754": "The data of the screen: step 1, dimensions",
+    "46042798887": "The data of the screen: step 1, dimensions",
+    "46042803864": "The data of the screen: step 1, dimensions",
+    "46045542559": "The data of the screen: step 2, clusters",
+    "46045546229": "The data of the screen: step 2, clusters",
+    "46045549908": "The data of the screen: step 2, clusters",
+    "46047276298": "S1 and S2",
+    "46047279946": "S1 and S2",
+    "46047284166": "S1 and S2",
+    "46047308966": "S3, chunks of 64 slots; not used for the bar",
+    "46048690710": "S3, chunks of 1,024 slots",
+    "46048694959": "S3, chunks of 64 slots",
+    "46123331066": "Why alpha 1.2 failed (S1)",
+    "46123693234": "S6, the long churn",
+    "46123694997": "S6, the long churn",
+    "46123696956": "S6, the long churn",
+    "46125658829": "A CI smoke quoted in AGENT-MEMORY-BENCHMARK.md",
+    "46125748729": "S4: the fast tests on the commit of its runs",
+    "46125751544": "S4",
+    "46125754168": "S4",
+    "46125756314": "S4",
+    "46134859212": "S9",
+    "46134861588": "S9",
+    "46134863884": "S9",
+    "46135128948": "S7 and S8, the filter screen",
+    "46135169572": "Segments against one graph (#160)",
+    "46135171683": "Segments against one graph (#160)",
+    "46135174329": "Segments against one graph (#160)",
+    "46204347973": "S10 and S11",
+    "46204350868": "S10 and S11",
+    "46204353550": "S10 and S11",
+    "46205112393": "Why rows lose all ways in: the connectivity trace (#161)",
+    "46206014338": "S12",
+    "46206016728": "S12",
+    "46206019117": "S12",
+}
+
+# runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
+NO_FILES = {
+    "42411834063": "no artifact; the time quoted from it is in its job log on GitHub only",
+    "42412345737": "no artifact; cited for a cancelled job",
+    "43133522549": "no artifact; the figures quoted from it are in its job log on GitHub only",
+    "43165203453": "no artifact; cited for a test failure",
+    "46125658829": "no artifact; the lines quoted from it are in its job log on GitHub only",
+    "46125748729": "no artifact; cited for tests that passed",
+}
+
+# commits that neither main nor a pull request holds
+PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch"}
+
+
+def cited() -> dict:
+    """{run id: files that cite it}, over the text files of the repository outside this folder and the vendored brand."""
+    names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "-co", "--exclude-standard"], check=True, capture_output=True,
+                           text=True).stdout.split("\0")
+    pattern = re.compile(r"actions/runs/(\d+)|(?<![\w.-])(\d{11})(?!\w|\.\d)")
+    found: dict = {}
+    for name in names:
+        if not name.endswith((".md", ".java", ".py", ".yml", ".yaml", ".sh", ".variants")):
+            continue
+        if name.startswith(("results/screen/", "docs/brand/")):
+            continue
+        for match in pattern.finditer((ROOT / name).read_text(encoding="utf-8")):
+            found.setdefault(match.group(1) or match.group(2), set()).add(name)
+    return found
+
+
+def load() -> dict:
+    if not RUNS.is_file():
+        return {}
+    lines = RUNS.read_text(encoding="utf-8").splitlines()
+    return {row[0]: dict(zip(COLUMNS, row)) for row in (line.split("\t") for line in lines[1:])}
+
+
+def gh(path: str):
+    return json.loads(subprocess.run(["gh", "api", path], check=True, capture_output=True, text=True).stdout)
+
+
+def fetch() -> None:
+    rows = load()
+    # a run with a folder counts too, and a line whose commit nothing held is asked about again
+    done = {run for run, row in rows.items() if row["kept_by"] != "-" or row["commit"] in PATCHES}
+    folders = {p.name for p in HERE.iterdir() if p.is_dir() and p.name.isdigit()}
+    for run in sorted((set(cited()) | folders | set(rows)) - done):
+        info = gh(f"repos/{REPO}/actions/runs/{run}")
+        commit = info["head_sha"]
+        if gh(f"repos/{REPO}/compare/main...{commit}")["status"] in ("behind", "identical"):
+            kept = "main"
+        else:
+            pulls = gh(f"repos/{REPO}/commits/{commit}/pulls")
+            kept = ",".join(f"#{p['number']}" for p in pulls) or "-"
+        artifacts = gh(f"repos/{REPO}/actions/runs/{run}/artifacts?per_page=100")["artifacts"]
+        names = ",".join(sorted(a["name"] for a in artifacts)) or "-"
+        rows[run] = dict(zip(COLUMNS, (run, info["path"].split("/")[-1], commit, kept, info["created_at"][:10], names)))
+    text = "".join("\t".join(rows[run][c] for c in COLUMNS) + "\n" for run in sorted(rows))
+    RUNS.write_text("\t".join(COLUMNS) + "\n" + text, encoding="utf-8")
+
+
+def read_run(row: dict, problems: list) -> dict:
+    """Seed, settings, and vector lanes from the result files of a run."""
+    seeds, lanes, settings = [], [], []
+    for artifact in row["artifacts"].split(","):
+        folder = HERE / row["run"] / artifact
+        files = sorted(folder.glob("result.txt")) or sorted(folder.glob("*.txt"))
+        if not files:
+            problems.append(f"{row['run']}: no result file in {artifact}/")
+            continue
+        text = files[0].read_text(encoding="utf-8")
+        head = [line for line in text.splitlines() if line.startswith(("RUN ", "OPTIONS ", "MAPPEDROWS-ENV "))]
+        joined = "\n".join(head)
+        for commit in re.findall(r"\bcommit=([0-9a-f]{40})", joined):
+            if commit != row["commit"]:
+                problems.append(f"{row['run']}: {artifact}/ is of commit {commit}, runs.tsv says {row['commit']}")
+        seeds += re.findall(r"\bseed=(\d+)", joined)[:1]
+        lanes += re.findall(r"\blanes=(\d+)", joined)[:1]
+        options = re.search(r"^OPTIONS \{(.*)\}", joined, re.M)
+        if options and "preset=" in options.group(1):
+            values = dict(item.split("=", 1) for item in options.group(1).split(", ") if "=" in item)
+            keys = ("shapes", "latent", "clusters", "turnover")
+            settings.append(" ".join(f"{k}={values[k]}" for k in keys if k in values))
+    return {"seed": ", ".join(seeds) or "-", "lanes": ", ".join(lanes) or "-", "settings": "; ".join(settings) or "-"}
+
+
+def build(problems: list) -> str:
+    rows, found = load(), cited()
+    for run, files in sorted(found.items()):
+        if run not in rows:
+            problems.append(f"{run}: cited in {', '.join(sorted(files))} and not in runs.tsv")
+    folders = {p.name for p in HERE.iterdir() if p.is_dir() and p.name.isdigit()}
+    for run in sorted(folders - set(rows)):
+        problems.append(f"{run}: a folder without a line in runs.tsv")
+    with_files, without = [], []
+    for run in sorted(rows):
+        row = rows[run]
+        if run not in BELONGS:
+            problems.append(f"{run}: index.py does not say what it belongs to")
+        belongs = BELONGS.get(run, "?")
+        link = f"[{run}](https://github.com/{REPO}/actions/runs/{run})"
+        commit = f"`{row['commit'][:10]}`"
+        if row["commit"] in PATCHES:
+            patch = PATCHES[row["commit"]]
+            if not (HERE / patch).is_file():
+                problems.append(f"{run}: {patch} is missing")
+            kept = f"[patch]({patch})"
+        else:
+            kept = row["kept_by"]
+            if kept == "-":
+                problems.append(f"{run}: commit {row['commit']} is held by neither main nor a pull request, and has no patch")
+        if row["artifacts"] == "-":
+            if run not in NO_FILES:
+                problems.append(f"{run}: no artifact, and index.py does not say why")
+            if run in folders:
+                problems.append(f"{run}: listed without artifact, but has a folder")
+            without.append(f"| {link} | {belongs} | `{row['workflow']}` | {commit} | {kept} | {NO_FILES.get(run, '?')} |")
+        else:
+            if run in NO_FILES:
+                problems.append(f"{run}: has artifacts, but is also listed as without files")
+            data = read_run(row, problems)
+            with_files.append(f"| {link} | {belongs} | [folder]({run}/) | {commit} | {kept} | {row['date']} | {data['seed']} | "
+                              f"{data['lanes']} | {data['settings']} |")
+    lines = [
+        "# Index of the cited runs",
+        "",
+        "Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.",
+        "",
+        f"## Runs with their result files here ({len(with_files)})",
+        "",
+        "`Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts "
+        "lists the seed and the vector lanes of each.",
+        "",
+        "| Run | Belongs to | Files | Commit | Held by | Date | Seed | Lanes | Settings of the screen |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *with_files,
+        "",
+        f"## Runs without result files ({len(without)})",
+        "",
+        "| Run | Belongs to | Workflow | Commit | Held by | Why there is no file |",
+        "|---|---|---|---|---|---|",
+        *without,
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "--fetch":
+        fetch()
+        return 0
+    if mode not in ("", "--check"):
+        print(__doc__)
+        return 2
+    problems: list = []
+    text = build(problems)
+    if mode == "--check" and (not INDEX.is_file() or INDEX.read_text(encoding="utf-8") != text):
+        problems.append("index.md is out of date: run index.py")
+    for problem in problems:
+        print(problem)
+    if problems:
+        return 1
+    if mode == "":
+        INDEX.write_text(text, encoding="utf-8")
+    found, rows = cited(), load()
+    copied = sum(1 for run in found if rows[run]["artifacts"] != "-")
+    print(f"{len(found)} cited runs: {copied} with their files here, {len(found) - copied} listed without; {len(rows)} runs in runs.tsv")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

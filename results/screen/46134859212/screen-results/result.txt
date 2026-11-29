@@ -1,0 +1,118 @@
+AGENT-MEMORY format=1
+RUN started=2026-11-28T10:25:20.820201746Z commit=01911975c9f92f072eb1790a94203effff5fccdf jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=a10k, variants=graph-a10 graph graph.alpha=1.0; graph-a12 graph graph.alpha=1.2; rebuild rebuild; tier-m1 tier maxSegments=1; tier-m1-insert tier maxSegments=1 mergeMode=INSERT, seed=1, dim=768, latent=768, clusters=8, mix=write, turnover=15, checkpoints=15, min-recall=0, out=target/agent-memory/screen}
+SHAPE name=a10k probeEvery=10 runbookSha256=fe44f195f0e610266db88121c65e021e5ce17966848f28b21d7a633867de4881 seed=1 dim=768 rows=10000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+DATA shape=a10k queries=1600 intrinsicDimension=101.9 dimensionNeighbours=100 contrast10=1.605
+VARIANT shape=a10k variant=graph-a10 arm=graph atomicBatches=false fullAnswers=true settings=graph.alpha=1.0
+CHECKPOINT shape=a10k variant=graph-a10 n=0 recall=0.9530
+CHECKPOINT shape=a10k variant=graph-a10 n=1 recall=0.9760
+CHECKPOINT shape=a10k variant=graph-a10 n=2 recall=0.9780
+CHECKPOINT shape=a10k variant=graph-a10 n=3 recall=0.9670
+CHECKPOINT shape=a10k variant=graph-a10 n=4 recall=0.9820
+CHECKPOINT shape=a10k variant=graph-a10 n=5 recall=0.9800
+CHECKPOINT shape=a10k variant=graph-a10 n=6 recall=0.9770
+CHECKPOINT shape=a10k variant=graph-a10 n=7 recall=0.9730
+CHECKPOINT shape=a10k variant=graph-a10 n=8 recall=0.9820
+CHECKPOINT shape=a10k variant=graph-a10 n=9 recall=0.9740
+CHECKPOINT shape=a10k variant=graph-a10 n=10 recall=0.9720
+CHECKPOINT shape=a10k variant=graph-a10 n=11 recall=0.9830
+CHECKPOINT shape=a10k variant=graph-a10 n=12 recall=0.9800
+CHECKPOINT shape=a10k variant=graph-a10 n=13 recall=0.9780
+CHECKPOINT shape=a10k variant=graph-a10 n=14 recall=0.9760
+CHECKPOINT shape=a10k variant=graph-a10 n=15 recall=0.9800
+RESULT shape=a10k variant=graph-a10 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9800 recallLowest=0.9530 recallChurnMean=0.9772 rowsBuiltPerWrite=1.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=4065 distancesPerSearch=1216.6 quantizedPerSearch=0.0 distancesPerRowWritten=7093.7 heapBytesPerRow=4152
+EXAMPLE shape=a10k variant=graph-a10 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=graph-a10 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=graph-a10 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+PRUNE shape=a10k variant=graph-a10 site=insert calls=170843 candidates=34020310 examined=20663932 keptByRule=2264500 keptByFill=0 stoppedAtLimit=91697
+PRUNE shape=a10k variant=graph-a10 site=reverse calls=1438548 candidates=46183844 examined=46003442 keptByRule=28282581 keptByFill=16462715 stoppedAtLimit=180402
+PRUNE shape=a10k variant=graph-a10 site=repair calls=670296 candidates=81785500 examined=80798973 keptByRule=9387302 keptByFill=11415146 stoppedAtLimit=14992
+VARIANT shape=a10k variant=graph-a12 arm=graph atomicBatches=false fullAnswers=true settings=graph.alpha=1.2
+CHECKPOINT shape=a10k variant=graph-a12 n=0 recall=0.9500
+CHECKPOINT shape=a10k variant=graph-a12 n=1 recall=0.9780
+CHECKPOINT shape=a10k variant=graph-a12 n=2 recall=0.9790
+CHECKPOINT shape=a10k variant=graph-a12 n=3 recall=0.9710
+CHECKPOINT shape=a10k variant=graph-a12 n=4 recall=0.9870
+CHECKPOINT shape=a10k variant=graph-a12 n=5 recall=0.9780
+CHECKPOINT shape=a10k variant=graph-a12 n=6 recall=0.9770
+CHECKPOINT shape=a10k variant=graph-a12 n=7 recall=0.9780
+CHECKPOINT shape=a10k variant=graph-a12 n=8 recall=0.9830
+CHECKPOINT shape=a10k variant=graph-a12 n=9 recall=0.9750
+CHECKPOINT shape=a10k variant=graph-a12 n=10 recall=0.9730
+CHECKPOINT shape=a10k variant=graph-a12 n=11 recall=0.9870
+CHECKPOINT shape=a10k variant=graph-a12 n=12 recall=0.9840
+CHECKPOINT shape=a10k variant=graph-a12 n=13 recall=0.9690
+CHECKPOINT shape=a10k variant=graph-a12 n=14 recall=0.9750
+CHECKPOINT shape=a10k variant=graph-a12 n=15 recall=0.9800
+RESULT shape=a10k variant=graph-a12 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9800 recallLowest=0.9500 recallChurnMean=0.9783 rowsBuiltPerWrite=1.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=4071 distancesPerSearch=1266.1 quantizedPerSearch=0.0 distancesPerRowWritten=17448.8 heapBytesPerRow=4111
+EXAMPLE shape=a10k variant=graph-a12 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=graph-a12 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=graph-a12 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+PRUNE shape=a10k variant=graph-a12 site=insert calls=170843 candidates=34020310 examined=20478808 keptByRule=2728580 keptByFill=0 stoppedAtLimit=93286
+PRUNE shape=a10k variant=graph-a12 site=reverse calls=1871692 candidates=59079916 examined=58739878 keptByRule=57183869 keptByFill=24355 stoppedAtLimit=340038
+PRUNE shape=a10k variant=graph-a12 site=repair calls=692576 candidates=85679655 examined=84499753 keptByRule=21486087 keptByFill=12089 stoppedAtLimit=18530
+VARIANT shape=a10k variant=rebuild arm=rebuild atomicBatches=false fullAnswers=true settings=defaults
+CHECKPOINT shape=a10k variant=rebuild n=0 recall=0.9530
+CHECKPOINT shape=a10k variant=rebuild n=1 recall=0.9820
+CHECKPOINT shape=a10k variant=rebuild n=2 recall=0.9760
+CHECKPOINT shape=a10k variant=rebuild n=3 recall=0.9770
+CHECKPOINT shape=a10k variant=rebuild n=4 recall=0.9900
+CHECKPOINT shape=a10k variant=rebuild n=5 recall=0.9790
+CHECKPOINT shape=a10k variant=rebuild n=6 recall=0.9830
+CHECKPOINT shape=a10k variant=rebuild n=7 recall=0.9700
+CHECKPOINT shape=a10k variant=rebuild n=8 recall=0.9840
+CHECKPOINT shape=a10k variant=rebuild n=9 recall=0.9800
+CHECKPOINT shape=a10k variant=rebuild n=10 recall=0.9760
+CHECKPOINT shape=a10k variant=rebuild n=11 recall=0.9900
+CHECKPOINT shape=a10k variant=rebuild n=12 recall=0.9750
+CHECKPOINT shape=a10k variant=rebuild n=13 recall=0.9780
+CHECKPOINT shape=a10k variant=rebuild n=14 recall=0.9740
+CHECKPOINT shape=a10k variant=rebuild n=15 recall=0.9850
+RESULT shape=a10k variant=rebuild violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9850 recallLowest=0.9530 recallChurnMean=0.9799 rowsBuiltPerWrite=1.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=3374 distancesPerSearch=1110.3 quantizedPerSearch=0.0 distancesPerRowWritten=2411.4 heapBytesPerRow=9983
+EXAMPLE shape=a10k variant=rebuild partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=rebuild partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=rebuild partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+PRUNE shape=a10k variant=rebuild site=insert calls=170672 candidates=33409040 examined=23470629 keptByRule=2045521 keptByFill=0 stoppedAtLimit=68888
+PRUNE shape=a10k variant=rebuild site=reverse calls=516919 candidates=16595879 examined=16493787 keptByRule=12383147 keptByFill=3695813 stoppedAtLimit=102092
+VARIANT shape=a10k variant=tier-m1 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1
+CHECKPOINT shape=a10k variant=tier-m1 n=0 recall=0.9530
+CHECKPOINT shape=a10k variant=tier-m1 n=1 recall=0.9860
+CHECKPOINT shape=a10k variant=tier-m1 n=2 recall=0.9840
+CHECKPOINT shape=a10k variant=tier-m1 n=3 recall=0.9860
+CHECKPOINT shape=a10k variant=tier-m1 n=4 recall=0.9930
+CHECKPOINT shape=a10k variant=tier-m1 n=5 recall=0.9840
+CHECKPOINT shape=a10k variant=tier-m1 n=6 recall=0.9950
+CHECKPOINT shape=a10k variant=tier-m1 n=7 recall=0.9890
+CHECKPOINT shape=a10k variant=tier-m1 n=8 recall=0.9870
+CHECKPOINT shape=a10k variant=tier-m1 n=9 recall=0.9800
+CHECKPOINT shape=a10k variant=tier-m1 n=10 recall=0.9790
+CHECKPOINT shape=a10k variant=tier-m1 n=11 recall=0.9890
+CHECKPOINT shape=a10k variant=tier-m1 n=12 recall=0.9890
+CHECKPOINT shape=a10k variant=tier-m1 n=13 recall=0.9920
+CHECKPOINT shape=a10k variant=tier-m1 n=14 recall=0.9840
+CHECKPOINT shape=a10k variant=tier-m1 n=15 recall=0.9870
+RESULT shape=a10k variant=tier-m1 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9870 recallLowest=0.9530 recallChurnMean=0.9869 rowsBuiltPerWrite=5.627 rowsRebuiltPerWrite=4.663 bytesHeldPerRow=3764 distancesPerSearch=2159.3 quantizedPerSearch=0.0 distancesPerRowWritten=12499.3 heapBytesPerRow=4072
+PRUNE shape=a10k variant=tier-m1 site=insert calls=960823 candidates=185732901 examined=132731407 keptByRule=11270226 keptByFill=0 stoppedAtLimit=367737
+PRUNE shape=a10k variant=tier-m1 site=reverse calls=2646481 candidates=85152673 examined=84658379 keptByRule=62917808 keptByFill=19588384 stoppedAtLimit=494294
+VARIANT shape=a10k variant=tier-m1-insert arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,mergeMode=INSERT
+CHECKPOINT shape=a10k variant=tier-m1-insert n=0 recall=0.9520
+CHECKPOINT shape=a10k variant=tier-m1-insert n=1 recall=0.9810
+CHECKPOINT shape=a10k variant=tier-m1-insert n=2 recall=0.9880
+CHECKPOINT shape=a10k variant=tier-m1-insert n=3 recall=0.9770
+CHECKPOINT shape=a10k variant=tier-m1-insert n=4 recall=0.9890
+CHECKPOINT shape=a10k variant=tier-m1-insert n=5 recall=0.9790
+CHECKPOINT shape=a10k variant=tier-m1-insert n=6 recall=0.9930
+CHECKPOINT shape=a10k variant=tier-m1-insert n=7 recall=0.9860
+CHECKPOINT shape=a10k variant=tier-m1-insert n=8 recall=0.9870
+CHECKPOINT shape=a10k variant=tier-m1-insert n=9 recall=0.9760
+CHECKPOINT shape=a10k variant=tier-m1-insert n=10 recall=0.9770
+CHECKPOINT shape=a10k variant=tier-m1-insert n=11 recall=0.9850
+CHECKPOINT shape=a10k variant=tier-m1-insert n=12 recall=0.9880
+CHECKPOINT shape=a10k variant=tier-m1-insert n=13 recall=0.9820
+CHECKPOINT shape=a10k variant=tier-m1-insert n=14 recall=0.9800
+CHECKPOINT shape=a10k variant=tier-m1-insert n=15 recall=0.9860
+RESULT shape=a10k variant=tier-m1-insert violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9860 recallLowest=0.9520 recallChurnMean=0.9836 rowsBuiltPerWrite=1.915 rowsRebuiltPerWrite=0.951 bytesHeldPerRow=3794 distancesPerSearch=2101.5 quantizedPerSearch=0.0 distancesPerRowWritten=8189.2 heapBytesPerRow=4102
+PRUNE shape=a10k variant=tier-m1-insert site=insert calls=327971 candidates=62511244 examined=42761985 keptByRule=3907223 keptByFill=0 stoppedAtLimit=136345
+PRUNE shape=a10k variant=tier-m1-insert site=reverse calls=1635910 candidates=52697910 examined=52488768 keptByRule=33160308 keptByFill=17901692 stoppedAtLimit=209142
+PRUNE shape=a10k variant=tier-m1-insert site=repair calls=574747 candidates=71717076 examined=70892027 keptByRule=7990589 keptByFill=9828947 stoppedAtLimit=12570
+SUMMARY status=OK failures=0

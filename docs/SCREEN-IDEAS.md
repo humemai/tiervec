@@ -4,6 +4,8 @@ Every idea for the index is listed here before its first run, with its source, w
 
 The ideas are tested in two stages ([plan on #159](https://github.com/humemai/tiervec/issues/159#issuecomment-7222822816)): many quick rounds on the [screen](AGENT-MEMORY-BENCHMARK.md#the-screen), at small sizes, and then a confirmation at larger sizes only for the ideas that pass, under rules written before that run. A screen has no timing, and its sizes and data are small and generated, so no default changes on a screen result alone.
 
+The links to runs on this page lead to GitHub Actions, which deletes the files of a run after 90 days. The result files of the cited runs are kept in [results/screen/](../results/screen/README.md), one folder per run, with an [index](../results/screen/index.md) of what each run belongs to and which commit it ran on.
+
 ## The data of the screen
 
 The [first run](https://github.com/humemai/tiervec/actions/runs/46041361120) used 128 dimensions with noise in all of them and queries near stored rows. It ran the exact and tier arms only, and their lowest recall was 0.999 or more at every size, so a difference between two designs had no room to show.
@@ -66,6 +68,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 2. Add its variants to `src/bench/agent-memory-screen.variants`, or give them to the run. A change in the library is tried on its branch, as a new setting or a new arm.
 3. Commit, then run the screen on that commit: `gh workflow run screen.yml --ref <branch>`.
 4. Write the result and the link to the run into the row, and set the status to `passed` or `failed`. Change a bar only before the first run.
+5. In the same pull request, [add the result files of the run](../results/screen/README.md#add-a-run) to `results/screen/`, whether the idea passed or failed, and name the commit of any code that is not merged ([the rule](../CONTRIBUTING.md#measurements)).
 
 ## Ideas
 

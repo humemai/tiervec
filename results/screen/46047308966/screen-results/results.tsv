@@ -1,0 +1,9 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow
+p20	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	20.0	0.0	0.0	0.000	0.000	33621	38589
+p20	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	140	0	1.0000	1.0000	1.0000	23.0	0.0	79.0	1.000	0.000	10096	11110
+p200	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	200.0	0.0	0.0	0.000	0.000	18049	18626
+p200	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	549	0	1.0000	1.0000	1.0000	238.2	0.0	1611.6	1.000	0.000	4206	4283
+p2000	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	0.9985	0.9999	1559.1	0.0	1388.6	1.368	0.868	6510	6544
+p2000	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	1045	0	0.9990	0.9980	0.9994	444.9	0.0	2864.7	1.000	0.000	4020	4035
+a10k	tier	tier	defaults	true	0	0	0	0	0	0	1.0000	0.9980	0.9991	5326.5	0.0	3131.0	2.677	1.726	4403	5670
+a10k	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	1015	0	0.9830	0.9530	0.9747	1218.4	0.0	5256.9	1.000	0.000	3988	4075

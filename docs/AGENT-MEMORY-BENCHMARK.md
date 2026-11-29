@@ -133,7 +133,7 @@ The arm `rebuild` is the control of a graph that lives through changes ([#161](h
 
 The screen is the quick round for one idea: small shapes, many named variants over the same runbooks, and only measures that do not depend on timing. The ideas, with the bar each one has to pass, are in [SCREEN-IDEAS.md](SCREEN-IDEAS.md). Its results pick what is worth a confirmation run at larger sizes; they change no default by themselves.
 
-Start it by hand on any branch that has it. The result files are the artifact `screen-results` of the run, and the summary table is on the run page.
+Start it by hand on any branch that has it. The result files are the artifact `screen-results` of the run, and the summary table is on the run page. GitHub deletes an artifact after 90 days, so the files of every cited run are kept in [results/screen/](../results/screen/README.md).
 
 ```text
 gh workflow run screen.yml --ref <branch>

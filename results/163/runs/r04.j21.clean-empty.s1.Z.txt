@@ -1,0 +1,10 @@
+IDENT jdk=21.0.12+8-LTS cpus=0,2 lanes=8 vector=true gc=G1_Young_Generation,G1_Concurrent_GC,G1_Old_Generation lib_sha256=9a76f4b7cd09b4f556d2a2bc9484ef353158d920ffb3a8e1dd32518e53a24b40
+PARAMS state=clean-empty segs=5 seg_rows=2000 hide_every=10 tail_rows=1999 queries=1000 warm_passes=10 timed_passes=10 k=10 ef=100 dim=128
+STATE when=before segments=5 seg_sizes=2000,2000,2000,2000,2000 tail=0 hidden=0 live=10000 seals=5 merges=0 failures=0
+BITS first=1f67c12fa94d5638 last=1f67c12fa94d5638
+VALUE name=search_p50_ns v=563434
+INFO search_samples=10000 search_p99_ns=589613 search_mean_ns=563974.0 search_gc_collections=0 search_gc_ms=0
+STATE when=after segments=5 seg_sizes=2000,2000,2000,2000,2000 tail=0 hidden=0 live=10000 seals=5 merges=0 failures=0
+INFO tier_bytes_held=6683596 hidden_deleted=0
+SINK 200000
+END ok

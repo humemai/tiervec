@@ -1,0 +1,124 @@
+AGENT-MEMORY format=1
+RUN started=2026-11-27T17:23:08.917667198Z commit=b98a942d9fa2210038a7b6e57c00b694fded4c9d jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {preset=screen, shapes=p20,p200,p2000,a10k, variants=exact exact; tier tier, seed=1, dim=128, mix=write, turnover=3, checkpoints=10, min-recall=0, out=target/agent-memory/screen}
+SHAPE name=p20 probeEvery=1 runbookSha256=932e2185a32b35cf979924720f3da499857a67391c22148965b3167288dc38c4 seed=1 dim=128 rows=20 collections=50 turnover=3.0 clusters=4 searchesPerWrite=0.125 checkpoints=10 queries=20 maxBatch=50
+VARIANT shape=p20 variant=exact arm=exact atomicBatches=false settings=defaults
+CHECKPOINT shape=p20 variant=exact n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=exact n=10 recall=1.0000
+RESULT shape=p20 variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=148 tooFewHits=0 added=4000 deleted=2250 batches=203 searches=750 probes=5902 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=5844 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=5944
+EXAMPLE shape=p20 variant=exact partOfBatch: collection 0 operation 93 (BATCH) of 5 writes was seen in part
+EXAMPLE shape=p20 variant=exact partOfBatch: collection 0 operation 134 (BATCH) of 3 writes was seen in part
+EXAMPLE shape=p20 variant=exact partOfBatch: collection 1 operation 92 (BATCH) of 6 writes was seen in part
+VARIANT shape=p20 variant=tier arm=tier atomicBatches=true settings=defaults
+CHECKPOINT shape=p20 variant=tier n=0 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=1 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p20 variant=tier n=10 recall=1.0000
+RESULT shape=p20 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=4000 deleted=2250 batches=203 searches=750 probes=5902 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6485 distancesPerSearch=20.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=11401
+SHAPE name=p200 probeEvery=1 runbookSha256=ebf92bf1337fd7340e28bb2c6101dcdc53e26bad3722fce38dce0b0b0133149e seed=1 dim=128 rows=200 collections=20 turnover=3.0 clusters=10 searchesPerWrite=0.125 checkpoints=10 queries=20 maxBatch=50
+VARIANT shape=p200 variant=exact arm=exact atomicBatches=false settings=defaults
+CHECKPOINT shape=p200 variant=exact n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=exact n=10 recall=1.0000
+RESULT shape=p200 variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=538 tooFewHits=0 added=16000 deleted=8400 batches=561 searches=3040 probes=18653 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=2583 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=2581
+EXAMPLE shape=p200 variant=exact partOfBatch: collection 0 operation 256 (BATCH) of 7 writes was seen in part
+EXAMPLE shape=p200 variant=exact partOfBatch: collection 0 operation 313 (BATCH) of 19 writes was seen in part
+EXAMPLE shape=p200 variant=exact partOfBatch: collection 0 operation 363 (BATCH) of 27 writes was seen in part
+VARIANT shape=p200 variant=tier arm=tier atomicBatches=true settings=defaults
+CHECKPOINT shape=p200 variant=tier n=0 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=1 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p200 variant=tier n=10 recall=1.0000
+RESULT shape=p200 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=16000 deleted=8400 batches=561 searches=3040 probes=18653 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=3201 distancesPerSearch=200.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=3761
+SHAPE name=p2000 probeEvery=1 runbookSha256=47e1515ae8f61528c4a294b2afb8367b51ba8dd069231b27f0d5a89bca3a5635 seed=1 dim=128 rows=2000 collections=5 turnover=3.0 clusters=16 searchesPerWrite=0.125 checkpoints=10 queries=40 maxBatch=50
+VARIANT shape=p2000 variant=exact arm=exact atomicBatches=false settings=defaults
+CHECKPOINT shape=p2000 variant=exact n=0 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=1 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=exact n=10 recall=1.0000
+RESULT shape=p2000 variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=1080 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37165 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=1092 distancesPerSearch=2000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=1092
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2257 (BATCH) of 35 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2281 (BATCH) of 21 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2314 (BATCH) of 35 writes was seen in part
+VARIANT shape=p2000 variant=tier arm=tier atomicBatches=true settings=defaults
+CHECKPOINT shape=p2000 variant=tier n=0 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=1 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=2 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=3 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=4 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=5 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=6 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=7 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=8 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=9 recall=1.0000
+CHECKPOINT shape=p2000 variant=tier n=10 recall=1.0000
+RESULT shape=p2000 variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1110 searches=7625 probes=37165 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=1.449 rowsRebuiltPerWrite=0.949 bytesHeldPerRow=1193 distancesPerSearch=1569.1 quantizedPerSearch=0.0 distancesPerRowWritten=1496.8 heapBytesPerRow=1244
+SHAPE name=a10k probeEvery=10 runbookSha256=43bdb888e8fa21c7dc6a7bf852eac40771f28de7e4a6fdf131c6fc33db0c4ded seed=1 dim=128 rows=10000 collections=1 turnover=3.0 clusters=16 searchesPerWrite=0.125 checkpoints=10 queries=100 maxBatch=50
+VARIANT shape=a10k variant=exact arm=exact atomicBatches=false settings=defaults
+CHECKPOINT shape=a10k variant=exact n=0 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=1 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=2 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=4 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=5 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=6 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=8 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=9 recall=1.0000
+CHECKPOINT shape=a10k variant=exact n=10 recall=1.0000
+RESULT shape=a10k variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=1041 tooFewHits=0 added=40000 deleted=21000 batches=1061 searches=7625 probes=4549 recallFinal=1.0000 recallLowest=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=889 distancesPerSearch=10000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=888
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11312 (BATCH) of 12 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11341 (BATCH) of 24 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11469 (BATCH) of 29 writes was seen in part
+VARIANT shape=a10k variant=tier arm=tier atomicBatches=true settings=defaults
+CHECKPOINT shape=a10k variant=tier n=0 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=1 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=2 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=3 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=4 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=5 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=6 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=7 recall=1.0000
+CHECKPOINT shape=a10k variant=tier n=8 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=9 recall=0.9990
+CHECKPOINT shape=a10k variant=tier n=10 recall=1.0000
+RESULT shape=a10k variant=tier violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1061 searches=7625 probes=4549 recallFinal=1.0000 recallLowest=0.9990 rowsBuiltPerWrite=2.611 rowsRebuiltPerWrite=1.659 bytesHeldPerRow=881 distancesPerSearch=5499.5 quantizedPerSearch=0.0 distancesPerRowWritten=2785.4 heapBytesPerRow=893
+SUMMARY status=OK failures=0

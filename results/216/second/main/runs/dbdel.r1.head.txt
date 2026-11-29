@@ -1,0 +1,36 @@
+TV217M-RESULT format=1 mode=stream build=head
+RUN started=2026-11-29T20:31:06.738548530Z host=laptop
+COMMIT sha=unknown
+CPU model="Intel(R) Core(TM) Ultra X9 388H" cpusAllowedList=4-11 availableProcessors=8
+CPUFREQ governor=powersave noTurbo=0
+RAM totalKiB=31825356 availableKiB=15077752
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=6144 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms6g, -Xmx6g, -XX:+UseG1GC, -XX:+AlwaysPreTouch, -XX:+ExitOnOutOfMemoryError, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS base=100000 build-label=head build-threads=4 cool-cap=120 cool-to=65 data=data/dbpedia768 delete-fraction=0.31 dump=work/raw/full/dbdel.r1.head ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 host-label= idle-seconds=10 inserts=16000 k=10 layouts=0:8000,0:4000,1:4000,2:4000,4:4000,8:4000 max-segments=8 merge-fan=4 merge-trigger-ratio=0 mode=stream out=kit/main/runs/dbdel.r1.head.txt queries=1000 rate=500 repo=. reps=3 search-rate=100 seed=42 split-beam=false targets=0.95,0.99 warmup=true
+DATASET path=data/dbpedia768 count=200000 dim=768 format=1 metric=cosine normalized=true queries=1000 source=dbpedia-openai3-1536-1000000 shards 0,1 truncated to 768; queries shard 9 truth-k=10
+BASE rows=10000 seconds=2.056 segments=1
+BASE rows=10000 seconds=1.754 segments=1
+WARMUP seconds=18.2
+CONFIG Config[tailLimit=2000, tailAgeMs=0, smallLimit=1000, maxSegments=8, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=40.876 segments=1
+COOL seconds=1 tempC=60
+SEARCH scope=idle n=1001 p50us=2217.4 p99us=2963.6 meanUs=2173.1 maxUs=3201.6 recall=NA segmentsMean=1.00 segmentsMax=1 tailMean=0
+DELETES rows=31000 seconds=0.054
+HOST phase=stream wallSeconds=32.1 ownCores=3.95 foreignCores=0.09 throttleMs=0 startC=56 endC=96
+MERGE atSeconds=0.02 seconds=31.09 rows=69000 sealsBeside=3 besideSeconds=6.69 long=true
+MERGE atSeconds=31.48 seconds=2.32 rows=12028 sealsBeside=0 besideSeconds=0.00 long=false
+STREAM inserts=16000 rate=500.0 seconds=32.00 backpressureWaits=0 seals=4 merges=2 longMerges=1 sealsBeside=3 mergedRows=81028 bigMerges=1 drainSeconds=1.8 searches=3201 peakBytesHeld=385637012
+ADD scope=all n=16000 delayP50ms=0.0764 delayP99ms=0.108 delayP999ms=0.332 delayMaxMs=2.964 callP50ms=0.0050 callP99ms=0.0069 callP999ms=0.127 callMaxMs=0.934 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+ADD scope=merge n=15800 delayP50ms=0.0765 delayP99ms=0.108 delayP999ms=0.332 delayMaxMs=2.964 callP50ms=0.0050 callP99ms=0.0069 callP999ms=0.127 callMaxMs=0.934 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+ADD scope=longmerge n=15543 delayP50ms=0.0766 delayP99ms=0.108 delayP999ms=0.322 delayMaxMs=2.964 callP50ms=0.0051 callP99ms=0.0068 callP999ms=0.127 callMaxMs=0.934 delayedOver10ms=0 delayedOver100ms=0 delayedOver1s=0 blockedSeconds=0.000
+EXACT seconds=6.3
+SEARCH scope=all n=3201 p50us=2808.9 p99us=3985.1 meanUs=2725.4 maxUs=4396.3 recall=0.99125 segmentsMean=2.30 segmentsMax=5 tailMean=2781
+SEARCH scope=merge n=3162 p50us=2794.8 p99us=3988.2 meanUs=2720.1 maxUs=4396.3 recall=0.99118 segmentsMean=2.29 segmentsMax=5 tailMean=2773
+SEARCH scope=longmerge n=3109 p50us=2783.1 p99us=3988.2 meanUs=2713.6 maxUs=4396.3 recall=0.99115 segmentsMean=2.24 segmentsMax=4 tailMean=2814
+SEARCH scope=quiet n=41 p50us=3160.7 p99us=3799.3 meanUs=3158.7 maxUs=3799.3 recall=0.99512 segmentsMean=3.78 segmentsMax=4 tailMean=3356
+FINAL live=85000 segments=3 segmentSizes=[69000,3527,12028] tail=445 bytesHeld=275412091
+FIXED label=final split=false ef=100 recall=0.99180 p50us=1887.33 p99us=2267.93 segments=3 tail=445 live=85000
+MEMORY rssPeakMB=6750
+TV217M-SUMMARY status=OK failures=0 wallSeconds=127.6
+TV217M-END

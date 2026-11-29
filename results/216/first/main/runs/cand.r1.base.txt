@@ -1,0 +1,50 @@
+TV217M-RESULT format=1 mode=stream build=base
+RUN started=2026-11-29T17:37:59.337104170Z host=laptop
+COMMIT sha=unknown
+CPU model="Intel(R) Core(TM) Ultra X9 388H" cpusAllowedList=4-11 availableProcessors=8
+CPUFREQ governor=powersave noTurbo=0
+RAM totalKiB=31825356 availableKiB=15744072
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=6144 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms6g, -Xmx6g, -XX:+UseG1GC, -XX:+AlwaysPreTouch, -XX:+ExitOnOutOfMemoryError, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS base=200000 build-label=base build-threads=4 cool-cap=120 cool-to=65 data=data/sift128-l2 delete-fraction=0 dump=work/raw/full/cand.r1.base ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 host-label= idle-seconds=10 inserts=60000 k=10 layouts=0:8000,0:4000,1:4000,2:4000,4:4000,8:4000 max-segments=2 merge-fan=2 merge-trigger-ratio=0.10 mode=stream out=kit/main/runs/cand.r1.base.txt queries=1000 rate=400 repo=. reps=3 search-rate=100 seed=42 split-beam=true targets=0.95,0.99 warmup=true
+DATASET path=data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10
+BASE rows=10000 seconds=0.614 segments=1
+BASE rows=10000 seconds=0.330 segments=1
+WARMUP seconds=2.7
+CONFIG Config[tailLimit=2000, tailAgeMs=0, smallLimit=1000, maxSegments=2, mergeFan=2, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=true, mergeTriggerRatio=0.1, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=200000 seconds=25.951 segments=1
+COOL seconds=1 tempC=54
+SEARCH scope=idle n=1001 p50us=968.8 p99us=1290.9 meanUs=944.8 maxUs=1628.2 recall=NA segmentsMean=1.00 segmentsMax=1 tailMean=0
+HOST phase=stream wallSeconds=150.0 ownCores=2.09 foreignCores=0.12 throttleMs=0 startC=52 endC=89
+MERGE atSeconds=10.10 seconds=0.10 rows=4000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=15.11 seconds=0.17 rows=6000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=20.12 seconds=0.25 rows=8000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=25.11 seconds=0.33 rows=10000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=30.10 seconds=0.42 rows=12000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=35.11 seconds=0.51 rows=14000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=40.10 seconds=0.61 rows=16000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=45.11 seconds=0.73 rows=18000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=50.12 seconds=0.84 rows=20000 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=55.10 seconds=29.88 rows=222000 sealsBeside=0 besideSeconds=0.00 long=true
+MERGE atSeconds=85.33 seconds=0.42 rows=12092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=90.32 seconds=0.52 rows=14092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=95.34 seconds=0.62 rows=16092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=100.34 seconds=0.73 rows=18092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=105.34 seconds=0.84 rows=20092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=110.34 seconds=0.96 rows=22092 sealsBeside=0 besideSeconds=0.00 long=false
+MERGE atSeconds=115.34 seconds=34.35 rows=246092 sealsBeside=0 besideSeconds=0.00 long=true
+STREAM inserts=60000 rate=400.0 seconds=150.00 backpressureWaits=97465 seals=21 merges=17 longMerges=2 sealsBeside=0 mergedRows=678644 bigMerges=2 drainSeconds=0.6 searches=15001 peakBytesHeld=173931473
+ADD scope=all n=60000 delayP50ms=0.0763 delayP99ms=12959.497 delayP999ms=14309.007 delayMaxMs=14456.420 callP50ms=0.0026 callP99ms=0.0072 callP999ms=0.112 callMaxMs=10000.259 delayedOver10ms=9775 delayedOver100ms=9702 delayedOver1s=8981 blockedSeconds=24.446
+ADD scope=merge n=28905 delayP50ms=0.1143 delayP99ms=13734.217 delayP999ms=14386.481 delayMaxMs=14456.420 callP50ms=0.0034 callP99ms=0.0054 callP999ms=0.025 callMaxMs=10000.259 delayedOver10ms=9775 delayedOver100ms=9702 delayedOver1s=8981 blockedSeconds=24.446
+ADD scope=longmerge n=25693 delayP50ms=0.1172 delayP99ms=13816.692 delayP999ms=14393.978 delayMaxMs=14456.420 callP50ms=0.0037 callP99ms=0.0053 callP999ms=0.034 callMaxMs=10000.259 delayedOver10ms=9775 delayedOver100ms=9702 delayedOver1s=8981 blockedSeconds=24.446
+EXACT seconds=3.4
+SEARCH scope=all n=15001 p50us=842.2 p99us=1480.0 meanUs=904.2 maxUs=1912.6 recall=0.98845 segmentsMean=2.44 segmentsMax=3 tailMean=3009
+SEARCH scope=merge n=7225 p50us=694.2 p99us=900.4 meanUs=678.9 maxUs=1088.7 recall=0.98764 segmentsMean=3.00 segmentsMax=3 tailMean=4941
+SEARCH scope=longmerge n=6424 p50us=699.7 p99us=894.8 meanUs=687.8 maxUs=989.0 recall=0.98699 segmentsMean=3.00 segmentsMax=3 tailMean=5535
+SEARCH scope=quiet n=7776 p50us=1141.9 p99us=1521.2 meanUs=1113.5 maxUs=1912.6 recall=0.98921 segmentsMean=1.93 segmentsMax=2 tailMean=1213
+FINAL live=260000 segments=2 segmentSizes=[246092,13879] tail=29 bytesHeld=169688359
+FIXED label=final split=true ef=100 recall=0.98910 p50us=350.47 p99us=424.42 segments=2 tail=29 live=260000
+MEMORY rssPeakMB=6519
+TV217M-SUMMARY status=OK failures=0 wallSeconds=199.4
+TV217M-END

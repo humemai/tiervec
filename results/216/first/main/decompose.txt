@@ -1,0 +1,22 @@
+== defdel
+during   rounds 5 searches 2732/2767  p50us main 818 PR 909  ratio median 1.099 (1.086 to 1.127)  segments 1.00/2.22  tail 5664/2031
+after    rounds 5 searches 2265/2231  p50us main 2379 PR 2606  ratio median 1.091 (1.080 to 1.098)  segments 5.24/6.44  tail 1176/1014
+final base: segments 8 recall 0.99320 p50us at ef 100 889.8
+final head: segments 7 recall 0.99310 p50us at ef 100 848.6
+exact p50 ratio all: 1.22460
+exact p50 ratio longmerge: 1.09984
+== dbdel
+during   rounds 5 searches 2672/3094  p50us main 2682 PR 2753  ratio median 1.026 (1.011 to 1.037)  segments 1.00/2.22  tail 5606/2835
+after    rounds 5 searches 528/105  p50us main 4829 PR 5044  ratio median 1.045 (0.758 to 1.460)  segments 2.37/4.65  tail 4946/1468
+final base: segments 4 recall 0.99180 p50us at ef 100 2280.1
+final head: segments 5 recall 0.99150 p50us at ef 100 2868.6
+exact p50 ratio all: 0.99630
+exact p50 ratio longmerge: 1.02655
+== cand
+before   rounds 5 searches 5510/5510  p50us main 1113 PR 1116  ratio median 1.000 (0.979 to 1.031)  segments 1.98/1.98  tail 1040/1041
+during   rounds 5 searches 6423/6540  p50us main 704 PR 630  ratio median 0.895 (0.893 to 0.901)  segments 3.00/4.14  tail 5534/2056
+between  rounds 5 searches 3035/2930  p50us main 1127 PR 1122  ratio median 1.000 (0.986 to 1.019)  segments 2.13/2.15  tail 1141/1062
+final base: segments 2 recall 0.98910 p50us at ef 100 350.5
+final head: segments 2 recall 0.99030 p50us at ef 100 397.2
+exact p50 ratio all: 0.92249
+exact p50 ratio longmerge: 0.89540

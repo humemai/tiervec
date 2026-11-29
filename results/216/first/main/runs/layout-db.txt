@@ -1,0 +1,62 @@
+TV217M-RESULT format=1 mode=layout build=head
+RUN started=2026-11-29T19:53:11.901212909Z host=laptop
+COMMIT sha=unknown
+CPU model="Intel(R) Core(TM) Ultra X9 388H" cpusAllowedList=4-11 availableProcessors=8
+CPUFREQ governor=powersave noTurbo=0
+RAM totalKiB=31825356 availableKiB=15165956
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=6144 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xms6g, -Xmx6g, -XX:+UseG1GC, -XX:+AlwaysPreTouch, -XX:+ExitOnOutOfMemoryError, --add-modules=jdk.incubator.vector, --enable-native-access=ALL-UNNAMED]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS base=100000 build-label=head build-threads=4 cool-cap=120 cool-to=65 data=data/dbpedia768 delete-fraction=0 dump=work/raw/full/layout-db ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 host-label= idle-seconds=10 inserts=60000 k=10 layouts=0:8000,0:4000,1:4000,2:4000,4:4000 max-segments=8 merge-fan=4 merge-trigger-ratio=0 mode=layout out=kit/main/runs/layout-db.txt queries=1000 rate=400 repo=. reps=3 search-rate=100 seed=42 split-beam=false targets=0.95,0.99 warmup=true
+DATASET path=data/dbpedia768 count=200000 dim=768 format=1 metric=cosine normalized=true queries=1000 source=dbpedia-openai3-1536-1000000 shards 0,1 truncated to 768; queries shard 9 truth-k=10
+BASE rows=10000 seconds=1.986 segments=1
+BASE rows=10000 seconds=1.724 segments=1
+WARMUP seconds=18.0
+CONFIG Config[tailLimit=100000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=41.019 segments=1
+COOL seconds=1 tempC=64
+FIXED label=extra0_tail8000 split=false ef=100 recall=0.98800 p50us=2093.94 p99us=2413.98 segments=1 tail=8000 live=108000
+MATCHED label=extra0_tail8000 split=false target=0.95 status=ok efLo=30 efHi=35 p50us=1496.03 p99us=1690.43
+MATCHED label=extra0_tail8000 split=false target=0.99 status=ok efLo=106 efHi=122 p50us=2168.49 p99us=2461.42
+FIXED label=extra0_tail8000 split=true ef=100 recall=0.98800 p50us=2042.67 p99us=2301.21 segments=1 tail=8000 live=108000
+MATCHED label=extra0_tail8000 split=true target=0.95 status=ok efLo=30 efHi=35 p50us=1484.43 p99us=1702.75
+MATCHED label=extra0_tail8000 split=true target=0.99 status=ok efLo=106 efHi=122 p50us=2142.67 p99us=2431.15
+CONFIG Config[tailLimit=100000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=41.162 segments=1
+COOL seconds=1 tempC=57
+FIXED label=extra0_tail4000 split=false ef=100 recall=0.98650 p50us=1179.54 p99us=1470.59 segments=1 tail=4000 live=104000
+MATCHED label=extra0_tail4000 split=false target=0.95 status=ok efLo=35 efHi=40 p50us=695.41 p99us=842.95
+MATCHED label=extra0_tail4000 split=false target=0.99 status=ok efLo=122 efHi=140 p50us=1399.10 p99us=1712.29
+FIXED label=extra0_tail4000 split=true ef=100 recall=0.98650 p50us=1178.86 p99us=1421.29 segments=1 tail=4000 live=104000
+MATCHED label=extra0_tail4000 split=true target=0.95 status=ok efLo=35 efHi=40 p50us=695.36 p99us=899.97
+MATCHED label=extra0_tail4000 split=true target=0.99 status=ok efLo=122 efHi=140 p50us=1377.03 p99us=1653.70
+CONFIG Config[tailLimit=100000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=40.964 segments=1
+COOL seconds=1 tempC=58
+FIXED label=extra1_tail4000 split=false ef=100 recall=0.98810 p50us=1749.92 p99us=2045.11 segments=2 tail=4000 live=108000
+MATCHED label=extra1_tail4000 split=false target=0.95 status=ok efLo=30 efHi=35 p50us=928.32 p99us=1122.37
+MATCHED label=extra1_tail4000 split=false target=0.99 status=ok efLo=106 efHi=122 p50us=1937.15 p99us=2280.78
+FIXED label=extra1_tail4000 split=true ef=100 recall=0.98540 p50us=1286.78 p99us=1597.98 segments=2 tail=4000 live=108000
+MATCHED label=extra1_tail4000 split=true target=0.95 status=ok efLo=35 efHi=40 p50us=801.46 p99us=998.70
+MATCHED label=extra1_tail4000 split=true target=0.99 status=ok efLo=140 efHi=160 p50us=1578.06 p99us=1953.00
+CONFIG Config[tailLimit=100000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=41.027 segments=1
+COOL seconds=1 tempC=58
+FIXED label=extra2_tail4000 split=false ef=100 recall=0.98920 p50us=2390.85 p99us=2780.25 segments=3 tail=4000 live=112000
+MATCHED label=extra2_tail4000 split=false target=0.95 status=ok efLo=30 efHi=35 p50us=1220.24 p99us=1585.35
+MATCHED label=extra2_tail4000 split=false target=0.99 status=ok efLo=106 efHi=122 p50us=2501.14 p99us=2917.94
+FIXED label=extra2_tail4000 split=true ef=100 recall=0.98480 p50us=1447.62 p99us=1765.69 segments=3 tail=4000 live=112000
+MATCHED label=extra2_tail4000 split=true target=0.95 status=ok efLo=35 efHi=40 p50us=932.34 p99us=1144.96
+MATCHED label=extra2_tail4000 split=true target=0.99 status=ok efLo=140 efHi=160 p50us=1800.47 p99us=2156.59
+CONFIG Config[tailLimit=100000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 seconds=40.879 segments=1
+COOL seconds=1 tempC=58
+FIXED label=extra4_tail4000 split=false ef=100 recall=0.98990 p50us=3631.22 p99us=4203.46 segments=5 tail=4000 live=120000
+MATCHED label=extra4_tail4000 split=false target=0.95 status=ok efLo=30 efHi=35 p50us=1731.13 p99us=2036.44
+MATCHED label=extra4_tail4000 split=false target=0.99 status=ok efLo=92 efHi=106 p50us=3709.31 p99us=4305.59
+FIXED label=extra4_tail4000 split=true ef=100 recall=0.98030 p50us=1640.87 p99us=1990.22 segments=5 tail=4000 live=120000
+MATCHED label=extra4_tail4000 split=true target=0.95 status=ok efLo=35 efHi=40 p50us=1188.32 p99us=1574.52
+MATCHED label=extra4_tail4000 split=true target=0.99 status=ok efLo=245 efHi=280 p50us=2643.07 p99us=3158.81
+MEMORY rssPeakMB=6734
+TV217M-SUMMARY status=OK failures=0 wallSeconds=884.4
+TV217M-END

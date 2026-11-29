@@ -57,13 +57,14 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3; it reads no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last two read no other input"
         required: false
         default: "agent-memory"
         type: choice
         options:
           - agent-memory
           - filtered-walk
+          - connectivity
 
 permissions:
   contents: read
@@ -71,7 +72,7 @@ permissions:
 jobs:
   screen:
     name: agent-memory screen (JDK 25)
-    if: ${{ inputs.program != 'filtered-walk' }}
+    if: ${{ inputs.program != 'filtered-walk' && inputs.program != 'connectivity' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -184,4 +185,49 @@ jobs:
             target/filtered-walk/out/result.txt
             target/filtered-walk/out/filter.tsv
             target/filtered-walk/out/summary.md
+          if-no-files-found: ignore
+
+  # The connectivity trace (docs/SCREEN-IDEAS.md, "Why rows lose all ways in", issue #161):
+  # gh workflow run screen.yml --ref <branch> -f program=connectivity. One job per seed, 1, 2, and 3, with the defaults of the program, the
+  # long churn of the live graph. The result files are the artifacts "connectivity-results-seed-<seed>".
+  connectivity:
+    name: connectivity trace, seed ${{ matrix.seed }} (JDK 25)
+    if: ${{ inputs.program == 'connectivity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Compile the benchmark with the library as it is
+        run: |
+          mkdir -p target/connectivity/classes
+          find src/main/java src/bench/java -name '*.java' > target/connectivity/sources.txt
+          javac -d target/connectivity/classes --add-modules jdk.incubator.vector @target/connectivity/sources.txt
+      - name: Run the connectivity trace
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/connectivity/classes ai.humem.tiervec.ConnectivityTrace \
+            --seed "$SEED" --out target/connectivity/out
+      - name: Summary
+        if: always()
+        run: cat target/connectivity/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connectivity-results-seed-${{ matrix.seed }}
+          path: |
+            target/connectivity/out/result.txt
+            target/connectivity/out/trace.tsv
+            target/connectivity/out/summary.md
           if-no-files-found: ignore

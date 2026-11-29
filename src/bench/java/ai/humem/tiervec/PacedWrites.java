@@ -95,6 +95,20 @@ public final class PacedWrites {
         System.exit(run.go());
     }
 
+    /** the nanoseconds between t0 and t1 that at least one of the intervals [from[i], to[i]] covers */
+    static long unionNs(long[] from, long[] to, long t0, long t1) {
+        long[][] in = new long[from.length][];
+        for (int i = 0; i < from.length; i++) in[i] = new long[] {Math.max(from[i], t0) - t0, Math.min(to[i], t1) - t0};
+        Arrays.sort(in, (a, b) -> Long.compare(a[0], b[0]));
+        long sum = 0, covered = 0; // covered: the end of what has been counted, from t0
+        for (long[] r : in) {
+            if (r[1] <= Math.max(r[0], covered)) continue;
+            sum += r[1] - Math.max(r[0], covered);
+            covered = r[1];
+        }
+        return sum;
+    }
+
     static void parkUntil(long deadline) {
         long left;
         while ((left = deadline - System.nanoTime()) > 0) LockSupport.parkNanos(left);
@@ -352,7 +366,7 @@ public final class PacedWrites {
             check(s.bad == 0, "stream: " + s.bad + " bad answers");
             check(s2.taskDropped() == 0, "the task log dropped " + s2.taskDropped() + " tasks");
 
-            // the share of the stream during which a seal or a merge ran
+            // the share of the stream during which a seal or a merge ran; a seal beside a merge lies inside the merge, so the busy time is the union
             int[] kinds = s2.taskKinds();
             long[] from = s2.taskStartNs(), to = s2.taskEndNs();
             long sealNs = 0, mergeNs = 0;
@@ -361,11 +375,12 @@ public final class PacedWrites {
                 if (kinds[i] == 1) sealNs += overlap;
                 else mergeNs += overlap;
             }
+            final long busyNs = unionNs(from, to, t0, t1);
             double seconds = (t1 - t0) / 1e9;
             out.line(Bench.f("STREAM inserts=%d rate=%.1f seconds=%.1f achievedRate=%.1f maxLagMs=%.0f backpressureWaits=%d seals=%d merges=%d bigMerges=%d busyShare=%.4f"
                             + " sealSeconds=%.1f mergeSeconds=%.1f sealedVectors=%d mergedVectors=%d searches=%d", inserts, rate, seconds, inserts / seconds, lag[0] / 1e6,
                     s1.backpressureWaits() - s0.backpressureWaits(), s1.seals() - s0.seals(), s1.merges() - s0.merges(), s1.bigMerges() - s0.bigMerges(),
-                    (sealNs + mergeNs) / 1e9 / seconds, sealNs / 1e9, mergeNs / 1e9, s1.sealedVectors() - s0.sealedVectors(), s1.mergedVectors() - s0.mergedVectors(), s.start.n));
+                    busyNs / 1e9 / seconds, sealNs / 1e9, mergeNs / 1e9, s1.sealedVectors() - s0.sealedVectors(), s1.mergedVectors() - s0.mergedVectors(), s.start.n));
 
             // the write amplification between the ends of the first and the last merge into the largest segment while the writer ran
             List<long[]> big = new ArrayList<>();

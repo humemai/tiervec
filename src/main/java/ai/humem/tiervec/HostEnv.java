@@ -12,6 +12,10 @@ import java.util.concurrent.Executor;
  * a task. What becomes due without a write (a seal by age, a retry after a refusal) needs a call: the tier asks {@link #schedule}, and a host
  * that has no timer there calls {@link TieredIndex#maintain()} from its own.
  *
+ * <p>Two builds at once. When the tail fills during a long background merge, a thread of that merge seals it, inside the merge's task. The tier
+ * then asks for a {@code SEAL} permit while it holds the {@code MERGE} permit. A host that refuses it keeps one build at a time, and writers
+ * wait for the merge.
+ *
  * <p>Every method is called by the library on the thread that needs the answer, sometimes while it holds a lock of the index: a method must
  * not block and must not call into the index. An executor may run a task on the calling thread. The parallel part of a build never waits for
  * a task that has not started, so an executor with one thread is enough. A writer that waits for room in the tail ({@code add} at the hard
@@ -44,7 +48,7 @@ public interface HostEnv {
 
     /**
      * The resident bytes that this index should stay below, read at each decision. A merge is deferred while {@code bytesHeld()} plus its
-     * estimate is above it, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. It cannot shrink what
+     * estimate is above it, a seal beside a running merge starts only when {@code bytesHeld()} plus both estimates fit, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. It cannot shrink what
      * the vectors themselves need.
      *
      * @return the budget in bytes; {@link Long#MAX_VALUE} (the default) means none

@@ -1,0 +1,197 @@
+diff --git a/src/bench/java/ai/humem/tiervec/MemoryArm.java b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+index 050301d..9de6de3 100644
+--- a/src/bench/java/ai/humem/tiervec/MemoryArm.java
++++ b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+@@ -132,6 +132,7 @@ interface MemoryArm extends AutoCloseable {
+                 case "tier" -> {
+                     // reopen is a setting of the arm, not of the tier: see Tier.beforeCheckpoint
+                     Map<String, String> ofTier = new LinkedHashMap<>(settings);
++                    studyRepair(ofTier.remove("repair")); // study only (#161)
+                     String reopen = ofTier.containsKey("reopen") ? ofTier.remove("reopen") : "false";
+                     if (!reopen.equals("true") && !reopen.equals("false")) throw new IllegalArgumentException("reopen must be true or false");
+                     TieredIndex.Config c = tierConfig(ofTier);
+@@ -141,7 +142,8 @@ interface MemoryArm extends AutoCloseable {
+                     yield new Tier(dim, c, reopen.equals("true"));
+                 }
+                 case "graph" -> {
+-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
++                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt", "repair"));
++                    studyRepair(settings.get("repair")); // study only (#161)
+                     GraphIndex.Params p = graphParams();
+                     double at = Double.parseDouble(value("consolidateAt", 0.2));
+                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
+@@ -149,6 +151,7 @@ interface MemoryArm extends AutoCloseable {
+                 }
+                 case "rebuild" -> {
+                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8"));
++                    studyRepair(null); // study only (#161)
+                     yield new Rebuild(dim, graphParams());
+                 }
+                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
+@@ -158,6 +161,21 @@ interface MemoryArm extends AutoCloseable {
+             };
+         }
+ 
++        /**
++         * Study only (#161): the repair of low-degree rows for the graphs that the next arm makes, none, low, or fallen. The variants of a
++         * screen run one after another, so one static setting is enough.
++         */
++        private void studyRepair(String mode) {
++            GraphIndex.studyRepair = switch (mode == null ? "none" : mode) {
++                case "none" -> 0;
++                case "low" -> 1;
++                case "fallen" -> 2;
++                default -> throw new IllegalArgumentException("repair must be none, low, or fallen (variant " + name + ")");
++            };
++            GraphIndex.studyRepairedRows.set(0);
++            GraphIndex.studyAddedEdges.set(0);
++        }
++
+         /** an arm that needs the jars of the profile {@code bench}, reached by reflection so that the rest compiles without them */
+         private MemoryArm external(String type, int dim) {
+             try {
+@@ -263,6 +281,9 @@ interface MemoryArm extends AutoCloseable {
+ 
+         /** with {@code reopen}: where the rows are, and the bytes of the files, of which the vectors of {@code MAPPED} are not on the heap */
+         @Override public Map<String, Long> counters() {
++            if (GraphIndex.studyRepair != 0) {
++                return Map.of("repairedRows", GraphIndex.studyRepairedRows.get(), "addedEdges", GraphIndex.studyAddedEdges.get());
++            }
+             if (!reopen || dir == null) return Map.of();
+             long segmentRows = Arrays.stream(index.segmentSizes()).asLongStream().sum();
+             Map<String, Long> own = new LinkedHashMap<>();
+@@ -349,6 +370,10 @@ interface MemoryArm extends AutoCloseable {
+ 
+         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+         @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
++        @Override public Map<String, Long> counters() {
++            if (GraphIndex.studyRepair == 0) return Map.of();
++            return Map.of("repairedRows", GraphIndex.studyRepairedRows.get(), "addedEdges", GraphIndex.studyAddedEdges.get());
++        }
+         @Override public long rowsBuilt() { return added; }
+         @Override public long bytesHeld() { return index.bytesHeld(); }
+         @Override public void close() { index.close(); }
+diff --git a/src/main/java/ai/humem/tiervec/GraphIndex.java b/src/main/java/ai/humem/tiervec/GraphIndex.java
+index 68bc092..a30740a 100644
+--- a/src/main/java/ai/humem/tiervec/GraphIndex.java
++++ b/src/main/java/ai/humem/tiervec/GraphIndex.java
+@@ -593,9 +593,11 @@ public final class GraphIndex implements VecIndex {
+             }
+             if (nd == 0) { repairOrphans(s, hi); return 0; }
+             // 1. repair every live node that points at a tombstone
++            long[] lost = repair == 2 ? new long[(hi + 63) / 64] : null; // study only (#161)
+             for (int o = 0; o < hi; o++) {
+                 Chunk c = chunk(o); int off = o & MASK;
+                 if (stateOf(c, off) != LIVE) continue;
++                if (lost != null && listsAny(o, dead)) setBit(lost, o);
+                 int levels = levelOf(o);
+                 for (int l = 0; l <= levels; l++) repairNode(s, o, c, off, l, dead);
+             }
+@@ -608,6 +610,7 @@ public final class GraphIndex implements VecIndex {
+             }
+             // 3. mark removed
+             for (int i = 0; i < nd; i++) { int o = deadList[i]; Chunk c = chunk(o); if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet(); }
++            if (repair != 0) repairLowDegree(s, hi, lost); // study only (#161)
+             // 4. orphans (nodes no list reaches from the entry)
+             repairOrphans(s, hi);
+             // 5. grace period, background thread only
+@@ -704,6 +707,99 @@ public final class GraphIndex implements VecIndex {
+         }
+     }
+     private volatile int orphansRepaired;
++
++    // ---------------------------------------------------------------- study only (#161, ideas S5 and S17), not part of the library
++
++    /** the repair of low-degree rows that a graph takes when it is made: 0 none; 1 every live row below M; 2 only the rows that lost a neighbor */
++    static volatile int studyRepair;
++    static final java.util.concurrent.atomic.AtomicLong studyRepairedRows = new java.util.concurrent.atomic.AtomicLong();
++    static final java.util.concurrent.atomic.AtomicLong studyAddedEdges = new java.util.concurrent.atomic.AtomicLong();
++    private final int repair = studyRepair;
++
++    private boolean listsAny(int o, long[] dead) {
++        for (int v : list(chunk(o), o & MASK, 0)) if (v < dead.length * 64 && bit(dead, v)) return true;
++        return false;
++    }
++
++    /** docs/SCREEN-IDEAS.md, "The low-degree repair"; lost is null, or the rows that the trigger "fallen" takes */
++    private void repairLowDegree(Scratch s, int hi, long[] lost) {
++        for (int o = 0; o < hi; o++) {
++            if (lost != null && !bit(lost, o)) continue;
++            Entry e = entry; if (e == null) return;
++            Chunk c = chunk(o); int off = o & MASK;
++            if (stateOf(c, off) != LIVE) continue;
++            int[] cur = list(c, off, 0);
++            if (cur.length >= M) continue;
++            s.q = c.vec; s.qoff = off * dim;
++            if (cur.length > 0) beamFrom(s, o, cur, p.efConstruction());
++            else {
++                int at = e.node;
++                float d = distFp(s.q, s.qoff, chunk(at), at & MASK);
++                for (int l = e.level; l >= 1; l--) at = greedy(s, at, d, l, false);
++                d = distFp(s.q, s.qoff, chunk(at), at & MASK);
++                beam(s, at, d, p.efConstruction(), 0, null, false, 0);
++            }
++            int n = s.outCount;
++            int[] cn = Arrays.copyOf(s.outN, n); float[] cd = Arrays.copyOf(s.outD, n);
++            int[] added;
++            synchronized (stripe(o)) {
++                int[] now = list(c, off, 0);
++                if (now.length >= M) continue;
++                int[] out = Arrays.copyOf(now, M); int m = now.length;
++                int passes = alphaEff > 1f ? 2 : 1;
++                for (int pass = 0; pass < passes && m < M; pass++) {
++                    float a = passes == 2 && pass == 0 ? 1f : alphaEff;
++                    for (int i = 0; i < n && m < M; i++) {
++                        int x = cn[i];
++                        if (x == o || contains(out, 0, m, x) || stateOf(x) != LIVE) continue;
++                        boolean ok = true;
++                        for (int j = 0; j < m; j++) {
++                            float d = distNodes(x, out[j]);
++                            if ((d >= 0 ? d * a : d) <= cd[i]) { ok = false; break; }
++                        }
++                        if (ok) out[m++] = x;
++                    }
++                }
++                if (m == now.length) continue;
++                added = Arrays.copyOfRange(out, now.length, m);
++                setList(c, off, 0, now, Arrays.copyOf(out, m));
++            }
++            studyRepairedRows.incrementAndGet();
++            studyAddedEdges.addAndGet(added.length);
++            for (int x : added) addReverse(s, x, 0, o);
++        }
++    }
++
++    /** {@link #beam} on layer 0 without a filter, from several rows at once and without the row self */
++    private void beamFrom(Scratch s, int self, int[] seeds, int ef) {
++        s.newGen(); s.cand.clear(); s.res.clear(); s.exhausted = false;
++        Heap cand = s.cand, res = s.res;
++        s.visit(self);
++        for (int x : seeds) {
++            if (!s.visit(x)) continue;
++            Chunk cx = chunk(x); int ox = x & MASK; int st = stateOf(cx, ox);
++            if (st == INIT || st >= REMOVED) continue;
++            float d = distC(s, cx, ox, false);
++            cand.push(d, x);
++            if (st == LIVE) { res.push(-d, x); if (res.n > ef) res.pop(); }
++        }
++        while (cand.n > 0) {
++            float cdist = cand.topKey(); int cn = cand.topVal(); cand.pop();
++            if (res.n >= ef && cdist > -res.topKey()) break;
++            for (int x : list(chunk(cn), cn & MASK, 0)) {
++                if (!s.visit(x)) continue;
++                Chunk cx = chunk(x); int ox = x & MASK; int st = stateOf(cx, ox);
++                if (st == INIT || st >= REMOVED) continue;
++                float d = distC(s, cx, ox, false);
++                if (res.n < ef || d < -res.topKey()) {
++                    cand.push(d, x);
++                    if (st == LIVE) { res.push(-d, x); if (res.n > ef) res.pop(); }
++                }
++            }
++        }
++        int n = res.n; s.ensureOut(n); s.outCount = n;
++        for (int i = n - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
++    }
+     public int orphansRepaired() { return orphansRepaired; }
+ 
+     // ---------------------------------------------------------------- seal, memory

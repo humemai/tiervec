@@ -88,6 +88,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S12 | Keep a spanning tree of layer 0 (`keepReachable`, new, off by default), for the [measured causes](#why-rows-lose-all-ways-in): [the repair](#the-repair-of-s12). [NSG](https://arxiv.org/abs/1707.00143) spans its graph once after the build and links the nodes that the tree misses to their approximate nearest neighbors (section 3.5, step iv). Lucene 10.6.0 has a pass that connects the components of a finished graph and does not call it, as too expensive by the comment in [`HnswGraphBuilder`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/util/hnsw/HnswGraphBuilder.java). [#161](https://github.com/humemai/tiervec/issues/161) | The tree forbids or repairs each measured cause (removed rows, dropped edges, a moved entry), so no live row is unreached at any checkpoint, and recall stays within the bounds of S6 | The bar of S6 with the repair on. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a10-tree` against `rebuild`, and for `tier-m1-insert-tree` against `tier-m1`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; `unreached` of `graph-a10-tree` and of `tier-m1-insert-tree` in `graph.tsv` is at most 10 at every checkpoint; and no run has a failing violation. The controls run without the repair | failed: no checkpoint had an unreached row, but the mean-recall bound was missed with the seeds 2 and 3 by `graph-a10-tree` (0.0062 and 0.0066 below `rebuild`) and with seed 3 by `tier-m1-insert-tree` (0.0055 below `tier-m1`); the final-recall bounds held ([results](#s12-results)); not merged |
 | S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | failed: bars 1 and 2 held in all 18 cells with every seed; bar 3 was missed with every seed (0.944 to 0.996 times the distances of the best current plan on the random filter at shares of 0.1 or more) ([results](#s13-results)) |
 | S14 | SQ8 codes on the heap and the fp32 vectors left in the mapped segment files: the existing settings `graph.sq8=true` and `vectorStorage=MAPPED`, on a tier that is reopened from its checkpoint; the first step of [#164](https://github.com/humemai/tiervec/issues/164) | Most of the memory of a row in a segment is its fp32 vector, so this holds at most half the bytes per row of fp32 on the heap, and with the rerank in fp32 the recall stays | The four bars of the [storage screen](#the-storage-screen), with each of the seeds 1, 2, and 3 | passed with every seed: on `a10k`, 0.437 times the bytes per row held and 0.316 to 0.339 times the heap; passed [at 100,000 rows](#the-storage-screen-at-100000-rows) too with every seed, on commit `c7ea44d`: 0.306 times the bytes held, 0.308 to 0.309 times the heap, 1.055 times the distances per search, and `recallChurnMean` from 0.0011 below to 0.0014 above the control; without codes (`tier-mapped`) 266 to 271 bytes per row against 1,178 to 1,184 with them (runs [46222058386](https://github.com/humemai/tiervec/actions/runs/46222058386), [46222060463](https://github.com/humemai/tiervec/actions/runs/46222060463), [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566); [results at the small sizes](#s14-results)) |
+| S15 | Scan whenever a filtered walk passes its budget, whatever it collected ([the rules](#the-budget-scan-screen)). Lucene 10.6.0 also replaces a filtered search that passes its visit limit with an exact search: [`AbstractKnnVectorQuery.getLeafResults`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java) returns the hits of the approximate search only when its count of visited vectors is exact and it holds enough of them, and a search that [reached the limit](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnCollector.java) does not report an exact count. There the limit is the number of documents that pass the filter plus one; here the budget stays as it is. [#209](https://github.com/humemai/tiervec/issues/209) | A walk that its budget stops has not finished, so the rows that it holds can miss much of the answer, and the scan returns the exact answer | The two bars of the [budget scan screen](#the-budget-scan-screen), with each of the seeds 1, 2, and 3 | not run |
 
 ### The long churn
 
@@ -226,6 +227,32 @@ The screen of S13. It is the [filter screen](#the-filter-screen) at 10,000 rows,
 3. Gain: there is a share of 0.1 or more, the same with all three seeds, at which with the random filter `distancesPerQuery` of `pick` is at most 0.7 times that of the best current plan.
 
 S13 passes when all three hold. `filterCallsPerQuery` has no bar. A pass sends the rule to a confirmation at 100,000 rows, under rules written before that run, and no default or threshold changes.
+
+### The budget scan screen
+
+The screen of S15. It is the [filter pick screen](#the-filter-pick-screen) with its 18 cells, its data, graph, `k`, `ef`, queries, and metrics at 10,000 rows, and with other arms, all from one run. `gh workflow run screen.yml --ref <branch> -f program=filtered-budget` runs it once for each of the seeds 1, 2, and 3. These rules were written on 2026-11-29, before the arm `walk-ef`, the change, or any run of them existed. The recall of the walk with the rule before was known then from the same cells ([S13](#s13-results)).
+
+**The rules.** A filtered walk has a budget of `max(50 * ef, rows / 20)` distance computations on layer 0, 5,000 here. A walk passes its budget when the budget stops it, which is when it has computed more than that and its own stop rule has not ended it.
+
+- Before: the exact scan follows a walk that passed its budget only when it has collected fewer than `ef` rows. Otherwise the walk returns the rows that it holds.
+- S15: the exact scan follows every walk that passed its budget, whatever it collected.
+
+**Arms.**
+
+- `walk-ef`: the rule before, as benchmark code that copies the walk of the library, so that it stays measurable when the library has changed.
+- `walk`: the shipped filtered search with `filterScanBelow` 0, from the library of the commit of the run, which has the rule of S15.
+- `scanfirst`: as in the filter screen. Reported.
+
+`filter.tsv` has a new column, `budgetRate`: for `walk-ef`, the share of the queries of the cell whose walk passed its budget. A cell passes its budget with a seed when at least one of its queries does with that seed.
+
+**Pass bars.** Each holds with each of the seeds 1, 2, and 3, with `walk` and `walk-ef` from the same run:
+
+1. Recall: in every cell that passes its budget, `recall` of `walk` is at least 0.99.
+2. Unchanged: in every cell where no query passes its budget, `recall` and `distancesPerQuery` of `walk` equal those of `walk-ef`, as `filter.tsv` writes them.
+
+Reported, without a bar: for every cell that passes its budget, what `walk` computes more than `walk-ef`, in distances and in filter calls per query.
+
+S15 passes when both hold. It is a fix of a low recall, decided on [#209](https://github.com/humemai/tiervec/issues/209), and not a tuning: a pass merges the change, and nothing is timed.
 
 ## Results
 

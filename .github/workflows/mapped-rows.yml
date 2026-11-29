@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one; every run by hand has a group of its own (issue #205).
+concurrency:
+  group: mapped-rows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   mapped-rows:
     name: mapped row copy (JDK ${{ matrix.java }})

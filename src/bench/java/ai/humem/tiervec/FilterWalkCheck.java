@@ -84,8 +84,17 @@ public final class FilterWalkCheck {
             check(Arrays.equals(acorn.search(q, K, most, EF).hits(), graph.search(q, K, most, EF, 0.0)), "ACORN at a share of 0.8 is the shipped walk");
         }
 
+        plans(graph, data, queries, centres, members);
+
         // deleted rows are never returned
         for (int id = 0; id < ROWS; id += 3) graph.delete(id);
+        FilterPick pick = new FilterPick(graph, new FilterWalk(graph, FilterWalk.Rule.NAVIX));
+        for (float[] q : queries) {
+            for (Hit h : pick.search(q, K, id -> id % 2 == 0, EF).hits()) {
+                check(h.id() % 3 != 0 && h.id() % 2 == 0, "pick: returned the deleted or filtered id " + h.id());
+            }
+        }
+        check(pick.search(queries[0], K, id -> id % 3 == 0, EF).hits().length == 0, "pick: only deleted rows allowed returns nothing");
         for (FilterWalk.Rule rule : FilterWalk.Rule.values()) {
             FilterWalk walk = new FilterWalk(graph, rule);
             for (float[] q : queries) {
@@ -98,6 +107,51 @@ public final class FilterWalkCheck {
 
         System.out.println("filter walk checks: " + checks + " run, " + failures + " failed");
         System.exit(failures == 0 && checks > 0 ? 0 : 1);
+    }
+
+    /**
+     * The plan per query of idea S13: only allowed ids, as many hits as there can be, the exact answer of a scan, a scan when few rows pass,
+     * and the hits of the shipped walk when the walk is the plan.
+     */
+    private static void plans(SealedGraph graph, float[][] data, float[][] queries, float[][] centres, int[][] members) {
+        FilterPick pick = new FilterPick(graph, new FilterWalk(graph, FilterWalk.Rule.NAVIX));
+        check(pick.search(queries[0], K, id -> false, EF).hits().length == 0, "pick: a filter that allows nothing returns nothing");
+        check(pick.search(queries[0], 0, id -> true, EF).hits().length == 0, "pick: k 0 returns nothing");
+        for (int kind = 0; kind < FilterScreen.KINDS.length; kind++) {
+            for (double share : new double[] {0.5, 0.1, 0.01}) {
+                int want = (int) Math.round(share * ROWS);
+                for (int q = 0; q < queries.length; q++) {
+                    SplittableRandom r = new SplittableRandom(kind * 1000 + q);
+                    boolean[] allowed;
+                    if (kind == 0) {
+                        allowed = new boolean[ROWS];
+                        for (int left = want; left > 0;) {
+                            int x = r.nextInt(ROWS);
+                            if (!allowed[x]) {
+                                allowed[x] = true;
+                                left--;
+                            }
+                        }
+                    } else {
+                        allowed = FilterScreen.correlated(r, queries[q], centres, members, ROWS, want, kind == 1);
+                    }
+                    float[] sim = new float[ROWS];
+                    for (int x = 0; x < ROWS; x++) sim[x] = FilterScreen.dot(queries[q], data[x]);
+                    int[] truth = FilterScreen.top(sim, allowed, K);
+                    LongPredicate filter = id -> allowed[(int) id];
+                    FilterPick.Result result = pick.search(queries[q], K, filter, EF);
+                    String what = "pick " + FilterScreen.KINDS[kind] + " " + share;
+                    check(result.hits().length == truth.length, what + ": " + result.hits().length + " hits, not " + truth.length);
+                    for (Hit h : result.hits()) check(allowed[(int) h.id()], what + ": a hit that the filter does not allow");
+                    if (result.scanned()) check(FilterScreen.recall(result.hits(), truth) == 1.0, what + ": a scan that is not exact");
+                    // 20 * ef is 2,000 rows, and these shares allow 1,200 and 120
+                    if (share <= 0.1) check(result.plan() == FilterPick.Plan.SCAN, what + ": " + result.plan() + ", not a scan");
+                    if (result.plan() == FilterPick.Plan.WALK) {
+                        check(Arrays.equals(result.hits(), graph.search(queries[q], K, filter, EF, 0.0)), what + ": not the hits of the shipped walk");
+                    }
+                }
+            }
+        }
     }
 
     /** a filter that allows nothing returns nothing, with and without a hint of the count, and with a wrong hint */

@@ -57,13 +57,14 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last two read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last three read no other input"
         required: false
         default: "agent-memory"
         type: choice
         options:
           - agent-memory
           - filtered-walk
+          - filtered-pick
           - connectivity
 
 permissions:
@@ -72,7 +73,7 @@ permissions:
 jobs:
   screen:
     name: agent-memory screen (JDK 25)
-    if: ${{ inputs.program != 'filtered-walk' && inputs.program != 'connectivity' }}
+    if: ${{ inputs.program == 'agent-memory' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -140,9 +141,11 @@ jobs:
   # The filter screen (docs/SCREEN-IDEAS.md, "The filter screen", issue #162): gh workflow run screen.yml --ref <branch> -f program=filtered-walk
   # One job per registered seed, with the registered settings, which are the defaults of the program. The result files are the artifacts
   # "filtered-walk-results-seed-<seed>". A hit that a filter does not allow makes the job red.
+  # The filter pick screen ("The filter pick screen", idea S13), -f program=filtered-pick, is the same program with the settings of that section;
+  # its artifacts are "filtered-pick-results-seed-<seed>" and also hold pick.tsv.
   filtered:
     name: filter screen, seed ${{ matrix.seed }} (JDK 25)
-    if: ${{ inputs.program == 'filtered-walk' }}
+    if: ${{ inputs.program == 'filtered-walk' || inputs.program == 'filtered-pick' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -170,9 +173,13 @@ jobs:
       - name: Run the filter screen
         env:
           SEED: ${{ matrix.seed }}
+          PROGRAM: ${{ inputs.program }}
         run: |
-          java -Xmx10g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterScreen \
-            --seed "$SEED" --out target/filtered-walk/out
+          args=(--seed "$SEED" --out target/filtered-walk/out)
+          if [ "$PROGRAM" = filtered-pick ]; then
+            args+=(--rows 10000 --shares 0.5,0.3,0.1,0.03,0.01,0.001 --arms walk,scanfirst,acorn,navix,pick,pick-current)
+          fi
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterScreen "${args[@]}"
       - name: Summary
         if: always()
         run: cat target/filtered-walk/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -180,10 +187,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: filtered-walk-results-seed-${{ matrix.seed }}
+          name: ${{ inputs.program }}-results-seed-${{ matrix.seed }}
           path: |
             target/filtered-walk/out/result.txt
             target/filtered-walk/out/filter.tsv
+            target/filtered-walk/out/pick.tsv
             target/filtered-walk/out/summary.md
           if-no-files-found: ignore
 

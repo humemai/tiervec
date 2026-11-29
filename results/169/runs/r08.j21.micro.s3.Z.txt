@@ -1,0 +1,17 @@
+IDENT jdk=21.0.12+8-LTS cpus=0,2 lanes=8 vector=true q8vk=true vkern_sha256=57b7df3f5e143fe6b7c4d7ef0e15ad1fe7269f574490f4aa14fd08929fc502fe
+PARAMS warm=2000 chunk=1024 blocks=15 b768=102400 b128=409600
+BITS kernel=dot n=768 first=02f6bb9d warm=02f6bb9d last=02f6bb9d
+BITS kernel=l2 n=768 first=01f5e34b warm=01f5e34b last=01f5e34b
+BITS kernel=dotq8 n=768 first=00000000 warm=00000000 last=00000000
+BITS kernel=dot n=128 first=8159141f warm=8159141f last=8159141f
+BITS kernel=l2 n=128 first=00d38d8a warm=00d38d8a last=00d38d8a
+BITS kernel=dotq8 n=128 first=00000000 warm=00000000 last=00000000
+MICRO kernel=dot n=768 ns=82.77600 ns_med=82.62171 ns_min=82.47268 ns_max=84.23126 calls=1536000 alloc_b_per_call=0.00
+MICRO kernel=l2 n=768 ns=92.91708 ns_med=92.88284 ns_min=92.83582 ns_max=93.14385 calls=1536000 alloc_b_per_call=0.00
+MICRO kernel=dotq8 n=768 ns=138.30350 ns_med=138.28692 ns_min=138.22818 ns_max=138.44712 calls=1536000 alloc_b_per_call=0.00
+MICRO kernel=dot n=128 ns=17.09431 ns_med=17.09552 ns_min=17.07656 ns_max=17.11274 calls=6144000 alloc_b_per_call=0.00
+MICRO kernel=l2 n=128 ns=17.88875 ns_med=17.88384 ns_min=17.86873 ns_max=17.91994 calls=6144000 alloc_b_per_call=0.00
+MICRO kernel=dotq8 n=128 ns=22.67421 ns_med=22.64615 ns_min=22.62273 ns_max=22.87826 calls=6144000 alloc_b_per_call=0.00
+GC timed_collections=0 timed_ms=0
+SINK 0
+END ok

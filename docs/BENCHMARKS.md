@@ -238,6 +238,28 @@ java -Xmx6g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem
 
 The run fails when a count is wrong, the worker failed, an answer is malformed, the tier did not become idle, or recall at `--ef` is below `--min-recall`. The options and their defaults are the method `PacedWrites.defaults()`.
 
+### The merge policy study at 100,000 rows
+
+The study asked whether the default merge policy should become one large segment plus a small recent one: `maxSegments` 2, `mergeFan` 2, `mergeTriggerRatio` 0.10, `splitBeam` true. Its [rules](https://github.com/humemai/tiervec/issues/4#issuecomment-7213369181) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/4#issuecomment-7257781005) was run on 2026-11-28 and 29. The result files and the script that computes the figures are in [results/4/](../results/4/README.md).
+
+- **Run.** Commit `6088804`. 100,000 base rows, then 80,000 adds at 400 per second (sift128, L2) or 100 per second (dbpedia768, cosine), with 100 searches per second beside them. `tailLimit` 2000, `smallLimit` 1000, `M` 16, `efConstruction` 200, float32, `k` 10. Five rounds, a fresh JVM per run.
+- **Machine.** i9-12900HK, turbo off, cores 0 to 11, 4 build threads, Temurin 25.0.5 with an 8 GB heap, G1, and the Vector API module.
+- **Rule.** The default changes only if the candidate matches its latency at equal recall (gate 1), rebuilds at most 13 rows per row added (gate 2), and keeps up with no back-pressure wait (gate 3) on both data sets, and if the revert line against one sealed graph of all rows does not fire.
+
+| Check (rule), candidate in all 5 runs | sift128 | dbpedia768 |
+| --- | --- | --- |
+| Gate 1: p50 over the current default at recall 0.95 (upper end of the interval at most 1.05) | 0.47 [0.45, 0.50] PASS | 0.35 [0.34, 0.37] PASS |
+| Gate 1: the same at recall 0.99 | 0.42 [0.41, 0.45] PASS | 0.39 [0.37, 0.43] PASS |
+| Gate 2: rows rebuilt per row added (at most 13) | 11.76 to 11.89 PASS | 11.76 to 11.85 PASS |
+| Gate 3: share of the stream with a seal or merge running (at most 0.8) | 0.45 to 0.46 | 0.47 to 0.48 |
+| Gate 3: back-pressure waits (none) | 2,883 to 5,405 FAIL | 8,723 to 19,070 FAIL |
+| Longest delay of one add (reported, no rule) | 721 to 1,352 ms | 2,205 to 4,787 ms |
+| Revert line against one sealed graph | 5 of 5 runs fail: FIRES | 5 of 5 runs fail: FIRES |
+
+Gates 1 and 2 pass, gate 3 fails, and the revert line fires on both data sets, so the default stays and the candidate stays opt-in.
+
+Not covered: other data sets, more than 180,000 rows, deletes and replacements, more than one writer or searcher, other hosts, and the sweep of `smallLimit` and `tailLimit`.
+
 ## The cost of polling
 
 `PollCost`, in `src/bench`, compares a search that has a `SearchContext` with the same search without one ([issue #11](https://github.com/humemai/tiervec/issues/11)). The context never expires and does what a host does at each poll: it reads a cancel flag and `System.nanoTime()` against a deadline. One JVM builds a tier of 20,000 vectors of dimension 128 and times 200 queries in three cells: `tail` (the exact scan of a tail), `walk` (the graph walk of one segment) and `scan` (the exact scan of a segment under a filter that passes one id in ten). Each of 40 rounds times both arms, and the arm that goes first alternates. A cell reports the median over the rounds of the time with the context divided by the time without it. The run fails when the two arms answer differently.
@@ -348,6 +370,36 @@ Since [issue #163](https://github.com/humemai/tiervec/issues/163) a search reads
 All 8 figures are within the margin. With hidden rows the code with versions was faster, by 7% to 8%. Without them it was about 0.5% slower on JDK 25 and showed no difference on JDK 21. Of 1152 runs none failed and none was unclean under the throttle rule, and the A/A control stayed between 0.9972 and 1.0033. The comparison covers the three changes together and says nothing about which of them moved a figure.
 
 Not covered: search while writes run, many search threads, filters, `SearchContext`, SQ8, mapped vector storage, a tail with replaced or deleted slots, a frozen tail, other dimensions, sizes, and shares of hidden rows, checkpoint and open, aarch64, 16 float lanes, and native images.
+
+## The cost of the fixed lane order
+
+Since [#105](https://github.com/humemai/tiervec/pull/105) the graph kernels of a JVM add the lanes in a fixed order ([issue #169](https://github.com/humemai/tiervec/issues/169)). The study below measured what that costs. Its [pass rules](https://github.com/humemai/tiervec/issues/169#issuecomment-7224291468) were posted before any timed run, and the [result](https://github.com/humemai/tiervec/issues/169#issuecomment-7257418051) was run on 2026-11-29. The harness, the result files, and the script that computes the figures are in [results/169/](../results/169/README.md).
+
+- **Arms.** `cbc3be7`, the parent of the merge of #105 (before), against `9128fa7`, that merge (after), and `cbc3be7` a second time in its own JVMs as the A/A control.
+- **Figures.** Nanoseconds per call of three graph kernels at 128 and 768 dimensions, and the p50 of single-thread search on 20,000 vectors of dimension 128 at the default `efSearch`, on two JDKs. A run is a fresh JVM. A figure is the geometric mean of after / before over 24 rounds, with a 95% bootstrap interval over rounds.
+- **Machine.** One x86-64 machine with AVX2 (8 float lanes), turbo off, every JVM on the same two cores, JDK 21.0.12 and 25.0.5 with a 1 GB heap and the Vector API module.
+- **Rule.** `COST` when the lower end of the interval is above 1.03, `WITHIN` when the upper end is at most 1.03, and `AT THE MARGIN` when a narrow interval contains 1.03.
+
+| Figure, dimension | JDK | Before | After | After / before [95% interval] | Verdict |
+| --- | --- | ---: | ---: | ---: | --- |
+| search p50, 20,000 rows, 128 | 21 | 111.20 µs | 121.27 µs | 1.0967 [1.0880, 1.1052] | COST |
+| search p50, 20,000 rows, 128 | 25 | 112.71 µs | 120.83 µs | 1.0714 [1.0641, 1.0785] | COST |
+| `dot`, 128 | 21 | 16.63 ns | 21.33 ns | 1.2833 [1.2773, 1.2894] | COST |
+| `dot`, 128 | 25 | 15.59 ns | 19.97 ns | 1.2788 [1.2736, 1.2836] | COST |
+| `l2`, 128 | 21 | 18.76 ns | 23.53 ns | 1.2571 [1.2523, 1.2625] | COST |
+| `l2`, 128 | 25 | 17.27 ns | 21.85 ns | 1.2663 [1.2597, 1.2731] | COST |
+| `dotQ8`, 128 | 21 | 22.62 ns | 26.84 ns | 1.1884 [1.1839, 1.1934] | COST |
+| `dotQ8`, 128 | 25 | 21.48 ns | 27.01 ns | 1.2568 [1.2393, 1.2750] | COST |
+| `dot`, 768 | 21 | 87.19 ns | 89.66 ns | 1.0273 [1.0151, 1.0389] | AT THE MARGIN |
+| `dot`, 768 | 25 | 82.40 ns | 89.35 ns | 1.0888 [1.0795, 1.0989] | COST |
+| `l2`, 768 | 21 | 97.19 ns | 102.03 ns | 1.0457 [1.0400, 1.0514] | COST |
+| `l2`, 768 | 25 | 96.31 ns | 101.39 ns | 1.0570 [1.0502, 1.0641] | COST |
+| `dotQ8`, 768 | 21 | 138.74 ns | 144.30 ns | 1.0425 [1.0397, 1.0456] | COST |
+| `dotQ8`, 768 | 25 | 137.18 ns | 139.55 ns | 1.0199 [1.0151, 1.0248] | WITHIN |
+
+Of the 14 figures 12 are `COST`, 1 is at the margin, and 1 is within it. Of 1152 runs 0 failed and 0 were unclean under the throttle rule.
+
+Not covered: aarch64, 16 float lanes, native images, other JDKs, search at 768 dimensions, SQ8 search, and concurrent search.
 
 ## The CI smoke
 

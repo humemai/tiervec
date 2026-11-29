@@ -91,6 +91,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S15 | Scan whenever a filtered walk passes its budget, whatever it collected ([the rules](#the-budget-scan-screen)). Lucene 10.6.0 also replaces a filtered search that passes its visit limit with an exact search: [`AbstractKnnVectorQuery.getLeafResults`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java) returns the hits of the approximate search only when its count of visited vectors is exact and it holds enough of them, and a search that [reached the limit](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnCollector.java) [does not report one](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/TopKnnCollector.java). There the limit is the number of documents that pass the filter plus one; here the budget stays as it is. [#209](https://github.com/humemai/tiervec/issues/209) | A walk that its budget stops has not finished, so the rows that it holds can miss much of the answer, and the scan returns the exact answer | The two bars of the [budget scan screen](#the-budget-scan-screen), with each of the seeds 1, 2, and 3 | passed with every seed: recall@10 of at least 0.9998 in each of the 10 cells past the budget, and the recall and distances of the rule before in the other 8 ([results](#s15-results)); the change is in the library |
 | S16 | The filter-aware walks of [S7 and S8](#s7-and-s8-results) against the walk of [S15](#s15-results), on a segment with and without hidden rows, with the beam of the walk and with twice that beam, arms `acorn`, `navix`, `acorn-wide`, and `navix-wide`; [#162](https://github.com/humemai/tiervec/issues/162) | Since S15 the shipped walk is followed by a scan whenever it passes its budget, so a filter-aware walk that ends within the budget saves both. A beam of twice the size may close the gap in recall that failed S7 and S8. In a segment with hidden rows, these walks compute no distance for a hidden row | The three bars of the [deleted filter screen](#the-deleted-filter-screen), with each of the seeds 1, 2, and 3 | failed with every seed: each arm missed the recall bar, in 16 (`acorn`), 27 (`navix`), 15 (`acorn-wide`), 10 (`navix-wide`) of the 76 cells of the two sizes (a cell counts when any seed misses it); `acorn` and `navix` held the cost bar and the wide arms missed it; `navix` and `navix-wide` also missed the gain bar in one cell ([results](#s16-results)) |
 | S17 | The [long churn](#the-long-churn) with `alpha` and a [repair of low-degree rows](#the-low-degree-repair) together, the arms that the acceptance test of [#161](https://github.com/humemai/tiervec/issues/161) names, with two triggers of the repair: every row below `M` ([S5](#ideas)), and only the rows that lost a neighbor, as [Lucene](https://github.com/apache/lucene/pull/16559) does | A graph that gets edges back keeps the recall of a rebuild. It is not expected to keep every row reached, because the repair looks for rows near a row, and what the long churn loses are the [links between clusters](#why-rows-lose-all-ways-in) | The bar of S6 for each repaired arm and each arm at `alpha` 1.2 on its own, with each of the seeds 1, 2, and 3 ([the arms](#the-low-degree-repair)) | failed: each of the 10 judged arms missed the bound on unreached rows with every seed (6,836 to 9,213 rows at the worst checkpoint); all 5 judged graph arms also missed the mean-recall bound with at least one seed, and the 5 judged tier arms held both recall bounds ([results](#s5-and-s17-results)); not merged |
+| S18 | Queries of one cluster filtered to the rows of another, over the [long churn](#the-long-churn), live graph against rebuild; measurement only, no change of the library ([proposal](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123)); [#161](https://github.com/humemai/tiervec/issues/161) | The rows that the live graph cannot reach matter to searches that start elsewhere, and a filtered walk that runs out of rows does not fall back to the scan | At every seed and checkpoint, recall@10 of `graph-a10` is at least that of `rebuild` minus 0.01, and no search of `graph-a10` returns fewer than 10 hits while 10 allowed rows are live ([the rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7258486522)) | failed with every seed: the largest recall@10 gap below `rebuild` was 0.6886 to 0.8791 by seed (the bound was missed at 14 of 16 checkpoints), and 5,513 to 6,705 of 21,700 searches returned fewer than 10 hits ([results](#s18-results)); the short answers were a bug ([#220](https://github.com/humemai/tiervec/issues/220)) |
 
 ### The long churn
 
@@ -1100,7 +1101,47 @@ What was observed:
 - Searches: a search with its own vector finds 98.4 to 98.5% of the lost rows, and layer 0 can reach 99.0 to 99.1% of them from the node that the upper layers hand over. Of the searches that fail, 57.4 to 66.1% start layer 0 where the row cannot be reached, so by the rule they fail at an upper layer, and for 75.6 to 87.9% of those no row of an upper layer reaches it.
 - Recall: 14.6 to 18.6% of the true neighbors of the checkpoint queries were lost rows. The live graph returned 96.8 to 97.7% of them and 96.9 to 97.5% of the reached ones; the rebuild returned 97.4 to 97.7% and 97.8 to 97.9%. So the lost rows are not where the live graph's recall falls behind the rebuild.
 
-These runs use generated data with 8 clusters, one writer, and searches without a filter, and nothing is timed. Two next ideas are on [the issue](https://github.com/humemai/tiervec/issues/161), not run.
+These runs use generated data with 8 clusters, one writer, and searches without a filter, and nothing is timed. Two next ideas are on [the issue](https://github.com/humemai/tiervec/issues/161); the first is [S18](#s18-results), and the second has not run.
+
+### S18 results
+
+S18 failed with every seed. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7258486522) was posted before the first run: at every checkpoint of the [long churn](#the-long-churn), each ordered pair of different clusters (from, to) with a live row in `to` is searched with 25 queries of `from` (new rows drawn from a random stream of their own, the same at every checkpoint), `k` 10, `ef` 100, and a filter that allows only the live rows of `to`; a row belongs to the nearest of the 8 centres. Recall@10 counts the hits among the min(10, allowed) nearest allowed rows of an exact scan. An arm passes when, with every seed at every checkpoint, the mean recall of `graph-a10` is at least that of `rebuild` minus 0.01 and no search of `graph-a10` returns fewer than 10 hits while 10 or more allowed rows are live. A search counts as ending in a scan when it asks the filter at least once per live row.
+
+Judged, on the library at [`dace03d`](https://github.com/humemai/tiervec/commit/dace03d), program at commit [`bd163b6`](https://github.com/humemai/tiervec/commit/bd163b6fc0b9744f1eded9da3c71623ec768fcdb), run [46281192590](https://github.com/humemai/tiervec/actions/runs/46281192590):
+
+| Seed | Lowest recall difference, `graph-a10` minus `rebuild` (checkpoint) | Checkpoints below -0.01, of 16 | Searches with fewer than 10 hits while 10 or more rows are allowed: `graph-a10` / `rebuild` | Checkpoints with such a `graph-a10` search | Holds |
+|---|---|---|---|---|---|
+| 1 | -0.8049 (7) | 14 | 6,705 of 21,700 / 0 of 21,700 | 9 | no |
+| 2 | -0.8791 (15) | 14 | 5,513 of 21,700 / 0 of 21,700 | 9 | no |
+| 3 | -0.6886 (15) | 14 | 5,899 of 21,700 / 0 of 21,700 | 12 | no |
+
+| Seed | recall@10: `graph-a10` / `rebuild` | Share ending in a scan | Empty answers | Fewer than min(10, allowed) hits | Worst pair difference |
+|---|---|---|---|---|---|
+| 1 | 0.6438 / 0.9582 | 0.468 / 0.700 | 6,102 / 0 | 6,705 / 0 | -1.0000 |
+| 2 | 0.6965 / 0.9596 | 0.505 / 0.716 | 5,088 / 0 | 5,513 / 0 | -1.0000 |
+| 3 | 0.6807 / 0.9584 | 0.506 / 0.712 | 5,536 / 0 | 5,899 / 0 | -1.0000 |
+
+Not judged, the same on the library with the fix of [#220](https://github.com/humemai/tiervec/issues/220) ([#221](https://github.com/humemai/tiervec/pull/221), commit `a0bc4c5`), program at commit [`8c0eee6`](https://github.com/humemai/tiervec/commit/8c0eee602c9506d3081f1e06bf9423dd7a9c486b), run [46281245213](https://github.com/humemai/tiervec/actions/runs/46281245213):
+
+| Seed | Lowest recall difference, `graph-a10` minus `rebuild` (checkpoint) | Checkpoints below -0.01, of 16 | Searches with fewer than 10 hits while 10 or more rows are allowed: `graph-a10` / `rebuild` | Checkpoints with such a `graph-a10` search | Holds |
+|---|---|---|---|---|---|
+| 1 | -0.0270 (4) | 7 | 0 of 21,700 / 0 of 21,700 | 0 | no |
+| 2 | -0.0275 (7) | 7 | 0 of 21,700 / 0 of 21,700 | 0 | no |
+| 3 | -0.0194 (7) | 6 | 0 of 21,700 / 0 of 21,700 | 0 | no |
+
+| Seed | recall@10: `graph-a10` / `rebuild` | Share ending in a scan | Empty answers | Fewer than min(10, allowed) hits | Worst pair difference |
+|---|---|---|---|---|---|
+| 1 | 0.9527 / 0.9582 | 0.777 / 0.700 | 0 / 0 | 0 / 0 | -0.9600 |
+| 2 | 0.9505 / 0.9596 | 0.760 / 0.716 | 0 / 0 | 0 / 0 | -0.3520 |
+| 3 | 0.9525 / 0.9584 | 0.777 / 0.712 | 0 / 0 | 0 / 0 | -0.3000 |
+
+What was observed:
+
+- Before the fix, recall@10 over all searches was 0.6438 to 0.6965 for `graph-a10` and 0.9582 to 0.9596 for `rebuild`. `rebuild` never returned fewer than 10 hits where 10 rows were allowed.
+- With the fix, no search of either arm returned fewer than min(10, allowed) hits. The recall bound was still missed at 6 to 7 of 16 checkpoints, with a largest gap of 0.0194 to 0.0275 by seed; over all searches recall@10 was 0.9505 to 0.9527 against 0.9582 to 0.9596.
+- A scan is exact, so what is left comes from walks that end with their own 10 hits, which the fix does not look at. I did not trace why they miss nearer allowed rows. By [the proposal](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123), a fail means that a repair is needed.
+
+No run had a replay violation or a hit that the filter does not allow. The data is generated, the runs are on shared x86-64 GitHub runners with JDK 25 (vector lanes in the result files), and nothing is timed. The program is not in the library; it is in [`s18-bd163b6.patch`](../results/screen/s18-bd163b6.patch), and the same program on `a0bc4c5` is in [`s18-8c0eee6.patch`](../results/screen/s18-8c0eee6.patch). All checkpoints are in [`results/161/s18.txt`](../results/161/s18.txt), which [`results/161/s18.py`](../results/161/s18.py) writes from the folders of the two runs.
 
 ### Segments against one graph: results
 

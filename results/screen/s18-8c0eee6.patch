@@ -1,0 +1,263 @@
+From 8c0eee602c9506d3081f1e06bf9423dd7a9c486b Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 00:56:23 +0900
+Subject: [PATCH] Bench: research only, screen S18, filtered queries of one
+ cluster for the rows of another over the long churn (#161)
+
+---
+ .github/workflows/screen.yml                  |  40 +++++
+ .../java/ai/humem/tiervec/FilterChurn.java    | 157 ++++++++++++++++++
+ src/bench/java/ai/humem/tiervec/Runbook.java  |  11 +-
+ 3 files changed, 207 insertions(+), 1 deletion(-)
+ create mode 100644 src/bench/java/ai/humem/tiervec/FilterChurn.java
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index 3990b18..326a2c5 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -68,6 +68,7 @@ on:
+           - filtered-budget
+           - filtered-deleted
+           - connectivity
++          - filter-churn
+ 
+ permissions:
+   contents: read
+@@ -298,3 +299,42 @@ jobs:
+             target/connectivity/out/trace.tsv
+             target/connectivity/out/summary.md
+           if-no-files-found: ignore
++
++  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screen S18, research branch). One job per seed.
++  filter-churn:
++    name: filter churn, seed ${{ matrix.seed }} (JDK 25)
++    if: ${{ inputs.program == 'filter-churn' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    strategy:
++      fail-fast: false
++      matrix:
++        seed: ["1", "2", "3"]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Compile the benchmark with the library
++        run: |
++          mkdir -p target/filter-churn/classes
++          find src/main/java src/bench/java -name '*.java' > target/filter-churn/sources.txt
++          javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
++      - name: Run the screen
++        env:
++          SEED: ${{ matrix.seed }}
++        run: |
++          java -Xmx10g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.FilterChurn \
++            --seed "$SEED" --out target/filter-churn/out
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: filter-churn-results-seed-${{ matrix.seed }}
++          path: |
++            target/filter-churn/out/result.txt
++            target/filter-churn/out/s18.tsv
++          if-no-files-found: ignore
+diff --git a/src/bench/java/ai/humem/tiervec/FilterChurn.java b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+new file mode 100644
+index 0000000..10e5b2e
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+@@ -0,0 +1,157 @@
++package ai.humem.tiervec;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.SplittableRandom;
++import java.util.function.LongPredicate;
++
++/**
++ * Screen S18 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on the live graph (graph-a10) and on
++ * a graph built from the same rows at every checkpoint (rebuild). Counts only, nothing timed.
++ */
++final class FilterChurn {
++    private static final int DIM = 768, CLUSTERS = 8, K = 10;
++
++    private FilterChurn() {}
++
++    public static void main(String[] args) throws IOException {
++        Map<String, String> o = new LinkedHashMap<>(Map.of("seed", "1", "rows", "10000", "turnover", "15", "checkpoints", "15", "queries", "25",
++                "out", "target/filter-churn/out"));
++        for (int i = 0; i + 1 < args.length; i += 2) {
++            if (!args[i].startsWith("--") || o.put(args[i].substring(2), args[i + 1]) == null) throw new IllegalArgumentException("bad option " + args[i]);
++        }
++        // the data and the write mix of the screen, and the shape a10k (AgentMemory)
++        Runbook.Params params = new Runbook.Params(Long.parseLong(o.get("seed")), DIM, Integer.parseInt(o.get("rows")), 1,
++                Double.parseDouble(o.get("turnover")), CLUSTERS, 0.125, Integer.parseInt(o.get("checkpoints")), 100, 50, DIM);
++        Path out = Path.of(o.get("out"));
++        Files.createDirectories(out);
++        Path file = out.resolve("churn.runbook");
++        String sha = Runbook.generate(params).write(file);
++        Runbook.Read read = Runbook.read(file);
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(read.runbook());
++        float[][] centres = Runbook.centres(read.runbook().params, 0);
++        // the queries: new rows of each cluster, from a stream of their own, the same at every checkpoint
++        float[][][] queries = new float[CLUSTERS][][];
++        for (int c = 0; c < CLUSTERS; c++) {
++            queries[c] = Runbook.queriesOf(read.runbook().params, c, Integer.parseInt(o.get("queries")), 18_000_000L + 1000 * params.seed() + c);
++        }
++        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits"));
++        MemoryReplay.Result r;
++        try (Live arm = new Live(o.get("seed"), centres, queries, lines)) {
++            r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10);
++        }
++        Files.write(out.resolve("s18.tsv"), lines);
++        List<String> result = List.of("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " "
++                + params.describe(), "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
++                + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
++        Files.write(out.resolve("result.txt"), result);
++        result.forEach(System.out::println);
++        Files.delete(file);
++    }
++
++    /** the arm {@code graph} of the benchmark with its default settings, which also runs the filtered searches at every checkpoint */
++    private static final class Live implements MemoryArm {
++        private final String seed;
++        private final GraphIndex index = new GraphIndex(DIM, Metric.COSINE);
++        private final float[][] centres;
++        private final float[][][] queries;
++        private final List<String> lines;
++        /** the live rows in the order of their last write, as the arm rebuild keeps them */
++        private final LinkedHashMap<Long, float[]> live = new LinkedHashMap<>();
++        private final Map<Long, Integer> clusterOf = new java.util.HashMap<>();
++        private int checkpoint;
++
++        Live(String seed, float[][] centres, float[][][] queries, List<String> lines) {
++            this.seed = seed;
++            this.centres = centres;
++            this.queries = queries;
++            this.lines = lines;
++        }
++
++        @Override public void put(long id, float[] v) {
++            live.remove(id);
++            live.put(id, v);
++            clusterOf.put(id, GraphShape.cluster(v, centres));
++            index.add(id, v);
++        }
++
++        @Override public void delete(long id) {
++            live.remove(id);
++            clusterOf.remove(id);
++            index.delete(id);
++        }
++
++        @Override public void maintain() {
++            int dead = index.tombstoneCount();
++            if (dead > 0 && dead > 0.2 * index.size()) index.consolidate();
++        }
++
++        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
++        @Override public long bytesHeld() { return index.bytesHeld(); }
++        @Override public void close() {}
++
++        @Override public void beforeCheckpoint() {
++            GraphIndex rebuild = new GraphIndex(DIM, Metric.COSINE);
++            live.forEach(rebuild::add);
++            List<List<Long>> rows = new ArrayList<>();
++            for (int c = 0; c < CLUSTERS; c++) rows.add(new ArrayList<>());
++            for (long id : live.keySet()) rows.get(clusterOf.get(id)).add(id);
++            for (int to = 0; to < CLUSTERS; to++) {
++                int allowed = rows.get(to).size();
++                if (allowed == 0) continue;
++                for (int from = 0; from < CLUSTERS; from++) {
++                    if (from == to) continue;
++                    long[][] sum = new long[2][5]; // shortOfAllowed, shortOfTen, empty, scans, hits
++                    double[] recall = new double[2];
++                    int want = Math.min(K, allowed);
++                    for (float[] q : queries[from]) {
++                        double[] near = new double[allowed];
++                        for (int i = 0; i < allowed; i++) near[i] = dot(q, live.get(rows.get(to).get(i)));
++                        Arrays.sort(near);
++                        double kth = near[allowed - want] - 1e-6;
++                        for (int a = 0; a < 2; a++) {
++                            int target = to;
++                            int[] calls = new int[1];
++                            Hit[] hits = (a == 0 ? index : rebuild).search(q, K, id -> {
++                                calls[0]++;
++                                Integer c = clusterOf.get(id);
++                                return c != null && c == target;
++                            });
++                            int good = 0;
++                            for (Hit h : hits) {
++                                Integer c = clusterOf.get(h.id());
++                                if (c == null || c != target) throw new IllegalStateException("a hit that is not allowed: " + h.id());
++                                if (dot(q, live.get(h.id())) >= kth) good++;
++                            }
++                            recall[a] += (double) Math.min(good, want) / want;
++                            if (hits.length < want) sum[a][0]++;
++                            if (allowed >= K && hits.length < K) sum[a][1]++;
++                            if (hits.length == 0) sum[a][2]++;
++                            // a walk asks about fewer rows than are live here; a scan asks about every live row
++                            if (calls[0] >= live.size()) sum[a][3]++;
++                            sum[a][4] += hits.length;
++                        }
++                    }
++                    for (int a = 0; a < 2; a++) {
++                        lines.add(seed + "\t" + checkpoint + "\t" + (a == 0 ? "graph-a10" : "rebuild") + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
++                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]);
++                    }
++                }
++            }
++            System.out.println("checkpoint " + checkpoint + " live " + live.size() + " per cluster " + rows.stream().map(List::size).toList());
++            checkpoint++;
++        }
++
++        private static double dot(float[] a, float[] b) {
++            double d = 0;
++            for (int i = 0; i < a.length; i++) d += (double) a[i] * b[i];
++            return d;
++        }
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index 8da559d..6135506 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -112,6 +112,15 @@ final class Runbook {
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+     static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
+ 
++    /** research only (S18): {@code n} new rows of one cluster of the first collection, drawn from a random stream of their own */
++    static float[][] queriesOf(Params p, int cluster, int n, long seed) {
++        Generator g = new Generator(p, 0);
++        g.r = new SplittableRandom(seed);
++        float[][] all = new float[n][];
++        for (int i = 0; i < n; i++) all[i] = g.draw(cluster);
++        return all;
++    }
++
+     // ---- the file ----
+ 
+     /** writes the runbook and returns the SHA-256 of the file */
+@@ -244,7 +253,7 @@ final class Runbook {
+ 
+     private static final class Generator {
+         private final Params p;
+-        private final SplittableRandom r;
++        private SplittableRandom r;
+         private final float[][] centres;
+         /** the directions that the noise of the rows spans, or null when it spans every dimension */
+         private final float[][] directions;
+-- 
+2.53.0
+

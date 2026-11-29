@@ -66,6 +66,7 @@ BELONGS = {
     "46206014338": "S12",
     "46206016728": "S12",
     "46206019117": "S12",
+    "46221561641": "S13, the filter pick screen (#162)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.

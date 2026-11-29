@@ -22,13 +22,15 @@ import java.util.stream.IntStream;
  * computations, filter calls and how often a scan answered. Nothing is timed. It needs the copy of the library that
  * scripts/instrument_distances.py makes, because the library itself counts no distances.
  *
- * <p>Options, each with a value: {@code --seed}, {@code --rows}, {@code --dim}, {@code --clusters}, {@code --queries}, {@code --out}. The
- * registered run uses the defaults, with the seeds 1, 2 and 3.
+ * <p>Options, each with a value: {@code --seed}, {@code --rows}, {@code --dim}, {@code --clusters}, {@code --queries}, {@code --shares},
+ * {@code --arms}, {@code --out}. The registered run of S7 and S8 uses the defaults, with the seeds 1, 2 and 3. The filter pick screen (idea
+ * S13) runs the arms {@code pick} and {@code pick-current} of {@link FilterPick} on a smaller graph, and also writes {@code pick.tsv}.
  */
 public final class FilterScreen {
     static final double[] SHARES = {0.5, 0.1, 0.01, 0.001};
     static final String[] KINDS = {"random", "positive", "negative"};
     static final String[] ARMS = {"walk", "scanfirst", "acorn", "navix"};
+    private static final List<String> KNOWN_ARMS = List.of("walk", "scanfirst", "acorn", "navix", "pick", "pick-current");
     private static final int K = 10, EF = 100, NEIGHBOURS = 100;
     /** as the screen draws its rows (Runbook): the length of the noise around the centre of a cluster */
     private static final double SPREAD = 0.8;
@@ -36,6 +38,7 @@ public final class FilterScreen {
     private final List<String> lines = new ArrayList<>();
     private final List<String> table = new ArrayList<>();
     private final List<String> summary = new ArrayList<>();
+    private final List<String> plans = new ArrayList<>();
     private int failures;
 
     private void line(String s) {
@@ -50,6 +53,8 @@ public final class FilterScreen {
         o.put("dim", "768");
         o.put("clusters", "8");
         o.put("queries", "500");
+        o.put("shares", String.join(",", Arrays.stream(SHARES).mapToObj(Double::toString).toList()));
+        o.put("arms", String.join(",", ARMS));
         o.put("out", "target/filtered-walk/out");
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -62,9 +67,16 @@ public final class FilterScreen {
         long seed = Long.parseLong(o.get("seed"));
         int rows = Integer.parseInt(o.get("rows")), dim = Integer.parseInt(o.get("dim"));
         int clusters = Integer.parseInt(o.get("clusters")), queries = Integer.parseInt(o.get("queries"));
-        // the shipped walk gives no flag when it scans; its calls tell, as long as a walk cannot ask about every row
-        if (rows <= 2 * Math.max(50 * EF, rows / 20) || dim < 2 || clusters < 2 || queries < 1) {
-            System.err.println("needs more than " + 100 * EF + " rows, a dimension and clusters of at least 2, and a query");
+        double[] shares = Arrays.stream(o.get("shares").split(",")).mapToDouble(Double::parseDouble).toArray();
+        String[] arms = o.get("arms").split(",");
+        // the shipped walk gives no flag when it scans; its calls tell, as long as a walk cannot ask about every row: it asks about no more
+        // than the rows of its budget and of one more list
+        if (rows <= Math.max(50 * EF, rows / 20) + 1000 || dim < 2 || clusters < 2 || queries < 1) {
+            System.err.println("needs more than " + (50 * EF + 1000) + " rows, a dimension and clusters of at least 2, and a query");
+            System.exit(2);
+        }
+        if (Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1)) || !KNOWN_ARMS.containsAll(List.of(arms))) {
+            System.err.println("--shares are above 0 and at most 1, and --arms are of " + KNOWN_ARMS);
             System.exit(2);
         }
         if (!DistanceCount.active()) {
@@ -72,16 +84,17 @@ public final class FilterScreen {
             System.exit(2);
         }
         FilterScreen run = new FilterScreen();
-        run.run(o, seed, rows, dim, clusters, queries);
+        run.run(o, seed, rows, dim, clusters, queries, shares, arms);
         Path out = Path.of(o.get("out"));
         Files.createDirectories(out);
         Files.write(out.resolve("result.txt"), run.lines);
         Files.write(out.resolve("filter.tsv"), run.table);
         Files.write(out.resolve("summary.md"), run.summary);
+        if (!run.plans.isEmpty()) Files.write(out.resolve("pick.tsv"), run.plans);
         System.exit(run.failures == 0 ? 0 : 1);
     }
 
-    private void run(Map<String, String> o, long seed, int rows, int dim, int clusters, int queries) {
+    private void run(Map<String, String> o, long seed, int rows, int dim, int clusters, int queries, double[] shares, String[] arms) {
         line("FILTER-SCREEN format=1");
         String commit = Bench.sh("git", "rev-parse", "HEAD");
         String machine = "commit=" + (commit == null ? "unknown" : commit) + " jdk=" + System.getProperty("java.runtime.version")
@@ -142,13 +155,20 @@ public final class FilterScreen {
 
         FilterWalk acorn = new FilterWalk(graph, FilterWalk.Rule.ACORN);
         FilterWalk navix = new FilterWalk(graph, FilterWalk.Rule.NAVIX);
+        FilterPick planner = new FilterPick(graph, navix);
+        FilterPick plannerCurrent = new FilterPick(graph, null);
+        if (Arrays.stream(arms).anyMatch(a -> a.startsWith("pick"))) {
+            plans.add(String.join("\t", "seed", "filter", "share", "arm", "walkPlanRate", "scanPlanRate", "awarePlanRate", "sampledShare", "localShare",
+                    "localSampleRate"));
+        }
         int[] all = IntStream.range(0, rows).toArray();
         for (int kind = 0; kind < KINDS.length; kind++) {
-            for (int s = 0; s < SHARES.length; s++) {
-                int m = (int) Math.round(SHARES[s] * rows);
-                double[] recalls = new double[ARMS.length];
-                long[] dist = new long[ARMS.length], calls = new long[ARMS.length];
-                int[] scans = new int[ARMS.length], shortOnes = new int[ARMS.length];
+            for (int s = 0; s < shares.length; s++) {
+                int m = (int) Math.round(shares[s] * rows);
+                double[] recalls = new double[arms.length], sampled = new double[arms.length], local = new double[arms.length];
+                long[] dist = new long[arms.length], calls = new long[arms.length];
+                int[] scans = new int[arms.length], shortOnes = new int[arms.length], locals = new int[arms.length];
+                int[][] planned = new int[arms.length][FilterPick.Plan.values().length];
                 double correlation = 0;
                 for (int i = 0; i < queries; i++) {
                     SplittableRandom pick = new SplittableRandom(Bench.mix(Bench.mix(seed * 1000 + kind * 10 + s) + i));
@@ -161,7 +181,7 @@ public final class FilterScreen {
                     for (int row : nearest[i]) if (allowed[row]) near++;
                     correlation += near / (double) nearest[i].length / ((double) m / rows);
                     int[] truth = top(sims[i], allowed, K);
-                    for (int a = 0; a < ARMS.length; a++) {
+                    for (int a = 0; a < arms.length; a++) {
                         long[] asks = new long[1];
                         LongPredicate filter = id -> {
                             asks[0]++;
@@ -170,32 +190,51 @@ public final class FilterScreen {
                         long before = DistanceCount.soFar();
                         Hit[] hits;
                         boolean scanned;
-                        if (a == 0) {
+                        long repeated = 0; // distances that a plan computed twice here and that a library would compute once
+                        if (arms[a].equals("walk")) {
                             hits = graph.search(asked[i], K, filter, EF, 0.0);
                             scanned = asks[0] >= rows;
-                        } else if (a == 1) {
+                        } else if (arms[a].equals("scanfirst")) {
                             hits = graph.search(asked[i], K, filter, EF, 1.0);
                             scanned = asks[0] >= rows;
                             if (!scanned) fail("scanfirst did not scan");
-                        } else {
-                            FilterWalk.Result result = (a == 2 ? acorn : navix).search(asked[i], K, filter, EF);
+                        } else if (arms[a].equals("acorn") || arms[a].equals("navix")) {
+                            FilterWalk.Result result = (arms[a].equals("acorn") ? acorn : navix).search(asked[i], K, filter, EF);
                             hits = result.hits();
                             scanned = result.scanned();
+                        } else {
+                            FilterPick.Result result = (arms[a].equals("pick") ? planner : plannerCurrent).search(asked[i], K, filter, EF);
+                            hits = result.hits();
+                            scanned = result.scanned();
+                            repeated = result.repeated();
+                            planned[a][result.plan().ordinal()]++;
+                            sampled[a] += result.share();
+                            if (!Double.isNaN(result.local())) {
+                                local[a] += result.local();
+                                locals[a]++;
+                            }
                         }
-                        dist[a] += DistanceCount.soFar() - before;
+                        dist[a] += DistanceCount.soFar() - before - repeated;
                         calls[a] += asks[0];
                         if (scanned) scans[a]++;
                         if (hits.length < Math.min(K, m)) shortOnes[a]++;
                         Set<Long> ids = new HashSet<>();
                         for (Hit h : hits) {
-                            if (!allowed[(int) h.id()]) fail(ARMS[a] + " returned a row that the filter does not allow");
-                            if (!ids.add(h.id())) fail(ARMS[a] + " returned an id twice");
+                            if (!allowed[(int) h.id()]) fail(arms[a] + " returned a row that the filter does not allow");
+                            if (!ids.add(h.id())) fail(arms[a] + " returned an id twice");
                         }
                         recalls[a] += recall(hits, truth);
                     }
                 }
-                for (int a = 0; a < ARMS.length; a++) {
-                    String[] cells = {Long.toString(seed), KINDS[kind], Double.toString(SHARES[s]), Bench.f("%.3f", correlation / queries), ARMS[a],
+                for (int a = 0; a < arms.length; a++) {
+                    if (arms[a].startsWith("pick")) {
+                        plans.add(String.join("\t", Long.toString(seed), KINDS[kind], Double.toString(shares[s]), arms[a],
+                                Bench.f("%.4f", (double) planned[a][FilterPick.Plan.WALK.ordinal()] / queries),
+                                Bench.f("%.4f", (double) planned[a][FilterPick.Plan.SCAN.ordinal()] / queries),
+                                Bench.f("%.4f", (double) planned[a][FilterPick.Plan.AWARE.ordinal()] / queries), Bench.f("%.4f", sampled[a] / queries),
+                                locals[a] == 0 ? "-" : Bench.f("%.4f", local[a] / locals[a]), Bench.f("%.4f", (double) locals[a] / queries)));
+                    }
+                    String[] cells = {Long.toString(seed), KINDS[kind], Double.toString(shares[s]), Bench.f("%.3f", correlation / queries), arms[a],
                             Bench.f("%.4f", recalls[a] / queries), Bench.f("%.1f", (double) dist[a] / queries), Bench.f("%.1f", (double) calls[a] / queries),
                             Bench.f("%.4f", (double) scans[a] / queries), Integer.toString(shortOnes[a])};
                     table.add(String.join("\t", cells));

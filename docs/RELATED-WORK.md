@@ -15,7 +15,7 @@ tiervec cannot claim to be the best vector index for agent memory, and it cannot
 
 - Its overall shape is established practice: an exact buffer for new rows, immutable index segments, delete markers, background merges, and the host's rows as the source of truth.
 - It is behind on filtered search, on memory per vector, and on the update rules of graphs that live through deletes. At the time of the review it was also behind on batch visibility under a steady stream of commits; a search now reads one version ([#163](https://github.com/humemai/tiervec/issues/163)).
-- Under churn, only counts are measured so far: the [screen](SCREEN-IDEAS.md) scores recall and distance computations over streams of updates and deletes. There is no latency under writes against another library, and nothing about thousands of small collections.
+- Under churn, only counts are measured so far: the [screen](SCREEN-IDEAS.md) scores recall and distance computations over streams of updates and deletes. There is no latency under writes against another library. Thousands of small collections have been measured since this review, against tiervec itself only ([the study](BENCHMARKS.md#many-small-collections)).
 - The largest open design question is whether segments beat one graph that is updated in place. Published work argues both ways. A screen compares them by counts ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)); no timed measurement does.
 
 | # | Design choice | Verdict | What settles it |
@@ -27,7 +27,7 @@ tiervec cannot claim to be the best vector index for agent memory, and it cannot
 | 5 | [Merge by full rebuild (default)](#merging) | Behind on write cost | [#16](https://github.com/humemai/tiervec/issues/16) |
 | 6 | [Merge policy and search over several segments](#merging) | Unproven | [#4](https://github.com/humemai/tiervec/issues/4) |
 | 7 | [No graph below a size threshold](#small-collections-and-many-collections) | Matches, threshold unproven | [#4](https://github.com/humemai/tiervec/issues/4) |
-| 8 | [One tier per collection](#small-collections-and-many-collections) | Unproven | [#165](https://github.com/humemai/tiervec/issues/165) |
+| 8 | [One tier per collection](#small-collections-and-many-collections) | Matches, measured on generated data (since this review) | [#227](https://github.com/humemai/tiervec/issues/227), [#226](https://github.com/humemai/tiervec/issues/226) |
 | 9 | [Filtered search](#filtered-search) | Behind | [#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12) |
 | 10 | [Quantization and memory per vector](#quantization-and-memory-per-vector) | Behind | [#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74) |
 | 11 | [Hot and cold data](#hot-and-cold-data) | Behind, mostly not built | [#165](https://github.com/humemai/tiervec/issues/165), [#164](https://github.com/humemai/tiervec/issues/164) |
@@ -94,7 +94,7 @@ Two conclusions follow, both *(inference)*. A conversational memory per user is 
 
 **tiervec today.** Below `smallLimit` (1,000) live vectors every search is an exact scan. A host makes one tier per collection. Without a `HostEnv` each tier starts a worker thread; with one it starts none.
 
-**Verdict.** The threshold idea **matches**. Its value, and the whole many-collection shape, are **unproven**: no figure for the memory of a tier, for thousands of tiers, or for reopening an idle one ([#165](https://github.com/humemai/tiervec/issues/165)).
+**Verdict.** The threshold idea **matches**, and its value is **unproven**. One tier per collection **matches**, and has been measured since this review ([#165](https://github.com/humemai/tiervec/issues/165), [the study](BENCHMARKS.md#many-small-collections)): against one shared tier with a filter it searched faster at no lower recall in each cell that was read, up to 10,000 collections. At 10,000 collections of 20 rows it used 4.5 times the heap, so very small collections are a trade-off. The data was generated, one thread searched, and no other system was compared. The documentation recommends one tier per collection on one `HostEnv`.
 
 ### Filtered search
 
@@ -118,7 +118,7 @@ Two conclusions follow, both *(inference)*. A conversational memory per user is 
 
 **tiervec today.** The tiers are by age of the write (tail, then segments), not by use. `MAPPED` storage leaves only the fp32 vectors in the file. `open` reads and verifies a whole directory. There is no on-disk graph and no way to load part of a tier.
 
-**Verdict: behind.** For many small collections the likely need is a cheap way to close an idle collection and reopen it, not an on-disk graph *(inference)*.
+**Verdict: behind.** For many small collections the likely need is a cheap way to close an idle collection and reopen it, not an on-disk graph *(inference)*. Reopening has been measured since this review (1.2 to 6.6 ms at p50 for 20 to 2,000 rows, [the study](BENCHMARKS.md#many-small-collections)).
 
 ### Consistency, transactions, and concurrency
 
@@ -161,9 +161,9 @@ Only what the linked sources state. A dash means that nothing was checked.
 
 - Filtered search has no filter-aware walk and untested thresholds.
 - Memory per vector is bound by fp32, and was higher than JVector's in the one posted comparison.
-- Restart time is unknown.
+- Restart time is measured only per small tier ([the study](BENCHMARKS.md#many-small-collections)).
 - The default merge rewrites whole graphs, and the default merge policy searches several segments.
-- There is no evidence for any size above 1,000,000 vectors, for concurrent writers at scale, or for many collections.
+- There is no evidence for any size above 1,000,000 vectors or for concurrent writers at scale. The evidence for many collections is one study on generated data.
 
 What speaks for it is narrow. In one static comparison at 100,000 vectors (one data set, one search thread), the SQ8 tier searched faster than every JVector configuration at recall 0.95, with median latency ratios from 0.739 to 0.925. At recall 0.99, among the configurations that reached it, it was faster than one, the same as two, and undecided against one ([#121](https://github.com/humemai/tiervec/issues/121)). That says nothing about change over time. The repository also tests what a host needs after a change: reused ids, atomic batches, and searches that overlap a merge ([STATUS.md](STATUS.md#record-id-reuse-and-tombstones)).
 
@@ -174,7 +174,7 @@ In this order, because each step decides what the next one is worth:
 1. Measure the workload: the runbook benchmark ([#159](https://github.com/humemai/tiervec/issues/159)) and its baselines, a live graph, JVector, and Lucene ([#160](https://github.com/humemai/tiervec/issues/160)).
 2. Keep answers right and recall stable under change: snapshot reads for batches (built since this review, [#163](https://github.com/humemai/tiervec/issues/163)), and the update rules of long-lived graphs ([#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16)).
 3. Filtered search ([#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12)).
-4. Many collections, idle ones included, and restart ([#165](https://github.com/humemai/tiervec/issues/165), [#158](https://github.com/humemai/tiervec/issues/158)).
+4. Many collections, idle ones included, and restart: a first study is done ([#165](https://github.com/humemai/tiervec/issues/165)); the heap of an empty tier ([#227](https://github.com/humemai/tiervec/issues/227)) and the cost of unloading one ([#226](https://github.com/humemai/tiervec/issues/226)) are open.
 5. Memory per vector ([#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74)).
 6. Merge cost and layout ([#4](https://github.com/humemai/tiervec/issues/4), [#16](https://github.com/humemai/tiervec/issues/16)).
 

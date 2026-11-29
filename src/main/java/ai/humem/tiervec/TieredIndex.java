@@ -622,6 +622,16 @@ public final class TieredIndex implements VecIndex {
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
+    private volatile boolean graphsReachable;
+    /**
+     * Whether the graphs that seals and merges build from now on keep every live row reachable from their entry on layer 0, see
+     * {@link GraphIndex#keepReachable(boolean)}. Default false. Segments that exist are not changed.
+     *
+     * @param on whether new graphs keep every row reachable
+     */
+    public void keepGraphsReachable(boolean on) { graphsReachable = on; }
+    /** whether new graphs keep every row reachable, see {@link #keepGraphsReachable(boolean)} */
+    public boolean keepGraphsReachable() { return graphsReachable; }
     private long counter; // the versions: every row and every delete takes the next one; guarded by mu
     private final AtomicInteger live = new AtomicInteger();
     private final Semaphore wake = new Semaphore(0);
@@ -1631,6 +1641,7 @@ public final class TieredIndex implements VecIndex {
                 final SealedGraph sg;
                 if (insert) {
                     GraphIndex gi = GraphIndex.fromSealed(largest.g);
+                    if (graphsReachable) gi.keepReachable(true);
                     for (int r = 0; r < kept.length; r++) {
                         if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                     }
@@ -1698,6 +1709,7 @@ public final class TieredIndex implements VecIndex {
     /** build and seal a graph over n rows (ids[i], src.vec(i)); throttle: apply the merge rate cap */
     private SealedGraph build(long[] ids, int n, VecSource src, boolean throttle) {
         GraphIndex gi = new GraphIndex(dim, metric, cfg.graph());
+        if (graphsReachable) gi.keepReachable(true);
         insertAll(gi, ids, n, src, throttle);
         return gi.seal();
     }

@@ -64,6 +64,7 @@ public final class GraphIndex implements VecIndex {
         final int[][][] links = new int[CHUNK][][];
         final int[] state = new int[CHUNK];
         final int[] indeg = new int[CHUNK];
+        volatile int[] parent; // keepReachable: the parent of a slot on layer 0, plus 1 (0: none); null until it is used
         Chunk(int dim, boolean sq8) {
             vec = new float[CHUNK * dim];
             codes = sq8 ? new byte[CHUNK * dim] : null;
@@ -145,6 +146,29 @@ public final class GraphIndex implements VecIndex {
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
+
+    private volatile boolean keepReachable;
+    /** the children a row takes in the first pass of {@link #buildTree}, so that the tree spreads over many rows and few lists are held */
+    private static final int TREE_FAN = 2;
+    /**
+     * Keeps every live row reachable from the entry on layer 0. Default false. When on, the index keeps a spanning tree of layer 0: every
+     * live row but the entry has a parent, a row that lists it, and following parents leads to the entry. A list that is pruned keeps its
+     * children, a new row takes a parent among the neighbors that list it, a new entry lists the old one, and {@link #consolidate()} builds
+     * the tree again and links every live row that the tree does not reach. Switching it on builds the tree over the rows that the index
+     * holds. A sealed graph does not carry the tree. The tree holds for one writer at a time: writes that run beside each other, or beside
+     * consolidate(), can leave rows outside it until the next consolidate().
+     *
+     * @param on whether the index keeps the tree
+     */
+    public void keepReachable(boolean on) {
+        consolidateLock.lock();
+        try {
+            keepReachable = on;
+            if (on) buildTree(tl.get(), nextOrd.get());
+        } finally { consolidateLock.unlock(); }
+    }
+    /** whether the index keeps every live row reachable, see {@link #keepReachable(boolean)} */
+    public boolean keepReachable() { return keepReachable; }
 
     // ---------------------------------------------------------------- storage access
 
@@ -252,6 +276,7 @@ public final class GraphIndex implements VecIndex {
             VH_INT.setRelease(c.state, off, INIT);
             VH_INT.setRelease(c.indeg, off, 0);
             writeNode(c, off, id, v);
+            if (keepReachable) setParent(o, -1); // the slot may have been used before
             int level = levelFor();
             int[][] ls = new int[level + 1][];
             Arrays.fill(ls, EMPTY);
@@ -323,9 +348,108 @@ public final class GraphIndex implements VecIndex {
         if (indegOf(o) <= 0) {
             for (int x : firstCand0) { if (stateOf(x) == LIVE && x != o) { forceInto(x, o); break; } }
         }
+        if (keepReachable) adopt(o, fwd[0], firstCand0);
         if (level > e.level) {
-            synchronized (entryLock) { Entry cu = entry; if (cu == null || level > cu.level) entry = new Entry(o, level); }
+            synchronized (entryLock) {
+                Entry cu = entry;
+                if (cu == null || level > cu.level) {
+                    if (keepReachable && cu != null && cu.node != o) { // the new entry lists the old one and becomes its parent
+                        forceInto(o, cu.node);
+                        setParent(cu.node, o);
+                        setParent(o, -1);
+                    }
+                    entry = new Entry(o, level);
+                }
+            }
         }
+    }
+
+    // ---------------------------------------------------------------- the tree of keepReachable
+
+    private int parentOf(int v) { int[] p = chunk(v).parent; return p == null ? -1 : (int) VH_INT.getAcquire(p, v & MASK) - 1; }
+    private void setParent(int v, int x) {
+        Chunk c = chunk(v);
+        int[] p = c.parent;
+        if (p == null) synchronized (c) { if (c.parent == null) c.parent = new int[CHUNK]; p = c.parent; }
+        VH_INT.setRelease(p, v & MASK, x + 1);
+    }
+
+    /** gives the new row {@code o} its parent: of the rows of both lists that list it, the one with the fewest children, or one made to list it */
+    private void adopt(int o, int[] near, int[] more) {
+        int best = -1, fewest = Integer.MAX_VALUE;
+        for (int[] from : new int[][] {near, more}) {
+            for (int x : from) {
+                Chunk c = chunk(x); int ox = x & MASK;
+                if (x == o || stateOf(c, ox) != LIVE) continue;
+                int[] l = list(c, ox, 0);
+                if (!contains(l, o)) continue;
+                int children = 0;
+                for (int v : l) if (parentOf(v) == x) children++;
+                if (children < fewest) { fewest = children; best = x; }
+            }
+        }
+        if (best < 0) {
+            for (int x : more) if (x != o && stateOf(x) == LIVE) { forceInto(x, o); best = x; break; }
+        }
+        if (best >= 0) setParent(o, best);
+    }
+
+    /** puts the children of {@code x} that the selection of its list left out into the selection, each in place of a row that is no child */
+    private int keepChildren(Scratch s, int x, int[] oldList, int m) {
+        for (int d : oldList) {
+            if (parentOf(d) != x || stateOf(d) >= REMOVED || contains(s.sel, 0, m, d)) continue;
+            int at = m - 1;
+            while (at >= 0 && parentOf(s.sel[at]) == x) at--;
+            if (at >= 0) s.sel[at] = d; else s.sel[m++] = d;
+        }
+        return m;
+    }
+
+    /**
+     * A new spanning tree of layer 0 from the entry: breadth first, each row taking at most {@link #TREE_FAN} children in a first pass and
+     * any number in a second. A live row that the tree does not reach is linked from the nearest row that a search of layer 0 from the entry
+     * finds with the vector of that row, and the tree grows on from it, so one link brings back all that it leads to.
+     */
+    private void buildTree(Scratch s, int hi) {
+        Entry e = entry; if (e == null) return;
+        int lim = Math.max(hi, e.node + 1);
+        for (int o = 0; o < lim; o++) setParent(o, -1);
+        long[] seen = new long[(lim + 63) / 64];
+        int[] queue = new int[lim];
+        queue[0] = e.node; setBit(seen, e.node);
+        int tail = grow(queue, 0, 1, seen, TREE_FAN);
+        tail = grow(queue, 0, tail, seen, Integer.MAX_VALUE);
+        for (int o = 0; o < hi; o++) {
+            if (bit(seen, o)) continue;
+            Chunk c = chunk(o); int off = o & MASK;
+            if (stateOf(c, off) != LIVE) continue;
+            s.q = c.vec; s.qoff = off * dim;
+            float d0 = distFp(s.q, s.qoff, chunk(e.node), e.node & MASK);
+            beam(s, e.node, d0, Math.min(p.efConstruction(), 64), 0, null, false, 0); // from the entry: it finds reached rows only
+            int from = e.node;
+            for (int i = 0; i < s.outCount; i++) if (s.outN[i] != o && s.outN[i] < queue.length && bit(seen, s.outN[i])) { from = s.outN[i]; break; }
+            forceInto(from, o);
+            setParent(o, from); setBit(seen, o);
+            queue[tail] = o;
+            tail = grow(queue, tail, tail + 1, seen, Integer.MAX_VALUE);
+            orphansRepaired++;
+        }
+    }
+
+    /** grows the tree from the rows {@code queue[from]} to {@code queue[tail - 1]} and those that they add, and returns the new tail */
+    private int grow(int[] queue, int from, int tail, long[] seen, int fan) {
+        for (int head = from; head < tail; head++) {
+            int u = queue[head]; Chunk c = chunk(u);
+            int st = stateOf(c, u & MASK);
+            if (st == INIT || st >= REMOVED) continue;
+            int taken = 0;
+            for (int v : list(c, u & MASK, 0)) {
+                if (v >= queue.length || bit(seen, v)) continue;
+                if (taken++ >= fan) break;
+                setBit(seen, v); setParent(v, u); queue[tail++] = v;
+            }
+        }
+        return tail;
     }
 
     /**
@@ -388,6 +512,7 @@ public final class GraphIndex implements VecIndex {
             }
             int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
             if (layer == 0) protect(s, cur, n, m);
+            if (layer == 0 && keepReachable) m = keepChildren(s, x, cur, m);
             int[] nu = Arrays.copyOf(s.sel, m);
             setList(cx, ox, layer, cur, nu);
         }
@@ -418,7 +543,7 @@ public final class GraphIndex implements VecIndex {
             if (cur.length < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
             else {
                 int r = -1;
-                for (int j = cur.length - 1; j >= 0; j--) if (indegOf(cur[j]) > 1) { r = j; break; }
+                for (int j = cur.length - 1; j >= 0; j--) if (indegOf(cur[j]) > 1 && !(keepReachable && parentOf(cur[j]) == x)) { r = j; break; }
                 if (r >= 0) { nu = cur.clone(); nu[r] = o; }
                 else { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
             }
@@ -589,7 +714,7 @@ public final class GraphIndex implements VecIndex {
                 int st = stateOf(o);
                 if (st == DELETED || st == REMOVED) { setBit(dead, o); if (nd == deadList.length) deadList = Arrays.copyOf(deadList, nd * 2); deadList[nd++] = o; }
             }
-            if (nd == 0) { repairOrphans(s, hi); return 0; }
+            if (nd == 0) { connect(s, hi); return 0; }
             // 1. repair every live node that points at a tombstone
             for (int o = 0; o < hi; o++) {
                 Chunk c = chunk(o); int off = o & MASK;
@@ -607,7 +732,7 @@ public final class GraphIndex implements VecIndex {
             // 3. mark removed
             for (int i = 0; i < nd; i++) { int o = deadList[i]; Chunk c = chunk(o); if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet(); }
             // 4. orphans (nodes no list reaches from the entry)
-            repairOrphans(s, hi);
+            connect(s, hi);
             // 5. grace period, background thread only
             long target = globalEpoch.incrementAndGet();
             long deadline = System.nanoTime() + 10_000_000_000L;
@@ -671,6 +796,10 @@ public final class GraphIndex implements VecIndex {
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
             setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
         }
+    }
+
+    private void connect(Scratch s, int hi) {
+        if (keepReachable) buildTree(s, hi); else repairOrphans(s, hi);
     }
 
     private void repairOrphans(Scratch s, int hi) {
@@ -785,7 +914,7 @@ public final class GraphIndex implements VecIndex {
         for (Chunk c : cs) {
             if (c == null) continue;
             b += 16L + (long) c.vec.length * 4 + (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0) + (long) CHUNK * 8
-                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2;
+                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2 + (c.parent != null ? (long) CHUNK * 4 : 0);
         }
         for (int o = 0; o < hi; o++) {
             Chunk c = chunk(o); int[][] ls = (int[][]) VH_OUTER.getAcquire(c.links, o & MASK);

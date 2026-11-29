@@ -117,6 +117,8 @@ public final class GraphIndex implements VecIndex {
     private final Object[] stripes = new Object[1024];
     private volatile Entry entry;
     private final Object entryLock = new Object();
+    /** tests only: add() runs the first just before it publishes its node, consolidate() the second between its look for a new entry point and the replacement */
+    volatile Runnable hookBeforeLive, hookBeforeEntryReplace;
     private int[] freeStack = new int[64]; private int freeN; private final Object freeLock = new Object();
     private final AtomicLong globalEpoch = new AtomicLong(1);
     private final ConcurrentLinkedQueue<Scratch> scratches = new ConcurrentLinkedQueue<>();
@@ -320,12 +322,18 @@ public final class GraphIndex implements VecIndex {
             if (l == 0) { firstCand0 = Arrays.copyOf(s.cn, Math.min(m, 8)); }
         }
         for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
+        Runnable hook = hookBeforeLive;
+        if (hook != null) hook.run();
         VH_INT.setRelease(c.state, off, LIVE);
         for (int l = 0; l <= level; l++) for (int x : fwd[l]) addReverse(s, x, l, o);
         if (indegOf(o) <= 0) {
             for (int x : firstCand0) { if (stateOf(x) == LIVE && x != o) { forceInto(x, o); break; } }
         }
-        if (level > e.level) {
+        // With a tombstone as the entry point, consolidate() may have looked for a successor before this node was published, found none, and
+        // removed the entry point (issue #223). The fence orders the publish above before this read: either that pass sees the node, or this add
+        // sees the tombstone and takes the entry point under the lock.
+        VarHandle.fullFence();
+        if (level > e.level || stateOf(e.node) != LIVE) {
             synchronized (entryLock) { Entry cu = entry; if (cu == null || level > cu.level) entry = new Entry(o, level); }
         }
     }
@@ -605,9 +613,14 @@ public final class GraphIndex implements VecIndex {
             // 2. new entry before any tombstone becomes unusable
             Entry e = entry;
             if (e != null && bit(dead, e.node)) {
-                int best = -1, bl = -1;
-                for (int o = 0; o < hi; o++) if (!bit(dead, o) && stateOf(o) == LIVE) { int lv = levelOf(o); if (lv > bl) { bl = lv; best = o; } }
-                synchronized (entryLock) { Entry cu = entry; if (cu != null && bit(dead, cu.node)) entry = best < 0 ? null : new Entry(best, bl); }
+                Entry next = highestLive(dead, hi);
+                Runnable hook = hookBeforeEntryReplace;
+                if (hook != null) hook.run();
+                synchronized (entryLock) {
+                    Entry cu = entry;
+                    // none found: look again under the lock, up to the present end, for a node that an add has published since (issue #223)
+                    if (cu != null && bit(dead, cu.node)) entry = next != null ? next : highestLive(dead, nextOrd.get());
+                }
             }
             // 3. mark removed
             for (int i = 0; i < nd; i++) { int o = deadList[i]; Chunk c = chunk(o); if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet(); }
@@ -639,6 +652,13 @@ public final class GraphIndex implements VecIndex {
             pendingRemoved = EMPTY;
             return nd;
         } finally { consolidateLock.unlock(); }
+    }
+
+    /** an entry point at the live node of the highest level below {@code top} that is not in {@code dead}; null when there is none */
+    private Entry highestLive(long[] dead, int top) {
+        int best = -1, bl = -1;
+        for (int o = 0; o < top; o++) if (!bit(dead, o) && stateOf(o) == LIVE) { int lv = levelOf(o); if (lv > bl) { bl = lv; best = o; } }
+        return best < 0 ? null : new Entry(best, bl);
     }
 
     private void repairNode(Scratch s, int x, Chunk cx, int ox, int layer, long[] dead) {

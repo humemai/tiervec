@@ -461,6 +461,16 @@ public final class FilterRange {
                 // the plan of each search, per segment, from the filter calls: a scan from the start asks about the rows of the sample and then
                 // about every row once, a walk that ends in a scan asks more, and a walk that answers asks about fewer rows than the segment holds
                 int[] scans = new int[arms.length], first = new int[arms.length], firstQueries = new int[arms.length];
+                // the ids of each segment in the order of its rows, which a parallel build does not keep: a search that scans from the start asks
+                // about the rows of the sample and then about every row in that order
+                int[][] order = new int[segments][per];
+                int[] seen = new int[segments];
+                index.search(asked[0], id -> {
+                    int g = (int) (id / per);
+                    if (seen[g] >= sample) order[g][seen[g] - sample] = (int) id;
+                    seen[g]++;
+                    return true;
+                }, 1.0);
                 for (int a = 0; a < arms.length; a++) {
                     for (int i = 0; i < queries; i++) {
                         long[] asks = new long[1 + segments];
@@ -468,9 +478,9 @@ public final class FilterRange {
                         int firstHere = 0;
                         for (int g = 0; g < segments; g++) {
                             boolean fromStart = threshold(arms[a]) > 0 && asks[1 + g] == sample + per;
-                            int start = g * per;
+                            int[] ids = order[g];
                             boolean[] mine = allowed[i];
-                            boolean planned = FilterPlan.scanFirst(threshold(arms[a]), per, r -> true, r -> mine[start + r]);
+                            boolean planned = FilterPlan.scanFirst(threshold(arms[a]), per, r -> true, r -> mine[ids[r]]);
                             if (!arms[a].equals("hint") && planned != fromStart) fail(arms[a] + " did not follow the sample in segment " + g);
                             if (fromStart) firstHere++;
                             if (asks[1 + g] >= per) scans[a]++;

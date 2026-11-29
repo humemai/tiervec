@@ -1,0 +1,97 @@
+# The Rust pilot (rust/, issue #71): format, lints, and tests of the crate, and the cross-implementation test, in which Java writes index
+# directories and segment files, records what its searches return, and Rust must return the same ids and score bits from the same files.
+# It runs when the crate changes or the Java library that writes the files changes. x86-64 has 8 float lanes on most runners and 16 on
+# some; arm64 has 4. Each runner also covers the scalar twins of the JVM, and x86-64 a JVM held to 4 lanes.
+# Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
+name: Rust
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**"
+      - "src/main/**"
+      - "pom.xml"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "src/main/**"
+      - "pom.xml"
+      - ".github/workflows/rust.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: rust (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - name: Toolchain
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo --version
+          java -version
+      - name: Format and lints
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+      # The unit tests compare every SIMD kernel with its portable form, so both run here, on the CPU of the runner.
+      - name: Rust tests
+        working-directory: rust
+        run: |
+          cargo test --release --locked
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      - name: Compile the library and the Java half of the test
+        run: |
+          mvn -B -ntp -q compile
+          mkdir -p target/rust-interop/classes
+          javac --add-modules jdk.incubator.vector -cp target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
+      # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
+      - name: Java writes, Rust reads
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          run() {
+            mode="$1"
+            default="$2"
+            shift 2
+            files="$PWD/target/rust-interop/$mode"
+            echo "== JVM: $mode"
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
+            (
+              cd rust
+              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
+              TIERVEC_INTEROP_DIR="$files" cargo test --release --locked --test interop -- --ignored --nocapture
+            )
+          }
+          run default yes
+          run scalar no -Dai.humem.tiervec.scalar=true
+          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi

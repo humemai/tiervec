@@ -116,6 +116,7 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [docs/ID-EPOCH-AND-REPLAY.md](docs/ID-EPOCH-AND-REPLAY.md): how ids are numbered, the epoch rule, and replay after a restart.
 - [docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md): the segment file, the manifest, the publish order, and reopen, as the first cut implements them.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): the benchmark harness, how to run it, and what a result file holds.
+- [rust/README.md](rust/README.md): a pilot of the sealed-segment read path in Rust ([#71](https://github.com/humemai/tiervec/issues/71)). It reads the files that this library writes and is not published.
 - [docs/STATUS.md](docs/STATUS.md): what exists, what does not exist yet.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is planned and in what order, with the open issues, and the non-goals.
 - [docs/RELEASING.md](docs/RELEASING.md): the version rule and the steps of a release. [CHANGELOG.md](CHANGELOG.md) lists the changes.

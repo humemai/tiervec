@@ -1,0 +1,518 @@
+//! The search of one sealed graph, a port of `SealedGraph` (with `Heap` and `FilterPlan`). Every comparison and every tie follows the Java
+//! code, so that the two return the same rows. The Java parts that serve writes are left out: soft deletes of a graph (the tier does not
+//! use them), polls of a `SearchContext`, and the scratch state of a thread, which the caller of this crate owns ([`Scratch`]).
+
+use crate::error::Error;
+use crate::kernel;
+use crate::segment::{Metric, Segment};
+
+/// One search result. A score is higher for a better match under every metric.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub id: i64,
+    pub score: f32,
+}
+
+/// Which ids a search may return. Every `Fn(i64) -> bool` is one.
+pub trait IdFilter {
+    fn allows(&self, id: i64) -> bool;
+
+    /// How many ids the filter allows, when that is known (`SizedIdFilter` of Java). With at most `ef` of them a search scans and does
+    /// not walk.
+    fn allowed_count(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl<F: Fn(i64) -> bool> IdFilter for F {
+    fn allows(&self, id: i64) -> bool {
+        self(id)
+    }
+}
+
+/// The parameters of one search.
+#[derive(Clone, Copy)]
+pub struct SearchParams<'a> {
+    pub(crate) k: usize,
+    pub(crate) ef: usize,
+    pub(crate) scan_below: f64,
+    pub(crate) filter: Option<&'a dyn IdFilter>,
+}
+
+impl<'a> SearchParams<'a> {
+    /// At most `k` hits with a beam of `ef` (a beam below `k` is raised to `k`).
+    pub fn new(k: usize, ef: usize) -> Self {
+        SearchParams {
+            k,
+            ef,
+            scan_below: 0.0,
+            filter: None,
+        }
+    }
+
+    /// Returns only ids that the filter allows.
+    pub fn filter(mut self, filter: &'a dyn IdFilter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+
+    /// The scan-first threshold of filtered searches (`filterScanBelow` of Java): scan when a sample says that the filter allows at most
+    /// this share of the rows. 0, the default, is off.
+    pub fn scan_below(mut self, share: f64) -> Self {
+        self.scan_below = share;
+        self
+    }
+
+    pub(crate) fn check(&self, query: &[f32], dim: usize) -> Result<(), Error> {
+        if query.len() != dim {
+            return Err(Error::Argument(format!(
+                "the query has dimension {}, the index {dim}",
+                query.len()
+            )));
+        }
+        if !(0.0..=1.0).contains(&self.scan_below) {
+            return Err(Error::Argument(format!(
+                "scan_below must be in [0, 1], got {}",
+                self.scan_below
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A binary min-heap on a float key with a row as payload. For a max-heap the key is negated. The order of equal keys is that of Java.
+#[derive(Default)]
+struct Heap {
+    keys: Vec<f32>,
+    rows: Vec<u32>,
+}
+
+impl Heap {
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.rows.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn top(&self) -> Option<(f32, u32)> {
+        Some((*self.keys.first()?, self.rows[0]))
+    }
+
+    fn push(&mut self, key: f32, row: u32) {
+        let mut i = self.keys.len();
+        self.keys.push(key);
+        self.rows.push(row);
+        while i > 0 {
+            let p = (i - 1) >> 1;
+            if self.keys[p] <= key {
+                break;
+            }
+            self.keys[i] = self.keys[p];
+            self.rows[i] = self.rows[p];
+            i = p;
+        }
+        self.keys[i] = key;
+        self.rows[i] = row;
+    }
+
+    fn pop(&mut self) {
+        let (Some(key), Some(row)) = (self.keys.pop(), self.rows.pop()) else {
+            return;
+        };
+        let len = self.keys.len();
+        if len == 0 {
+            return;
+        }
+        let mut i = 0;
+        loop {
+            let mut c = 2 * i + 1;
+            if c >= len {
+                break;
+            }
+            if c + 1 < len && self.keys[c + 1] < self.keys[c] {
+                c += 1;
+            }
+            if self.keys[c] >= key {
+                break;
+            }
+            self.keys[i] = self.keys[c];
+            self.rows[i] = self.rows[c];
+            i = c;
+        }
+        self.keys[i] = key;
+        self.rows[i] = row;
+    }
+}
+
+/// The working memory of searches: reuse one for one search after another. It belongs to one thread at a time.
+#[derive(Default)]
+pub struct Scratch {
+    /// the walk that saw a row last
+    stamp: Vec<u32>,
+    walk: u32,
+    candidates: Heap,
+    results: Heap,
+    query: Vec<f32>,
+    /// the rows of the last walk or scan with their distances, nearest first
+    out: Vec<(f32, u32)>,
+}
+
+impl Scratch {
+    pub fn new() -> Self {
+        Scratch::default()
+    }
+
+    fn start_walk(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp = vec![0; n];
+        }
+        self.walk = self.walk.wrapping_add(1);
+        if self.walk == 0 {
+            self.stamp.fill(0);
+            self.walk = 1;
+        }
+    }
+
+    /// moves the results, a max-heap, into `out`, nearest first
+    fn drain_results(&mut self) {
+        self.out.clear();
+        self.out.resize(self.results.len(), (0.0, 0));
+        for slot in self.out.iter_mut().rev() {
+            if let Some((key, row)) = self.results.top() {
+                *slot = (-key, row);
+                self.results.pop();
+            }
+        }
+    }
+}
+
+/// what one search of one segment reads: the segment, the query as the kernels get it, and the rows that may be returned
+struct Search<'a> {
+    seg: &'a Segment,
+    /// one bit per row, set for a row that a delete or a replace has hidden
+    hidden: Option<&'a [u64]>,
+    filter: Option<&'a dyn IdFilter>,
+    query_sum: f32,
+    query_norm: f32,
+    q8: bool,
+}
+
+impl Search<'_> {
+    fn passes(&self, row: usize) -> bool {
+        self.hidden
+            .is_none_or(|bits| bits[row >> 6] >> (row & 63) & 1 == 0)
+            && self.filter.is_none_or(|f| f.allows(self.seg.ids[row]))
+    }
+
+    /// the fp32 distance; smaller is nearer
+    fn exact(&self, query: &[f32], row: usize) -> f32 {
+        let k = &self.seg.kernel;
+        let v = self.seg.row_vector(row);
+        match self.seg.info.metric {
+            Metric::L2 => (k.l2)(query, v),
+            Metric::Cosine => 1.0 - (k.dot)(query, v),
+            Metric::Dot => -(k.dot)(query, v),
+        }
+    }
+
+    /// the distance of the walk: from the SQ8 codes when the graph has them
+    fn distance(&self, query: &[f32], row: usize) -> f32 {
+        let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.q8) else {
+            return self.exact(query, row);
+        };
+        let dim = self.seg.info.dim;
+        let codes = &sq8.codes[row * dim..(row + 1) * dim];
+        let dv = sq8.base[row] * self.query_sum
+            + sq8.delta[row] * (self.seg.kernel.dot_q8)(query, codes);
+        match self.seg.info.metric {
+            Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
+            Metric::Cosine => 1.0 - dv,
+            Metric::Dot => -dv,
+        }
+    }
+
+    /// the walk of layer 0; returns the rows that it looked at, and whether its budget of visits stopped it (0: no budget)
+    fn beam(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+    ) -> (usize, bool) {
+        s.candidates.clear();
+        s.results.clear();
+        let mut exhausted = false;
+        let mut visited = 0usize;
+        s.stamp[entry] = s.walk;
+        s.candidates.push(entry_distance, entry as u32);
+        if self.passes(entry) {
+            s.results.push(-entry_distance, entry as u32);
+        }
+        while let Some((candidate_distance, c)) = s.candidates.top() {
+            s.candidates.pop();
+            if s.results.len() >= ef
+                && s.results
+                    .top()
+                    .is_some_and(|(key, _)| candidate_distance > -key)
+            {
+                break;
+            }
+            if budget > 0 && visited > budget {
+                exhausted = true;
+                break;
+            }
+            let c = c as usize;
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            for &x in self.seg.edges0.get(from..to).unwrap_or_default() {
+                let row = x as usize;
+                if s.stamp[row] == s.walk {
+                    continue;
+                }
+                s.stamp[row] = s.walk;
+                visited += 1;
+                let d = self.distance(&s.query, row);
+                if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
+                    s.candidates.push(d, x);
+                    if self.passes(row) {
+                        s.results.push(-d, x);
+                        if s.results.len() > ef {
+                            s.results.pop();
+                        }
+                    }
+                }
+            }
+        }
+        s.drain_results();
+        (visited + 1, exhausted)
+    }
+
+    /// the first `k` rows of `out` as hits; with `rescore` they are put in the order of their fp32 distances first
+    fn collect(&self, s: &mut Scratch, k: usize, rescore: bool) -> Vec<Hit> {
+        if rescore {
+            for i in 0..s.out.len() {
+                let row = s.out[i].1;
+                let d = self.exact(&s.query, row as usize);
+                let mut j = i;
+                while j > 0 && s.out[j - 1].0 > d {
+                    s.out[j] = s.out[j - 1];
+                    j -= 1;
+                }
+                s.out[j] = (d, row);
+            }
+        }
+        let cosine = self.seg.info.metric == Metric::Cosine;
+        s.out
+            .iter()
+            .take(k)
+            .map(|&(d, row)| Hit {
+                id: self.seg.ids[row as usize],
+                score: if cosine { 1.0 - d } else { -d },
+            })
+            .collect()
+    }
+
+    /// the exact top `k` of the rows that pass, without a walk
+    fn scan(&self, s: &mut Scratch, k: usize) -> Vec<Hit> {
+        s.results.clear();
+        for row in 0..self.seg.info.n {
+            if !self.passes(row) {
+                continue;
+            }
+            let d = self.exact(&s.query, row);
+            if s.results.len() < k {
+                s.results.push(-d, row as u32);
+            } else if s.results.top().is_some_and(|(key, _)| d < -key) {
+                s.results.pop();
+                s.results.push(-d, row as u32);
+            }
+        }
+        s.drain_results();
+        self.collect(s, k, false)
+    }
+}
+
+/// predicate calls spent on the estimate of the allowed share
+const SAMPLE: usize = 256;
+const PHI: f64 = 0.618_033_988_749_894_9;
+
+/// `FilterPlan.scanFirst`: true when the sampled rows pass at a share of at most `below`
+fn scan_first(below: f64, n: usize, passes: impl Fn(usize) -> bool) -> bool {
+    if below <= 0.0 || n == 0 {
+        return false;
+    }
+    let m = SAMPLE.min(n);
+    let pass = (0..m)
+        .map(|j| {
+            if m == n {
+                j
+            } else {
+                (n - 1).min((((j as f64 + 0.5) * PHI % 1.0) * n as f64) as usize)
+            }
+        })
+        .filter(|&row| passes(row))
+        .count();
+    pass as f64 <= below * m as f64
+}
+
+/// whether the filter says that it allows at most `ef` ids
+pub(crate) fn small_by_hint(filter: Option<&dyn IdFilter>, ef: usize) -> bool {
+    filter
+        .and_then(|f| f.allowed_count())
+        .is_some_and(|count| count <= ef as u64)
+}
+
+/// puts the query into the scratch, normalized for cosine, and says how to search the segment with it
+fn prepare<'a>(
+    seg: &'a Segment,
+    query: &[f32],
+    filter: Option<&'a dyn IdFilter>,
+    hidden: Option<&'a [u64]>,
+    s: &mut Scratch,
+) -> Search<'a> {
+    s.query.clear();
+    s.query.extend_from_slice(query);
+    if seg.info.metric == Metric::Cosine {
+        let mut nn = 0.0f64;
+        for &x in &s.query {
+            nn += f64::from(x) * f64::from(x);
+        }
+        if nn > 0.0 {
+            let inverse = (1.0 / nn.sqrt()) as f32;
+            for x in &mut s.query {
+                *x *= inverse;
+            }
+        }
+    }
+    Search {
+        seg,
+        hidden,
+        filter,
+        query_sum: kernel::sum(&s.query),
+        query_norm: (seg.kernel.dot)(&s.query, &s.query),
+        q8: seg.sq8.is_some() && seg.info.sq8,
+    }
+}
+
+/// the exact scan of a segment, for a filter that is small by its own count
+pub(crate) fn scan(
+    seg: &Segment,
+    query: &[f32],
+    params: &SearchParams<'_>,
+    hidden: Option<&[u64]>,
+    s: &mut Scratch,
+) -> Vec<Hit> {
+    if params.k == 0 || seg.info.n == 0 {
+        return Vec::new();
+    }
+    prepare(seg, query, params.filter, hidden, s).scan(s, params.k)
+}
+
+/// `SealedGraph.search`: down the upper layers, then a beam on layer 0, and an exact scan where the walk cannot be trusted. The caller has
+/// checked the parameters; `ef` is at least `params.k`.
+pub(crate) fn search(
+    seg: &Segment,
+    query: &[f32],
+    params: &SearchParams<'_>,
+    ef: usize,
+    hidden: Option<&[u64]>,
+    s: &mut Scratch,
+) -> Vec<Hit> {
+    let (k, n) = (params.k, seg.info.n);
+    if k == 0 || n == 0 {
+        return Vec::new();
+    }
+    let search = prepare(seg, query, params.filter, hidden, s);
+    if small_by_hint(params.filter, ef) {
+        return search.scan(s, k);
+    }
+    let filtered = params.filter.is_some() || hidden.is_some();
+    let mut current = seg.info.entry_row;
+    let mut current_distance = search.distance(&s.query, current);
+    for level in (1..=seg.info.max_level).rev() {
+        loop {
+            let mut moved = false;
+            let Ok(base) = usize::try_from(seg.up_idx[current]) else {
+                break;
+            };
+            let (Some(&from), Some(&to)) = (
+                seg.up_off.get(base + level - 1),
+                seg.up_off.get(base + level),
+            ) else {
+                break;
+            };
+            for &x in seg
+                .up_edges
+                .get(from as usize..to as usize)
+                .unwrap_or_default()
+            {
+                let d = search.distance(&s.query, x as usize);
+                if d < current_distance {
+                    current_distance = d;
+                    current = x as usize;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+    s.start_walk(n);
+    if filtered && scan_first(params.scan_below, n, |row| search.passes(row)) {
+        return search.scan(s, k);
+    }
+    let budget = if filtered {
+        ef.saturating_mul(50).max(n / 20)
+    } else {
+        0
+    };
+    let (seen, exhausted) = search.beam(s, current, current_distance, ef, budget);
+    // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds
+    if filtered && exhausted {
+        return search.scan(s, k);
+    }
+    let hits = search.collect(s, k, search.q8);
+    // the neighbor lists may not lead to every row: a walk with fewer than k hits that has not seen every row may have missed some
+    if hits.len() < k && seen < n {
+        search.scan(s, k)
+    } else {
+        hits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heap_returns_keys_in_order() {
+        let mut h = Heap::default();
+        for (row, key) in [5.0f32, 1.0, 4.0, 1.0, -2.0, 9.0, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            h.push(key, row as u32);
+        }
+        let mut keys = Vec::new();
+        while let Some((key, _)) = h.top() {
+            keys.push(key);
+            h.pop();
+        }
+        assert_eq!(keys, [-2.0, 0.0, 1.0, 1.0, 4.0, 5.0, 9.0]);
+        h.pop(); // an empty heap stays empty
+        assert_eq!(h.len(), 0);
+    }
+
+    #[test]
+    fn scan_first_compares_the_sampled_share() {
+        assert!(!scan_first(0.0, 1000, |_| false));
+        assert!(scan_first(0.1, 1000, |_| false));
+        assert!(!scan_first(0.1, 1000, |_| true));
+        assert!(scan_first(0.5, 10, |row| row < 5));
+        assert!(!scan_first(0.4, 10, |row| row < 5));
+    }
+}

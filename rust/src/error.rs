@@ -1,0 +1,55 @@
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Why a file or a directory could not be read, or a search could not run.
+#[derive(Debug)]
+pub enum Error {
+    /// The operating system refused to read a file or to list a directory.
+    Io { path: PathBuf, source: io::Error },
+    /// An integrity failure: a checksum, a length, a magic number, or a structure check failed. `section` names the part of the file.
+    Corrupt { section: String, message: String },
+    /// The files are intact as far as is known, but this reader does not understand them (a newer format, a tail file).
+    Unsupported(String),
+    /// The directory has no manifest file.
+    NoManifest(PathBuf),
+    /// An argument of a search does not fit the index.
+    Argument(String),
+}
+
+impl Error {
+    pub(crate) fn corrupt(section: &str, message: impl Into<String>) -> Self {
+        Error::Corrupt {
+            section: section.to_string(),
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn io(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
+        move |source| Error::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Error::Corrupt { section, message } => write!(f, "{message} (section {section})"),
+            Error::Unsupported(message) => write!(f, "{message}"),
+            Error::NoManifest(dir) => write!(f, "no manifest in the directory {}", dir.display()),
+            Error::Argument(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}

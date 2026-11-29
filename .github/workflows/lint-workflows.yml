@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one (issue #205).
+concurrency:
+  group: lint-workflows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   sha-pinned-actions:
     name: Ensure SHA pinned actions

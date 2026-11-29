@@ -585,6 +585,14 @@ jobs:
           test "$(wc -l < "$b")" -eq 55
           grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/budget/result.txt
           awk -F'\t' 'NR > 1 && $5 == "walk-ef" { past[$2 FS $3] = $11; n++ } NR > 1 && $5 == "walk" { if ($9 != past[$2 FS $3]) bad = 1; m++ } END { exit bad || n != 18 || m != 18 }' "$b"
+          # the deleted filter screen (idea S16) at a smoke size: a header and (12 + 13 + 13) cells x 6 arms. The program fails when a hit is
+          # hidden or not allowed and when its copy of the shipped walk differs from the library.
+          timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterDeleted \
+            --rows 12000 --dim 32 --queries 10 --out target/filtered-walk/deleted
+          d=target/filtered-walk/deleted/deleted.tsv
+          test "$(wc -l < "$d")" -eq 229
+          grep -q '^SUMMARY status=OK failures=0' target/filtered-walk/deleted/result.txt
+          awk -F'\t' 'NR > 1 && $9 + 0 <= 0 { bad = 1 } NR > 1 && $7 == "scanfirst" && ($11 != "1.0000" || $8 != "1.0000") { bad = 1 } END { exit bad }' "$d"
           code=0
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterScreen \
             --rows 12000 --dim 32 --queries 1 --out target/filtered-walk/uncounted > target/filtered-walk/uncounted.log 2>&1 || code=$?

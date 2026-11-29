@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.SplittableRandom;
+import java.util.function.IntPredicate;
 import java.util.function.LongPredicate;
 
 /**
@@ -86,6 +87,7 @@ public final class FilterWalkCheck {
 
         plans(graph, data, queries, centres, members);
         budget(graph, queries);
+        hiddenRows(graph, queries);
 
         // deleted rows are never returned
         for (int id = 0; id < ROWS; id += 3) graph.delete(id);
@@ -133,6 +135,63 @@ public final class FilterWalkCheck {
             }
         }
         check(past > 0 && within > 0, "budget: " + past + " walks past it and " + within + " within it, and both are needed");
+    }
+
+    /**
+     * Idea S16, hidden rows named as a tier names them: the copy of the shipped walk answers as the library does and asks the filter as
+     * often; the filter-aware walks that scan when the budget stops them return only rows that are allowed and not hidden, never ask about a
+     * hidden row, and answer with the hits of the scan when they scan.
+     */
+    private static void hiddenRows(SealedGraph graph, float[][] queries) {
+        long[] ids = graph.ids;
+        for (IntPredicate visible : Arrays.asList(null, (IntPredicate) row -> ids[row] % 3 != 0)) {
+            FilterWalk copy = new FilterWalk(graph, FilterWalk.Rule.SHIPPED);
+            int scans = 0, walks = 0;
+            for (int every : new int[] {0, 2, 50, 500}) {
+                if (every == 0 && visible == null) continue;
+                long[] asks = new long[1];
+                LongPredicate filter = every == 0 ? null : id -> {
+                    asks[0]++;
+                    return id % every == 0;
+                };
+                for (float[] q : queries) {
+                    asks[0] = 0;
+                    Hit[] want = graph.search(q, K, filter, visible, EF, 0.0, null);
+                    long calls = asks[0];
+                    asks[0] = 0;
+                    FilterWalk.Result got = copy.search(q, K, filter, visible, EF);
+                    check(Arrays.equals(got.hits(), want) && asks[0] == calls, "the copy of the shipped walk, one id in " + every);
+                    check(copy.rowsLooked > 0 && copy.entriesRead > 0, "the copy of the shipped walk counts rows and list entries");
+                    if (got.scanned()) scans++;
+                    else walks++;
+                }
+            }
+            check(scans > 0 && walks > 0, "the copy of the shipped walk: " + scans + " scans and " + walks + " walks, and both are needed");
+        }
+        IntPredicate visible = row -> ids[row] % 3 != 0;
+        for (FilterWalk.Rule rule : new FilterWalk.Rule[] {FilterWalk.Rule.ACORN, FilterWalk.Rule.NAVIX}) {
+            for (int factor : new int[] {1, 2}) {
+                FilterWalk walk = new FilterWalk(graph, rule, true, factor);
+                String what = rule + " with hidden rows, beam factor " + factor;
+                for (int every : new int[] {0, 1, 2, 50, 500}) {
+                    long[] asked = {0}; // calls about a hidden id
+                    LongPredicate filter = every == 0 ? null : id -> {
+                        if (id % 3 == 0) asked[0]++;
+                        return id % every == 0;
+                    };
+                    for (float[] q : queries) {
+                        FilterWalk.Result got = walk.search(q, K, filter, visible, EF);
+                        check(got.hits().length == K || every == 500, what + ": " + got.hits().length + " hits, one id in " + every);
+                        for (Hit h : got.hits()) {
+                            check(h.id() % 3 != 0 && (every == 0 || h.id() % every == 0), what + ": returned the id " + h.id());
+                        }
+                        if (got.scanned()) check(Arrays.equals(got.hits(), graph.scan(q, K, filter, visible, null)), what + ": not the hits of the scan");
+                    }
+                    check(asked[0] == 0, what + ": the filter was asked " + asked[0] + " times about a hidden id, one id in " + every);
+                }
+                check(walk.search(queries[0], K, id -> false, visible, EF).hits().length == 0, what + ": a filter that allows nothing returns nothing");
+            }
+        }
     }
 
     private static void plans(SealedGraph graph, float[][] data, float[][] queries, float[][] centres, int[][] members) {

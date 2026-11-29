@@ -264,7 +264,7 @@ public final class FilterScreen {
         if (failures++ < 20) line("FAILURE " + what);
     }
 
-    private static float[] draw(SplittableRandom r, float[] centre) {
+    static float[] draw(SplittableRandom r, float[] centre) {
         float scale = (float) (SPREAD / StrictMath.sqrt(centre.length));
         float[] v = new float[centre.length];
         for (int i = 0; i < v.length; i++) v[i] = centre[i] + scale * (float) Bench.Gen.gauss(r);
@@ -283,7 +283,7 @@ public final class FilterScreen {
     }
 
     /** a uniform choice of {@code m} of the rows in {@code pool}: the first steps of a shuffle of a copy */
-    private static void choose(SplittableRandom r, int[] pool, int m, boolean[] allowed) {
+    static void choose(SplittableRandom r, int[] pool, int m, boolean[] allowed) {
         int[] p = pool.clone();
         for (int i = 0; i < m; i++) {
             int j = i + r.nextInt(p.length - i);

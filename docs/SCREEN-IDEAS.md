@@ -409,6 +409,8 @@ The change is `CHUNK_SHIFT` from 10 to 6 in `GraphIndex.java` (commit `570cfcc`,
 
 On every shape `recallChurnMean`, `distancesPerSearch`, `distancesPerRowWritten`, and the recall curve of `graph-a10` were equal in the two runs, so the bar was passed. The factor of about four is a matter of small collections: at 200 rows the graph with 1,024 slots already held less than the tier. A pass here changes no default. The screen runs none of the library's tests and times nothing, so the change needs both before it can ship.
 
+The first run of the timed comparison of [#181](https://github.com/humemai/tiervec/issues/181), on 2026-11-29, read 1 of its 8 figures, so by the rules posted before it, it does not decide whether 64 slots pass, and the whole study runs once more, unchanged ([result](https://github.com/humemai/tiervec/issues/181#issuecomment-7263159932), [files](../results/181/README.md)).
+
 ### S4 results
 
 Two passes passed with every seed. The runs are on commit `7995ddd`, once per seed, all on runners with 16 vector lanes, and none has a violation. `graph-a12` and `graph-a10` are compared in the same run.

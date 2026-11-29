@@ -115,6 +115,7 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [docs/DESIGN.md](docs/DESIGN.md): the architecture and the knobs of the tier configuration.
 - [docs/PROVIDER-CONTRACT.md](docs/PROVIDER-CONTRACT.md): what a host database must provide and what the library guarantees, with the status of each line.
 - [docs/ID-EPOCH-AND-REPLAY.md](docs/ID-EPOCH-AND-REPLAY.md): how ids are numbered, the epoch rule, and replay after a restart.
+- [docs/ARCADEDB-INTEGRATION.md](docs/ARCADEDB-INTEGRATION.md): what ArcadeDB's index interface asks of a new index type, compared with the host contract. Notes from reading source; nothing is built.
 - [docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md): the segment file, the manifest, the publish order, and reopen, as the first cut implements them.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): the benchmark harness, how to run it, and what a result file holds.
 - [docs/STATUS.md](docs/STATUS.md): what exists, what does not exist yet.

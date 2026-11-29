@@ -110,6 +110,7 @@ nav:
       - Design: DESIGN.md
       - Related work: RELATED-WORK.md
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
+      - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
   - Reference:
       - API and stability policy: API.md

@@ -622,20 +622,6 @@ public final class TieredIndex implements VecIndex {
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
-    private volatile boolean sharedBeam;
-    /**
-     * One beam over all segments instead of a full beam in each. Default false. When true, a search without a filter over two or more
-     * segments, with {@link #filterScanBelow(double)} at 0, walks the segments together: the next step is always taken in the segment whose
-     * nearest candidate is nearest of all, and the walk of a segment ends when that candidate is farther than both the {@code ef}-th nearest
-     * row found in all segments and the {@code k}-th nearest row found in its own. {@code splitBeam} has no effect on such a search. Every
-     * other search is unchanged, and the tails are scanned exactly. A search that its context stops keeps no hits of the segments, since no
-     * segment is done before all are. Takes effect for the next search.
-     *
-     * @param on whether searches share one beam
-     */
-    public void sharedBeam(boolean on) { sharedBeam = on; }
-    /** whether searches share one beam, see {@link #sharedBeam(boolean)} */
-    public boolean sharedBeam() { return sharedBeam; }
     private long counter; // the versions: every row and every delete takes the next one; guarded by mu
     private final AtomicInteger live = new AtomicInteger();
     private final Semaphore wake = new Semaphore(0);
@@ -1321,42 +1307,16 @@ public final class TieredIndex implements VecIndex {
         if (cfg.splitBeam() && segs.length > 1) {
             for (Segment t : segs) if (t.n > 0 && !t.goneAt(vw.at)) sizeSum += t.n;
         }
-        if (sharedBeam && allow == null && scanBelow == 0 && segs.length > 1) { // one beam over the segments, see sharedBeam(boolean)
-            SealedGraph.Walk[] walks = new SealedGraph.Walk[segs.length];
-            Heap all = new Heap();
-            for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
-                Segment s = segs[i];
-                if (s.n == 0 || s.goneAt(vw.at)) continue;
-                if (poll != null) poll.now();
-                walks[searched++] = s.g.walk(q, k, s.rowsAt(vw.at), ef, all, poll);
-            }
-            for (;;) {
-                SealedGraph.Walk next = null;
-                float nearest = Float.POSITIVE_INFINITY;
-                for (int i = 0; i < searched; i++) {
-                    float d = walks[i].nearest();
-                    if (d < nearest) { nearest = d; next = walks[i]; }
-                }
-                if (next == null) break;
-                next.step(poll);
-            }
-            for (int i = 0; i < searched; i++) {
-                Hit[] h = walks[i].hits(poll);
-                if (h.length > 0) lists[li++] = h;
-            }
+        for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
+            Segment s = segs[i];
+            if (s.n == 0 || s.goneAt(vw.at)) continue;
+            IntPredicate rows = s.rowsAt(vw.at);
+            int efS = sizeSum > 0 ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum)) : ef; // ceil(ef * rows(s) / sizeSum), at least k
+            if (poll != null) poll.now();
+            Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
+            if (h.length > 0) lists[li++] = h;
             if (poll != null) poll.done = li;
-        } else {
-            for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
-                Segment s = segs[i];
-                if (s.n == 0 || s.goneAt(vw.at)) continue;
-                IntPredicate rows = s.rowsAt(vw.at);
-                int efS = sizeSum > 0 ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum)) : ef; // ceil(ef * rows(s) / sizeSum), at least k
-                if (poll != null) poll.now();
-                Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
-                if (h.length > 0) lists[li++] = h;
-                if (poll != null) poll.done = li;
-                searched++;
-            }
+            searched++;
         }
         boolean exact = (searched == 0 || small) && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
         return new SearchResult(mergeTopK(lists, li, k), exact, tailScanned, searched);

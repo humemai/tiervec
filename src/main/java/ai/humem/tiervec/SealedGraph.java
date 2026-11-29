@@ -61,7 +61,7 @@ public final class SealedGraph implements VecIndex {
 
     static final class Sc {
         int[] stamp = new int[0]; int gen; final Heap cand = new Heap(), res = new Heap();
-        float[] q; float sumq, qq; float entryD; int[] outN = new int[256]; float[] outD = new float[256]; int outCount; boolean exhausted;
+        float[] q; float sumq, qq; int[] outN = new int[256]; float[] outD = new float[256]; int outCount; boolean exhausted;
         float[] row; // the scratch of the vectors for this thread, null when their distances need none
         void prep(int n) { if (stamp.length < n) stamp = new int[n]; if (++gen == 0) { Arrays.fill(stamp, 0); gen = 1; } }
     }
@@ -138,20 +138,6 @@ public final class SealedGraph implements VecIndex {
         if (FilterPlan.smallByHint(allow, ef)) return scanExact(s, k, allow, rows, poll);
         boolean filtered = allow != null || rows != null;
         boolean q8 = codes != null && params.sq8();
-        int cur = descend(s, q8, poll); float curD = s.entryD;
-        s.prep(n);
-        if (filtered && scanBelow > 0) {
-            if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
-            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll);
-        }
-        int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
-        beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
-        if (filtered && s.exhausted && s.outCount < ef) return scanExact(s, k, allow, rows, poll);
-        return collect(s, k, q8, poll);
-    }
-
-    /** the greedy descent from the entry through the upper layers: returns the row where layer 0 starts and leaves its distance in {@code s.entryD} */
-    private int descend(Sc s, boolean q8, Poll poll) {
         if (poll != null) poll.before(1);
         int cur = entryRow; float curD = dist(s, cur, q8);
         for (int l = maxLevel; l >= 1; l--) {
@@ -165,85 +151,15 @@ public final class SealedGraph implements VecIndex {
                 }
             }
         }
-        s.entryD = curD;
-        return cur;
-    }
-
-    /** keeps the distance {@code d} in a heap of the {@code limit} nearest, whose keys are the negated distances */
-    private static void keepNearest(Heap h, int limit, float d, int row) {
-        if (h.n < limit) { h.push(-d, row); } else if (d < -h.topKey()) { h.pop(); h.push(-d, row); }
-    }
-
-    /**
-     * The layer-0 walk of this graph one candidate at a time, for a search that walks several graphs with one beam
-     * ({@link TieredIndex#sharedBeam(boolean)}). The caller takes the next step in the walk whose {@link #nearest} candidate is nearest of
-     * all its walks. {@code all} is shared by those walks: it holds the {@code ef} nearest rows that any of them found. A walk goes on while
-     * its candidate is nearer than the farthest of {@code all}, or than the farthest of the {@code k} nearest rows of its own graph, so a
-     * graph whose rows are all far from the query is still walked with a beam of {@code k}.
-     */
-    final class Walk {
-        private final Sc s; private final IntPredicate rows; private final Heap all; private final Heap own = new Heap();
-        private final int k, ef, keep, budget; private final boolean q8;
-        private int visited; private boolean done, scan;
-
-        private Walk(float[] q, int k, IntPredicate rows, int ef, Heap all, Poll poll) {
-            this.k = k; this.ef = ef; this.rows = rows; this.all = all;
-            s = prepare(q);
-            q8 = codes != null && params.sq8();
-            keep = q8 ? ef : k; // with SQ8 the best ef rows are scored again in fp32
-            budget = rows == null ? 0 : Math.max(50 * ef, n / 20); // as for a filtered walk: only hidden rows can use it up here
-            int entry = descend(s, q8, poll);
-            s.prep(n);
-            s.cand.clear(); s.res.clear();
-            s.stamp[entry] = s.gen;
-            s.cand.push(s.entryD, entry);
-            offer(entry, s.entryD);
+        s.prep(n);
+        if (filtered && scanBelow > 0) {
+            if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
+            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll);
         }
-
-        /** the distance below which a row is worth following: the farthest of either set, and any distance while one of them has room */
-        private float bound() {
-            float a = all.n < ef ? Float.POSITIVE_INFINITY : -all.topKey();
-            float o = own.n < k ? Float.POSITIVE_INFINITY : -own.topKey();
-            return Math.max(a, o);
-        }
-
-        private void offer(int row, float d) {
-            if (isDead(row) || (rows != null && !rows.test(row))) return;
-            keepNearest(all, ef, d, 0);
-            keepNearest(own, k, d, row);
-            keepNearest(s.res, keep, d, row);
-        }
-
-        /** the distance of the nearest candidate, or positive infinity when this walk has ended */
-        float nearest() { return done || s.cand.n == 0 ? Float.POSITIVE_INFINITY : s.cand.topKey(); }
-
-        /** removes the nearest candidate and follows its neighbors, or ends the walk; call it only while {@link #nearest} is finite */
-        void step(Poll poll) {
-            float cd = s.cand.topKey(); int c = s.cand.topVal(); s.cand.pop();
-            if (cd > bound()) { done = true; return; }
-            for (int i = off0[c], e = off0[c + 1]; i < e; i++) {
-                int x = edges0[i];
-                if (s.stamp[x] == s.gen) continue;
-                if (poll != null) poll.before(1);
-                s.stamp[x] = s.gen; visited++;
-                float d = dist(s, x, q8);
-                if (d < bound()) { s.cand.push(d, x); offer(x, d); }
-            }
-            if (budget > 0 && visited > budget && own.n < k) { scan = true; done = true; }
-        }
-
-        /** the best {@code k} rows of this graph that the walk found, or the exact ones when it used up its budget; called once */
-        Hit[] hits(Poll poll) {
-            if (scan) return scanExact(s, k, null, rows, poll);
-            int m = s.res.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
-            for (int i = m - 1; i >= 0; i--) { s.outD[i] = -s.res.topKey(); s.outN[i] = s.res.topVal(); s.res.pop(); }
-            return collect(s, k, q8, poll);
-        }
-    }
-
-    /** a new {@link Walk} of this graph for one thread, which starts no other search of this graph before it has taken the hits of this one */
-    Walk walk(float[] q, int k, IntPredicate rows, int ef, Heap all, Poll poll) {
-        return new Walk(q, k, rows, ef, all, poll);
+        int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
+        beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
+        if (filtered && s.exhausted && s.outCount < ef) return scanExact(s, k, allow, rows, poll);
+        return collect(s, k, q8, poll);
     }
 
     /** the exact top {@code k} of the live rows that pass {@code allow} (not null), without a walk */

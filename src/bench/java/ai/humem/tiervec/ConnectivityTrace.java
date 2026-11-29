@@ -10,19 +10,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
 import java.util.function.LongPredicate;
 
 /**
  * Why rows lose all ways in (docs/SCREEN-IDEAS.md, issue #161). It replays the long churn of the screen into one live {@link GraphIndex},
  * driven as the arm {@code graph-a10} of the benchmark drives it, takes the layer-0 graph before and after every {@code consolidate()}, and
  * compares each graph with the one before it. So every change is one of two phases: {@code writes}, the adds and deletes since the last
- * consolidation, and {@code consolidate}. A row that is newly cut off was reached before and is not now; its ways in are the edges that led
- * to it from a row that was reached and is not itself newly cut off, and each of them is either pruned (its source still lives and no longer
- * lists the row) or gone with its source. Nothing is timed. The files are {@code trace.tsv} (one row per comparison), {@code result.txt},
- * and {@code summary.md}.
+ * consolidation, and {@code consolidate}. A row is newly cut off when the walk from the entry reached it before and does not now. For those
+ * rows the later graph is walked again with one change undone at a time: the rows that the phase removed are walked as they were
+ * ({@code cutSavedByDeadRows}), the dropped edges between rows that live in both graphs are put back ({@code cutSavedByPrunedEdges}), both
+ * ({@code cutSavedByBoth}), or the walk starts at the entry of the earlier graph ({@code cutSavedByOldEntry}). Each column counts the newly
+ * cut rows that this walk reaches. Nothing is timed. The files are {@code trace.tsv} (one row per comparison), {@code result.txt}, and
+ * {@code summary.md}.
  */
 public final class ConnectivityTrace {
-    private static final String[] SUMS = {"newlyCut", "reconnected", "waysPruned", "waysPrunedCross", "waysSourceGone", "waysSourceGoneCross",
+    private static final String[] SUMS = {"newlyCut", "reconnected", "cutSavedByDeadRows", "cutSavedByPrunedEdges", "cutSavedByBoth", "cutSavedByOldEntry",
             "edgesPruned", "edgesSourceGone", "edgesTargetGone", "edgesGained", "crossPruned", "crossSourceGone", "crossTargetGone", "crossGained"};
 
     private ConnectivityTrace() {}
@@ -66,8 +69,41 @@ public final class ConnectivityTrace {
         Files.delete(file);
     }
 
-    /** the layer-0 graph at one moment; {@code serial} numbers the node in a slot, so a slot that was used again is another node */
-    private record Snapshot(int n, int[] serial, boolean[] live, int[][] list, int[] cluster, boolean[] reached, int entry) {}
+    /**
+     * The layer-0 graph at one moment. {@code serial} numbers the node in a slot, so a slot that was used again is another node. A walk goes
+     * through a node that is {@code passable}: a live one, or a deleted one that no consolidation has removed.
+     */
+    private record Snapshot(int n, int[] serial, boolean[] live, boolean[] passable, int[][] list, int[] cluster, boolean[] reached, int entry) {}
+
+    /** which nodes the walk from {@code start} reaches, through the passable ones */
+    private static boolean[] walk(int start, boolean[] passable, IntFunction<int[]> list) {
+        int n = passable.length;
+        boolean[] reached = new boolean[n];
+        if (start < 0 || start >= n) return reached;
+        int[] queue = new int[n];
+        int head = 0, tail = 0;
+        queue[tail++] = start;
+        reached[start] = true;
+        while (head < tail) {
+            int u = queue[head++];
+            if (!passable[u]) continue;
+            for (int v : list.apply(u)) {
+                if (v < n && !reached[v]) {
+                    reached[v] = true;
+                    queue[tail++] = v;
+                }
+            }
+        }
+        return reached;
+    }
+
+    /** the entries of {@code now} and, after them, those of {@code before} that {@code keep} marks */
+    private static int[] with(int[] now, int[] before, boolean[] keep) {
+        int[] out = Arrays.copyOf(now, now.length + before.length);
+        int m = now.length;
+        for (int v : before) if (v < keep.length && keep[v]) out[m++] = v;
+        return Arrays.copyOf(out, m);
+    }
 
     /** the arm {@code graph} of the benchmark with its default settings, and the comparisons */
     private static final class Traced implements MemoryArm {
@@ -137,7 +173,7 @@ public final class ConnectivityTrace {
             int n = ((AtomicInteger) read("nextOrd")).get();
             GraphIndex.Entry entry = (GraphIndex.Entry) read("entry");
             int dim = index.dim();
-            boolean[] live = new boolean[n], passable = new boolean[n], reached = new boolean[n];
+            boolean[] live = new boolean[n], passable = new boolean[n];
             int[][] list = new int[n][];
             int[] cluster = new int[n];
             for (int o = 0; o < n; o++) {
@@ -147,26 +183,11 @@ public final class ConnectivityTrace {
                 passable[o] = live[o] || c.state[off] == GraphIndex.DELETED;
                 int[][] layers = c.links[off];
                 list[o] = layers == null || layers.length == 0 ? GraphIndex.EMPTY : layers[0];
-                if (live[o]) cluster[o] = GraphShape.cluster(Arrays.copyOfRange(c.vec, off * dim, (off + 1) * dim), centres);
+                if (passable[o]) cluster[o] = GraphShape.cluster(Arrays.copyOfRange(c.vec, off * dim, (off + 1) * dim), centres);
             }
             int at = entry == null ? -1 : entry.node();
-            if (at >= 0) {
-                int[] queue = new int[n];
-                int head = 0, tail = 0;
-                queue[tail++] = at;
-                reached[at] = true;
-                while (head < tail) {
-                    int u = queue[head++];
-                    if (!passable[u]) continue;
-                    for (int v : list[u]) {
-                        if (v < n && !reached[v]) {
-                            reached[v] = true;
-                            queue[tail++] = v;
-                        }
-                    }
-                }
-            }
-            return new Snapshot(n, Arrays.copyOf(serial, n), live, list, cluster, reached, at);
+            boolean[] reached = walk(at, passable, o -> list[o]);
+            return new Snapshot(n, Arrays.copyOf(serial, n), live, passable, list, cluster, reached, at);
         }
 
         private static boolean holds(int[] list, int v) {
@@ -203,6 +224,7 @@ public final class ConnectivityTrace {
                     born++;
                 }
             }
+            if (t[0] > 0) undo(a, b, cut, t);
             for (int u = 0; u < a.n(); u++) {
                 if (!a.live()[u]) continue;
                 boolean source = stays(a, b, u);
@@ -210,16 +232,6 @@ public final class ConnectivityTrace {
                     if (v >= a.n() || !a.live()[v]) continue;
                     boolean target = stays(a, b, v);
                     int cross = a.cluster()[u] != a.cluster()[v] ? 1 : 0;
-                    boolean pruned = source && target && !holds(b.list()[u], v);
-                    if (target && cut[v] && a.reached()[u] && !(u < cut.length && cut[u])) { // a way in of a row that is newly cut off
-                        if (!source) {
-                            t[4]++;
-                            t[5] += cross;
-                        } else if (pruned) {
-                            t[2]++;
-                            t[3] += cross;
-                        }
-                    }
                     if (!source) {
                         if (target) {
                             t[7]++;
@@ -228,7 +240,7 @@ public final class ConnectivityTrace {
                     } else if (!target) {
                         t[8]++;
                         t[12] += cross;
-                    } else if (pruned) {
+                    } else if (!holds(b.list()[u], v)) {
                         t[6]++;
                         t[10] += cross;
                     }
@@ -262,6 +274,30 @@ public final class ConnectivityTrace {
                 long[] sum = sums.computeIfAbsent(phase, x -> new long[SUMS.length]);
                 for (int i = 0; i < t.length; i++) sum[i] += t[i];
                 comparisons.merge(phase, 1, Integer::sum);
+            }
+        }
+
+        /** counts, into t[2] to t[5], the newly cut rows that the later graph reaches when one kind of change is undone */
+        private static void undo(Snapshot a, Snapshot b, boolean[] cut, long[] t) {
+            int n = b.n();
+            boolean[] gone = new boolean[n], same = new boolean[n], walkable = b.passable().clone();
+            for (int o = 0; o < n; o++) {
+                same[o] = stays(a, b, o);
+                gone[o] = o < a.n() && a.passable()[o] && !b.passable()[o];
+                walkable[o] |= gone[o];
+            }
+            IntFunction<int[]> dead = o -> gone[o] ? a.list()[o] : same[o] ? with(b.list()[o], a.list()[o], gone) : b.list()[o];
+            IntFunction<int[]> pruned = o -> same[o] ? with(b.list()[o], a.list()[o], same) : b.list()[o];
+            IntFunction<int[]> both = o -> gone[o] ? a.list()[o] : same[o] ? with(with(b.list()[o], a.list()[o], gone), a.list()[o], same) : b.list()[o];
+            boolean[] byDead = walk(b.entry(), walkable, dead), byPruned = walk(b.entry(), b.passable(), pruned), byBoth = walk(b.entry(), walkable, both);
+            boolean oldWalks = a.entry() >= 0 && a.entry() < n && b.passable()[a.entry()];
+            boolean[] byOld = walk(oldWalks ? a.entry() : -1, b.passable(), o -> b.list()[o]);
+            for (int o = 0; o < n; o++) {
+                if (!cut[o]) continue;
+                if (byDead[o]) t[2]++;
+                if (byPruned[o]) t[3]++;
+                if (byBoth[o]) t[4]++;
+                if (byOld[o]) t[5]++;
             }
         }
     }

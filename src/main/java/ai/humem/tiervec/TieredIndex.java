@@ -72,6 +72,13 @@ import java.util.stream.LongStream;
  * instant, and the dedupe resolves the overlap, so it is never missing. A search that started before the swap finishes on the old
  * view, which still holds everything it needs.
  *
+ * <p>Seal beside a merge. A merge can take far longer than the tail takes to fill. While a background merge builds, its build threads look at the
+ * tail between their inserts, and when the active tail holds half of the hard tail limit (see Bounds), one of them stops inserting, seals the
+ * tail by itself (the three steps above, one thread), and goes on with the merge, so writers do not wait for the merge to end. The segment is
+ * not an input of that merge. One such seal runs at a time, new ones start only while the earlier ones of this merge have sealed fewer rows
+ * than the merge rebuilds, and the merge does not leave its build before the last one has ended. A seal that fails there does not fail the merge. {@link #mergeNow} and the
+ * rebuilds do not do this.
+ *
  * <p>Delete and replace. Versions come from one counter under the write lock. A replace or a delete marks every visible copy of the id
  * in the segments as hidden, with the version at which it was hidden; a mark is set once and never removed. A copy in the frozen tail
  * that a seal is building into a segment gets its mark when the seal publishes the segment. Searches pass over marked rows inside the
@@ -89,7 +96,8 @@ import java.util.stream.LongStream;
  * ratio rule; with maxSegments 1 the count rule includes the big one (a merge at every seal). With a large maxSegments the small segments pile up until the ratio fires. A merge into the big segment
  * rewrites (1 + X) * rows(big) rows per X * rows(big) inserts, about (1 + X) / X vectors per insert, on top of the small-segment merges.
  *
- * <p>Bounds. One worker thread, one task at a time (seal or merge, a lock named work), a cap on segments, no allocation proportional
+ * <p>Bounds. One worker thread, one task at a time (seal or merge, a lock named work; a seal beside a merge is part of the merge's task), a cap on segments
+ * that a long merge can exceed until the next one, no allocation proportional
  * to n on the query path (per query: the hit lists and a hash table of size about twice the hits). Back pressure: when the active tail
  * holds {@code hardTailFactor * max(tailLimit, smallLimit)} vectors, writers wait (bounded, 10 s) for the worker.
  *
@@ -640,6 +648,10 @@ public final class TieredIndex implements VecIndex {
     private volatile Runnable hookBeforePublish;
     private volatile Runnable hookAfterPublish;
     private volatile Runnable hookInBatch;
+    private volatile Runnable hookInMerge;
+    /** the inserts of one build thread of a background merge between two looks at the tail (a power of two), and the longest rate-limit pause between two */
+    private static final int LOOK_EVERY = 64;
+    private static final long LOOK_PAUSE_NANOS = 10_000_000L;
     private final AtomicLong seals = new AtomicLong(), merges = new AtomicLong(), sealNanos = new AtomicLong(), mergeNanos = new AtomicLong();
     private final AtomicLong failures = new AtomicLong(), backpressure = new AtomicLong(), sealedVectors = new AtomicLong(), mergedVectors = new AtomicLong();
     private final AtomicLong maxSealNanos = new AtomicLong(), maxMergeNanos = new AtomicLong();
@@ -658,7 +670,9 @@ public final class TieredIndex implements VecIndex {
     private static final ContractVersion CONTRACT = new ContractVersion(1, 0);
 
     // task log: the seal and merge intervals as System.nanoTime() stamps, so a benchmark can compare them with its own timestamps. doSeal and doMerge always run
-    // under the work lock (the worker loop, sealNow, mergeNow), so there is one writer; stats() reads the slots below taskCount, which is written after the slot (volatile).
+    // under the work lock (the worker loop, sealNow, mergeNow), or, for a seal beside a merge, inside the merge's hold of it, one at a time and ended before the merge
+    // logs itself, so there is one writer at a time; stats() reads the slots below taskCount, which is written after the slot (volatile). The interval of a seal
+    // beside a merge lies inside the interval of that merge.
     private static final int TASK_LOG_CAP = 4096;
     private final int[] taskKind = new int[TASK_LOG_CAP];
     private final int[] taskRows = new int[TASK_LOG_CAP];
@@ -669,7 +683,7 @@ public final class TieredIndex implements VecIndex {
     /** seal builds are throttled to this many inserts per second (0 = unthrottled); a benchmark knob set by setSealRatePerSec, not a Config component */
     private volatile int sealRate;
 
-    /** one finished task (kind 1 seal, 2 merge) into the log; the caller holds the work lock */
+    /** one finished task (kind 1 seal, 2 merge) into the log; the caller is the one writer of the moment (see above) */
     private void logTask(int kind, long startNs, long endNs, int rows) {
         int i = taskCount;
         if (i >= TASK_LOG_CAP) {
@@ -836,7 +850,7 @@ public final class TieredIndex implements VecIndex {
         if (closed) throw new ClosedException("the index is closed");
     }
 
-    /** 0 idle, 1 a seal is running, 2 a merge is running (for per-phase latency reports) */
+    /** 0 idle, 1 a seal is running, 2 a merge is running, with or without a seal beside it (for per-phase latency reports) */
     public int activity() { return activity; }
     public Throwable lastError() { return lastError; }
     /** whether the worker thread of a standalone tier runs; false for a tier with a host environment, which has none */
@@ -915,7 +929,7 @@ public final class TieredIndex implements VecIndex {
         if (sealDue() && ready(HostEnv.BuildKind.SEAL)) {
             boolean ran = false;
             try {
-                boolean did = doSeal(false);
+                boolean did = doSeal(false, false);
                 ran = true;
                 return did;
             } finally {
@@ -1014,6 +1028,14 @@ public final class TieredIndex implements VecIndex {
     public void setSealHooks(Runnable beforePublish, Runnable afterPublish) {
         hookBeforePublish = beforePublish;
         hookAfterPublish = afterPublish;
+    }
+
+    /**
+     * test hook: runs on a thread of a background merge build each time that thread is about to look whether to seal the tail beside the merge
+     * (between its inserts, in its rate-limit pauses, and before the merged graph is sealed)
+     */
+    void setMergeHook(Runnable atEachLook) {
+        hookInMerge = atEachLook;
     }
 
     /** test hook: runs inside {@link #apply}, under the write lock, after the adds of a batch and before its deletes */
@@ -1450,8 +1472,11 @@ public final class TieredIndex implements VecIndex {
         return best;
     }
 
-    /** under the work lock: a seal when there is something to seal and the host permits the build; ignoreSmall is the call of {@link #sealNow} */
-    private boolean doSeal(boolean ignoreSmall) {
+    /**
+     * under the work lock: a seal when there is something to seal and the host permits the build; ignoreSmall is the call of {@link #sealNow},
+     * besideMerge the seal that a thread of a running merge does (see {@link SealBeside}, whose turn the caller holds)
+     */
+    private boolean doSeal(boolean ignoreSmall, boolean besideMerge) {
         View v = view;
         Tail tail = v.frozen != null ? v.frozen : v.active;
         if (v.frozen == null && (tail.raw.isEmpty() || (!ignoreSmall && live.get() < cfg.smallLimit()))) return false;
@@ -1461,13 +1486,13 @@ public final class TieredIndex implements VecIndex {
             return false;
         }
         try (granted) {
-            return built(HostEnv.BuildKind.SEAL, seal(ignoreSmall));
+            return built(HostEnv.BuildKind.SEAL, seal(ignoreSmall, besideMerge));
         }
     }
 
-    private boolean seal(boolean ignoreSmall) {
+    private boolean seal(boolean ignoreSmall, boolean besideMerge) {
         long t0 = System.nanoTime();
-        activity = 1;
+        if (!besideMerge) activity = 1; // beside a merge the activity stays that of the merge
         try {
             Tail frozen;
             long[] ids;
@@ -1518,7 +1543,8 @@ public final class TieredIndex implements VecIndex {
                 fr[i] = recs[ord[i]];
                 vers[i] = vers0[ord[i]];
             }
-            SealedGraph sg = build(ids, n, j -> fr[j].v, false);
+            // beside a merge the seal runs on the thread that the merge lends it, and takes no other
+            SealedGraph sg = build(ids, n, j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
             if (sg.n != n) throw new IllegalStateException("sealed rows " + sg.n + " != " + n);
             Segment seg = new Segment(sg, ids, vers);
             Runnable before = hookBeforePublish;
@@ -1545,7 +1571,7 @@ public final class TieredIndex implements VecIndex {
             maxSealNanos.accumulateAndGet(sealDt, Math::max);
             return true;
         } finally {
-            activity = 0;
+            if (!besideMerge) activity = 0;
         }
     }
 
@@ -1589,6 +1615,7 @@ public final class TieredIndex implements VecIndex {
         try {
             int total = 0;
             for (Segment s : picked) total += s.g.n;
+            final SealBeside beside = force ? null : new SealBeside(total); // a call of mergeNow builds and does nothing else
             long[] ids = new long[total];
             long[] vers = new long[total];
             Segment[] srcSeg = new Segment[total];
@@ -1630,25 +1657,30 @@ public final class TieredIndex implements VecIndex {
                 final long[] mv = permute(Arrays.copyOf(vers, m), ord);
                 final VecSource rows = j -> fss[j].g.rawVector(frr[j]);
                 final SealedGraph sg;
-                if (insert) {
-                    GraphIndex gi = GraphIndex.fromSealed(largest.g);
-                    for (int r = 0; r < kept.length; r++) {
-                        if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
-                    }
-                    final long[] others = new long[m];
-                    final int[] at = new int[m];
-                    int no = 0;
-                    for (int i = 0; i < m; i++) {
-                        if (fss[i] != largest) {
-                            others[no] = mi[i];
-                            at[no++] = i;
+                try {
+                    if (insert) {
+                        GraphIndex gi = GraphIndex.fromSealed(largest.g);
+                        for (int r = 0; r < kept.length; r++) {
+                            if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                         }
+                        final long[] others = new long[m];
+                        final int[] at = new int[m];
+                        int no = 0;
+                        for (int i = 0; i < m; i++) {
+                            if (fss[i] != largest) {
+                                others[no] = mi[i];
+                                at[no++] = i;
+                            }
+                        }
+                        insertAll(gi, others, no, j -> rows.vec(at[j]), true, cfg.buildThreads(), beside);
+                        if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
+                        built = no;
+                        sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
+                    } else {
+                        sg = build(mi, m, rows, true, cfg.buildThreads(), beside);
                     }
-                    insertAll(gi, others, no, j -> rows.vec(at[j]), true);
-                    built = no;
-                    sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
-                } else {
-                    sg = build(mi, m, rows, true);
+                } finally {
+                    if (beside != null) beside.end(); // no seal beside this merge runs or starts after this line
                 }
                 if (sg.n != m) throw new IllegalStateException("merged rows " + sg.n + " != " + m);
                 merged = new Segment(sg, mi, mv);
@@ -1696,19 +1728,96 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
-    /** build and seal a graph over n rows (ids[i], src.vec(i)); throttle: apply the merge rate cap */
-    private SealedGraph build(long[] ids, int n, VecSource src, boolean throttle) {
+    /**
+     * The seals that run beside one background merge. The merge holds the work lock for as long as it builds, so without them the tail could
+     * not be sealed before the merge ends, and writers would wait at the hard tail limit. A thread of the merge build calls {@link #look}
+     * between its inserts; when the active tail holds half of that limit, the thread seals it by itself and then goes on with the merge, so the tier
+     * uses no thread and no executor task that the merge does not use anyway. These seals belong to the merge's hold of the work lock: the merge
+     * calls {@link #end}, which waits for one that runs and forbids new ones, before it leaves its build, however it leaves it.
+     */
+    private final class SealBeside {
+        private final ReentrantLock turn = new ReentrantLock(); // one seal at a time, so there is at most one frozen tail
+        private final long mergeRows; // new seals start only while the ones before have sealed fewer rows than this
+        private long sealed; // rows sealed beside this merge; guarded by turn
+        private boolean over; // the merge has left its build, or a seal beside it failed; guarded by turn
+
+        SealBeside(long mergeRows) {
+            this.mergeRows = mergeRows;
+        }
+
+        /**
+         * Seals the tail on the calling thread when that is due. A thread that finds another one sealing goes on at once.
+         *
+         * @return the nanoseconds that the seal took, 0 when the thread did not seal
+         */
+        long look() {
+            Runnable hook = hookInMerge;
+            if (hook != null) hook.run();
+            if (!tailHalfFull() || !turn.tryLock()) return 0L;
+            try {
+                // the tail is looked at again: another thread may have sealed it between the first look and the turn
+                if (over || closed || sealed >= mergeRows || !tailHalfFull() || !ready(HostEnv.BuildKind.SEAL) || !fitsBudget()) return 0L;
+                long t0 = System.nanoTime(), before = sealedVectors.get();
+                try {
+                    if (!doSeal(false, true)) return 0L; // refused: the permit has set the time of the next try
+                } catch (Throwable e) { // the merge goes on; the frozen tail stays searchable, and a later seal takes it
+                    over = true;
+                    if (!closed) {
+                        lastError = e;
+                        count(failures, C_FAILURES, 1);
+                        sealFailStreak++;
+                        if (hosted) retryLater(HostEnv.BuildKind.SEAL);
+                    }
+                }
+                sealed += sealedVectors.get() - before;
+                return System.nanoTime() - t0;
+            } finally {
+                turn.unlock();
+            }
+        }
+
+        private boolean tailHalfFull() {
+            return view.active.raw.size() >= hardTail() / 2;
+        }
+
+        /** the memory budget of a host covers what is held, the merge that runs, and the seal beside it */
+        private boolean fitsBudget() {
+            if (!hosted) return true;
+            long budget = env.memoryBudgetBytes();
+            if (budget == Long.MAX_VALUE) return true;
+            View v = view;
+            Tail next = v.frozen != null ? v.frozen : v.active;
+            return bytesHeld() + estimatedBuildBytes(mergeRows) + estimatedBuildBytes(next.raw.size()) <= budget;
+        }
+
+        /** waits for a seal that runs beside the merge and lets no other start */
+        void end() {
+            turn.lock();
+            try {
+                over = true;
+            } finally {
+                turn.unlock();
+            }
+        }
+    }
+
+    /** build and seal a graph over n rows (ids[i], src.vec(i)); throttle and beside: see {@link #insertAll} */
+    private SealedGraph build(long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
         GraphIndex gi = new GraphIndex(dim, metric, cfg.graph());
-        insertAll(gi, ids, n, src, throttle);
+        insertAll(gi, ids, n, src, throttle, threads, beside);
+        if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
         return gi.seal();
     }
 
-    /** insert n rows (ids[i], src.vec(i)) into a graph with the build threads; throttle: apply the merge rate cap */
-    private void insertAll(GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle) {
-        int th = Math.max(1, Math.min(cfg.buildThreads(), n / 256 + 1));
+    /**
+     * insert n rows (ids[i], src.vec(i)) into a graph with up to {@code threads} build threads; throttle: apply the merge rate cap; beside: the
+     * seals that these threads run between their inserts, or null
+     */
+    private void insertAll(GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
+        int th = Math.max(1, Math.min(threads, n / 256 + 1));
         int rate = throttle ? cfg.mergeRatePerSec() : sealRate; // sealRate is 0 (unthrottled) unless a benchmark sets it
         if (th == 1) {
-            addRange(gi, ids, src, 0, n, rate);
+            addRange(gi, ids, src, 0, n, rate, beside);
         } else if (hosted) {
             // th ranges, claimed one by one by the calling thread and by helper tasks of the host's executor. The caller waits only for ranges
             // that a helper has claimed, so a helper that never starts (an executor with one thread) cannot stop the build.
@@ -1721,7 +1830,7 @@ public final class TieredIndex implements VecIndex {
             Runnable claim = () -> {
                 for (int t = next.getAndIncrement(); t < ranges; t = next.getAndIncrement()) {
                     try {
-                        if (err.get() == null) addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate);
+                        if (err.get() == null) addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate, beside);
                     } catch (Throwable e) {
                         err.compareAndSet(null, e);
                     } finally {
@@ -1754,7 +1863,7 @@ public final class TieredIndex implements VecIndex {
                 final int hi = Math.min(n, lo + per);
                 ts[t] = new Thread(() -> {
                     try {
-                        addRange(gi, ids, src, lo, hi, perRate);
+                        addRange(gi, ids, src, lo, hi, perRate, beside);
                     } catch (Throwable e) {
                         err[0] = e;
                     }
@@ -1773,15 +1882,26 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
-    private void addRange(GraphIndex gi, long[] ids, VecSource src, int lo, int hi, int rate) {
+    private void addRange(GraphIndex gi, long[] ids, VecSource src, int lo, int hi, int rate, SealBeside beside) {
         long t0 = System.nanoTime();
         for (int i = lo; i < hi; i++) {
             if (closed) throw new ClosedException("the index was closed during a build");
+            // the time of a seal beside the merge does not count toward the pace, so the merge does not hurry afterwards
+            if (beside != null && ((i - lo) & (LOOK_EVERY - 1)) == 0) t0 += beside.look();
             gi.add(ids[i], src.vec(i));
             if (rate > 0 && ((i - lo) & 127) == 127) {
                 long due = t0 + (long) (i - lo + 1) * 1_000_000_000L / rate;
-                long now = System.nanoTime();
-                if (due > now) LockSupport.parkNanos(due - now);
+                for (long left = due - System.nanoTime(); left > 0; left = due - System.nanoTime()) {
+                    if (beside == null) {
+                        LockSupport.parkNanos(left);
+                        break;
+                    }
+                    LockSupport.parkNanos(Math.min(left, LOOK_PAUSE_NANOS)); // a slow merge rate does not keep the tail waiting
+                    long took = beside.look();
+                    t0 += took;
+                    due += took;
+                    if (closed || Thread.currentThread().isInterrupted()) break;
+                }
             }
         }
     }
@@ -1793,7 +1913,7 @@ public final class TieredIndex implements VecIndex {
         work.lock();
         try {
             checkOpen();
-            doSeal(true);
+            doSeal(true, false);
         } finally {
             work.unlock();
         }
@@ -1947,7 +2067,7 @@ public final class TieredIndex implements VecIndex {
             HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedBuildBytes(n));
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
-                sg = build(ids, n, j -> vecs[j].clone(), false);
+                sg = build(ids, n, j -> vecs[j].clone(), false, cfg.buildThreads(), null);
             }
             if (sg.n != n) throw new IllegalStateException("rebuilt rows " + sg.n + " != " + n);
         }

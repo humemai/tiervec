@@ -1,5 +1,6 @@
 package ai.humem.tiervec;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -7,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -162,6 +164,73 @@ class GraphConsolidateRaceTest {
         g.add(3, vec(3));
         assertFound(g, 2);
         assertFound(g, 3);
+    }
+
+    /**
+     * Both orders again for an add whose walk does find a live row, which is deleted before the add publishes its node. Row 1 is the deleted
+     * entry point, row 2 the row that the walk finds, row 3 the row of the paused add.
+     */
+    private void rowThatLosesTheRowItsWalkFound(boolean addEndsInsideThePass) throws Exception {
+        GraphIndex g = new GraphIndex(4, Metric.COSINE);
+        g.add(1, vec4(1));
+        g.add(2, vec4(2));
+        assertTrue(g.delete(1));
+        CountDownLatch paused = new CountDownLatch(1), resume = new CountDownLatch(1);
+        g.hookBeforeLive = () -> {
+            paused.countDown();
+            try {
+                assertTrue(resume.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        };
+        Thread adder = new Thread(() -> g.add(3, vec4(3)));
+        adder.start();
+        assertTrue(paused.await(30, TimeUnit.SECONDS));
+        g.hookBeforeLive = null;
+        assertTrue(g.delete(2));
+        if (addEndsInsideThePass) {
+            // the add ends between the look for a new entry point, which finds none, and the replacement
+            g.hookBeforeEntryReplace = () -> {
+                resume.countDown();
+                try {
+                    adder.join();
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            };
+            assertEquals(2, g.consolidate());
+        } else {
+            Thread pass = new Thread(g::consolidate);
+            pass.start();
+            while (pass.getState() != Thread.State.TIMED_WAITING) {
+                assertTrue(pass.isAlive(), "the pass waits for the add");
+                Thread.onSpinWait();
+            }
+            resume.countDown();
+            adder.join();
+            pass.join();
+        }
+        assertEquals(1, g.size());
+        assertArrayEquals(new long[] {3}, Arrays.stream(g.search(vec4(3), 1, null)).mapToLong(Hit::id).toArray());
+    }
+
+    static float[] vec4(int id) {
+        float[] v = new float[4];
+        v[id] = 1;
+        return v;
+    }
+
+    @Test
+    @Timeout(60)
+    void rowThatLosesItsNeighborAndEndsInsideThePassIsFound() throws Exception {
+        rowThatLosesTheRowItsWalkFound(true);
+    }
+
+    @Test
+    @Timeout(60)
+    void rowThatLosesItsNeighborAndEndsAfterThePassReplacedTheEntryIsFound() throws Exception {
+        rowThatLosesTheRowItsWalkFound(false);
     }
 
     @Test

@@ -152,6 +152,8 @@ For every arm with graphs (`tier`, over its sealed segments, `graph`, and `rebui
 
 The copy of the library that counts distances also counts what the neighbor selection of `GraphIndex` does. For each variant, `result.txt` has a `PRUNE` line per caller (`insert`: the lists of a new node; `reverse`: the list of a neighbor that is full; `repair`: `consolidate()`) with the calls, their candidates, the candidates that the diversity rule examined before the list was full, the ones that it kept, the ones that the fill added, and the calls that stopped with candidates never examined.
 
+When rows are unreached, the program `ConnectivityTrace` says which change cut them off. It replays the long churn into the live graph, compares the layer-0 graph before and after every `consolidate()`, and writes `trace.tsv` and `result.txt`: `gh workflow run screen.yml --ref <branch> -f program=connectivity` runs it for the seeds 1, 2, and 3 ([what it found](SCREEN-IDEAS.md#why-rows-lose-all-ways-in)).
+
 ## Metrics
 
 | Metric | Definition | Unit |

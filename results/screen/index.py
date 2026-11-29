@@ -76,6 +76,7 @@ BELONGS = {
     "46230569895": "S15, the budget scan screen (#209)",
     "46269155629": "S16, the deleted filter screen (#162)",
     "46287299837": "S19, the filter range screen (#12)",
+    "46319515881": "S20 and S21, the 1-bit code screen (#164)",
     "46270094607": "S5 and S17, the graph run (#161)",
     "46270097142": "S5 and S17, the tier run (#161)",
     "46270099703": "S5 and S17, the graph run (#161)",

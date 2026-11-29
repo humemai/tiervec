@@ -287,6 +287,14 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 **Tests.** The round-trip and corruption tests run with both readers: `MappedSegmentFormatTest`, `MappedSegmentCorruptionTest`, `MappedSegmentForgedFileTest`, `MappedManifestCrashTest`, `MappedTierReopenTest`, and `MappedTierCorruptionTest` run the tests of their parent classes with the mapped reader. They do not run on Windows: they rewrite and delete segment files right after a load, while a file can still be mapped, and that was not checked there. `MappedVectorsTest` runs on every platform: rows over several mappings, one scratch array per thread, a mapped tier that goes on writing and merging, a refused file, and a retired file that is still mapped.
 
+### SQ8 codes with mapped vectors: not a recommended setting yet
+
+`graph.sq8=true` with `vectorStorage=MAPPED` keeps the SQ8 codes on the heap and the fp32 vectors in the file. It passed the storage screen ([S14](SCREEN-IDEAS.md#s14-results)) at 10,000 rows and then at 100,000 rows of dimension 768: at 100,000 rows, against the same reopened tier with fp32 vectors on the heap, it held 0.306 times the bytes per live row, computed 1.055 times the distances per search, and had a recall under churn from 0.0011 below to 0.0014 above. A screen times nothing and reads no resident memory, so this is an opt-in setting without a recommendation. It needs these first ([#164](https://github.com/humemai/tiervec/issues/164)):
+
+1. A measurement, under rules written before it, of float32 and SQ8, each with `HEAP` and `MAPPED`, at 100,000 and 1,000,000 rows of dimension 768 and 1536: heap after a collection and resident bytes per live row, read after the searches with the state of the file cache stated, and recall with the p50 latency at matched recall.
+2. A way for a running tier to stay in the setting. Mapping covers only what `open` reads, so the segments that seals and merges build hold their vectors on the heap until the next `open`. Either the measurement states a schedule of `checkpoint`, close, and `open` with its cost, or the library maps the segments that it writes, which changes behaviour and needs its own issue.
+3. The costs next to the saving: the first searches after an `open` fault pages in, the exact scans and the rescoring read the mapped file, the tail keeps fp32 vectors on the heap, and a mapped file must not change (above).
+
 ## What the first cut leaves out
 
 - Memory mapping of anything but the vectors. Only `VEC` can be mapped ([Mapped vectors](#mapped-vectors)); the other sections are read into heap arrays, and so is every segment that a running tier builds.

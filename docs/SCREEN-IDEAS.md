@@ -198,6 +198,12 @@ The screen of S14: the screen preset on its data above with its defaults (shapes
 
 S14 passes when all four hold. A pass sends it to a run at 100,000 rows, under bars written before that run, and no default changes.
 
+#### The storage screen at 100,000 rows
+
+S14 passed the storage screen with each of the three seeds. These rules were written on 2026-11-29, after those runs and before any run of the storage screen at this size.
+
+`gh workflow run screen.yml --ref <branch> -f shapes=a100k -f seed=<seed> -f variants=<variants>`, once for each of the seeds 1, 2, and 3, with the variants `tier-reopen` (the control), `tier-mapped` (reported), and `tier-sq8-mapped` (the idea), and everything else as in the storage screen. The four bars are those above, each judged on `a100k`: `bytesHeldPerRow` and `heapBytesPerRow` of `tier-sq8-mapped` are each at most 0.5 times those of `tier-reopen`; its `recallChurnMean` is at least that of `tier-reopen` minus 0.005; its `distancesPerSearch` is at most 1.25 times that of `tier-reopen`; and no run has a failing violation. Each holds with each seed. A pass changes no default and times nothing. The measurement of [#164](https://github.com/humemai/tiervec/issues/164), with latency at matched recall and resident bytes, stays open.
+
 ## Results
 
 All runs are the screen preset on its data above, and none has a violation. Nothing is timed. Every variant and shape ran on commit `9754ef8` ([#177](https://github.com/humemai/tiervec/pull/177)), the commit with the bars, once for each of the seeds 1, 2, and 3.

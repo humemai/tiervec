@@ -1,0 +1,1 @@
+{"mode":"reopen-build","args":"reopen-build 20 200 work/data/reopen-r20 8 kit/main/reopen-build/r20.json","jdk":"25.0.5+8-LTS","vmFlags":"-Xmx3g -XX:+ExitOnOutOfMemoryError --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED","cpusAllowed":"0-15","files":880,"fileBytes":15478320,"rows":20,"tiers":220,"ok":true}

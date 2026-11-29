@@ -8,8 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.SplittableRandom;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Regression test for issue #3, without any timing. consolidate() and seal() take a snapshot {@code hi = nextOrd.get()} and size bitsets and arrays
@@ -92,6 +95,73 @@ class GraphConsolidateRaceTest {
         }
         assertEquals(0, recycled);
         assertEquals(N, g.size());
+    }
+
+    /** an index whose only row is deleted, so its entry point is a tombstone and a pass finds no node to replace it with */
+    static GraphIndex oneDeletedRow() {
+        GraphIndex g = new GraphIndex(DIM, Metric.COSINE);
+        g.add(1, vec(1));
+        assertTrue(g.delete(1));
+        return g;
+    }
+
+    /** a walk answers a search for one hit, so this also says that the lists lead to the row */
+    static void assertFound(GraphIndex g, long id) {
+        Hit[] hits = g.search(vec(id), 1, null);
+        assertEquals(1, hits.length, "the search for row " + id + " returns a hit, with " + g.size() + " live rows");
+        assertEquals(id, hits[0].id());
+    }
+
+    /**
+     * Issue #223: an add that ends after the pass has looked for a new entry point, and before the pass replaces the old one, left the index without an
+     * entry point, so a search returned nothing. The add runs here between the two steps, on the thread of the pass.
+     */
+    @Test
+    void rowAddedBetweenTheLookForAnEntryPointAndItsReplacementIsFound() {
+        GraphIndex g = oneDeletedRow();
+        g.hookBeforeEntryReplace = () -> g.add(2, vec(2));
+        assertEquals(1, g.consolidate());
+        g.hookBeforeEntryReplace = null;
+        assertEquals(1, g.size());
+        assertFound(g, 2);
+        g.add(3, vec(3));
+        assertFound(g, 2);
+        assertFound(g, 3);
+    }
+
+    /** the other order (issue #223): the add reads the deleted entry point, and publishes its node after the pass has replaced it */
+    @Test
+    @Timeout(60)
+    void rowWhoseAddEndsAfterTheEntryPointWasReplacedIsFound() throws Exception {
+        GraphIndex g = oneDeletedRow();
+        CountDownLatch paused = new CountDownLatch(1), resume = new CountDownLatch(1);
+        g.hookBeforeLive = () -> {
+            paused.countDown();
+            try {
+                assertTrue(resume.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        };
+        Thread adder = new Thread(() -> g.add(2, vec(2)));
+        adder.start();
+        assertTrue(paused.await(30, TimeUnit.SECONDS));
+        g.hookBeforeLive = null;
+        Thread pass = new Thread(g::consolidate);
+        pass.start();
+        // the only timed wait of a pass is its grace period: it has replaced the entry point and now waits for the add that started before it
+        while (pass.getState() != Thread.State.TIMED_WAITING) {
+            assertTrue(pass.isAlive(), "the pass waits for the add");
+            Thread.onSpinWait();
+        }
+        resume.countDown();
+        adder.join();
+        pass.join();
+        assertEquals(1, g.size());
+        assertFound(g, 2);
+        g.add(3, vec(3));
+        assertFound(g, 2);
+        assertFound(g, 3);
     }
 
     @Test

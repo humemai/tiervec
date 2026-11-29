@@ -156,7 +156,7 @@ public final class FilterScreen {
                 + "Past budget |");
         summary.add("|---|---|---|---|---|---|---|---|---|---|");
 
-        FilterWalkEf before = new FilterWalkEf(graph);
+        FilterWalkEf walkEf = new FilterWalkEf(graph);
         FilterWalk acorn = new FilterWalk(graph, FilterWalk.Rule.ACORN);
         FilterWalk navix = new FilterWalk(graph, FilterWalk.Rule.NAVIX);
         FilterPick planner = new FilterPick(graph, navix);
@@ -203,7 +203,7 @@ public final class FilterScreen {
                             scanned = asks[0] >= rows;
                             if (!scanned) fail("scanfirst did not scan");
                         } else if (arms[a].equals("walk-ef")) {
-                            FilterWalkEf.Result result = before.search(asked[i], K, filter, EF);
+                            FilterWalkEf.Result result = walkEf.search(asked[i], K, filter, EF);
                             hits = result.hits();
                             scanned = result.scanned();
                             if (result.pastBudget()) past[a]++;

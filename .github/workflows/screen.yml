@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. The last six read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -69,6 +69,7 @@ on:
           - filtered-deleted
           - filtered-range
           - connectivity
+          - one-bit
 
 permissions:
   contents: read
@@ -298,6 +299,76 @@ jobs:
             target/connectivity/out/result.txt
             target/connectivity/out/trace.tsv
             target/connectivity/out/summary.md
+          if-no-files-found: ignore
+
+  # The 1-bit code screen ("The 1-bit code screen", ideas S20 and S21, issue #164): gh workflow run screen.yml --ref <branch> -f program=one-bit
+  # One job per data set and seed at 100,000 rows. The data is downloaded and prepared in the job as for the filter range screen (the same
+  # pinned revision). The result files are the artifacts "one-bit-results-<data>-seed-<seed>". A walk of the program that differs from the
+  # library makes the job red.
+  one-bit:
+    name: 1-bit code screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    if: ${{ inputs.program == 'one-bit' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        data: [dbpedia768, dbpedia1536]
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Compile the benchmark with the library as it is
+        run: |
+          mkdir -p target/one-bit/classes
+          find src/main/java src/bench/java -name '*.java' > target/one-bit/sources.txt
+          javac -d target/one-bit/classes --add-modules jdk.incubator.vector @target/one-bit/sources.txt
+      - name: Get and prepare the data
+        env:
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          mkdir -p target/one-bit/dl target/one-bit/out
+          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+          for shard in 00000 00001 00002; do
+            curl -sSfL --retry 3 -o "target/one-bit/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+          done
+          uv run --python 3.12 scripts/prep_real_dataset.py target/one-bit/dl target/one-bit/data/dbpedia --limit 101000
+          sha256sum target/one-bit/data/dbpedia/vectors.f32 target/one-bit/data/dbpedia/queries.f32 | tee target/one-bit/out/data.sha256
+      - name: Run the 1-bit code screen
+        env:
+          DATA: ${{ matrix.data }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          case "$DATA" in
+            dbpedia768) dim=768 ;;
+            *) dim=0 ;;
+          esac
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/one-bit/classes ai.humem.tiervec.OneBitScreen \
+            --data target/one-bit/data/dbpedia --dim "$dim" --seed "$SEED" --out target/one-bit/out
+      - name: Summary
+        if: always()
+        run: cat target/one-bit/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: one-bit-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+          path: |
+            target/one-bit/out/result.txt
+            target/one-bit/out/onebit.tsv
+            target/one-bit/out/matched.tsv
+            target/one-bit/out/memory.tsv
+            target/one-bit/out/summary.md
+            target/one-bit/out/data.sha256
           if-no-files-found: ignore
 
   # The filter range screen ("The filter range screen", idea S19, issue #12): gh workflow run screen.yml --ref <branch> -f program=filtered-range

@@ -89,6 +89,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | failed: bars 1 and 2 held in all 18 cells with every seed; bar 3 was missed with every seed (0.944 to 0.996 times the distances of the best current plan on the random filter at shares of 0.1 or more) ([results](#s13-results)) |
 | S14 | SQ8 codes on the heap and the fp32 vectors left in the mapped segment files: the existing settings `graph.sq8=true` and `vectorStorage=MAPPED`, on a tier that is reopened from its checkpoint; the first step of [#164](https://github.com/humemai/tiervec/issues/164) | Most of the memory of a row in a segment is its fp32 vector, so this holds at most half the bytes per row of fp32 on the heap, and with the rerank in fp32 the recall stays | The four bars of the [storage screen](#the-storage-screen), with each of the seeds 1, 2, and 3 | passed with every seed: on `a10k`, 0.437 times the bytes per row held and 0.316 to 0.339 times the heap; passed [at 100,000 rows](#the-storage-screen-at-100000-rows) too with every seed, on commit `c7ea44d`: 0.306 times the bytes held, 0.308 to 0.309 times the heap, 1.055 times the distances per search, and `recallChurnMean` from 0.0011 below to 0.0014 above the control; without codes (`tier-mapped`) 266 to 271 bytes per row against 1,178 to 1,184 with them (runs [46222058386](https://github.com/humemai/tiervec/actions/runs/46222058386), [46222060463](https://github.com/humemai/tiervec/actions/runs/46222060463), [46222062566](https://github.com/humemai/tiervec/actions/runs/46222062566); [results at the small sizes](#s14-results)) |
 | S15 | Scan whenever a filtered walk passes its budget, whatever it collected ([the rules](#the-budget-scan-screen)). Lucene 10.6.0 also replaces a filtered search that passes its visit limit with an exact search: [`AbstractKnnVectorQuery.getLeafResults`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java) returns the hits of the approximate search only when its count of visited vectors is exact and it holds enough of them, and a search that [reached the limit](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnCollector.java) [does not report one](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/TopKnnCollector.java). There the limit is the number of documents that pass the filter plus one; here the budget stays as it is. [#209](https://github.com/humemai/tiervec/issues/209) | A walk that its budget stops has not finished, so the rows that it holds can miss much of the answer, and the scan returns the exact answer | The two bars of the [budget scan screen](#the-budget-scan-screen), with each of the seeds 1, 2, and 3 | passed with every seed: recall@10 of at least 0.9998 in each of the 10 cells past the budget, and the recall and distances of the rule before in the other 8 ([results](#s15-results)); the change is in the library |
+| S16 | The filter-aware walks of [S7 and S8](#s7-and-s8-results) against the walk of [S15](#s15-results), on a segment with and without hidden rows, with the beam of the walk and with twice that beam, arms `acorn`, `navix`, `acorn-wide`, and `navix-wide`; [#162](https://github.com/humemai/tiervec/issues/162) | Since S15 the shipped walk is followed by a scan whenever it passes its budget, so a filter-aware walk that ends within the budget saves both. A beam of twice the size may close the gap in recall that failed S7 and S8. In a segment with hidden rows, these walks compute no distance for a hidden row | The three bars of the [deleted filter screen](#the-deleted-filter-screen), with each of the seeds 1, 2, and 3 | not run |
 
 ### The long churn
 
@@ -253,6 +254,48 @@ The screen of S15. It is the [filter pick screen](#the-filter-pick-screen) with 
 Reported, without a bar: for every cell that passes its budget, what `walk` computes more than `walk-ef`, in distances and in filter calls per query.
 
 S15 passes when both hold. It is a fix of a low recall, decided on [#209](https://github.com/humemai/tiervec/issues/209), and not a tuning: a pass merges the change, and nothing is timed.
+
+### The deleted filter screen
+
+The screen of S16. These rules were written on 2026-11-29, before the program, the changed arms, or any run of them existed. Known then: the cells of [S7 and S8](#s7-and-s8-results) at 100,000 rows and of [S13](#s13-results) at 10,000 rows (the filter-aware walks with their first rule for the scan, without hidden rows), and those of [S15](#s15-results) (the shipped walk of today at 10,000 rows, without hidden rows). `gh workflow run screen.yml --ref <branch> -f program=filtered-deleted` runs it once for each size and each of the seeds 1, 2, and 3.
+
+**Data and graph.** As the [filter screen](#the-filter-screen): 768 dimensions, cosine, 8 clusters, noise of length 0.8, each row in one of the clusters at random, queries that are new rows of a random cluster, one `GraphIndex` with the default parameters built on one thread and sealed, `k` 10, `ef` 100, and the same 500 queries in every cell. Two sizes: 10,000 and 100,000 rows.
+
+**States.** Hidden rows are passed to the search as a tier passes the rows of a segment that a delete or a replace has hidden (`rows` of the search of `SealedGraph` that the tier calls). The graph does not change, and a search with hidden rows is a filtered search with a budget, with or without a filter of the host.
+
+- `fresh`: no hidden row.
+- `random30`: 30% of the rows hidden, a uniform choice. 30% is the default of `deadFraction`, above which a tier compacts a segment.
+- `cluster30`: 30% of the rows hidden by whole clusters in a random order, and from the first cluster that does not fit a uniform choice, as when one user or topic is forgotten.
+
+The hidden rows are drawn once for each seed and state and are the same in every cell of it.
+
+**Cells.** In each state, the allowed shares 0.5, 0.1, 0.01, and 0.001 of the rows that are not hidden, each with the random, positive, and negative filters of the filter screen, drawn among those rows. The two states with hidden rows also have one cell without a filter of the host (`none`, share 1). That is 38 cells for each size.
+
+**Arms.**
+
+- `walk`: the shipped search with `filterScanBelow` 0, from the library of the commit of the run, so with the rule of S15. A copy of it in the benchmark runs beside it to count rows and list entries. A query on which the two differ in a hit, a score, the distances, or the filter calls fails the run.
+- `scanfirst`: the shipped search with `filterScanBelow` 1. Reported. In the cells without a filter of the host it is the scan of the rows that are not hidden.
+- `acorn` and `navix`: the walks of S7 and S8 with three changes. The exact scan follows a walk that its budget stops, as it follows the shipped walk since S15, and, as before, a walk that ends with fewer than 100 (`ef`) rows collected. A hidden row fails like a row that the filter does not allow, and the filter of the host is not asked about it. Without a filter of the host, a row passes when it is not hidden. The share `r` of `acorn` is that of the passing rows in its 256-row sample, hidden rows counted as failing, and at `r` of 0.6 or more `acorn` is the shipped walk.
+- `acorn-wide` and `navix-wide`: the same with a beam of 200 in place of 100: the walk collects up to 200 rows and stops against the farthest of 200. The budget stays at 5,000 distances, `max(50 * ef, rows / 20)` with `ef` 100 at both sizes, and the scan follows under the same two conditions, with the same 100. Where `acorn-wide` takes the shipped walk, it takes it with the beam of 100.
+
+**Figures** per size, seed, state, cell, and arm, in `deleted.tsv`:
+
+- `recall`: recall@10 against a brute force scan, made by the benchmark's own loop, of the rows that are allowed and not hidden.
+- `distancesPerQuery` (all layers, a scan included), `filterCallsPerQuery` (calls of the filter of the host), and `scanRate` (the share of the queries answered by an exact scan).
+- `walkRowsPerQuery`: rows of layer 0 that the walk looked at (its mark, the filter, or a distance), each once, without those of a scan.
+- `rowsVisitedPerQuery`: `walkRowsPerQuery`, plus all rows of the segment for a query that a scan answered, because a scan reads each of them.
+- `listEntriesPerQuery`: entries of layer-0 neighbor lists that the walk read.
+- `shortAnswers`: queries with fewer hits than 10 or, if fewer rows are allowed and not hidden, than that many.
+
+A hit that is hidden or not allowed fails the run.
+
+**Pass bars**, judged for each of `acorn`, `navix`, `acorn-wide`, and `navix-wide` on its own. Each holds at both sizes with each of the seeds 1, 2, and 3, with the arm and `walk` from the same run:
+
+1. Recall: in each of the 38 cells, `recall` of the arm is at least that of `walk` minus 0.01.
+2. Cost: in each of the 38 cells, `distancesPerQuery` of the arm is at most 1.1 times that of `walk`.
+3. Gain: at 100,000 rows, in each of the three states, with the random filter at the share 0.1 and at the share 0.01, `distancesPerQuery` of the arm is at most 0.7 times the smaller of those of `walk` and `scanfirst`.
+
+An arm passes when all three hold. `filterCallsPerQuery`, `scanRate`, the rows, and the list entries have no bar: what they cost depends on the predicate and the machine, which a timed run has to weigh. A pass only sends the arm to the timed comparison of [#162](https://github.com/humemai/tiervec/issues/162), under rules written there before it, and no default, threshold, or API changes.
 
 ## Results
 

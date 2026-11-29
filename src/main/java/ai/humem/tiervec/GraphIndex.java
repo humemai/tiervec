@@ -565,18 +565,28 @@ public final class GraphIndex implements VecIndex {
     private float score(float dist) { return mode == COS ? 1f - dist : -dist; }
 
     private Hit[] scanExact(Scratch s, int k, LongPredicate allow) {
-        Heap h = s.res; h.clear();
-        s.q = s.qbuf; s.qoff = 0;
-        int hi = nextOrd.get();
-        for (int o = 0; o < hi; o++) {
-            Chunk c = chunk(o); int off = o & MASK;
-            if (stateOf(c, off) != LIVE || allow != null && !allow.test(c.ids[off])) continue;
-            float d = distFp(s.q, 0, c, off);
-            if (h.n < k) h.push(-d, o); else if (d < -h.topKey()) { h.pop(); h.push(-d, o); }
+        while (true) {
+            Heap h = s.res; h.clear();
+            s.q = s.qbuf; s.qoff = 0;
+            int hi = nextOrd.get();
+            for (int o = 0; o < hi; o++) {
+                Chunk c = chunk(o); int off = o & MASK;
+                if (stateOf(c, off) != LIVE || allow != null && !allow.test(c.ids[off])) continue;
+                float d = distFp(s.q, 0, c, off);
+                if (h.n < k) h.push(-d, o); else if (d < -h.topKey()) { h.pop(); h.push(-d, o); }
+            }
+            int n = h.n; s.ensureOut(n); s.outCount = n;
+            for (int i = n - 1; i >= 0; i--) { s.outD[i] = -h.topKey(); s.outN[i] = h.topVal(); h.pop(); }
+            Hit[] hits = collect(s, k, false);
+            // a delete took a row that this pass had picked: pick again among the rows that are left (issue #230)
+            if (hits.length == n || allLive(s)) return hits;
         }
-        int n = h.n; s.ensureOut(n); s.outCount = n;
-        for (int i = n - 1; i >= 0; i--) { s.outD[i] = -h.topKey(); s.outN[i] = h.topVal(); h.pop(); }
-        return collect(s, k, false);
+    }
+
+    /** whether every row that the last search step picked is still live */
+    private boolean allLive(Scratch s) {
+        for (int i = 0; i < s.outCount; i++) if (stateOf(s.outN[i]) != LIVE) return false;
+        return true;
     }
 
     // ---------------------------------------------------------------- consolidate

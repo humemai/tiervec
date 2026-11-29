@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -239,6 +240,45 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
         readTombstones(dir, m);
         if (m.tailRows() > 0) TailFile.check(dir.resolve(tailName(m.generation())), m);
         return m;
+    }
+
+    // ---- nothing to publish ----
+
+    /**
+     * True when the newest generation of {@code dir} is {@code m}, its manifest is byte for byte what this code writes for {@code m} (so not an
+     * older major or another minor), every file it names is present as it describes them, its tombstone file holds exactly the bytes for
+     * {@code hidden} and its tail file exactly the rows of {@code tail}: publishing them again would record nothing new. False for anything
+     * else, a file that cannot be read included; the caller then publishes. Segment files are checked as {@link #readLatest} checks them, which
+     * reads no section, like a publish that reuses them. Nothing is written.
+     */
+    static boolean holds(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail) {
+        final long g = m.generation();
+        if (m.tombGeneration() != g || m.tailRows() != tail.size()) return false;
+        try {
+            if (highestOnDisk(dir)[0] != g) return false; // another tier of this process has published here, or a publish was cut off
+            if (!Arrays.equals(Files.readAllBytes(dir.resolve(manifestName(g))), m.encode(FORMAT_MAJOR, FORMAT_MINOR))) return false;
+            load(dir, g);
+            if (!Arrays.equals(Files.readAllBytes(dir.resolve(tombName(g))), encodeTombstones(g, m.entries(), hidden))) return false;
+            return tail.size() == 0 || tail.sameAs(TailFile.read(dir.resolve(tailName(g)), m));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Flushes the manifest, the tombstone file and the tail file of {@code m}, then the directory (not on Windows, like {@link #publish}). For a
+     * generation that this process did not publish itself: a process that was killed after the rename may not have flushed it. The segment
+     * files are not flushed again, as a publish that reuses them does not.
+     */
+    static void flush(Path dir, Manifest m) throws IOException {
+        List<String> names = new ArrayList<>(List.of(manifestName(m.generation()), tombName(m.tombGeneration())));
+        if (m.tailRows() > 0) names.add(tailName(m.generation()));
+        for (String name : names) {
+            try (FileChannel ch = FileChannel.open(dir.resolve(name), StandardOpenOption.WRITE)) {
+                ch.force(true);
+            }
+        }
+        SegmentFormat.fsyncDir(dir);
     }
 
     // ---- cleanup ----

@@ -646,6 +646,7 @@ public final class TieredIndex implements VecIndex {
     private Path persistedDir;           // the directory of the last checkpoint or open, guarded by mu
     private DirectoryLock dirLock;       // the claim on the directory that this tier uses, null before it uses one and after close; guarded by mu
     private Manifest persistedManifest;  // the generation that directory holds, guarded by mu
+    private boolean persistedFlushed;    // guarded by mu: this tier has flushed that generation itself (false for one that an open read)
     private volatile Throwable fallbackCause; // why open fell back to a rebuild, null when the segments were read from files
     /** the host's id epoch: set by a rebuild with an epoch, by open with a record source, and read back from a manifest; {@link Manifest#NONE} when none was ever given */
     private volatile long epoch = Manifest.NONE;
@@ -2128,14 +2129,20 @@ public final class TieredIndex implements VecIndex {
     // ---- persistence: segments, their hidden rows, and the tail ----
 
     /**
-     * Writes the tier into a directory as a new generation: one file per segment (a segment that an earlier checkpoint or open already put in
+     * Records the tier in a directory as a generation: one file per segment (a segment that an earlier checkpoint or open already put in
      * this directory is not written again), a tombstone file that marks the rows that a delete or a replace has hidden, a tail file with the
      * rows that no segment holds yet (none when the tail is empty), and a manifest, in the publish order of {@link Manifest#publish}. A process
      * kill at any point leaves the previous generation or this one, never a mixture. Files that the new generation no longer names are deleted
      * afterwards. Hidden rows stay in their segment files until a merge rewrites the segment.
      *
-     * <p>No segment is built: the tail is written as it is, every checkpoint writes the whole tail again, and the next {@link #open} puts it
-     * back into the tail. It refuses a directory that holds files of a newer format, with a {@link SegmentFormat.UnsupportedException}, and
+     * <p>When the tier has nothing to record, no new generation is written: {@code dir} is the directory of the last checkpoint or open of this
+     * tier, no change has been made since that the generation there lacks, and its newest manifest, its tombstone file and its tail file are
+     * read back and hold exactly what this call would write. The call then flushes that generation and its directory if this tier has not done
+     * so (the case after an {@link #open}), deletes the files that the generation does not name, and returns. When anything differs, or a file
+     * cannot be read, a new generation is written.
+     *
+     * <p>No segment is built: the tail is written as it is, every checkpoint that writes a generation writes the whole tail again, and the next
+     * {@link #open} puts it back into the tail. It refuses a directory that holds files of a newer format, with a {@link SegmentFormat.UnsupportedException}, and
      * changes nothing there. Writers and the seal and merge worker wait while it runs; searches do not. The manifest records the epoch of the
      * tier and, inside an epoch, the largest id that the segments or the tail hold.
      *
@@ -2173,6 +2180,16 @@ public final class TieredIndex implements VecIndex {
         boolean kept = false;
         try {
             Manifest cur = dir.equals(persistedDir) ? persistedManifest : null;
+            if (cur != null && records(cur, v) && Manifest.holds(dir, cur, hidden, tail)) {
+                // nothing to record (#226): the live generation of the directory is the state of the tier
+                if (!persistedFlushed) {
+                    Manifest.flush(dir, cur); // an open read it: the process that wrote it may have been killed before its last flush
+                    persistedFlushed = true;
+                }
+                Manifest.gc(dir, cur);
+                kept = keep(claim);
+                return;
+            }
             if (cur == null) {
                 try {
                     Manifest.readLatest(dir); // throws when the directory holds a format this version does not understand: it is not overwritten
@@ -2205,21 +2222,45 @@ public final class TieredIndex implements VecIndex {
             }
             GraphIndex.Params gp = cfg.graph();
             Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8());
-            long hw = epoch == Manifest.NONE ? Manifest.NONE : highWater(v); // the high-water id means something only inside an epoch
+            long hw = persistedHighWater(v);
             Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
             Manifest done = Manifest.publish(dir, m, hidden, tail, hook);
             for (int i = 0; i < v.segs.length; i++) v.segs[i].fileId = fileIds[i];
             persistedDir = dir;
             persistedManifest = done;
+            persistedFlushed = true; // the publish flushed every file it named and the directory
             Manifest.gc(dir, done);
-            if (!closed) { // a closed tier holds no directory
-                if (dirLock != null) dirLock.close();
-                dirLock = claim;
-                kept = true;
-            }
+            kept = keep(claim);
         } finally {
             if (!kept) claim.close();
         }
+    }
+
+    /** under mu: makes {@code claim} the directory that the tier holds, and says whether it did; a closed tier holds no directory */
+    private boolean keep(DirectoryLock claim) {
+        if (closed) return false;
+        if (dirLock != null) dirLock.close();
+        dirLock = claim;
+        return true;
+    }
+
+    /** under mu: the high-water id that a manifest of this view records; it means something only inside an epoch */
+    private long persistedHighWater(View v) {
+        return epoch == Manifest.NONE ? Manifest.NONE : highWater(v);
+    }
+
+    /**
+     * under mu and the work lock: true when everything that a manifest of this view would say, generation numbers aside, is what {@code m}
+     * says: the version counter, the epoch, the same segment files in the same order, the fingerprint and the high-water id. The hidden rows
+     * and the tail are compared with the files ({@link Manifest#holds}).
+     */
+    private boolean records(Manifest m, View v) {
+        if (m.versionCounter() != counter || m.epoch() != epoch || m.entries().size() != v.segs.length) return false;
+        for (int i = 0; i < v.segs.length; i++) {
+            if (v.segs[i].fileId != m.entries().get(i).segId()) return false; // -1 for a segment that has no file yet
+        }
+        GraphIndex.Params gp = cfg.graph();
+        return m.fingerprint().equals(new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8())) && m.hwm() == persistedHighWater(v);
     }
 
     /** a tier takes the claim that an open made on its directory; when a checkpoint inside that open has given it one already, the spare is closed */

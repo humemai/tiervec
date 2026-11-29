@@ -178,7 +178,7 @@ The file ends with the last vector, so its length is `40 + n * (16 + 4 * dim)`. 
 
 A tail row is the only visible copy of its id. Every copy of that id in a segment is older and marked in the tombstone file: that covers a replace of a sealed id, and an id that was deleted and added again. A deleted id has no tail row. A reader refuses (`CorruptException`, section `TAIL`) a file of another length, header, or row checksum than the manifest says, an id twice, versions that do not increase from at least 1 to at most the version counter, an id of which a segment shows a copy or holds a newer one, and inside an epoch an id above the high-water id.
 
-Every `checkpoint` writes the whole tail again, `40 + n * (16 + 4 * dim)` bytes and one file flush, and writers wait while it does; searches do not. At dimension 768 that is 6.2 MB for 2,000 rows (the default seal threshold) and 24.7 MB for 8,000 rows (the default back pressure limit, which one batch can exceed). `open` reads the file and puts the rows into the flat tail, on the heap also with `MAPPED` storage, and builds no graph. The time of either is not measured yet.
+Every `checkpoint` that publishes a generation (see [A checkpoint with nothing to record](#a-checkpoint-with-nothing-to-record)) writes the whole tail again, `40 + n * (16 + 4 * dim)` bytes and one file flush, and writers wait while it does; searches do not. At dimension 768 that is 6.2 MB for 2,000 rows (the default seal threshold) and 24.7 MB for 8,000 rows (the default back pressure limit, which one batch can exceed). `open` reads the file and puts the rows into the flat tail, on the heap also with `MAPPED` storage, and builds no graph. The time of either is not measured yet.
 
 ## Publish
 
@@ -198,6 +198,26 @@ Every `checkpoint` writes the whole tail again, `40 + n * (16 + 4 * dim)` bytes 
 The rename is the only moment a generation becomes visible, and by then every byte it names was already flushed. Generation N is deleted only in step 8, after step 7, so an unfinished N+1 can exist only while N and all its files still exist. The cleanup (step 8, and the one at the end of `open`) flushes the directory before its first delete: an open that finds an N+1 whose process was killed between steps 6 and 7 makes that rename durable before it removes N. A manifest is never overwritten: publishing a generation that exists is an error.
 
 On Windows the directory flush of steps 3 and 7 does nothing, because Java cannot open a directory there (`FileChannel.open` is refused). File contents are still forced with `FileChannel.force`, so the bytes of every file are flushed before the rename. The directory entry (the new name, the rename) is not flushed by the library, so a power loss right after a rename can lose the rename on Windows. A process kill is covered on Windows as on Linux, because the claim above is about process kills only.
+
+### A checkpoint with nothing to record
+
+`TieredIndex.checkpoint(dir)` publishes no generation, and returns after the steps below, when all of this holds ([#226](https://github.com/humemai/tiervec/issues/226)):
+
+- `dir` is the directory of the tier's last `checkpoint` or `open`, and the tier knows its generation N.
+- In memory nothing differs from N: the version counter (every `add`, `delete` of a live id, and `apply` that changes something raises it), the epoch, the segments (the same files in the same order; a segment that a seal, a merge, or a rebuild made has no file yet), the fingerprint, and the high-water id.
+- On disk nothing differs either. No file name in the directory has a higher generation than N. The manifest of N is byte for byte what this version writes for N, so a manifest of an older major or another minor is rewritten. Every segment it names passes the checks of `Manifest.readLatest`. The tombstone file holds the bytes this checkpoint would write, and the tail file holds exactly the rows of the tail.
+
+When any of these fails, or a file cannot be read, the call publishes a generation as the table above says.
+
+Otherwise the call takes the lock like every checkpoint, flushes the manifest, the tombstone file, the tail file, and the directory unless this tier has already done so (it has after its own publish, and has not for a generation that it read at `open`), and runs the cleanup of step 8.
+
+Why every guarantee of a publish still holds:
+
+- **What is visible.** The call writes no file and renames nothing, so a kill at any point of it leaves generation N, which was whole before the call. The cleanup deletes only files that N does not name, after a directory flush, as after a publish and at `open`.
+- **What is durable on return.** After a publish by this tier, every file that N names and every name was flushed in the publish order before `checkpoint` returned, and nothing has written to them since. After an `open`, the writer of N flushed the file contents before the rename, but may have been killed before the flush of step 7; the first unchanged checkpoint flushes the directory, and the manifest, tombstone, and tail files again, which also covers files that another program copied there. Segment files are not flushed again, here or by a publish that reuses them.
+- **What the host sees.** The directory holds the state of the tier, which is what the call promises. The one difference from a publish is that the generation number does not rise.
+
+`UnchangedCheckpointTest` covers each kind of change and of difference on disk. `SimulatedFsCrashTest` kills the first publish between the rename and its flush, opens, checkpoints, and expects every directory that a power cut can then leave to open as that generation.
 
 ### Guarantees per platform
 

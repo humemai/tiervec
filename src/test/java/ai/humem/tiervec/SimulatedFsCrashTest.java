@@ -3,6 +3,7 @@ package ai.humem.tiervec;
 import static ai.humem.tiervec.SegmentTestSupport.idOf;
 import static ai.humem.tiervec.SegmentTestSupport.vectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -203,6 +204,10 @@ class SimulatedFsCrashTest {
                 }
                 Set<String> files = names(index);
                 if (!files.equals(expected(m))) return "after open the directory holds " + files + ", expected " + expected(m);
+                u.checkpoint(index); // nothing to record: the generation and its files stay (#226)
+                long same = Manifest.readLatest(index).generation();
+                if (same != m.generation() || !names(index).equals(files)) return "the checkpoint of the unchanged tier made generation " + same + " with " + names(index);
+                u.add(Long.MAX_VALUE - 1, qs[0]);
                 u.checkpoint(index);
                 long next = Manifest.readLatest(index).generation();
                 return next == m.generation() + 1 ? null : "the next checkpoint made generation " + next;
@@ -308,6 +313,59 @@ class SimulatedFsCrashTest {
         }
         assertTrue(firstFile >= 2, "changes before the first file: " + firstFile);
         assertTrue(tally.broken.isEmpty(), report(tally));
+    }
+
+    @Test
+    void anUnchangedCheckpointKeepsAGenerationThatAKilledPublishDidNotFinishFlushing() throws IOException {
+        // #226: the first process is killed between the rename of the first generation and the flush of its directory. The open of the next one
+        // has nothing to delete, so it flushes nothing, and its tier has nothing to record. Once that checkpoint has returned, a power cut must
+        // not lose the generation. The second model also loses every file flush of the first process (a copy that nobody flushed): the
+        // checkpoint flushes the manifest, the tombstone file and the tail file again. The tier is all tail, because a segment file is not
+        // flushed again, neither by this checkpoint nor by a publish that reuses it
+        for (boolean filesFlushed : new boolean[] {true, false}) {
+            CrashFs first = new CrashFs(Files.createTempDirectory(scratch, "unflushed"));
+            Path dir = first.root().resolve(INDEX);
+            Generation one;
+            try (TieredIndex t = new TieredIndex(DIM, Metric.L2, TierReopenTest.cfg())) {
+                for (int i = 0; i < ROWS; i++) t.add(idOf(i), data[i]);
+                one = generation(t);
+                assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
+                    if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("killed");
+                }));
+            }
+            final int killed = first.log.size();
+            CrashFs fs = CrashFs.resume(List.copyOf(first.log), Files.createTempDirectory(scratch, "next"));
+            Path index = fs.root().resolve(INDEX);
+            try (TieredIndex u = TieredIndex.open(index, TierReopenTest.cfg())) {
+                assertEquals(killed, fs.log.size(), "the open changed and flushed nothing");
+                assertEquals(Set.of(0L, 1L), allowed(fs.log, fs.log.size()), "before the checkpoint a power cut may lose the generation");
+                u.checkpoint(index);
+            }
+            assertEquals(Set.of(1L), allowed(fs.log, fs.log.size()), "after it the generation is durable");
+            assertEquals(1, Manifest.readLatest(index).generation());
+            assertTrue(fs.log.subList(killed, fs.log.size()).stream().allMatch(op -> op.kind() == CrashFs.Kind.SYNC_FILE || op.kind() == CrashFs.Kind.SYNC_DIR),
+                    "the checkpoint only flushes: " + fs.log.subList(killed, fs.log.size()));
+            List<CrashFs.Op> model = new ArrayList<>(fs.log);
+            if (!filesFlushed) {
+                for (int i = killed - 1; i >= 0; i--) {
+                    if (model.get(i).kind() == CrashFs.Kind.SYNC_FILE) model.remove(i);
+                }
+            }
+            Recording rec = new Recording(INDEX, List.copyOf(fs.log), Map.of(1L, one));
+            Tally tally = new Tally();
+            CrashFs.Disk disk = CrashFs.replay(model, model.size());
+            final int pending = disk.pending();
+            for (int mask = 0; mask < 1 << pending; mask++) {
+                boolean[] kept = new boolean[pending];
+                for (int i = 0; i < pending; i++) kept[i] = (mask & 1 << i) != 0;
+                for (CrashFs.Content content : CrashFs.Content.values()) {
+                    String wrong = openAndCompare(rec, disk.image(kept, content), Set.of(1L), tally);
+                    if (wrong != null) tally.broken.add("files flushed " + filesFlushed + ", unflushed bytes " + content + ": " + wrong);
+                }
+            }
+            assertTrue(tally.broken.isEmpty(), report(tally));
+            assertEquals(Set.of(1L), tally.served);
+        }
     }
 
     /**

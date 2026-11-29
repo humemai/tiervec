@@ -12,11 +12,16 @@ import java.util.SplittableRandom;
 import java.util.function.LongPredicate;
 
 /**
- * Screen S18 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on the live graph (graph-a10) and on
- * a graph built from the same rows at every checkpoint (rebuild). Counts only, nothing timed.
+ * Screens S18 and S22 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on live graphs (graph-a10,
+ * and the same graph with the outside slot of S22 at 8 draws, graph-a10-out, and at 1 draw, graph-a10-out1) and on a graph built from the
+ * same rows at every checkpoint (rebuild). Counts only, nothing timed; the distances are counted by the copy of the library that
+ * scripts/instrument_distances.py makes.
  */
 final class FilterChurn {
     private static final int DIM = 768, CLUSTERS = 8, K = 10;
+    /** the live graphs, by the value of {@link GraphIndex#outsideDraws}; the arm rebuild follows them in the output */
+    private static final String[] ARMS = {"graph-a10", "graph-a10-out", "graph-a10-out1", "rebuild"};
+    private static final int[] DRAWS = {0, 8, 1};
 
     private FilterChurn() {}
 
@@ -41,12 +46,13 @@ final class FilterChurn {
         for (int c = 0; c < CLUSTERS; c++) {
             queries[c] = Runbook.queriesOf(read.runbook().params, c, Integer.parseInt(o.get("queries")), 18_000_000L + 1000 * params.seed() + c);
         }
-        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits"));
+        if (!DistanceCount.active()) throw new IllegalStateException("compile the copy of the library that scripts/instrument_distances.py makes");
+        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits\tdistances"));
         MemoryReplay.Result r;
         try (Live arm = new Live(o.get("seed"), centres, queries, lines)) {
             r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10);
         }
-        Files.write(out.resolve("s18.tsv"), lines);
+        Files.write(out.resolve("s22.tsv"), lines);
         List<String> result = List.of("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " "
                 + params.describe(), "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
                 + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
@@ -58,7 +64,9 @@ final class FilterChurn {
     /** the arm {@code graph} of the benchmark with its default settings, which also runs the filtered searches at every checkpoint */
     private static final class Live implements MemoryArm {
         private final String seed;
-        private final GraphIndex index = new GraphIndex(DIM, Metric.COSINE);
+        private final GraphIndex[] graphs = new GraphIndex[DRAWS.length];
+        /** graph-a10, which also answers the searches of the replay */
+        private final GraphIndex index;
         private final float[][] centres;
         private final float[][][] queries;
         private final List<String> lines;
@@ -72,24 +80,31 @@ final class FilterChurn {
             this.centres = centres;
             this.queries = queries;
             this.lines = lines;
+            for (int g = 0; g < DRAWS.length; g++) {
+                graphs[g] = new GraphIndex(DIM, Metric.COSINE);
+                graphs[g].outsideDraws = DRAWS[g];
+            }
+            this.index = graphs[0];
         }
 
         @Override public void put(long id, float[] v) {
             live.remove(id);
             live.put(id, v);
             clusterOf.put(id, GraphShape.cluster(v, centres));
-            index.add(id, v);
+            for (GraphIndex g : graphs) g.add(id, v);
         }
 
         @Override public void delete(long id) {
             live.remove(id);
             clusterOf.remove(id);
-            index.delete(id);
+            for (GraphIndex g : graphs) g.delete(id);
         }
 
         @Override public void maintain() {
-            int dead = index.tombstoneCount();
-            if (dead > 0 && dead > 0.2 * index.size()) index.consolidate();
+            for (GraphIndex g : graphs) {
+                int dead = g.tombstoneCount();
+                if (dead > 0 && dead > 0.2 * g.size()) g.consolidate();
+            }
         }
 
         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
@@ -107,22 +122,24 @@ final class FilterChurn {
                 if (allowed == 0) continue;
                 for (int from = 0; from < CLUSTERS; from++) {
                     if (from == to) continue;
-                    long[][] sum = new long[2][5]; // shortOfAllowed, shortOfTen, empty, scans, hits
-                    double[] recall = new double[2];
+                    long[][] sum = new long[ARMS.length][6]; // shortOfAllowed, shortOfTen, empty, scans, hits, distances
+                    double[] recall = new double[ARMS.length];
                     int want = Math.min(K, allowed);
                     for (float[] q : queries[from]) {
                         double[] near = new double[allowed];
                         for (int i = 0; i < allowed; i++) near[i] = dot(q, live.get(rows.get(to).get(i)));
                         Arrays.sort(near);
                         double kth = near[allowed - want] - 1e-6;
-                        for (int a = 0; a < 2; a++) {
+                        for (int a = 0; a < ARMS.length; a++) {
                             int target = to;
                             int[] calls = new int[1];
-                            Hit[] hits = (a == 0 ? index : rebuild).search(q, K, id -> {
+                            long before = DistanceCount.soFar();
+                            Hit[] hits = (a < graphs.length ? graphs[a] : rebuild).search(q, K, id -> {
                                 calls[0]++;
                                 Integer c = clusterOf.get(id);
                                 return c != null && c == target;
                             });
+                            sum[a][5] += DistanceCount.soFar() - before;
                             int good = 0;
                             for (Hit h : hits) {
                                 Integer c = clusterOf.get(h.id());
@@ -138,9 +155,10 @@ final class FilterChurn {
                             sum[a][4] += hits.length;
                         }
                     }
-                    for (int a = 0; a < 2; a++) {
-                        lines.add(seed + "\t" + checkpoint + "\t" + (a == 0 ? "graph-a10" : "rebuild") + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
-                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]);
+                    for (int a = 0; a < ARMS.length; a++) {
+                        lines.add(seed + "\t" + checkpoint + "\t" + ARMS[a] + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
+                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]
+                                + "\t" + sum[a][5]);
                     }
                 }
             }

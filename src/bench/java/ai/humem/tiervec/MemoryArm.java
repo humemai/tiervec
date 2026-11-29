@@ -141,11 +141,14 @@ interface MemoryArm extends AutoCloseable {
                     yield new Tier(dim, c, reopen.equals("true"));
                 }
                 case "graph" -> {
-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
+                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt", "outside"));
                     GraphIndex.Params p = graphParams();
                     double at = Double.parseDouble(value("consolidateAt", 0.2));
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
-                    yield new Graph(dim, p, at);
+                    // research only, screen S22 (issue #161): GraphIndex.outsideDraws; 0, the default, is off
+                    int outside = Integer.parseInt(value("outside", 0));
+                    if (outside < 0) throw new IllegalArgumentException("outside must be 0 or more");
+                    yield new Graph(dim, p, at, outside);
                 }
                 case "rebuild" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8"));
@@ -330,8 +333,9 @@ interface MemoryArm extends AutoCloseable {
         private final double consolidateAt;
         private long added;
 
-        Graph(int dim, GraphIndex.Params params, double consolidateAt) {
+        Graph(int dim, GraphIndex.Params params, double consolidateAt, int outside) {
             this.index = new GraphIndex(dim, Metric.COSINE, params);
+            this.index.outsideDraws = outside;
             this.consolidateAt = consolidateAt;
         }
 

@@ -372,7 +372,7 @@ jobs:
           path: target/filter-range/out
           if-no-files-found: ignore
 
-  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screen S18, research branch). One job per seed.
+  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screens S18 and S22, research branch). One job per seed.
   filter-churn:
     name: filter churn, seed ${{ matrix.seed }} (JDK 25)
     if: ${{ inputs.program == 'filter-churn' }}
@@ -390,10 +390,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: Compile the benchmark with the library
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Compile the benchmark with the copy of the library that counts distances
         run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filter-churn/src
           mkdir -p target/filter-churn/classes
-          find src/main/java src/bench/java -name '*.java' > target/filter-churn/sources.txt
+          find target/filter-churn/src src/bench/java -name '*.java' > target/filter-churn/sources.txt
           javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
       - name: Run the screen
         env:
@@ -408,5 +413,5 @@ jobs:
           name: filter-churn-results-seed-${{ matrix.seed }}
           path: |
             target/filter-churn/out/result.txt
-            target/filter-churn/out/s18.tsv
+            target/filter-churn/out/s22.tsv
           if-no-files-found: ignore

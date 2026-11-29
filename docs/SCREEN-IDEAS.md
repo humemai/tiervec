@@ -86,7 +86,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S10 | A beam for each segment by its size: the existing setting `splitBeam`, with which segment s gets max(k, ceil(`ef` × rows(s) / rows of all searched segments)) instead of `ef`. Lucene 10.6.0 also sizes its first pass over a segment by the segment's share, with a margin, and then searches again the segments whose hits all made the global top ([`AbstractKnnVectorQuery`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java)); that second pass is not part of this idea. [#4](https://github.com/humemai/tiervec/issues/4) | The full beam in every segment computes far more distances than the answer needs, and a beam by size keeps the recall of the tier. It may miss the recall bound: the distribution moves, so segments hold different clusters, and a split by size does not know which segment holds the neighbors of a query | The [segment search screen](#the-segment-search-screen), with each of the seeds 1, 2, and 3: on `a10k` and `a100k`, `recallChurnMean` of `tier-split` is at least that of `tier` minus 0.005 and its `distancesPerSearch` at most 0.6 times that of `tier`; on `p2000`, `recallChurnMean` is at least that of `tier` minus 0.005 and `distancesPerSearch` at most that of `tier`; no run has a failing violation | failed: with every seed, recall below `tier` by 0.1069 to 0.1137 on `a10k` and 0.3386 to 0.3409 on `a100k`; the distance bounds held ([results](#s10-and-s11-results)) |
 | S11 | One beam over all segments (`sharedBeam`, new, off by default): the walks of the segments take turns, always the one whose nearest candidate is nearest of all, and a walk ends when that candidate is farther than both the `ef`-th nearest row found in all segments and the `k`-th nearest row found in its own. The shared queue and the floor per segment follow Lucene's [`MultiLeafKnnCollector`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/search/knn/MultiLeafKnnCollector.java), whose greediness of 0.9 leaves a tenth of the beam to each segment on its own (here `k` 10 of `ef` 100), and which Elastic [describes](https://www.elastic.co/search-labs/blog/multi-graph-vector-search) as faster at slightly lower recall. [#4](https://github.com/humemai/tiervec/issues/4) | The work goes to the segments that hold rows near the query, and the walks of the others end early, so the recall stays near that of the tier with far fewer distance computations | As S10, with `tier-shared` in place of `tier-split` | failed: with every seed, recall below `tier` by 0.0168 to 0.0197 on `a10k` and 0.1930 to 0.1978 on `a100k`; the distance bounds held ([results](#s10-and-s11-results)); not merged |
 | S12 | Keep a spanning tree of layer 0 (`keepReachable`, new, off by default), for the [measured causes](#why-rows-lose-all-ways-in): [the repair](#the-repair-of-s12). [NSG](https://arxiv.org/abs/1707.00143) spans its graph once after the build and links the nodes that the tree misses to their approximate nearest neighbors (section 3.5, step iv). Lucene 10.6.0 has a pass that connects the components of a finished graph and does not call it, as too expensive by the comment in [`HnswGraphBuilder`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/util/hnsw/HnswGraphBuilder.java). [#161](https://github.com/humemai/tiervec/issues/161) | The tree forbids or repairs each measured cause (removed rows, dropped edges, a moved entry), so no live row is unreached at any checkpoint, and recall stays within the bounds of S6 | The bar of S6 with the repair on. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a10-tree` against `rebuild`, and for `tier-m1-insert-tree` against `tier-m1`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; `unreached` of `graph-a10-tree` and of `tier-m1-insert-tree` in `graph.tsv` is at most 10 at every checkpoint; and no run has a failing violation. The controls run without the repair | failed: no checkpoint had an unreached row, but the mean-recall bound was missed with the seeds 2 and 3 by `graph-a10-tree` (0.0062 and 0.0066 below `rebuild`) and with seed 3 by `tier-m1-insert-tree` (0.0055 below `tier-m1`); the final-recall bounds held ([results](#s12-results)); not merged |
-| S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | not run |
+| S13 | A plan per query from two samples of the filter: the exact scan when few rows are expected to pass or few of the rows near the query pass, the walk of [S8](#s7-and-s8-results) when the filter looks unrelated to the query, and the shipped walk when it follows the query ([the rule](#the-filter-pick-screen)), arm `pick`; [#162](https://github.com/humemai/tiervec/issues/162) | In every cell the rule costs about what the better of today's two plans costs, at the recall of the walk, and the filter-aware walk makes it cheaper on random filters of a large share | The three bars of the [filter pick screen](#the-filter-pick-screen), with each of the seeds 1, 2, and 3 | failed: bars 1 and 2 held in all 18 cells with every seed; bar 3 was missed with every seed (0.944 to 0.996 times the distances of the best current plan on the random filter at shares of 0.1 or more) ([results](#s13-results)) |
 
 ### The long churn
 
@@ -581,6 +581,53 @@ S12 failed. [The repair](#the-repair-of-s12) left no row unreached at any checkp
 - Against the same variant without the repair, `recallChurnMean` moved by -0.0015 to +0.0027. So the recall that the long churn loses against a rebuild does not come mainly from rows that the entry cannot reach, which fits a search that starts layer 0 where the upper layers lead. What it comes from is not measured. The graphs with the repair still ended with far fewer edges between clusters (0.0002 to 0.0008 of their edges) than the rebuilds (0.0116 to 0.0153).
 
 `INSERT` stays off by default.
+
+### S13 results
+
+S13 failed. It held bars 1 and 2 in every cell with every seed and missed bar 3: with the random filter at the shares of 0.1 or more, `pick` computed 0.944 to 0.996 times the distances of the best current plan, and the bar asks for at most 0.7 at one of these shares. The bars are those of commit `0097fb0`, written before the first run, and are unchanged. The library is unchanged.
+
+The run is on commit `907b7ed` ([#207](https://github.com/humemai/tiervec/pull/207)), [46221561641](https://github.com/humemai/tiervec/actions/runs/46221561641), one job per seed, all on runners with 16 vector lanes. No job has a failure, and no query of any arm had fewer than 10 hits. The run on `0097fb0` itself did not compile; the commit after it renames a variable and changes nothing else. Without a filter, the graph at `ef` 100 has a recall of 0.9834 to 0.9840 with 1,053 to 1,060 distances per query at this size.
+
+| Bar | Cells that hold, seed 1 | seed 2 | seed 3 | Holds |
+|---|---|---|---|---|
+| 1, recall | 18 of 18 | 18 of 18 | 18 of 18 | yes |
+| 2, cost | 18 of 18 | 18 of 18 | 18 of 18 | yes |
+| 3, gain with the random filter, shares 0.5, 0.3, and 0.1 | 0 of 3 | 0 of 3 | 0 of 3 | no |
+
+| Random filter, share | Best current plan | Distances of `pick` over those of that plan, lowest to highest of the seeds (bar 3 asks 0.7 or less) |
+|---|---|---|
+| 0.5 | `walk` | 0.944 to 0.949 |
+| 0.3 | `walk` | 0.991 to 0.996 |
+| 0.1 | `scanfirst` | 0.946 to 0.950 |
+
+Recall@10 / distances per query, the mean of the three seeds, and the plans that `pick` chose:
+
+| Filter, share | `walk` | `scanfirst` | `navix` | `pick` | `pick-current` | Plan of `pick`: walk / scan / NaviX walk |
+|---|---|---|---|---|---|---|
+| random, 0.5 | 0.9971 / 1,248 | 0.9999 / 5,055 | 0.9998 / 1,181 | 0.9998 / 1,181 | 0.9971 / 1,248 | 0.00 / 0.00 / 1.00 |
+| random, 0.3 | 0.9992 / 1,339 | 1.0000 / 3,055 | 0.9998 / 1,330 | 0.9998 / 1,330 | 0.9992 / 1,339 | 0.00 / 0.00 / 1.00 |
+| random, 0.1 | 0.9999 / 1,527 | 0.9999 / 1,055 | 0.9999 / 942 | 0.9999 / 1,000 | 0.9999 / 1,000 | 0.00 / 1.00 / 0.00 |
+| random, 0.03 | 1.0000 / 5,056 | 1.0000 / 355 | 0.9993 / 407 | 1.0000 / 300 | 1.0000 / 300 | 0.00 / 1.00 / 0.00 |
+| random, 0.01 | 0.9999 / 5,161 | 0.9999 / 155 | 0.9999 / 221 | 0.9999 / 100 | 0.9999 / 100 | 0.00 / 1.00 / 0.00 |
+| random, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 66 | 1.0000 / 10 | 1.0000 / 10 | 0.00 / 1.00 / 0.00 |
+| positive, 0.5 | 0.9837 / 1,056 | 0.9999 / 5,055 | 0.9837 / 1,049 | 0.9837 / 1,066 | 0.9837 / 1,066 | 1.00 / 0.00 / 0.00 |
+| positive, 0.3 | 0.9837 / 1,056 | 0.9999 / 3,055 | 0.9837 / 1,045 | 0.9837 / 1,062 | 0.9837 / 1,062 | 1.00 / 0.00 / 0.00 |
+| positive, 0.1 | 0.9907 / 1,127 | 1.0000 / 1,055 | 0.9794 / 848 | 1.0000 / 1,000 | 1.0000 / 1,000 | 0.00 / 1.00 / 0.00 |
+| positive, 0.03 | 0.9994 / 1,371 | 1.0000 / 355 | 1.0000 / 1,109 | 1.0000 / 300 | 1.0000 / 300 | 0.00 / 1.00 / 0.00 |
+| positive, 0.01 | 1.0000 / 1,588 | 1.0000 / 155 | 1.0000 / 702 | 1.0000 / 100 | 1.0000 / 100 | 0.00 / 1.00 / 0.00 |
+| positive, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 75 | 1.0000 / 10 | 1.0000 / 10 | 0.00 / 1.00 / 0.00 |
+| negative, 0.5 | 0.3862 / 5,061 | 1.0000 / 5,055 | 0.6339 / 1,987 | 0.9982 / 5,052 | 0.9979 / 5,055 | 0.00 / 1.00 / 0.00 |
+| negative, 0.3 | 0.2179 / 5,109 | 1.0000 / 3,055 | 0.7585 / 2,005 | 0.9991 / 3,051 | 0.9980 / 3,060 | 0.00 / 1.00 / 0.00 |
+| negative, 0.1 | 0.9768 / 6,028 | 1.0000 / 1,055 | 0.9514 / 983 | 1.0000 / 1,000 | 1.0000 / 1,000 | 0.00 / 1.00 / 0.00 |
+| negative, 0.03 | 1.0000 / 5,361 | 1.0000 / 355 | 0.9999 / 457 | 1.0000 / 300 | 1.0000 / 300 | 0.00 / 1.00 / 0.00 |
+| negative, 0.01 | 1.0000 / 5,161 | 1.0000 / 155 | 1.0000 / 188 | 1.0000 / 100 | 1.0000 / 100 | 0.00 / 1.00 / 0.00 |
+| negative, 0.001 | 1.0000 / 5,071 | 1.0000 / 65 | 1.0000 / 65 | 1.0000 / 10 | 1.0000 / 10 | 0.00 / 1.00 / 0.00 |
+
+- The two samples told the three kinds of filter apart. At the shares 0.5 and 0.3, the share of passing rows near the query was 0.982 to 0.996 with the positive filter, 0.002 to 0.011 with the negative one, and within 0.001 of the share of the first sample with the random one (all as means of a run). In every cell and seed, at least 0.99 of the queries took the plan in the last column.
+- At 10,000 rows a share of 0.1 or less allows at most 1,000 rows, so step 1 scans there whatever the filter is. `pick` computes 0.15 to 0.95 times the distances of the best current plan in those cells only because it does not search the upper layers before such a scan, which `scanfirst` does.
+- The walk of NaviX was chosen with the random filter at 0.5 and 0.3. It saved 0.4% to 5.6% of the distances of the shipped walk there, with a recall of 0.9998 against 0.9971 and 0.9992, and it asked the filter 4.3 and 3.7 times as often. At this size the shipped walk is already cheap on such a filter, which leaves little to gain.
+- `pick-current`, the rule without the walk of NaviX, held bars 1 and 2 too.
+- The run also shows a weakness of the shipped search. With the negative filter at the shares 0.5 and 0.3, `walk` had a recall of 0.37 to 0.41 and of 0.21 to 0.22, with 5,059 to 5,137 distances per query, and it scanned for at most 2.6% of the queries. In the code, a walk that goes past its budget, 5,000 distances here, is replaced by the scan only when it has collected fewer than `ef` rows; with `ef` rows it returns them. In the runs of [S7 and S8](#s7-and-s8-results) at 100,000 rows the negative filters ended in a scan. `pick` scanned these cells, with a recall of 0.996 to 1.000 and no more distances than `walk`.
 
 ### Segments against one graph: results
 

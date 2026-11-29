@@ -152,6 +152,24 @@ The runs are the [long churn](#the-long-churn) with each of the seeds 1, 2, and 
 - Reported without a bar: `distancesPerSearch`, `distancesPerRowWritten`, the out-degrees (mean, 10th percentile, share below `M`), the share of edges between clusters, and the numbers of rows repaired and entries added.
 - No default and no public API changes on this screen. An arm that passes goes to the study on a real embedding set that [#161](https://github.com/humemai/tiervec/issues/161) asks for, with latency and build time, under rules written before that run.
 
+### The outside slot
+
+The screen of S22, first [proposed as S19](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123); the number S19 went to another screen before this one ran. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7264050996) was posted on 2026-11-30, after a rerun of [S18](#s18-results) on `main` and before the code of the switch had been compiled or run. It changes the proposal in one point: since [#221](https://github.com/humemai/tiervec/pull/221) a search that finds fewer than `k` rows scans, and a scan is exact, so an arm could pass the recall half of the S18 rule by scanning more; bar 4 limits that.
+
+- The slot: when a row is inserted, it draws 8 distinct live rows uniformly at random, and the nearest of them that its list does not hold takes one layer-0 entry beyond the 32. Pruning, reverse links, and forced links never remove that entry. The refill of `consolidate()` keeps it while its target is live, and draws again only when the target is deleted or the entry is missing. The drawn rows compete for this entry only, and it gets no reverse link.
+- The switch is `GraphIndex.outsideDraws`, package-private and off by default, set by the arm setting `outside=`, on a research branch only.
+- Data: the [long churn](#the-long-churn), seeds 1, 2, and 3, with the filtered searches of [S18](#s18-results), counted by the copy of the library that counts distances.
+- Arms: `graph-a10-out` (8 draws, judged), `rebuild` (without the slot) and `graph-a10` (controls), and `graph-a10-out1` (1 draw, reported only).
+
+`graph-a10-out` passes when all four hold with every seed:
+
+1. At every checkpoint its filtered recall@10 is at least that of `rebuild` minus 0.01, and no search returns fewer than 10 hits while 10 or more allowed rows are live.
+2. The bar of [S6](#s6-results): `recallChurnMean` at least that of `rebuild` minus 0.005, `recallFinal` at least that of `rebuild` minus 0.01, `unreached` in `graph.tsv` at most 10 at every checkpoint, and no failing violation.
+3. `distancesPerRowWritten` at most 1.25 times that of `graph-a10`.
+4. Distance computations per filtered search, over all 16 checkpoints, at most 1.1 times those of `graph-a10`.
+
+A pass sends the idea to a confirmation on larger and real data under rules written before that run. No default and no public API changes.
+
 ### The filter screen
 
 The screen of S7 and S8. It replays no runbook: the program `FilterScreen` (in `src/bench/java`) builds one graph and searches it with filters. `gh workflow run screen.yml --ref <branch> -f program=filtered-walk` runs it once for each of the seeds 1, 2, and 3. The cells, the arms, and the bars were written on 2026-11-28, before the program or any run of it existed.

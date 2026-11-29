@@ -80,12 +80,26 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S7 | A filter-aware walk after Lucene's ACORN-1 based search: only rows that pass are scored, and neighbors that fail are expanded to their own neighbors. [ACORN](https://arxiv.org/abs/2403.04871) (section 5.3), Lucene's [`FilteredHnswGraphSearcher`](https://github.com/apache/lucene/blob/main/lucene/core/src/java/org/apache/lucene/util/hnsw/FilteredHnswGraphSearcher.java) ([apache/lucene#14160](https://github.com/apache/lucene/pull/14160)), arm `acorn`; [#162](https://github.com/humemai/tiervec/issues/162) | On the existing graph, where the shipped walk spends distances on rows that fail, this walk keeps its recall with fewer distance computations than both the walk and a scan | The three bars of the [filter screen](#the-filter-screen), with each of the seeds 1, 2, and 3 | failed: missed bar 1 at random 0.01 with every seed; missed bar 3 at positive 0.1 and negative 0.1 with every seed; bar 2 held ([results](#s7-and-s8-results)) |
 | S8 | The adaptive-local walk of [NaviX](https://arxiv.org/abs/2506.23397) (section 3): at each node, the share of its neighbors that pass picks one of three rules, arm `navix`; [#162](https://github.com/humemai/tiervec/issues/162) | As S7, and because the rule follows the share near each node, it holds when the filter is correlated with the query | The three bars of the [filter screen](#the-filter-screen), with each of the seeds 1, 2, and 3 | failed: missed bar 1 at random 0.01, positive 0.1, and negative 0.5 with every seed; missed bar 3 at negative 0.1 with every seed and at positive 0.1 with seed 3; bar 2 held ([results](#s7-and-s8-results)) |
 | S9 | The [long churn](#the-long-churn) of the live graph at `alpha` 1.2 in two passes ([S4](#s4-results)), [proposed on #161](https://github.com/humemai/tiervec/issues/161#issuecomment-7237301893) | A graph at `alpha` 1.2 in two passes lives through 15 turnovers with the recall of a rebuild. It is not expected to: at checkpoint 10 of S4 on `a10k` its share of edges between clusters was 0.0001 to 0.0003, below the 0.0004 to 0.0006 of `alpha` 1.0, which came apart in the long churn | The bar of S6 for the live graph, at `alpha` 1.2. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a12` against `rebuild`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; and `unreached` of `graph-a12` in `graph.tsv` is at most 10 at every checkpoint. The insert merge is not judged, because the long churn runs it at the default `alpha` only | failed: `graph-a12` missed the bound on unreached rows with every seed (up to 9,213 rows), and the mean-recall bound with seed 3 (0.0060 below `rebuild`); the final-recall bound held ([results](#s9-results)) |
+| S12 | Keep a spanning tree of layer 0 (`keepReachable`, new, off by default), for the [measured causes](#why-rows-lose-all-ways-in): [the repair](#the-repair-of-s12). [NSG](https://arxiv.org/abs/1707.00143) spans its graph once after the build and links the nodes that the tree misses to their approximate nearest neighbors (section 3.5, step iv). Lucene 10.6.0 has a pass that connects the components of a finished graph and does not call it, as too expensive by the comment in [`HnswGraphBuilder`](https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/util/hnsw/HnswGraphBuilder.java). [#161](https://github.com/humemai/tiervec/issues/161) | The tree forbids or repairs each measured cause (removed rows, dropped edges, a moved entry), so no live row is unreached at any checkpoint, and recall stays within the bounds of S6 | The bar of S6 with the repair on. On `a10k` with `--turnover 15 --checkpoints 15`, with each of the seeds 1, 2, and 3: for `graph-a10-tree` against `rebuild`, and for `tier-m1-insert-tree` against `tier-m1`, `recallChurnMean` is at least the control's minus 0.005 and `recallFinal` at least the control's minus 0.01; `unreached` of `graph-a10-tree` and of `tier-m1-insert-tree` in `graph.tsv` is at most 10 at every checkpoint; and no run has a failing violation. The controls run without the repair | not run |
 
 ### The long churn
 
 `--turnover 15 --checkpoints 15` on `a10k`: 150 rounds, each retiring a tenth of the rows, with a checkpoint every 10 rounds, on the data and the write mix of the screen. The rows that arrive come from one cluster after another, so the distribution goes around the 8 clusters many times. The control of the live graph is the arm `rebuild`, a new graph from the live rows at every checkpoint; the control of the insert merge is `tier-m1`, whose every merge rebuilds the same layout. The variants are `graph-a10`, `graph-a12`, `rebuild`, `tier-m1`, and `tier-m1-insert`. The bars of S4, S5, and S6 were written on 2026-11-28, before any run of them. The bar of S9 was written on 2026-11-28, after the runs of S4 and S6 and before any long churn with two passes.
 
 The bars of S1 and S2 were changed on 2026-11-28, before their first run on `a10k`. They named `recallLowest` (see [above](#the-data-of-the-screen)), one seed, and for S2 the default tier. At the default `maxSegments` of 8 the count rule merges the smallest segments, so by the code the largest one, which `MergeMode.INSERT` needs, is not among them under churn. S2 is so judged with `maxSegments` 1, where every merge takes the largest segment; `tier` and `tier-insert` still run, to show what the default layout does.
+
+### The repair of S12
+
+The bar of S12 was written on 2026-11-29, after the [connectivity trace](#why-rows-lose-all-ways-in) and before the code of the repair or any run with it. The variants are those of the long churn without `graph-a12`, with `graph-a10-tree` (`graph graph.alpha=1.0 reachable=true`) and `tier-m1-insert-tree` (`tier maxSegments=1 mergeMode=INSERT reachable=true`). `graph-a10` and `tier-m1-insert` run beside them and are reported, as are the distance computations per search and per written row, which have no bar.
+
+`reachable=true`, in detail. Every live row but the entry has a parent, a row that lists it on layer 0, and following parents leads to the entry.
+
+- A list that is pruned keeps every row whose parent is its owner, in place of another entry, or beside them when all its entries are such rows. A repair that forces an edge into a full list does not replace such a row either.
+- A new row takes as its parent the neighbor with the fewest children among those that list it. When none lists it, the nearest one is made to list it.
+- When a new row of a higher level becomes the entry, it is made to list the old entry and becomes its parent.
+- Deleted rows keep their lists and are walked until `consolidate()` removes them, so the tree holds between two calls.
+- `consolidate()` builds the tree again after its repairs, breadth first from the entry, each row taking at most 2 children in a first pass and any number in a second. Then it takes every live row that the tree does not reach, searches layer 0 from the entry with the vector of the row (beam 64), makes the nearest row found list it, and grows the tree on from it. One link so brings back a whole cut part.
+- A graph that is sealed has been through `consolidate()`. A graph that is made from a sealed one builds its tree before its first change.
 
 ### The filter screen
 
@@ -401,6 +415,43 @@ The bound on unreached rows failed with every seed: at its worst checkpoint `gra
 Two passes still did better than one. `recallChurnMean` was 0.0016 to 0.0060 below that of `rebuild`, against 0.0448 to 0.0751 with one pass, and more than 10 rows were first unreached at checkpoint 4 to 6, against checkpoint 1. The most unreached rows stayed about the same (9,138 to 9,223 with one pass). A written row took 1.33 to 1.36 times the distance computations of one pass, 2.46 to 2.68 times those of `graph-a10`, and 6.99 to 7.25 times those of `rebuild`.
 
 The other four variants repeat their runs of S6. With the seeds 2 and 3, every column of `results.tsv` but the heap and all of `graph.tsv` are equal. With seed 1, whose runner in S6 had 8 vector lanes, one `distancesPerRowWritten` differs by 0.1 and a few cells of `graph.tsv` differ, while the unreached rows are equal at every checkpoint.
+
+### Why rows lose all ways in
+
+Measured on 2026-11-29 on the live graph at `alpha` 1.0 over the [long churn](#the-long-churn), with the program `ConnectivityTrace` (`gh workflow run screen.yml --ref <branch> -f program=connectivity`), on commit `822d964`, run [46205112393](https://github.com/humemai/tiervec/actions/runs/46205112393), one job per seed. It drives the graph as the arm `graph-a10` does. With each seed its runbook has the SHA-256 of the runbook of [S6](#s6-results), and its unreached rows at the 16 checkpoints equal those of `graph-a10` there.
+
+It compares the layer-0 graph before and after every `consolidate()` with the graph before it, so each change falls into a `consolidate()` or into the writes between two of them. A row is newly cut off when the walk from the entry reached it before and does not after. For those rows the later graph is walked again with one change undone: with the rows that the phase removed still walked, with the dropped edges between rows that live in both graphs put back, with both, or from the entry of the earlier graph.
+
+| Seed | Phase | Entry moved | Comparisons that cut rows off | Rows newly cut off | Reached if the removed rows are still walked | Reached if the dropped edges are put back | Reached with both | Reached from the old entry |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `consolidate()` | no | 15 of 58 | 20,798 | 19,027 | 3,305 | 20,798 | - |
+| 1 | `consolidate()` | yes | 11 of 16 | 26,180 | 3,389 | 12 | 3,404 | - |
+| 1 | writes between two | no | 7 of 71 | 3,366 | - | 2,462 | 2,462 | - |
+| 1 | writes between two | yes | 1 of 3 | 887 | - | 0 | 0 | 887 |
+| 2 | `consolidate()` | no | 26 of 62 | 21,010 | 14,366 | 7,509 | 21,010 | - |
+| 2 | `consolidate()` | yes | 5 of 12 | 6,080 | 25 | 25 | 46 | - |
+| 2 | writes between two | no | 12 of 72 | 3,652 | - | 3,649 | 3,649 | - |
+| 2 | writes between two | yes | 1 of 2 | 2,364 | - | 0 | 0 | 2,364 |
+| 3 | `consolidate()` | no | 22 of 62 | 19,541 | 19,479 | 2,593 | 19,541 | - |
+| 3 | `consolidate()` | yes | 7 of 12 | 10,025 | 3,379 | 23 | 3,393 | - |
+| 3 | writes between two | no | 9 of 72 | 4,797 | - | 4,796 | 4,796 | - |
+| 3 | writes between two | yes | 0 of 2 | 0 | - | 0 | 0 | 0 |
+
+| Seed | Edges between clusters after the load | Fewest at any comparison | Unreached rows, all comparisons: in clusters at least 99% unreached | In other clusters | Rows born unreached in the write phases | Most unreached rows at a checkpoint |
+|---|---|---|---|---|---|---|
+| 1 | 806 | 13 | 364,032 | 889 | 27,869 | 8,523 |
+| 2 | 939 | 1 | 259,937 | 693 | 20,952 | 6,836 |
+| 3 | 913 | 10 | 174,900 | 10,635 | 14,222 | 8,469 |
+
+What was observed:
+
+- The clusters hang together by few edges, 806 to 939 after the load and 1 to 13 at the fewest, and rows are cut off by whole clusters: 94.3% to 99.8% of the unreached rows were in clusters that were unreached almost entirely.
+- A `consolidate()` that kept the entry cut rows off only through what it changed: with both changes undone, every one of them is reached. Walking the removed rows alone reaches 68.4% to 99.7% of them, and putting the dropped edges back alone 13.3% to 35.7%. So the main cause is that paths went through deleted rows, which `consolidate()` removes.
+- A `consolidate()` that moved the entry, because the old one was deleted, cut off rows of which 0.8% to 33.8% are reached even with both changes undone. The others could not be reached from the new entry before it either: the connections between those parts run one way.
+- Between two calls, the cuts came from dropped edges while the entry stayed (all but a few rows with the seeds 2 and 3, 2,462 of 3,366 with seed 1, where the edges put back are only those between rows that live in both graphs), and from a new entry when it moved.
+- Rows that arrive in a cluster that is cut off are born unreached.
+
+Read from the code and not measured: `consolidate()` refills a list from the live neighbors of the removed row, one step only, and the rule drops far candidates; a full list that takes a new neighbor keeps an old one that would have no other incoming edge, which a whole cluster does not trigger; the new entry is a row of the highest level, whatever it reaches; and the repair of unreached rows searches from the row that the upper layers lead to, which lies inside the cut part.
 
 ### Segments against one graph: results
 

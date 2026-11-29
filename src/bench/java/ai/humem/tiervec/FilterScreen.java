@@ -155,8 +155,8 @@ public final class FilterScreen {
 
         FilterWalk acorn = new FilterWalk(graph, FilterWalk.Rule.ACORN);
         FilterWalk navix = new FilterWalk(graph, FilterWalk.Rule.NAVIX);
-        FilterPick pick = new FilterPick(graph, navix);
-        FilterPick pickCurrent = new FilterPick(graph, null);
+        FilterPick planner = new FilterPick(graph, navix);
+        FilterPick plannerCurrent = new FilterPick(graph, null);
         if (Arrays.stream(arms).anyMatch(a -> a.startsWith("pick"))) {
             plans.add(String.join("\t", "seed", "filter", "share", "arm", "walkPlanRate", "scanPlanRate", "awarePlanRate", "sampledShare", "localShare",
                     "localSampleRate"));
@@ -203,7 +203,7 @@ public final class FilterScreen {
                             hits = result.hits();
                             scanned = result.scanned();
                         } else {
-                            FilterPick.Result result = (arms[a].equals("pick") ? pick : pickCurrent).search(asked[i], K, filter, EF);
+                            FilterPick.Result result = (arms[a].equals("pick") ? planner : plannerCurrent).search(asked[i], K, filter, EF);
                             hits = result.hits();
                             scanned = result.scanned();
                             repeated = result.repeated();

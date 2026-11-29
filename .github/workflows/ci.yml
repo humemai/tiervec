@@ -222,6 +222,17 @@ jobs:
           for i in 1 2; do run --shapes p20,p200 --variants "$v" --dim 64 --latent 16 --out "target/agent-memory/screen$i"; done
           # Lucene gives a segment a graph only from about 650 vectors, so its graphs need a larger shape: the 3,000 rows of the smoke shape
           run --shapes smoke --variants 'lucene lucene; lucene-int8 lucene quant=int8' --dim 64 --latent 16 --out target/agent-memory/lucene
+          # a tier that is reopened at each checkpoint, with fp32 vectors on the heap and with SQ8 codes and mapped vectors (idea S14): no
+          # violation, the mapped one counts mapped vectors and holds fewer bytes, and MAPPED without a reopen is refused
+          m='tier-reopen tier reopen=true; tier-sq8-mapped tier reopen=true graph.sq8=true vectorStorage=MAPPED'
+          run --shapes smoke --variants "$m" --dim 64 --latent 16 --min-recall 0.9 --out target/agent-memory/mapped
+          t=target/agent-memory/mapped/results.tsv
+          grep -q -E '^COUNTERS shape=smoke variant=tier-sq8-mapped reopens=[1-9][0-9]* segmentRows=[1-9][0-9]* tailRows=[0-9]+ mappedVectorBytes=[1-9]' target/agent-memory/mapped/result.txt
+          awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "bytesHeldPerRow") c = i } NR > 1 { held[$2] = $c } END { exit !(c && held["tier-sq8-mapped"] + 0 > 0 && held["tier-sq8-mapped"] + 0 < held["tier-reopen"] + 0) }' "$t"
+          code=0
+          run --shapes p20 --variants 'a tier vectorStorage=MAPPED' --out target/agent-memory/unmapped > target/agent-memory/unmapped.log 2>&1 || code=$?
+          test "$code" -eq 2
+          grep -q 'set reopen=true' target/agent-memory/unmapped.log
           echo "agent-memory screen: $(( $(date +%s) - start )) s"
           cat target/agent-memory/default/summary.md
           r=target/agent-memory/screen1/result.txt

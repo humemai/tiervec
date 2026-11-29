@@ -87,7 +87,9 @@ final class OutsideSmoke {
                 throw new AssertionError("in-degree of " + o + " is " + c.indeg[off] + ", lists say " + indeg[o] + ", round " + round);
             }
         }
-        if (draws > 0 && slots < live - 2) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
+        // with 1 draw, a row whose drawn row is already a neighbor gets no entry (about one in a hundred here); with 8, next to none does
+        long need = draws == 1 ? live * 95 / 100 : live - 2;
+        if (draws > 0 && slots < need) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
         if (round % 15 == 0 || round > 56) System.out.println("  draws=" + draws + " round=" + round + " live=" + live + " slots=" + slots + " listsAboveCap=" + over + " longest=" + max);
     }
 }

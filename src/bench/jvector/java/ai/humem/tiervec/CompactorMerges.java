@@ -78,7 +78,9 @@ import java.util.zip.CRC32;
  * graph does not hold, and the deleted rows it still holds. It also searches up to {@code --self-queries} live rows (a seeded sample, the same
  * for every arm) with their own vectors at {@code --ef} and counts the lost ones, as the agent-memory benchmark does (#256): a row is lost when
  * the answer does not hold it, unless the answer holds k rows that each score at least the row's own score (a tie). Recall is also reported
- * at every search beam of {@code --ef-more}, with no bar.
+ * at every search beam of {@code --ef-more}, with no bar. For a tiervec arm every checkpoint also writes the layer-0 in-degree histograms of the
+ * live rows and of the self-searched rows, by the generation that added the row ({@code INDEG}, {@code SELFHIST}), and one {@code SELFLOST} line
+ * per lost row with its generation, in-degree, level, and whether a search at ef 20 and at ef 100 finds it (#283).
  *
  * <p>The work of the seal (the live graph) and of the merge is counted: distance computations, through the copy of the library made by
  * scripts/instrument_distances.py ({@link DistanceCount}) and the copy of JVector's VectorUtil made by scripts/instrument_jvector.py
@@ -351,6 +353,25 @@ public final class CompactorMerges {
             long total = 0;
             for (Object segment : (Object[]) read(read(tier, "view"), "segs")) total += ((SealedGraph) read(segment, "g")).n;
             return new long[] {s.nodes, total - s.nodes, s.unreached};
+        }
+
+        /**
+         * The layer-0 in-degree and the level of every row of the one sealed segment, indexed by row id, -1 for an id the segment does not
+         * hold (#283). Every row of the segment is live here: a checkpoint follows a merge that dropped the hidden rows.
+         */
+        int[][] degrees() {
+            Object[] segs = (Object[]) read(read(tier, "view"), "segs");
+            if (segs.length != 1) throw new IllegalStateException("in-degrees need one segment, the tier has " + segs.length);
+            SealedGraph g = (SealedGraph) read(segs[0], "g");
+            int[] in = new int[run.rows.length];
+            int[] lv = new int[run.rows.length];
+            Arrays.fill(in, -1);
+            for (int r = 0; r < g.n; r++) {
+                in[(int) g.ids[r]] = 0;
+                lv[(int) g.ids[r]] = g.level[r];
+            }
+            for (int r = 0; r < g.n; r++) for (int e = g.off0[r]; e < g.off0[r + 1]; e++) in[(int) g.ids[g.edges0[e]]]++;
+            return new int[][] {in, lv};
         }
 
         @Override public String about() {
@@ -906,9 +927,14 @@ public final class CompactorMerges {
             int selfQ = Math.min(selfQueries, liveCount);
             if (selfQ < liveCount) for (int i = 0; i < selfQ; i++) MergeGenerations.swap(pick2, i, i + r2.nextInt(liveCount - i));
             int lost = 0, ties = 0;
+            // #283: the in-degree of the rows of a tiervec arm by the generation that added them, and what each lost row is
+            int[][] deg = arm instanceof TierArm t ? t.degrees() : null;
+            int[][] selfHist = deg == null ? null : new int[g + 1][HIST];
+            List<String> lostRows = new ArrayList<>();
             for (int i = 0; i < selfQ; i++) {
                 int id = pick2[i];
                 float[] v = rows[id];
+                if (deg != null) selfHist[origin(id)][Math.min(HIST - 1, deg[0][id])]++;
                 long[] h = arm.search(v, k, ef);
                 bad += badAnswers(h, Math.min(k, liveCount));
                 if (Arrays.stream(h).anyMatch(x -> x == id)) continue;
@@ -916,7 +942,28 @@ public final class CompactorMerges {
                 boolean tie = h.length >= Math.min(k, liveCount);
                 for (long x : h) if (x < 0 || x >= rows.length || dot(v, rows[(int) x]) < own) tie = false;
                 if (tie) ties++;
-                else lost++;
+                else {
+                    lost++;
+                    if (deg != null) {
+                        long[] h20 = arm.search(v, k, 20);
+                        long[] h100 = arm.search(v, k, 100);
+                        lostRows.add(Bench.f("SELFLOST g=%d id=%d from=%d indeg=%d level=%d ef20=%d ef100=%d", g, id, origin(id), deg[0][id], deg[1][id],
+                                Arrays.stream(h20).anyMatch(x -> x == id) ? 1 : 0, Arrays.stream(h100).anyMatch(x -> x == id) ? 1 : 0));
+                    }
+                }
+            }
+            if (deg != null) {
+                int[][] hist = new int[g + 1][HIST];
+                for (int x = 0; x < liveCount; x++) {
+                    int id = liveNow[x];
+                    if (deg[0][id] < 0) throw new IllegalStateException("generation " + g + ": the live row " + id + " is not in the segment");
+                    hist[origin(id)][Math.min(HIST - 1, deg[0][id])]++;
+                }
+                for (int f = 0; f <= g; f++) {
+                    out.line(Bench.f("INDEG g=%d from=%d ", g, f) + histText(hist[f]));
+                    out.line(Bench.f("SELFHIST g=%d from=%d ", g, f) + histText(selfHist[f]));
+                }
+                for (String line : lostRows) out.line(line);
             }
             more.append(Bench.f(" selfQueries=%d selfLost=%d selfTies=%d", selfQ, lost, ties));
             long[] shape = arm.shape();
@@ -932,6 +979,26 @@ public final class CompactorMerges {
             b.append(Bench.f(" graphLive=%d deletedLeft=%d missing=%d unreached=%d recall=%.5f recallMin=%.2f below09=%d selfSample=%d selfMiss=%d searchFullPerQuery=%.1f bad=%d",
                     shape[0], shape[1], liveCount - shape[0], shape[2], sum / nq, min, below, sample, selfMiss, (w1[0] - w0[0]) / (double) nq, bad));
             out.line(b.append(more).toString());
+        }
+
+        /** in-degrees 0 to HIST - 2 one by one, the last bucket all above */
+        static final int HIST = 66;
+
+        /** the generation that added a row: 0 for the base build */
+        int origin(int id) {
+            return id < base ? 0 : 1 + (id - base) / add;
+        }
+
+        /** rows=, mean= (of the in-degrees, the last bucket counted at its lower bound) and hist= (the counts per in-degree, comma separated) */
+        static String histText(int[] h) {
+            long n = 0, sum = 0;
+            for (int d = 0; d < h.length; d++) {
+                n += h[d];
+                sum += (long) d * h[d];
+            }
+            StringBuilder b = new StringBuilder(Bench.f("rows=%d mean=%.3f hist=", n, n == 0 ? 0.0 : sum / (double) n));
+            for (int d = 0; d < h.length; d++) b.append(d == 0 ? "" : ",").append(h[d]);
+            return b.toString();
         }
 
         /** a deleted or unknown id, a repeated id, or fewer ids than expected */

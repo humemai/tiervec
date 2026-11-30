@@ -37,6 +37,65 @@ Rule 3 of `../280` asked this of every cell at these shares. Where the walk at 0
 
 Every cell needs 10 rounds, and the A/A control (Z/A by p50, its interval holding 1.0 or lying within 0.97 to 1.03) must be clean in at least nine tenths of the cells; otherwise the result is reported as incomplete or not reportable. If B passes in both ports, both take it as their default in a separate pull request. If it fails in either, the choice between 0 in both ports and 0.02 in both goes back to #298 with the cells that failed.
 
+## Result (runs of 2026-12-01)
+
+### Rust
+
+Files in [`rust/`](rust/): `analysis.txt`, `timed/rN/*.tsv`, `env.txt`, `lane-evidence.json`, `meta.tsv`, `run.log`, and the kit. 60 cells with 10 rounds each, the A/A control clean in all 60, 0 ms of throttle time, no other job on the host (39 minutes). **Outcome: passed**: no cell loses recall, no cell is slower by p50 or mean, and all 22 cells of rule 3 are faster.
+
+| Filter | Share | Speed of B, p50 (min to max) | Cells faster / same / slower (p50) |
+|---|---:|---|---|
+| random | 0.001 | 3.63 to 9.67 | 4 / 0 / 0 |
+| random | 0.01 | 2.74 to 7.91 | 4 / 0 / 0 |
+| random | 0.02 | 2.11 to 2.59 | 4 / 0 / 0 |
+| random | 0.05 | 1.00 to 1.00 | 0 / 4 / 0 |
+| random | 0.5 | 0.99 to 1.00 | 0 / 4 / 0 |
+| negative | 0.001 | 3.70 to 9.72 | 4 / 0 / 0 |
+| negative | 0.01 | 3.25 to 7.32 | 4 / 0 / 0 |
+| negative | 0.02 | 1.10 to 2.87 | 4 / 0 / 0 |
+| negative | 0.05 | 0.99 to 1.10 | 1 / 3 / 0 |
+| negative | 0.5 | 0.99 to 1.00 | 0 / 4 / 0 |
+| positive | 0.001 | 1.10 to 9.76 | 4 / 0 / 0 |
+| positive | 0.01 | 1.00 to 3.86 | 2 / 2 / 0 |
+| positive | 0.02 | 1.00 to 1.20 | 1 / 3 / 0 |
+| positive | 0.05 | 1.00 to 1.00 | 0 / 4 / 0 |
+| positive | 0.5 | 1.00 to 1.00 | 0 / 4 / 0 |
+
+### Java
+
+Files in [`java/`](java/): `analysis.txt`, `timed/rN/*.tsv`, `env.txt`, `lane-evidence.json`, `meta.tsv`, `run.log`, and the kit. 60 cells with 10 rounds each, the A/A control clean in all 60, 0 ms of throttle time, no other job on the host (62 minutes). **Outcome: passed**: no cell loses recall, no cell is slower by p50 or mean, and all 22 cells of rule 3 are faster.
+
+| Filter | Share | Speed of B, p50 (min to max) | Cells faster / same / slower (p50) |
+|---|---:|---|---|
+| random | 0.001 | 4.35 to 9.34 | 4 / 0 / 0 |
+| random | 0.01 | 3.07 to 7.67 | 4 / 0 / 0 |
+| random | 0.02 | 2.10 to 2.60 | 4 / 0 / 0 |
+| random | 0.05 | 1.00 to 1.00 | 0 / 4 / 0 |
+| random | 0.5 | 1.00 to 1.00 | 0 / 4 / 0 |
+| negative | 0.001 | 4.44 to 9.37 | 4 / 0 / 0 |
+| negative | 0.01 | 3.43 to 7.13 | 4 / 0 / 0 |
+| negative | 0.02 | 1.10 to 2.85 | 4 / 0 / 0 |
+| negative | 0.05 | 0.99 to 1.10 | 1 / 3 / 0 |
+| negative | 0.5 | 0.99 to 1.00 | 0 / 4 / 0 |
+| positive | 0.001 | 1.35 to 9.42 | 4 / 0 / 0 |
+| positive | 0.01 | 1.00 to 3.75 | 2 / 2 / 0 |
+| positive | 0.02 | 1.00 to 1.21 | 1 / 3 / 0 |
+| positive | 0.05 | 0.99 to 1.01 | 0 / 4 / 0 |
+| positive | 0.5 | 0.99 to 1.01 | 0 / 4 / 0 |
+
+### Against 0.02 without walk first
+
+Per search, by p50, the most time each plan added to and saved from the default 0, over all 60 cells ([`../280`](../280/README.md) and [`../298`](../298/README.md) for 0.02 without walk first):
+
+| Port | Plan | Most added, µs | Most saved, µs | Cells slower |
+|---|---|---:|---:|---:|
+| Rust | 0.02 | 214.9 | 16,145.1 | 7 |
+| Rust | 0.02 with walk first | 64.4 | 14,494.1 | 0 |
+| Java | 0.02 | 217.2 | 18,211.8 | 5 |
+| Java | 0.02 with walk first | 111.9 | 16,408.0 | 0 |
+
+Walk first keeps the plain scan's largest savings only in part: a search that will scan first spends its walk budget, so at a share of 0.001 the speed is at most 9.76 (Rust) and 9.42 (Java) times, against 43.49 and 36.16 without walk first. It removes the cost on filters that allow the nearest rows, where the walk ends within the budget and no sample is taken.
+
 ## How to run
 
 ```sh

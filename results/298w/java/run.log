@@ -1,0 +1,240 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=1 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=1 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2551 wall_ms=50037
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=1 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=1 rows=100000 dim=128 cells=15 load_ms=64 exact_ms=829 wall_ms=95013
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=1 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=1 rows=100000 dim=768 cells=15 load_ms=138 exact_ms=2504 wall_ms=200713
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=1 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=1 rows=100000 dim=128 cells=15 load_ms=34 exact_ms=726 wall_ms=17352
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=2 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=2 rows=100000 dim=128 cells=15 load_ms=65 exact_ms=904 wall_ms=94785
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=2 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=2 rows=100000 dim=768 cells=15 load_ms=136 exact_ms=2565 wall_ms=201139
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=2 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=2 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=805 wall_ms=17404
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=2 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=2 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2530 wall_ms=50499
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=3 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=3 rows=100000 dim=768 cells=15 load_ms=134 exact_ms=2543 wall_ms=201755
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=3 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=3 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=803 wall_ms=17428
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=3 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=3 rows=100000 dim=768 cells=15 load_ms=102 exact_ms=2463 wall_ms=50288
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=3 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=3 rows=100000 dim=128 cells=15 load_ms=66 exact_ms=783 wall_ms=94094
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=4 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=4 rows=100000 dim=128 cells=15 load_ms=30 exact_ms=758 wall_ms=17345
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=4 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=4 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2529 wall_ms=50172
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=4 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=4 rows=100000 dim=128 cells=15 load_ms=63 exact_ms=872 wall_ms=94456
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=4 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=4 rows=100000 dim=768 cells=15 load_ms=139 exact_ms=2531 wall_ms=201457
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=5 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=5 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2829 wall_ms=50546
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=5 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=5 rows=100000 dim=128 cells=15 load_ms=64 exact_ms=827 wall_ms=94278
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=5 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=5 rows=100000 dim=768 cells=15 load_ms=135 exact_ms=2611 wall_ms=199347
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=5 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=5 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=771 wall_ms=17491
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=6 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=6 rows=100000 dim=128 cells=15 load_ms=64 exact_ms=960 wall_ms=95524
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=6 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=6 rows=100000 dim=768 cells=15 load_ms=136 exact_ms=2542 wall_ms=201778
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=6 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=6 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=861 wall_ms=17608
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=6 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=6 rows=100000 dim=768 cells=15 load_ms=137 exact_ms=2503 wall_ms=50271
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=7 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=7 rows=100000 dim=768 cells=15 load_ms=134 exact_ms=2508 wall_ms=201317
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=7 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=7 rows=100000 dim=128 cells=15 load_ms=32 exact_ms=766 wall_ms=17477
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=7 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=7 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2544 wall_ms=50767
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=7 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=7 rows=100000 dim=128 cells=15 load_ms=63 exact_ms=847 wall_ms=95365
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=8 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=8 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=873 wall_ms=17573
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=8 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=8 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2515 wall_ms=50199
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=8 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=8 rows=100000 dim=128 cells=15 load_ms=64 exact_ms=897 wall_ms=94134
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=8 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=8 rows=100000 dim=768 cells=15 load_ms=137 exact_ms=2522 wall_ms=202377
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=9 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=9 rows=100000 dim=768 cells=15 load_ms=101 exact_ms=2559 wall_ms=50706
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=9 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=9 rows=100000 dim=128 cells=15 load_ms=63 exact_ms=890 wall_ms=95086
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=9 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=9 rows=100000 dim=768 cells=15 load_ms=134 exact_ms=2544 wall_ms=201143
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=9 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=9 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=874 wall_ms=17636
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-sift128 round=10 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-sift128-100000 segments=8 tail=0 bytesHeld=63599644
+DONE label=tier8-sift128 round=10 rows=100000 dim=128 cells=15 load_ms=64 exact_ms=783 wall_ms=94940
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=tier8-dbpedia768 round=10 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX tier=~/build-scratch/tv12b/graphs/tier8-dbpedia768-100000 segments=8 tail=0 bytesHeld=322440656
+DONE label=tier8-dbpedia768 round=10 rows=100000 dim=768 cells=15 load_ms=133 exact_ms=2512 wall_ms=202456
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-sift128 round=10 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10 rows=100000 dim=128
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/sift128-100000.tvg rows=100000 M=16 bytesHeld=63244196
+DONE label=single-sift128 round=10 rows=100000 dim=128 cells=15 load_ms=31 exact_ms=754 wall_ms=17409
+WARNING: Using incubator modules: jdk.incubator.vector
+RUN label=single-dbpedia768 round=10 jdk=25.0.5+8-LTS vm=OpenJDK 64-Bit Server VM kernels=vector lanes=8 processors=2 maxHeapMiB=3072
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10 rows=100000 dim=768
+ARMS A=0 B=0.02 walk-first Z=0
+INDEX graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg rows=100000 M=16 bytesHeld=320771872
+DONE label=single-dbpedia768 round=10 rows=100000 dim=768 cells=15 load_ms=100 exact_ms=2563 wall_ms=50465

@@ -25,11 +25,11 @@ The Java library writes each index directory once, with `sealNow` before `checkp
 | Cell | Data | Segments | Codes | Hidden rows |
 |---|---|---|---|---|
 | 1 | SIFT 128, L2, 100,000 rows | one | fp32 | none |
-| 2 | DBpedia OpenAI 768, cosine, 100,000 rows | one | fp32 | none |
+| 2 | DBpedia OpenAI 1536, cosine, 100,000 rows | one | fp32 | none |
 | 3 | as 2 | one | SQ8 | none |
 | 4 | as 2 | as the default configuration leaves them | fp32 | 10 percent |
 
-The data sets and their exact answers are the files of `scripts/prep_real_dataset.py` and `scripts/prep_ann_hdf5.py` ([docs/BENCHMARKS.md](../../docs/BENCHMARKS.md#real-data)), with their checksums. Graph parameters are the library defaults. `k` is 10 and `ef` is 100. A 1,000,000-row cell is a new section, written before it runs.
+The data sets and their exact answers are the files of `scripts/prep_real_dataset.py` and `scripts/prep_ann_hdf5.py` ([docs/BENCHMARKS.md](../../docs/BENCHMARKS.md#real-data)), with their checksums. Cell 2 said 768 dimensions until 2026-11-30. It was corrected before any timed run to the 1536-dimensional set that the real data section describes and that `chain.sh timed` reads without truncation. Graph parameters are the library defaults. `k` is 10 and `ef` is 100. A 1,000,000-row cell is a new section, written before it runs.
 
 ## Same work, checked before any timing
 

@@ -37,7 +37,7 @@ How to read it:
 
 Evidence: none for the values. The tail size and whether a small graph on the tail would pay are unmeasured ([Related work](RELATED-WORK.md#freshness-the-exact-tail)), and the sweep of `smallLimit` and `tailLimit` that [#4](https://github.com/humemai/tiervec/issues/4) asks for has not run ([BENCHMARKS.md](BENCHMARKS.md#the-merge-policy-study-at-100000-rows)). SQ8 in the tail has no measurement of its own.
 
-From the code (`TieredIndex.sealDue`): once the tier holds `smallLimit` live rows, any non-empty tail that is older than `tailAgeMs` is sealed, a tail of one row included. A memory above 1,000 rows that receives a few writes a minute therefore seals a small graph segment about once a minute, and the count rule merges them later *(inference from the code; not measured)*.
+From the code (`TieredIndex.sealDue`): once the tier holds `smallLimit` live rows, any non-empty tail that is older than `tailAgeMs` is sealed, a tail of one row included. A memory above 1,000 rows that receives a few writes a minute therefore seals a small graph segment about once a minute, and the count rule merges them later. Screen [S26](SCREEN-IDEAS.md#s26-results) measured it, [#297](https://github.com/humemai/tiervec/issues/297).
 
 ### Small collection below `smallLimit`
 
@@ -245,7 +245,7 @@ Cheapest first. Every screen runs on generated data and on the real-data pool of
 |---|---|---|---|---|
 | 1 | None more | `filterScanBelow` | Decision | Passed; [#272](https://github.com/humemai/tiervec/pull/272) open |
 | 2 | Tail kernel: SQ8 against fp32 | `tailQuant`, rescore factor | Timed, short | Not registered |
-| 3 | Size thresholds and seals by age | `smallLimit`, `tailLimit`, `tailAgeMs`, `seal.graphMinRows` | Screen | Not registered |
+| 3 | Size thresholds and seals by age | `smallLimit`, `tailLimit`, `tailAgeMs`, `seal.graphMinRows` | Screen | Ran ([S26](SCREEN-IDEAS.md#s26-results)): no other value passed; the seal by age makes tiny segments, [#297](https://github.com/humemai/tiervec/issues/297) |
 | 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Registered ([#161](https://github.com/humemai/tiervec/issues/161)) |
 | 5 | Compactor comparison, second run | `mergeMode`, [#78](https://github.com/humemai/tiervec/issues/78) | Screen | Ran ([results/249](https://github.com/humemai/tiervec/blob/main/results/249/README.md#second-run-real-data-ef-10-1m-rows)) |
 | 6 | Exact scan against one graph | `smallLimit` | Timed | After 3 |

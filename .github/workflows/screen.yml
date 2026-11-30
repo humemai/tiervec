@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only"
         required: false
         default: "agent-memory"
         type: choice
@@ -70,6 +70,7 @@ on:
           - filtered-range
           - connectivity
           - one-bit
+          - size-screen
 
 permissions:
   contents: read
@@ -456,4 +457,130 @@ jobs:
         with:
           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
           path: target/filter-range/out
+          if-no-files-found: ignore
+
+  # The size-threshold screen ("The size-threshold screen", idea S26, issue #275):
+  # gh workflow run screen.yml --ref <branch> -f program=size-screen -f shapes=<part>
+  # One job checks the seal by age of the library on its own clock (AgeSealCheck) and makes the pool of real vectors of S23 (DBpedia,
+  # text-embedding-3-large, first 768 coordinates, 8 k-means clusters). Then one job per data and seed replays the shapes of the input (empty:
+  # p200,p2000,a10k) into the variants of src/bench/size-screen.variants. At most 4 of them run at once (the CI rule of the org: a screen
+  # holds few of the shared runners, and a large one runs in parts). The result files are the artifacts "size-screen-<data>-seed-<seed>-<part>".
+  size-pool:
+    name: size screen, age-seal check and pool (JDK 25)
+    if: ${{ inputs.program == 'size-screen' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
+          mkdir -p target/size/classes
+          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
+          javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
+      - name: The seal by age of the library, on its own clock
+        run: |
+          mkdir -p target/size/check
+          java --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgeSealCheck > target/size/check/age-seal.txt
+          cat target/size/check/age-seal.txt
+      - name: Get the shards and make the pool
+        env:
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          mkdir -p target/size/dl
+          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+          for i in $(seq 0 12); do
+            shard=$(printf '%05d' "$i")
+            curl -sSfL --retry 3 -o "target/size/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+          done
+          uv run --python 3.12 scripts/prep_pool.py target/size/dl target/size/pool --revision "$REVISION"
+          rm -r target/size/dl
+      - name: Upload the check
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-screen-age-seal-check
+          path: target/size/check
+          if-no-files-found: ignore
+      - name: Upload the pool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-screen-pool
+          path: target/size/pool
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  size:
+    name: size screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    needs: size-pool
+    if: ${{ inputs.program == 'size-screen' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        data: [generated, real]
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.data == 'real' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: size-screen-pool
+          path: target/size/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
+          mkdir -p target/size/classes
+          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
+          javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: Run the screen
+        id: run
+        env:
+          SHAPES: ${{ inputs.shapes }}
+          DATA: ${{ matrix.data }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          shapes="${SHAPES:-p200,p2000,a10k}"
+          case "$shapes" in *[!a-z0-9,]*) echo "shapes $shapes" >&2; exit 2 ;; esac
+          echo "part=${shapes//,/-}" >> "$GITHUB_OUTPUT"
+          args=(--preset screen --seed "$SEED" --shapes "$shapes" --variants @src/bench/size-screen.variants --out target/size/out)
+          if [ "$DATA" = real ]; then args+=(--pool target/size/pool); fi
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgentMemory "${args[@]}"
+      - name: Summary
+        if: always()
+        run: cat target/size/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      # the runbooks are left out: the same seed on the same commit writes them again, and result.txt holds their SHA-256
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-screen-${{ matrix.data }}-seed-${{ matrix.seed }}-${{ steps.run.outputs.part || 'unknown' }}
+          path: |
+            target/size/out
+            !target/size/out/*.runbook
           if-no-files-found: ignore

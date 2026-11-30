@@ -154,11 +154,18 @@ interface MemoryArm extends AutoCloseable {
                     Map<String, String> ofTier = new LinkedHashMap<>(settings);
                     String reopen = ofTier.containsKey("reopen") ? ofTier.remove("reopen") : "false";
                     if (!reopen.equals("true") && !reopen.equals("false")) throw new IllegalArgumentException("reopen must be true or false");
+                    // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see Tier.beforeWrite
+                    double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
+                    long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
+                    if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
+                        throw new IllegalArgumentException("writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")");
+                    }
                     TieredIndex.Config c = tierConfig(ofTier);
                     if (c.vectorStorage() == TieredIndex.VectorStorage.MAPPED && reopen.equals("false")) {
                         throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
                     }
-                    yield new Tier(dim, c, reopen.equals("true"));
+                    if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException("writesPerMinute and reopen do not go together (variant " + name + ")");
+                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
                 }
                 case "graph" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
@@ -284,11 +291,86 @@ interface MemoryArm extends AutoCloseable {
         private long built, rebuilt;
         private String earlier;
 
+        /**
+         * The size-threshold screen (S26, issue #275). The benchmark fixes {@code tailAgeMs} at 0, because the tier reads its age from
+         * {@link System#nanoTime()}. With {@code writesPerMinute} above 0 the arm keeps a clock of its own instead: every written row moves it
+         * on by 60,000 / {@code writesPerMinute} ms, and searches and checkpoints take no time. With {@code virtualAgeMs} above 0 the arm
+         * runs, before each write, the seal by age that a host's timer would have run since the last one, under the condition of
+         * {@code TieredIndex.sealDue}: the tail holds a row, the tier holds at least {@code smallLimit} live rows, and the first row of the tail
+         * is older than {@code virtualAgeMs}. It seals with {@link TieredIndex#sealNow()} and then lets the tier run the merges that became due.
+         */
+        private final double msPerWrite;
+        private final long ageMs;
+        /** the clock, and the time of the first row of the tail */
+        private double now, first;
+        private TieredIndex.Stats last;
+        private final Map<String, Long> sizes = new LinkedHashMap<>();
+        private long segmentsMax;
+
         Tier(int dim, TieredIndex.Config config, boolean reopen) {
+            this(dim, config, reopen, 0, 0);
+        }
+
+        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs) {
             this.dim = dim;
             this.config = config;
             this.reopen = reopen;
+            this.msPerWrite = writesPerMinute > 0 ? 60_000.0 / writesPerMinute : 0;
+            this.ageMs = ageMs;
             index = new TieredIndex(dim, Metric.COSINE, config, INLINE);
+            if (msPerWrite > 0) {
+                last = index.stats();
+                for (String kind : List.of("age", "size")) {
+                    for (String k : List.of("Seals", "SealRows", "SealRows1", "SealRows2to10", "SealRows11to100", "SealRows101to1000", "SealRowsOver1000")) {
+                        sizes.put(kind + k, 0L);
+                    }
+                }
+                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched")) sizes.put(k, 0L);
+            }
+        }
+
+        /** before a write of {@code rows} rows: the clock moves on, and the seal by age that has become due runs first */
+        private void beforeWrite(int rows) {
+            if (msPerWrite == 0) return;
+            now += rows * msPerWrite;
+            TieredIndex.Stats s = index.stats();
+            if (ageMs > 0 && s.tailSize() > 0 && s.live() >= config.smallLimit() && now - first > ageMs) {
+                index.sealNow();
+                account("age");
+                index.maintain(); // the merges that the seal made due, which the worker runs after a seal
+                account("size");
+            }
+        }
+
+        /** after a write: what it sealed and merged, and the time of the first row of a new tail */
+        private void afterWrite(int tailBefore) {
+            if (msPerWrite == 0) return;
+            long seals = last.seals();
+            account("size");
+            int tail = last.tailSize();
+            if (tail > 0 && (tailBefore == 0 || last.seals() > seals)) first = now;
+        }
+
+        private int tailNow() { return msPerWrite == 0 ? 0 : index.stats().tailSize(); }
+
+        /** the seals and merges since the last look; a seal is of the kind given, and a look that saw several seals shares their rows out */
+        private void account(String kind) {
+            TieredIndex.Stats s = index.stats();
+            long seals = s.seals() - last.seals(), rows = s.sealedVectors() - last.sealedVectors();
+            if (seals > 0) {
+                if (seals > 1) sizes.merge("sealsShared", seals, Long::sum);
+                for (long i = 0; i < seals; i++) {
+                    long r = rows / seals + (i < rows % seals ? 1 : 0);
+                    sizes.merge(kind + "Seals", 1L, Long::sum);
+                    sizes.merge(kind + "SealRows", r, Long::sum);
+                    String bucket = r <= 1 ? "1" : r <= 10 ? "2to10" : r <= 100 ? "11to100" : r <= 1000 ? "101to1000" : "Over1000";
+                    sizes.merge(kind + "SealRows" + bucket, 1L, Long::sum);
+                }
+            }
+            sizes.merge("merges", s.merges() - last.merges(), Long::sum);
+            sizes.merge("mergedRows", s.mergedVectors() - last.mergedVectors(), Long::sum);
+            segmentsMax = Math.max(segmentsMax, s.segments());
+            last = s;
         }
 
         /**
@@ -341,6 +423,15 @@ interface MemoryArm extends AutoCloseable {
 
         /** with {@code reopen}: where the rows are, and the bytes of the files, of which the vectors of {@code MAPPED} are not on the heap */
         @Override public Map<String, Long> counters() {
+            if (msPerWrite > 0) {
+                Map<String, Long> own = new LinkedHashMap<>(sizes);
+                own.put("segmentsMax", segmentsMax);
+                own.put("segmentsFinal", (long) index.segmentCount());
+                own.put("tailFinal", (long) index.stats().tailSize());
+                own.put("bigMerges", index.stats().bigMerges());
+                own.put("minutes", Math.round(now / 60_000.0));
+                return own;
+            }
             if (!reopen || dir == null) return Map.of();
             long segmentRows = Arrays.stream(index.segmentSizes()).asLongStream().sum();
             Map<String, Long> own = new LinkedHashMap<>();
@@ -356,11 +447,30 @@ interface MemoryArm extends AutoCloseable {
             return own;
         }
 
-        @Override public void put(long id, float[] v) { index.add(id, v); }
-        @Override public void delete(long id) { index.delete(id); }
+        @Override public void put(long id, float[] v) {
+            beforeWrite(1);
+            int tail = tailNow();
+            index.add(id, v);
+            afterWrite(tail);
+        }
+
+        @Override public void delete(long id) {
+            beforeWrite(1);
+            int tail = tailNow();
+            index.delete(id);
+            afterWrite(tail);
+        }
+
         @Override public boolean atomicBatches() { return true; }
 
         @Override public void applyBatch(List<Runbook.Op> writes) {
+            beforeWrite(writes.size());
+            int tail = tailNow();
+            applyBatchNow(writes);
+            afterWrite(tail);
+        }
+
+        private void applyBatchNow(List<Runbook.Op> writes) {
             List<TieredIndex.IdVector> adds = new ArrayList<>();
             List<Long> deletes = new ArrayList<>();
             for (Runbook.Op w : writes) {
@@ -370,8 +480,18 @@ interface MemoryArm extends AutoCloseable {
             index.apply(new TieredIndex.Batch(adds, deletes));
         }
 
-        @Override public void maintain() { index.maintain(); }
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+        @Override public void maintain() {
+            index.maintain();
+            if (msPerWrite > 0) account("size");
+        }
+
+        @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+            if (msPerWrite > 0) {
+                sizes.merge("searchCalls", 1L, Long::sum);
+                sizes.merge("segmentsSearched", (long) index.segmentCount(), Long::sum);
+            }
+            return index.search(q, k, allow);
+        }
 
         @Override public long rowsBuilt() {
             TieredIndex.Stats s = index.stats();

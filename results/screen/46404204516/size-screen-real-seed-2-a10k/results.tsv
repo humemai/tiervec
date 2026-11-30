@@ -1,0 +1,16 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery
+a10k	exact	exact	defaults	false	0	0	0	0	1022	0	1.0000	1.0000	1.0000	10000.0	0.0	0.0	0.000	0.000	5067	6562	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	d-a60	tier	writesPerMinute=3,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	0.9990	0.9999	6508.0	0.0	175577.0	100.789	99.789	3270	5232	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	d-a0	tier	writesPerMinute=3,virtualAgeMs=0	true	0	0	0	0	0	0	1.0000	0.9990	0.9997	8197.0	0.0	4012.6	2.670	1.717	4048	5622	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	d-a10s	tier	writesPerMinute=3,virtualAgeMs=10000	true	0	0	0	0	0	0	1.0000	0.9990	0.9999	6489.6	0.0	488384.3	285.188	284.188	3269	5231	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	d-a600	tier	writesPerMinute=3,virtualAgeMs=600000	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	6617.2	0.0	36326.8	21.151	20.152	3320	5249	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	d-a3600	tier	writesPerMinute=3,virtualAgeMs=3600000	true	0	0	0	0	0	0	1.0000	0.9990	0.9999	7222.1	0.0	8387.6	5.451	4.453	3605	5333	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	s100-a60	tier	writesPerMinute=3,virtualAgeMs=60000,smallLimit=100	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	6505.7	0.0	176724.1	101.835	100.835	3279	5235	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	s250-a60	tier	writesPerMinute=3,virtualAgeMs=60000,smallLimit=250	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	6510.9	0.0	176533.7	101.755	100.755	3283	5236	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	s4000-a60	tier	writesPerMinute=3,virtualAgeMs=60000,smallLimit=4000	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	6478.1	0.0	155318.5	90.296	89.296	3273	5235	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	s100-a0	tier	writesPerMinute=3,virtualAgeMs=0,smallLimit=100	true	0	0	0	0	0	0	1.0000	0.9990	0.9997	8197.0	0.0	4012.6	2.670	1.717	4048	5622	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	s250-a0	tier	writesPerMinute=3,virtualAgeMs=0,smallLimit=250	true	0	0	0	0	0	0	1.0000	0.9990	0.9997	8197.0	0.0	4012.6	2.670	1.717	4048	5622	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	s4000-a0	tier	writesPerMinute=3,virtualAgeMs=0,smallLimit=4000	true	0	0	0	0	0	0	1.0000	0.9990	0.9997	8061.9	0.0	4243.5	2.672	1.720	4048	5622	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	t500-a0	tier	writesPerMinute=3,virtualAgeMs=0,tailLimit=500	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	7599.0	0.0	5517.6	3.742	2.752	4022	4948	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	t8000-a0	tier	writesPerMinute=3,virtualAgeMs=0,tailLimit=8000	true	0	0	0	0	0	0	1.0000	0.9990	0.9998	6328.9	0.0	4920.1	1.649	1.049	6134	7583	0.0000	0.0000	0.0000	0.9800	0.9000	0.9000
+a10k	fast-a60	tier	writesPerMinute=600,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	7701.0	0.0	5690.5	3.909	2.916	3890	5434	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000

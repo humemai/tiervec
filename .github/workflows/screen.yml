@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke and in-place: screen S25, the in-place delete (research branch). The last nine read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke, in-place, and in-place-cells: screen S25, the in-place delete (research branch; in-place-cells runs the cells that the input variants lists as JSON). The last nine read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -72,6 +72,7 @@ on:
           - one-bit
           - in-place-smoke
           - in-place
+          - in-place-cells
 
 permissions:
   contents: read
@@ -461,7 +462,7 @@ jobs:
   # data set by the rule posted on #161; then one job per judged cell, seed, and arm. Artifacts: "in-place-<stage>-<data>-<rows>-<arm>-seed-<seed>".
   inplace-pool:
     name: in-place, pool and smoke (JDK 25)
-    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' }}
+    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' || inputs.program == 'in-place-cells' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -534,6 +535,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         data: ["gen", "pool"]
         arm:
@@ -619,7 +621,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 4
       matrix:
         rows: ["100000", "10000"]
         data: ["gen", "pool"]
@@ -671,5 +673,67 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: in-place-judge-${{ matrix.data }}-${{ matrix.rows }}-${{ matrix.arm }}-seed-${{ matrix.seed }}
+          path: target/in-place/out
+          if-no-files-found: ignore
+
+  inplace-cells:
+    # the cells of a run that did not finish, in parts (issue #161): variants holds a JSON list of {data, rows, seed, arm, at}, with the
+    # trigger of graph-a10-eq that the calibration of run 46379551350 picked
+    name: in-place, ${{ matrix.cell.data }}, ${{ matrix.cell.rows }} rows, seed ${{ matrix.cell.seed }}, ${{ matrix.cell.arm }} (JDK 25)
+    needs: inplace-pool
+    if: ${{ inputs.program == 'in-place-cells' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        cell: ${{ fromJSON(inputs.variants) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.cell.data == 'pool' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: in-place-pool
+          path: target/in-place/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
+          mkdir -p target/in-place/classes
+          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
+          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: Run the cell
+        env:
+          DATA: ${{ matrix.cell.data }}
+          ROWS: ${{ matrix.cell.rows }}
+          SEED: ${{ matrix.cell.seed }}
+          ARM: ${{ matrix.cell.arm }}
+          PICKED: ${{ matrix.cell.at }}
+        run: |
+          if [ "$DATA" = gen ]; then data=gen; else data=target/in-place/pool; fi
+          picked="$PICKED"
+          at=0.2
+          if [ "$ARM" = graph-a10-eq ]; then at="$picked"; fi
+          if [ -z "$at" ]; then echo "no trigger picked" >&2; exit 2; fi
+          case "$ROWS" in 10000) probe=10 ;; 100000) probe=100 ;; *) echo "rows $ROWS" >&2; exit 2 ;; esac
+          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows "$ROWS" \
+            --probe-every "$probe" --seed "$SEED" --arm "$ARM" --consolidate-at "$at" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-place-judge-${{ matrix.cell.data }}-${{ matrix.cell.rows }}-${{ matrix.cell.arm }}-seed-${{ matrix.cell.seed }}
           path: target/in-place/out
           if-no-files-found: ignore

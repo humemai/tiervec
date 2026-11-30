@@ -165,8 +165,67 @@ def shape_report(folder):
     print()
 
 
+def share_at_least(h, lo):
+    n = sum(h)
+    return sum(h[lo:]) / n if n else 0.0
+
+
+def markdown(root):
+    """the tables of README.md, and the figures its text quotes as {{name}}"""
+    shapes = [("synthetic-1m", "1M generated"), ("dbpedia-100k", "DBpedia 100k")]
+    t1 = ["| Shape | Merge | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    t2 = ["| In-degree | " + " | ".join(f"{lab} `INSERT` | {lab} `REBUILD`" for _, lab in shapes) + " |", "|---|" + "---|" * 4]
+    t3 = ["| Shape | Lost, `INSERT` | Lost, `REBUILD` | `INSERT` at `REBUILD`'s in-degree shares | Bound (half the excess) | Share of the excess the shares explain | Lost rate, in-degree at most 4 / above | Verdict |",
+          "|---|---|---|---|---|---|---|---|"]
+    t4 = ["| Shape | Merge | Lost rows, 6 to 10 | Added by a merge | Found at `ef` 20 | Found at `ef` 100 |", "|---|---|---|---|---|---|"]
+    vals = {}
+    rates = {}
+    for folder, lab in shapes:
+        runs = {a: load(root / folder / "runs" / f"release.tier-{a}.c20.txt") for a in ("insert", "rebuild")}
+        for a, run in runs.items():
+            gs = run["gens"]
+            h10 = merged_hist(run["indeg"], 10)
+            late_search = sum(float(gs[g]["searchFullPerQuery"]) for g in LATE) / len(LATE)
+            work = sum(int(gs[g]["mergeFull"]) for g in gs if g > 0)
+            vals[f"{folder}.{a}.search"] = late_search
+            vals[f"{folder}.{a}.work"] = work
+            t1.append(f"| {lab} | `{a.upper()}` | {gs[0]['selfLost']} | {gs[10]['selfLost']} | {late_lost(run) / len(LATE):.1f} | {mean(h10):.2f} | {low_share(h10):.4f} | {share_at_least(h10, 33):.4f} | {late_search:.1f} | {work:,} |")
+            sampled, lostb = late_rates(run)
+            rates[(folder, a)] = [f"{x / s:.4f} ({x}/{s:,})" if s else "none sampled" for s, x in zip(sampled, lostb)]
+            lr = [r for r in run["lost"] if r["g"] in LATE]
+            t4.append(f"| {lab} | `{a.upper()}` | {len(lr)} | {sum(r['from'] >= 1 for r in lr)} | {sum(r['ef20'] for r in lr)} | {sum(r['ef100'] for r in lr)} |")
+        si, li = late_rates(runs["insert"])
+        sr, _ = late_rates(runs["rebuild"])
+        exp = sum((li[i] / si[i] if si[i] else 0.0) * sr[i] for i in range(len(BUCKETS)))
+        lost_i, lost_r = late_lost(runs["insert"]), late_lost(runs["rebuild"])
+        half = lost_r + 0.5 * (lost_i - lost_r)
+        expl = (lost_i - exp) / (lost_i - lost_r)
+        r_low = sum(li[:2]) / sum(si[:2])
+        r_hi = sum(li[2:]) / sum(si[2:])
+        vals[f"{folder}.explained"] = expl
+        vals[f"{folder}.searchratio"] = vals[f"{folder}.insert.search"] / vals[f"{folder}.rebuild.search"]
+        vals[f"{folder}.workratio"] = vals[f"{folder}.insert.work"] / vals[f"{folder}.rebuild.work"]
+        t3.append(f"| {lab} | {lost_i} | {lost_r} | {exp:.1f} | {half:.1f} | {max(expl, 0):.2f} | {r_low:.4f} / {r_hi:.4f} ({r_low / r_hi:.1f}x) | {'explained' if exp <= half and r_low >= 3 * r_hi else 'not explained'} |")
+    for i, (lo, hi) in enumerate(BUCKETS):
+        t2.append(f"| {lo} to {hi} |" if hi < 10**9 else f"| {lo} or more |")
+        t2[-1] += " " + " | ".join(rates[(f, a)][i] for f, _ in shapes for a in ("insert", "rebuild")) + " |"
+    out = {"T1": "\n".join(t1), "T2": "\n".join(t2), "T3": "\n".join(t3), "T4": "\n".join(t4)}
+    for k, v in vals.items():
+        out[k] = f"{v:.2f}" if isinstance(v, float) else f"{v:,}"
+    return out
+
+
 def main():
     root = Path(sys.argv[1])
+    if len(sys.argv) > 3 and sys.argv[2] == "--fill":
+        # fill the {{name}} marks of a template with the tables and figures above
+        text = Path(sys.argv[3]).read_text()
+        for k, v in markdown(root).items():
+            text = text.replace("{{" + k + "}}", v)
+        assert "{{" not in text, text[text.index("{{"):][:60]
+        print(text, end="")
+        return
     print("# #283: in-degree of INSERT and REBUILD merges, and the rows a self search at ef 10 loses")
     print(f"# made by results/283/report.py; buckets {BUCKETS[:-1]} and 33 up; late = checkpoints {LATE.start} to {LATE.stop - 1}\n")
     for folder in sorted(p for p in root.iterdir() if (p / "runs").is_dir()):

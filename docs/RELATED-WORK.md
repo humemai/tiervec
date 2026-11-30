@@ -174,7 +174,7 @@ In this order, because each step decides what the next one is worth:
 1. Measure the workload: the runbook benchmark ([#159](https://github.com/humemai/tiervec/issues/159)) and its baselines, a live graph, JVector, and Lucene ([#160](https://github.com/humemai/tiervec/issues/160)).
 2. Keep answers right and recall stable under change: snapshot reads for batches (built since this review, [#163](https://github.com/humemai/tiervec/issues/163)), and the update rules of long-lived graphs ([#161](https://github.com/humemai/tiervec/issues/161), [#16](https://github.com/humemai/tiervec/issues/16)).
 3. Filtered search ([#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12)).
-4. Many collections, idle ones included, and restart: a first study is done ([#165](https://github.com/humemai/tiervec/issues/165)); the heap of an empty tier ([#227](https://github.com/humemai/tiervec/issues/227)) and the cost of unloading one ([#226](https://github.com/humemai/tiervec/issues/226)) are open.
+4. Many collections, idle ones included, and restart: a first study is done ([#165](https://github.com/humemai/tiervec/issues/165)); the heap of an empty tier ([#227](https://github.com/humemai/tiervec/issues/227)) was closed on 2026-11-30, and the cost of unloading one ([#226](https://github.com/humemai/tiervec/issues/226)) is open.
 5. Memory per vector ([#164](https://github.com/humemai/tiervec/issues/164), [#72](https://github.com/humemai/tiervec/issues/72), [#73](https://github.com/humemai/tiervec/issues/73), [#74](https://github.com/humemai/tiervec/issues/74)).
 6. Merge cost and layout ([#4](https://github.com/humemai/tiervec/issues/4), [#16](https://github.com/humemai/tiervec/issues/16)).
 

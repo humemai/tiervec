@@ -10,9 +10,22 @@ final class DistanceCount {
 
     private DistanceCount() {}
 
-    static void full(int n) { COUNTS.get()[0] += n; }
+    /** the same counts summed over all threads, for work that runs on a pool (issue #249: a merge with build threads) */
+    private static final java.util.concurrent.atomic.LongAdder ALL_FULL = new java.util.concurrent.atomic.LongAdder(),
+            ALL_QUANTIZED = new java.util.concurrent.atomic.LongAdder();
 
-    static void quantized(int n) { COUNTS.get()[1] += n; }
+    static void full(int n) {
+        COUNTS.get()[0] += n;
+        ALL_FULL.add(n);
+    }
+
+    static void quantized(int n) {
+        COUNTS.get()[1] += n;
+        ALL_QUANTIZED.add(n);
+    }
+
+    /** full and quantized computations of all threads so far */
+    static long[] allThreads() { return new long[] {ALL_FULL.sum(), ALL_QUANTIZED.sum()}; }
 
     static long fullSoFar() { return COUNTS.get()[0]; }
 

@@ -13,6 +13,13 @@
 # src/main can break the image too; the run on main shows it, and a red run there opens an issue (job `report`). A nightly schedule is not needed.
 # Run time, read from the first green run (run 42411834063): the whole job took 58 s, of which the image build took 37 s and the image run 2 s.
 #
+# Which jobs a pull request runs (issue #285: the checks of a pull request end in about 10 minutes, 15 at most, counted as time with a job running).
+# An ordinary pull request runs only the two x86-64 Linux jobs, `native image smoke` and `native image smoke (vector, x86-64 Linux)` (about 6 and 4
+# minutes). The five others (arm64 Linux and macOS arm64, scalar and vector, and the vector image on Windows x64; 3 to 6 minutes each, and the
+# organization runs 20 jobs at a time, so they queue one after another) run on the push to main, by hand, and on a pull request from a release/
+# branch or with the label `ci:slow` (from its next push). Every path that starts a pull request run also starts the run on main, so main still runs
+# all seven jobs on every change they read.
+#
 # The same smoke program also runs on Linux arm64 (job `native image smoke (arm64 Linux)`, runner ubuntu-24.04-arm, GraalVM Community 21.0.2 for
 # aarch64 through the same pinned setup-graalvm action) with the same build flags. Neither job is a required check.
 #
@@ -56,21 +63,12 @@ concurrency:
 jobs:
   # The vector image needs GraalVM 25 (the Vector API support of the image builder, -H:+VectorAPISupport, is measured on Oracle GraalVM 25 and
   # GraalVM Community 25.0.2). The jobs are not required checks; their names differ from the required `native image smoke`.
+  # The x86-64 Linux image is its own job so that a pull request can run it without the arm64 ones (issue #285); the steps are shared.
   smoke-vector:
-    name: native image smoke (vector, ${{ matrix.arch }})
-    runs-on: ${{ matrix.os }}
+    name: native image smoke (vector, x86-64 Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            arch: x86-64 Linux
-          - os: ubuntu-24.04-arm
-            arch: arm64 Linux
-          - os: macos-15
-            arch: macOS arm64
-    steps:
+    steps: &vector_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -120,6 +118,22 @@ jobs:
         if: always()
         run: grep -h '^SPEED' target/smoke/jvm-vector.log target/smoke/native-vector.log || true
 
+  # Not on an ordinary pull request (see the top of this file).
+  smoke-vector-arm64:
+    name: native image smoke (vector, ${{ matrix.arch }})
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'ci:slow')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            arch: arm64 Linux
+          - os: macos-15
+            arch: macOS arm64
+    steps: *vector_steps
+
   smoke:
     name: native image smoke
     runs-on: ubuntu-latest
@@ -158,8 +172,10 @@ jobs:
           echo "native run: $(( $(date +%s) - start )) s"
           grep -q '^NATIVE-SMOKE OK (native)' target/smoke/native.log
 
+  # Not on an ordinary pull request (see the top of this file).
   smoke-arm64:
     name: native image smoke (arm64 Linux)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'ci:slow')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -197,8 +213,10 @@ jobs:
           echo "native run: $(( $(date +%s) - start )) s"
           grep -q '^NATIVE-SMOKE OK (native)' target/smoke/native.log
 
+  # Not on an ordinary pull request (see the top of this file).
   smoke-macos:
     name: native image smoke (macOS arm64)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'ci:slow')
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -248,8 +266,10 @@ jobs:
   # command that is safe to call there (Windows has its own timeout.exe), so the steps use `timeout-minutes`. The class path separator on
   # Windows is `;`, the files of the build come from `git ls-files` (the Windows `find` is another program), and the image is `*.exe`.
   # The builder is `native-image.cmd` there: Git Bash does not find the bare name (the first run printed "native-image: command not found").
+  # Not on an ordinary pull request (see the top of this file).
   smoke-windows-vector:
     name: native image smoke (vector, Windows x64)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'ci:slow')
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -304,7 +324,7 @@ jobs:
   # permissions so that `issues: write` is not granted to the jobs that build and run the code.
   report:
     name: report a red native image run on main
-    needs: [smoke-vector, smoke, smoke-arm64, smoke-macos, smoke-windows-vector]
+    needs: [smoke-vector, smoke-vector-arm64, smoke, smoke-arm64, smoke-macos, smoke-windows-vector]
     if: >-
       !cancelled() && github.event_name == 'push' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
@@ -326,7 +346,7 @@ jobs:
           {
             echo "A job did not pass on \`main\` at \`${SHA:0:7}\`: [$RUN_URL]($RUN_URL)."
             echo
-            echo "An ordinary pull request does not run these jobs, so this run can be the first one that shows the failure. Close this issue when a later run on \`main\` is green."
+            echo "An ordinary pull request runs at most the two x86-64 Linux jobs, so this run can be the first one that shows the failure. Close this issue when a later run on \`main\` is green."
           } > "$body"
           number="$(gh api --method GET "repos/$REPO/issues" -f state=open -f labels=area:ci -F per_page=100 \
             --jq "map(select(.pull_request == null and .title == \"$title\")) | .[0].number // empty")"

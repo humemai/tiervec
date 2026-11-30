@@ -1,12 +1,16 @@
 # What the mapped reader of the vector section costs in time and saves in heap (issue #27; docs/BENCHMARKS.md, "The cost of a row copy"):
-# two segments, each timed in 5 fresh JVMs per JDK, and the heap of an opened segment with each reader, one JVM per reader. It starts by hand,
-# and on a pull request that changes the harness or this file (a change to the reader alone does not start it: the job slots of the organization
-# are shared, issue #277). It has no speed bar and it is not a required check. A timing from a shared runner is a ratio inside one run, never an
-# absolute speed.
+# two segments, each timed in 5 fresh JVMs per JDK, and the heap of an opened segment with each reader, one JVM per reader. It starts by hand
+# (gh workflow run mapped-rows.yml --ref <branch>), and on a push to main that changes the harness or this file (a change to the reader alone does
+# not start it: the job slots of the organization are shared, issue #277). A pull request does not start it (issue #285: the checks of a pull
+# request end in about 10 minutes, 15 at most); the job "bench smoke" of ci.yml compiles the harness on a pull request that changes it. It has no
+# speed bar and it is not a required check. A timing from a shared runner is a ratio inside one run, never an absolute speed. Every run is kept:
+# none cancels another.
 name: Mapped row copy
 
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - src/bench/java/ai/humem/tiervec/MappedRows.java
       - .github/workflows/mapped-rows.yml
@@ -14,11 +18,6 @@ on:
 
 permissions:
   contents: read
-
-# A newer push to a pull request cancels the run of the older one; every run by hand has a group of its own (issue #205).
-concurrency:
-  group: mapped-rows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   mapped-rows:

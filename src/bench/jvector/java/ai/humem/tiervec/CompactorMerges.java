@@ -802,8 +802,9 @@ public final class CompactorMerges {
             for (int q = 0; q < nq; q++) {
                 long[] h = arm.search(qs[q], k, ef);
                 bad += badAnswers(h, Math.min(k, liveCount));
-                long hit = Arrays.stream(h).filter(id -> Arrays.stream(truth[q]).anyMatch(t -> t == id)).count();
-                double rec = truth[q].length == 0 ? 1 : hit / (double) truth[q].length;
+                long[] t = truth[q];
+                long hit = Arrays.stream(h).filter(id -> Arrays.stream(t).anyMatch(x -> x == id)).count();
+                double rec = t.length == 0 ? 1 : hit / (double) t.length;
                 sum += rec;
                 min = Math.min(min, rec);
                 if (rec < 0.9) below++;

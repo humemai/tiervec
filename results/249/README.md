@@ -59,12 +59,81 @@ Inferred, not measured:
 
 Limits: synthetic data on which every arm is near perfect recall; 100,000 rows, not the 1M of the maintainer's figures; one run per arm; two threads; JVector defaults of its examples, which make its own build cost more than tiervec's here.
 
+## Second run: real data, `ef` 10, 1M rows
+
+The first run could not separate the arms on recall. The [second rules](https://github.com/humemai/tiervec/issues/249#issuecomment-7271692451), written before the run, keep the program, arms, settings, counters, and bars, and change three things: real embeddings, recall and self searches at `ef` 10, and 1,000,000 rows. They add the lost-row self searches of #256 (10,000 sampled live rows searched with their own vector at `ef` 10) and recall at `ef` 20 and 100 with no bar, and use 1,000 queries per checkpoint.
+
+| | |
+|---|---|
+| Runs | `compactor-merges.yml` on `main` at `df0ac95`: `46386826498` (DBpedia) and `46386831465` (1M), all 24 jobs `status=OK`, none rerun |
+| DBpedia | `dbpedia-100k/`: 100,000 rows of 768 dimensions from the pool of screen S23 (500,006 vectors, SHA-256 `562be8ef...`, the same as in `results/161/s23.txt`), 1,000 held-out queries, 5% and 20% churn |
+| 1M | `synthetic-1m/`: the generated shape of the first run at 1,000,000 rows (3,000,000 rows held at 20% churn), 5% and 20% churn. It fit a runner: peak RSS 3,870 to 15,985 MB with a 10 GB heap (RSS counts mapped file pages; the compactor with vectors inline at 20% churn was the highest), and the slowest job (JVector rebuild, 20% churn) took 7,472 s. My estimates before the run (4 to 5 GB, about 70 minutes) were low; no fallback size was needed |
+
+Merge work per row written, whole-vector distance computations summed over the 10 merges:
+
+| Arm | DBpedia 5% | DBpedia 20% | 1M 5% | 1M 20% |
+|---|---|---|---|---|
+| tiervec `REBUILD` | 4,033.5 | 4,031.9 | 2,154.1 | 2,155.4 |
+| tiervec `INSERT` | 660.8 | 1,736.9 | 444.6 | 1,199.1 |
+| JVector compactor, `4.1.0-rc.1` | 52,424.2 | 53,366.1 | 2,636.4 | 3,450.6 |
+| JVector compactor, `#777` head, vectors inline | 3,275.3 | 4,220.1 | 1,586.2 | 2,402.4 |
+| JVector compactor, `#777` head, vectors from the caller | 3,270.7 | 4,215.6 | 1,585.8 | 2,401.6 |
+| JVector full rebuild, `4.1.0-rc.1` | 5,823.5 | 5,823.5 | 5,013.0 | 5,013.4 |
+
+Recall@10 at `ef` 10, the largest drop below the arm's own checkpoint 0 (bar 2: at most 0.01):
+
+| Arm | DBpedia 5% | DBpedia 20% | 1M 5% | 1M 20% |
+|---|---|---|---|---|
+| tiervec `REBUILD` | 0.0116 | 0.0154 | 0.0000 | 0.0029 |
+| tiervec `INSERT` | 0.0000 | 0.0038 | 0.0000 | 0.0020 |
+| JVector compactor, `4.1.0-rc.1` | 0.0256 | 0.0286 | 0.0183 | 0.0446 |
+| JVector compactor, `#777` head, vectors inline | 0.0243 | 0.0290 | 0.0280 | 0.0381 |
+| JVector compactor, `#777` head, vectors from the caller | 0.0148 | 0.0245 | 0.0300 | 0.0414 |
+| JVector full rebuild, `4.1.0-rc.1` | 0.0125 | 0.0035 | 0.0047 | 0.0056 |
+
+Rows, the largest count over the checkpoints: live rows that a layer-0 walk from the entry does not reach, and rows lost by 10,000 self searches at `ef` 10 (#256). On DBpedia no arm left a live row unreached at any checkpoint.
+
+| Arm | Unreached, 1M 5% | 1M 20% | Self-search lost, DBpedia 5% | DBpedia 20% | 1M 5% | 1M 20% |
+|---|---|---|---|---|---|---|
+| tiervec `REBUILD` | 0 | 0 | 71 | 68 | 108 | 119 |
+| tiervec `INSERT` | 0 | 0 | 84 | 87 | 156 | 165 |
+| JVector compactor, `4.1.0-rc.1` | 71 | 151 | 49 | 52 | 83 | 87 |
+| JVector compactor, `#777` head, vectors inline | 75 | 159 | 46 | 54 | 65 | 79 |
+| JVector compactor, `#777` head, vectors from the caller | 82 | 158 | 45 | 55 | 68 | 105 |
+| JVector full rebuild, `4.1.0-rc.1` | 35 | 35 | 37 | 37 | 110 | 106 |
+
+### What the bars say
+
+- **Validity.** All 24 runs end `status=OK`, no answer holds a deleted or unknown id, every compactor mapping gives each live row one ordinal, `deadAsks=0`, no merge left a live row out or a deleted row in, and no self search ended in a tie (`selfTies=0`).
+- **Merge work.** tiervec `INSERT` is cheaper than every compactor arm in all four cells: the release compactor needs 79.34x and 30.73x as many distance computations on DBpedia (5% and 20%), 5.93x and 2.88x at 1M; the compactor of `#777` with vectors from the caller 4.95x, 2.43x, 3.57x, and 2.00x. Seal plus merge gives the same verdicts.
+- **Recall.** At 1M every compactor arm drifts (0.0183 to 0.0300 at 5% churn, 0.0381 to 0.0446 at 20%), while both tiervec arms and the JVector rebuild hold (0.0056 at most). On DBpedia the compactor arms drop 0.0148 to 0.0290 and `INSERT` holds, but the controls also cross the bar (tiervec `REBUILD` 0.0116 and 0.0154, the JVector rebuild 0.0125 at 5%), so there the bar is close to what replacing rows alone does. At `ef` 100 no arm drops more than 0.0076.
+- **Unreached rows.** At 1M the compactor's count grows from 30 to 36 after the base build (JVector's own build; the rebuild arm stays between 19 and 35) to 71 to 82 (5%) and 151 to 159 (20%). tiervec stays at 0. This differs by the bar at both churn levels.
+- **Lost rows by self search.** This goes the other way: `INSERT` loses the most, and its count grows over the merges (1M, 20%: 77 at checkpoint 0, 154 at checkpoint 10). By the bar it differs from the `#777` compactor arms at 1M (156 against 65 and 68 at 5%; 165 against 79 for vectors inline at 20%), and from no arm on DBpedia. The 1,000-row self search of the first run points the same way at the last checkpoint (1M 5%: 16 against 4; DBpedia 20%: 17 against 1 to 3). Filed as #283.
+- **Where the release compactor's work goes on DBpedia.** About 5.0 billion whole-vector computations per merge, against 80 to 160 million at the head of `#777`, plus about 250 million in partial products in both (the `GEN` lines). At 768 dimensions the release compactor costs 9.00x and 9.16x a full JVector rebuild, at 1M with 128 dimensions 0.53x and 0.69x.
+
+### What this means for tiervec in ArcadeDB
+
+Observed, on these shapes only:
+
+- tiervec's `INSERT` merge does 2x to 79x less distance work than JVector's compactor; the smallest margin is at 1M and 20% churn against the head of `#777` (2.00x).
+- At a narrow beam (`ef` 10) the compactor loses recall over repeated merges at 1M (largest drops of 0.018 to 0.045 below its own base build) where a full rebuild and both tiervec merges do not. At `ef` 100 the loss does not show.
+- The compactor's unreachable rows grow over the merges at 1M, to about five times what its own base build leaves at 20% churn; tiervec's merges leave none.
+- tiervec's `INSERT` leaves more rows that a self search at `ef` 10 misses, and their number grows over the merges, although every row stays reachable (#283).
+
+Inferred, not measured:
+
+- The compactor's drift at `ef` 10 and its growing unreached count fit one mechanism, the one the first run named: a base node keeps only its live neighbours and gets no replacement from its own source. Over ten merges this thins the graph enough to cost recall at a narrow beam; a wide beam covers it.
+- By the rule written before the run, `INSERT` is cheaper by bar 4 and holds recall where the compactor drifts, so on these shapes this is a case for tiervec's merge, with #283 as a weakness of its own. It is still not a drop-in for the compactor: ArcadeDB would gain it only by holding its vectors in tiervec.
+
+Limits: one run per arm; ten merges; `ef` 10 is a narrow beam chosen to make drift visible, not a setting a user would pick; the real data is one set at 100,000 rows; on DBpedia the controls also cross the recall bar; times are not compared.
+
 ## Files
 
 | File | What it holds |
 |---|---|
-| `runs/<jvector>.<arm>.c<churn>.txt` | The result file of one job: `release` is JVector `4.1.0-rc.1`, `pr777` the build of the head of `#777`, `c5` and `c20` the churn. The path of the job's checkout is replaced by `kit`. |
-| `report.py` | Computes every figure and verdict from `runs/`. |
-| `analysis.txt` | Its output. |
+| `runs/<jvector>.<arm>.c<churn>.txt` | The result file of one job of the first run: `release` is JVector `4.1.0-rc.1`, `pr777` the build of the head of `#777`, `c5` and `c20` the churn. The path of the job's checkout is replaced by `kit`. |
+| `dbpedia-100k/runs/`, `synthetic-1m/runs/` | The result files of the second run, named the same way. |
+| `report.py` | Computes every figure and verdict from a directory's `runs/`. |
+| `analysis.txt`, `dbpedia-100k/analysis.txt`, `synthetic-1m/analysis.txt` | Its output for each run. |
 
-To compute the figures again, from the repository root: `uv run --no-project python results/249/report.py results/249`.
+To compute the figures again, from the repository root: `uv run --no-project python results/249/report.py results/249`, and the same with `results/249/dbpedia-100k` and `results/249/synthetic-1m`.

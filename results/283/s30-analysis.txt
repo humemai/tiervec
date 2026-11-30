@@ -1,0 +1,276 @@
+# #283, screen S30: the repair of an INSERT merge prunes like an insert at the length each list had before the merge, filled up to it,
+# against INSERT and REBUILD of the same dispatch
+# made by results/283/report.py results/283 --s30; runs 46513541772, 46508851532 in results/screen/
+
+## synthetic-1m (S30, run 46513541772)
+
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-keep.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        81  0.00944     20.81          0  0.00000           0.00        1000000  0.00944         20.81      0.82750     0.93710     0.99850           368.2  -
+1       115  0.00957     20.81     200000  0.01452          14.83         800000  0.00833         22.31      0.83840     0.93800     0.99640           366.7  2154659019
+2        86  0.00956     20.82     360004  0.01149          17.65         639996  0.00847         22.60      0.83820     0.94110     0.99720           368.0  2155206738
+3        65  0.00946     20.82     487796  0.00965          20.42         512204  0.00928         21.20      0.82600     0.93600     0.99520           367.1  2155474688
+4        58  0.00948     20.81     590244  0.01058          19.64         409756  0.00790         22.49      0.83730     0.94100     0.99630           367.7  2154024703
+5        88  0.00951     20.81     671843  0.01084          19.20         328157  0.00679         24.10      0.83010     0.93630     0.99650           366.1  2154900155
+6        99  0.00957     20.81     737532  0.01088          19.09         262468  0.00591         25.64      0.83680     0.94300     0.99620           366.0  2156460521
+7        51  0.00962     20.81     789877  0.01078          19.14         210123  0.00527         27.10      0.83040     0.93800     0.99550           367.3  2153975196
+8        68  0.00971     20.82     832088  0.01075          19.30         167912  0.00460         28.34      0.83030     0.93580     0.99580           367.4  2155580541
+9        96  0.00973     20.81     865849  0.01056          19.48         134151  0.00435         29.39      0.83460     0.93770     0.99610           368.1  2155466043
+10       99  0.00970     20.80     892741  0.01045          19.66         107259  0.00346         30.29      0.82900     0.92870     0.99690           367.2  2154317768
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        94  0.00948     20.81          0  0.00000           0.00        1000000  0.00948         20.81      0.82960     0.93530     0.99710           369.1  -
+1       103  0.01111     26.82     200000  0.02480          12.88         800000  0.00769         30.31      0.85800     0.94480     0.99560           410.3  915511582
+2       128  0.01528     26.87     360004  0.02667          16.52         639996  0.00888         32.69      0.85340     0.94240     0.99530           406.4  1239031821
+3       128  0.01827     26.59     487796  0.02705          19.13         512204  0.00992         33.69      0.83970     0.93220     0.99350           408.9  1244759520
+4       133  0.02028     26.43     590244  0.02695          21.00         409756  0.01068         34.25      0.84320     0.93980     0.99800           411.9  1237490041
+5       134  0.02151     26.36     671843  0.02647          22.33         328157  0.01135         34.61      0.84200     0.93090     0.99690           409.7  1231533409
+6       154  0.02224     26.32     737532  0.02578          23.30         262468  0.01228         34.81      0.84060     0.93560     0.99390           410.7  1228342299
+7       161  0.02268     26.31     789877  0.02526          24.01         210123  0.01301         34.96      0.83440     0.92920     0.99220           413.8  1226868835
+8       153  0.02311     26.31     832088  0.02509          24.55         167912  0.01331         35.00      0.84320     0.93760     0.99520           414.6  1226410546
+9       116  0.02324     26.31     865849  0.02468          24.96         134151  0.01395         35.05      0.84520     0.94080     0.99650           412.3  1225682391
+10      118  0.02352     26.31     892741  0.02460          25.26         107259  0.01452         35.07      0.84160     0.93800     0.99510           409.4  1225465431
+
+release.tier-insert-keep.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        76  0.00951     20.81          0  0.00000           0.00        1000000  0.00951         20.81      0.83070     0.93730     0.99630           368.3  -
+1       152  0.02041     19.44     200000  0.04377          11.71         800000  0.01456         21.37      0.82390     0.93100     0.99520           348.5  905930706
+2       196  0.02626     18.35     360004  0.04396          13.10         639996  0.01630         21.31      0.80430     0.91860     0.99270           331.5  820351654
+3       204  0.03017     17.50     487796  0.04267          13.93         512204  0.01826         20.90      0.79230     0.90580     0.99410           324.0  754434839
+4       267  0.03361     16.81     590244  0.04248          14.37         409756  0.02083         20.33      0.77420     0.89660     0.98360           311.3  703365767
+5       313  0.03615     16.27     671843  0.04256          14.57         328157  0.02302         19.75      0.76600     0.88740     0.98810           303.9  662962112
+6       323  0.03798     15.83     737532  0.04237          14.63         262468  0.02566         19.19      0.76120     0.88150     0.98120           299.7  631874382
+7       351  0.03959     15.49     789877  0.04266          14.64         210123  0.02807         18.68      0.75100     0.87810     0.98190           295.6  607278246
+8       365  0.04077     15.21     832088  0.04297          14.60         167912  0.02984         18.22      0.74760     0.88180     0.98740           293.6  588632661
+9       304  0.04200     14.99     865849  0.04350          14.54         134151  0.03234         17.85      0.75390     0.88510     0.99160           288.2  573068070
+10      320  0.04308     14.81     892741  0.04410          14.49         107259  0.03455         17.54      0.74150     0.87460     0.98580           287.3  561478245
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-rebuild.c20.txt  late selfLost=413 (SELFLOST lines 413)
+  in-degree 0-2: sampled=104 lost=25 rate=0.24038
+  in-degree 3-4: sampled=388 lost=43 rate=0.11082
+  in-degree 5-8: sampled=2831 lost=92 rate=0.03250
+  in-degree 9-16: sampled=15550 lost=143 rate=0.00920
+  in-degree 17-24: sampled=16459 lost=78 rate=0.00474
+  in-degree 25-32: sampled=8427 lost=23 rate=0.00273
+  in-degree 33-up: sampled=6241 lost=9 rate=0.00144
+  lost rows added by a merge (from >= 1): 339 of 413; level 0: 392; found at ef 20: 134; at ef 100: 265
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-insert.c20.txt  late selfLost=702 (SELFLOST lines 702)
+  in-degree 0-2: sampled=283 lost=96 rate=0.33922
+  in-degree 3-4: sampled=878 lost=107 rate=0.12187
+  in-degree 5-8: sampled=4087 lost=176 rate=0.04306
+  in-degree 9-16: sampled=13895 lost=184 rate=0.01324
+  in-degree 17-24: sampled=9797 lost=71 rate=0.00725
+  in-degree 25-32: sampled=6363 lost=34 rate=0.00534
+  in-degree 33-up: sampled=14697 lost=34 rate=0.00231
+  lost rows added by a merge (from >= 1): 564 of 702; level 0: 678; found at ef 20: 233; at ef 100: 446
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-insert-keep.c20.txt  late selfLost=1663 (SELFLOST lines 1663)
+  in-degree 0-2: sampled=510 lost=210 rate=0.41176
+  in-degree 3-4: sampled=1502 lost=264 rate=0.17577
+  in-degree 5-8: sampled=7449 lost=471 rate=0.06323
+  in-degree 9-16: sampled=22757 lost=548 rate=0.02408
+  in-degree 17-24: sampled=11719 lost=123 rate=0.01050
+  in-degree 25-32: sampled=4132 lost=33 rate=0.00799
+  in-degree 33-up: sampled=1931 lost=14 rate=0.00725
+  lost rows added by a merge (from >= 1): 1372 of 1663; level 0: 1593; found at ef 20: 530; at ef 100: 1129
+  self-searched rows added by a merge: 41252 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 702, REBUILD lost 413, excess 289
+  expected INSERT lost at REBUILD's in-degree shares: 589.1 (REBUILD sampled 50000); bar: at most 557.5: fails
+  INSERT lost rate, in-degree <= 4: 0.17485 (203/1161); above 4: 0.01022 (499/48839); ratio 17.11; bar 3: holds
+
+Step 2 bars, release.tier-insert-keep.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 332.6, INSERT 140.4, REBUILD 82.6, bound 111.5: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.10010, bound 0.005: fails
+  3 merge work: 6809376682 / INSERT 12001095875 = 0.567, bound 1.25: holds
+  4 search work: 292.9 / INSERT 412.2 = 0.711, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-rebuild.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+2   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+3   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+4   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+5   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+6   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+7   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+8   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+9   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+10  0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   770051     17869650   3215595    70458420    24203979   59       19.03              91.50              31.43  0          0.00
+2   783637     22199900   4066647    101985188   24977754   51       23.14              130.14             31.87  0          0.00
+3   785255     22638849   4164695    104314250   25052535   76       23.53              132.84             31.90  0          0.00
+4   785563     22683322   4189455    104262466   25063931   91       23.54              132.72             31.91  0          0.00
+5   785359     22682177   4174528    103772433   25058048   106      23.57              132.13             31.91  0          0.00
+6   785198     22676236   4188573    103817055   25051147   113      23.55              132.22             31.90  0          0.00
+7   785161     22670869   4170101    103514392   25050248   139      23.56              131.84             31.90  0          0.00
+8   785250     22679305   4190912    103778130   25052643   156      23.54              132.16             31.90  0          0.00
+9   785346     22674916   4176091    103561393   25057038   160      23.55              131.87             31.91  0          0.00
+10  785439     22680665   4186746    103772639   25060846   195      23.55              132.12             31.91  0          0.00
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-keep.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   770055     17870607   3215700    70467605    16342726   100      19.03              91.51              21.22  16342748   21.22
+2   764888     16848629   3025821    62857626    15211062   95       18.07              82.18              19.89  15211080   19.89
+3   760953     16037162   2871716    57017812    14308714   157      17.30              74.93              18.80  14308730   18.80
+4   757524     15385893   2755440    52620283    13583341   215      16.67              69.46              17.93  13583358   17.93
+5   755114     14870776   2647344    48962668    13009253   282      16.19              64.84              17.23  13009275   17.23
+6   752736     14450440   2571941    46290819    12544474   311      15.78              61.50              16.67  12544497   16.67
+7   751326     14126051   2504051    44075534    12181449   380      15.47              58.66              16.21  12181482   16.21
+8   749933     13867617   2459787    42520880    11890830   403      15.21              56.70              15.86  11890870   15.86
+9   748964     13656877   2416461    41177178    11654359   422      15.01              54.98              15.56  11654394   15.56
+10  748148     13493543   2384734    40135021    11474251   455      14.85              53.65              15.34  11474280   15.34
+
+## dbpedia-100k (S30, run 46508851532)
+
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-keep.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        67  0.00028     24.72          0  0.00000           0.00         100000  0.00028         24.72      0.78460     0.88720     0.97930           384.7  -
+1        63  0.00019     24.73      20000  0.00040          17.71          80000  0.00014         26.48      0.77950     0.88140     0.97740           380.4  402657750
+2        55  0.00016     24.74      36039  0.00022          20.81          63961  0.00013         26.96      0.78990     0.88350     0.98040           385.6  403010579
+3        63  0.00018     24.74      48839  0.00016          24.41          51161  0.00020         25.05      0.79580     0.88750     0.98150           382.7  403841213
+4        61  0.00019     24.73      59186  0.00025          23.34          40814  0.00010         26.74      0.79320     0.88590     0.98250           379.8  402887812
+5        63  0.00019     24.74      67399  0.00025          22.80          32601  0.00006         28.75      0.78800     0.89230     0.98350           378.6  403073622
+6        54  0.00014     24.71      73864  0.00018          22.67          26136  0.00004         30.49      0.79450     0.89440     0.98460           379.4  402884374
+7        56  0.00016     24.72      79017  0.00020          22.77          20983  0.00000         32.05      0.78620     0.88930     0.98100           384.3  403086002
+8        55  0.00020     24.73      83340  0.00024          22.93          16660  0.00000         33.72      0.78630     0.88540     0.98120           384.7  403196486
+9        55  0.00018     24.72      86658  0.00021          23.15          13342  0.00000         34.91      0.79010     0.88980     0.97920           377.6  404124809
+10       61  0.00016     24.73      89343  0.00018          23.40          10657  0.00000         35.86      0.79660     0.88950     0.98200           377.7  403398649
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        63  0.00023     24.72          0  0.00000           0.00         100000  0.00023         24.72      0.79430     0.88200     0.97860           381.9  -
+1        60  0.00037     28.64      20000  0.00135          15.25          80000  0.00013         31.98      0.79140     0.88690     0.97780           401.3  143351669
+2        61  0.00034     28.68      36039  0.00069          18.53          63961  0.00014         34.41      0.79940     0.88980     0.97930           404.4  179492407
+3        79  0.00044     28.65      48839  0.00080          20.98          51161  0.00010         35.96      0.80560     0.89170     0.98220           409.6  178979066
+4        80  0.00058     28.63      59186  0.00093          22.87          40814  0.00007         36.97      0.79650     0.89090     0.98360           404.4  178032615
+5        67  0.00054     28.61      67399  0.00073          24.25          32601  0.00015         37.63      0.80250     0.89520     0.98190           402.9  177518091
+6        71  0.00076     28.61      73864  0.00097          25.27          26136  0.00015         38.04      0.80930     0.89960     0.98200           401.4  176948711
+7        76  0.00053     28.60      79017  0.00063          26.03          20983  0.00014         38.29      0.80120     0.88770     0.97920           399.9  176233850
+8        87  0.00056     28.59      83340  0.00065          26.63          16660  0.00012         38.37      0.79730     0.88760     0.98050           401.4  175766438
+9        81  0.00062     28.59      86658  0.00069          27.08          13342  0.00015         38.46      0.79210     0.88770     0.97940           404.4  175893760
+10       86  0.00058     28.59      89343  0.00064          27.42          10657  0.00009         38.37      0.79900     0.89610     0.98220           400.2  175239702
+
+release.tier-insert-keep.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        54  0.00027     24.73          0  0.00000           0.00         100000  0.00027         24.73      0.78200     0.88280     0.97870           384.6  -
+1        69  0.00079     23.17      20000  0.00260          14.05          80000  0.00034         25.45      0.77030     0.87270     0.97740           361.9  139764377
+2        88  0.00114     21.94      36039  0.00258          15.53          63961  0.00033         25.55      0.76450     0.86550     0.97650           350.8  125494501
+3       127  0.00131     20.92      48839  0.00238          16.44          51161  0.00029         25.20      0.75640     0.86530     0.98060           342.6  113033101
+4       135  0.00163     20.10      59186  0.00247          16.97          40814  0.00042         24.64      0.75560     0.85840     0.97650           327.2  102551345
+5       150  0.00182     19.46      67399  0.00240          17.25          32601  0.00061         24.02      0.74720     0.86220     0.97220           322.1  94357686
+6       177  0.00226     18.95      73864  0.00269          17.37          26136  0.00103         23.42      0.73560     0.85610     0.97490           311.6  87993051
+7       194  0.00223     18.55      79017  0.00248          17.40          20983  0.00129         22.88      0.73550     0.85160     0.97000           310.8  83058311
+8       202  0.00269     18.22      83340  0.00286          17.39          16660  0.00186         22.35      0.72680     0.85370     0.96950           307.2  79009126
+9       207  0.00297     17.97      86658  0.00312          17.36          13342  0.00202         21.92      0.73400     0.85180     0.96760           308.3  76183294
+10      238  0.00345     17.74      89343  0.00356          17.30          10657  0.00253         21.43      0.72730     0.84260     0.97110           304.0  73664759
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-rebuild.c20.txt  late selfLost=281 (SELFLOST lines 281)
+  in-degree 0-2: sampled=0 lost=0 rate=nan
+  in-degree 3-4: sampled=13 lost=0 rate=0.00000
+  in-degree 5-8: sampled=243 lost=7 rate=0.02881
+  in-degree 9-16: sampled=9462 lost=110 rate=0.01163
+  in-degree 17-24: sampled=19942 lost=105 rate=0.00527
+  in-degree 25-32: sampled=10588 lost=45 rate=0.00425
+  in-degree 33-up: sampled=9752 lost=14 rate=0.00144
+  lost rows added by a merge (from >= 1): 240 of 281; level 0: 268; found at ef 20: 227; at ef 100: 281
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-insert.c20.txt  late selfLost=401 (SELFLOST lines 401)
+  in-degree 0-2: sampled=5 lost=0 rate=0.00000
+  in-degree 3-4: sampled=32 lost=0 rate=0.00000
+  in-degree 5-8: sampled=509 lost=14 rate=0.02750
+  in-degree 9-16: sampled=10274 lost=108 rate=0.01051
+  in-degree 17-24: sampled=11927 lost=136 rate=0.01140
+  in-degree 25-32: sampled=10234 lost=73 rate=0.00713
+  in-degree 33-up: sampled=17019 lost=70 rate=0.00411
+  lost rows added by a merge (from >= 1): 331 of 401; level 0: 387; found at ef 20: 332; at ef 100: 401
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-insert-keep.c20.txt  late selfLost=1018 (SELFLOST lines 1018)
+  in-degree 0-2: sampled=18 lost=5 rate=0.27778
+  in-degree 3-4: sampled=114 lost=10 rate=0.08772
+  in-degree 5-8: sampled=1970 lost=116 rate=0.05888
+  in-degree 9-16: sampled=21344 lost=575 rate=0.02694
+  in-degree 17-24: sampled=17785 lost=260 rate=0.01462
+  in-degree 25-32: sampled=6633 lost=48 rate=0.00724
+  in-degree 33-up: sampled=2136 lost=4 rate=0.00187
+  lost rows added by a merge (from >= 1): 836 of 1018; level 0: 970; found at ef 20: 749; at ef 100: 1013
+  self-searched rows added by a merge: 41260 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 401, REBUILD lost 281, excess 120
+  expected INSERT lost at REBUILD's in-degree shares: 449.2 (REBUILD sampled 50000); bar: at most 341.0: fails
+  INSERT lost rate, in-degree <= 4: 0.00000 (0/37); above 4: 0.00803 (401/49963); ratio 0.00; bar 3: fails
+
+Step 2 bars, release.tier-insert-keep.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 203.6, INSERT 80.2, REBUILD 56.2, bound 68.2: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.07370, bound 0.005: fails
+  3 merge work: 975109551 / INSERT 1737456309 = 0.561, bound 1.25: holds
+  4 search work: 308.4 / INSERT 401.5 = 0.768, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-rebuild.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+2   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+3   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+4   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+5   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+6   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+7   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+8   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+9   0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+10  0          0          0          0           0          0        0.00               0.00               0.00  0          0.00
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   79025      2118340    374623     9117499     2524882    0        22.07              115.37             31.95  0          0.00
+2   79353      2344756    421492     10963624    2537788    0        24.24              138.16             31.98  0          0.00
+3   79403      2350243    424445     10906058    2539680    0        24.25              137.35             31.98  0          0.00
+4   79410      2350099    425794     10885930    2539954    1        24.23              137.09             31.99  0          0.00
+5   79430      2350554    426294     10873085    2540409    0        24.23              136.89             31.98  0          0.00
+6   79396      2349906    424370     10818559    2539415    0        24.25              136.26             31.98  0          0.00
+7   79429      2351584    421942     10760095    2540474    0        24.29              135.47             31.98  0          0.00
+8   79375      2349844    423400     10785849    2538379    0        24.27              135.88             31.98  0          0.00
+9   79371      2349456    425396     10778196    2538792    0        24.24              135.80             31.99  0          0.00
+10  79419      2350684    424041     10776356    2540144    0        24.26              135.69             31.98  0          0.00
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-keep.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  target     targetPerList
+1   79024      2118539    374689     9120587     1964736    0        22.07              115.42             24.86  1964736    24.86
+2   78769      2011700    355505     8202735     1836128    0        21.03              104.14             23.31  1836128    23.31
+3   78610      1925438    338950     7495032     1733064    0        20.18              95.34              22.05  1733064    22.05
+4   78383      1854838    325864     6943222     1648341    1        19.51              88.58              21.03  1648341    21.03
+5   78304      1800737    315072     6476924     1582210    0        18.97              82.72              20.21  1582210    20.21
+6   78255      1757744    305361     6100665     1530600    0        18.56              77.96              19.56  1530600    19.56
+7   78039      1720759    297792     5822109     1487373    0        18.23              74.61              19.06  1487373    19.06
+8   77917      1690873    291997     5618240     1451738    0        17.95              72.11              18.63  1451738    18.63
+9   77839      1669106    287833     5433819     1425407    0        17.75              69.81              18.31  1425407    18.31
+10  77906      1652802    284737     5331401     1405111    1        17.56              68.43              18.04  1405111    18.04
+

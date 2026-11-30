@@ -1,0 +1,42 @@
+CMERGE-RESULT format=1 harness=ai.humem.tiervec.CompactorMerges
+RUN started=2026-11-30T20:40:59.611727046Z host=github-runner
+COMMIT sha=c2a2bb7ab1768dde086d294ebce3eb67d1722751
+CPU model="AMD EPYC 7763 64-Core Processor" availableProcessors=4
+JDK version=25.0.5.1 vendor=Eclipse Adoptium runtime=25.0.5.1+2-LTS
+JVM maxHeapMiB=3072
+PARAMS arm=tier-insert base=3000 churn-pct=20 clusters=64 data= dim=128 ef=10 ef-more=20,100 efc=100 generations=3 host-label=github-runner jv-alpha=1.2 jv-overflow=1.2 jvector-label=io.github.jbellis:jvector:4.1.0-rc.1 k=10 latent=16 m=16 noise=0.3 out=target/cm/out/release.tier-insert.c20.txt queries=200 repo=. seed=42 self-queries=10000 self-sample=1000 threads=2 work=target/cm/work
+DATA rows=4800 base=3000 addPerGeneration=600 queries=200 dim=128 rowsCrc=f532b988 queriesCrc=fff4e807 source=synthetic
+CONFIG Config[tailLimit=100000000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=0, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=100, efSearch=10, alpha=1.0, sq8=false, seed=42], buildThreads=2, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=INSERT, vectorStorage=HEAP]
+BASE rows=3000 buildFull=2408281 buildSubEq=0 buildCodes=0 buildSeconds=0.662
+ABOUT library=tiervec mode=INSERT
+INDEG g=0 from=0 rows=3000 mean=15.193 hist=0,0,0,0,4,24,81,145,182,270,231,213,208,186,193,149,124,105,97,98,84,73,51,64,60,46,47,36,35,31,18,22,21,20,16,10,14,8,4,6,1,4,5,2,3,2,1,2,0,0,1,0,2,0,0,1,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=0 from=0 rows=3000 mean=15.193 hist=0,0,0,0,4,24,81,145,182,270,231,213,208,186,193,149,124,105,97,98,84,73,51,64,60,46,47,36,35,31,18,22,21,20,16,10,14,8,4,6,1,4,5,2,3,2,1,2,0,0,1,0,2,0,0,1,0,0,0,0,0,0,0,0,0,0
+GEN g=0 deleted=0 added=0 live=3000 graphLive=3000 deletedLeft=0 missing=0 unreached=0 recall=0.98700 recallMin=0.70 below09=3 selfSample=1000 selfMiss=0 searchFullPerQuery=148.4 bad=0 recallEf20=0.99950 recallMinEf20=0.90 below09Ef20=0 recallEf100=1.00000 recallMinEf100=1.00 below09Ef100=0 selfQueries=3000 selfLost=0 selfTies=0
+REPAIR g=1 lists=2227 before=38728 dead=7225 candidates=122104 kept=66592 orphans=0 target=0
+INDEG g=1 from=0 rows=2400 mean=28.532 hist=0,0,0,0,0,4,6,20,21,34,41,43,44,46,54,55,53,65,75,60,80,86,69,63,66,87,75,78,80,57,57,82,67,76,68,56,61,46,43,33,51,40,32,29,26,26,23,22,17,21,16,16,14,8,15,11,9,7,14,4,7,5,4,3,5,24
+SELFHIST g=1 from=0 rows=2400 mean=28.532 hist=0,0,0,0,0,4,6,20,21,34,41,43,44,46,54,55,53,65,75,60,80,86,69,63,66,87,75,78,80,57,57,82,67,76,68,56,61,46,43,33,51,40,32,29,26,26,23,22,17,21,16,16,14,8,15,11,9,7,14,4,7,5,4,3,5,24
+INDEG g=1 from=1 rows=600 mean=8.715 hist=0,0,1,0,4,21,53,102,122,109,75,49,27,21,10,5,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=1 from=1 rows=600 mean=8.715 hist=0,0,1,0,4,21,53,102,122,109,75,49,27,21,10,5,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+GEN g=1 deleted=600 added=600 live=3000 sealFull=283669 sealSubEq=0 sealCodes=0 sealSeconds=0.063 sealBytes=0 mergeFull=1072899 mergeSubEq=0 mergeCodes=0 mergeSeconds=0.172 persistFull=0 persistSeconds=0.010 rowsWritten=3000 rowsBuilt=600 rowsRelinked=-1 outBytes=1945108 ioWriteBytes=1953792 ioWchar=1945294 graphLive=3000 deletedLeft=0 missing=0 unreached=0 recall=0.98900 recallMin=0.80 below09=1 selfSample=1000 selfMiss=0 searchFullPerQuery=187.0 bad=0 recallEf20=0.99950 recallMinEf20=0.90 below09Ef20=0 recallEf100=1.00000 recallMinEf100=1.00 below09Ef100=0 selfQueries=3000 selfLost=0 selfTies=0
+REPAIR g=2 lists=2300 before=59194 dead=11492 candidates=218921 kept=72603 orphans=0 target=0
+INDEG g=2 from=0 rows=1896 mean=34.083 hist=0,0,0,0,0,1,1,3,6,9,8,9,4,13,14,24,18,18,31,26,21,39,35,36,38,46,53,60,50,66,62,75,53,68,87,72,77,70,72,56,68,48,63,36,58,38,40,30,28,23,23,17,13,12,15,7,6,6,9,4,6,6,4,3,1,11
+SELFHIST g=2 from=0 rows=1896 mean=34.083 hist=0,0,0,0,0,1,1,3,6,9,8,9,4,13,14,24,18,18,31,26,21,39,35,36,38,46,53,60,50,66,62,75,53,68,87,72,77,70,72,56,68,48,63,36,58,38,40,30,28,23,23,17,13,12,15,7,6,6,9,4,6,6,4,3,1,11
+INDEG g=2 from=1 rows=504 mean=18.863 hist=0,0,0,0,2,2,14,16,28,18,24,16,22,20,20,19,17,19,27,24,17,18,21,13,11,17,13,11,11,20,12,4,10,9,4,7,3,7,4,0,1,1,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=2 from=1 rows=504 mean=18.863 hist=0,0,0,0,2,2,14,16,28,18,24,16,22,20,20,19,17,19,27,24,17,18,21,13,11,17,13,11,11,20,12,4,10,9,4,7,3,7,4,0,1,1,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=2 from=2 rows=600 mean=7.917 hist=0,0,1,4,21,49,83,118,95,92,65,40,20,4,7,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=2 from=2 rows=600 mean=7.917 hist=0,0,1,4,21,49,83,118,95,92,65,40,20,4,7,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+GEN g=2 deleted=600 added=600 live=3000 sealFull=286513 sealSubEq=0 sealCodes=0 sealSeconds=0.050 sealBytes=0 mergeFull=1762355 mergeSubEq=0 mergeCodes=0 mergeSeconds=0.213 persistFull=0 persistSeconds=0.011 rowsWritten=3000 rowsBuilt=600 rowsRelinked=-1 outBytes=1966208 ioWriteBytes=1974272 ioWchar=1966396 graphLive=3000 deletedLeft=0 missing=0 unreached=0 recall=0.99350 recallMin=0.90 below09=0 selfSample=1000 selfMiss=0 searchFullPerQuery=160.6 bad=0 recallEf20=1.00000 recallMinEf20=1.00 below09Ef20=0 recallEf100=1.00000 recallMinEf100=1.00 below09Ef100=0 selfQueries=3000 selfLost=0 selfTies=0
+REPAIR g=3 lists=2325 before=63363 dead=11961 candidates=192163 kept=73523 orphans=0 target=0
+INDEG g=3 from=0 rows=1510 mean=36.164 hist=0,0,0,0,0,1,0,0,0,1,1,4,4,6,1,7,5,9,8,7,10,9,18,13,15,26,25,34,45,53,51,60,54,56,81,72,73,92,79,79,68,61,62,43,52,45,35,30,27,16,10,16,8,8,4,8,2,6,1,2,1,2,0,0,1,3
+SELFHIST g=3 from=0 rows=1510 mean=36.164 hist=0,0,0,0,0,1,0,0,0,1,1,4,4,6,1,7,5,9,8,7,10,9,18,13,15,26,25,34,45,53,51,60,54,56,81,72,73,92,79,79,68,61,62,43,52,45,35,30,27,16,10,16,8,8,4,8,2,6,1,2,1,2,0,0,1,3
+INDEG g=3 from=1 rows=408 mean=28.775 hist=0,0,0,0,0,1,1,3,1,4,4,5,9,5,6,8,6,5,12,5,7,12,6,11,15,14,18,16,15,15,12,10,26,19,18,14,17,17,9,15,7,9,7,3,5,5,1,1,1,4,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=3 from=1 rows=408 mean=28.775 hist=0,0,0,0,0,1,1,3,1,4,4,5,9,5,6,8,6,5,12,5,7,12,6,11,15,14,18,16,15,15,12,10,26,19,18,14,17,17,9,15,7,9,7,3,5,5,1,1,1,4,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=3 from=2 rows=482 mean=17.940 hist=0,0,1,4,0,12,21,21,25,23,31,22,18,17,20,15,16,21,8,13,17,15,13,16,6,12,12,8,14,9,13,9,10,6,2,7,7,6,3,2,2,2,1,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=3 from=2 rows=482 mean=17.940 hist=0,0,1,4,0,12,21,21,25,23,31,22,18,17,20,15,16,21,8,13,17,15,13,16,6,12,12,8,14,9,13,9,10,6,2,7,7,6,3,2,2,2,1,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=3 from=3 rows=600 mean=7.498 hist=0,1,1,7,26,68,102,119,102,71,53,26,8,9,4,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=3 from=3 rows=600 mean=7.498 hist=0,1,1,7,26,68,102,119,102,71,53,26,8,9,4,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+GEN g=3 deleted=600 added=600 live=3000 sealFull=286845 sealSubEq=0 sealCodes=0 sealSeconds=0.037 sealBytes=0 mergeFull=1639359 mergeSubEq=0 mergeCodes=0 mergeSeconds=0.143 persistFull=0 persistSeconds=0.008 rowsWritten=3000 rowsBuilt=600 rowsRelinked=-1 outBytes=1966516 ioWriteBytes=1974272 ioWchar=1966704 graphLive=3000 deletedLeft=0 missing=0 unreached=0 recall=0.99400 recallMin=0.90 below09=0 selfSample=1000 selfMiss=0 searchFullPerQuery=150.4 bad=0 recallEf20=0.99950 recallMinEf20=0.90 below09Ef20=0 recallEf100=1.00000 recallMinEf100=1.00 below09Ef100=0 selfQueries=3000 selfLost=0 selfTies=0
+ABOUT-END library=tiervec mode=INSERT
+MEMORY end rssPeakMB=224
+SUMMARY status=OK failures=0 wallSeconds=2.3
+END

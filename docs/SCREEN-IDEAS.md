@@ -105,6 +105,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S27 | Option A of [#297](https://github.com/humemai/tiervec/issues/297): the seal by age inserts the tail into the graph of the newest segment while that segment holds fewer than `tailLimit` visible rows, instead of sealing a new segment; a research method only the benchmark calls (`ageSeal=insert`) | On a slow writer the tail stays short, as with today's seal by age, without the stream of segments of about 5 rows and the merges that rewrite them | The four bars of [the seal-insert screen](#the-seal-insert-screen), in each of 12 cells | failed: bars 1, 3, and 4 held in all 12 cells and bar 2 in the 6 cells of `p2000`; on `a10k` a search computed 1.165 to 1.423 times the distances of `d-a60` (bound 1.05) with every seed on both data. Rows built per row written fell to 0.024 to 0.026 times those of `d-a60` at 10,000 rows ([results](#s27-results)); not merged |
 | S28 | Option A of [#297](https://github.com/humemai/tiervec/issues/297) with a fold of the segments it fills into the largest: `ageSeal=insert` with `mergeTriggerRatio` 0.25 or 0.10 and `mergeMode=INSERT` (`i-r25-a60`, `i-r10-a60`), existing keys on top of the research commit of S27 | The fold removes the segments of up to `tailLimit` rows that S27 left at 10,000 rows, so a search computes no more distances than today, while the graph work stays a small share of today's | The four bars of [the seal-fold screen](#the-seal-fold-screen), for each arm in each of 12 cells | failed, both arms on bar 3 alone: at 10,000 rows on the generated data `recallChurnMean` minus that of `d-a60` was -0.0234 to -0.0199 (`i-r25-a60`) and -0.0266 to -0.0213 (`i-r10-a60`), while a search computed 0.368 to 0.595 and 0.317 to 0.492 times its distances ([results](#s28-results)); not merged |
 | S29 | The repair of the tombstones of an `INSERT` merge (`repairNode` of `consolidate()`, which only `INSERT` runs) chooses each list it rewrites with the `select` rule of an insert, without filling it to 32; a research switch only the benchmark calls (arm `tier-insert-prune`); [#283](https://github.com/humemai/tiervec/issues/283) | Ten rounds of today's repair turn pruned lists into lists of the nearest candidates, so `INSERT` loses more rows than `REBUILD` to a self search at `ef` 10; a repair that prunes closes at least half of that gap | The five bars of step 2 of [the #283 rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7282163654), on 1,000,000 generated rows and 100,000 DBpedia rows ([the S29 rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7288873675)) | failed: bars 1 and 2 were missed on both shapes, as it lost more rows than `INSERT` with a mean degree of 12.52 and 17.15 at checkpoint 10 (`REBUILD` 20.80 and 24.73); bars 3 to 5 held ([results](#s29-results)); not merged |
+| S30 | The repair of the tombstones of an `INSERT` merge chooses each list it rewrites with the `select` rule of an insert at the length the list had before the merge, and fills it up to that length; a research switch only the benchmark calls (arm `tier-insert-keep`); [#283](https://github.com/humemai/tiervec/issues/283) | Today's repair raises the degree (it fills each list to 32) and that of S29 lowered it (no fill); a repair that keeps each list's length keeps the degree, so `INSERT` closes at least half of its gap to `REBUILD` | The five bars of step 2 of [the #283 rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7282163654), on 1,000,000 generated rows and 100,000 DBpedia rows ([the S30 rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7291288938)) | failed: bars 1 and 2 were missed on both shapes; the rewritten lists kept their old length unless they had fewer candidates, but the mean degree still fell at every merge, to 14.81 and 17.74 at checkpoint 10 (`REBUILD` 20.80 and 24.73), and it lost more rows than `INSERT`; bars 3 to 5 held ([results](#s30-results)); not merged |
 
 ### The long churn
 
@@ -1712,3 +1713,34 @@ What the repair of the tombstones did on layer 0 over the 10 merges:
 | DBpedia 100k | `INSERT`, pruning repair | 775,811 | 17.89 | 74.74 | 17.93 | 3 |
 
 What was observed: each `INSERT` merge rewrites the layer-0 lists of 0.784 and 0.794 of the live rows and fills them to about 32, which measures what step 1 of #283 inferred. The pruning repair keeps 12.78 and 17.93 entries per list, the mean degree falls below that of `REBUILD`, and the self searches lose more rows than with either control. The controls repeat step 1 of #283 (mean degree within 0.0046, merge work within 0.03%).
+
+### S30 results
+
+S30 failed. [The rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7291288938) was posted before the runs: [46513541772](https://github.com/humemai/tiervec/actions/runs/46513541772) (1,000,000 generated rows) and [46508851532](https://github.com/humemai/tiervec/actions/runs/46508851532) (100,000 DBpedia rows) on the research commit `c2a2bb7` ([patch](../results/screen/s30-c2a2bb7.patch)), each with `tier-rebuild`, `tier-insert`, and `tier-insert-keep`, one run per arm. All tables and the method are in [results/283](../results/283/README.md#screen-s30-a-repair-that-keeps-the-length-of-each-list), which `results/283/report.py` writes. Nothing is timed, and no default or public API changes.
+
+| Shape | 1. Mean lost, 6 to 10 (at most the bound) | 2. Largest recall drop below `INSERT` (at most 0.005) | 3. Merge work, times `INSERT` (at most 1.25) | 4. Distances per search, times `INSERT` (at most 1.1) | 5. Files | Verdict |
+|---|---|---|---|---|---|---|
+| 1M generated | 332.6 (bound 111.5) (fails) | 0.1001 (fails) | 0.567 | 0.711 | `status=OK`, unreached 0, bad 0 | not passed |
+| DBpedia 100k | 203.6 (bound 68.2) (fails) | 0.0737 (fails) | 0.561 | 0.768 | `status=OK`, unreached 0, bad 0 | not passed |
+
+Mean layer-0 degree at each checkpoint (0 is the base build):
+
+| Shape | Merge | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | 20.81 | 20.81 | 20.82 | 20.82 | 20.81 | 20.81 | 20.81 | 20.81 | 20.82 | 20.81 | 20.80 |
+| 1M generated | `INSERT` | 20.81 | 26.82 | 26.87 | 26.59 | 26.43 | 26.36 | 26.32 | 26.31 | 26.31 | 26.31 | 26.31 |
+| 1M generated | `INSERT`, length-keeping repair | 20.81 | 19.44 | 18.35 | 17.50 | 16.81 | 16.27 | 15.83 | 15.49 | 15.21 | 14.99 | 14.81 |
+| DBpedia 100k | `REBUILD` | 24.72 | 24.73 | 24.74 | 24.74 | 24.73 | 24.74 | 24.71 | 24.72 | 24.73 | 24.72 | 24.73 |
+| DBpedia 100k | `INSERT` | 24.72 | 28.64 | 28.68 | 28.65 | 28.63 | 28.61 | 28.61 | 28.60 | 28.59 | 28.59 | 28.59 |
+| DBpedia 100k | `INSERT`, length-keeping repair | 24.73 | 23.17 | 21.94 | 20.92 | 20.10 | 19.46 | 18.95 | 18.55 | 18.22 | 17.97 | 17.74 |
+
+What the repair of the tombstones did on layer 0 over the 10 merges:
+
+| Shape | Merge | Lists rewritten, 10 merges | Live entries before, per list | Candidates per list | Entries kept per list | Rows the orphan pass linked | Length before the merge, per list |
+|---|---|---|---|---|---|---|---|
+| 1M generated | `INSERT` | 7,836,259 | 23.06 | 128.02 | 31.86 | 1,146 | - |
+| 1M generated | `INSERT`, length-keeping repair | 7,559,641 | 16.37 | 66.95 | 17.49 | 2,820 | 17.49 |
+| DBpedia 100k | `INSERT` | 793,611 | 24.03 | 134.40 | 31.98 | 1 | - |
+| DBpedia 100k | `INSERT`, length-keeping repair | 783,046 | 19.19 | 84.98 | 20.52 | 2 | 20.52 |
+
+What was observed: the lists the repair rewrote ended at their length from before the merge unless they had fewer candidates, yet the mean degree fell at every merge and stayed below that of `REBUILD`, and the self searches lost more rows than with either control. The controls repeat S29 (mean degree within 0.0019, merge work within 0.06%). With S29 this ends the repair screens of #283: today's repair raises the degree, and both repairs that hold it down lower it below that of a build and lose more rows.

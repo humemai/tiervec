@@ -1,0 +1,821 @@
+CMERGE-RESULT format=1 harness=ai.humem.tiervec.CompactorMerges
+RUN started=2026-11-30T20:47:26.947082646Z host=github-runner
+COMMIT sha=c2a2bb7ab1768dde086d294ebce3eb67d1722751
+CPU model="AMD EPYC 7763 64-Core Processor" availableProcessors=4
+JDK version=25.0.5.1 vendor=Eclipse Adoptium runtime=25.0.5.1+2-LTS
+JVM maxHeapMiB=8192
+PARAMS arm=tier-rebuild base=100000 churn-pct=20 clusters=64 data=target/cm/pool dim=128 ef=10 ef-more=20,100 efc=100 generations=10 host-label=github-runner jv-alpha=1.2 jv-overflow=1.2 jvector-label=io.github.jbellis:jvector:4.1.0-rc.1 k=10 latent=16 m=16 noise=0.3 out=target/cm/out/release.tier-rebuild.c20.txt queries=1000 repo=. seed=42 self-queries=10000 self-sample=1000 threads=2 work=target/cm/work
+DATA rows=300000 base=100000 addPerGeneration=20000 queries=1000 dim=768 rowsCrc=97d1547d queriesCrc=8a7c4eed source=pool poolCount=500006 poolSha256=562be8ef374c65426b78ac63d0615cf344dafe5d8b0d53f14291061329394184 poolSource=Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M poolRevision=4a9731217921bc476a0f03544f11f22ae4903fa5 poolShards=13
+CONFIG Config[tailLimit=100000000, tailAgeMs=0, smallLimit=1000, maxSegments=1000, mergeFan=4, deadFraction=0.3, mergeRatePerSec=0, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=100, efSearch=10, alpha=1.0, sq8=false, seed=42], buildThreads=2, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BASE rows=100000 buildFull=402542319 buildSubEq=0 buildCodes=0 buildSeconds=77.783
+ABOUT library=tiervec mode=REBUILD
+INDEG g=0 from=0 rows=100000 mean=24.724 hist=0,0,0,7,21,29,73,145,291,399,623,900,1245,1835,2727,4252,7168,6475,6037,5577,5119,4518,4432,3981,3738,3405,3176,2920,2635,2575,2340,2154,1984,1810,1622,1472,1376,1329,1150,1112,980,922,772,702,623,550,561,501,408,372,320,306,306,259,218,208,167,155,136,114,93,81,91,62,52,389
+SELFHIST g=0 from=0 rows=10000 mean=24.715 hist=0,0,0,0,3,1,10,21,27,39,68,85,126,175,275,427,672,625,634,582,506,427,456,404,352,356,331,284,279,262,253,228,203,177,173,138,133,137,114,100,99,79,91,63,66,61,57,49,46,39,17,26,33,21,17,16,20,11,13,9,9,7,6,5,6,51
+SELFLOST g=0 id=58903 from=0 indeg=33 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=20523 from=0 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=5748 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=82168 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=80573 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=62953 from=0 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=46447 from=0 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=40658 from=0 indeg=17 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=11443 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=57285 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=24869 from=0 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=20992 from=0 indeg=36 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=16039 from=0 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=83205 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=96686 from=0 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=36993 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=65865 from=0 indeg=21 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=20513 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=76018 from=0 indeg=26 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=10281 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=22099 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=7920 from=0 indeg=39 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=53051 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=39764 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=24829 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=24571 from=0 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=74586 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=76519 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=85390 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=31421 from=0 indeg=28 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=6023 from=0 indeg=31 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=44894 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=84169 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=91572 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=19687 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=67636 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=72452 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=99786 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=25982 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=82890 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=4350 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=71432 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=96365 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=22196 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=91195 from=0 indeg=16 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=38448 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=8612 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=95169 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=93181 from=0 indeg=7 level=1 ef20=1 ef100=1
+SELFLOST g=0 id=9590 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=41706 from=0 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=12539 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=82534 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=45167 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=26123 from=0 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=63504 from=0 indeg=33 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=35897 from=0 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=25232 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=22756 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=60153 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=96318 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=80305 from=0 indeg=19 level=0 ef20=0 ef100=1
+SELFLOST g=0 id=30071 from=0 indeg=21 level=1 ef20=1 ef100=1
+SELFLOST g=0 id=41345 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=45237 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=11341 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=0 id=47851 from=0 indeg=14 level=0 ef20=1 ef100=1
+GEN g=0 deleted=0 added=0 live=100000 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.78460 recallMin=0.00 below09=487 selfSample=1000 selfMiss=5 searchFullPerQuery=384.7 bad=0 recallEf20=0.88720 recallMinEf20=0.00 below09Ef20=279 recallEf100=0.97930 recallMinEf100=0.40 below09Ef100=41 selfQueries=10000 selfLost=67 selfTies=0
+REPAIR g=1 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=1 from=0 rows=80000 mean=26.482 hist=0,0,0,3,8,14,51,95,143,239,368,544,782,1120,1627,2542,4136,3981,3811,3879,3722,3544,3457,3326,3266,3043,2942,2776,2621,2406,2312,2094,1955,1848,1639,1476,1443,1289,1121,1019,1017,842,781,694,652,530,552,517,453,355,373,306,271,234,214,190,186,122,135,118,111,82,73,82,75,393
+SELFHIST g=1 from=0 rows=8012 mean=26.381 hist=0,0,0,0,1,2,4,12,15,32,45,59,72,110,173,269,416,400,397,362,330,350,354,345,355,310,257,299,253,253,226,207,212,193,176,155,147,121,110,96,92,65,77,56,72,59,56,38,40,38,45,31,24,27,10,15,19,13,14,9,12,10,8,10,11,43
+INDEG g=1 from=1 rows=20000 mean=17.710 hist=0,0,0,2,6,18,30,69,105,160,219,377,508,715,1019,1814,2860,2592,2182,1722,1431,1128,872,633,478,334,238,155,107,92,50,41,16,11,5,7,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=1 from=1 rows=1988 mean=17.817 hist=0,0,0,0,1,1,4,8,15,16,30,32,48,63,93,161,279,266,229,167,149,109,79,65,50,46,26,16,10,6,3,7,3,2,1,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=1 id=119500 from=1 indeg=17 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=100576 from=1 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=51846 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=106850 from=1 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=59649 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=51393 from=0 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=17887 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=100772 from=1 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=63332 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=117615 from=1 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=75550 from=0 indeg=38 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=56055 from=0 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=50849 from=0 indeg=21 level=1 ef20=1 ef100=1
+SELFLOST g=1 id=10432 from=0 indeg=31 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=78982 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=97 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=42304 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=113228 from=1 indeg=16 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=22935 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=7869 from=0 indeg=42 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=42767 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=41500 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=86520 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=43679 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=97861 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=24578 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=70450 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=69949 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=103086 from=1 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=53342 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=70177 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=19101 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=85972 from=0 indeg=4 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=30397 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=1735 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=20555 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=28826 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=34127 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=35260 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=18854 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=101238 from=1 indeg=10 level=1 ef20=1 ef100=1
+SELFLOST g=1 id=104801 from=1 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=53783 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=24923 from=0 indeg=34 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=172 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=51310 from=0 indeg=19 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=103355 from=1 indeg=8 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=89265 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=98493 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=30686 from=0 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=65587 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=11565 from=0 indeg=15 level=0 ef20=0 ef100=1
+SELFLOST g=1 id=18479 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=81560 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=7660 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=31989 from=0 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=13132 from=0 indeg=31 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=15968 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=79673 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=79825 from=0 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=84688 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=22833 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=1 id=35904 from=0 indeg=17 level=0 ef20=1 ef100=1
+GEN g=1 deleted=20000 added=20000 live=100000 sealFull=71082890 sealSubEq=0 sealCodes=0 sealSeconds=11.033 sealBytes=0 mergeFull=402657750 mergeSubEq=0 mergeCodes=0 mergeSeconds=76.853 persistFull=0 persistSeconds=0.667 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320511888 ioWriteBytes=320548864 ioWchar=320512036 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.77950 recallMin=0.00 below09=500 selfSample=1000 selfMiss=4 searchFullPerQuery=380.4 bad=0 recallEf20=0.88140 recallMinEf20=0.00 below09Ef20=289 recallEf100=0.97740 recallMinEf100=0.40 below09Ef100=39 selfQueries=10000 selfLost=63 selfTies=0
+REPAIR g=2 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=2 from=0 rows=63961 mean=26.956 hist=0,0,0,0,8,19,44,81,133,205,332,487,659,959,1336,2221,3449,3298,3124,2957,2859,2677,2522,2395,2252,2120,2060,2019,1906,1773,1717,1600,1545,1446,1364,1277,1185,1097,1022,1004,871,775,728,663,651,593,478,415,419,356,335,270,268,242,234,171,159,148,117,111,111,89,72,71,65,397
+SELFHIST g=2 from=0 rows=6380 mean=26.871 hist=0,0,0,0,0,3,6,13,15,20,29,59,55,97,161,240,348,344,312,275,278,274,226,243,212,211,202,199,200,166,166,173,138,130,150,130,115,100,107,104,89,74,60,67,62,52,48,47,49,44,31,27,36,23,23,23,13,13,10,8,14,12,6,6,3,39
+INDEG g=2 from=1 rows=16039 mean=24.781 hist=0,0,0,0,1,0,8,13,21,41,56,81,126,191,252,326,468,585,653,751,886,974,977,1026,994,905,856,860,725,637,576,558,406,350,340,247,202,177,156,109,109,73,68,39,51,30,30,23,27,9,9,9,9,4,1,3,2,1,0,1,3,0,1,1,0,2
+SELFHIST g=2 from=1 rows=1611 mean=24.477 hist=0,0,0,0,0,0,1,1,2,3,11,10,13,19,32,37,43,67,70,80,108,96,94,86,93,98,88,70,77,68,64,49,36,44,18,19,20,18,14,13,8,5,8,4,4,2,4,2,5,0,2,2,0,0,0,0,2,1,0,0,0,0,0,0,0,0
+INDEG g=2 from=2 rows=20000 mean=17.622 hist=0,0,1,1,5,16,26,51,111,149,259,366,445,709,1069,1813,3165,2510,2166,1779,1425,1077,850,618,445,314,204,144,105,66,36,22,25,7,9,3,2,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=2 from=2 rows=2009 mean=17.713 hist=0,0,0,0,2,1,4,5,9,9,33,35,46,71,108,182,304,245,208,183,146,120,80,73,36,34,28,20,7,6,4,3,5,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=2 id=74673 from=0 indeg=6 level=0 ef20=0 ef100=1
+SELFLOST g=2 id=38627 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=85404 from=0 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=73562 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=36044 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=25381 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=124721 from=2 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=104431 from=1 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=26907 from=0 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=131271 from=2 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=128200 from=2 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=21394 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=89943 from=0 indeg=39 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=103555 from=1 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=120978 from=2 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=74987 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=84407 from=0 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=81379 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=107484 from=1 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=103252 from=1 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=111059 from=1 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=30435 from=0 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=27306 from=0 indeg=16 level=0 ef20=0 ef100=1
+SELFLOST g=2 id=50800 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=48866 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=111052 from=1 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=85988 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=113368 from=1 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=81096 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=37590 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=133029 from=2 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=46620 from=0 indeg=25 level=0 ef20=0 ef100=1
+SELFLOST g=2 id=94064 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=124770 from=2 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=23662 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=63184 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=89850 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=103144 from=1 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=56406 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=130088 from=2 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=48815 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=131110 from=2 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=55556 from=0 indeg=20 level=0 ef20=0 ef100=1
+SELFLOST g=2 id=10602 from=0 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=10427 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=85774 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=96153 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=34836 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=101078 from=1 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=80132 from=0 indeg=31 level=1 ef20=1 ef100=1
+SELFLOST g=2 id=56358 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=55104 from=0 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=2 id=67898 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=5390 from=0 indeg=38 level=0 ef20=1 ef100=1
+SELFLOST g=2 id=40891 from=0 indeg=18 level=0 ef20=1 ef100=1
+GEN g=2 deleted=20000 added=20000 live=100000 sealFull=71628648 sealSubEq=0 sealCodes=0 sealSeconds=10.073 sealBytes=0 mergeFull=403010579 mergeSubEq=0 mergeCodes=0 mergeSeconds=74.581 persistFull=0 persistSeconds=0.620 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320516020 ioWriteBytes=320565248 ioWchar=320516168 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.78990 recallMin=0.00 below09=480 selfSample=1000 selfMiss=3 searchFullPerQuery=385.6 bad=0 recallEf20=0.88350 recallMinEf20=0.00 below09Ef20=284 recallEf100=0.98040 recallMinEf100=0.50 below09Ef100=38 selfQueries=10000 selfLost=55 selfTies=0
+REPAIR g=3 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=3 from=0 rows=51161 mean=25.051 hist=0,0,1,2,7,19,43,72,126,189,331,437,636,985,1359,2199,3675,3246,2915,2708,2537,2394,2163,2031,1855,1718,1603,1485,1421,1296,1159,1069,994,964,892,784,726,719,591,594,549,456,399,369,356,324,298,271,250,227,181,159,185,134,129,110,102,77,67,78,55,58,57,34,32,259
+SELFHIST g=3 from=0 rows=5109 mean=25.013 hist=0,0,0,0,2,1,6,9,14,19,45,43,61,89,146,225,354,324,289,264,272,252,210,221,197,156,160,140,134,132,103,98,94,94,84,78,71,68,59,64,46,39,42,37,36,35,31,33,28,27,23,18,20,13,11,11,8,9,3,10,6,7,3,2,4,29
+INDEG g=3 from=1 rows=12792 mean=34.200 hist=0,0,0,1,1,0,3,0,5,5,11,19,34,42,52,71,108,129,175,199,210,247,306,330,370,390,417,496,469,505,527,499,521,477,473,429,470,425,400,390,324,326,321,279,233,208,187,194,199,160,123,128,111,113,86,82,59,66,37,47,42,36,33,33,17,142
+SELFHIST g=3 from=1 rows=1301 mean=34.304 hist=0,0,0,1,0,0,1,0,0,0,3,3,2,8,4,11,12,12,17,18,19,19,33,26,36,36,38,59,42,42,58,54,70,46,55,38,48,50,41,42,32,26,27,22,30,21,19,22,23,15,10,11,14,17,7,5,6,9,3,7,4,4,4,4,0,15
+INDEG g=3 from=2 rows=16047 mean=24.932 hist=0,0,0,0,1,2,5,8,18,20,48,82,121,162,222,332,412,558,694,812,846,993,990,1051,966,955,933,840,735,621,585,478,427,324,300,268,221,186,151,126,94,100,64,57,49,35,23,19,23,18,14,12,8,10,11,2,2,3,1,2,0,2,0,1,0,4
+SELFHIST g=3 from=2 rows=1595 mean=24.608 hist=0,0,0,0,1,0,1,1,3,2,2,7,12,17,30,35,47,63,68,73,84,99,102,101,94,105,87,85,74,65,55,44,48,28,29,26,17,19,14,16,9,6,3,8,2,3,3,3,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+INDEG g=3 from=3 rows=20000 mean=17.717 hist=0,0,0,0,5,19,40,56,117,141,234,373,473,703,1064,1780,2894,2628,2141,1730,1444,1111,873,668,466,332,226,148,106,77,43,42,27,14,9,7,3,1,2,0,1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=3 from=3 rows=1995 mean=17.784 hist=0,0,0,0,0,2,3,6,8,17,17,48,46,59,112,176,280,254,215,179,148,124,82,71,43,30,26,11,9,11,8,4,2,2,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=3 id=158410 from=3 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=71806 from=0 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=147941 from=3 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=91488 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=69131 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=157593 from=3 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=125719 from=2 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=156255 from=3 indeg=15 level=1 ef20=0 ef100=1
+SELFLOST g=3 id=142120 from=3 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=17978 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=139473 from=2 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=42255 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=63296 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=114650 from=1 indeg=6 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=77378 from=0 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=7250 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=87330 from=0 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=146446 from=3 indeg=15 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=140114 from=3 indeg=18 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=94594 from=0 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=123586 from=2 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=42190 from=0 indeg=27 level=1 ef20=1 ef100=1
+SELFLOST g=3 id=143169 from=3 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=30791 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=122030 from=2 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=128431 from=2 indeg=6 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=128199 from=2 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=156396 from=3 indeg=17 level=1 ef20=1 ef100=1
+SELFLOST g=3 id=33739 from=0 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=119827 from=1 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=32188 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=1183 from=0 indeg=42 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=10712 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=75318 from=0 indeg=6 level=1 ef20=1 ef100=1
+SELFLOST g=3 id=158100 from=3 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=56744 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=140234 from=3 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=120107 from=2 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=25161 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=133927 from=2 indeg=21 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=56917 from=0 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=134350 from=2 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=50633 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=40492 from=0 indeg=24 level=1 ef20=1 ef100=1
+SELFLOST g=3 id=145428 from=3 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=25648 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=152359 from=3 indeg=5 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=121682 from=2 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=69448 from=0 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=73417 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=141278 from=3 indeg=15 level=1 ef20=1 ef100=1
+SELFLOST g=3 id=110041 from=1 indeg=3 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=120003 from=2 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=53467 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=14347 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=153104 from=3 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=106148 from=1 indeg=46 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=158101 from=3 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=88270 from=0 indeg=9 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=99016 from=0 indeg=39 level=0 ef20=1 ef100=1
+SELFLOST g=3 id=123121 from=2 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=115641 from=1 indeg=33 level=0 ef20=0 ef100=1
+SELFLOST g=3 id=5940 from=0 indeg=27 level=0 ef20=1 ef100=1
+GEN g=3 deleted=20000 added=20000 live=100000 sealFull=71702511 sealSubEq=0 sealCodes=0 sealSeconds=10.941 sealBytes=0 mergeFull=403841213 mergeSubEq=0 mergeCodes=0 mergeSeconds=75.741 persistFull=0 persistSeconds=0.662 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320512044 ioWriteBytes=320561152 ioWchar=320512192 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.79580 recallMin=0.00 below09=464 selfSample=1000 selfMiss=5 searchFullPerQuery=382.7 bad=0 recallEf20=0.88750 recallMinEf20=0.00 below09Ef20=275 recallEf100=0.98150 recallMinEf100=0.40 below09Ef100=29 selfQueries=10000 selfLost=63 selfTies=0
+REPAIR g=4 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=4 from=0 rows=40814 mean=26.736 hist=0,0,0,2,2,9,8,45,49,129,159,252,355,519,700,995,1260,1635,1998,2132,2251,2127,2107,1995,1748,1687,1578,1435,1410,1348,1211,1051,986,897,811,760,707,620,581,516,491,447,408,386,319,305,261,225,221,177,182,148,142,135,108,85,100,76,71,49,57,35,51,36,30,194
+SELFHIST g=4 from=0 rows=4062 mean=26.906 hist=0,0,0,0,0,1,2,3,4,11,23,21,42,51,76,104,120,159,200,195,246,187,225,192,159,164,148,138,127,135,141,94,86,103,86,70,58,70,55,56,45,52,48,42,37,29,23,29,23,26,24,19,19,10,10,10,10,7,3,7,5,3,5,6,1,17
+INDEG g=4 from=1 rows=10240 mean=18.450 hist=0,0,1,0,4,11,34,41,70,113,137,222,285,394,641,1244,2221,1535,1037,587,344,169,82,56,29,22,16,21,21,29,29,34,38,32,23,36,38,30,42,36,48,34,36,35,32,37,27,25,26,16,21,14,19,21,18,13,14,9,4,10,4,10,2,3,6,52
+SELFHIST g=4 from=1 rows=1024 mean=18.259 hist=0,0,0,0,0,0,3,6,7,14,8,26,33,49,59,111,235,154,100,57,34,17,9,6,4,1,2,3,2,2,3,0,4,3,4,8,1,5,3,1,2,5,6,2,7,2,1,3,1,2,2,1,1,1,1,2,2,1,0,0,0,1,1,0,0,6
+INDEG g=4 from=2 rows=12850 mean=34.152 hist=0,0,1,0,0,0,1,1,1,4,7,17,32,32,51,68,102,138,175,176,216,266,312,380,373,406,447,494,504,525,490,492,491,487,463,455,450,405,414,379,362,303,305,282,261,242,198,201,169,147,113,123,99,105,72,87,69,46,52,41,35,31,34,21,18,179
+SELFHIST g=4 from=2 rows=1288 mean=34.523 hist=0,0,1,0,0,0,0,1,0,0,0,1,2,1,7,8,5,6,13,17,25,27,31,37,37,37,34,47,44,50,54,49,52,62,50,51,48,31,47,33,38,38,30,36,26,23,28,22,20,14,11,14,12,8,5,6,6,6,6,5,3,1,2,4,1,15
+INDEG g=4 from=3 rows=16096 mean=24.850 hist=0,0,0,0,1,0,5,9,19,33,58,95,115,178,247,336,449,539,713,784,875,918,1001,1035,1049,908,887,809,738,658,548,497,454,383,326,261,203,192,136,100,101,86,58,64,43,40,25,18,23,13,12,14,10,9,5,4,3,2,1,0,0,2,2,0,0,2
+SELFHIST g=4 from=3 rows=1612 mean=24.709 hist=0,0,0,0,0,0,0,3,5,7,5,10,20,16,24,34,48,51,65,80,100,94,87,108,116,80,81,76,78,51,61,47,45,44,26,21,19,19,20,14,14,9,9,5,6,4,2,1,1,0,3,2,0,0,0,1,0,0,0,0,0,0,0,0,0,0
+INDEG g=4 from=4 rows=20000 mean=17.688 hist=0,0,0,1,7,19,37,52,108,190,236,378,482,698,1027,1746,2967,2523,2200,1752,1453,1115,917,625,457,318,220,166,117,67,34,27,28,5,12,6,4,1,1,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=4 from=4 rows=2014 mean=17.709 hist=0,0,0,0,0,2,2,7,10,17,25,36,45,73,106,178,281,266,230,170,142,116,89,64,58,35,25,16,9,3,4,1,1,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=4 id=172536 from=4 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=139434 from=2 indeg=37 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=97734 from=0 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=102925 from=1 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=73024 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=114791 from=1 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=45033 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=22190 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=155835 from=3 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=167097 from=4 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=178944 from=4 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=83667 from=0 indeg=16 level=1 ef20=1 ef100=1
+SELFLOST g=4 id=43373 from=0 indeg=33 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=98017 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=74936 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=105705 from=1 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=32945 from=0 indeg=36 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=13468 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=150572 from=3 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=147583 from=3 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=151342 from=3 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=176373 from=4 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=115835 from=1 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=74181 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=12485 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=59198 from=0 indeg=28 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=71996 from=0 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=171231 from=4 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=28099 from=0 indeg=25 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=149183 from=3 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=140335 from=3 indeg=14 level=1 ef20=1 ef100=1
+SELFLOST g=4 id=11565 from=0 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=178591 from=4 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=28675 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=130058 from=2 indeg=37 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=163489 from=4 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=134653 from=2 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=20523 from=0 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=83393 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=156730 from=3 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=31643 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=146220 from=3 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=86987 from=0 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=57556 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=96728 from=0 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=158331 from=3 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=140724 from=3 indeg=40 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=71003 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=128140 from=2 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=121103 from=2 indeg=34 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=131627 from=2 indeg=2 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=166405 from=4 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=160205 from=4 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=152433 from=3 indeg=22 level=1 ef20=1 ef100=1
+SELFLOST g=4 id=103195 from=1 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=51281 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=99434 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=12539 from=0 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=82558 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=4 id=119774 from=1 indeg=32 level=0 ef20=0 ef100=1
+SELFLOST g=4 id=137595 from=2 indeg=33 level=0 ef20=1 ef100=1
+GEN g=4 deleted=20000 added=20000 live=100000 sealFull=71479559 sealSubEq=0 sealCodes=0 sealSeconds=10.135 sealBytes=0 mergeFull=402887812 mergeSubEq=0 mergeCodes=0 mergeSeconds=71.791 persistFull=0 persistSeconds=0.639 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320511944 ioWriteBytes=320548864 ioWchar=320512092 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.79320 recallMin=0.00 below09=475 selfSample=1000 selfMiss=9 searchFullPerQuery=379.8 bad=0 recallEf20=0.88590 recallMinEf20=0.00 below09Ef20=279 recallEf100=0.98250 recallMinEf100=0.60 below09Ef100=28 selfQueries=10000 selfLost=61 selfTies=0
+REPAIR g=5 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=5 from=0 rows=32601 mean=28.753 hist=0,0,0,0,2,0,7,15,32,48,89,122,194,275,363,515,651,855,1055,1134,1355,1439,1485,1535,1511,1520,1444,1430,1345,1337,1130,1136,963,890,852,783,667,629,589,572,455,448,422,341,324,299,264,241,219,179,157,158,155,112,95,99,94,64,62,41,50,58,41,38,29,187
+SELFHIST g=5 from=0 rows=3255 mean=28.654 hist=0,0,0,0,0,0,1,1,4,7,16,15,20,28,36,46,74,87,117,109,137,146,148,159,158,148,141,145,132,137,112,104,98,86,81,66,58,68,54,45,36,46,35,39,34,24,27,19,30,24,12,19,16,13,14,6,5,5,7,6,11,8,3,5,2,25
+INDEG g=5 from=1 rows=8162 mean=18.753 hist=0,0,0,0,2,6,11,13,38,49,78,117,163,223,331,468,629,790,874,942,865,736,587,430,287,190,115,83,51,34,13,15,8,12,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=5 from=1 rows=846 mean=18.517 hist=0,0,0,0,0,0,2,5,2,5,12,15,21,25,40,37,52,86,103,100,94,79,51,42,27,20,14,7,4,1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=5 from=2 rows=10318 mean=18.549 hist=0,0,0,1,2,7,16,38,67,117,142,238,284,407,695,1198,2175,1558,998,637,367,186,75,60,37,25,21,29,20,20,37,34,33,37,43,37,34,26,32,39,34,37,38,40,29,30,27,16,21,27,19,22,17,23,15,19,12,14,9,13,16,14,5,8,5,36
+SELFHIST g=5 from=2 rows=1066 mean=19.317 hist=0,0,0,0,0,2,1,5,4,9,8,24,33,37,61,122,223,147,115,65,39,19,9,5,5,3,0,10,3,4,4,4,7,5,6,1,4,3,3,6,3,7,5,10,2,2,3,0,3,3,1,1,3,2,0,4,2,1,1,2,3,3,2,2,1,4
+INDEG g=5 from=3 rows=12898 mean=34.256 hist=0,0,0,0,0,0,2,2,2,4,8,14,25,39,46,82,88,106,162,191,229,238,286,403,377,416,431,482,482,542,464,564,485,492,484,505,430,442,377,371,345,354,293,267,268,218,204,188,169,171,141,117,101,88,76,67,78,63,50,61,33,36,26,26,28,159
+SELFHIST g=5 from=3 rows=1299 mean=33.967 hist=0,0,0,0,0,0,0,0,1,0,1,1,0,5,7,9,9,10,10,21,23,28,30,54,34,45,45,57,40,48,50,56,44,51,67,58,37,41,35,37,30,35,33,21,23,19,20,20,15,17,8,11,18,5,7,8,10,5,4,6,2,2,2,2,3,19
+INDEG g=5 from=4 rows=16021 mean=24.801 hist=0,0,0,0,1,2,4,12,11,42,61,92,116,162,265,358,445,526,715,779,918,912,1026,1004,938,912,853,829,743,683,602,485,445,363,300,243,223,197,132,112,101,87,63,41,38,44,33,17,24,13,11,6,4,3,5,4,2,1,6,1,1,1,1,2,0,1
+SELFHIST g=5 from=4 rows=1547 mean=24.542 hist=0,0,0,0,0,0,0,1,1,3,11,10,13,13,27,36,48,50,75,83,72,94,115,106,81,81,74,83,77,60,52,43,53,29,34,25,17,14,15,5,6,12,3,4,2,6,3,2,2,0,3,1,0,1,0,0,0,0,0,0,0,0,0,1,0,0
+INDEG g=5 from=5 rows=20000 mean=17.652 hist=0,0,0,2,9,12,28,59,124,148,250,320,500,704,1085,1728,3126,2525,2090,1780,1475,1147,815,665,462,297,206,157,112,61,44,29,15,12,7,2,1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=5 from=5 rows=1987 mean=17.526 hist=0,0,0,1,0,1,5,5,11,17,30,32,48,74,121,179,304,245,217,167,139,119,72,68,45,30,21,15,6,6,3,2,1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=5 id=170244 from=4 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=50689 from=0 indeg=34 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=37174 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=75560 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=11608 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=60167 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=30258 from=0 indeg=31 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=81168 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=160447 from=4 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=83792 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=110002 from=1 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=140051 from=3 indeg=34 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=193686 from=5 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=117091 from=1 indeg=6 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=138829 from=2 indeg=42 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=192394 from=5 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=112715 from=1 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=81657 from=0 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=115312 from=1 indeg=11 level=1 ef20=1 ef100=1
+SELFLOST g=5 id=41979 from=0 indeg=34 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=104923 from=1 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=174792 from=4 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=197430 from=5 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=59161 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=183249 from=5 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=157296 from=3 indeg=38 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=196560 from=5 indeg=13 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=148095 from=3 indeg=19 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=170392 from=4 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=28829 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=158891 from=3 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=132757 from=2 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=190190 from=5 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=83416 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=107365 from=1 indeg=19 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=87109 from=0 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=164324 from=4 indeg=41 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=63885 from=0 indeg=38 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=113689 from=1 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=106507 from=1 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=116966 from=1 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=107759 from=1 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=173632 from=4 indeg=29 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=172157 from=4 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=162244 from=4 indeg=20 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=146657 from=3 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=47448 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=188349 from=5 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=145928 from=3 indeg=35 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=12381 from=0 indeg=46 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=148379 from=3 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=27114 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=74904 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=156997 from=3 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=156512 from=3 indeg=21 level=0 ef20=0 ef100=1
+SELFLOST g=5 id=166001 from=4 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=106830 from=1 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=168208 from=4 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=55104 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=191876 from=5 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=198861 from=5 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=162692 from=4 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=5 id=108157 from=1 indeg=10 level=0 ef20=1 ef100=1
+GEN g=5 deleted=20000 added=20000 live=100000 sealFull=71136364 sealSubEq=0 sealCodes=0 sealSeconds=9.747 sealBytes=0 mergeFull=403073622 mergeSubEq=0 mergeCodes=0 mergeSeconds=73.266 persistFull=0 persistSeconds=0.646 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320515932 ioWriteBytes=320552960 ioWchar=320516080 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.78800 recallMin=0.00 below09=478 selfSample=1000 selfMiss=9 searchFullPerQuery=378.6 bad=0 recallEf20=0.89230 recallMinEf20=0.00 below09Ef20=276 recallEf100=0.98350 recallMinEf100=0.60 below09Ef100=23 selfQueries=10000 selfLost=63 selfTies=0
+REPAIR g=6 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=6 from=0 rows=26136 mean=30.485 hist=0,0,0,0,1,1,3,8,11,35,57,69,118,159,241,299,403,519,594,697,798,865,998,1066,1132,1177,1155,1149,1046,1109,1002,1032,902,856,825,754,681,631,577,548,474,432,364,366,303,268,261,252,211,206,200,152,147,123,96,101,86,80,71,71,45,42,29,30,31,177
+SELFHIST g=6 from=0 rows=2582 mean=30.510 hist=0,0,0,0,0,0,0,2,0,2,6,3,9,24,20,35,48,50,67,58,73,76,87,103,109,125,104,115,102,120,98,87,91,89,89,85,88,52,58,51,52,42,32,42,27,35,25,26,22,21,19,16,16,6,9,13,7,7,6,5,2,4,3,1,3,15
+INDEG g=6 from=1 rows=6495 mean=21.367 hist=0,0,0,0,0,6,3,12,15,26,37,46,79,115,167,197,286,329,459,506,545,574,556,513,447,353,324,236,166,139,101,83,49,34,29,15,13,8,9,12,3,2,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=6 from=1 rows=630 mean=21.417 hist=0,0,0,0,0,3,0,1,0,3,3,6,4,12,15,19,32,35,45,36,56,50,63,50,40,36,32,26,15,10,7,13,6,2,3,1,1,2,2,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=6 from=2 rows=8264 mean=18.556 hist=0,0,0,0,1,9,10,10,37,56,86,108,155,215,341,464,710,921,978,973,833,698,556,387,267,159,115,72,35,34,11,5,10,5,1,0,0,1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=6 from=2 rows=809 mean=18.756 hist=0,0,0,0,0,1,0,1,5,3,5,7,22,11,21,52,75,108,85,87,77,77,52,37,34,18,14,5,5,4,1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=6 from=3 rows=10293 mean=18.695 hist=0,0,0,0,4,11,27,49,79,119,156,219,303,418,684,1274,2230,1472,958,558,316,133,87,42,25,23,26,30,30,25,35,35,46,42,30,39,50,48,38,42,41,35,34,35,34,30,27,32,24,27,22,26,24,15,17,13,14,14,16,9,12,16,5,11,6,51
+SELFHIST g=6 from=3 rows=982 mean=18.520 hist=0,0,0,0,0,1,2,1,6,8,10,16,29,44,63,114,237,155,93,58,27,12,3,4,3,1,5,0,3,2,3,1,3,5,3,4,7,2,3,1,4,2,6,5,2,3,4,1,4,2,0,3,1,0,1,1,1,0,1,2,2,1,0,2,1,4
+INDEG g=6 from=4 rows=12838 mean=34.187 hist=0,0,0,0,0,0,0,0,4,6,17,17,28,34,62,57,112,127,136,176,247,297,315,365,421,416,407,496,479,450,499,487,487,450,473,430,463,438,397,385,366,341,327,280,273,198,206,193,171,143,141,128,120,97,92,73,69,43,57,39,39,27,30,33,20,154
+SELFHIST g=6 from=4 rows=1344 mean=33.929 hist=0,0,0,0,0,0,0,0,0,1,2,1,2,1,8,9,18,13,17,24,30,30,35,46,43,35,41,55,46,40,45,60,46,45,59,47,41,60,39,36,26,34,27,25,32,27,23,32,15,9,16,12,9,9,8,12,13,4,3,3,5,3,4,1,2,15
+INDEG g=6 from=5 rows=15974 mean=24.853 hist=0,0,0,0,1,1,6,8,17,33,55,80,126,200,249,343,448,541,678,740,776,1009,1015,1002,1003,912,873,869,726,647,561,511,419,392,286,269,218,197,145,122,95,67,63,57,45,33,23,19,21,17,10,12,9,8,2,5,0,2,1,1,1,2,1,1,0,1
+SELFHIST g=6 from=5 rows=1625 mean=24.863 hist=0,0,0,0,0,1,0,3,4,1,2,9,14,20,32,34,48,61,82,64,75,96,105,121,94,85,63,84,72,64,58,47,56,36,36,34,22,24,17,12,9,6,5,4,4,2,5,2,2,4,2,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=6 from=6 rows=20000 mean=17.704 hist=0,0,0,2,5,15,33,70,103,180,254,356,487,695,1008,1793,2919,2611,2097,1800,1386,1109,904,646,468,353,236,163,110,78,39,27,21,15,6,3,5,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=6 from=6 rows=2028 mean=17.592 hist=0,0,0,0,1,3,5,5,8,21,27,41,54,67,112,171,293,276,223,184,147,108,71,62,43,46,17,12,14,4,3,3,1,2,2,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=6 id=199778 from=5 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=660 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=186654 from=5 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=193192 from=5 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=173140 from=4 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=213230 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=24653 from=0 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=119352 from=1 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=198751 from=5 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=106569 from=1 indeg=26 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=170013 from=4 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=205661 from=6 indeg=9 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=120476 from=2 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=157588 from=3 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=123293 from=2 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=137389 from=2 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=179464 from=4 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=135378 from=2 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=154015 from=3 indeg=12 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=73331 from=0 indeg=10 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=100229 from=1 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=181617 from=5 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=159960 from=3 indeg=33 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=218308 from=6 indeg=11 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=214327 from=6 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=186836 from=5 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=94433 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=134676 from=2 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=129095 from=2 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=210305 from=6 indeg=22 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=192424 from=5 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=22772 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=51459 from=0 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=140861 from=3 indeg=6 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=202446 from=6 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=207975 from=6 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=63750 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=159019 from=3 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=167242 from=4 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=176909 from=4 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=215199 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=115539 from=1 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=210535 from=6 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=48660 from=0 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=120036 from=2 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=83417 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=111352 from=1 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=99370 from=0 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=12539 from=0 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=87277 from=0 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=191955 from=5 indeg=24 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=39364 from=0 indeg=21 level=0 ef20=0 ef100=1
+SELFLOST g=6 id=122575 from=2 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=6 id=62268 from=0 indeg=34 level=0 ef20=1 ef100=1
+GEN g=6 deleted=20000 added=20000 live=100000 sealFull=71352826 sealSubEq=0 sealCodes=0 sealSeconds=11.000 sealBytes=0 mergeFull=402884374 mergeSubEq=0 mergeCodes=0 mergeSeconds=78.105 persistFull=0 persistSeconds=0.647 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320503396 ioWriteBytes=320540672 ioWchar=320503544 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.79450 recallMin=0.00 below09=476 selfSample=1000 selfMiss=2 searchFullPerQuery=379.4 bad=0 recallEf20=0.89440 recallMinEf20=0.00 below09Ef20=266 recallEf100=0.98460 recallMinEf100=0.50 below09Ef100=19 selfQueries=10000 selfLost=54 selfTies=0
+REPAIR g=7 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=7 from=0 rows=20983 mean=32.054 hist=0,0,0,0,0,1,3,8,4,17,26,41,62,104,146,178,219,300,372,433,508,587,669,762,772,854,844,851,874,831,859,846,843,770,702,644,666,579,551,521,477,447,375,345,311,294,261,219,215,193,176,132,127,110,96,95,73,74,64,63,58,39,33,40,28,191
+SELFHIST g=7 from=0 rows=2142 mean=32.323 hist=0,0,0,0,0,0,1,3,1,0,3,2,7,9,13,11,25,34,43,41,50,47,64,79,76,86,83,87,79,90,93,101,78,90,75,57,65,63,52,62,51,49,34,35,28,34,32,25,20,19,6,18,14,11,10,8,6,6,10,9,7,4,5,5,2,24
+INDEG g=7 from=1 rows=5217 mean=23.957 hist=0,0,0,0,1,0,3,2,6,20,23,25,41,67,93,114,162,196,217,287,294,337,315,358,325,344,324,281,249,215,186,162,128,101,68,64,52,39,25,19,10,12,10,9,12,5,8,2,1,0,0,2,1,1,0,0,0,0,0,1,0,0,0,0,0,0
+SELFHIST g=7 from=1 rows=541 mean=24.235 hist=0,0,0,0,1,0,0,1,0,2,3,2,5,9,10,10,14,22,21,25,27,30,37,47,29,25,40,29,26,26,18,15,9,11,12,6,7,3,5,1,3,3,2,0,1,2,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=7 from=2 rows=6560 mean=21.388 hist=0,0,0,0,2,4,3,5,9,19,35,59,74,118,147,240,295,350,454,497,556,590,547,489,450,381,290,236,217,141,87,82,52,28,49,16,14,9,4,2,2,3,1,0,0,0,0,0,1,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=7 from=2 rows=627 mean=21.325 hist=0,0,0,0,0,1,0,1,1,2,3,6,3,14,14,22,26,35,41,54,55,61,51,50,27,40,28,31,16,11,9,11,4,2,4,2,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=7 from=3 rows=8230 mean=18.682 hist=0,0,0,0,1,3,11,15,26,60,78,100,178,211,323,483,645,869,974,918,893,702,539,374,319,188,143,68,26,37,17,15,5,2,2,1,3,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=7 from=3 rows=833 mean=18.838 hist=0,0,0,0,0,0,0,2,2,5,5,8,20,29,33,41,55,112,88,74,95,68,64,48,24,20,16,9,5,7,2,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=7 from=4 rows=10260 mean=18.882 hist=0,0,0,0,8,9,20,54,74,116,154,219,327,392,627,1198,2142,1488,978,605,335,172,91,47,25,25,27,35,38,29,26,34,43,47,34,39,50,44,44,51,38,38,35,38,37,32,42,28,28,34,19,23,14,22,14,18,14,16,21,16,11,7,5,13,2,48
+SELFHIST g=7 from=4 rows=1007 mean=18.314 hist=0,0,0,0,0,0,4,5,11,9,11,20,22,42,61,145,230,155,85,59,27,12,11,6,1,2,0,2,2,1,4,3,3,2,4,6,5,3,3,5,4,2,0,2,1,2,2,2,5,2,1,1,2,1,4,0,1,2,2,1,2,0,1,2,0,4
+INDEG g=7 from=5 rows=12755 mean=34.255 hist=0,0,0,0,0,0,0,1,4,8,9,16,22,33,49,83,102,138,151,184,244,262,296,328,373,398,455,459,484,478,485,528,455,487,440,465,463,451,442,389,346,318,296,298,231,215,214,159,173,171,135,139,97,98,69,84,65,59,44,51,40,35,29,33,21,153
+SELFHIST g=7 from=5 rows=1268 mean=34.479 hist=0,0,0,0,0,0,0,1,0,1,1,1,3,5,4,12,6,12,11,18,22,22,25,34,36,39,42,51,53,47,55,54,40,64,39,43,39,48,48,33,26,17,30,28,22,27,21,20,22,15,17,16,19,15,9,10,7,5,5,6,4,2,2,1,2,11
+INDEG g=7 from=6 rows=15995 mean=24.838 hist=0,0,0,0,0,1,4,7,15,33,69,90,113,193,250,326,417,588,702,743,878,968,1005,1038,994,949,843,774,725,628,558,484,456,362,290,288,214,192,151,120,91,84,81,56,42,36,28,19,15,14,19,10,5,5,6,3,1,4,3,0,0,1,0,0,0,4
+SELFHIST g=7 from=6 rows=1591 mean=24.598 hist=0,0,0,0,0,1,0,2,1,2,8,13,5,24,21,27,38,79,75,75,100,98,113,87,105,97,72,73,70,46,59,53,45,28,31,27,16,14,16,15,10,13,9,6,4,1,3,2,0,0,5,0,1,0,0,0,0,1,0,0,0,0,0,0,0,0
+INDEG g=7 from=7 rows=20000 mean=17.611 hist=0,0,0,1,3,17,30,68,111,174,238,344,524,710,1003,1877,3065,2524,2200,1752,1471,1061,792,639,409,306,208,169,101,81,45,28,19,11,7,4,4,2,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=7 from=7 rows=1991 mean=17.703 hist=0,0,0,0,1,1,3,8,10,13,24,41,48,84,86,161,297,259,233,173,148,108,76,68,40,34,29,16,9,8,5,2,3,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=7 id=236396 from=7 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=167282 from=4 indeg=12 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=204575 from=6 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=175209 from=4 indeg=9 level=1 ef20=1 ef100=1
+SELFLOST g=7 id=156279 from=3 indeg=17 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=222530 from=7 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=148610 from=3 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=187681 from=5 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=178750 from=4 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=228093 from=7 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=158105 from=3 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=27061 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=132873 from=2 indeg=18 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=230786 from=7 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=219742 from=6 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=31979 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=170040 from=4 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=169075 from=4 indeg=10 level=1 ef20=1 ef100=1
+SELFLOST g=7 id=25247 from=0 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=228195 from=7 indeg=17 level=1 ef20=0 ef100=1
+SELFLOST g=7 id=206815 from=6 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=56917 from=0 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=209337 from=6 indeg=16 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=164778 from=4 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=188824 from=5 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=137960 from=2 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=14102 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=114742 from=1 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=178382 from=4 indeg=47 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=28095 from=0 indeg=39 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=82267 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=185110 from=5 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=237479 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=43124 from=0 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=184402 from=5 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=134466 from=2 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=230957 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=200348 from=6 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=47876 from=0 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=235451 from=7 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=109478 from=1 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=80924 from=0 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=160398 from=4 indeg=15 level=1 ef20=1 ef100=1
+SELFLOST g=7 id=215826 from=6 indeg=30 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=9028 from=0 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=18453 from=0 indeg=57 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=176605 from=4 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=101397 from=1 indeg=40 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=49406 from=0 indeg=37 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=153237 from=3 indeg=11 level=0 ef20=0 ef100=1
+SELFLOST g=7 id=213402 from=6 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=232275 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=201589 from=6 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=167037 from=4 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=65513 from=0 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=7 id=186429 from=5 indeg=16 level=0 ef20=0 ef100=1
+GEN g=7 deleted=20000 added=20000 live=100000 sealFull=71309304 sealSubEq=0 sealCodes=0 sealSeconds=10.698 sealBytes=0 mergeFull=403086002 mergeSubEq=0 mergeCodes=0 mergeSeconds=77.650 persistFull=0 persistSeconds=0.637 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320508056 ioWriteBytes=320544768 ioWchar=320508204 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.78620 recallMin=0.00 below09=491 selfSample=1000 selfMiss=4 searchFullPerQuery=384.3 bad=0 recallEf20=0.88930 recallMinEf20=0.00 below09Ef20=268 recallEf100=0.98100 recallMinEf100=0.50 below09Ef100=35 selfQueries=10000 selfLost=56 selfTies=0
+REPAIR g=8 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=8 from=0 rows=16660 mean=33.721 hist=0,0,0,0,0,0,1,3,5,12,12,25,43,52,96,107,136,178,227,280,332,404,430,442,529,578,595,616,640,661,655,668,628,664,548,567,596,532,505,453,402,439,356,358,295,282,239,211,204,180,173,137,136,124,129,96,75,73,64,68,51,41,34,32,29,212
+SELFHIST g=8 from=0 rows=1666 mean=33.715 hist=0,0,0,0,0,0,0,1,1,4,0,3,4,5,9,8,13,21,28,24,36,32,40,43,49,48,70,62,61,67,92,61,65,61,50,56,60,60,44,39,44,44,36,29,27,25,19,31,23,15,27,22,16,15,7,7,6,7,8,7,4,4,2,1,4,19
+INDEG g=8 from=1 rows=4190 mean=26.450 hist=0,0,0,0,0,0,1,2,4,6,10,24,25,25,51,60,93,115,131,159,182,187,206,238,257,215,237,210,239,199,193,174,145,146,131,82,71,74,52,43,33,32,31,18,16,19,11,6,5,8,7,1,1,7,2,0,1,1,0,2,1,0,1,0,0,0
+SELFHIST g=8 from=1 rows=414 mean=26.145 hist=0,0,0,0,0,0,0,1,0,0,1,4,3,2,5,8,8,12,15,14,21,17,16,21,23,18,35,25,18,20,21,17,17,14,15,5,7,5,7,4,3,2,3,1,1,1,0,2,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=8 from=2 rows=5231 mean=23.877 hist=0,0,0,0,1,0,3,3,7,10,14,30,55,67,90,125,167,210,212,273,296,336,355,368,349,308,318,266,237,218,169,141,123,134,91,60,50,40,23,20,12,10,14,6,7,2,3,2,1,2,0,0,1,0,2,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=8 from=2 rows=551 mean=24.129 hist=0,0,0,0,0,0,0,2,0,1,0,5,8,4,7,4,18,22,24,28,31,37,37,37,38,40,28,35,25,21,18,13,13,14,11,6,9,3,3,3,0,1,1,2,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=8 from=3 rows=6642 mean=21.324 hist=0,0,0,0,0,0,5,8,10,25,43,54,76,120,167,216,270,423,466,532,567,579,502,499,426,410,327,247,171,141,111,68,51,38,21,24,13,6,9,4,3,1,4,0,2,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=8 from=3 rows=622 mean=21.291 hist=0,0,0,0,0,0,0,0,1,3,3,8,5,11,17,21,21,35,45,56,68,56,51,36,35,39,32,21,11,10,11,9,4,1,1,2,3,1,0,1,1,0,1,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=8 from=4 rows=8248 mean=18.442 hist=0,0,0,0,4,3,10,14,32,68,92,113,165,261,323,485,687,901,984,952,870,703,551,381,241,177,81,69,31,21,11,9,5,2,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=8 from=4 rows=814 mean=18.322 hist=0,0,0,0,0,0,1,2,4,9,7,12,19,31,39,55,66,86,90,94,83,61,47,40,24,16,8,7,4,3,2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=8 from=5 rows=10220 mean=18.613 hist=0,0,0,2,5,17,23,38,57,114,151,242,293,413,649,1352,2303,1468,909,522,278,132,73,45,27,35,29,19,26,34,31,43,44,38,36,31,36,40,46,36,31,46,35,36,32,27,24,26,30,32,18,31,32,13,20,21,11,15,9,12,11,5,8,10,3,45
+SELFHIST g=8 from=5 rows=1064 mean=18.466 hist=0,0,0,1,3,0,2,2,5,8,8,22,39,45,59,143,247,133,103,65,38,13,4,10,4,6,5,0,5,1,2,4,7,3,2,1,2,9,3,6,5,5,6,6,2,0,1,5,3,6,1,1,0,0,1,5,0,0,1,2,0,0,0,0,0,4
+INDEG g=8 from=6 rows=12798 mean=34.110 hist=0,0,0,0,0,0,1,2,2,6,5,19,30,36,54,79,85,104,163,198,220,270,302,384,391,392,481,500,478,469,513,507,568,455,469,464,426,393,401,397,355,334,259,260,252,221,194,203,175,138,129,121,107,108,89,59,69,55,45,59,39,33,31,25,26,148
+SELFHIST g=8 from=6 rows=1274 mean=34.143 hist=0,0,0,0,0,0,1,0,1,2,0,1,3,2,5,3,3,6,11,22,26,19,33,46,37,44,61,53,53,45,66,45,52,39,48,41,40,39,42,35,30,35,22,22,28,18,25,25,17,18,9,14,9,10,12,5,8,3,4,6,2,3,2,1,2,20
+INDEG g=8 from=7 rows=16011 mean=24.879 hist=0,0,0,0,1,1,4,4,14,23,58,73,122,172,239,319,445,578,679,790,878,949,995,992,961,984,918,787,737,720,560,513,426,359,282,241,219,176,136,136,107,71,59,58,46,32,38,13,15,12,12,12,10,8,4,7,0,3,2,4,3,2,2,0,0,0
+SELFHIST g=8 from=7 rows=1618 mean=25.001 hist=0,0,0,0,1,0,0,0,2,3,7,4,20,11,30,26,51,51,67,70,79,112,94,99,97,100,88,87,87,67,52,45,39,44,35,23,16,23,13,18,11,9,11,6,6,2,4,3,0,0,1,0,1,1,0,0,0,0,0,0,0,2,0,0,0,0
+INDEG g=8 from=8 rows=20000 mean=17.807 hist=0,0,2,1,4,14,38,60,99,178,242,365,480,688,994,1750,2658,2546,2228,1846,1500,1165,873,701,480,337,249,162,107,89,56,36,15,18,4,6,5,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=8 from=8 rows=1977 mean=17.999 hist=0,0,0,0,1,1,1,6,6,11,20,31,49,73,95,158,270,258,231,167,157,108,80,91,38,34,33,18,10,13,4,4,4,3,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=8 id=207568 from=6 indeg=23 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=222831 from=7 indeg=27 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=251936 from=8 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=240826 from=8 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=257884 from=8 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=223975 from=7 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=242486 from=8 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=183596 from=5 indeg=13 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=108203 from=1 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=234559 from=7 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=256680 from=8 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=134125 from=2 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=80336 from=0 indeg=34 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=253963 from=8 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=223862 from=7 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=119504 from=1 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=55896 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=101881 from=1 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=104074 from=1 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=238906 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=134532 from=2 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=5792 from=0 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=124987 from=2 indeg=15 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=184135 from=5 indeg=7 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=202889 from=6 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=235807 from=7 indeg=13 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=132525 from=2 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=160610 from=4 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=250595 from=8 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=193638 from=5 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=233604 from=7 indeg=18 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=200440 from=6 indeg=26 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=248362 from=8 indeg=9 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=140387 from=3 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=200449 from=6 indeg=49 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=9716 from=0 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=221790 from=7 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=171638 from=4 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=140552 from=3 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=165561 from=4 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=240694 from=8 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=216025 from=6 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=237298 from=7 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=14622 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=244172 from=8 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=8 id=143106 from=3 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=203995 from=6 indeg=37 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=188931 from=5 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=223203 from=7 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=53232 from=0 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=196686 from=5 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=142211 from=3 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=120259 from=2 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=131681 from=2 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=8 id=244078 from=8 indeg=8 level=0 ef20=1 ef100=1
+GEN g=8 deleted=20000 added=20000 live=100000 sealFull=71383385 sealSubEq=0 sealCodes=0 sealSeconds=7.412 sealBytes=0 mergeFull=403196486 mergeSubEq=0 mergeCodes=0 mergeSeconds=62.991 persistFull=0 persistSeconds=0.607 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320511528 ioWriteBytes=320548864 ioWchar=320511676 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.78630 recallMin=0.00 below09=485 selfSample=1000 selfMiss=3 searchFullPerQuery=384.7 bad=0 recallEf20=0.88540 recallMinEf20=0.00 below09Ef20=287 recallEf100=0.98120 recallMinEf100=0.50 below09Ef100=32 selfQueries=10000 selfLost=55 selfTies=0
+REPAIR g=9 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=9 from=0 rows=13342 mean=34.907 hist=0,0,0,0,0,0,2,4,4,4,13,9,17,33,57,76,87,125,160,187,240,261,341,329,371,408,419,465,477,479,477,523,473,504,488,476,455,430,424,410,336,377,335,302,301,243,229,232,201,160,165,152,127,95,103,92,73,80,69,51,47,43,40,30,21,210
+SELFHIST g=9 from=0 rows=1296 mean=34.485 hist=0,0,0,0,0,0,0,0,0,0,1,0,0,3,5,8,10,12,19,20,27,28,34,34,35,31,41,50,59,42,53,53,42,45,47,53,41,44,44,50,22,31,27,32,32,18,19,19,20,15,19,12,16,8,11,6,7,10,9,3,5,3,4,4,4,9
+INDEG g=9 from=1 rows=3355 mean=28.804 hist=0,0,0,0,0,0,0,1,4,5,4,16,8,19,28,37,58,62,83,91,96,115,130,115,168,171,149,187,177,178,178,142,146,149,117,85,84,74,78,63,53,45,48,29,28,15,22,17,11,9,12,10,5,6,3,5,1,3,1,5,2,1,0,1,1,4
+SELFHIST g=9 from=1 rows=301 mean=29.419 hist=0,0,0,0,0,0,0,0,1,0,2,0,1,0,3,4,4,6,6,9,8,9,11,7,14,23,11,16,11,15,14,12,11,14,12,9,7,11,7,8,7,4,5,3,4,2,1,2,0,1,0,2,0,0,0,1,0,0,0,2,0,0,0,0,0,1
+INDEG g=9 from=2 rows=4190 mean=26.374 hist=0,0,0,0,1,1,1,4,4,1,11,17,32,42,50,67,103,106,132,173,163,188,213,210,246,230,240,231,213,221,185,181,131,115,95,105,94,73,56,43,38,49,25,20,17,17,16,3,5,3,4,6,2,3,2,0,1,1,0,0,0,0,0,0,0,0
+SELFHIST g=9 from=2 rows=395 mean=26.914 hist=0,0,0,0,0,0,0,0,0,0,2,3,2,3,7,3,6,15,10,13,23,12,23,12,24,15,18,25,16,20,20,18,17,13,9,11,16,10,5,5,2,2,4,3,1,3,2,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=9 from=3 rows=5314 mean=24.008 hist=0,0,0,0,1,0,1,4,6,9,20,32,44,76,89,123,141,204,233,281,307,346,331,337,321,359,331,292,271,213,196,167,105,98,95,66,51,38,29,20,20,18,4,9,5,7,5,2,1,0,4,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=9 from=3 rows=578 mean=23.732 hist=0,0,0,0,1,0,0,1,0,0,3,7,5,10,8,8,13,21,25,34,36,36,38,47,27,46,43,31,29,18,30,10,14,7,5,4,2,5,2,3,2,4,0,0,0,0,1,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=9 from=4 rows=6566 mean=21.436 hist=0,0,0,1,0,1,6,8,17,22,40,50,85,95,148,228,311,363,421,549,520,524,579,504,433,360,328,249,171,158,122,70,71,47,23,18,16,7,13,2,4,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=9 from=4 rows=686 mean=21.372 hist=0,0,0,0,0,1,1,0,0,4,1,3,9,7,11,23,37,40,49,60,60,61,62,56,43,37,39,12,15,13,12,10,3,6,4,4,1,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=9 from=5 rows=8145 mean=18.685 hist=0,0,1,0,2,3,6,16,33,39,75,113,166,235,334,437,642,823,986,969,846,694,542,394,289,190,106,83,52,31,14,12,3,3,3,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=9 from=5 rows=844 mean=18.748 hist=0,0,0,0,0,0,1,2,1,8,8,9,12,25,37,41,60,84,111,105,88,81,56,32,31,17,11,11,4,5,1,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=9 from=6 rows=10214 mean=18.724 hist=0,0,0,0,1,11,28,46,61,103,149,212,310,374,635,1154,2063,1553,1105,633,327,205,104,52,22,30,28,25,21,34,36,31,31,34,49,43,42,41,33,33,42,27,37,30,25,35,27,30,16,18,28,27,17,18,17,25,7,15,10,14,14,6,8,9,9,44
+SELFHIST g=9 from=6 rows=1034 mean=19.063 hist=0,0,0,0,0,0,2,6,4,11,14,20,23,33,72,115,201,169,111,61,36,19,10,10,4,3,5,1,2,4,3,1,4,3,3,5,4,3,5,3,2,4,3,4,2,4,5,4,3,1,2,3,4,2,1,7,2,1,1,0,1,0,1,2,1,4
+INDEG g=9 from=7 rows=12883 mean=34.180 hist=0,0,0,0,0,0,0,0,5,7,11,14,21,42,57,81,104,140,163,194,222,285,317,338,337,403,467,499,469,469,502,526,504,472,466,490,482,404,393,370,348,344,330,284,237,226,198,198,181,131,120,120,105,96,75,83,67,66,66,34,48,33,36,28,18,157
+SELFHIST g=9 from=7 rows=1289 mean=34.676 hist=0,0,0,0,0,0,0,0,1,0,3,0,0,7,9,15,10,12,8,16,17,29,32,36,30,42,48,41,44,60,50,54,54,47,46,42,34,35,36,30,42,28,31,34,27,23,24,21,16,18,12,12,14,11,11,5,8,11,14,2,7,3,4,6,3,14
+INDEG g=9 from=8 rows=15991 mean=24.720 hist=0,0,0,0,2,4,5,11,19,33,53,81,141,186,241,338,474,582,700,762,883,953,1011,975,931,925,964,824,710,639,551,500,421,376,311,258,210,171,134,111,111,90,55,58,39,36,30,13,11,10,10,9,6,7,4,4,1,0,3,2,1,0,0,0,0,1
+SELFHIST g=9 from=8 rows=1562 mean=25.167 hist=0,0,0,0,0,0,0,0,2,0,6,6,21,13,22,35,40,55,65,78,83,82,96,93,97,79,86,78,80,70,40,58,31,39,34,36,37,18,14,13,11,10,4,7,6,5,3,2,0,0,1,3,1,0,0,1,0,0,0,0,1,0,0,0,0,0
+INDEG g=9 from=9 rows=20000 mean=17.597 hist=0,0,0,1,8,19,36,49,102,181,273,359,495,679,1029,1858,3032,2591,2151,1770,1485,1062,840,596,429,314,221,146,99,70,34,30,9,11,9,3,3,1,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=9 from=9 rows=2015 mean=17.657 hist=0,0,0,1,1,1,3,3,7,20,24,43,53,57,115,159,298,282,234,185,134,100,80,71,42,37,22,16,9,6,3,6,0,2,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=9 id=152633 from=3 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=264169 from=9 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=169956 from=4 indeg=12 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=259008 from=8 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=125699 from=2 indeg=22 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=211396 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=208929 from=6 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=204916 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=125490 from=2 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=267587 from=9 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=228474 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=203560 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=36412 from=0 indeg=26 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=165927 from=4 indeg=16 level=1 ef20=1 ef100=1
+SELFLOST g=9 id=263043 from=9 indeg=13 level=1 ef20=1 ef100=1
+SELFLOST g=9 id=203192 from=6 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=182008 from=5 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=274264 from=9 indeg=8 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=41122 from=0 indeg=22 level=1 ef20=1 ef100=1
+SELFLOST g=9 id=278029 from=9 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=275965 from=9 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=262765 from=9 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=240078 from=8 indeg=45 level=1 ef20=1 ef100=1
+SELFLOST g=9 id=180227 from=5 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=100900 from=1 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=122174 from=2 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=176841 from=4 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=152080 from=3 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=269922 from=9 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=256718 from=8 indeg=14 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=165779 from=4 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=261562 from=9 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=141125 from=3 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=256166 from=8 indeg=13 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=259798 from=8 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=9647 from=0 indeg=39 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=71433 from=0 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=258280 from=8 indeg=24 level=1 ef20=1 ef100=1
+SELFLOST g=9 id=149734 from=3 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=214698 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=204683 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=248040 from=8 indeg=22 level=1 ef20=0 ef100=1
+SELFLOST g=9 id=261259 from=9 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=157643 from=3 indeg=15 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=262324 from=9 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=230527 from=7 indeg=51 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=167827 from=4 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=125933 from=2 indeg=13 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=234333 from=7 indeg=22 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=253344 from=8 indeg=12 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=274449 from=9 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=279976 from=9 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=268394 from=9 indeg=11 level=0 ef20=0 ef100=1
+SELFLOST g=9 id=227502 from=7 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=9 id=276977 from=9 indeg=17 level=0 ef20=1 ef100=1
+GEN g=9 deleted=20000 added=20000 live=100000 sealFull=70860364 sealSubEq=0 sealCodes=0 sealSeconds=7.033 sealBytes=0 mergeFull=404124809 mergeSubEq=0 mergeCodes=0 mergeSeconds=59.643 persistFull=0 persistSeconds=0.634 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320512404 ioWriteBytes=320544768 ioWchar=320512552 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.79010 recallMin=0.00 below09=485 selfSample=1000 selfMiss=5 searchFullPerQuery=377.6 bad=0 recallEf20=0.88980 recallMinEf20=0.00 below09Ef20=264 recallEf100=0.97920 recallMinEf100=0.40 below09Ef100=42 selfQueries=10000 selfLost=55 selfTies=0
+REPAIR g=10 lists=0 before=0 dead=0 candidates=0 kept=0 orphans=0 target=0
+INDEG g=10 from=0 rows=10657 mean=35.858 hist=0,0,0,0,0,0,0,1,4,2,7,7,16,27,40,48,69,79,98,132,143,187,196,268,278,289,333,356,342,387,394,369,379,406,365,386,376,353,358,300,288,322,280,299,244,228,210,201,153,145,150,132,111,118,98,86,64,71,61,63,36,31,28,26,29,188
+SELFHIST g=10 from=0 rows=1054 mean=35.731 hist=0,0,0,0,0,0,0,0,1,0,0,0,3,5,1,3,9,9,12,7,13,20,18,30,26,32,33,31,32,40,47,39,33,33,36,37,37,29,42,30,35,30,31,27,22,22,23,18,16,24,13,17,13,15,2,8,8,7,3,6,4,4,3,1,1,13
+INDEG g=10 from=1 rows=2658 mean=30.553 hist=0,0,0,0,0,0,0,1,1,5,3,6,16,19,22,34,25,36,46,52,73,65,85,106,112,119,106,121,128,121,93,104,111,126,92,96,105,87,58,57,64,68,42,34,31,30,24,16,14,17,14,19,8,5,5,5,6,3,0,3,4,4,1,2,0,8
+SELFHIST g=10 from=1 rows=284 mean=30.887 hist=0,0,0,0,0,0,0,1,0,0,0,2,2,2,2,1,6,3,3,7,9,4,11,8,14,10,10,14,14,11,14,9,10,9,13,12,10,8,5,10,7,8,9,3,1,3,4,1,1,1,1,3,1,1,0,2,2,0,0,0,1,0,0,0,0,1
+INDEG g=10 from=2 rows=3353 mean=28.532 hist=0,0,0,0,0,0,1,2,3,1,5,8,13,27,30,41,49,63,75,87,131,132,130,155,158,142,168,159,169,169,170,164,137,140,124,107,89,59,71,56,52,39,45,31,33,20,12,19,14,9,4,10,8,3,2,2,1,5,3,1,0,1,1,1,0,2
+SELFHIST g=10 from=2 rows=331 mean=29.139 hist=0,0,0,0,0,0,0,0,0,0,0,1,1,3,1,7,5,5,4,10,9,8,16,19,10,17,22,12,18,15,22,14,12,12,8,12,6,4,12,5,10,6,5,4,4,1,2,1,1,1,0,2,1,0,0,0,0,1,1,0,0,0,0,0,0,1
+INDEG g=10 from=3 rows=4246 mean=26.345 hist=0,0,0,0,0,0,0,1,3,2,9,12,23,45,54,74,98,120,112,136,186,199,217,243,279,255,274,221,222,204,157,144,139,153,109,91,90,60,62,61,44,27,27,17,10,11,19,11,4,7,4,2,1,1,3,0,0,0,0,2,1,0,0,0,0,0
+SELFHIST g=10 from=3 rows=412 mean=26.777 hist=0,0,0,0,0,0,0,1,0,1,0,1,2,1,5,3,7,16,7,16,16,17,19,25,25,18,26,23,26,23,19,19,14,14,11,10,9,9,7,7,5,3,2,0,0,2,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=10 from=4 rows=5279 mean=23.852 hist=0,0,0,0,0,2,3,1,1,9,20,31,58,67,95,124,162,214,243,280,271,330,356,351,357,339,302,260,272,227,200,131,136,105,73,49,65,33,33,12,20,12,12,5,4,5,3,1,3,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=10 from=4 rows=497 mean=24.000 hist=0,0,0,0,0,0,0,0,0,2,1,4,4,8,6,9,12,26,31,26,29,29,22,30,35,30,26,22,26,34,15,15,11,9,8,5,9,2,3,1,1,3,0,0,1,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=10 from=5 rows=6523 mean=21.338 hist=0,0,0,1,2,0,3,6,11,17,27,55,84,113,171,213,278,393,464,534,521,568,550,501,445,327,315,258,180,133,93,85,52,39,25,19,13,5,6,5,3,2,3,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=10 from=5 rows=680 mean=21.396 hist=0,0,0,0,0,0,1,0,0,3,2,7,9,12,17,26,30,41,42,52,58,68,45,49,43,42,31,28,25,13,11,6,4,3,2,6,0,0,0,3,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=10 from=6 rows=8170 mean=18.519 hist=0,0,0,0,1,3,10,23,41,40,85,101,163,229,344,494,669,871,981,964,857,723,484,382,264,168,112,68,40,22,14,7,5,1,2,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=10 from=6 rows=807 mean=18.514 hist=0,0,0,0,0,0,2,6,4,3,8,6,14,19,37,43,68,92,97,94,84,75,54,31,31,17,9,8,3,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+INDEG g=10 from=7 rows=10377 mean=18.824 hist=0,0,0,1,7,9,27,47,82,90,154,226,304,428,658,1264,2264,1544,932,521,328,153,84,49,31,27,15,27,28,36,39,43,37,45,41,46,43,52,43,33,23,49,39,28,40,28,37,33,24,32,28,29,22,24,19,15,20,11,11,8,12,11,6,5,9,56
+SELFHIST g=10 from=7 rows=999 mean=19.016 hist=0,0,0,0,1,1,4,3,2,8,19,23,30,48,58,114,200,166,89,45,34,15,11,5,2,3,3,2,2,2,7,4,4,5,5,2,7,8,5,0,2,5,3,4,3,2,5,3,2,3,2,6,2,4,3,0,3,1,0,0,0,2,1,0,1,5
+INDEG g=10 from=8 rows=12744 mean=34.222 hist=0,0,0,0,0,1,1,3,1,7,6,18,25,34,42,80,105,112,149,182,223,284,317,354,367,415,461,477,489,491,472,501,488,475,490,472,442,427,364,366,342,328,315,241,262,236,197,183,181,157,137,139,111,114,70,55,57,72,54,36,40,42,32,31,21,150
+SELFHIST g=10 from=8 rows=1262 mean=33.925 hist=0,0,0,0,0,1,0,0,0,0,2,2,4,2,3,8,11,17,14,15,28,30,29,38,29,38,46,34,56,56,41,55,43,47,59,57,32,39,49,32,42,30,27,22,28,24,13,19,15,18,17,15,11,8,7,3,9,11,3,0,4,1,3,4,2,9
+INDEG g=10 from=9 rows=15993 mean=24.966 hist=0,0,0,0,0,1,6,9,13,42,43,84,117,170,244,332,418,559,667,796,860,954,981,979,926,936,880,831,766,665,587,517,433,371,321,260,210,198,152,120,96,103,67,63,56,37,20,19,18,13,9,11,3,6,3,3,1,6,1,3,1,2,1,1,0,2
+SELFHIST g=10 from=9 rows=1638 mean=25.109 hist=0,0,0,0,0,0,2,0,0,4,4,10,9,17,25,36,33,65,53,74,85,97,97,116,106,105,95,91,74,62,54,44,53,40,31,25,21,28,10,12,12,11,6,4,5,8,2,4,0,2,0,1,0,2,0,0,0,1,0,2,0,0,0,0,0,0
+INDEG g=10 from=10 rows=20000 mean=17.732 hist=0,0,1,0,3,18,35,56,111,184,244,348,505,719,1024,1712,2905,2533,2161,1751,1454,1175,873,639,492,315,256,178,95,75,51,33,24,14,6,5,2,1,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFHIST g=10 from=10 rows=2036 mean=17.702 hist=0,0,0,0,0,1,1,6,17,18,31,48,52,67,102,186,281,252,198,191,140,140,96,53,47,25,32,19,10,7,4,4,4,1,0,2,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SELFLOST g=10 id=299636 from=10 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=282563 from=10 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=264612 from=9 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=194561 from=5 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=125898 from=2 indeg=30 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=45153 from=0 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=203426 from=6 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=59846 from=0 indeg=32 level=1 ef20=1 ef100=1
+SELFLOST g=10 id=291357 from=10 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=282438 from=10 indeg=19 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=266415 from=9 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=152930 from=3 indeg=20 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=244423 from=8 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=251265 from=8 indeg=15 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=209740 from=6 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=10679 from=0 indeg=30 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=146184 from=3 indeg=24 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=270634 from=9 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=174708 from=4 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=293427 from=10 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=255963 from=8 indeg=26 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=277128 from=9 indeg=20 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=233089 from=7 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=221817 from=7 indeg=12 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=294501 from=10 indeg=9 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=256818 from=8 indeg=29 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=247459 from=8 indeg=27 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=249539 from=8 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=260581 from=9 indeg=28 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=212217 from=6 indeg=18 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=109104 from=1 indeg=47 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=259066 from=8 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=289239 from=10 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=214139 from=6 indeg=14 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=155031 from=3 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=100837 from=1 indeg=13 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=297248 from=10 indeg=10 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=284758 from=10 indeg=16 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=290750 from=10 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=272682 from=9 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=202443 from=6 indeg=21 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=232344 from=7 indeg=15 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=229176 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=219606 from=6 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=260324 from=9 indeg=32 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=117063 from=1 indeg=29 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=295644 from=10 indeg=21 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=258205 from=8 indeg=27 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=119442 from=1 indeg=24 level=1 ef20=1 ef100=1
+SELFLOST g=10 id=151275 from=3 indeg=25 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=250468 from=8 indeg=12 level=1 ef20=1 ef100=1
+SELFLOST g=10 id=286620 from=10 indeg=11 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=189294 from=5 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=291066 from=10 indeg=19 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=290747 from=10 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=230133 from=7 indeg=16 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=228920 from=7 indeg=9 level=0 ef20=0 ef100=1
+SELFLOST g=10 id=272748 from=9 indeg=17 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=272509 from=9 indeg=22 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=275471 from=9 indeg=23 level=0 ef20=1 ef100=1
+SELFLOST g=10 id=244629 from=8 indeg=21 level=0 ef20=1 ef100=1
+GEN g=10 deleted=20000 added=20000 live=100000 sealFull=71081026 sealSubEq=0 sealCodes=0 sealSeconds=7.931 sealBytes=0 mergeFull=403398649 mergeSubEq=0 mergeCodes=0 mergeSeconds=63.654 persistFull=0 persistSeconds=0.631 rowsWritten=100000 rowsBuilt=100000 rowsRelinked=-1 outBytes=320511676 ioWriteBytes=320548864 ioWchar=320511826 graphLive=100000 deletedLeft=0 missing=0 unreached=0 recall=0.79660 recallMin=0.00 below09=471 selfSample=1000 selfMiss=6 searchFullPerQuery=377.7 bad=0 recallEf20=0.88950 recallMinEf20=0.00 below09Ef20=271 recallEf100=0.98200 recallMinEf100=0.50 below09Ef100=31 selfQueries=10000 selfLost=61 selfTies=0
+ABOUT-END library=tiervec mode=REBUILD
+MEMORY end rssPeakMB=3914
+SUMMARY status=OK failures=0 wallSeconds=1248.7
+END

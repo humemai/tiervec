@@ -4,6 +4,7 @@ These are records of studies I ran for tiervec: plans written before the runs, t
 
 | Folder | Issue | What is in it |
 |---|---|---|
+| [`71-rust-pilot/`](71-rust-pilot) | [#71](https://github.com/humemai/tiervec/issues/71) | The plan of the speed and memory comparison of the Rust read path, which has not run, and [a survey](71-rust-pilot/ECOSYSTEM.md) of what a Rust tiervec would compete with, reuse, or serve, with the scripts that make its tables. |
 | [`106-real-embeddings/`](106-real-embeddings) | [#106](https://github.com/humemai/tiervec/issues/106) | The plan, the run script, the data preparation script, and the reader script of the recall study on real embeddings. The result files are in [`results/106/real/`](../results/106/real). |
 | [`117-jvector-int8/`](117-jvector-int8) | [#117](https://github.com/humemai/tiervec/issues/117) | The plan, the benchmark harness, the scripts, and the result files of jvector INT8 against FP32 on jvector 4.1.0-rc.1, with the native and the Panama vectorization provider. |
 

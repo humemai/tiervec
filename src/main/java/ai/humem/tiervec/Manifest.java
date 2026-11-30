@@ -228,6 +228,34 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
         return Files.isDirectory(dir) && !generations(dir).isEmpty();
     }
 
+    /**
+     * True when the manifest file of the highest generation in {@code dir}, valid or not, holds exactly {@code bytes}; false when it does not,
+     * when there is none, when it cannot be read, and for null. A temporary manifest does not count.
+     */
+    static boolean isNewest(Path dir, byte[] bytes) {
+        if (bytes == null) return false;
+        try {
+            List<Long> gens = generations(dir);
+            if (gens.isEmpty()) return false;
+            Path p = dir.resolve(manifestName(gens.get(0)));
+            return Files.size(p) == bytes.length && Arrays.equals(Files.readAllBytes(p), bytes);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** the bytes of the manifest file of {@code m} in {@code dir}, or null when it cannot be read or does not decode to {@code m} */
+    static byte[] bytesOf(Path dir, Manifest m) {
+        try {
+            Path p = dir.resolve(manifestName(m.generation()));
+            if (Files.size(p) > MAX_MANIFEST) return null;
+            byte[] raw = Files.readAllBytes(p);
+            return decode(raw).equals(m) ? raw : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private static List<Long> generations(Path dir) throws IOException {
         List<Long> out = new ArrayList<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {

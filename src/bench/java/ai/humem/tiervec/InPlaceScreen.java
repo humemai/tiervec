@@ -154,6 +154,8 @@ final class InPlaceScreen {
             } else {
                 live = new GraphIndex(DIM, Metric.COSINE);
                 live.inPlaceDelete = name.equals("graph-a10-ipd");
+                // no scan-first plan, as on the commit of the first run (92ea8a6), before #12 made 0.02 the default
+                live.filterScanBelow(0);
                 exact = null;
             }
         }
@@ -199,6 +201,7 @@ final class InPlaceScreen {
             if (live != null) return;
             if (built != null) built.close();
             built = new GraphIndex(DIM, Metric.COSINE);
+            built.filterScanBelow(0);
             rows.forEach(built::add);
         }
 

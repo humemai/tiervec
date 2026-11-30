@@ -1,0 +1,133 @@
+# Seal-fold screen S28 (#297, option A with a fold into the largest segment): analysis
+
+Printed by results/297/s28.py from the files in results/screen/46488369045/; the port check also reads results/screen/46472852467/ and results/screen/46472857732/ (S27).
+
+## Files
+
+| folder | data | seed | commit | status |
+|---|---|---|---|---|
+| 46488369045/seal-fold-generated-seed-1-p2000-a10k | generated | 1 | `d24d2b9152` | OK |
+| 46488369045/seal-fold-generated-seed-2-p2000-a10k | generated | 2 | `d24d2b9152` | OK |
+| 46488369045/seal-fold-generated-seed-3-p2000-a10k | generated | 3 | `d24d2b9152` | OK |
+| 46488369045/seal-fold-real-seed-1-p2000-a10k | real | 1 | `d24d2b9152` | OK |
+| 46488369045/seal-fold-real-seed-2-p2000-a10k | real | 2 | `d24d2b9152` | OK |
+| 46488369045/seal-fold-real-seed-3-p2000-a10k | real | 3 | `d24d2b9152` | OK |
+
+`size-screen-age-seal-check/age-seal.txt`: AGE-SEAL result=OK seals=7 merges=0 sealedVectors=155 expected=the 150 rows of the load, then 5 segments of 1 row
+
+## Variants, range over seeds 1 to 3
+
+Merges and merges into the largest (`bigMerges`) per collection. Copied rows: the rows of the graphs that `ageSealInsert` copied, per row written; the rows that an insert merge copies are not counted.
+
+| shape, data | variant | rows built per row written | rows copied per row written | merges | merges into the largest | segments per search | distances per search | recallChurnMean | edges between clusters, last checkpoint |
+|---|---|---|---|---|---|---|---|---|---|
+| p2000, generated | `d-a60` | 18.93 to 19.28 | 0.0 | 497 to 508 | 2 to 3 | 7.86 to 7.91 | 1,917 to 1,924 | 1.0000 | 0.4198 to 0.4249 |
+| p2000, generated | `d-a0` | 1.37 | 0.0 | 20 to 21 | 19 to 20 | 0.95 to 0.96 | 1,559 to 1,570 | 0.9999 to 1.0000 | 0.2761 to 0.2862 |
+| p2000, generated | `i-a60` | 1.92 | 196.0 to 202.9 | 9 | 2 | 1.87 to 1.91 | 905 to 923 | 0.9997 to 0.9999 | 0.1227 to 0.1405 |
+| p2000, generated | `i-r25-a60` | 1.38 to 1.47 | 164.7 to 200.1 | 8 to 9 | 8 to 9 | 1.41 to 1.49 | 508 to 541 | 0.9994 to 0.9997 | 0.0261 to 0.0285 |
+| p2000, generated | `i-r10-a60` | 1.31 to 1.38 | 208.0 to 228.8 | 13 to 16 | 13 to 16 | 1.28 to 1.31 | 428 to 442 | 0.9992 to 0.9995 | 0.0234 to 0.0256 |
+| p2000, real | `d-a60` | 18.66 to 18.78 | 0.0 | 491 to 495 | 2 | 7.87 to 7.95 | 2,096 to 2,103 | 1.0000 | 0.6472 to 0.6515 |
+| p2000, real | `d-a0` | 1.37 | 0.0 | 20 to 21 | 18 to 20 | 0.87 to 0.97 | 1,919 to 1,926 | 0.9999 to 1.0000 | 0.5862 to 0.5883 |
+| p2000, real | `i-a60` | 1.90 to 1.94 | 193.9 to 198.9 | 8 to 9 | 2 | 1.88 to 1.92 | 1,712 to 1,726 | 0.9998 to 0.9999 | 0.4754 to 0.4830 |
+| p2000, real | `i-r25-a60` | 1.41 to 1.45 | 172.3 to 192.4 | 8 to 9 | 8 to 9 | 1.41 to 1.51 | 1,279 to 1,345 | 0.9990 to 0.9996 | 0.4360 to 0.4561 |
+| p2000, real | `i-r10-a60` | 1.30 to 1.35 | 209.7 to 234.6 | 13 to 15 | 13 to 15 | 1.30 to 1.34 | 1,174 to 1,204 | 0.9990 to 0.9991 | 0.4564 to 0.4627 |
+| a10k, generated | `d-a60` | 99.84 to 102.52 | 0.0 | 2,730 to 2,794 | 56 | 8.72 to 8.74 | 3,043 to 3,088 | 0.9999 to 1.0000 | 0.2055 to 0.2097 |
+| a10k, generated | `d-a0` | 2.67 to 2.68 | 0.0 | 84 to 85 | 2 | 7.00 to 7.08 | 5,313 to 5,473 | 0.9991 to 0.9993 | 0.0352 to 0.0367 |
+| a10k, generated | `i-a60` | 2.50 to 2.60 | 240.9 to 252.8 | 46 to 52 | 0 to 1 | 7.16 to 7.35 | 4,054 to 4,364 | 0.9986 to 0.9997 | 0.0709 to 0.0815 |
+| a10k, generated | `i-r25-a60` | 1.89 | 189.9 to 195.3 | 21 | 21 | 2.00 | 1,731 to 1,810 | 0.9765 to 0.9800 | 0.0014 to 0.0015 |
+| a10k, generated | `i-r10-a60` | 1.93 | 90.7 to 92.8 | 49 | 49 | 2.00 | 1,481 to 1,498 | 0.9734 to 0.9786 | 0.0005 to 0.0008 |
+| a10k, real | `d-a60` | 100.50 to 100.79 | 0.0 | 2,745 to 2,752 | 56 | 8.80 to 8.82 | 6,480 to 6,508 | 0.9997 to 0.9999 | 0.5520 to 0.5564 |
+| a10k, real | `d-a0` | 2.63 to 2.67 | 0.0 | 100 to 105 | 1 | 6.93 to 7.07 | 8,044 to 8,197 | 0.9997 to 0.9999 | 0.2486 to 0.2576 |
+| a10k, real | `i-a60` | 2.53 to 2.57 | 232.8 to 252.5 | 46 to 49 | 0 | 7.02 to 7.39 | 7,549 to 7,774 | 0.9998 to 1.0000 | 0.3341 to 0.3603 |
+| a10k, real | `i-r25-a60` | 1.89 | 189.6 to 193.6 | 21 | 21 | 2.00 | 2,389 to 2,529 | 0.9950 to 0.9979 | 0.3319 to 0.3329 |
+| a10k, real | `i-r10-a60` | 1.93 | 90.0 to 90.6 | 49 | 49 | 2.00 | 2,052 to 2,073 | 0.9947 to 0.9966 | 0.3550 to 0.3608 |
+
+## The four bars, cell by cell: `i-r25-a60` (judged)
+
+Bar 1: built at most 0.25 times `d-a60` and at most 2 times `d-a0`. Bar 2: distances at most 1.05 times `d-a60`. Bar 3: recallChurnMean at least `d-a60` minus 0.005. Bar 4: no violation and no search with fewer than k ids.
+
+| shape | data | seed | built / d-a60 | built / d-a0 | distances / d-a60 | distances / d-a0 | recall difference | violations, too few hits | holds |
+|---|---|---|---|---|---|---|---|---|---|
+| p2000 | generated | 1 | 0.072 | 1.010 | 0.265 | 0.326 | -0.0006 | 0, 0 | yes |
+| p2000 | generated | 2 | 0.077 | 1.077 | 0.282 | 0.345 | -0.0003 | 0, 0 | yes |
+| p2000 | generated | 3 | 0.077 | 1.070 | 0.275 | 0.337 | -0.0003 | 0, 0 | yes |
+| p2000 | real | 1 | 0.075 | 1.033 | 0.610 | 0.664 | -0.0005 | 0, 0 | yes |
+| p2000 | real | 2 | 0.077 | 1.052 | 0.640 | 0.700 | -0.0010 | 0, 0 | yes |
+| p2000 | real | 3 | 0.078 | 1.058 | 0.641 | 0.700 | -0.0004 | 0, 0 | yes |
+| a10k | generated | 1 | 0.019 | 0.706 | 0.595 | 0.340 | -0.0211 | 0, 0 | no (bar 3) |
+| a10k | generated | 2 | 0.019 | 0.707 | 0.565 | 0.326 | -0.0199 | 0, 0 | no (bar 3) |
+| a10k | generated | 3 | 0.018 | 0.707 | 0.574 | 0.324 | -0.0234 | 0, 0 | no (bar 3) |
+| a10k | real | 1 | 0.019 | 0.719 | 0.368 | 0.297 | -0.0049 | 0, 0 | yes |
+| a10k | real | 2 | 0.019 | 0.707 | 0.389 | 0.309 | -0.0024 | 0, 0 | yes |
+| a10k | real | 3 | 0.019 | 0.708 | 0.371 | 0.297 | -0.0018 | 0, 0 | yes |
+
+`i-r25-a60`: FAILS (a bar missed in at least one cell, or a cell did not run)
+
+## The four bars, cell by cell: `i-r10-a60` (judged)
+
+Bar 1: built at most 0.25 times `d-a60` and at most 2 times `d-a0`. Bar 2: distances at most 1.05 times `d-a60`. Bar 3: recallChurnMean at least `d-a60` minus 0.005. Bar 4: no violation and no search with fewer than k ids.
+
+| shape | data | seed | built / d-a60 | built / d-a0 | distances / d-a60 | distances / d-a0 | recall difference | violations, too few hits | holds |
+|---|---|---|---|---|---|---|---|---|---|
+| p2000 | generated | 1 | 0.068 | 0.959 | 0.229 | 0.282 | -0.0008 | 0, 0 | yes |
+| p2000 | generated | 2 | 0.072 | 1.005 | 0.223 | 0.273 | -0.0006 | 0, 0 | yes |
+| p2000 | generated | 3 | 0.072 | 0.994 | 0.230 | 0.281 | -0.0005 | 0, 0 | yes |
+| p2000 | real | 1 | 0.070 | 0.952 | 0.559 | 0.609 | -0.0009 | 0, 0 | yes |
+| p2000 | real | 2 | 0.072 | 0.985 | 0.573 | 0.627 | -0.0010 | 0, 0 | yes |
+| p2000 | real | 3 | 0.072 | 0.978 | 0.572 | 0.625 | -0.0009 | 0, 0 | yes |
+| a10k | generated | 1 | 0.019 | 0.722 | 0.492 | 0.281 | -0.0266 | 0, 0 | no (bar 3) |
+| a10k | generated | 2 | 0.019 | 0.724 | 0.489 | 0.282 | -0.0213 | 0, 0 | no (bar 3) |
+| a10k | generated | 3 | 0.019 | 0.725 | 0.480 | 0.271 | -0.0265 | 0, 0 | no (bar 3) |
+| a10k | real | 1 | 0.019 | 0.736 | 0.319 | 0.258 | -0.0052 | 0, 0 | no (bar 3) |
+| a10k | real | 2 | 0.019 | 0.724 | 0.319 | 0.253 | -0.0033 | 0, 0 | yes |
+| a10k | real | 3 | 0.019 | 0.725 | 0.317 | 0.253 | -0.0032 | 0, 0 | yes |
+
+`i-r10-a60`: FAILS (a bar missed in at least one cell, or a cell did not run)
+
+## The four bars, cell by cell: `i-a60` (reported, as in S27)
+
+Bar 1: built at most 0.25 times `d-a60` and at most 2 times `d-a0`. Bar 2: distances at most 1.05 times `d-a60`. Bar 3: recallChurnMean at least `d-a60` minus 0.005. Bar 4: no violation and no search with fewer than k ids.
+
+| shape | data | seed | built / d-a60 | built / d-a0 | distances / d-a60 | distances / d-a0 | recall difference | violations, too few hits | holds |
+|---|---|---|---|---|---|---|---|---|---|
+| p2000 | generated | 1 | 0.100 | 1.405 | 0.472 | 0.581 | -0.0002 | 0, 0 | yes |
+| p2000 | generated | 2 | 0.101 | 1.402 | 0.477 | 0.583 | -0.0003 | 0, 0 | yes |
+| p2000 | generated | 3 | 0.101 | 1.404 | 0.480 | 0.588 | -0.0001 | 0, 0 | yes |
+| p2000 | real | 1 | 0.102 | 1.390 | 0.816 | 0.889 | -0.0001 | 0, 0 | yes |
+| p2000 | real | 2 | 0.103 | 1.416 | 0.821 | 0.898 | -0.0001 | 0, 0 | yes |
+| p2000 | real | 3 | 0.104 | 1.414 | 0.820 | 0.896 | -0.0002 | 0, 0 | yes |
+| a10k | generated | 1 | 0.026 | 0.971 | 1.332 | 0.761 | -0.0003 | 0, 0 | no (bar 2) |
+| a10k | generated | 2 | 0.025 | 0.945 | 1.423 | 0.821 | -0.0012 | 0, 0 | no (bar 2) |
+| a10k | generated | 3 | 0.024 | 0.936 | 1.401 | 0.791 | -0.0013 | 0, 0 | no (bar 2) |
+| a10k | real | 1 | 0.026 | 0.978 | 1.186 | 0.958 | -0.0001 | 0, 0 | no (bar 2) |
+| a10k | real | 2 | 0.025 | 0.949 | 1.195 | 0.948 | -0.0001 | 0, 0 | no (bar 2) |
+| a10k | real | 3 | 0.025 | 0.960 | 1.165 | 0.932 | +0.0003 | 0, 0 | no (bar 2) |
+
+`i-a60`: FAILS (a bar missed in at least one cell, or a cell did not run)
+
+## Summary by shape (for docs/SCREEN-IDEAS.md and the comment on #297)
+
+| shape | variant | rows built, times `d-a60` (bar 1: at most 0.25) | times `d-a0` (at most 2) | distances per search, times `d-a60` (bar 2: at most 1.05) | `recallChurnMean` minus `d-a60` (bar 3: at least -0.005) | violations, too few hits (bar 4) | cells that hold |
+|---|---|---|---|---|---|---|---|
+| `p2000` | `i-a60` | 0.100 to 0.104 | 1.390 to 1.416 | 0.472 to 0.821 | -0.0003 to -0.0001 | 0, 0 | 6 of 6 |
+| `a10k` | `i-a60` | 0.024 to 0.026 | 0.936 to 0.978 | 1.165 to 1.423 | -0.0013 to 0.0003 | 0, 0 | 0 of 6 (bar 2) |
+| `p2000` | `i-r25-a60` | 0.072 to 0.078 | 1.010 to 1.077 | 0.265 to 0.641 | -0.0010 to -0.0003 | 0, 0 | 6 of 6 |
+| `a10k` | `i-r25-a60` | 0.018 to 0.019 | 0.706 to 0.719 | 0.368 to 0.595 | -0.0234 to -0.0018 | 0, 0 | 3 of 6 (bar 3) |
+| `p2000` | `i-r10-a60` | 0.068 to 0.072 | 0.952 to 1.005 | 0.223 to 0.573 | -0.0010 to -0.0005 | 0, 0 | 6 of 6 |
+| `a10k` | `i-r10-a60` | 0.019 | 0.722 to 0.736 | 0.317 to 0.492 | -0.0266 to -0.0032 | 0, 0 | 2 of 6 (bar 3) |
+
+## Port check: `d-a60`, `d-a0`, and `i-a60` against S27
+
+| variant | cells | the same in every column of results.tsv | the same COUNTERS line |
+|---|---|---|---|
+| `d-a60` | 12 of 12 | 12 of 12 | 0 of 12 |
+| `d-a0` | 12 of 12 | 11 of 12 | 0 of 12 |
+| `i-a60` | 12 of 12 | 12 of 12 | 0 of 12 |
+
+- results.tsv differs: a10k, generated, seed 3, `d-a0`: `distancesPerSearch` 5472.9 (S27: 5473.0)
+- COUNTERS lines that differ: 36; the keys that differ in any of them: `searchCalls`, `segmentsSearched`
+
+## Verdict
+
+- `i-r25-a60`: FAILS
+- `i-r10-a60`: FAILS

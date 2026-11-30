@@ -22,7 +22,7 @@ The target is to be a good index, and if the measurements allow it the best one,
 
 | Step | Question | Open issues | Done |
 |---|---|---|---|
-| 1 | What happens to recall, freshness, latency, write cost, memory, and restart under churn, and against a live graph, JVector, and Lucene? | [#159](https://github.com/humemai/tiervec/issues/159), [#160](https://github.com/humemai/tiervec/issues/160), [#250](https://github.com/humemai/tiervec/issues/250) | |
+| 1 | What happens to recall, freshness, latency, write cost, memory, and restart under churn, and against a live graph, JVector, and Lucene? | [#159](https://github.com/humemai/tiervec/issues/159), [#160](https://github.com/humemai/tiervec/issues/160) | [#250](https://github.com/humemai/tiervec/issues/250) |
 | 2 | Do answers and recall hold under a steady stream of changes? Snapshot reads for batches ([built](STATUS.md#atomic-batches)), and the update rules of long-lived graphs | [#161](https://github.com/humemai/tiervec/issues/161), [#249](https://github.com/humemai/tiervec/issues/249) | [#163](https://github.com/humemai/tiervec/issues/163), [#16](https://github.com/humemai/tiervec/issues/16) |
 | 3 | Is filtered search good at every share, also for filters that follow the data? | [#162](https://github.com/humemai/tiervec/issues/162), [#12](https://github.com/humemai/tiervec/issues/12) | |
 | 4 | Can a host keep thousands of collections, and restart without sealing first? | [#226](https://github.com/humemai/tiervec/issues/226) | [#165](https://github.com/humemai/tiervec/issues/165), [#158](https://github.com/humemai/tiervec/issues/158) |
@@ -51,7 +51,6 @@ Being worked on now: an open pull request or a run in progress.
 - [#169](https://github.com/humemai/tiervec/issues/169): Measure what the fixed lane-sum order (#105) costs in speed, before the next release (milestone: 0.2.0 scale and host contract)
 - [#247](https://github.com/humemai/tiervec/issues/247): Two tiers that checkpoint into one directory can fail every later checkpoint, or publish a manifest that names the other tier's file (milestone: 0.2.0 scale and host contract)
 - [#249](https://github.com/humemai/tiervec/issues/249): Benchmark: compare tiervec's merges with JVector's compactor under deletes (milestone: agent-memory workload)
-- [#250](https://github.com/humemai/tiervec/issues/250): Benchmark: count live rows that searches no longer find, and report the recall of the worst queries (milestone: agent-memory workload)
 
 ## Next
 

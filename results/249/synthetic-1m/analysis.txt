@@ -1,0 +1,173 @@
+# synthetic-1m: 12 result files
+pr777.jv-compact c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-base-4.1.0-rc.2-SNAPSHOT.jar label=lvca/jvector@dff9ac52b0a8b0f17921c6b490facf1364a1c263 provider=PanamaVectorizationProvider rowsCrc=f91ab921 deadAsks=0
+pr777.jv-compact c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-base-4.1.0-rc.2-SNAPSHOT.jar label=lvca/jvector@dff9ac52b0a8b0f17921c6b490facf1364a1c263 provider=PanamaVectorizationProvider rowsCrc=5b96e514 deadAsks=0
+pr777.jv777-compact c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-base-4.1.0-rc.2-SNAPSHOT.jar label=lvca/jvector@dff9ac52b0a8b0f17921c6b490facf1364a1c263 provider=PanamaVectorizationProvider rowsCrc=f91ab921 deadAsks=0
+pr777.jv777-compact c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-base-4.1.0-rc.2-SNAPSHOT.jar label=lvca/jvector@dff9ac52b0a8b0f17921c6b490facf1364a1c263 provider=PanamaVectorizationProvider rowsCrc=5b96e514 deadAsks=0
+release.jv-compact c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-4.1.0-rc.1.jar label=io.github.jbellis:jvector:4.1.0-rc.1 provider=NativeVectorizationProvider rowsCrc=f91ab921 deadAsks=0
+release.jv-compact c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-4.1.0-rc.1.jar label=io.github.jbellis:jvector:4.1.0-rc.1 provider=NativeVectorizationProvider rowsCrc=5b96e514 deadAsks=0
+release.jv-rebuild c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-4.1.0-rc.1.jar label=io.github.jbellis:jvector:4.1.0-rc.1 provider=NativeVectorizationProvider rowsCrc=f91ab921 deadAsks=-
+release.jv-rebuild c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=jvector-4.1.0-rc.1.jar label=io.github.jbellis:jvector:4.1.0-rc.1 provider=NativeVectorizationProvider rowsCrc=5b96e514 deadAsks=-
+release.tier-insert c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=none label=none provider=none rowsCrc=f91ab921 deadAsks=-
+release.tier-insert c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=none label=none provider=none rowsCrc=5b96e514 deadAsks=-
+release.tier-rebuild c5: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=none label=none provider=none rowsCrc=f91ab921 deadAsks=-
+release.tier-rebuild c20: status=OK commit=df0ac9580314 jdk=25.0.5.1 jvector=none label=none provider=none rowsCrc=5b96e514 deadAsks=-
+churn 5: the same rows and queries in every file: True
+churn 20: the same rows and queries in every file: True
+
+## churn 5% per generation
+| arm | recall g0 | recall last | max drop | below 0.9 last | self-miss last /1000 | unreached max | missing max | deleted left max | merge work | merge work per row written | seal work | seal + merge | rows built | merge s (indicative) | bytes per row |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| release.tier-rebuild | 0.8243 | 0.8389 | 0.0000 | 439 | 12 | 0 | 0 | 0 | 21,541,423,186 | 2,154.1 | 458,374,717 | 21,999,797,903 | 10,000,000 | 2366.4 | 628 |
+| release.tier-insert | 0.8331 | 0.8525 | 0.0000 | 394 | 16 | 0 | 0 | 0 | 4,446,217,668 | 444.6 | 458,128,304 | 4,904,345,972 | 500,000 | 471.0 | 665 |
+| release.jv-compact | 0.8837 | 0.8674 | 0.0183 | 370 | 4 | 71 | 0 | 0 | 26,363,938,373 | 2,636.4 | 1,983,840,618 | 28,347,778,991 | 0 | 435.1 | 652 |
+| pr777.jv-compact | 0.8880 | 0.8616 | 0.0280 | 376 | 4 | 75 | 0 | 0 | 15,861,942,458 | 1,586.2 | 1,983,912,328 | 17,845,854,786 | 0 | 432.0 | 652 |
+| pr777.jv777-compact | 0.8908 | 0.8608 | 0.0300 | 389 | 4 | 82 | 0 | 0 | 15,857,519,622 | 1,585.8 | 1,983,241,112 | 17,840,760,734 | 0 | 248.3 | 140 |
+| release.jv-rebuild | 0.8845 | 0.8798 | 0.0047 | 319 | 9 | 35 | 0 | 0 | 50,129,740,949 | 5,013.0 | 0 | 50,129,740,949 | 10,000,000 | 5182.9 | 652 |
+
+merge work: whole-vector distance computations of the 10 merges (partial products as whole vectors); code scores of the merges: release.tier-rebuild 0, release.tier-insert 0, release.jv-compact 0, pr777.jv-compact 0, pr777.jv777-compact 0, release.jv-rebuild 0
+
+merge work relative to the full rebuild of the same library (no bar; the libraries' own build costs differ):
+- release.tier-insert: 0.21
+- release.jv-compact: 0.53
+- pr777.jv-compact: 0.32
+- pr777.jv777-compact: 0.32
+
+unreached live rows at checkpoints 0 to 10:
+- release.tier-rebuild: 0 0 0 0 0 0 0 0 0 0 0
+- release.tier-insert: 0 0 0 0 0 0 0 0 0 0 0
+- release.jv-compact: 36 36 38 37 42 45 56 59 63 67 71
+- pr777.jv-compact: 34 38 40 38 43 47 55 57 61 67 75
+- pr777.jv777-compact: 31 36 37 37 44 56 60 62 71 73 82
+- release.jv-rebuild: 33 32 19 35 19 24 28 26 21 34 29
+
+verdicts (bars of the rules):
+- release.tier-rebuild: recall holds; lost-row faults: none
+- release.tier-insert: recall holds; lost-row faults: none
+- release.jv-compact: recall drifts; lost-row faults: none
+- pr777.jv-compact: recall drifts; lost-row faults: none
+- pr777.jv777-compact: recall drifts; lost-row faults: none
+- release.jv-rebuild: recall holds; lost-row faults: none
+- merge work, release.jv-compact / release.tier-insert = 5.93: release.tier-insert cheaper
+- seal + merge work, release.jv-compact / release.tier-insert = 5.78: release.tier-insert cheaper
+- unreached rows: release.tier-insert 0, release.jv-compact 71: differs
+- self-search misses: release.tier-insert 16, release.jv-compact 4: differs
+- merge work, pr777.jv777-compact / release.tier-insert = 3.57: release.tier-insert cheaper
+- seal + merge work, pr777.jv777-compact / release.tier-insert = 3.64: release.tier-insert cheaper
+- unreached rows: release.tier-insert 0, pr777.jv777-compact 82: differs
+- self-search misses: release.tier-insert 16, pr777.jv777-compact 4: differs
+- merge work, release.jv-compact / release.tier-rebuild = 1.22: same order
+- seal + merge work, release.jv-compact / release.tier-rebuild = 1.29: same order
+- unreached rows: release.tier-rebuild 0, release.jv-compact 71: differs
+- self-search misses: release.tier-rebuild 12, release.jv-compact 4: no difference by the bar
+- merge work, release.jv-rebuild / release.jv-compact = 1.90: release.jv-compact cheaper
+- seal + merge work, release.jv-rebuild / release.jv-compact = 1.77: release.jv-compact cheaper
+- unreached rows: release.jv-compact 71, release.jv-rebuild 35: differs
+- self-search misses: release.jv-compact 4, release.jv-rebuild 9: no difference by the bar
+
+### lost rows by self query (#256), and recall at more beams (churn 5%)
+
+data: synthetic, 1000000 rows, dim 128, 1000 queries; bar ef 10, more beams 20, 100
+
+| arm | self queries | lost, max | lost, last | ties, max | recall ef 20 g0 | recall ef 20 last | recall ef 20 max drop | recall ef 100 g0 | recall ef 100 last | recall ef 100 max drop |
+|---|---|---|---|---|---|---|---|---|---|---|
+| release.tier-rebuild | 10,000 | 108 | 83 | 0 | 0.9334 | 0.9387 | 0.0031 | 0.9929 | 0.9954 | 0.0000 |
+| release.tier-insert | 10,000 | 156 | 122 | 0 | 0.9373 | 0.9419 | 0.0000 | 0.9981 | 0.9938 | 0.0056 |
+| release.jv-compact | 10,000 | 83 | 53 | 0 | 0.9593 | 0.9477 | 0.0116 | 0.9950 | 0.9987 | 0.0000 |
+| pr777.jv-compact | 10,000 | 65 | 50 | 0 | 0.9631 | 0.9458 | 0.0173 | 0.9958 | 0.9976 | 0.0000 |
+| pr777.jv777-compact | 10,000 | 68 | 48 | 0 | 0.9645 | 0.9491 | 0.0172 | 0.9992 | 0.9985 | 0.0021 |
+| release.jv-rebuild | 10,000 | 110 | 89 | 0 | 0.9624 | 0.9618 | 0.0029 | 0.9973 | 0.9980 | 0.0025 |
+
+lost rows by self query at checkpoints 0 to the last:
+- release.tier-rebuild: 92 90 64 69 108 97 74 52 83 94 83
+- release.tier-insert: 97 104 97 110 80 131 153 156 123 142 122
+- release.jv-compact: 83 57 34 37 34 46 40 40 52 30 53
+- pr777.jv-compact: 65 47 42 50 35 47 45 53 47 44 50
+- pr777.jv777-compact: 68 47 60 45 47 51 43 39 41 46 48
+- release.jv-rebuild: 65 73 110 68 77 92 70 98 67 73 89
+
+lost rows by self query, the bar of unreached rows (at least 2x and at least 10 rows), on the maximum over the checkpoints:
+- release.tier-insert 156, release.jv-compact 83: no difference by the bar
+- release.tier-insert 156, pr777.jv777-compact 68: differs
+- release.tier-insert 156, pr777.jv-compact 65: differs
+- release.tier-rebuild 108, release.jv-compact 83: no difference by the bar
+- release.jv-compact 83, release.jv-rebuild 110: no difference by the bar
+- release.tier-insert 156, release.tier-rebuild 108: no difference by the bar
+
+## churn 20% per generation
+| arm | recall g0 | recall last | max drop | below 0.9 last | self-miss last /1000 | unreached max | missing max | deleted left max | merge work | merge work per row written | seal work | seal + merge | rows built | merge s (indicative) | bytes per row |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| release.tier-rebuild | 0.8281 | 0.8319 | 0.0029 | 453 | 8 | 0 | 0 | 0 | 21,554,150,417 | 2,155.4 | 2,707,154,475 | 24,261,304,892 | 10,000,000 | 2410.3 | 628 |
+| release.tier-insert | 0.8329 | 0.8372 | 0.0020 | 432 | 9 | 0 | 0 | 0 | 11,991,159,043 | 1,199.1 | 2,706,912,980 | 14,698,072,023 | 2,000,000 | 903.9 | 658 |
+| release.jv-compact | 0.8862 | 0.8450 | 0.0446 | 440 | 9 | 151 | 0 | 0 | 34,506,386,564 | 3,450.6 | 8,768,265,418 | 43,274,651,982 | 0 | 794.7 | 652 |
+| pr777.jv-compact | 0.8854 | 0.8483 | 0.0381 | 407 | 9 | 159 | 0 | 0 | 24,024,107,520 | 2,402.4 | 8,766,083,295 | 32,790,190,815 | 0 | 703.2 | 652 |
+| pr777.jv777-compact | 0.8872 | 0.8477 | 0.0414 | 409 | 8 | 158 | 0 | 0 | 24,016,039,525 | 2,401.6 | 8,767,139,228 | 32,783,178,753 | 0 | 385.1 | 141 |
+| release.jv-rebuild | 0.8898 | 0.8852 | 0.0056 | 292 | 11 | 35 | 0 | 0 | 50,133,960,106 | 5,013.4 | 0 | 50,133,960,106 | 10,000,000 | 6094.3 | 652 |
+
+merge work: whole-vector distance computations of the 10 merges (partial products as whole vectors); code scores of the merges: release.tier-rebuild 0, release.tier-insert 0, release.jv-compact 0, pr777.jv-compact 0, pr777.jv777-compact 0, release.jv-rebuild 0
+
+merge work relative to the full rebuild of the same library (no bar; the libraries' own build costs differ):
+- release.tier-insert: 0.56
+- release.jv-compact: 0.69
+- pr777.jv-compact: 0.48
+- pr777.jv777-compact: 0.48
+
+unreached live rows at checkpoints 0 to 10:
+- release.tier-rebuild: 0 0 0 0 0 0 0 0 0 0 0
+- release.tier-insert: 0 0 0 0 0 0 0 0 0 0 0
+- release.jv-compact: 30 32 63 87 103 113 126 143 151 139 146
+- pr777.jv-compact: 31 40 62 93 107 115 125 159 156 149 145
+- pr777.jv777-compact: 32 36 61 82 101 125 149 158 155 149 149
+- release.jv-rebuild: 32 34 31 24 23 35 28 23 24 31 25
+
+verdicts (bars of the rules):
+- release.tier-rebuild: recall holds; lost-row faults: none
+- release.tier-insert: recall holds; lost-row faults: none
+- release.jv-compact: recall drifts; lost-row faults: none
+- pr777.jv-compact: recall drifts; lost-row faults: none
+- pr777.jv777-compact: recall drifts; lost-row faults: none
+- release.jv-rebuild: recall holds; lost-row faults: none
+- merge work, release.jv-compact / release.tier-insert = 2.88: release.tier-insert cheaper
+- seal + merge work, release.jv-compact / release.tier-insert = 2.94: release.tier-insert cheaper
+- unreached rows: release.tier-insert 0, release.jv-compact 151: differs
+- self-search misses: release.tier-insert 9, release.jv-compact 9: no difference by the bar
+- merge work, pr777.jv777-compact / release.tier-insert = 2.00: release.tier-insert cheaper
+- seal + merge work, pr777.jv777-compact / release.tier-insert = 2.23: release.tier-insert cheaper
+- unreached rows: release.tier-insert 0, pr777.jv777-compact 158: differs
+- self-search misses: release.tier-insert 9, pr777.jv777-compact 8: no difference by the bar
+- merge work, release.jv-compact / release.tier-rebuild = 1.60: release.tier-rebuild cheaper
+- seal + merge work, release.jv-compact / release.tier-rebuild = 1.78: release.tier-rebuild cheaper
+- unreached rows: release.tier-rebuild 0, release.jv-compact 151: differs
+- self-search misses: release.tier-rebuild 8, release.jv-compact 9: no difference by the bar
+- merge work, release.jv-rebuild / release.jv-compact = 1.45: same order
+- seal + merge work, release.jv-rebuild / release.jv-compact = 1.16: same order
+- unreached rows: release.jv-compact 151, release.jv-rebuild 35: differs
+- self-search misses: release.jv-compact 9, release.jv-rebuild 11: no difference by the bar
+
+### lost rows by self query (#256), and recall at more beams (churn 20%)
+
+data: synthetic, 1000000 rows, dim 128, 1000 queries; bar ef 10, more beams 20, 100
+
+| arm | self queries | lost, max | lost, last | ties, max | recall ef 20 g0 | recall ef 20 last | recall ef 20 max drop | recall ef 100 g0 | recall ef 100 last | recall ef 100 max drop |
+|---|---|---|---|---|---|---|---|---|---|---|
+| release.tier-rebuild | 10,000 | 119 | 83 | 0 | 0.9359 | 0.9348 | 0.0013 | 0.9957 | 0.9970 | 0.0026 |
+| release.tier-insert | 10,000 | 165 | 154 | 0 | 0.9398 | 0.9368 | 0.0087 | 0.9963 | 0.9942 | 0.0062 |
+| release.jv-compact | 10,000 | 87 | 61 | 0 | 0.9605 | 0.9416 | 0.0196 | 0.9966 | 0.9981 | 0.0011 |
+| pr777.jv-compact | 10,000 | 79 | 78 | 0 | 0.9616 | 0.9439 | 0.0220 | 0.9968 | 0.9982 | 0.0004 |
+| pr777.jv777-compact | 10,000 | 105 | 69 | 0 | 0.9611 | 0.9421 | 0.0210 | 0.9962 | 0.9969 | 0.0000 |
+| release.jv-rebuild | 10,000 | 106 | 78 | 0 | 0.9627 | 0.9614 | 0.0044 | 0.9980 | 0.9995 | 0.0027 |
+
+lost rows by self query at checkpoints 0 to the last:
+- release.tier-rebuild: 64 77 85 89 82 84 74 119 66 84 83
+- release.tier-insert: 77 95 124 122 129 165 154 151 164 135 154
+- release.jv-compact: 49 87 60 62 81 82 85 56 68 61 61
+- pr777.jv-compact: 44 79 52 67 79 76 73 54 73 62 78
+- pr777.jv777-compact: 105 73 66 83 72 88 67 56 72 66 69
+- release.jv-rebuild: 62 103 59 69 92 106 66 79 73 79 78
+
+lost rows by self query, the bar of unreached rows (at least 2x and at least 10 rows), on the maximum over the checkpoints:
+- release.tier-insert 165, release.jv-compact 87: no difference by the bar
+- release.tier-insert 165, pr777.jv777-compact 105: no difference by the bar
+- release.tier-insert 165, pr777.jv-compact 79: differs
+- release.tier-rebuild 119, release.jv-compact 87: no difference by the bar
+- release.jv-compact 87, release.jv-rebuild 106: no difference by the bar
+- release.tier-insert 165, release.tier-rebuild 119: no difference by the bar

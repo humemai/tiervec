@@ -1,11 +1,15 @@
 # Issue #250: the long churn of the agent-memory benchmark replayed into one JVector graph on JVector's public API alone
 # (research/250-jvector-lost-rows/JvLostRows.java, no tiervec code), on JDK 21 and 25. It prints the lost rows, the recall, the entry node,
-# and the reach of every level at each checkpoint. It runs on a pull request that changes the folder or this file, and by hand.
+# and the reach of every level at each checkpoint. It runs by hand (gh workflow run jvector-lost-rows.yml --ref <branch>) and on a push to main
+# that changes the folder or this file. A pull request does not start it (issue #285: the checks of a pull request end in about 10 minutes, 15
+# at most). Every run is kept: none cancels another.
 # Actions are pinned to full commit SHAs (see lint-workflows.yml).
 name: JVector lost rows (#250)
 
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - "research/250-jvector-lost-rows/**"
       - ".github/workflows/jvector-lost-rows.yml"
@@ -13,11 +17,6 @@ on:
 
 permissions:
   contents: read
-
-# A newer push to a pull request cancels the run of the older one; every run by hand has a group of its own (issue #277).
-concurrency:
-  group: jvector-lost-rows-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Maven Central answers bursts of downloads with 429 (Too Many Requests). Maven 3.9.15 (resolver 1.9.27) tries 3 more times over 30 s by

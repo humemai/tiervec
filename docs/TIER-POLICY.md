@@ -84,7 +84,7 @@ Evidence: a walk of fp32 vectors took 0.92 to 1.40 times as long on mapped rows 
 
 ### Filtered search
 
-The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; a sampled share at or below `filterScanBelow` (default 0, off) is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#graph-index)). A segment with hidden rows takes this path even without a filter.
+The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; a sampled share at or below `filterScanBelow` (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off) is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#graph-index)). A segment with hidden rows takes this path even without a filter.
 
 | Study or screen | Result | Source |
 |---|---|---|

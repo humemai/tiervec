@@ -700,6 +700,32 @@ public final class GraphIndex implements VecIndex {
     boolean researchPruneRepair;
     long researchRepairLists, researchRepairBefore, researchRepairDead, researchRepairCandidates, researchRepairKept;
 
+    /**
+     * Research of issue #283 (screen S30), not for the library: when set, the repair below chooses each list that pointed at a deleted row with
+     * the select rule of an insert at the length the list had before the merge, and fills it up to that length with the nearest candidates left,
+     * so the merge neither lengthens nor shortens the list (at least one entry; fewer only when there are fewer candidates). A list of a row the
+     * merge added keeps its length when the repair reaches it. TieredIndex sets it, and takes the lengths with {@link #researchSnapshotLengths},
+     * on the graph of an INSERT merge only, after the copy and before the deletes and inserts. researchRepairTarget adds up those lengths on
+     * layer 0.
+     */
+    boolean researchKeepLengthRepair;
+    int[][] researchLenBefore;
+    long researchRepairTarget;
+
+    /** #283, S30: the length of every list of every node, per ordinal and layer, as it is now */
+    void researchSnapshotLengths() {
+        int hi = nextOrd.get();
+        int[][] out = new int[hi][];
+        for (int o = 0; o < hi; o++) {
+            int[][] ls = (int[][]) VH_OUTER.getAcquire(chunk(o).links, o & MASK);
+            if (ls == null) continue;
+            int[] lens = new int[ls.length];
+            for (int l = 0; l < ls.length; l++) lens[l] = ls[l].length;
+            out[o] = lens;
+        }
+        researchLenBefore = out;
+    }
+
     private void repairNode(Scratch s, int x, Chunk cx, int ox, int layer, long[] dead) {
         int maxDeg = layer == 0 ? maxDeg0 : M;
         synchronized (stripe(x)) {
@@ -731,10 +757,19 @@ public final class GraphIndex implements VecIndex {
                 s.cd[j] = d; s.cn[j] = v;
             }
             int m;
+            int target = 0;
             if (researchPruneRepair) m = select(s, s.cn, s.cd, n, maxDeg, false, s.sel); // #283, S29: the rule of an insert, no fill
+            else if (researchKeepLengthRepair) {
+                // #283, S30: the rule of an insert at the length before the merge, filled up to it; a row the merge added keeps its present length
+                int[] lb = researchLenBefore != null && x < researchLenBefore.length ? researchLenBefore[x] : null;
+                target = Math.max(1, Math.min(maxDeg, lb != null && layer < lb.length ? lb[layer] : cur.length));
+                if (n <= target) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
+                else m = select(s, s.cn, s.cd, n, target, true, s.sel);
+            }
             else if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
             if (layer == 0) {
+                researchRepairTarget += target;
                 researchRepairLists++;
                 researchRepairBefore += cur.length;
                 for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) researchRepairDead++;

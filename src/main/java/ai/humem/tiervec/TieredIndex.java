@@ -173,7 +173,14 @@ public final class TieredIndex implements VecIndex {
      * entries before, deleted entries, candidates, entries kept, and rows the orphan pass linked.
      */
     static volatile boolean researchPruneRepair;
-    static final AtomicLongArray researchRepair = new AtomicLongArray(6);
+    static final AtomicLongArray researchRepair = new AtomicLongArray(7);
+
+    /**
+     * Research switch of issue #283 (screen S30), package-private, off by default, not for the library: the repair of the tombstones of an
+     * INSERT merge chooses each list it rewrites with the select rule of an insert at the length the list had before the merge, filled up to
+     * that length ({@link GraphIndex#researchKeepLengthRepair}). Slot 6 of {@link #researchRepair} adds up those lengths on layer 0.
+     */
+    static volatile boolean researchKeepLengthRepair;
 
     /**
      * Where a segment that {@code open} reads from a directory keeps its fp32 vectors. HEAP (default): copied into a heap array. MAPPED: left
@@ -1707,6 +1714,8 @@ public final class TieredIndex implements VecIndex {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(largest.g);
                         gi.researchPruneRepair = researchPruneRepair;
+                        gi.researchKeepLengthRepair = researchKeepLengthRepair;
+                        if (researchKeepLengthRepair) gi.researchSnapshotLengths(); // #283, S30: the lengths before the deletes and inserts
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                         }
@@ -1729,6 +1738,7 @@ public final class TieredIndex implements VecIndex {
                         researchRepair.addAndGet(3, gi.researchRepairCandidates);
                         researchRepair.addAndGet(4, gi.researchRepairKept);
                         researchRepair.addAndGet(5, gi.orphansRepaired());
+                        researchRepair.addAndGet(6, gi.researchRepairTarget);
                     } else {
                         sg = build(mi, m, rows, true, cfg.buildThreads(), beside);
                     }

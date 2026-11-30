@@ -136,7 +136,7 @@ public final class CompactorMerges {
                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
                 o.put(args[i].substring(2), args[i + 1]);
             }
-            if (!ARMS.contains(o.get("arm")) && !o.get("arm").equals("tier-insert-prune")) throw new IllegalArgumentException("--arm is one of " + ARMS);
+            if (!ARMS.contains(o.get("arm")) && !o.get("arm").equals("tier-insert-prune") && !o.get("arm").equals("tier-insert-keep")) throw new IllegalArgumentException("--arm is one of " + ARMS);
             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
             double churn = Double.parseDouble(o.get("churn-pct"));
             if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
@@ -285,19 +285,24 @@ public final class CompactorMerges {
         TieredIndex tier;
 
         TierArm(Run run, TieredIndex.MergeMode mode) {
-            this(run, mode, false);
+            this(run, mode, false, false);
         }
 
-        /** prune: the research switch of #283 (screen S29) on the research branch, the repair of an INSERT merge prunes like an insert */
-        TierArm(Run run, TieredIndex.MergeMode mode, boolean prune) {
+        /**
+         * prune: the research switch of #283 (screen S29) on the research branch, the repair of an INSERT merge prunes like an insert; keep: that
+         * of screen S30, the repair prunes like an insert at the length the list had before the merge and fills it up to that length
+         */
+        TierArm(Run run, TieredIndex.MergeMode mode, boolean prune, boolean keep) {
             this.run = run;
             this.mode = mode;
             this.dir = run.work.resolve("tier");
             this.prune = prune;
+            this.keep = keep;
             TieredIndex.researchPruneRepair = prune;
+            TieredIndex.researchKeepLengthRepair = keep;
         }
 
-        final boolean prune;
+        final boolean prune, keep;
         int merges;
 
         @Override public void build(int[] ids) throws Exception {
@@ -327,16 +332,17 @@ public final class CompactorMerges {
 
         @Override public long[] merge(int[] live, int liveCount) {
             TieredIndex.Stats s0 = tier.stats();
-            long[] r0 = new long[6];
-            for (int i = 0; i < 6; i++) r0[i] = TieredIndex.researchRepair.get(i);
+            long[] r0 = new long[7];
+            for (int i = 0; i < 7; i++) r0[i] = TieredIndex.researchRepair.get(i);
             tier.mergeNow();
             TieredIndex.Stats s1 = tier.stats();
             if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
                 throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
-            long[] r = new long[6];
-            for (int i = 0; i < 6; i++) r[i] = TieredIndex.researchRepair.get(i) - r0[i];
-            // #283, S29: what the repair of the tombstones did on layer 0 in this merge (all 0 when the merge rebuilt)
-            run.out.line(Bench.f("REPAIR g=%d lists=%d before=%d dead=%d candidates=%d kept=%d orphans=%d", ++merges, r[0], r[1], r[2], r[3], r[4], r[5]));
+            long[] r = new long[7];
+            for (int i = 0; i < 7; i++) r[i] = TieredIndex.researchRepair.get(i) - r0[i];
+            // #283, S29: what the repair of the tombstones did on layer 0 in this merge (all 0 when the merge rebuilt); S30 adds target, the
+            // lengths before the merge that the repair fills up to (0 without its switch)
+            run.out.line(Bench.f("REPAIR g=%d lists=%d before=%d dead=%d candidates=%d kept=%d orphans=%d target=%d", ++merges, r[0], r[1], r[2], r[3], r[4], r[5], r[6]));
             return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
         }
 
@@ -391,7 +397,8 @@ public final class CompactorMerges {
         }
 
         @Override public String about() {
-            return "library=tiervec mode=" + mode + (prune ? " pruneRepair=true (research switch of #283, screen S29, not in the library)" : "");
+            return "library=tiervec mode=" + mode + (prune ? " pruneRepair=true (research switch of #283, screen S29, not in the library)" : "")
+                    + (keep ? " keepLengthRepair=true (research switch of #283, screen S30, not in the library)" : "");
         }
 
         @Override public void close() {
@@ -763,7 +770,8 @@ public final class CompactorMerges {
             return switch (o.get("arm")) {
                 case "tier-rebuild" -> new TierArm(this, TieredIndex.MergeMode.REBUILD);
                 case "tier-insert" -> new TierArm(this, TieredIndex.MergeMode.INSERT);
-                case "tier-insert-prune" -> new TierArm(this, TieredIndex.MergeMode.INSERT, true);
+                case "tier-insert-prune" -> new TierArm(this, TieredIndex.MergeMode.INSERT, true, false);
+                case "tier-insert-keep" -> new TierArm(this, TieredIndex.MergeMode.INSERT, false, true);
                 case "jv-compact" -> new CompactArm(this, false);
                 case "jv777-compact" -> new CompactArm(this, true);
                 default -> new RebuildArm(this);

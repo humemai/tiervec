@@ -104,6 +104,8 @@ BELONGS = {
     "46386831465": "Compactor merges, the second run on 1M synthetic rows, #249 (results/249)",
     "46384064542": "S26, the size-threshold screen, p200 and p2000 (#275, results/275)",
     "46404204516": "S26, the size-threshold screen, a10k (#275, results/275)",
+    "46472852467": "S27, the seal-insert screen, generated data (#297, results/297)",
+    "46472857732": "S27, the seal-insert screen, the real pool (#297, results/297)",
 }
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
@@ -137,7 +139,8 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468": "heap13-a4c4a3b.patch",
            "6424495b4302942488d05fac08271adeb9779d91": "s26-6424495.patch",
            "92ea8a6d7cd4b71f2fb28ea765250156cf99665c": "s25-92ea8a6.patch",
-           "7638f0a260bf7c82d59a8530d975ca8691c8e5c9": "s25-7638f0a.patch"}
+           "7638f0a260bf7c82d59a8530d975ca8691c8e5c9": "s25-7638f0a.patch",
+           "7133f85a2fd651dfe904c4e4b1e465c560c51527": "s297-7133f85.patch"}
 
 
 def cited() -> dict:

@@ -1,0 +1,13 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery
+p2000	exact	exact	defaults	false	0	0	0	0	1027	0	1.0000	1.0000	1.0000	2000.0	0.0	0.0	0.000	0.000	6252	7297	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+p2000	d-a60	tier	writesPerMinute=3,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1917.1	0.0	8753.7	19.082	18.084	3406	3474	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+p2000	d-a0	tier	writesPerMinute=3,virtualAgeMs=0	true	0	0	0	0	0	0	1.0000	0.9985	0.9999	1567.3	0.0	1379.5	1.368	0.868	6569	6700	0.0000	0.0001	0.0000	0.9700	0.9000	0.9000
+p2000	i-a60	tier	writesPerMinute=3,virtualAgeMs=60000,ageSeal=insert	true	0	0	0	0	0	0	1.0000	0.9985	0.9997	914.1	0.0	4239.4	1.918	0.919	3564	3584	0.0003	0.0003	0.0000	0.9700	0.9000	0.9000
+p2000	fast-a60	tier	writesPerMinute=600,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1985.8	0.0	1405.8	2.721	1.760	3889	3900	0.0000	0.0002	0.0000	1.0000	1.0000	1.0000
+p2000	fast-i-a60	tier	writesPerMinute=600,virtualAgeMs=60000,ageSeal=insert	true	0	0	0	0	0	0	0.9995	0.9985	0.9994	610.6	0.0	2830.6	0.961	0.000	3747	4886	0.0002	0.0003	0.0000	0.9700	0.9000	0.9000
+a10k	exact	exact	defaults	false	0	0	0	0	1030	0	1.0000	1.0000	1.0000	10000.0	0.0	0.0	0.000	0.000	5067	6565	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000
+a10k	d-a60	tier	writesPerMinute=3,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	0.9990	0.9999	3066.5	0.0	113828.8	99.844	98.844	3261	5216	0.0002	0.0004	0.0000	0.9800	0.9000	0.9000
+a10k	d-a0	tier	writesPerMinute=3,virtualAgeMs=0	true	0	0	0	0	0	0	0.9990	0.9980	0.9993	5313.4	0.0	3152.5	2.670	1.718	4408	6119	0.0001	0.0003	0.0000	0.9600	0.9000	0.9000
+a10k	i-a60	tier	writesPerMinute=3,virtualAgeMs=60000,ageSeal=insert	true	0	0	0	0	0	0	0.9990	0.9960	0.9987	4363.5	0.0	3679.7	2.523	1.524	3714	5084	0.0000	0.0004	0.0000	0.9200	0.9000	0.9000
+a10k	fast-a60	tier	writesPerMinute=600,virtualAgeMs=60000	true	0	0	0	0	0	0	1.0000	0.9970	0.9992	4585.5	0.0	4347.6	3.921	2.928	3855	5401	0.0001	0.0005	0.0000	0.9400	0.9000	0.9000
+a10k	fast-i-a60	tier	writesPerMinute=600,virtualAgeMs=60000,ageSeal=insert	true	0	0	0	0	0	0	0.9990	0.9970	0.9993	4298.7	0.0	3367.9	2.494	1.501	3659	4667	0.0001	0.0002	0.0000	0.9400	0.9000	0.9000

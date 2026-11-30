@@ -1,0 +1,528 @@
+[
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "MEMBER",
+   "bot": false,
+   "date": "2026-11-02",
+   "thread": "ArcadeData/arcadedb#5397",
+   "where": "comment"
+  },
+  "line": 35,
+  "line_urls": [],
+  "quote": "there is already a branch",
+  "thread_info": [
+   {
+    "created": "2026-07-24",
+    "opener": "MEMBER",
+    "people_in_thread": 3,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "ArcadeData/arcadedb#5397"
+   }
+  ],
+  "threads": [
+   "ArcadeData/arcadedb#5397",
+   "datastax/jvector#775",
+   "datastax/jvector#777"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-09-17",
+   "thread": "chroma-core/chroma#7758",
+   "where": "opening post or title"
+  },
+  "line": 57,
+  "line_urls": [],
+  "quote": "Live records become unreachable by query() after deletes and upserts",
+  "thread_info": [
+   {
+    "created": "2026-09-17",
+    "opener": "NONE",
+    "people_in_thread": 3,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "chroma-core/chroma#7758"
+   }
+  ],
+  "threads": [
+   "chroma-core/chroma#7758"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-11-20",
+   "thread": "datastax/jvector#804",
+   "where": "opening post or title"
+  },
+  "line": 58,
+  "line_urls": [],
+  "quote": "graphs built by jvector routinely contain nodes that are unreachable",
+  "thread_info": [
+   {
+    "created": "2026-11-20",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 1,
+    "reactions": 2,
+    "state": "open",
+    "state_reason": null,
+    "thread": "datastax/jvector#804"
+   }
+  ],
+  "threads": [
+   "datastax/jvector#804"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "date": "",
+   "thread": "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm",
+   "where": "linked page, not the thread"
+  },
+  "line": 67,
+  "line_urls": [
+   "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm",
+   "https://arxiv.org/abs/2606.26511"
+  ],
+  "quote": "the new fact lives alongside the old one, and both survive",
+  "thread_info": [
+   {
+    "created": "2026-06-25",
+    "opener": "NONE",
+    "people_in_thread": 11,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#5867"
+   },
+   {
+    "created": "2026-10-03",
+    "opener": "NONE",
+    "people_in_thread": 10,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#7535"
+   }
+  ],
+  "threads": [
+   "mem0ai/mem0#5867",
+   "mem0ai/mem0#7535"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-06-25",
+   "thread": "mem0ai/mem0#5867",
+   "where": "opening post or title"
+  },
+  "line": 67,
+  "line_urls": [
+   "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm",
+   "https://arxiv.org/abs/2606.26511"
+  ],
+  "quote": "can create conflicting memories",
+  "thread_info": [
+   {
+    "created": "2026-06-25",
+    "opener": "NONE",
+    "people_in_thread": 11,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#5867"
+   }
+  ],
+  "threads": [
+   "mem0ai/mem0#5867",
+   "mem0ai/mem0#7535"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-10-03",
+   "thread": "mem0ai/mem0#7535",
+   "where": "opening post or title"
+  },
+  "line": 67,
+  "line_urls": [
+   "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm",
+   "https://arxiv.org/abs/2606.26511"
+  ],
+  "quote": "Search ranks an outdated memory above its update",
+  "thread_info": [
+   {
+    "created": "2026-06-25",
+    "opener": "NONE",
+    "people_in_thread": 11,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#5867"
+   },
+   {
+    "created": "2026-10-03",
+    "opener": "NONE",
+    "people_in_thread": 10,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#7535"
+   }
+  ],
+  "threads": [
+   "mem0ai/mem0#5867",
+   "mem0ai/mem0#7535"
+  ]
+ },
+ {
+  "document": "docs/RESEARCH-2026-11-30.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-09-28",
+   "thread": "alibaba/zvec#789",
+   "where": "opening post or title"
+  },
+  "line": 120,
+  "line_urls": [
+   "https://arxiv.org/abs/2506.02617"
+  ],
+  "quote": "acknowledged data can be lost after power loss",
+  "thread_info": [
+   {
+    "created": "2026-09-28",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "alibaba/zvec#789"
+   }
+  ],
+  "threads": [
+   "alibaba/zvec#789"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "MEMBER",
+   "bot": false,
+   "date": "2026-11-14",
+   "thread": "unum-cloud/USearch#846",
+   "where": "opening post or title"
+  },
+  "line": 116,
+  "line_urls": [],
+  "quote": "leaked memory, stranded neighbors and raced with concurrent inserts",
+  "thread_info": [
+   {
+    "created": "2026-11-14",
+    "opener": "MEMBER",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "unum-cloud/USearch#846"
+   }
+  ],
+  "threads": [
+   "unum-cloud/USearch#846"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "OWNER",
+   "bot": false,
+   "date": "2023-07-12",
+   "thread": "jean-pierreBoth/hnswlib-rs#11",
+   "where": "comment"
+  },
+  "line": 122,
+  "line_urls": [
+   "https://github.com/jean-pierreBoth/hnswlib-rs/blob/3669dc6ecee50f9cb4faa46b4439042fce30aa80/src/hnswio.rs#L197",
+   "https://github.com/spotify/voyager#readme",
+   "https://github.com/facebookresearch/faiss/blob/b14b3d693161c7b1cbc5f2e398c8234b42b04c8b/faiss/Index.cpp#L68"
+  ],
+  "quote": "Not possible, at least now",
+  "thread_info": [
+   {
+    "created": "2023-07-11",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "jean-pierreBoth/hnswlib-rs#11"
+   }
+  ],
+  "threads": [
+   "jean-pierreBoth/hnswlib-rs#11"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-11-25",
+   "thread": "qdrant/qdrant#11732",
+   "where": "opening post or title"
+  },
+  "line": 140,
+  "line_urls": [],
+  "quote": "First load under 0.9.0: not finished after 39 minutes",
+  "thread_info": [
+   {
+    "created": "2026-10-09",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "qdrant/qdrant#11068"
+   },
+   {
+    "created": "2026-11-25",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "qdrant/qdrant#11732"
+   }
+  ],
+  "threads": [
+   "qdrant/qdrant#11068",
+   "qdrant/qdrant#11732"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-09-04",
+   "thread": "alibaba/zvec#724",
+   "where": "opening post or title"
+  },
+  "line": 148,
+  "line_urls": [
+   "https://github.com/alibaba/zvec#readme",
+   "https://zvec.org/en/docs/db/collections/optimize/"
+  ],
+  "quote": "The loss is silent",
+  "thread_info": [
+   {
+    "created": "2026-09-04",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "alibaba/zvec#724"
+   }
+  ],
+  "threads": [
+   "alibaba/zvec#724",
+   "alibaba/zvec#868"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-03-06",
+   "thread": "unum-cloud/USearch#726",
+   "where": "opening post or title"
+  },
+  "line": 176,
+  "line_urls": [],
+  "quote": "this leads to severe memory bloat",
+  "thread_info": [
+   {
+    "created": "2026-03-06",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 3,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "not_planned",
+    "thread": "unum-cloud/USearch#726"
+   }
+  ],
+  "threads": [
+   "unum-cloud/USearch#726"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-09-04",
+   "thread": "alibaba/zvec#724",
+   "where": "opening post or title"
+  },
+  "line": 177,
+  "line_urls": [],
+  "quote": "The loss is silent",
+  "thread_info": [
+   {
+    "created": "2026-09-04",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "alibaba/zvec#724"
+   }
+  ],
+  "threads": [
+   "alibaba/zvec#724"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-10-18",
+   "thread": "surrealdb/surrealdb#7602",
+   "where": "opening post or title"
+  },
+  "line": 178,
+  "line_urls": [],
+  "quote": "memory grows ~0.3 GiB per 1,000 vectors and is never released",
+  "thread_info": [
+   {
+    "created": "2026-10-18",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "surrealdb/surrealdb#7602"
+   }
+  ],
+  "threads": [
+   "surrealdb/surrealdb#7602"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-11-09",
+   "thread": "surrealdb/surrealdb#7683",
+   "where": "opening post or title"
+  },
+  "line": 179,
+  "line_urls": [],
+  "quote": "A slow compaction blocks vector search on the same DiskANN index",
+  "thread_info": [
+   {
+    "created": "2026-11-09",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "duplicate",
+    "thread": "surrealdb/surrealdb#7683"
+   }
+  ],
+  "threads": [
+   "surrealdb/surrealdb#7683"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-09-02",
+   "thread": "LadybugDB/ladybug#896",
+   "where": "opening post or title"
+  },
+  "line": 180,
+  "line_urls": [],
+  "quote": "The crash also leaves the WAL unreplayable",
+  "thread_info": [
+   {
+    "created": "2026-09-02",
+    "opener": "NONE",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "LadybugDB/ladybug#896"
+   }
+  ],
+  "threads": [
+   "LadybugDB/ladybug#896"
+  ]
+ },
+ {
+  "document": "research/71-rust-pilot/ECOSYSTEM.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-11-25",
+   "thread": "qdrant/qdrant#11732",
+   "where": "opening post or title"
+  },
+  "line": 181,
+  "line_urls": [],
+  "quote": "First load under 0.9.0: not finished after 39 minutes",
+  "thread_info": [
+   {
+    "created": "2026-11-25",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "qdrant/qdrant#11732"
+   }
+  ],
+  "threads": [
+   "qdrant/qdrant#11732"
+  ]
+ }
+]

@@ -680,10 +680,10 @@ public final class TieredIndex implements VecIndex {
     // logs itself, so there is one writer at a time; stats() reads the slots below taskCount, which is written after the slot (volatile). The interval of a seal
     // beside a merge lies inside the interval of that merge.
     private static final int TASK_LOG_CAP = 4096;
-    private final int[] taskKind = new int[TASK_LOG_CAP];
-    private final int[] taskRows = new int[TASK_LOG_CAP];
-    private final long[] taskStart = new long[TASK_LOG_CAP];
-    private final long[] taskEnd = new long[TASK_LOG_CAP];
+    // the arrays start empty and double as tasks finish, so a tier pays for the slots that it uses (issue #227); a reader takes taskCount first, and the arrays it reads
+    // after that are at least that long
+    private volatile int[] taskKind = new int[0], taskRows = new int[0];
+    private volatile long[] taskStart = new long[0], taskEnd = new long[0];
     private volatile int taskCount;
     private final AtomicLong taskDropped = new AtomicLong();
     /** seal builds are throttled to this many inserts per second (0 = unthrottled); a benchmark knob set by setSealRatePerSec, not a Config component */
@@ -695,6 +695,13 @@ public final class TieredIndex implements VecIndex {
         if (i >= TASK_LOG_CAP) {
             taskDropped.incrementAndGet();
             return;
+        }
+        if (i == taskKind.length) {
+            int slots = Math.min(TASK_LOG_CAP, Math.max(8, 2 * i));
+            taskKind = Arrays.copyOf(taskKind, slots);
+            taskRows = Arrays.copyOf(taskRows, slots);
+            taskStart = Arrays.copyOf(taskStart, slots);
+            taskEnd = Arrays.copyOf(taskEnd, slots);
         }
         taskKind[i] = kind;
         taskStart[i] = startNs;
@@ -2611,7 +2618,7 @@ public final class TieredIndex implements VecIndex {
     @Override
     public long bytesHeld() {
         View v = view;
-        long b = 512;
+        long b = 512 + 4 * 16 + (4L + 4 + 8 + 8) * taskKind.length; // the object and its task log
         b += tailBytes(v.active);
         if (v.frozen != null) b += tailBytes(v.frozen);
         for (Segment s : v.segs) b += s.bytes();

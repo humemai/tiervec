@@ -27,6 +27,17 @@ Nothing that a manifest names is ever modified. A new state is a new manifest an
 
 The lock is the operating system's, so it ends with the process, however the process ends, and there is no stale lock to remove. On Windows it can end a moment after the process has: an `open` right after a process was killed can throw `DirectoryLockedException`, and a host that restarts at once tries again (seen in `TierKillLongTest` on the Windows runner; the documentation of `LockFileEx` gives no bound for the release). Do not delete the file while a process uses the directory. No lock is taken on a file system other than the default one, or in a directory that the process cannot write to. Whether the lock holds between machines on a network file system depends on that file system, and nothing here tests it. A version before this one neither takes nor checks the lock.
 
+### The lock call
+
+The lock is the one that Java's `FileChannel.tryLock()` takes: exclusive, on the whole file, failing at once instead of waiting (`tryLock(0, Long.MAX_VALUE, false)`). Another implementation that shares a directory with this library has to take the same lock with the same call. Other lock calls of the same system need not see it: on Linux, `flock`, which Rust's `std::fs::File::try_lock` uses, does not exclude this lock, and a Rust process got the lock while a Java process held it ([test of 2026-11-30](https://github.com/humemai/tiervec/blob/main/research/71-rust-pilot/ECOSYSTEM.md#the-directory-lock)).
+
+| Platform | Call in OpenJDK | Arguments |
+|---|---|---|
+| Linux, macOS | `fcntl(fd, F_SETLK, &fl)`, a POSIX record lock ([`UnixFileDispatcherImpl.c`](https://github.com/openjdk/jdk/blob/4824e351680944d84773304377c713c1ff8a0971/src/java.base/unix/native/libnio/ch/UnixFileDispatcherImpl.c#L240-L266)) | `l_type = F_WRLCK`, `l_whence = SEEK_SET`, `l_start = 0`, `l_len = 0` (to the end of the file, however long it grows) |
+| Windows | `LockFileEx` ([`FileDispatcherImpl.c`](https://github.com/openjdk/jdk/blob/4824e351680944d84773304377c713c1ff8a0971/src/java.base/windows/native/libnio/ch/FileDispatcherImpl.c#L471-L492)) | flags `LOCKFILE_EXCLUSIVE_LOCK` and `LOCKFILE_FAIL_IMMEDIATELY`, offset 0, length `Long.MAX_VALUE` bytes (`0xFFFFFFFF` low, `0x7FFFFFFF` high) |
+
+The library opens `LOCK` for writing and creates it when it is missing. A POSIX record lock belongs to the process, not to the descriptor: another lock call of the same process on the same file succeeds, and closing any descriptor of the file in that process releases the lock. So on Linux and macOS the lock does not keep a second implementation in the same process out; that needs a guard inside the process. `TierLockTest` checks on Linux, macOS, and Windows that a second Java process is refused while one holds the directory, in both directions. No test covers another implementation's lock call yet.
+
 ## Segment file
 
 All numbers are little-endian. The file is, in order:

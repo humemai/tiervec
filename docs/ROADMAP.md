@@ -49,7 +49,6 @@ Being worked on now: an open pull request or a run in progress.
 - [#161](https://github.com/humemai/tiervec/issues/161): Graphs that live through deletes: measure alpha and repair low-degree nodes before graph reuse becomes a default (milestone: agent-memory workload)
 - [#169](https://github.com/humemai/tiervec/issues/169): Measure what the fixed lane-sum order (#105) costs in speed, before the next release (milestone: 0.2.0 scale and host contract)
 - [#249](https://github.com/humemai/tiervec/issues/249): Benchmark: compare tiervec's merges with JVector's compactor under deletes (milestone: agent-memory workload)
-- [#281](https://github.com/humemai/tiervec/issues/281): CI: Java jobs go red when Maven Central answers 429 (Too Many Requests)
 - [#285](https://github.com/humemai/tiervec/issues/285): CI: pull request checks run past 15 minutes on 9 of the last 20 heads
 
 ## Next
@@ -86,6 +85,7 @@ Tracked, not scheduled. [#19](https://github.com/humemai/tiervec/issues/19) keep
 - [#121](https://github.com/humemai/tiervec/issues/121): Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M (milestone: paper evidence)
 - [#254](https://github.com/humemai/tiervec/issues/254): Format: name the lock call, because a Rust process can take the directory lock while Java holds it
 - [#280](https://github.com/humemai/tiervec/issues/280): Rust port: default scan_below to 0.02 after a short timed check, for parity with Java
+- [#290](https://github.com/humemai/tiervec/issues/290): Host contract: awaitReady, flush, drop and clear, and verify are planned, but their issues are closed (milestone: integration and upkeep)
 
 ## Milestones
 

@@ -157,6 +157,11 @@ interface MemoryArm extends AutoCloseable {
                     // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see Tier.beforeWrite
                     double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
                     long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
+                    // issue #297, option A (research only): ageSeal=insert runs the seal by age with TieredIndex.ageSealInsert
+                    String ageSeal = ofTier.containsKey("ageSeal") ? ofTier.remove("ageSeal") : "new";
+                    if (!ageSeal.equals("new") && !ageSeal.equals("insert") || (ageSeal.equals("insert") && ageMs == 0)) {
+                        throw new IllegalArgumentException("ageSeal must be new or insert, and insert needs virtualAgeMs above 0 (variant " + name + ")");
+                    }
                     if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
                         throw new IllegalArgumentException("writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")");
                     }
@@ -165,7 +170,7 @@ interface MemoryArm extends AutoCloseable {
                         throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
                     }
                     if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException("writesPerMinute and reopen do not go together (variant " + name + ")");
-                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
+                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs, ageSeal.equals("insert"));
                 }
                 case "graph" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
@@ -301,6 +306,8 @@ interface MemoryArm extends AutoCloseable {
          */
         private final double msPerWrite;
         private final long ageMs;
+        /** issue #297, option A (research only): the seal by age inserts the tail into the newest segment below tailLimit rows */
+        private final boolean ageInsert;
         /** the clock, and the time of the first row of the tail */
         private double now, first;
         private TieredIndex.Stats last;
@@ -308,15 +315,16 @@ interface MemoryArm extends AutoCloseable {
         private long segmentsMax;
 
         Tier(int dim, TieredIndex.Config config, boolean reopen) {
-            this(dim, config, reopen, 0, 0);
+            this(dim, config, reopen, 0, 0, false);
         }
 
-        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs) {
+        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs, boolean ageInsert) {
             this.dim = dim;
             this.config = config;
             this.reopen = reopen;
             this.msPerWrite = writesPerMinute > 0 ? 60_000.0 / writesPerMinute : 0;
             this.ageMs = ageMs;
+            this.ageInsert = ageInsert;
             index = new TieredIndex(dim, Metric.COSINE, config, INLINE);
             if (msPerWrite > 0) {
                 last = index.stats();
@@ -325,7 +333,7 @@ interface MemoryArm extends AutoCloseable {
                         sizes.put(kind + k, 0L);
                     }
                 }
-                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched")) sizes.put(k, 0L);
+                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched", "ageInserts", "ageInsertCopiedRows")) sizes.put(k, 0L);
             }
         }
 
@@ -335,7 +343,15 @@ interface MemoryArm extends AutoCloseable {
             now += rows * msPerWrite;
             TieredIndex.Stats s = index.stats();
             if (ageMs > 0 && s.tailSize() > 0 && s.live() >= config.smallLimit() && now - first > ageMs) {
-                index.sealNow();
+                if (ageInsert) {
+                    int copied = index.ageSealInsert();
+                    if (copied >= 0) {
+                        sizes.merge("ageInserts", 1L, Long::sum);
+                        sizes.merge("ageInsertCopiedRows", (long) copied, Long::sum);
+                    }
+                } else {
+                    index.sealNow();
+                }
                 account("age");
                 index.maintain(); // the merges that the seal made due, which the worker runs after a seal
                 account("size");

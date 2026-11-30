@@ -1943,6 +1943,138 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
+    // ---- research only: option A of issue 297, called by the benchmark (MemoryArm.Tier, ageSeal=insert), never by the tier ----
+
+    /**
+     * Research only (issue 297, option A). The seal by age that inserts the rows of the active tail into the graph of the newest segment, while
+     * that segment holds fewer than {@code tailLimit} visible rows, instead of sealing them into a new segment: the graph of the newest segment
+     * is copied (as {@link MergeMode#INSERT} copies the largest), its hidden rows are deleted, the rows of the tail are inserted, and the result
+     * replaces the newest segment. Otherwise (no segment, a newest segment of {@code tailLimit} visible rows or more, or a frozen tail) it does
+     * what {@link #sealNow} does. Either way it counts as one seal of the rows of the tail.
+     *
+     * @return the rows of the graph that was copied, or -1 when it sealed a new segment
+     */
+    int ageSealInsert() {
+        work.lock();
+        try {
+            checkOpen();
+            Segment newest = null;
+            int rows = 0;
+            mu.lock();
+            try {
+                View v = view;
+                if (v.frozen == null && !v.active.raw.isEmpty() && v.segs.length > 0) {
+                    Segment last = v.segs[v.segs.length - 1];
+                    if (last.n - last.dead < effectiveTailLimit()) {
+                        newest = last;
+                        rows = last.n + v.active.raw.size();
+                    }
+                }
+            } finally {
+                mu.unlock();
+            }
+            if (newest == null) {
+                doSeal(true, false);
+                return -1;
+            }
+            HostEnv.Permit granted = permit(HostEnv.BuildKind.SEAL, rows);
+            if (granted == null) throw new BuildRefusedException("the host refused the build of a seal");
+            try (granted) {
+                int copied = sealInto(newest);
+                built(HostEnv.BuildKind.SEAL, true);
+                return copied;
+            }
+        } finally {
+            work.unlock();
+        }
+    }
+
+    /** under the work lock, so {@code newest} stays the last segment: see {@link #ageSealInsert} */
+    private int sealInto(Segment newest) {
+        long t0 = System.nanoTime();
+        activity = 1;
+        try {
+            Tail frozen;
+            long[] tids;
+            Rec[] recs;
+            int n, seenDead;
+            mu.lock();
+            try {
+                View v = view;
+                publish(v.segs, v.active, new Tail(dim, metric, cfg.tailQuant()));
+                frozen = v.active;
+                n = frozen.raw.size();
+                tids = new long[n];
+                recs = new Rec[n];
+                int i = 0;
+                for (Map.Entry<Long, Rec> e : frozen.raw.entrySet()) {
+                    if (i == n) break;
+                    tids[i] = e.getKey();
+                    recs[i] = e.getValue();
+                    i++;
+                }
+                if (i != n) throw new IllegalStateException("frozen tail changed under the lock");
+                seenDead = newest.dead;
+            } finally {
+                mu.unlock();
+            }
+            long[] tv0 = new long[n];
+            for (int i = 0; i < n; i++) tv0[i] = recs[i].ver;
+            int[] ord = orderByVersion(tv0, n);
+            final Rec[] fr = new Rec[n];
+            final long[] tidsOrd = permute(tids, ord);
+            long[] tvers = new long[n];
+            for (int i = 0; i < n; i++) {
+                fr[i] = recs[ord[i]];
+                tvers[i] = tv0[ord[i]];
+            }
+            int copied = newest.g.n, m = 0;
+            long[] ids = new long[copied + n];
+            long[] vers = new long[copied + n];
+            GraphIndex gi = GraphIndex.fromSealed(newest.g);
+            for (int r = 0; r < copied; r++) {
+                long id = newest.g.ids[r];
+                if (newest.isHidden(r)) {
+                    gi.delete(id); // before the inserts: the tail may hold the newer vector of the id
+                } else {
+                    ids[m] = id;
+                    vers[m] = newest.vers[newest.indexOf(id)];
+                    m++;
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                ids[m + i] = tidsOrd[i];
+                vers[m + i] = tvers[i];
+            }
+            insertAll(gi, tidsOrd, n, j -> fr[j].v, false, cfg.buildThreads(), null);
+            SealedGraph sg = gi.seal();
+            if (sg.n != m + n) throw new IllegalStateException("rows after the insert " + sg.n + " != " + (m + n));
+            Segment seg = new Segment(sg, Arrays.copyOf(ids, m + n), Arrays.copyOf(vers, m + n));
+            mu.lock();
+            try {
+                View v = view;
+                carryOver(List.of(newest), new int[] {seenDead}, seg); // the rows of the newest segment hidden while the insert ran
+                for (Mark mk : frozen.late) seg.hideOlder(mk.id(), mk.ver()); // the rows of the tail hidden while the insert ran
+                Segment[] ns = v.segs.clone();
+                if (ns[ns.length - 1] != newest) throw new IllegalStateException("the newest segment changed under the work lock");
+                ns[ns.length - 1] = seg;
+                publish(ns, null, v.active); // the atomic swap
+            } finally {
+                mu.unlock();
+            }
+            sealFailStreak = 0;
+            count(seals, C_SEALS, 1);
+            count(sealedVectors, C_SEALED, n);
+            final long end = System.nanoTime();
+            logTask(1, t0, end, n);
+            sealNanos.addAndGet(end - t0);
+            maxSealNanos.accumulateAndGet(end - t0, Math::max);
+            return copied;
+        } finally {
+            activity = 0;
+        }
+    }
+
     // ---- control for tests and reports ----
 
     /** seal the active tail now, on the calling thread, even below smallLimit; waits for a running worker task first */

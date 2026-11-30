@@ -1,0 +1,10 @@
+# The variants of the seal-insert screen (docs/SCREEN-IDEAS.md, "The seal-insert screen", issue #297, option A; research only), one per
+# line: name arm key=value ... Every tier variant keeps a clock of its own (MemoryArm.Tier), as in S26. ageSeal=insert runs each seal by
+# age with TieredIndex.ageSealInsert, which inserts the tail into the newest segment while it holds fewer than tailLimit visible rows.
+# The tier's defaults are smallLimit 1000, tailLimit 2000, and tailAgeMs 60000. The rules were posted on #297 before the first run.
+exact exact
+d-a60 tier writesPerMinute=3 virtualAgeMs=60000
+d-a0 tier writesPerMinute=3 virtualAgeMs=0
+i-a60 tier writesPerMinute=3 virtualAgeMs=60000 ageSeal=insert
+fast-a60 tier writesPerMinute=600 virtualAgeMs=60000
+fast-i-a60 tier writesPerMinute=600 virtualAgeMs=60000 ageSeal=insert

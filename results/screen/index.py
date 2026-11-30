@@ -93,6 +93,7 @@ BELONGS = {
     "46320429151": "S22, the long churn (#161)",
     "46320432031": "S22, the long churn (#161)",
     "46328889160": "S23, the outside slot on real embeddings (#161)",
+    "46358308296": "S24, the arms of S2, S6, S9, and S17 on real embeddings (#161)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
@@ -114,7 +115,8 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "a72bf23d950a2f7a517f57fce8abca93453c33ae": "s18-a72bf23.patch",
            "8320a1a03048367ee984f2b2c521c3be83ed0752": "s22-8320a1a.patch",
            "43958f08bf06189cec957f0bd4124cf444e6e913": "s22-43958f0.patch",
-           "b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4": "s23-b41a860.patch"}
+           "b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4": "s23-b41a860.patch",
+           "9f86d8328dd621a6fd83741836961d8787d4cc62": "s24-9f86d83.patch"}
 
 
 def cited() -> dict:

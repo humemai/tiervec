@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Issue #250: fetches JVector and its run-time dependencies for JvLostRows.java (mvn -B -ntp dependency:copy-dependencies
+     -DoutputDirectory=lib). It builds nothing: the workflow jvector-lost-rows.yml compiles the one file with javac. 4.1.0-rc.1 is the
+     version of the JVector arm of the agent-memory benchmark (the pom at the root, profile bench). -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>ai.humem.research</groupId>
+  <artifactId>jvector-lost-rows-250</artifactId>
+  <version>0.0.0</version>
+  <packaging>pom</packaging>
+  <dependencies>
+    <dependency>
+      <groupId>io.github.jbellis</groupId>
+      <artifactId>jvector</artifactId>
+      <version>4.1.0-rc.1</version>
+    </dependency>
+  </dependencies>
+</project>

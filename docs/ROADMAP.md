@@ -65,7 +65,6 @@ After the Now items.
 - [#263](https://github.com/humemai/tiervec/issues/263): Workload: the size of an agent's memory is an assumption; find sizes from real deployments (milestone: agent-memory workload)
 - [#270](https://github.com/humemai/tiervec/issues/270): Screens: the generated data has clusters that share almost no graph edges, unlike real embeddings; run every screen on a real-data pool as well
 - [#275](https://github.com/humemai/tiervec/issues/275): Design: which algorithm and which vector codes each tier uses, with configurable defaults
-- [#283](https://github.com/humemai/tiervec/issues/283): INSERT merges: rows a self search at ef 10 misses grow with the merges, while REBUILD stays flat
 
 ## Later
 

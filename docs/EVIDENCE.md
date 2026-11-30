@@ -28,6 +28,7 @@ These studies keep their files in the repository too. Their tables are in their 
 | [#181](https://github.com/humemai/tiervec/issues/181) | Graph chunks of 64 slots against 1,024 | yes, first run, no decision | [`results/181/`](../results/181) |
 | [#216](https://github.com/humemai/tiervec/issues/216) | Sealing the tail beside a running merge, without and with a fold | yes | [`results/216/`](../results/216) |
 | [#227](https://github.com/humemai/tiervec/issues/227) | Heap per tier against `bytesHeld()` | no | [`results/227/`](../results/227) |
+| [#283](https://github.com/humemai/tiervec/issues/283) | `INSERT` merges against `REBUILD`: in-degree, rows lost by self search, and the repair screens S29 and S30 | no | [`results/283/`](../results/283) |
 | screens | The result files of the GitHub Actions runs that the pages cite | no | [`results/screen/`](../results/screen) |
 
 ## #16, merge by insertion

@@ -1,0 +1,10 @@
+IN-PLACE format=1 arm=graph-a10 consolidateAt=0.2 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=8 commit=92ea8a6d7cd4b71f2fb28ea765250156cf99665c
+DATA generated
+RUNBOOK sha256=e21b4df63ceaddc5432663932fb7bafc15dc1ac92d14be6d137ce9c3336557c5 probeEvery=100 seed=3 dim=768 rows=100000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+ANSWERS queries=1600 intrinsicDimension=136.9 contrast10=1.622
+REPLAY violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=50630 tooFewHits=0 added=1600000 deleted=1050000 searches=331250 probes=65053 writeDistances=17193952893 searchDistances=4188366 checkpointSearches=1600 bytesHeld=400332808 liveRows=100000 recallChurnMean=0.719533 recallFinal=0.722000 recallLowest=0.594000
+MAINTAIN consolidations=74 orphansRepaired=143279 ipd=off ipdCalls=0 ipdInFound=0 ipdInTrue=0 ipdOut=0 ipdOffered=0 ipdPruned=0
+EXAMPLE partOfBatch: collection 0 operation 112532 (BATCH) of 44 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112541 (BATCH) of 40 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112558 (BATCH) of 29 writes was seen in part
+SUMMARY status=OK

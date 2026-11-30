@@ -1,0 +1,10 @@
+IN-PLACE format=1 arm=rebuild consolidateAt=0.2 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16 commit=92ea8a6d7cd4b71f2fb28ea765250156cf99665c
+DATA generated
+RUNBOOK sha256=4a2b6beb7bed1aff634441b66941f3b1cffa679eeb98adcb8a9aea5870d19aa4 probeEvery=100 seed=2 dim=768 rows=100000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+ANSWERS queries=1600 intrinsicDimension=136.8 contrast10=1.625
+REPLAY violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=50597 tooFewHits=0 added=1600000 deleted=1050000 searches=331250 probes=65002 writeDistances=10850103995 searchDistances=3651705 checkpointSearches=1600 bytesHeld=330888944 liveRows=100000 recallChurnMean=0.718600 recallFinal=0.720000 recallLowest=0.626000
+MAINTAIN consolidations=0 orphansRepaired=0 ipd=off
+EXAMPLE partOfBatch: collection 0 operation 112543 (BATCH) of 37 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112576 (BATCH) of 46 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112627 (BATCH) of 6 writes was seen in part
+SUMMARY status=OK

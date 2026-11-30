@@ -1,0 +1,78 @@
+## Calibration of the control (seed 4, 10,000 rows, not judged)
+
+| Data | Arm | Trigger | Distances per write | Times `graph-a10-ipd` |
+|---|---|---|---|---|
+| gen | `graph-a10-ipd` | 0.2 | 8,788 | 1.000 |
+| gen | `graph-a10-eq` | 0.1 | 5,265 | 0.599 |
+| gen | `graph-a10-eq` | 0.05 | 6,145 | 0.699 |
+| gen | `graph-a10-eq` | 0.02 | 7,963 | 0.906 |
+| gen | `graph-a10-eq` | 0.01 | 13,772 | 1.567 |
+| gen | `graph-a10-eq` | 0.005 | 16,034 | 1.825 |
+| gen | `graph-a10-eq` | 0.002 | 20,552 | 2.339 |
+| pool | `graph-a10-ipd` | 0.2 | 8,431 | 1.000 |
+| pool | `graph-a10-eq` | 0.1 | 6,585 | 0.781 |
+| pool | `graph-a10-eq` | 0.05 | 7,693 | 0.912 |
+| pool | `graph-a10-eq` | 0.02 | 9,044 | 1.073 |
+| pool | `graph-a10-eq` | 0.01 | 9,751 | 1.157 |
+| pool | `graph-a10-eq` | 0.005 | 10,202 | 1.210 |
+| pool | `graph-a10-eq` | 0.002 | 10,493 | 1.245 |
+
+## Bars per cell (`graph-a10-ipd`)
+
+| Data | Rows | Seed | 1. Lost share minus `rebuild`, worst checkpoint (at most +0.002) | 2. Filtered recall minus `rebuild`, worst checkpoint (at least -0.01) / short answers | 2. `recallChurnMean` / `recallFinal` minus `rebuild` (-0.005 / -0.01) | 3. Write distances times `graph-a10` (at most 1.25) | 4. Distances per filtered / unfiltered search times `rebuild` (at most 1.1) | 5. Worst lost share, arm / control (+0.001); worst filtered difference, arm / control (-0.002) | Control's write distances times the arm's | Passes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| gen | 10,000 | 1 | +0.0071 (**fails**) | -0.0255 / 0 (**fails**) | -0.0027 / +0.0020 | 2.089 (**fails**) | 0.893 / 1.009 (holds) | 0.0080 / 0.0101; -0.0255 / -0.0566 (holds) | 0.966 | no |
+| gen | 10,000 | 2 | +0.0077 (**fails**) | -0.0248 / 0 (**fails**) | -0.0014 / +0.0050 | 2.160 (**fails**) | 0.853 / 1.006 (holds) | 0.0088 / 0.0247; -0.0248 / -0.0551 (holds) | 1.046 | no |
+| gen | 10,000 | 3 | +0.0068 (**fails**) | -0.0292 / 0 (**fails**) | -0.0035 / -0.0020 | 2.214 (**fails**) | 0.901 / 1.005 (holds) | 0.0088 / 0.0247; -0.0292 / -0.0609 (holds) | 0.790 | no |
+| gen | 100,000 | 1 | +0.0658 (**fails**) | +0.0000 / 0 (holds) | +0.0199 / +0.0240 | 2.095 (**fails**) | 1.055 / 0.994 (holds) | 0.2293 / 0.2296; +0.0000 / -0.0025 (holds) | 0.648 | no |
+| pool | 10,000 | 1 | +0.0000 (holds) | +0.0000 / 0 (holds) | +0.0007 / +0.0020 | 1.511 (**fails**) | 1.009 / 1.046 (holds) | 0.0000 / 0.0000; +0.0000 / -0.0001 (holds) | 1.073 | no |
+| pool | 10,000 | 2 | +0.0000 (holds) | -0.0001 / 0 (holds) | +0.0015 / +0.0010 | 1.510 (**fails**) | 1.009 / 1.044 (holds) | 0.0000 / 0.0000; -0.0001 / -0.0001 (holds) | 1.073 | no |
+| pool | 10,000 | 3 | +0.0000 (holds) | +0.0000 / 0 (holds) | +0.0020 / +0.0050 | 1.513 (**fails**) | 1.009 / 1.045 (holds) | 0.0000 / 0.0000; +0.0000 / -0.0001 (holds) | 1.073 | no |
+
+Cells judged: 7 of 12. Jobs missing: 15 (in-place-judge-gen-100000-graph-a10-ipd-seed-2, in-place-judge-gen-100000-graph-a10-seed-2, in-place-judge-gen-100000-graph-a10-ipd-seed-3, in-place-judge-gen-100000-graph-a10-eq-seed-3, in-place-judge-gen-100000-rebuild-seed-3, in-place-judge-pool-100000-graph-a10-eq-seed-1, in-place-judge-pool-100000-rebuild-seed-1, in-place-judge-pool-100000-graph-a10-ipd-seed-2, in-place-judge-pool-100000-graph-a10-eq-seed-2, in-place-judge-pool-100000-graph-a10-seed-2, in-place-judge-pool-100000-rebuild-seed-2, in-place-judge-pool-100000-graph-a10-ipd-seed-3, in-place-judge-pool-100000-graph-a10-eq-seed-3, in-place-judge-pool-100000-graph-a10-seed-3, in-place-judge-pool-100000-rebuild-seed-3)
+S25 passes: no
+
+## Reported, not judged
+
+| Data | Rows | Seed | Arm | Worst lost share | Lowest filtered recall | Filtered recall, mean | `recallChurnMean` | Distances per write | Per filtered search | Per unfiltered search | Most unreached rows | Cross-cluster share, last checkpoint | Consolidations | In-neighbours found / lists that held the node | Runbook SHA-256 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| gen | 10,000 | 1 | `graph-a10-ipd` | 0.0080 | 0.8704 | 0.9433 | 0.9772 | 8,949 | 4,914 | 1,120 | 8,523 | 0.0009 | 74 | 0.712 | `fe44f195f0e6` |
+| gen | 10,000 | 1 | `graph-a10-eq` | 0.0101 | 0.8704 | 0.9213 | 0.9740 | 8,647 | 4,900 | 1,058 | 2,261 | 0.0022 | 733 |  | `fe44f195f0e6` |
+| gen | 10,000 | 1 | `graph-a10` | 0.0148 | 0.8704 | 0.9501 | 0.9772 | 4,283 | 4,797 | 1,217 | 8,523 | 0.0008 | 74 |  | `fe44f195f0e6` |
+| gen | 10,000 | 1 | `rebuild` | 0.0036 | 0.8704 | 0.9555 | 0.9799 | 1,456 | 5,503 | 1,110 | 0 | 0.0142 | 0 |  | `fe44f195f0e6` |
+| gen | 10,000 | 2 | `graph-a10-ipd` | 0.0088 | 0.8777 | 0.9484 | 0.9786 | 8,925 | 4,733 | 1,123 | 6,793 | 0.0002 | 74 | 0.711 | `4a95eaa58908` |
+| gen | 10,000 | 2 | `graph-a10-eq` | 0.0247 | 0.8777 | 0.9254 | 0.9712 | 9,336 | 4,773 | 1,059 | 8,980 | 0.0001 | 731 |  | `4a95eaa58908` |
+| gen | 10,000 | 2 | `graph-a10` | 0.0221 | 0.8777 | 0.9483 | 0.9750 | 4,132 | 4,962 | 1,214 | 6,836 | 0.0001 | 74 |  | `4a95eaa58908` |
+| gen | 10,000 | 2 | `rebuild` | 0.0059 | 0.8777 | 0.9571 | 0.9800 | 1,466 | 5,551 | 1,116 | 2 | 0.0153 | 0 |  | `4a95eaa58908` |
+| gen | 10,000 | 3 | `graph-a10-ipd` | 0.0088 | 0.8680 | 0.9418 | 0.9757 | 8,749 | 5,001 | 1,120 | 8,468 | 0.0006 | 74 | 0.712 | `8be6237aa630` |
+| gen | 10,000 | 3 | `graph-a10-eq` | 0.0247 | 0.8680 | 0.9205 | 0.9692 | 6,913 | 4,948 | 1,059 | 2,232 | 0.0002 | 732 |  | `8be6237aa630` |
+| gen | 10,000 | 3 | `graph-a10` | 0.0262 | 0.8680 | 0.9498 | 0.9700 | 3,951 | 4,847 | 1,212 | 8,469 | 0.0002 | 74 |  | `8be6237aa630` |
+| gen | 10,000 | 3 | `rebuild` | 0.0042 | 0.8680 | 0.9556 | 0.9793 | 1,460 | 5,552 | 1,115 | 0 | 0.0148 | 0 |  | `8be6237aa630` |
+| gen | 100,000 | 1 | `graph-a10-ipd` | 0.2293 | 0.8774 | 0.9923 | 0.7323 | 13,932 | 18,848 | 2,261 | 58,780 | 0.0002 | 74 | 0.436 | `41c2d8fc1eb3` |
+| gen | 100,000 | 1 | `graph-a10-eq` | 0.2296 | 0.8774 | 0.9920 | 0.7125 | 9,031 | 17,974 | 2,216 | 104 | 0.0003 | 750 |  | `41c2d8fc1eb3` |
+| gen | 100,000 | 1 | `graph-a10` | 0.2296 | 0.8774 | 0.9921 | 0.7177 | 6,649 | 18,843 | 2,603 | 26,518 | 0.0002 | 74 |  | `41c2d8fc1eb3` |
+| gen | 100,000 | 1 | `rebuild` | 0.2293 | 0.8774 | 0.9923 | 0.7124 | 4,096 | 17,866 | 2,276 | 4 | 0.0009 | 0 |  | `41c2d8fc1eb3` |
+| pool | 10,000 | 1 | `graph-a10-ipd` | 0.0000 | 0.9984 | 0.9999 | 0.9957 | 8,438 | 6,154 | 1,633 | 0 | 0.3797 | 74 | 0.819 | `327b80f554b3` |
+| pool | 10,000 | 1 | `graph-a10-eq` | 0.0000 | 0.9984 | 0.9999 | 0.9950 | 9,052 | 6,141 | 1,632 | 0 | 0.3726 | 732 |  | `327b80f554b3` |
+| pool | 10,000 | 1 | `graph-a10` | 0.0000 | 0.9984 | 0.9999 | 0.9945 | 5,582 | 6,205 | 1,815 | 0 | 0.3691 | 74 |  | `327b80f554b3` |
+| pool | 10,000 | 1 | `rebuild` | 0.0000 | 0.9984 | 0.9999 | 0.9951 | 2,407 | 6,101 | 1,561 | 0 | 0.4104 | 0 |  | `327b80f554b3` |
+| pool | 10,000 | 2 | `graph-a10-ipd` | 0.0000 | 0.9989 | 0.9999 | 0.9965 | 8,436 | 6,171 | 1,626 | 0 | 0.3745 | 74 | 0.820 | `c3a665c7b4fe` |
+| pool | 10,000 | 2 | `graph-a10-eq` | 0.0000 | 0.9989 | 0.9999 | 0.9953 | 9,047 | 6,159 | 1,629 | 0 | 0.3682 | 732 |  | `c3a665c7b4fe` |
+| pool | 10,000 | 2 | `graph-a10` | 0.0000 | 0.9989 | 0.9999 | 0.9951 | 5,587 | 6,223 | 1,807 | 0 | 0.3632 | 74 |  | `c3a665c7b4fe` |
+| pool | 10,000 | 2 | `rebuild` | 0.0000 | 0.9989 | 0.9999 | 0.9951 | 2,409 | 6,115 | 1,558 | 0 | 0.4032 | 0 |  | `c3a665c7b4fe` |
+| pool | 10,000 | 3 | `graph-a10-ipd` | 0.0000 | 0.9990 | 0.9999 | 0.9958 | 8,431 | 6,174 | 1,631 | 0 | 0.3768 | 74 | 0.819 | `4bb8a41e30e8` |
+| pool | 10,000 | 3 | `graph-a10-eq` | 0.0000 | 0.9990 | 0.9999 | 0.9952 | 9,047 | 6,158 | 1,632 | 0 | 0.3701 | 734 |  | `4bb8a41e30e8` |
+| pool | 10,000 | 3 | `graph-a10` | 0.0000 | 0.9990 | 0.9999 | 0.9944 | 5,570 | 6,229 | 1,817 | 0 | 0.3664 | 74 |  | `4bb8a41e30e8` |
+| pool | 10,000 | 3 | `rebuild` | 0.0000 | 0.9990 | 0.9999 | 0.9938 | 2,407 | 6,117 | 1,562 | 0 | 0.4045 | 0 |  | `4bb8a41e30e8` |
+
+## graph-a10 and the control against bars 1 and 2
+
+| Data | Rows | Seed | `graph-a10` holds 1 and 2 | `graph-a10-eq` holds 1 and 2 |
+|---|---|---|---|---|
+| gen | 10,000 | 1 | no | no |
+| gen | 10,000 | 2 | no | no |
+| gen | 10,000 | 3 | no | no |
+| gen | 100,000 | 1 | no | no |
+| pool | 10,000 | 1 | yes | yes |
+| pool | 10,000 | 2 | yes | yes |
+| pool | 10,000 | 3 | yes | yes |

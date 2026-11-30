@@ -93,6 +93,9 @@ BELONGS = {
     "46320429151": "S22, the long churn (#161)",
     "46320432031": "S22, the long churn (#161)",
     "46328889160": "S23, the outside slot on real embeddings (#161)",
+    "46372427911": "S25, the smoke of the in-place delete (#161)",
+    "46379551350": "S25, the in-place delete, calibration and first cells (#161)",
+    "46440812026": "S25, the in-place delete, the 10,000-row cells (#161)",
     "46358308296": "S24, the arms of S2, S6, S9, and S17 on real embeddings (#161)",
     "46319308456": "The heap of the task log, #227 (results/227); its peak artifacts are a first try of #13",
     "46323025993": "The build estimate against measured peaks, #13 (results/13)",
@@ -105,7 +108,8 @@ BELONGS = {
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
 INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB",
-              "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB"}
+              "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB",
+              "in-place-pool": "the DBpedia pool of the in-place delete screen S25 (screen.yml), 1.5 GB"}
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
 NO_FILES = {
@@ -116,6 +120,7 @@ NO_FILES = {
     "46125658829": "no artifact; the lines quoted from it are in its job log on GitHub only",
     "46125748729": "no artifact; cited for tests that passed",
     "46320423442": "no artifact; the smoke check failed before the screen started",
+    "46372427911": "the smoke of S25, which decides nothing; its lines are in its job log on GitHub only",
 }
 
 # commits that neither main nor a pull request holds
@@ -130,7 +135,9 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "9f86d8328dd621a6fd83741836961d8787d4cc62": "s24-9f86d83.patch",
            "ef5bca6f3f673d7029638b5f3ce1fff9407fb972": "heap227-ef5bca6.patch",
            "a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468": "heap13-a4c4a3b.patch",
-           "6424495b4302942488d05fac08271adeb9779d91": "s26-6424495.patch"}
+           "6424495b4302942488d05fac08271adeb9779d91": "s26-6424495.patch",
+           "92ea8a6d7cd4b71f2fb28ea765250156cf99665c": "s25-92ea8a6.patch",
+           "7638f0a260bf7c82d59a8530d975ca8691c8e5c9": "s25-7638f0a.patch"}
 
 
 def cited() -> dict:

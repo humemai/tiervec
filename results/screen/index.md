@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (81)
+## Runs with their result files here (84)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -89,6 +89,9 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46491739171](https://github.com/humemai/tiervec/actions/runs/46491739171) | S29, the smoke of the pruning repair of INSERT merges at 3,000 rows, which decides nothing (#283, results/283) | [folder](46491739171/) | `b8a6eae09d` | [patch](s29-b8a6eae.patch) | 2026-11-30 | - | - | - |
 | [46491977591](https://github.com/humemai/tiervec/actions/runs/46491977591) | S29, the pruning repair of INSERT merges, the DBpedia pool (#283, results/283) | [folder](46491977591/) | `b8a6eae09d` | [patch](s29-b8a6eae.patch) | 2026-11-30 | - | - | - |
 | [46495528488](https://github.com/humemai/tiervec/actions/runs/46495528488) | S29, the pruning repair of INSERT merges, 1,000,000 generated rows (#283, results/283) | [folder](46495528488/) | `b8a6eae09d` | [patch](s29-b8a6eae.patch) | 2026-11-30 | - | - | - |
+| [46508587624](https://github.com/humemai/tiervec/actions/runs/46508587624) | S30, the smoke of the length-keeping repair of INSERT merges at 3,000 rows, which decides nothing (#283, results/283) | [folder](46508587624/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
+| [46508851532](https://github.com/humemai/tiervec/actions/runs/46508851532) | S30, the length-keeping repair of INSERT merges, the DBpedia pool (#283, results/283) | [folder](46508851532/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
+| [46513541772](https://github.com/humemai/tiervec/actions/runs/46513541772) | S30, the length-keeping repair of INSERT merges, 1,000,000 generated rows (#283, results/283) | [folder](46513541772/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
 
 ## Runs without result files (8)
 

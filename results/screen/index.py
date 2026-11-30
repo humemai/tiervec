@@ -112,6 +112,9 @@ BELONGS = {
     "46491739171": "S29, the smoke of the pruning repair of INSERT merges at 3,000 rows, which decides nothing (#283, results/283)",
     "46491977591": "S29, the pruning repair of INSERT merges, the DBpedia pool (#283, results/283)",
     "46495528488": "S29, the pruning repair of INSERT merges, 1,000,000 generated rows (#283, results/283)",
+    "46508587624": "S30, the smoke of the length-keeping repair of INSERT merges at 3,000 rows, which decides nothing (#283, results/283)",
+    "46508851532": "S30, the length-keeping repair of INSERT merges, the DBpedia pool (#283, results/283)",
+    "46513541772": "S30, the length-keeping repair of INSERT merges, 1,000,000 generated rows (#283, results/283)",
 }
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
@@ -148,7 +151,8 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "7638f0a260bf7c82d59a8530d975ca8691c8e5c9": "s25-7638f0a.patch",
            "7133f85a2fd651dfe904c4e4b1e465c560c51527": "s297-7133f85.patch",
            "d24d2b91527154ca9253c5f3c476981bcc4268e8": "s28-d24d2b9.patch",
-           "b8a6eae09d3c9122e0147098b29e85e68b5af4ac": "s29-b8a6eae.patch"}
+           "b8a6eae09d3c9122e0147098b29e85e68b5af4ac": "s29-b8a6eae.patch",
+           "c2a2bb7ab1768dde086d294ebce3eb67d1722751": "s30-c2a2bb7.patch"}
 
 
 def cited() -> dict:

@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one; every run by hand has a group of its own (issue #277).
+concurrency:
+  group: jvector-lost-rows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   repro:
     name: JDK ${{ matrix.jdk }}, seed ${{ matrix.seed }}, degrees ${{ matrix.degrees }}
@@ -21,6 +26,8 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # the 20 job slots of the organization are shared (issue #277)
+      max-parallel: 4
       matrix:
         jdk: ["21", "25"]
         seed: ["1", "2", "3"]
@@ -67,6 +74,8 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # the 20 job slots of the organization are shared (issue #277)
+      max-parallel: 4
       matrix:
         jdk: ["21", "25"]
         seed: ["1", "2", "3"]

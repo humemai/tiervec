@@ -38,9 +38,11 @@ env:
   # "-Ppr" on an ordinary pull request, empty on every other run, so that every other run has the full fast set (issue #154).
   FAST_PROFILE: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && '-Ppr' || '' }}
 
+# A newer push to a pull request cancels the run of the older one; a push to main and every run by hand have a group of their own and are never
+# cancelled (issue #277).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Which jobs the files of a pull request can affect (issue #205). A push, a run by hand and a pull request from a release/ branch skip this

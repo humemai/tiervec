@@ -14,9 +14,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one; a push to main and every run by hand have a group of their own and are never
+# cancelled (issue #277).
 concurrency:
-  group: build-docs-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-docs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-docs:

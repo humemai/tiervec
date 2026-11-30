@@ -2,7 +2,8 @@
 """Every figure and verdict of results/249 from the result files in runs/ (issue #249; the rules are on the issue).
 
 usage: report.py DIR
-    DIR holds runs/<jvector>.<arm>.c<churn>.txt, as the workflow compactor-merges.yml writes them.
+    DIR holds runs/<jvector>.<arm>.c<churn>.txt, as the workflow compactor-merges.yml writes them. Files with the lost-row self queries of
+    #256 and recall at more search beams (the second run) get one more section per churn; the first run's output is unchanged.
 """
 
 import re
@@ -91,6 +92,39 @@ def main(d):
                     x, y = summary[a][key], summary[b][key]
                     counts = abs(x - y) >= 10 and max(x, y) >= 2 * min(x, y)
                     print(f"- {what}: {a} {x:.0f}, {b} {y:.0f}: {'differs' if counts else 'no difference by the bar'}")
+        if all("selfLost" in x for (_, c), r in runs.items() if c == churn for x in r["gens"]):
+            second(runs, churn, summary)
+
+
+def second(runs, churn, summary):
+    """the counters the second run adds: lost rows by self query (#256), and recall at more search beams (no bar)"""
+    some = next(r for (_, c), r in runs.items() if c == churn)
+    params = some["head"]["PARAMS"]
+    efs = sorted((m.group(1) for m in map(re.compile(r"recallEf(\d+)").fullmatch, some["gens"][0]) if m), key=int)
+    print(f"\n### lost rows by self query (#256), and recall at more beams (churn {churn}%)")
+    print(f"\ndata: {some['head']['DATA'].get('source', '?')}, {some['head']['DATA']['base']} rows, dim {some['head']['DATA']['dim']}, "
+          f"{some['head']['DATA']['queries']} queries; bar ef {params['ef']}, more beams {', '.join(efs) or 'none'}")
+    print("\n| " + " | ".join(["arm", "self queries", "lost, max", "lost, last", "ties, max"] + [f"recall ef {e} {w}" for e in efs for w in ("g0", "last", "max drop")]) + " |")
+    print("|" + "---|" * (5 + 3 * len(efs)))
+    lost = {}
+    for arm in summary:
+        g = runs[(arm, churn)]["gens"]
+        lost[arm] = max(x["selfLost"] for x in g)
+        cells = [f"{g[-1]['selfQueries']:,.0f}", f"{lost[arm]:.0f}", f"{g[-1]['selfLost']:.0f}", f"{max(x['selfTies'] for x in g):.0f}"]
+        for e in efs:
+            col = f"recallEf{e}"
+            cells += [f"{g[0][col]:.4f}", f"{g[-1][col]:.4f}", f"{max(g[0][col] - x[col] for x in g):.4f}"]
+        print(f"| {arm} | " + " | ".join(cells) + " |")
+    print("\nlost rows by self query at checkpoints 0 to the last:")
+    for arm in summary:
+        print(f"- {arm}: " + " ".join(f"{x['selfLost']:.0f}" for x in runs[(arm, churn)]["gens"]))
+    print("\nlost rows by self query, the bar of unreached rows (at least 2x and at least 10 rows), on the maximum over the checkpoints:")
+    for a, b in [("release.tier-insert", "release.jv-compact"), ("release.tier-insert", "pr777.jv777-compact"), ("release.tier-insert", "pr777.jv-compact"),
+                 ("release.tier-rebuild", "release.jv-compact"), ("release.jv-compact", "release.jv-rebuild"), ("release.tier-insert", "release.tier-rebuild")]:
+        if a in lost and b in lost:
+            x, y = lost[a], lost[b]
+            counts = abs(x - y) >= 10 and max(x, y) >= 2 * min(x, y)
+            print(f"- {a} {x:.0f}, {b} {y:.0f}: {'differs' if counts else 'no difference by the bar'}")
 
 
 if __name__ == "__main__":

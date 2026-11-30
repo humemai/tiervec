@@ -24,10 +24,14 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -40,6 +44,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.concurrent.ForkJoinPool;
@@ -64,11 +69,16 @@ import java.util.zip.CRC32;
  * </ul>
  *
  * <p>The rows are generated from {@code --seed}: unit vectors near a {@code --latent}-dimensional space with {@code --clusters} clusters, plus
- * isotropic noise. Every arm gets the same rows, the same deletes and the same adds. A generation deletes {@code --churn-pct} percent of the rows
+ * isotropic noise. With {@code --data}, a directory that scripts/prep_pool.py wrote, the rows and queries are instead vectors of that pool of real
+ * embeddings: a permutation of the pool from {@code --seed}, its first {@code --queries} vectors the queries and the next ones the rows, so a
+ * query is never a row. Every arm gets the same rows, the same deletes and the same adds. A generation deletes {@code --churn-pct} percent of the rows
  * live at its start and adds the same percent of {@code --base} new rows. After the base build and after every merge (a checkpoint) the run
  * reports recall@k at a fixed {@code --ef} against an exact scan of the live rows, the share of queries below a recall of 0.9, a sample of live
  * rows searched with their own vectors and not returned, the live rows that no walk from the entry node reaches on layer 0, the live rows the
- * graph does not hold, and the deleted rows it still holds.
+ * graph does not hold, and the deleted rows it still holds. It also searches up to {@code --self-queries} live rows (a seeded sample, the same
+ * for every arm) with their own vectors at {@code --ef} and counts the lost ones, as the agent-memory benchmark does (#256): a row is lost when
+ * the answer does not hold it, unless the answer holds k rows that each score at least the row's own score (a tie). Recall is also reported
+ * at every search beam of {@code --ef-more}, with no bar.
  *
  * <p>The work of the seal (the live graph) and of the merge is counted: distance computations, through the copy of the library made by
  * scripts/instrument_distances.py ({@link DistanceCount}) and the copy of JVector's VectorUtil made by scripts/instrument_jvector.py
@@ -103,7 +113,10 @@ public final class CompactorMerges {
         d.put("jv-alpha", "1.2");       // the values of JVector's own examples
         d.put("jv-overflow", "1.2");
         d.put("threads", "2");          // threads of a build, a seal and a merge, in every arm
+        d.put("ef-more", "");           // more search beams, comma separated, whose recall is reported too
         d.put("self-sample", "1000");   // live rows searched with their own vector at every checkpoint
+        d.put("self-queries", "10000"); // live rows searched with their own vector for the lost-row count of #256 (all when fewer are live)
+        d.put("data", "");              // a directory of scripts/prep_pool.py (pool.f32, meta.properties) instead of generated rows
         d.put("seed", "42");
         d.put("work", "");              // required: an empty directory for the files of the arm
         d.put("jvector-label", "");     // what JVector is: a release, or the repository and commit of a build
@@ -189,6 +202,44 @@ public final class CompactorMerges {
             for (int i = 0; i < dim; i++) x[i] *= inv;
         }
         return out;
+    }
+
+    /** rows and queries of a real pool: a permutation of the pool from the seed, the first nq vectors the queries, the next n the rows */
+    record Data(float[][] rows, float[][] qs, int dim, String about) {}
+
+    static Data pool(Path dir, int n, int nq, long seed) throws IOException {
+        Properties meta = new Properties();
+        try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
+            meta.load(in);
+        }
+        int count = Integer.parseInt(meta.getProperty("count")), dim = Integer.parseInt(meta.getProperty("dim"));
+        Path f = dir.resolve("pool.f32");
+        if (Files.size(f) != (long) count * dim * Float.BYTES) throw new IllegalArgumentException(f + " has " + Files.size(f) + " bytes, not " + count + " vectors of " + dim);
+        if (count < n + nq) throw new IllegalArgumentException("the pool holds " + count + " vectors, the run needs " + n + " rows and " + nq + " queries");
+        int[] perm = new int[count];
+        for (int i = 0; i < count; i++) perm[i] = i;
+        SplittableRandom r = new SplittableRandom(Bench.mix(seed) + 31);
+        for (int i = 0; i < n + nq; i++) MergeGenerations.swap(perm, i, i + r.nextInt(count - i));
+        float[][] qs = new float[nq][dim], rows = new float[n][dim];
+        ByteBuffer buf = ByteBuffer.allocate(dim * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        try (FileChannel ch = FileChannel.open(f)) {
+            for (int i = 0; i < n + nq; i++) {
+                buf.clear();
+                long at = (long) perm[i] * dim * Float.BYTES;
+                while (buf.hasRemaining()) if (ch.read(buf, at + buf.position()) < 0) throw new EOFException(f.toString());
+                buf.flip();
+                buf.asFloatBuffer().get(i < nq ? qs[i] : rows[i - nq]);
+            }
+        }
+        String about = "source=pool poolCount=" + count + " poolSha256=" + meta.getProperty("poolSha256", "unknown") + " poolSource=" + meta.getProperty("source", "unknown")
+                + " poolRevision=" + meta.getProperty("revision", "unknown") + " poolShards=" + meta.getProperty("shards", "unknown");
+        return new Data(rows, qs, dim, about);
+    }
+
+    static float dot(float[] a, float[] b) {
+        float s = 0;
+        for (int i = 0; i < a.length; i++) s += a[i] * b[i];
+        return s;
     }
 
     static String sha256(Path p) {
@@ -613,7 +664,9 @@ public final class CompactorMerges {
 
     static final class Run {
         final Map<String, String> o;
-        final int base, add, generations, dim, nq, k, ef, efc, m, threads, selfSample;
+        final int base, add, generations, dim, nq, k, ef, efc, m, threads, selfSample, selfQueries;
+        final int[] efMore;
+        final String source;
         final double churn;
         final float jvAlpha, jvOverflow;
         final long seed;
@@ -626,13 +679,12 @@ public final class CompactorMerges {
         boolean[] alive;
         long sealBytes;
 
-        Run(Map<String, String> o) {
+        Run(Map<String, String> o) throws IOException {
             this.o = o;
             base = num("base");
             churn = Double.parseDouble(o.get("churn-pct"));
             add = (int) Math.round(base * churn / 100);
             generations = num("generations");
-            dim = num("dim");
             nq = num("queries");
             k = num("k");
             ef = num("ef");
@@ -640,13 +692,25 @@ public final class CompactorMerges {
             m = num("m");
             threads = num("threads");
             selfSample = num("self-sample");
+            selfQueries = num("self-queries");
+            efMore = o.get("ef-more").isEmpty() ? new int[0] : Arrays.stream(o.get("ef-more").split(",")).mapToInt(x -> Integer.parseInt(x.trim())).toArray();
             jvAlpha = Float.parseFloat(o.get("jv-alpha"));
             jvOverflow = Float.parseFloat(o.get("jv-overflow"));
             seed = Long.parseLong(o.get("seed"));
             work = Path.of(o.get("work"));
             int n = base + generations * add;
-            rows = generate(n, dim, num("latent"), num("clusters"), Double.parseDouble(o.get("noise")), seed, 0);
-            qs = generate(nq, dim, num("latent"), num("clusters"), Double.parseDouble(o.get("noise")), seed, 1_000_003);
+            if (o.get("data").isEmpty()) {
+                dim = num("dim");
+                rows = generate(n, dim, num("latent"), num("clusters"), Double.parseDouble(o.get("noise")), seed, 0);
+                qs = generate(nq, dim, num("latent"), num("clusters"), Double.parseDouble(o.get("noise")), seed, 1_000_003);
+                source = "source=synthetic";
+            } else {
+                Data d = pool(Path.of(o.get("data")), n, nq, seed);
+                dim = d.dim();
+                rows = d.rows();
+                qs = d.qs();
+                source = d.about();
+            }
             vf = new VectorFloat<?>[n];
             for (int i = 0; i < n; i++) vf[i] = VTS.createFloatVector(rows[i]);
         }
@@ -764,7 +828,7 @@ public final class CompactorMerges {
             for (float[] x : rows) for (float v : x) MergeGenerations.crc(c, Float.floatToIntBits(v));
             CRC32 cq = new CRC32();
             for (float[] x : qs) for (float v : x) MergeGenerations.crc(cq, Float.floatToIntBits(v));
-            out.line(Bench.f("DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d rowsCrc=%08x queriesCrc=%08x", rows.length, base, add, nq, dim, c.getValue(), cq.getValue()));
+            out.line(Bench.f("DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d rowsCrc=%08x queriesCrc=%08x ", rows.length, base, add, nq, dim, c.getValue(), cq.getValue()) + source);
         }
 
         /** the exact top k of a query over the live rows: score, then lower id first */
@@ -821,6 +885,40 @@ public final class CompactorMerges {
                 bad += badAnswers(h, Math.min(k, liveCount));
                 if (Arrays.stream(h).noneMatch(x -> x == id)) selfMiss++;
             }
+            StringBuilder more = new StringBuilder();
+            for (int e : efMore) {
+                double es = 0, emin = 1;
+                int ebelow = 0;
+                for (int q = 0; q < nq; q++) {
+                    long[] h = arm.search(qs[q], k, e);
+                    bad += badAnswers(h, Math.min(k, liveCount));
+                    long[] t = truth[q];
+                    long hit = Arrays.stream(h).filter(id -> Arrays.stream(t).anyMatch(x -> x == id)).count();
+                    double rec = t.length == 0 ? 1 : hit / (double) t.length;
+                    es += rec;
+                    emin = Math.min(emin, rec);
+                    if (rec < 0.9) ebelow++;
+                }
+                more.append(Bench.f(" recallEf%d=%.5f recallMinEf%d=%.2f below09Ef%d=%d", e, es / nq, e, emin, e, ebelow));
+            }
+            int[] pick2 = liveNow.clone();
+            SplittableRandom r2 = new SplittableRandom(Bench.mix(seed + 11) + g);
+            int selfQ = Math.min(selfQueries, liveCount);
+            if (selfQ < liveCount) for (int i = 0; i < selfQ; i++) MergeGenerations.swap(pick2, i, i + r2.nextInt(liveCount - i));
+            int lost = 0, ties = 0;
+            for (int i = 0; i < selfQ; i++) {
+                int id = pick2[i];
+                float[] v = rows[id];
+                long[] h = arm.search(v, k, ef);
+                bad += badAnswers(h, Math.min(k, liveCount));
+                if (Arrays.stream(h).anyMatch(x -> x == id)) continue;
+                float own = dot(v, v);
+                boolean tie = h.length >= Math.min(k, liveCount);
+                for (long x : h) if (x < 0 || x >= rows.length || dot(v, rows[(int) x]) < own) tie = false;
+                if (tie) ties++;
+                else lost++;
+            }
+            more.append(Bench.f(" selfQueries=%d selfLost=%d selfTies=%d", selfQ, lost, ties));
             long[] shape = arm.shape();
             if (bad > 0) fail("generation " + g + ": " + bad + " bad answers (a deleted or unknown id, a repeated id, or fewer than k ids)");
             StringBuilder b = new StringBuilder(Bench.f("GEN g=%d deleted=%d added=%d live=%d", g, deletes, added, liveCount));
@@ -833,7 +931,7 @@ public final class CompactorMerges {
             }
             b.append(Bench.f(" graphLive=%d deletedLeft=%d missing=%d unreached=%d recall=%.5f recallMin=%.2f below09=%d selfSample=%d selfMiss=%d searchFullPerQuery=%.1f bad=%d",
                     shape[0], shape[1], liveCount - shape[0], shape[2], sum / nq, min, below, sample, selfMiss, (w1[0] - w0[0]) / (double) nq, bad));
-            out.line(b.toString());
+            out.line(b.append(more).toString());
         }
 
         /** a deleted or unknown id, a repeated id, or fewer ids than expected */

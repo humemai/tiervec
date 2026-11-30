@@ -1,0 +1,9 @@
+OUTSIDE-CONFIRM format=1 arm=rebuild jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16 commit=b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4
+DATA clusterSizes=43985,57686,29376,67513,131203,52907,56898,60438 clusters=8 count=500006 dim=768 duplicatesDropped=0 kmeansRounds=87 kmeansSeed=42 labelsChangedInTheLastRound=0 poolSha256=562be8ef374c65426b78ac63d0615cf344dafe5d8b0d53f14291061329394184 revision=4a9731217921bc476a0f03544f11f22ae4903fa5 rowsRead=500006 shards=13 source=Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M pool0=41960 pool1=55661 pool2=27351 pool3=65488 pool4=129178 pool5=50882 pool6=54873 pool7=58413 filteredPerCluster=25 heldPerCluster=2000
+RUNBOOK sha256=e4d820562b637eaabda3d820c602c6713e72f834233a946f1537a4162ce4d9e8 probeEvery=100 seed=3 dim=768 rows=100000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+ANSWERS queries=1600 intrinsicDimension=30.9 contrast10=1.329
+REPLAY violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=50526 tooFewHits=0 added=1600000 deleted=1050000 searches=331250 probes=64987 writeDistances=8576759078 searchDistances=2811261 checkpointSearches=1600 bytesHeld=332739800 liveRows=100000 recallChurnMean=0.986333 recallFinal=0.987000 recallLowest=0.975000
+EXAMPLE partOfBatch: collection 0 operation 112557 (BATCH) of 31 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112582 (BATCH) of 37 writes was seen in part
+EXAMPLE partOfBatch: collection 0 operation 112645 (BATCH) of 49 writes was seen in part
+SUMMARY status=OK

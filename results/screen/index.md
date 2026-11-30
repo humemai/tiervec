@@ -70,6 +70,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46320429151](https://github.com/humemai/tiervec/actions/runs/46320429151) | S22, the long churn (#161) | [folder](46320429151/) | `8320a1a030` | [patch](s22-8320a1a.patch) | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
 | [46320432031](https://github.com/humemai/tiervec/actions/runs/46320432031) | S22, the long churn (#161) | [folder](46320432031/) | `8320a1a030` | [patch](s22-8320a1a.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
 | [46322903539](https://github.com/humemai/tiervec/actions/runs/46322903539) | S22, the filtered queries (#161) | [folder](46322903539/) | `43958f08bf` | [patch](s22-43958f0.patch) | 2026-11-29 | 1, 2, 3 | 16, 8, 16 | - |
+| [46328889160](https://github.com/humemai/tiervec/actions/runs/46328889160) | S23, the outside slot on real embeddings (#161) | [folder](46328889160/) | `b41a8604fc` | [patch](s23-b41a860.patch) | 2026-11-30 | - | - | - |
 
 ## Runs without result files (7)
 

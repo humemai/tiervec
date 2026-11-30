@@ -96,6 +96,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S20 | One sign bit per dimension of a rotated residual, two floats per row, a distance estimate in the way of [RaBitQ](https://arxiv.org/abs/2405.12497), and an exact fp32 rerank of the `ef` results, walked on the graph; arm `rabitq` of the [1-bit code screen](#the-1-bit-code-screen); [#164](https://github.com/humemai/tiervec/issues/164) | At most half the bytes per row of SQ8 codes with mapped fp32, for at most 3 times its fp32 reads at the same recall, and a centroid taken from part of the data costs at most 0.01 of recall | The six bars of the [1-bit code screen](#the-1-bit-code-screen), on both data sets with each of the seeds 1, 2, and 3 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.99 to 1.27 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
 | S21 | As S20, but the rerank reads a row only while the error bound of the estimate allows it to be among the best 10; arm `rabitq-bound`; [#164](https://github.com/humemai/tiervec/issues/164) | Far fewer fp32 reads than S20 at about the same recall | As S20 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.19 to 0.95 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
 | S22 | One more layer-0 entry per row, beside the 32: the nearest of 8 live rows drawn at random, taken at an insert and at a repair of `consolidate()`, and kept without the pruning rule while its target lives (`outsideDraws`, new, off by default); first proposed as S19 in [a comment](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123); [#161](https://github.com/humemai/tiervec/issues/161) | The long churn cuts rows off by whole clusters, and random entries keep links between clusters, so no row is lost and filtered searches across clusters keep the recall of the rebuild | The four bars of [the outside slot](#the-outside-slot), with each of the seeds 1, 2, and 3 | failed: bars 1 to 3 held with every seed (no unreached row at any checkpoint), and bar 4 was missed: 1.186 to 1.222 times the distances per filtered search of `graph-a10`, bound 1.1 ([results](#s22-results)); not merged |
+| S23 | The slot of S22 on real embeddings (DBpedia entities, `text-embedding-3-large`, 768 dimensions) at 10,000, 30,000, and 100,000 rows, with the filtered search cost judged against `rebuild`, and counters for how each filtered walk ends; [#161](https://github.com/humemai/tiervec/issues/161) | On real embeddings the extra entry costs little and keeps the recall of the rebuild | The four bars of [the outside slot on real embeddings](#the-outside-slot-on-real-embeddings), in each of 9 cells | passed: all four bars held in all 9 cells, and `graph-a10` held bars 1 and 2 in all 9 as well, so there was no failure for the slot to repair ([results](#s23-results)); not merged |
 
 ### The long churn
 
@@ -170,6 +171,25 @@ The screen of S22, first [proposed as S19](https://github.com/humemai/tiervec/is
 4. Distance computations per filtered search, over all 16 checkpoints, at most 1.1 times those of `graph-a10`.
 
 A pass sends the idea to a confirmation on larger and real data under rules written before that run. No default and no public API changes.
+
+### The outside slot on real embeddings
+
+The confirmation of [S22](#s22-results), screen S23. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7265257219) was posted on 2026-11-30 before the first run of the program; the code had only been compiled. S22 stays failed on the rule that it ran under. One bar differs, and the rule says why: S22 held the distance computations of a filtered search to at most 1.1 times those of `graph-a10`; S23 holds them to at most 1.1 times those of `rebuild`. The reason given there is that `graph-a10` is not a graph to aim for, since over the generated long churn it leaves thousands of rows unreached, while `rebuild` holds the recall. The bar was chosen after S22, where the arm computed 1.060 to 1.065 times what `rebuild` computes, so on the data of S22 it would have passed; for that reason S23 runs on other data and sizes. The ratio to `graph-a10` is reported in every cell.
+
+- Data: DBpedia entities embedded with OpenAI `text-embedding-3-large`, the first 13 of 26 shards at revision `4a9731217921bc476a0f03544f11f22ae4903fa5`, the set that the [filter range screen](#the-filter-range-screen) already downloads in CI, and the one real text embedding set of the workflow (the other, SIFT, holds image descriptors under the Euclidean distance, and the runbook is cosine only). The first 768 coordinates scaled to length 1, as `dbpedia768` there, so the dimension is that of S22. Exact duplicates dropped; 8 clusters by spherical k-means (seed 42). The set is made by `scripts/prep_pool.py` on the research branch.
+- Runbook: the [long churn](#the-long-churn) of S22 (15 turnovers, 15 checkpoints, write mix, 100 queries per checkpoint) with every vector taken from the set. A new or replaced row takes a vector of its cluster that no live row holds; the vector of a deleted or replaced row goes back and can be taken again, so at larger sizes vectors come back as new rows. Queries are held out and never rows: 25 per cluster for the filtered searches (the same at every checkpoint) and 2,000 per cluster for the runbook.
+- Filtered searches as in [S18](#s18-results): queries of one cluster, filtered to the live rows of another, `k` 10, `ef` 100.
+- Sizes 10,000, 30,000, and 100,000 rows, seeds 1, 2, and 3: 9 cells. The replay probes after every 10th single write at 10,000 rows and every 100th above.
+- Arms: `graph-a10-out` (8 draws, judged), `graph-a10` and `rebuild` (controls; `rebuild` has no slot). The switch is that of S22, package-private and off by default, and is not merged.
+
+`graph-a10-out` passes when all four hold in every one of the 9 cells; a cell that does not finish counts as not run, and then S23 does not pass:
+
+1. At every checkpoint its filtered recall@10 is at least that of `rebuild` minus 0.01, and no search returns fewer than 10 hits while 10 or more allowed rows are live (as S22).
+2. The bar of [S6](#s6-results): `recallChurnMean` at least that of `rebuild` minus 0.005, `recallFinal` at least that of `rebuild` minus 0.01, at most 10 unreached rows at every checkpoint (a count at every size), and no failing violation (as S22).
+3. `distancesPerRowWritten` at most 1.25 times that of `graph-a10` (as S22).
+4. Distance computations per filtered search, over all 16 checkpoints, at most 1.1 times those of `rebuild` (S22: times `graph-a10`).
+
+A cell in which `graph-a10` also holds bars 1 and 2 shows no failure there for the slot to repair; it is judged all the same. Counters, reported and not judged: how the walk of each filtered search ended (`budget`: the visit budget, the larger of 50 `ef` and the node slots divided by 20, stopped it, and a scan answers; `short`: it ended with fewer than 10 results, and a scan answers; `drained`: it ran out of nodes with 10 to 99 results, and it answers; `full`: it ended with 100 results, and it answers), with the nodes visited, the results held, the hits, and the distances, and the same search paired between the arms.
 
 ### The filter screen
 
@@ -1409,3 +1429,75 @@ What was observed:
 Before the screen, [S18](#s18-results) ran again on `main` at `6c1fa22` with its program on commit [`a72bf23`](https://github.com/humemai/tiervec/commit/a72bf23d950a2f7a517f57fce8abca93453c33ae), run [46319046959](https://github.com/humemai/tiervec/actions/runs/46319046959). It failed as on the fix of [#220](https://github.com/humemai/tiervec/issues/220): the worst checkpoint of `graph-a10` was 0.0194 to 0.0275 below `rebuild`. With the switch off, `graph-a10` and `rebuild` of the S22 run match that rerun in 5,206 of 5,208 lines, and their long churn recall means and final recalls equal those of [S6](#s6-results) with every seed. The 2 lines that differ are of seed 1, which ran on runners with different vector widths.
 
 The data is generated, the runs are on shared x86-64 GitHub runners with JDK 25, and nothing is timed. The programs and the switch are in [`s18-a72bf23.patch`](../results/screen/s18-a72bf23.patch), [`s22-8320a1a.patch`](../results/screen/s22-8320a1a.patch), and [`s22-43958f0.patch`](../results/screen/s22-43958f0.patch). All tables and checkpoints are in [`results/161/s22.txt`](../results/161/s22.txt), which [`results/161/s22.py`](../results/161/s22.py) writes from the folders of the runs.
+
+### S23 results
+
+S23 passed: `graph-a10-out` held all four bars in all 9 cells. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7265257219) was posted before the run, and bar 4 is the one that differs from [S22](#s22-results), which stays failed. The 27 jobs are in run [46328889160](https://github.com/humemai/tiervec/actions/runs/46328889160) on commit [`b41a860`](https://github.com/humemai/tiervec/commit/b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4). The commit of the posted rule, `f352d10`, differs from it in one check of the program: the check that a walk asks the filter about fewer rows than are live failed in the smoke at 400 rows, where a walk reaches every row, and now applies only when the walk visited fewer nodes than there are rows. The data is a set of real embeddings, the runs are on shared x86-64 GitHub runners with JDK 25, nothing is timed, and the code is not in the library. Each row of the table is one size over the seeds 1 to 3 (the lowest value of a difference, the highest of a count, the range of a ratio), for `graph-a10-out` and in the last two columns for `graph-a10`; every cell is in the file named below.
+
+| Rows | Bar 1: lowest filtered recall difference to `rebuild` at any checkpoint (at least -0.01) | Bar 1: searches with fewer than 10 hits | Bar 2: `recallChurnMean` difference (at least -0.005) | Bar 2: `recallFinal` difference (at least -0.01) | Bar 2: most unreached rows (at most 10) | Bar 3: distances per row written, times `graph-a10` (at most 1.25) | Bar 4: distances per filtered search, times `rebuild` (at most 1.1) | Not judged: the same, times `graph-a10` | `graph-a10`: lowest filtered recall difference | `graph-a10`: most unreached rows |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 10000 | -0.0001 | 0 | -0.0006 to +0.0008 | +0.0010 to +0.0040 | 0 | 1.023 | 1.020 to 1.021 | 1.003 | -0.0001 | 0 |
+| 30000 | -0.0001 | 0 | +0.0003 to +0.0010 | -0.0050 to +0.0030 | 0 | 1.028 | 1.014 | 1.002 to 1.003 | -0.0001 | 0 |
+| 100000 | -0.0001 | 0 | -0.0001 to +0.0006 | -0.0010 to +0.0010 | 0 | 1.031 | 1.061 to 1.063 | 1.003 to 1.004 | -0.0003 | 0 |
+
+All cells, the 21,700 filtered searches of each, and the checkpoints are in [`results/161/s23.txt`](../results/161/s23.txt), which [`results/161/s23.py`](../results/161/s23.py) writes from the folders of the run. The pool: 500,006 vectors, no duplicate, clusters of 43,985, 57,686, 29,376, 67,513, 131,203, 52,907, 56,898, and 60,438 vectors; k-means stopped after 87 rounds with no label changing. Over the cells, the local intrinsic dimension of the checkpoint queries is 30.6 to 35.0 and the relative contrast 1.212 to 1.334.
+
+What was observed:
+
+- `graph-a10` held bars 1 and 2 as well, in all 9 cells: no arm had an unreached row at any checkpoint, and the filtered recall of `graph-a10` was at most 0.0003 below that of `rebuild`. On this data the long churn does not cut rows off, so these runs do not show that the slot repairs anything. They show what it costs where nothing needs repair. By the S22 record the share of edges between clusters of `graph-a10` at checkpoint 15 was 0.0001 to 0.0008 on the generated data; here it is 0.2725 to 0.3691. I did not trace why the two differ; my guess is that clusters of real embeddings touch each other, so a walk and an insert find neighbors across them.
+- Cost of the slot against `graph-a10`: 1.023 to 1.031 times the distances per row written, 1.002 to 1.004 times those per filtered search, and 13 to 14 more bytes held per row. Against `rebuild`, a filtered search computed 1.014 to 1.021 times the distances at 10,000 and 30,000 rows and 1.061 to 1.063 at 100,000 rows (bound 1.1).
+- The 100,000-row figure is not the slot's. Its walks computed 6,036 distances per search on average, those of `graph-a10` 6,027, and those of `rebuild` 5,053; the scans computed 12,399, 12,337, and 12,309. By the code the budget is the larger of 50 `ef` and the node slots divided by 20, and a live graph also holds the slots of deleted rows that are not recycled yet; the walks that the budget stopped visited 5,982 nodes in the two live graphs and 5,008 in `rebuild`. That is my reading; the number of slots was not recorded.
+- Over all cells, 0.906 to 0.978 of the filtered searches of each arm ended in a scan (S22: 0.700 to 0.816), and every one of those ended in `budget`: no walk of any arm ended `short` or `drained`. A scan is exact, so the filtered recall of 0.9996 to 1.0000 is mostly the scan's, and bar 1 says little on this data. My guess before the run, that the arm's extra scans are searches that `graph-a10` answered from a drained walk, was wrong, because no walk drained.
+- Which searches the slot sends to a scan: the first table below lists the searches that `graph-a10` answered by a `full` walk, by how the arm ended them. Those that ended in `budget` with the slot (385 of 3,659, 230 of 1,855, and 268 of 2,225, by size) had all visited at least 0.9 of the budget in `graph-a10`, 4,924, 4,893, and 5,724 nodes on average, against 3,883, 3,671, and 3,936 for those that stayed `full`. No search went the other way. A walk that expands each node with one entry more visits more nodes, so those that were close to the budget cross it; that is my reading, not tested.
+
+| Rows | End in `graph-a10-out` | Searches that end in `full` in `graph-a10` | Nodes that `graph-a10` visited, mean | Share that visited at least 0.9 of the budget |
+|---|---|---|---|---|
+| 10000 | `budget` | 385 | 4,924 | 1.000 |
+| 10000 | `full` | 3,274 | 3,883 | 0.230 |
+| 30000 | `budget` | 230 | 4,893 | 1.000 |
+| 30000 | `full` | 1,625 | 3,671 | 0.159 |
+| 100000 | `budget` | 268 | 5,724 | 1.000 |
+| 100000 | `full` | 1,957 | 3,936 | 0.354 |
+
+How the filtered walks ended, per size and arm, seeds pooled:
+
+| Rows | Arm | End | Share of searches | Recall@10 of the answers | Nodes the walk visited, mean | Results the walk held at its end, mean | Distances per search, mean |
+|---|---|---|---|---|---|---|---|
+| 10000 | `graph-a10-out` | `budget` | 0.950 | 1.0000 | 5,006 | 100.0 | 6,349 |
+| 10000 | `graph-a10-out` | `short` | 0.000 | - | - | - | - |
+| 10000 | `graph-a10-out` | `drained` | 0.000 | - | - | - | - |
+| 10000 | `graph-a10-out` | `full` | 0.050 | 0.9990 | 4,023 | 100.0 | 4,096 |
+| 10000 | `graph-a10` | `budget` | 0.944 | 1.0000 | 5,006 | 99.9 | 6,347 |
+| 10000 | `graph-a10` | `short` | 0.000 | - | - | - | - |
+| 10000 | `graph-a10` | `drained` | 0.000 | - | - | - | - |
+| 10000 | `graph-a10` | `full` | 0.056 | 0.9990 | 3,992 | 100.0 | 4,065 |
+| 10000 | `rebuild` | `budget` | 0.907 | 1.0000 | 5,005 | 100.0 | 6,327 |
+| 10000 | `rebuild` | `short` | 0.000 | - | - | - | - |
+| 10000 | `rebuild` | `drained` | 0.000 | - | - | - | - |
+| 10000 | `rebuild` | `full` | 0.093 | 0.9992 | 3,937 | 100.0 | 3,997 |
+| 30000 | `graph-a10-out` | `budget` | 0.975 | 1.0000 | 5,008 | 97.3 | 8,926 |
+| 30000 | `graph-a10-out` | `short` | 0.000 | - | - | - | - |
+| 30000 | `graph-a10-out` | `drained` | 0.000 | - | - | - | - |
+| 30000 | `graph-a10-out` | `full` | 0.025 | 0.9951 | 3,864 | 100.0 | 3,947 |
+| 30000 | `graph-a10` | `budget` | 0.972 | 1.0000 | 5,008 | 96.2 | 8,923 |
+| 30000 | `graph-a10` | `short` | 0.000 | - | - | - | - |
+| 30000 | `graph-a10` | `drained` | 0.000 | - | - | - | - |
+| 30000 | `graph-a10` | `full` | 0.028 | 0.9954 | 3,823 | 100.0 | 3,906 |
+| 30000 | `rebuild` | `budget` | 0.955 | 1.0000 | 5,007 | 98.3 | 8,906 |
+| 30000 | `rebuild` | `short` | 0.000 | - | - | - | - |
+| 30000 | `rebuild` | `drained` | 0.000 | - | - | - | - |
+| 30000 | `rebuild` | `full` | 0.045 | 0.9966 | 3,781 | 100.0 | 3,858 |
+| 100000 | `graph-a10-out` | `budget` | 0.970 | 1.0000 | 5,982 | 92.6 | 18,873 |
+| 100000 | `graph-a10-out` | `short` | 0.000 | - | - | - | - |
+| 100000 | `graph-a10-out` | `drained` | 0.000 | - | - | - | - |
+| 100000 | `graph-a10-out` | `full` | 0.030 | 0.9920 | 4,185 | 100.0 | 4,289 |
+| 100000 | `graph-a10` | `budget` | 0.966 | 1.0000 | 5,982 | 89.0 | 18,864 |
+| 100000 | `graph-a10` | `short` | 0.000 | - | - | - | - |
+| 100000 | `graph-a10` | `drained` | 0.000 | - | - | - | - |
+| 100000 | `graph-a10` | `full` | 0.034 | 0.9919 | 4,151 | 100.0 | 4,256 |
+| 100000 | `rebuild` | `budget` | 0.964 | 1.0000 | 5,008 | 88.5 | 17,875 |
+| 100000 | `rebuild` | `short` | 0.000 | - | - | - | - |
+| 100000 | `rebuild` | `drained` | 0.000 | - | - | - | - |
+| 100000 | `rebuild` | `full` | 0.036 | 0.9922 | 3,612 | 100.0 | 3,706 |
+
+Not tested here: the insert merge (`MergeMode.INSERT`) and the tier, `alpha` above 1, other embedding models and dimensions (only the first 768 of 1536 coordinates of one model), data with fewer or more than 8 clusters, and any timing. At 100,000 rows each vector of the set was taken about three times over the run, as new rows. The arms of a cell ran on runners with 8 or 16 vector lanes, so a count can differ in a few lines between arms of one cell, as it did in S22 (not checked). No default and no public API changes, and the slot is not merged.

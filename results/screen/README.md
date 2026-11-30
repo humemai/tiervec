@@ -12,6 +12,7 @@ Each run has a folder named by its id, and in it one folder for each artifact, w
 | `filter.tsv` of the [budget scan screen](../../docs/SCREEN-IDEAS.md#the-budget-scan-screen) | The same, with the column `budgetRate`: for the arm `walk-ef`, the share of the walks of a cell that passed their budget. |
 | `deleted.tsv` | The [deleted filter screen](../../docs/SCREEN-IDEAS.md#the-deleted-filter-screen), one folder per size and seed. |
 | `filter.tsv`, `data.sha256` of the [filter range screen](../../docs/SCREEN-IDEAS.md#the-filter-range-screen) | One artifact per data set and seed, with one folder per size; the `result.txt` beside the folders was added here for the index and is the two joined. `data.sha256` holds the checksums of the vectors and queries. |
+| `filter.tsv.gz`, `checkpoints.tsv` | The [outside slot on real embeddings](../../docs/SCREEN-IDEAS.md#the-outside-slot-on-real-embeddings) (S23), one folder per size, seed, and arm: one line per filtered search with how its walk ended, and the shape of the graph at each checkpoint. |
 | `trace.tsv` | The [connectivity trace](../../docs/SCREEN-IDEAS.md#why-rows-lose-all-ways-in), one folder per seed. |
 | `stats.tsv`, `cuts.tsv`, `rows.tsv.gz` | The [trace of lost rows](../../docs/SCREEN-IDEAS.md#which-operation-cuts-a-lost-row-off), one folder per seed: the figures of each checkpoint, the calls that cut rows off, and one line per lost row and checkpoint. |
 | `summary.md` | The tables of the run page. |

@@ -1,8 +1,8 @@
 # Merges of one large and one small graph over many generations with deletes: tiervec's REBUILD and INSERT, JVector's OnDiskGraphIndexCompactor
 # of the release in the profile "bench" with the vectors inline, the same compactor with the vectors from the caller on a build of the head of
 # datastax/jvector#777, and a full JVector rebuild (issue #249, results/249/README.md). Distance computations, rows and bytes are counted; wall
-# times from a shared runner are indicative only. A pull request that changes the program runs every arm at a smoke size; a run by hand runs the
-# size of its inputs. It is not a required check.
+# times from a shared runner are indicative only. A pull request that changes the program runs every arm at a smoke size, on generated rows and
+# on a pool of real vectors from one shard; a run by hand runs the data and size of its inputs. It is not a required check.
 name: Compactor merges
 
 on:
@@ -11,15 +11,33 @@ on:
       - src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
       - src/bench/jvector/java/ai/humem/tiervec/JvCount.java
       - scripts/instrument_jvector.py
+      - scripts/prep_pool.py
       - .github/workflows/compactor-merges.yml
   workflow_dispatch:
     inputs:
+      data:
+        description: "synthetic: generated rows; dbpedia: the pool of real embeddings of screen S23 (13 shards, the first 768 coordinates)"
+        type: choice
+        options: [synthetic, dbpedia]
+        default: synthetic
       base:
         description: rows of the first build
         default: "100000"
       generations:
         description: merges in a row
         default: "10"
+      ef:
+        description: search beam of the recall bar and of the self queries
+        default: "10"
+      ef-more:
+        description: more search beams whose recall is reported, comma separated
+        default: "20,100"
+      queries:
+        description: queries per checkpoint
+        default: "1000"
+      heap:
+        description: maximum Java heap of a job (a runner has 16 GB)
+        default: "8g"
       jvector-777-sha:
         description: the commit of datastax/jvector#777 to build (its head on lvca/jvector)
         default: dff9ac52b0a8b0f17921c6b490facf1364a1c263
@@ -34,15 +52,60 @@ concurrency:
 env:
   BASE: ${{ inputs.base || '3000' }}
   GENERATIONS: ${{ inputs.generations || '3' }}
+  DATA: ${{ inputs.data || 'synthetic' }}
+  EF: ${{ inputs.ef || '10' }}
+  EF_MORE: ${{ inputs.ef-more || '20,100' }}
+  QUERIES: ${{ inputs.queries || '200' }}
+  HEAP: ${{ inputs.heap || '3g' }}
+  # the pool of screen S23: the DBpedia set at a pinned revision, the first 768 coordinates of each embedding
+  POOL_REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
   JV777_SHA: ${{ inputs.jvector-777-sha || 'dff9ac52b0a8b0f17921c6b490facf1364a1c263' }}
   # twelve jobs fetching from Maven Central at once got a 429 (Too Many Requests): the resolver waits and tries again
   MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
 
 jobs:
+  # the pool of real vectors: 13 shards for a run by hand (about 500,000 vectors), one shard for the smoke of a pull request
+  pool:
+    name: pool of real vectors
+    if: ${{ github.event_name == 'pull_request' || inputs.data == 'dbpedia' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the shards and make the pool
+        env:
+          SHARDS: ${{ github.event_name == 'pull_request' && '1' || '13' }}
+        run: |
+          mkdir -p target/pool/dl
+          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+          for i in $(seq 0 $((SHARDS - 1))); do
+            shard=$(printf '%05d' "$i")
+            curl -sSfL --retry 3 -o "target/pool/dl/train-$shard.parquet" "$base/$POOL_REVISION/data/train-$shard-of-00026.parquet"
+          done
+          uv run --python 3.12 scripts/prep_pool.py target/pool/dl target/pool/out --revision "$POOL_REVISION"
+          rm -r target/pool/dl
+          sha256sum target/pool/out/pool.f32
+      - name: Upload the pool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-pool
+          path: target/pool/out
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
   merges:
     name: ${{ matrix.jvector }} ${{ matrix.arm }} churn ${{ matrix.churn }}
+    needs: pool
+    if: ${{ !cancelled() && needs.pool.result != 'failure' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -67,6 +130,12 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.4"
+      - name: Get the pool
+        if: ${{ github.event_name == 'pull_request' || inputs.data == 'dbpedia' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cm-pool
+          path: target/cm/pool
       - name: Machine and toolchain
         run: |
           java -version
@@ -110,15 +179,33 @@ jobs:
           name="$JV.$ARM.c$CHURN"
           echo "NAME=$name" >> "$GITHUB_ENV"
           mkdir -p target/cm/out
-          timeout 8000 java -Xmx3g --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp 'target/cm/classes:target/cm/lib/*' \
-            ai.humem.tiervec.CompactorMerges --arm "$ARM" --base "$BASE" --generations "$GENERATIONS" --churn-pct "$CHURN" \
-            --jvector-label "$JVECTOR_LABEL" --host-label github-runner --work "target/cm/work" --out "target/cm/out/$name.txt"
-          grep -q '^SUMMARY status=OK failures=0' "target/cm/out/$name.txt"
-          test "$(grep -c '^GEN ' "target/cm/out/$name.txt")" -eq "$((GENERATIONS + 1))"
+          arm() {
+            out="$1"
+            shift
+            rm -rf target/cm/work
+            timeout 20000 java -Xmx"$HEAP" --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp 'target/cm/classes:target/cm/lib/*' \
+              ai.humem.tiervec.CompactorMerges --arm "$ARM" --base "$BASE" --generations "$GENERATIONS" --churn-pct "$CHURN" \
+              --ef "$EF" --ef-more "$EF_MORE" --queries "$QUERIES" \
+              --jvector-label "$JVECTOR_LABEL" --host-label github-runner --work "target/cm/work" --out "$out" "$@"
+            grep -q '^SUMMARY status=OK failures=0' "$out"
+            test "$(grep -c '^GEN ' "$out")" -eq "$((GENERATIONS + 1))"
+            test "$(grep -c '^GEN .* selfQueries=[1-9][0-9]* selfLost=[0-9]* selfTies=[0-9]*$' "$out")" -eq "$((GENERATIONS + 1))"
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            arm "target/cm/out/$name.txt"
+            grep -q '^DATA .* source=synthetic$' "target/cm/out/$name.txt"
+            arm "target/cm/out/$name.pool.txt" --data target/cm/pool --self-queries 1000
+            grep -q '^DATA .* dim=768 .* source=pool poolCount=' "target/cm/out/$name.pool.txt"
+            test "$(grep -c '^GEN .* selfQueries=1000 ' "target/cm/out/$name.pool.txt")" -eq "$((GENERATIONS + 1))"
+          elif [ "$DATA" = dbpedia ]; then
+            arm "target/cm/out/$name.txt" --data target/cm/pool
+          else
+            arm "target/cm/out/$name.txt"
+          fi
       - name: Upload the result file
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cm-${{ matrix.jvector }}.${{ matrix.arm }}.c${{ matrix.churn }}
+          name: cm-${{ env.DATA }}-${{ env.BASE }}-${{ matrix.jvector }}.${{ matrix.arm }}.c${{ matrix.churn }}
           path: target/cm/out/
           retention-days: 90

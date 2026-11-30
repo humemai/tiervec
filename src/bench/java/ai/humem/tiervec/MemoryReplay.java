@@ -26,6 +26,13 @@ final class MemoryReplay {
     static final int K = 10;
     /** the ids of one probe after a restart; a filter of that size takes the exact path of every arm */
     private static final int PROBED_AT_ONCE = 50;
+    /**
+     * The live rows of a collection that each checkpoint searches for with their own vector (issue #250), unless a run sets another number:
+     * every row of the shapes up to 10,000 rows, and a seeded sample of this many in a larger collection.
+     */
+    static final int SELF_QUERIES = 10_000;
+    /** a query with recall@10 below this counts in {@link Result#shareBelow} as a bad one (issue #250) */
+    static final double BAD_RECALL = 0.9;
 
     private MemoryReplay() {}
 
@@ -56,6 +63,13 @@ final class MemoryReplay {
          * neighbours of a query are hardly closer than any other row.
          */
         double contrast() { return contrastSum / queries; }
+
+        /** the queries of one checkpoint, summed over the collections */
+        int queriesAt(int checkpoint) {
+            int n = 0;
+            for (List<LiveRows.Top[]> c : tops) n += c.get(checkpoint).length;
+            return n;
+        }
 
         private void measure(LiveRows live, float[] q) {
             double[] d = live.distances(q);
@@ -157,6 +171,39 @@ final class MemoryReplay {
         long[][] filteredCount;
         /** by restart of the runbook, summed over the collections */
         Restart[] restarts;
+        /**
+         * By checkpoint (issue #250), summed over the collections: the live rows searched for with their own vector and no filter, and those
+         * that the search did not find ({@link LiveRows#missed}). The searches count no violation and no distance.
+         */
+        long[] selfQueried, lost;
+        /** by checkpoint: the recall of each query of the checkpoint, of all collections, and how many are filled in */
+        double[][] queryRecall;
+        int[] queryRecallFilled;
+
+        /** the share of the rows searched for at a checkpoint that were not found; 0 when none was searched for */
+        double lostShare(int checkpoint) { return selfQueried[checkpoint] == 0 ? 0 : (double) lost[checkpoint] / selfQueried[checkpoint]; }
+
+        /** the share of the queries of a checkpoint with a recall below {@code bound} */
+        double shareBelow(int checkpoint, double bound) {
+            int n = queryRecallFilled[checkpoint], below = 0;
+            for (int i = 0; i < n; i++) if (queryRecall[checkpoint][i] < bound) below++;
+            return n == 0 ? 0 : (double) below / n;
+        }
+
+        /** the mean recall of the worst {@code share} of the queries of a checkpoint: of the ceil(share * n) lowest, at least one */
+        double worstRecall(int checkpoint, double share) {
+            int n = queryRecallFilled[checkpoint];
+            if (n == 0) return 1;
+            double[] sorted = Arrays.copyOf(queryRecall[checkpoint], n);
+            Arrays.sort(sorted);
+            int worst = Math.max(1, (int) Math.ceil(share * n - 1e-9));
+            double sum = 0;
+            for (int i = 0; i < worst; i++) sum += sorted[i];
+            return sum / worst;
+        }
+
+        /** the lowest recall of a query of a checkpoint */
+        double queryMinRecall(int checkpoint) { return worstRecall(checkpoint, 0); }
 
         double filteredRecall(int checkpoint, int cell) { return filteredSum[checkpoint][cell] / filteredCount[checkpoint][cell]; }
 
@@ -201,7 +248,21 @@ final class MemoryReplay {
      * as the collections of a host do, and are closed before the method returns.
      */
     static Result run(Runbook runbook, Answers answers, Supplier<MemoryArm> open, int probeEvery) {
+        return run(runbook, answers, open, probeEvery, SELF_QUERIES);
+    }
+
+    /**
+     * {@link #run(Runbook, Answers, Supplier, int)}, and at every checkpoint, after its other searches, up to {@code selfQueries} live rows
+     * of each collection are searched for with their own vector (0: none).
+     */
+    static Result run(Runbook runbook, Answers answers, Supplier<MemoryArm> open, int probeEvery, int selfQueries) {
+        if (selfQueries < 0) throw new IllegalArgumentException("selfQueries must be 0 or more");
         Result r = new Result();
+        r.selfQueried = new long[answers.checkpoints];
+        r.lost = new long[answers.checkpoints];
+        r.queryRecall = new double[answers.checkpoints][];
+        for (int i = 0; i < answers.checkpoints; i++) r.queryRecall[i] = new double[answers.queriesAt(i)];
+        r.queryRecallFilled = new int[answers.checkpoints];
         r.recallSum = new double[answers.checkpoints];
         r.recallCount = new long[answers.checkpoints];
         r.shapes = new GraphShape[answers.checkpoints];
@@ -212,7 +273,7 @@ final class MemoryReplay {
         for (int i = 0; i < r.restarts.length; i++) r.restarts[i] = new Restart();
         List<MemoryArm> arms = new ArrayList<>();
         try {
-            replayAll(runbook, answers, open, probeEvery, r, arms);
+            replayAll(runbook, answers, open, probeEvery, selfQueries, r, arms);
             long held = usedHeap();
             arms.forEach(MemoryArm::close);
             arms.clear();
@@ -224,7 +285,8 @@ final class MemoryReplay {
     }
 
     /** its own method, so that no local variable keeps an arm reachable when the heap is measured */
-    private static void replayAll(Runbook runbook, Answers answers, Supplier<MemoryArm> open, int probeEvery, Result r, List<MemoryArm> arms) {
+    private static void replayAll(Runbook runbook, Answers answers, Supplier<MemoryArm> open, int probeEvery, int selfQueries, Result r,
+            List<MemoryArm> arms) {
         for (int c = 0; c < runbook.collections.size(); c++) {
             MemoryArm arm = open.get();
             arms.add(arm);
@@ -233,6 +295,7 @@ final class MemoryReplay {
             r.fullFilteredAnswers = arm.fullFilteredAnswers();
             r.persists = arm.persists();
             Replayed replayed = new Replayed(arm, open, r, answers, runbook.params.seed(), Runbook.centres(runbook.params, c), probeEvery, c);
+            replayed.selfQueries = selfQueries;
             replayed.replay(runbook.collections.get(c));
             arm = replayed.arm; // a restart of an arm that persists nothing opened another one
             arms.set(c, arm);
@@ -248,6 +311,21 @@ final class MemoryReplay {
         r.rowsBuilt += arm.rowsBuilt();
         r.rowsRebuilt += arm.rowsRebuilt();
         arm.counters().forEach((key, value) -> r.counters.merge(key, value, Long::sum));
+    }
+
+    /**
+     * The ids that a checkpoint searches for: all of {@code ids} when they are at most {@code limit}, otherwise the {@code limit} ids with
+     * the smallest hash of the salt and the id, in increasing order. The ids are the live ones, so the sample is the same for every arm.
+     */
+    static long[] sample(long[] ids, int limit, long salt) {
+        if (ids.length <= limit) return ids;
+        long[][] byHash = new long[ids.length][];
+        for (int i = 0; i < ids.length; i++) byHash[i] = new long[] {Bench.mix(salt + ids[i]), ids[i]};
+        Arrays.sort(byHash, (a, b) -> a[0] != b[0] ? Long.compare(a[0], b[0]) : Long.compare(a[1], b[1]));
+        long[] picked = new long[limit];
+        for (int i = 0; i < limit; i++) picked[i] = byHash[i][1];
+        Arrays.sort(picked);
+        return picked;
     }
 
     private static long usedHeap() {
@@ -274,6 +352,8 @@ final class MemoryReplay {
         private float[][] lastQueries;
         private long singleWrites;
         private int checkpoint, restart;
+        /** see {@link MemoryReplay#run(Runbook, Answers, Supplier, int, int)} */
+        private int selfQueries;
         private String where;
 
         Replayed(MemoryArm arm, Supplier<MemoryArm> open, Result r, Answers answers, long seed, float[][] centres, int probeEvery, int collection) {
@@ -460,12 +540,30 @@ final class MemoryReplay {
                 r.searchQuantized += quantized;
                 r.checkpointSearches++;
                 r.violations.searchAnswer(live, q, hits, K, where + " query " + i);
-                r.recallSum[checkpoint] += live.recall(tops.get(checkpoint)[i], q, hits);
+                double recall = live.recall(tops.get(checkpoint)[i], q, hits);
+                r.recallSum[checkpoint] += recall;
                 r.recallCount[checkpoint]++;
+                r.queryRecall[checkpoint][r.queryRecallFilled[checkpoint]++] = recall;
             }
             scoreFiltered(queries);
+            selfQueries();
             lastQueries = queries;
             checkpoint++;
+        }
+
+        /**
+         * After the other searches of a checkpoint, each sampled live row is searched for with its own vector, without a filter, as the
+         * search of the checkpoint does it (issue #250). These searches count no violation and no distance, so every other figure of the
+         * run stays what it is without them. The refresh finds nothing to do after the searches of the checkpoint.
+         */
+        private void selfQueries() {
+            if (selfQueries == 0) return;
+            refresh();
+            long[] ids = sample(live.ids(), selfQueries, RowFilter.salt(seed, collection, Long.MIN_VALUE + checkpoint));
+            for (long id : ids) {
+                if (live.missed(id, arm.checkpointSearch(live.vector(id), K, null), K)) r.lost[checkpoint]++;
+            }
+            r.selfQueried[checkpoint] += ids.length;
         }
 
         private void write(Runbook.Op w) {

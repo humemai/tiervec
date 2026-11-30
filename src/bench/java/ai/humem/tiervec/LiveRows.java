@@ -131,4 +131,22 @@ final class LiveRows {
         }
         return (double) Math.min(n, found.size()) / n;
     }
+
+    /**
+     * Whether a search with the current vector of the live row {@code id} failed to find it (issue #250): the row is not among the hits,
+     * and fewer than {@code min(k, live rows)} of the hits are different live rows whose exact score ties the row's own score. So a row
+     * tied with the tenth score does not count as missed.
+     */
+    boolean missed(long id, Hit[] hits, int k) {
+        float[] v = rows.get(id);
+        if (v == null) throw new IllegalArgumentException("the id " + id + " is not live");
+        double own = cosine(v, v);
+        Set<Long> tied = new HashSet<>();
+        for (Hit h : hits) {
+            if (h.id() == id) return false;
+            float[] w = rows.get(h.id());
+            if (w != null && cosine(v, w) >= own - TIE) tied.add(h.id());
+        }
+        return tied.size() < Math.min(k, rows.size());
+    }
 }

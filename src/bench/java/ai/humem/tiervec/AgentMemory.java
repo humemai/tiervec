@@ -66,8 +66,12 @@ public final class AgentMemory {
     private final List<String> filtered = new ArrayList<>();
     private final List<String> restarts = new ArrayList<>();
     private final List<String> summary = new ArrayList<>();
+    /** the lost rows and the worst queries of each shape and variant (issue #250), also the last columns of results.tsv */
+    private final List<String> findable = new ArrayList<>();
+    private static final String FINDABILITY = String.join("\t", "lostShareFinal", "lostShareMax", "shareBelow90Max", "recallWorst5pctLowest",
+            "recallWorst1pctLowest", "recallMinQuery");
     private final boolean counted = DistanceCount.active();
-    private int failures;
+    private int failures, selfQueries;
 
     private void line(String s) {
         lines.add(s);
@@ -85,12 +89,20 @@ public final class AgentMemory {
         List<MemoryArm.Variant> variants;
         List<Runbook.Params> params = new ArrayList<>();
         double floor;
+        int selfQueries = MemoryReplay.SELF_QUERIES;
         try {
             if (args.length % 2 != 0) throw new IllegalArgumentException("options are --key value pairs");
             String preset = "smoke";
             for (int i = 0; i < args.length; i += 2) if (args[i].equals("--preset")) preset = args[i + 1];
             o = defaults(preset);
             for (int i = 0; i < args.length; i += 2) {
+                // issue #250: the rows that a checkpoint searches for with their own vector, per collection (0: none). It has a line of its
+                // own, SELF-QUERIES, so that the line OPTIONS stays the one of the runs before it.
+                if (args[i].equals("--self-queries")) {
+                    selfQueries = Integer.parseInt(args[i + 1]);
+                    if (selfQueries < 0) throw new IllegalArgumentException("--self-queries must be 0 or more");
+                    continue;
+                }
                 if (!args[i].startsWith("--") || !o.containsKey(args[i].substring(2))) {
                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ")");
                 }
@@ -124,6 +136,7 @@ public final class AgentMemory {
             return;
         }
         AgentMemory run = new AgentMemory();
+        run.selfQueries = selfQueries;
         if (o.get("preset").equals("screen") && !run.counted) {
             System.err.println("the screen reports distance computations: compile the copy of the library that scripts/instrument_distances.py makes");
             System.exit(2);
@@ -136,10 +149,14 @@ public final class AgentMemory {
                 + " arch=" + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes();
         run.line("RUN started=" + Instant.now() + " " + machine);
         run.line("OPTIONS " + o);
+        run.line("SELF-QUERIES perCollection=" + selfQueries + " k=" + MemoryReplay.K + " badRecall=" + MemoryReplay.BAD_RECALL);
+        // the columns of issue #250 come after those of the runs before it, so that a column keeps its place
         run.table.add(String.join("\t", "shape", "variant", "arm", "settings", "atomicBatches", "violations", "writeNotSeen", "deletedReturned", "oldScore",
                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
-                "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow"));
-        run.curve.add(String.join("\t", "shape", "variant", "checkpoint", "recall"));
+                "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow", FINDABILITY));
+        run.curve.add(String.join("\t", "shape", "variant", "checkpoint", "recall", "selfQueried", "lost", "lostShare", "shareBelow90", "recallWorst5pct",
+                "recallWorst1pct", "recallMinQuery"));
+        run.findable.add(String.join("\t", "shape", "variant", FINDABILITY));
         run.graphs.add(String.join("\t", "shape", "variant", "checkpoint", GraphShape.HEADER));
         run.filtered.add(String.join("\t", "shape", "variant", "rows", "share", "searches", "meanAllowed", "filterShortfall", "recallLowest",
                 "recallChurnMean", "distancesPerSearch"));
@@ -155,6 +172,11 @@ public final class AgentMemory {
         run.line("SUMMARY status=" + (run.failures == 0 ? "OK" : "FAILED") + " failures=" + run.failures);
         run.section("Filtered searches", run.filtered);
         run.section("Restarts", run.restarts);
+        run.section("Lost rows and the worst queries", run.findable);
+        run.summary.add("");
+        run.summary.add("Lost rows: the share of the live rows that a search with their own vector, without a filter, did not find (`lostShare`, up to "
+                + selfQueries + " rows per collection and checkpoint). The worst queries: the share of the queries of a checkpoint with recall@10 below "
+                + MemoryReplay.BAD_RECALL + ", the mean recall of its worst 5% and 1% of queries, and the lowest. Final, highest, or lowest over the checkpoints.");
         run.summary.add("");
         run.summary.add(run.failures == 0 ? "No failure." : "**" + run.failures + " failures**, see `result.txt`.");
         Files.write(out.resolve("result.txt"), run.lines);
@@ -202,7 +224,7 @@ public final class AgentMemory {
             String who = "shape=" + shape.name() + " variant=" + v.name();
             try {
                 PruneCount.reset();
-                MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery());
+                MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
                 report(shape.name(), who, v, r, floor);
                 if (params.extended()) reportOperations(shape.name(), who, v.name(), r);
                 pruning(who);
@@ -275,11 +297,24 @@ public final class AgentMemory {
             r.counters.forEach((key, value) -> own.append(' ').append(key).append('=').append(value));
             line(own.toString());
         }
+        double lostMax = 0, belowMax = 0, worst5 = 1, worst1 = 1, minQuery = 1;
         for (int i = 0; i < r.recallSum.length; i++) {
             line(Bench.f("CHECKPOINT %s n=%d recall=%.4f", who, i, r.recall(i)));
-            curve.add(Bench.f("%s\t%s\t%d\t%.4f", shape, v.name(), i, r.recall(i)));
+            // issue #250: the rows that a search with their own vector did not find, and the worst queries of the checkpoint
+            String found = Bench.f("%d\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", r.selfQueried[i], r.lost[i], r.lostShare(i), r.shareBelow(i, MemoryReplay.BAD_RECALL),
+                    r.worstRecall(i, 0.05), r.worstRecall(i, 0.01), r.queryMinRecall(i));
+            String[] f = found.split("\t");
+            line("FINDABLE " + who + " n=" + i + " selfQueried=" + f[0] + " lost=" + f[1] + " lostShare=" + f[2] + " shareBelow90=" + f[3]
+                    + " recallWorst5pct=" + f[4] + " recallWorst1pct=" + f[5] + " recallMinQuery=" + f[6]);
+            curve.add(Bench.f("%s\t%s\t%d\t%.4f", shape, v.name(), i, r.recall(i)) + "\t" + found);
             if (r.shapes[i].graphs > 0) graphs.add(shape + "\t" + v.name() + "\t" + i + "\t" + r.shapes[i].row());
+            lostMax = Math.max(lostMax, r.lostShare(i));
+            belowMax = Math.max(belowMax, r.shareBelow(i, MemoryReplay.BAD_RECALL));
+            worst5 = Math.min(worst5, r.worstRecall(i, 0.05));
+            worst1 = Math.min(worst1, r.worstRecall(i, 0.01));
+            minQuery = Math.min(minQuery, r.queryMinRecall(i));
         }
+        String findability = Bench.f("%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", r.lostShare(r.recallSum.length - 1), lostMax, belowMax, worst5, worst1, minQuery);
         StringBuilder counts = new StringBuilder(), cells = new StringBuilder();
         for (Violations.Kind k : Violations.Kind.values()) {
             counts.append(' ').append(k.key).append('=').append(r.violations.count(k));
@@ -296,8 +331,12 @@ public final class AgentMemory {
                 + " searches=" + r.searches + " probes=" + r.probes + " recallFinal=" + recallFinal + " recallLowest=" + recallLowest
                 + " recallChurnMean=" + recallChurnMean + " rowsBuiltPerWrite=" + built + " rowsRebuiltPerWrite=" + rebuilt + " bytesHeldPerRow=" + held + " distancesPerSearch=" + perSearch
                 + " quantizedPerSearch=" + quantized + " distancesPerRowWritten=" + perWrite + " heapBytesPerRow=" + heap);
+        String[] fa = findability.split("\t");
+        line("FINDABILITY " + who + " lostShareFinal=" + fa[0] + " lostShareMax=" + fa[1] + " shareBelow90Max=" + fa[2] + " recallWorst5pctLowest=" + fa[3]
+                + " recallWorst1pctLowest=" + fa[4] + " recallMinQuery=" + fa[5]);
+        findable.add(shape + "\t" + v.name() + "\t" + findability);
         table.add(String.join("\t", shape, v.name(), v.arm(), v.describe(), String.valueOf(r.atomicBatches), String.valueOf(failing)) + cells + "\t"
-                + String.join("\t", recallFinal, recallLowest, recallChurnMean, perSearch, quantized, perWrite, built, rebuilt, held, heap));
+                + String.join("\t", recallFinal, recallLowest, recallChurnMean, perSearch, quantized, perWrite, built, rebuilt, held, heap) + "\t" + findability);
         summary.add("| " + String.join(" | ", v.name() + (r.atomicBatches ? "" : " \\*") + (r.fullAnswers ? "" : " †"), String.valueOf(failing),
                 String.valueOf(r.violations.count(Violations.Kind.PART_OF_BATCH)), recallLowest, recallChurnMean, recallFinal, perSearch, built, perWrite,
                 held, heap) + " |");

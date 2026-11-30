@@ -1,0 +1,124 @@
+# Merges of one large and one small graph over many generations with deletes: tiervec's REBUILD and INSERT, JVector's OnDiskGraphIndexCompactor
+# of the release in the profile "bench" with the vectors inline, the same compactor with the vectors from the caller on a build of the head of
+# datastax/jvector#777, and a full JVector rebuild (issue #249, results/249/README.md). Distance computations, rows and bytes are counted; wall
+# times from a shared runner are indicative only. A pull request that changes the program runs every arm at a smoke size; a run by hand runs the
+# size of its inputs. It is not a required check.
+name: Compactor merges
+
+on:
+  pull_request:
+    paths:
+      - src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
+      - src/bench/jvector/java/ai/humem/tiervec/JvCount.java
+      - scripts/instrument_jvector.py
+      - .github/workflows/compactor-merges.yml
+  workflow_dispatch:
+    inputs:
+      base:
+        description: rows of the first build
+        default: "100000"
+      generations:
+        description: merges in a row
+        default: "10"
+      jvector-777-sha:
+        description: the commit of datastax/jvector#777 to build (its head on lvca/jvector)
+        default: dff9ac52b0a8b0f17921c6b490facf1364a1c263
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compactor-merges-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  BASE: ${{ inputs.base || '3000' }}
+  GENERATIONS: ${{ inputs.generations || '3' }}
+  JV777_SHA: ${{ inputs.jvector-777-sha || 'dff9ac52b0a8b0f17921c6b490facf1364a1c263' }}
+  # twelve jobs fetching from Maven Central at once got a 429 (Too Many Requests): the resolver waits and tries again
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+
+jobs:
+  merges:
+    name: ${{ matrix.jvector }} ${{ matrix.arm }} churn ${{ matrix.churn }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        churn: ["5", "20"]
+        arm: [tier-rebuild, tier-insert, jv-compact, jv-rebuild]
+        jvector: [release]
+        include:
+          - {churn: "5", arm: jv777-compact, jvector: pr777}
+          - {churn: "20", arm: jv777-compact, jvector: pr777}
+          - {churn: "5", arm: jv-compact, jvector: pr777}
+          - {churn: "20", arm: jv-compact, jvector: pr777}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Machine and toolchain
+        run: |
+          java -version
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)'
+          free -m
+      - name: The libraries of the profile bench, and the source of JVector's VectorUtil
+        run: |
+          mvn -B -ntp -Pbench dependency:copy-dependencies -DoutputDirectory=target/cm/lib -DincludeScope=runtime
+          v=$(sed -n 's:.*<jvector.version>\(.*\)</jvector.version>.*:\1:p' pom.xml)
+          test -n "$v"
+          mvn -B -ntp dependency:copy -Dartifact="io.github.jbellis:jvector:$v:jar:sources" -DoutputDirectory=target/cm/srcjar
+          mkdir -p target/cm/vu
+          unzip -p "target/cm/srcjar/jvector-$v-sources.jar" '*/io/github/jbellis/jvector/vector/VectorUtil.java' > target/cm/vu/VectorUtil.java
+          echo "JVECTOR_LABEL=io.github.jbellis:jvector:$v" >> "$GITHUB_ENV"
+          ls -l target/cm/lib
+      - name: Build JVector at the head of datastax/jvector#777
+        if: matrix.jvector == 'pr777'
+        run: |
+          git clone --filter=blob:none https://github.com/lvca/jvector.git target/cm/jv777
+          git -C target/cm/jv777 checkout --detach "$JV777_SHA"
+          test "$(git -C target/cm/jv777 rev-parse HEAD)" = "$JV777_SHA"
+          mvn -B -ntp -f target/cm/jv777/pom.xml -pl jvector-base,jvector-twenty -am -DskipTests -Dmaven.javadoc.skip=true -Dgpg.skip=true package
+          rm target/cm/lib/jvector-*.jar
+          cp target/cm/jv777/jvector-base/target/jvector-base-*[0-9T].jar target/cm/jv777/jvector-twenty/target/jvector-twenty-*[0-9T].jar target/cm/lib/
+          cp target/cm/jv777/jvector-base/src/main/java/io/github/jbellis/jvector/vector/VectorUtil.java target/cm/vu/VectorUtil.java
+          echo "JVECTOR_LABEL=lvca/jvector@$JV777_SHA" >> "$GITHUB_ENV"
+          ls -l target/cm/lib
+      - name: Compile the copies that count, the library and the harness
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/cm/src
+          uv run --no-project --python 3.12 scripts/instrument_jvector.py target/cm/vu/VectorUtil.java target/cm/vsrc
+          mkdir -p target/cm/classes
+          find target/cm/src target/cm/vsrc src/bench/java src/bench/jvector -name '*.java' > target/cm/sources.txt
+          javac -nowarn -d target/cm/classes --add-modules jdk.incubator.vector -cp 'target/cm/lib/*' @target/cm/sources.txt
+      - name: Run the arm
+        env:
+          ARM: ${{ matrix.arm }}
+          CHURN: ${{ matrix.churn }}
+          JV: ${{ matrix.jvector }}
+        run: |
+          name="$JV.$ARM.c$CHURN"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          mkdir -p target/cm/out
+          timeout 8000 java -Xmx3g --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp 'target/cm/classes:target/cm/lib/*' \
+            ai.humem.tiervec.CompactorMerges --arm "$ARM" --base "$BASE" --generations "$GENERATIONS" --churn-pct "$CHURN" \
+            --jvector-label "$JVECTOR_LABEL" --host-label github-runner --work "target/cm/work" --out "target/cm/out/$name.txt"
+          grep -q '^SUMMARY status=OK failures=0' "target/cm/out/$name.txt"
+          test "$(grep -c '^GEN ' "target/cm/out/$name.txt")" -eq "$((GENERATIONS + 1))"
+      - name: Upload the result file
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-${{ matrix.jvector }}.${{ matrix.arm }}.c${{ matrix.churn }}
+          path: target/cm/out/
+          retention-days: 90

@@ -12,3 +12,5 @@ The counting screen S19 ([rules and results](../../docs/SCREEN-IDEAS.md#the-filt
 | `timed/r<round>/<set>-<rows>/` | `result.txt`, `timed.tsv`, and `meta.json` (start temperature, wall time, package throttle time) of one run |
 
 Host: Intel Core Ultra X9 388H, cores 6 and 7, Temurin 25.0.5+8, commit `b424063`. Home directory paths in the files are shortened to `~`.
+
+The timed runs of `filterScanBelow` 0.02 against the default 0, which check the threshold this study proposed, are in [`below/`](below/README.md).

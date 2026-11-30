@@ -1,0 +1,1 @@
+{"layout": "tier8", "set": "dbpedia1536", "rows": 100000, "segments": 8, "rc": 0, "start_ms": 1796013005531, "wall_ms": 636569, "start_pkg_c": 51, "throttle_ms": 0, "jvm_cpu_ms": 645730, "other_cpu_ms": 6540}

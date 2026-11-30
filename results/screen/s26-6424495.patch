@@ -1,0 +1,1177 @@
+From 6424495b4302942488d05fac08271adeb9779d91 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 17:42:18 +0900
+Subject: [PATCH] Bench: the size-threshold screen S26, smallLimit, tailLimit,
+ and the seal by age on a clock of the replay (#275, #4)
+
+Rank 3 of docs/TIER-POLICY.md, as a counting screen. The tier arm of the agent-memory benchmark gets a clock of its own
+(writesPerMinute, virtualAgeMs): the library reads the tail age from System.nanoTime(), which the screen fixes at 0, so the arm
+runs the seal by age itself under the condition of TieredIndex.sealDue, with sealNow() and then maintain(). It counts seals by
+age and by size with their rows, merges, and segments per search. AgeSealCheck shows the same one-row segments on the library's
+own clock. The pool of real vectors of S23 comes over from the research branch of S24 (prep_pool.py, RealPool, the --pool
+option), with shapes of several collections allowed. The rules are in docs/SCREEN-IDEAS.md, written before the first run.
+The workflow job caps its matrix at 4 jobs and takes the shapes as parts. No library code, default, or public API changes.
+---
+ .github/workflows/screen.yml                  | 129 +++++++++-
+ docs/SCREEN-IDEAS.md                          |  18 ++
+ results/275/report.py                         | 234 ++++++++++++++++++
+ scripts/prep_pool.py                          | 118 +++++++++
+ .../java/ai/humem/tiervec/AgeSealCheck.java   |  65 +++++
+ .../java/ai/humem/tiervec/AgentMemory.java    |  35 ++-
+ .../java/ai/humem/tiervec/MemoryArm.java      | 130 +++++++++-
+ src/bench/java/ai/humem/tiervec/RealPool.java | 107 ++++++++
+ src/bench/java/ai/humem/tiervec/Runbook.java  |  57 ++++-
+ src/bench/size-screen.variants                |  19 ++
+ 10 files changed, 892 insertions(+), 20 deletions(-)
+ create mode 100644 results/275/report.py
+ create mode 100644 scripts/prep_pool.py
+ create mode 100644 src/bench/java/ai/humem/tiervec/AgeSealCheck.java
+ create mode 100644 src/bench/java/ai/humem/tiervec/RealPool.java
+ create mode 100644 src/bench/size-screen.variants
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index ce3ab25..d206272 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -57,7 +57,7 @@ on:
+           - write
+           - read
+       program:
+-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
++        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only"
+         required: false
+         default: "agent-memory"
+         type: choice
+@@ -70,6 +70,7 @@ on:
+           - filtered-range
+           - connectivity
+           - one-bit
++          - size-screen
+ 
+ permissions:
+   contents: read
+@@ -441,3 +442,129 @@ jobs:
+           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+           path: target/filter-range/out
+           if-no-files-found: ignore
++
++  # The size-threshold screen ("The size-threshold screen", idea S26, issue #275):
++  # gh workflow run screen.yml --ref <branch> -f program=size-screen -f shapes=<part>
++  # One job checks the seal by age of the library on its own clock (AgeSealCheck) and makes the pool of real vectors of S23 (DBpedia,
++  # text-embedding-3-large, first 768 coordinates, 8 k-means clusters). Then one job per data and seed replays the shapes of the input (empty:
++  # p200,p2000,a10k) into the variants of src/bench/size-screen.variants. At most 4 of them run at once (the CI rule of the org: a screen
++  # holds few of the shared runners, and a large one runs in parts). The result files are the artifacts "size-screen-<data>-seed-<seed>-<part>".
++  size-pool:
++    name: size screen, age-seal check and pool (JDK 25)
++    if: ${{ inputs.program == 'size-screen' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 60
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
++          mkdir -p target/size/classes
++          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
++          javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
++      - name: The seal by age of the library, on its own clock
++        run: |
++          mkdir -p target/size/check
++          java --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgeSealCheck > target/size/check/age-seal.txt
++          cat target/size/check/age-seal.txt
++      - name: Get the shards and make the pool
++        env:
++          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
++        run: |
++          mkdir -p target/size/dl
++          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
++          for i in $(seq 0 12); do
++            shard=$(printf '%05d' "$i")
++            curl -sSfL --retry 3 -o "target/size/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
++          done
++          uv run --python 3.12 scripts/prep_pool.py target/size/dl target/size/pool --revision "$REVISION"
++          rm -r target/size/dl
++      - name: Upload the check
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: size-screen-age-seal-check
++          path: target/size/check
++          if-no-files-found: ignore
++      - name: Upload the pool
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: size-screen-pool
++          path: target/size/pool
++          retention-days: 3
++          compression-level: 0
++          if-no-files-found: error
++
++  size:
++    name: size screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
++    needs: size-pool
++    if: ${{ inputs.program == 'size-screen' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 240
++    strategy:
++      fail-fast: false
++      max-parallel: 4
++      matrix:
++        data: [generated, real]
++        seed: ["1", "2", "3"]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        if: ${{ matrix.data == 'real' }}
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: size-screen-pool
++          path: target/size/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
++          mkdir -p target/size/classes
++          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
++          javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
++      # the inputs reach the shell as environment variables, never as part of the script
++      - name: Run the screen
++        id: run
++        env:
++          SHAPES: ${{ inputs.shapes }}
++          DATA: ${{ matrix.data }}
++          SEED: ${{ matrix.seed }}
++        run: |
++          shapes="${SHAPES:-p200,p2000,a10k}"
++          case "$shapes" in *[!a-z0-9,]*) echo "shapes $shapes" >&2; exit 2 ;; esac
++          echo "part=${shapes//,/-}" >> "$GITHUB_OUTPUT"
++          args=(--preset screen --seed "$SEED" --shapes "$shapes" --variants @src/bench/size-screen.variants --out target/size/out)
++          if [ "$DATA" = real ]; then args+=(--pool target/size/pool); fi
++          java -Xmx10g --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgentMemory "${args[@]}"
++      - name: Summary
++        if: always()
++        run: cat target/size/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
++      # the runbooks are left out: the same seed on the same commit writes them again, and result.txt holds their SHA-256
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: size-screen-${{ matrix.data }}-seed-${{ matrix.seed }}-${{ steps.run.outputs.part || 'unknown' }}
++          path: |
++            target/size/out
++            !target/size/out/*.runbook
++          if-no-files-found: ignore
+diff --git a/docs/SCREEN-IDEAS.md b/docs/SCREEN-IDEAS.md
+index f57d08f..cacb6cb 100644
+--- a/docs/SCREEN-IDEAS.md
++++ b/docs/SCREEN-IDEAS.md
+@@ -97,6 +97,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the
+ | S21 | As S20, but the rerank reads a row only while the error bound of the estimate allows it to be among the best 10; arm `rabitq-bound`; [#164](https://github.com/humemai/tiervec/issues/164) | Far fewer fp32 reads than S20 at about the same recall | As S20 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.19 to 0.95 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
+ | S22 | One more layer-0 entry per row, beside the 32: the nearest of 8 live rows drawn at random, taken at an insert and at a repair of `consolidate()`, and kept without the pruning rule while its target lives (`outsideDraws`, new, off by default); first proposed as S19 in [a comment](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123); [#161](https://github.com/humemai/tiervec/issues/161) | The long churn cuts rows off by whole clusters, and random entries keep links between clusters, so no row is lost and filtered searches across clusters keep the recall of the rebuild | The four bars of [the outside slot](#the-outside-slot), with each of the seeds 1, 2, and 3 | failed: bars 1 to 3 held with every seed (no unreached row at any checkpoint), and bar 4 was missed: 1.186 to 1.222 times the distances per filtered search of `graph-a10`, bound 1.1 ([results](#s22-results)); not merged |
+ | S23 | The slot of S22 on real embeddings (DBpedia entities, `text-embedding-3-large`, 768 dimensions) at 10,000, 30,000, and 100,000 rows, with the filtered search cost judged against `rebuild`, and counters for how each filtered walk ends; [#161](https://github.com/humemai/tiervec/issues/161) | On real embeddings the extra entry costs little and keeps the recall of the rebuild | The four bars of [the outside slot on real embeddings](#the-outside-slot-on-real-embeddings), in each of 9 cells | passed: all four bars held in all 9 cells, and `graph-a10` held bars 1 and 2 in all 9 as well, so there was no failure for the slot to repair ([results](#s23-results)); not merged |
++| S26 | The size thresholds `smallLimit`, `tailLimit`, and `tailAgeMs` on a slow writer, with the seal by age on a clock of the replay; rank 3 of the [tier policy](TIER-POLICY.md), [#275](https://github.com/humemai/tiervec/issues/275), [#4](https://github.com/humemai/tiervec/issues/4) | Once a tier holds `smallLimit` rows, a writer of a few rows a minute gets a segment of a few rows about once a minute, and the merges that follow cost more graph work than a tail sealed by size | The three rules of [the size-threshold screen](#the-size-threshold-screen), with each of the seeds 1, 2, and 3 on both data | not run |
+ 
+ ### The long churn
+ 
+@@ -411,6 +412,23 @@ These rules of S20 and S21 were written on 2026-11-30, before any run of the pro
+ 
+ Where a control does not reach a target, bars 3 to 5 against it hold if the arm reaches it. An arm passes when all six bars hold on both data sets with each of the three seeds. A pass sends the code to the timed measurement of [#164](https://github.com/humemai/tiervec/issues/164), under rules written before it; it does not add a code to the library. No default and no public API changes on this screen.
+ 
++## The size-threshold screen
++
++Screen S26, rank 3 of the [tier policy](TIER-POLICY.md): the sweep of `smallLimit` and `tailLimit` that [#4](https://github.com/humemai/tiervec/issues/4) asks for, and the seal by age that the policy read from `TieredIndex.sealDue` (once the tier holds `smallLimit` live rows, a non-empty tail older than `tailAgeMs` is sealed, one row included). These rules were written on 2026-11-30, before the first run on CI. Before them the harness had compiled and run one local smoke (shape `p2000`, one turnover, seed 1) to check the setup and the run time; it is not read as a result. It times nothing and changes no default and no public API.
++
++- Workload: the agent-memory runbook of the screen preset (768 dimensions, creates, updates, deletes, and reuses of ids, 3 turnovers, 10 checkpoints, the write mix: searches between the writes, one per 8 written rows, and a probe after every write, every 10th on `a10k`) on the shapes `p200` (20 collections of 200 rows), `p2000` (5 of 2,000), and `a10k` (1 of 10,000), the sizes of [#263](https://github.com/humemai/tiervec/issues/263), with each of the seeds 1, 2, and 3, on the generated data of the screen and on the real pool of [S23](#the-outside-slot-on-real-embeddings). With the pool, the collections of a shape are made one after the other from it.
++- Time: the tier reads the age of its tail from `System.nanoTime()`, so the benchmark fixes `tailAgeMs` at 0. Each tier variant keeps a clock of its own (`MemoryArm.Tier`): every written row moves it on by 20 s (3 writes a minute; `fast-a60`: 600 a minute), and searches take no time. Before each write the arm runs the seal by age that a host's timer would have run since the last write, under the condition of `sealDue`, with `sealNow()`, and then lets the tier run the merges that became due. `AgeSealCheck` shows the same case on the library's own clock: after a pause longer than `tailAgeMs`, each single row becomes a segment of one row. A run whose check does not print `OK` is not judged.
++- Variants (`src/bench/size-screen.variants`): `exact`; the defaults (`smallLimit` 1000, `tailLimit` 2000) with the age of the tail at 60 s (`d-a60`, today's default), 0 (`d-a0`, no seal by age), 10 s (`d-a10s`, every write alone), 600 s (`d-a600`), and 3,600 s (`d-a3600`); `smallLimit` 100, 250, and 4000 at 60 s and at 0 (`s100-a60` to `s4000-a0`); `tailLimit` 500 and 8000 at 0 (`t500-a0`, `t8000-a0`; at 60 s and 3 writes a minute no tail reaches 500 rows); and the defaults at 600 writes a minute (`fast-a60`).
++- Columns: `recallChurnMean`, `recallFinal`, `distancesPerSearch`, `rowsBuiltPerRowWritten`, and `bytesHeldPerRow` of `results.tsv`, and from the `COUNTERS` line of each tier variant the seals by age and by size with their rows (mean and buckets of 1, 2 to 10, 11 to 100, 101 to 1,000, and more), the merges and the rows they built, the segments per search, and the most segments of a collection.
++
++The rules. A shape is judged for a variant only if that variant and the one it is compared with ran on it with each seed on both data without a failing violation or a failed maintenance; otherwise the rule does not hold there. All comparisons are per seed and data, so each needs 6 of 6.
++
++1. **The seal by age makes tiny segments that cost work.** On `p2000` or `a10k`, with each seed on both data: at least half of the seals of `d-a60` are seals by age, they hold at most 10 rows on average, and at least one of these holds against `d-a0`: `rowsBuiltPerRowWritten` at least 1.5 times as high, `distancesPerSearch` at least 1.1 times as high, or `recallChurnMean` more than 0.005 lower. If it holds, I file a bug with the counts and a proposed fix; the fix and any change of default go through their own issue and pull request.
++2. **Another age is a candidate default.** `d-a0`, `d-a600`, or `d-a3600` is a candidate when, on both `p2000` and `a10k`, with each seed on both data, its `recallChurnMean` is at least that of `d-a60` minus 0.005, its `distancesPerSearch` at most that of `d-a60`, and its `rowsBuiltPerRowWritten` at most 0.67 times that of `d-a60`. The counts do not see what a longer age costs: a row that only the tail holds is not in a checkpoint (the tail is not persisted), so the host replays it after a crash. A candidate's issue states that cost in rows and minutes.
++3. **Another `smallLimit` or `tailLimit` is a candidate for a timed study.** A value is a candidate when, at the same age (`-a0` with `d-a0`, `-a60` with `d-a60`), on every shape where it or the default built a graph (`rowsBuiltPerRowWritten` above 0), with each seed on both data, its `recallChurnMean` is at least the default's minus 0.005, its `distancesPerSearch` at most 0.8 times the default's, and its `rowsBuiltPerRowWritten` at most the default's plus 1. A `smallLimit` candidate goes to rank 6 of the policy (the timed exact scan against one graph), a `tailLimit` candidate to the next merge study of #4. `exact` shows the work of a tier that never builds a graph.
++
++`fast-a60` and the bytes are reported and not judged. There is no rerun after a result; a job that does not finish is rerun once unchanged.
++
+ ## Results
+ 
+ All runs are the screen preset on its data above, and none has a violation. Nothing is timed. Every variant and shape ran on commit `9754ef8` ([#177](https://github.com/humemai/tiervec/pull/177)), the commit with the bars, once for each of the seeds 1, 2, and 3.
+diff --git a/results/275/report.py b/results/275/report.py
+new file mode 100644
+index 0000000..89e4037
+--- /dev/null
++++ b/results/275/report.py
+@@ -0,0 +1,234 @@
++"""The size-threshold screen S26 (docs/SCREEN-IDEAS.md, "The size-threshold screen", issue #275): tables and the three rules.
++
++Run: uv run --no-project python results/275/report.py results/275/runs > results/275/analysis.txt
++
++The directory holds one folder per artifact of the workflow (result.txt and results.tsv of one data and seed, any part), and the folder
++size-screen-age-seal-check. Every number printed comes from those files; nothing is typed in.
++"""
++
++import csv
++import re
++import sys
++from pathlib import Path
++
++DATA = ("generated", "real")
++SEEDS = ("1", "2", "3")
++SHAPES = ("p200", "p2000", "a10k")
++COLS = ("recallChurnMean", "recallFinal", "distancesPerSearch", "rowsBuiltPerRowWritten", "bytesHeldPerRow")
++
++
++def load(root):
++    rows, counters, bad, collections, files = {}, {}, set(), {}, []
++    for folder in sorted(p for p in root.iterdir() if p.is_dir() and (p / "result.txt").exists()):
++        text = (folder / "result.txt").read_text()
++        data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
++        seed = re.search(r"^OPTIONS .*\bseed=(\d+)", text, re.M).group(1)
++        commit = re.search(r"^RUN .*\bcommit=(\S+)", text, re.M).group(1)
++        status = re.search(r"^SUMMARY status=(\S+)", text, re.M)
++        files.append((folder.name, data, seed, commit, status.group(1) if status else "unfinished"))
++        for m in re.finditer(r"^SHAPE name=(\S+) .*\bcollections=(\d+)", text, re.M):
++            collections[m.group(1)] = int(m.group(2))
++        for m in re.finditer(r"^COUNTERS shape=(\S+) variant=(\S+) (.*)$", text, re.M):
++            counters[(data, seed, m.group(1), m.group(2))] = {k: int(v) for k, v in (kv.split("=") for kv in m.group(3).split())}
++        for m in re.finditer(r"^FAILURE shape=(\S+) variant=(\S+) (.*)$", text, re.M):
++            if "violations" in m.group(3) or "maintenance" in m.group(3):
++                bad.add((data, seed, m.group(1), m.group(2)))
++        with open(folder / "results.tsv", newline="") as f:
++            for r in csv.DictReader(f, delimiter="\t"):
++                key = (data, seed, r["shape"], r["variant"])
++                if key in rows:
++                    raise SystemExit(f"{key} is in two folders")
++                rows[key] = {c: float(r[c]) for c in COLS} | {"violations": int(r["violations"])}
++                if rows[key]["violations"] > 0:
++                    bad.add(key)
++    return rows, counters, bad, collections, files
++
++
++def fmt(x, digits=4):
++    if x is None:
++        return "-"
++    if isinstance(x, int) or float(x).is_integer() and abs(x) >= 100:
++        return f"{int(x):,}"
++    return f"{x:.{digits}f}"
++
++
++def span(values, digits=4):
++    values = [v for v in values if v is not None]
++    if not values:
++        return "-"
++    lo, hi = min(values), max(values)
++    return fmt(lo, digits) if lo == hi else f"{fmt(lo, digits)} to {fmt(hi, digits)}"
++
++
++def derived(c, n):
++    """per collection figures of one COUNTERS line; n is the number of collections of the shape"""
++    if c is None:
++        return {}
++    seals = c["ageSeals"] + c["sizeSeals"]
++    return {
++        "ageSeals": c["ageSeals"] / n,
++        "sizeSeals": c["sizeSeals"] / n,
++        "ageShare": c["ageSeals"] / seals if seals else None,
++        "rowsPerAgeSeal": c["ageSealRows"] / c["ageSeals"] if c["ageSeals"] else None,
++        "rowsPerSizeSeal": c["sizeSealRows"] / c["sizeSeals"] if c["sizeSeals"] else None,
++        "oneRowShare": (c["ageSealRows1"] + c["sizeSealRows1"]) / seals if seals else None,
++        "upTo10Share": (c["ageSealRows1"] + c["sizeSealRows1"] + c["ageSealRows2to10"] + c["sizeSealRows2to10"]) / seals if seals else None,
++        "merges": c["merges"] / n,
++        "mergedRows": c["mergedRows"] / n,
++        "segmentsPerSearch": c["segmentsSearched"] / c["searchCalls"] if c["searchCalls"] else None,
++        "segmentsMax": c["segmentsMax"] / n,
++        "minutes": c["minutes"] / n,
++    }
++
++
++def main(root):
++    rows, counters, bad, collections, files = load(root)
++    variants = []
++    for k in rows:
++        if k[3] not in variants:
++            variants.append(k[3])
++    print("# Size-threshold screen S26: analysis")
++    print()
++    print("Printed by results/275/report.py from the files in", root.name + "/.")
++    check = root / "size-screen-age-seal-check" / "age-seal.txt"
++    print()
++    print("## Age-seal check (library clock)")
++    print()
++    check_ok = check.exists() and "AGE-SEAL result=OK" in check.read_text()
++    print("```")
++    print(check.read_text().strip() if check.exists() else "missing")
++    print("```")
++    print()
++    print("## Files")
++    print()
++    print("| folder | data | seed | commit | status |")
++    print("|---|---|---|---|---|")
++    for f in files:
++        print("| " + " | ".join(f) + " |")
++    missing = [(d, s, sh, v) for d in DATA for s in SEEDS for sh in SHAPES for v in variants if (d, s, sh, v) not in rows]
++    print()
++    print(f"Cells missing: {len(missing)}; cells with a failing violation or a failed maintenance: {len(bad)} {sorted(bad) if bad else ''}")
++
++    def ok(d, s, sh, v):
++        return (d, s, sh, v) in rows and (d, s, sh, v) not in bad and check_ok
++
++    def get(d, s, sh, v, col):
++        r = rows.get((d, s, sh, v))
++        return None if r is None else r[col]
++
++    def der(d, s, sh, v, key):
++        return derived(counters.get((d, s, sh, v)), collections.get(sh, 1)).get(key)
++
++    for sh in SHAPES:
++        for d in DATA:
++            print()
++            print(f"## {sh}, {d} data ({collections.get(sh, '?')} collections; range over seeds 1 to 3)")
++            print()
++            print("| variant | recallChurnMean | recallFinal | distancesPerSearch | rowsBuiltPerRowWritten | bytesHeldPerRow |")
++            print("|---|---|---|---|---|---|")
++            for v in variants:
++                cells = [span([get(d, s, sh, v, c) for s in SEEDS], 4 if c.startswith("recall") else 1) for c in COLS]
++                print(f"| `{v}` | " + " | ".join(cells) + " |")
++            print()
++            print("| variant | seals by age | by size | share by age | rows per age seal | rows per size seal | seals of 1 row | of at most 10 | merges | rows merged | segments per search | most segments |")
++            print("|---|---|---|---|---|---|---|---|---|---|---|---|")
++            for v in variants:
++                if v == "exact":
++                    continue
++                keys = ("ageSeals", "sizeSeals", "ageShare", "rowsPerAgeSeal", "rowsPerSizeSeal", "oneRowShare", "upTo10Share", "merges", "mergedRows", "segmentsPerSearch", "segmentsMax")
++                digits = {"ageShare": 3, "oneRowShare": 3, "upTo10Share": 3, "segmentsPerSearch": 2}
++                print(f"| `{v}` | " + " | ".join(span([der(d, s, sh, v, k) for s in SEEDS], digits.get(k, 1)) for k in keys) + " |")
++
++    print()
++    print("## Rule 1: the seal by age makes tiny segments that cost work")
++    print()
++    print("| shape | data | seed | share by age | rows per age seal | built ratio | distances ratio | recall difference | holds |")
++    print("|---|---|---|---|---|---|---|---|---|")
++    rule1 = {}
++    for sh in ("p2000", "a10k"):
++        held = True
++        for d in DATA:
++            for s in SEEDS:
++                if not (ok(d, s, sh, "d-a60") and ok(d, s, sh, "d-a0")):
++                    held = False
++                    print(f"| {sh} | {d} | {s} | not judged | | | | | no |")
++                    continue
++                share, size = der(d, s, sh, "d-a60", "ageShare"), der(d, s, sh, "d-a60", "rowsPerAgeSeal")
++                b0, b60 = get(d, s, sh, "d-a0", "rowsBuiltPerRowWritten"), get(d, s, sh, "d-a60", "rowsBuiltPerRowWritten")
++                q0, q60 = get(d, s, sh, "d-a0", "distancesPerSearch"), get(d, s, sh, "d-a60", "distancesPerSearch")
++                r0, r60 = get(d, s, sh, "d-a0", "recallChurnMean"), get(d, s, sh, "d-a60", "recallChurnMean")
++                built = b60 / b0 if b0 else float("inf") if b60 > 0 else 1.0
++                dist = q60 / q0
++                tiny = share is not None and share >= 0.5 and size is not None and size <= 10
++                cost = built >= 1.5 or dist >= 1.1 or r60 < r0 - 0.005
++                h = tiny and cost
++                held = held and h
++                print(f"| {sh} | {d} | {s} | {fmt(share, 3)} | {fmt(size, 2)} | {fmt(built, 2)} | {fmt(dist, 3)} | {r60 - r0:+.4f} | {'yes' if h else 'no'} |")
++        rule1[sh] = held
++    print()
++    for sh, h in rule1.items():
++        print(f"Rule 1 on {sh}: {'HOLDS' if h else 'does not hold'}")
++
++    print()
++    print("## Rule 2: another age as the default")
++    print()
++    print("| variant | shape | data | seed | recall difference | distances ratio | built ratio | holds |")
++    print("|---|---|---|---|---|---|---|---|")
++    rule2 = {}
++    for v in ("d-a0", "d-a600", "d-a3600"):
++        held = True
++        for sh in ("p2000", "a10k"):
++            for d in DATA:
++                for s in SEEDS:
++                    if not (ok(d, s, sh, v) and ok(d, s, sh, "d-a60")):
++                        held = False
++                        print(f"| `{v}` | {sh} | {d} | {s} | not judged | | | no |")
++                        continue
++                    rd = get(d, s, sh, v, "recallChurnMean") - get(d, s, sh, "d-a60", "recallChurnMean")
++                    dr = get(d, s, sh, v, "distancesPerSearch") / get(d, s, sh, "d-a60", "distancesPerSearch")
++                    b60 = get(d, s, sh, "d-a60", "rowsBuiltPerRowWritten")
++                    br = get(d, s, sh, v, "rowsBuiltPerRowWritten") / b60 if b60 else 1.0
++                    h = rd >= -0.005 and dr <= 1.0 and br <= 0.67
++                    held = held and h
++                    print(f"| `{v}` | {sh} | {d} | {s} | {rd:+.4f} | {fmt(dr, 3)} | {fmt(br, 3)} | {'yes' if h else 'no'} |")
++        rule2[v] = held
++    print()
++    for v, h in rule2.items():
++        print(f"Rule 2 for {v}: {'CANDIDATE' if h else 'not a candidate'}")
++
++    print()
++    print("## Rule 3: another smallLimit or tailLimit for a timed study")
++    print()
++    print("| variant | against | shape | data | seed | recall difference | distances ratio | built difference | holds |")
++    print("|---|---|---|---|---|---|---|---|---|")
++    rule3 = {}
++    for v in variants:
++        if not re.match(r"^[st]\d+-a(0|60)$", v):
++            continue
++        base = "d-a0" if v.endswith("-a0") else "d-a60"
++        held, judged = True, 0
++        for sh in SHAPES:
++            built_any = any((get(d, s, sh, v, "rowsBuiltPerRowWritten") or 0) > 0 or (get(d, s, sh, base, "rowsBuiltPerRowWritten") or 0) > 0 for d in DATA for s in SEEDS)
++            if not built_any:
++                continue
++            for d in DATA:
++                for s in SEEDS:
++                    if not (ok(d, s, sh, v) and ok(d, s, sh, base)):
++                        held = False
++                        print(f"| `{v}` | `{base}` | {sh} | {d} | {s} | not judged | | | no |")
++                        continue
++                    judged += 1
++                    rd = get(d, s, sh, v, "recallChurnMean") - get(d, s, sh, base, "recallChurnMean")
++                    dr = get(d, s, sh, v, "distancesPerSearch") / get(d, s, sh, base, "distancesPerSearch")
++                    bd = get(d, s, sh, v, "rowsBuiltPerRowWritten") - get(d, s, sh, base, "rowsBuiltPerRowWritten")
++                    h = rd >= -0.005 and dr <= 0.8 and bd <= 1.0
++                    held = held and h
++                    print(f"| `{v}` | `{base}` | {sh} | {d} | {s} | {rd:+.4f} | {fmt(dr, 3)} | {bd:+.2f} | {'yes' if h else 'no'} |")
++        rule3[v] = held and judged > 0
++    print()
++    for v, h in rule3.items():
++        print(f"Rule 3 for {v}: {'CANDIDATE' if h else 'not a candidate'}")
++
++
++if __name__ == "__main__":
++    main(Path(sys.argv[1]))
+diff --git a/scripts/prep_pool.py b/scripts/prep_pool.py
+new file mode 100644
+index 0000000..8c8aab8
+--- /dev/null
++++ b/scripts/prep_pool.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++# /// script
++# requires-python = ">=3.10"
++# dependencies = ["numpy>=1.26", "pyarrow>=15"]
++# ///
++"""Make the pool of screen S23 (issue #161, research only) from parquet shards of an embedding set.
++
++usage: prep_pool.py SHARDS_DIR OUT_DIR --revision REV
++
++Of every embedding the first --dim coordinates are kept and scaled to length 1. A vector that is bit for bit equal to an earlier one is
++dropped. The rest are clustered into --clusters clusters by spherical k-means (k-means++ start on a sample, then Lloyd on every vector until
++no label changes or --iterations is reached). OUT_DIR gets pool.f32 (little endian float32), cluster.u8 (one label per vector), centres.f32,
++and meta.properties.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++from pathlib import Path
++
++import numpy as np
++import pyarrow.parquet as pq
++
++COLUMN = "text-embedding-3-large-1536-embedding"
++
++
++def unit(m: np.ndarray) -> np.ndarray:
++    return m / np.linalg.norm(m, axis=1, keepdims=True)
++
++
++def assign(x: np.ndarray, centres: np.ndarray) -> np.ndarray:
++    """The centre with the largest dot product, in float64, in blocks."""
++    c = centres.astype(np.float64)
++    return np.concatenate([np.argmax(x[s:s + 50_000].astype(np.float64) @ c.T, axis=1) for s in range(0, len(x), 50_000)])
++
++
++def main() -> None:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("src", type=Path)
++    ap.add_argument("out", type=Path)
++    ap.add_argument("--revision", required=True)
++    ap.add_argument("--dim", type=int, default=768)
++    ap.add_argument("--clusters", type=int, default=8)
++    ap.add_argument("--iterations", type=int, default=100)
++    ap.add_argument("--seed", type=int, default=42)
++    args = ap.parse_args()
++
++    shards = sorted(args.src.glob("*.parquet"))
++    if not shards:
++        raise SystemExit(f"no *.parquet file in {args.src}")
++    seen: set[bytes] = set()
++    parts, read = [], 0
++    for shard in shards:
++        for batch in pq.ParquetFile(shard).iter_batches(batch_size=4096, columns=[COLUMN]):
++            column = batch.column(0)
++            m = np.asarray(column.flatten().to_numpy(zero_copy_only=False), dtype=np.float64).reshape(len(column), -1)
++            m = unit(m[:, : args.dim]).astype("<f4")
++            read += len(m)
++            keep = []
++            for i, row in enumerate(m):
++                key = hashlib.blake2b(row.tobytes(), digest_size=16).digest()
++                if key not in seen:
++                    seen.add(key)
++                    keep.append(i)
++            parts.append(m[keep])
++        print(f"{shard.name}: {read} rows read", flush=True)
++    x = np.concatenate(parts)
++    del parts
++
++    rng = np.random.default_rng(args.seed)
++    sample = x[rng.choice(len(x), size=min(50_000, len(x)), replace=False)].astype(np.float64)
++    centres = [sample[rng.integers(len(sample))]]
++    for _ in range(args.clusters - 1):
++        far = np.maximum(0.0, 1.0 - np.max(sample @ np.asarray(centres).T, axis=1))  # half the squared distance to the nearest centre
++        centres.append(sample[rng.choice(len(sample), p=far / far.sum())])
++    c = unit(np.asarray(centres)).astype("<f4")
++    labels = assign(x, c)
++    rounds, changed = 0, len(x)
++    while rounds < args.iterations and changed > 0:
++        sums = np.zeros((args.clusters, args.dim))
++        for k in range(args.clusters):
++            mine = x[labels == k]
++            if len(mine) == 0:
++                raise SystemExit(f"cluster {k} is empty")
++            sums[k] = mine.sum(axis=0, dtype=np.float64)
++        c = unit(sums).astype("<f4")
++        new = assign(x, c)
++        changed = int((new != labels).sum())
++        labels = new
++        rounds += 1
++    sizes = np.bincount(labels, minlength=args.clusters)
++
++    args.out.mkdir(parents=True, exist_ok=True)
++    x.tofile(args.out / "pool.f32")
++    labels.astype(np.uint8).tofile(args.out / "cluster.u8")
++    c.tofile(args.out / "centres.f32")
++    digest = hashlib.sha256((args.out / "pool.f32").read_bytes()).hexdigest()
++    meta = {
++        "count": len(x),
++        "dim": args.dim,
++        "clusters": args.clusters,
++        "source": "Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M",
++        "revision": args.revision,
++        "shards": len(shards),
++        "rowsRead": read,
++        "duplicatesDropped": read - len(x),
++        "kmeansSeed": args.seed,
++        "kmeansRounds": rounds,
++        "labelsChangedInTheLastRound": changed,
++        "clusterSizes": ",".join(map(str, sizes)),
++        "poolSha256": digest,
++    }
++    (args.out / "meta.properties").write_text("".join(f"{k}={v}\n" for k, v in meta.items()))
++    print("".join(f"{k}={v}\n" for k, v in meta.items()), end="")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/bench/java/ai/humem/tiervec/AgeSealCheck.java b/src/bench/java/ai/humem/tiervec/AgeSealCheck.java
+new file mode 100644
+index 0000000..05e5d80
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/AgeSealCheck.java
+@@ -0,0 +1,65 @@
++package ai.humem.tiervec;
++
++import java.util.Arrays;
++import java.util.Map;
++import java.util.SplittableRandom;
++import java.util.concurrent.Executor;
++
++/**
++ * The size-threshold screen S26 (docs/SCREEN-IDEAS.md, issue #275): the seal by age of the library itself, on the real clock, for the case
++ * that the screen replays on a clock of its own ({@code MemoryArm.Tier}). A tier with {@code smallLimit} 100 and {@code tailAgeMs} 50 gets
++ * 150 rows, and then one row at a time with a pause of 150 ms after each; the host calls {@code maintain()} after the pause, as its timer
++ * would. It prints the segments after each step, and exits with 1 unless the seals of the load hold its 150 rows and each later row became
++ * a segment of its own. It changes nothing in the library and decides nothing; it shows that the tiny segments come from the library.
++ */
++public final class AgeSealCheck {
++    private AgeSealCheck() {}
++
++    public static void main(String[] args) throws InterruptedException {
++        HostEnv inline = new HostEnv() {
++            @Override public Executor executor() { return Runnable::run; }
++            @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
++        };
++        TieredIndex.Config c = TieredIndex.Config.fromMap(Map.of("smallLimit", "100", "tailLimit", "2000", "tailAgeMs", "50", "buildThreads", "1"));
++        int dim = 16, single = 5;
++        SplittableRandom r = new SplittableRandom(1);
++        TieredIndex t = new TieredIndex(dim, Metric.COSINE, c, inline);
++        boolean ok;
++        try {
++            for (int i = 0; i < 150; i++) t.add(i, unit(r, dim));
++            System.out.println("AGE-SEAL step=load rows=150 segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
++            Thread.sleep(150);
++            t.maintain();
++            System.out.println("AGE-SEAL step=pause segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
++            for (int j = 0; j < single; j++) {
++                t.add(1000 + j, unit(r, dim));
++                Thread.sleep(150);
++                t.maintain();
++                System.out.println("AGE-SEAL step=row" + (j + 1) + " segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
++            }
++            // the load may already be sealed by age in parts (once 100 rows are live, a tail older than 50 ms is due), so only its total is checked
++            int[] sizes = t.segmentSizes();
++            TieredIndex.Stats s = t.stats();
++            int n = sizes.length;
++            ok = n > single && s.tailSize() == 0 && s.merges() == 0 && s.sealedVectors() == 150 + single
++                    && Arrays.stream(sizes, n - single, n).allMatch(x -> x == 1) && Arrays.stream(sizes, 0, n - single).sum() == 150;
++            System.out.println("AGE-SEAL result=" + (ok ? "OK" : "DIFFERENT") + " seals=" + s.seals() + " merges=" + s.merges()
++                    + " sealedVectors=" + s.sealedVectors() + " expected=the 150 rows of the load, then " + single + " segments of 1 row");
++        } finally {
++            t.close();
++        }
++        if (!ok) System.exit(1);
++    }
++
++    private static float[] unit(SplittableRandom r, int dim) {
++        float[] v = new float[dim];
++        double n = 0;
++        for (int i = 0; i < dim; i++) {
++            v[i] = (float) (r.nextDouble() * 2 - 1);
++            n += v[i] * v[i];
++        }
++        float s = (float) (1 / Math.sqrt(n));
++        for (int i = 0; i < dim; i++) v[i] *= s;
++        return v;
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/AgentMemory.java b/src/bench/java/ai/humem/tiervec/AgentMemory.java
+index b244920..3f840c1 100644
+--- a/src/bench/java/ai/humem/tiervec/AgentMemory.java
++++ b/src/bench/java/ai/humem/tiervec/AgentMemory.java
+@@ -26,7 +26,7 @@ public final class AgentMemory {
+ 
+     private static final List<Shape> SHAPES = List.of(new Shape("smoke", 3000, 1, 50, 1), new Shape("p20", 20, 50, 20, 1),
+             new Shape("p200", 200, 20, 20, 1), new Shape("p2000", 2000, 5, 40, 1), new Shape("a10k", 10_000, 1, 100, 10),
+-            new Shape("a100k", 100_000, 1, 100, 100));
++            new Shape("a100k", 100_000, 1, 100, 100), new Shape("a30k", 30_000, 1, 100, 100)); // a30k: research only (S24)
+ 
+     /** the arms of the smoke: the exact scan, the tier (defaults, and small limits that make it seal and merge), and the live graph */
+     private static final String SMOKE_VARIANTS = "exact exact; tier tier; tier-small tier tailLimit=300 smallLimit=100 maxSegments=3;"
+@@ -72,6 +72,8 @@ public final class AgentMemory {
+             "recallWorst1pctLowest", "recallMinQuery");
+     private final boolean counted = DistanceCount.active();
+     private int failures, selfQueries;
++    /** research only, screen S24 (issue #161): the directory of a pool of real vectors (scripts/prep_pool.py), or null for generated data */
++    private Path pool;
+ 
+     private void line(String s) {
+         lines.add(s);
+@@ -90,6 +92,7 @@ public final class AgentMemory {
+         List<Runbook.Params> params = new ArrayList<>();
+         double floor;
+         int selfQueries = MemoryReplay.SELF_QUERIES;
++        Path pool = null;
+         try {
+             if (args.length % 2 != 0) throw new IllegalArgumentException("options are --key value pairs");
+             String preset = "smoke";
+@@ -98,6 +101,11 @@ public final class AgentMemory {
+             for (int i = 0; i < args.length; i += 2) {
+                 // issue #250: the rows that a checkpoint searches for with their own vector, per collection (0: none). It has a line of its
+                 // own, SELF-QUERIES, so that the line OPTIONS stays the one of the runs before it.
++                // research only (S24): rows and queries from a pool of real vectors; a line of its own, POOL, as for --self-queries
++                if (args[i].equals("--pool")) {
++                    pool = Path.of(args[i + 1]);
++                    continue;
++                }
+                 if (args[i].equals("--self-queries")) {
+                     selfQueries = Integer.parseInt(args[i + 1]);
+                     if (selfQueries < 0) throw new IllegalArgumentException("--self-queries must be 0 or more");
+@@ -137,6 +145,7 @@ public final class AgentMemory {
+         }
+         AgentMemory run = new AgentMemory();
+         run.selfQueries = selfQueries;
++        run.pool = pool;
+         if (o.get("preset").equals("screen") && !run.counted) {
+             System.err.println("the screen reports distance computations: compile the copy of the library that scripts/instrument_distances.py makes");
+             System.exit(2);
+@@ -150,6 +159,7 @@ public final class AgentMemory {
+         run.line("RUN started=" + Instant.now() + " " + machine);
+         run.line("OPTIONS " + o);
+         run.line("SELF-QUERIES perCollection=" + selfQueries + " k=" + MemoryReplay.K + " badRecall=" + MemoryReplay.BAD_RECALL);
++        if (pool != null) run.line("POOL dir=" + pool);
+         // the columns of issue #250 come after those of the runs before it, so that a column keeps its place
+         run.table.add(String.join("\t", "shape", "variant", "arm", "settings", "atomicBatches", "violations", "writeNotSeen", "deletedReturned", "oldScore",
+                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
+@@ -203,14 +213,27 @@ public final class AgentMemory {
+ 
+     private void shape(Shape shape, Runbook.Params params, List<MemoryArm.Variant> variants, double floor, Path out) throws IOException {
+         Path file = out.resolve(shape.name() + ".runbook");
+-        String written = Runbook.generate(params).write(file);
+-        Runbook.Read read = Runbook.read(file);
+-        if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
++        String written;
++        Runbook book;
++        if (pool == null) {
++            written = Runbook.generate(params).write(file);
++            Runbook.Read read = Runbook.read(file);
++            if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
++            book = read.runbook();
++        } else {
++            // research only (S24): the runbook of the pool as screen S23 made it; the file is not kept (at 100,000 rows of the long churn it
++            // would hold gigabytes), only the SHA-256 of what it would hold
++            RealPool real = new RealPool(pool, params.seed(), 2000);
++            Runbook.poolCentres = real.centres();
++            book = Runbook.generate(params, real);
++            written = book.write(Path.of("/dev/null"));
++            line("POOL shape=" + shape.name() + " " + real.describe());
++        }
+         line("SHAPE name=" + shape.name() + " probeEvery=" + shape.probeEvery() + " runbookSha256=" + written + " " + params.describe());
+         summary.add("");
+         summary.add("### " + shape.name() + ": " + shape.collections() + " x " + shape.rows() + " rows, runbook `" + written.substring(0, 12) + "`");
+         summary.add("");
+-        MemoryReplay.Answers answers = new MemoryReplay.Answers(read.runbook());
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(book);
+         int neighbours = Math.min(MemoryReplay.DIMENSION_NEIGHBOURS, shape.rows() - 1);
+         line(Bench.f("DATA shape=%s queries=%d intrinsicDimension=%.1f dimensionNeighbours=%d contrast10=%.3f", shape.name(), answers.queries,
+                 answers.intrinsicDimension(), neighbours, answers.contrast()));
+@@ -224,7 +247,7 @@ public final class AgentMemory {
+             String who = "shape=" + shape.name() + " variant=" + v.name();
+             try {
+                 PruneCount.reset();
+-                MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
++                MemoryReplay.Result r = MemoryReplay.run(book, answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
+                 report(shape.name(), who, v, r, floor);
+                 if (params.extended()) reportOperations(shape.name(), who, v.name(), r);
+                 pruning(who);
+diff --git a/src/bench/java/ai/humem/tiervec/MemoryArm.java b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+index d116d6f..50d185d 100644
+--- a/src/bench/java/ai/humem/tiervec/MemoryArm.java
++++ b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+@@ -154,11 +154,18 @@ interface MemoryArm extends AutoCloseable {
+                     Map<String, String> ofTier = new LinkedHashMap<>(settings);
+                     String reopen = ofTier.containsKey("reopen") ? ofTier.remove("reopen") : "false";
+                     if (!reopen.equals("true") && !reopen.equals("false")) throw new IllegalArgumentException("reopen must be true or false");
++                    // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see Tier.beforeWrite
++                    double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
++                    long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
++                    if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
++                        throw new IllegalArgumentException("writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")");
++                    }
+                     TieredIndex.Config c = tierConfig(ofTier);
+                     if (c.vectorStorage() == TieredIndex.VectorStorage.MAPPED && reopen.equals("false")) {
+                         throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
+                     }
+-                    yield new Tier(dim, c, reopen.equals("true"));
++                    if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException("writesPerMinute and reopen do not go together (variant " + name + ")");
++                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
+                 }
+                 case "graph" -> {
+                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
+@@ -284,11 +291,86 @@ interface MemoryArm extends AutoCloseable {
+         private long built, rebuilt;
+         private String earlier;
+ 
++        /**
++         * The size-threshold screen (S26, issue #275). The benchmark fixes {@code tailAgeMs} at 0, because the tier reads its age from
++         * {@link System#nanoTime()}. With {@code writesPerMinute} above 0 the arm keeps a clock of its own instead: every written row moves it
++         * on by 60,000 / {@code writesPerMinute} ms, and searches and checkpoints take no time. With {@code virtualAgeMs} above 0 the arm
++         * runs, before each write, the seal by age that a host's timer would have run since the last one, under the condition of
++         * {@code TieredIndex.sealDue}: the tail holds a row, the tier holds at least {@code smallLimit} live rows, and the first row of the tail
++         * is older than {@code virtualAgeMs}. It seals with {@link TieredIndex#sealNow()} and then lets the tier run the merges that became due.
++         */
++        private final double msPerWrite;
++        private final long ageMs;
++        /** the clock, and the time of the first row of the tail */
++        private double now, first;
++        private TieredIndex.Stats last;
++        private final Map<String, Long> sizes = new LinkedHashMap<>();
++        private long segmentsMax;
++
+         Tier(int dim, TieredIndex.Config config, boolean reopen) {
++            this(dim, config, reopen, 0, 0);
++        }
++
++        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs) {
+             this.dim = dim;
+             this.config = config;
+             this.reopen = reopen;
++            this.msPerWrite = writesPerMinute > 0 ? 60_000.0 / writesPerMinute : 0;
++            this.ageMs = ageMs;
+             index = new TieredIndex(dim, Metric.COSINE, config, INLINE);
++            if (msPerWrite > 0) {
++                last = index.stats();
++                for (String kind : List.of("age", "size")) {
++                    for (String k : List.of("Seals", "SealRows", "SealRows1", "SealRows2to10", "SealRows11to100", "SealRows101to1000", "SealRowsOver1000")) {
++                        sizes.put(kind + k, 0L);
++                    }
++                }
++                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched")) sizes.put(k, 0L);
++            }
++        }
++
++        /** before a write of {@code rows} rows: the clock moves on, and the seal by age that has become due runs first */
++        private void beforeWrite(int rows) {
++            if (msPerWrite == 0) return;
++            now += rows * msPerWrite;
++            TieredIndex.Stats s = index.stats();
++            if (ageMs > 0 && s.tailSize() > 0 && s.live() >= config.smallLimit() && now - first > ageMs) {
++                index.sealNow();
++                account("age");
++                index.maintain(); // the merges that the seal made due, which the worker runs after a seal
++                account("size");
++            }
++        }
++
++        /** after a write: what it sealed and merged, and the time of the first row of a new tail */
++        private void afterWrite(int tailBefore) {
++            if (msPerWrite == 0) return;
++            long seals = last.seals();
++            account("size");
++            int tail = last.tailSize();
++            if (tail > 0 && (tailBefore == 0 || last.seals() > seals)) first = now;
++        }
++
++        private int tailNow() { return msPerWrite == 0 ? 0 : index.stats().tailSize(); }
++
++        /** the seals and merges since the last look; a seal is of the kind given, and a look that saw several seals shares their rows out */
++        private void account(String kind) {
++            TieredIndex.Stats s = index.stats();
++            long seals = s.seals() - last.seals(), rows = s.sealedVectors() - last.sealedVectors();
++            if (seals > 0) {
++                if (seals > 1) sizes.merge("sealsShared", seals, Long::sum);
++                for (long i = 0; i < seals; i++) {
++                    long r = rows / seals + (i < rows % seals ? 1 : 0);
++                    sizes.merge(kind + "Seals", 1L, Long::sum);
++                    sizes.merge(kind + "SealRows", r, Long::sum);
++                    String bucket = r <= 1 ? "1" : r <= 10 ? "2to10" : r <= 100 ? "11to100" : r <= 1000 ? "101to1000" : "Over1000";
++                    sizes.merge(kind + "SealRows" + bucket, 1L, Long::sum);
++                }
++            }
++            sizes.merge("merges", s.merges() - last.merges(), Long::sum);
++            sizes.merge("mergedRows", s.mergedVectors() - last.mergedVectors(), Long::sum);
++            segmentsMax = Math.max(segmentsMax, s.segments());
++            last = s;
+         }
+ 
+         /**
+@@ -341,6 +423,15 @@ interface MemoryArm extends AutoCloseable {
+ 
+         /** with {@code reopen}: where the rows are, and the bytes of the files, of which the vectors of {@code MAPPED} are not on the heap */
+         @Override public Map<String, Long> counters() {
++            if (msPerWrite > 0) {
++                Map<String, Long> own = new LinkedHashMap<>(sizes);
++                own.put("segmentsMax", segmentsMax);
++                own.put("segmentsFinal", (long) index.segmentCount());
++                own.put("tailFinal", (long) index.stats().tailSize());
++                own.put("bigMerges", index.stats().bigMerges());
++                own.put("minutes", Math.round(now / 60_000.0));
++                return own;
++            }
+             if (!reopen || dir == null) return Map.of();
+             long segmentRows = Arrays.stream(index.segmentSizes()).asLongStream().sum();
+             Map<String, Long> own = new LinkedHashMap<>();
+@@ -356,11 +447,30 @@ interface MemoryArm extends AutoCloseable {
+             return own;
+         }
+ 
+-        @Override public void put(long id, float[] v) { index.add(id, v); }
+-        @Override public void delete(long id) { index.delete(id); }
++        @Override public void put(long id, float[] v) {
++            beforeWrite(1);
++            int tail = tailNow();
++            index.add(id, v);
++            afterWrite(tail);
++        }
++
++        @Override public void delete(long id) {
++            beforeWrite(1);
++            int tail = tailNow();
++            index.delete(id);
++            afterWrite(tail);
++        }
++
+         @Override public boolean atomicBatches() { return true; }
+ 
+         @Override public void applyBatch(List<Runbook.Op> writes) {
++            beforeWrite(writes.size());
++            int tail = tailNow();
++            applyBatchNow(writes);
++            afterWrite(tail);
++        }
++
++        private void applyBatchNow(List<Runbook.Op> writes) {
+             List<TieredIndex.IdVector> adds = new ArrayList<>();
+             List<Long> deletes = new ArrayList<>();
+             for (Runbook.Op w : writes) {
+@@ -370,8 +480,18 @@ interface MemoryArm extends AutoCloseable {
+             index.apply(new TieredIndex.Batch(adds, deletes));
+         }
+ 
+-        @Override public void maintain() { index.maintain(); }
+-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
++        @Override public void maintain() {
++            index.maintain();
++            if (msPerWrite > 0) account("size");
++        }
++
++        @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
++            if (msPerWrite > 0) {
++                sizes.merge("searchCalls", 1L, Long::sum);
++                sizes.merge("segmentsSearched", (long) index.segmentCount(), Long::sum);
++            }
++            return index.search(q, k, allow);
++        }
+ 
+         @Override public long rowsBuilt() {
+             TieredIndex.Stats s = index.stats();
+diff --git a/src/bench/java/ai/humem/tiervec/RealPool.java b/src/bench/java/ai/humem/tiervec/RealPool.java
+new file mode 100644
+index 0000000..888180a
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/RealPool.java
+@@ -0,0 +1,107 @@
++package ai.humem.tiervec;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.util.ArrayList;
++import java.util.IdentityHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Properties;
++import java.util.SplittableRandom;
++
++/**
++ * Research only, screens S23 and S24 (issue #161), moved here from OutsideConfirm of S23 unchanged. The vectors of a real set by cluster, as scripts/prep_pool.py writes them. For each cluster the seed picks {@value #FILTERED} queries of
++ * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
++ */
++final class RealPool implements Runbook.Pool {
++    /** as in screen S23 (OutsideConfirm on its branch): the dimension, the clusters, and the filtered queries per cluster */
++    static final int DIM = 768, CLUSTERS = 8, FILTERED = 25;
++
++    private final float[][] centres = new float[CLUSTERS][];
++    private final List<List<float[]>> free = new ArrayList<>();
++    private final float[][][] queries = new float[CLUSTERS][][];
++    /** the queries of the filtered searches, the same at every checkpoint */
++    final float[][][] filtered = new float[CLUSTERS][FILTERED][];
++    /** the cluster of every vector of the set */
++    final Map<float[], Integer> cluster = new IdentityHashMap<>();
++    private final String meta;
++
++    RealPool(Path dir, long seed, int held) throws IOException {
++        Properties p = new Properties();
++        try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
++            p.load(in);
++        }
++        StringBuilder m = new StringBuilder();
++        p.stringPropertyNames().stream().sorted().forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
++        int count = Integer.parseInt(p.getProperty("count"));
++        if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
++            throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
++        }
++        byte[] label = Files.readAllBytes(dir.resolve("cluster.u8"));
++        if (label.length != count) throw new IllegalArgumentException("cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
++        float[][] c = read(dir.resolve("centres.f32"), CLUSTERS);
++        System.arraycopy(c, 0, centres, 0, CLUSTERS);
++        float[][] all = read(dir.resolve("pool.f32"), count);
++        List<List<float[]>> of = new ArrayList<>();
++        for (int i = 0; i < CLUSTERS; i++) of.add(new ArrayList<>());
++        for (int i = 0; i < count; i++) {
++            of.get(label[i]).add(all[i]);
++            cluster.put(all[i], (int) label[i]);
++        }
++        for (int i = 0; i < CLUSTERS; i++) {
++            List<float[]> mine = of.get(i);
++            if (mine.size() <= FILTERED + held) throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
++            SplittableRandom r = new SplittableRandom(18_000_000L + 1000 * seed + i);
++            for (int j = 0; j < FILTERED + held; j++) java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
++            for (int j = 0; j < FILTERED; j++) filtered[i][j] = mine.get(j);
++            queries[i] = mine.subList(FILTERED, FILTERED + held).toArray(new float[0][]);
++            List<float[]> rest = new ArrayList<>(mine.subList(FILTERED + held, mine.size()));
++            free.add(rest);
++            m.append("pool").append(i).append('=').append(rest.size()).append(' ');
++        }
++        meta = m.append("filteredPerCluster=").append(FILTERED).append(" heldPerCluster=").append(held).toString();
++    }
++
++    private static float[][] read(Path file, int rows) throws IOException {
++        if (Files.size(file) != (long) rows * DIM * 4) throw new IllegalArgumentException(file + " has the wrong size");
++        float[][] v = new float[rows][DIM];
++        ByteBuffer b = ByteBuffer.allocateDirect(2048 * DIM * 4).order(ByteOrder.LITTLE_ENDIAN);
++        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
++            for (int row = 0; row < rows; ) {
++                int take = Math.min(2048, rows - row);
++                b.clear().limit(take * DIM * 4);
++                while (b.hasRemaining()) if (ch.read(b) < 0) throw new IOException(file + " ends early");
++                b.flip();
++                var f = b.asFloatBuffer();
++                for (int i = 0; i < take; i++) {
++                    f.get(v[row]);
++                    RealData.check(file, row, v[row], true);
++                    row++;
++                }
++            }
++        }
++        return v;
++    }
++
++    String describe() { return meta; }
++
++    @Override public float[][] centres() { return centres; }
++
++    @Override public float[] take(int c, SplittableRandom r) {
++        List<float[]> mine = free.get(c);
++        if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
++        int i = r.nextInt(mine.size());
++        float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
++        if (i < mine.size()) mine.set(i, last);
++        return v;
++    }
++
++    @Override public void give(int c, float[] v) { free.get(c).add(v); }
++
++    @Override public float[] query(int c, SplittableRandom r) { return queries[c][r.nextInt(queries[c].length)]; }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index bfada86..32dcc44 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -136,12 +136,44 @@ final class Runbook {
+ 
+     static Runbook generate(Params p) {
+         List<List<Op>> all = new ArrayList<>(p.collections());
+-        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c).run());
++        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, null).run());
+         return new Runbook(p, all);
+     }
+ 
++    /**
++     * Research only, screen S23 (issue #161): a runbook of one collection whose rows and queries are the vectors of a real set, drawn from
++     * the pool instead of generated. The operations are chosen as for generated data.
++     */
++    static Runbook generate(Params p, Pool pool) {
++        // the size-threshold screen (S26, issue #275) has shapes of several collections: they are made one after the other from the one
++        // pool, so their live rows are different vectors and the vectors of the rows they delete go back to it
++        List<List<Op>> all = new ArrayList<>(p.collections());
++        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, pool).run());
++        return new Runbook(p, all);
++    }
++
++    /** research only (S23): the vectors of a real set by cluster */
++    interface Pool {
++        float[][] centres();
++
++        /** a vector of the cluster that no live row holds */
++        float[] take(int cluster, SplittableRandom r);
++
++        /** the vector of a row that was deleted or replaced, which can be taken again */
++        void give(int cluster, float[] v);
++
++        /** a held-out vector of the cluster, which is no row */
++        float[] query(int cluster, SplittableRandom r);
++    }
++
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+-    static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
++    static float[][] centres(Params p, int collection) { return poolCentres != null ? poolCentres : new Generator(p, collection, null).centres; }
++
++    /**
++     * Research only, screen S24 (issue #161): the k-means centres of the real set while a runbook of a pool is replayed, so that the
++     * clusters of the replay (the share of edges between clusters) are those of the pool, not of generated data. Null otherwise.
++     */
++    static volatile float[][] poolCentres;
+ 
+     // ---- the file ----
+ 
+@@ -316,12 +348,16 @@ final class Runbook {
+         private final int collection;
+         private long filteredSearches;
+ 
+-        Generator(Params p, int collection) {
++        /** research only (S23): where the vectors come from, or null when they are generated */
++        private final Pool pool;
++
++        Generator(Params p, int collection, Pool pool) {
+             this.p = p;
+             this.collection = collection;
++            this.pool = pool;
+             this.r = new SplittableRandom(Bench.mix(Bench.mix(p.seed()) + collection));
+-            this.centres = randomUnit(p.clusters());
+-            this.directions = p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
++            this.centres = pool == null ? randomUnit(p.clusters()) : pool.centres();
++            this.directions = pool == null && p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
+         }
+ 
+         private float[][] randomUnit(int n) {
+@@ -428,16 +464,20 @@ final class Runbook {
+         }
+ 
+         private Op put(Kind kind, long id, int cluster) {
+-            float[] v = draw(cluster);
+-            if (live.put(id, new Row(cluster, v)) == null) {
++            float[] v = pool == null ? draw(cluster) : pool.take(cluster, r);
++            Row old = live.put(id, new Row(cluster, v));
++            if (old == null) {
+                 at.put(id, ids.size());
+                 ids.add(id);
++            } else if (pool != null) {
++                pool.give(old.cluster(), old.vec());
+             }
+             return Op.write(kind, id, v);
+         }
+ 
+         private void remove(long id) {
+-            live.remove(id);
++            Row old = live.remove(id);
++            if (pool != null) pool.give(old.cluster(), old.vec());
+             int i = at.remove(id);
+             long last = ids.remove(ids.size() - 1);
+             if (last != id) {
+@@ -476,6 +516,7 @@ final class Runbook {
+ 
+         private float[] query() {
+             Row row = live.get(ids.get(r.nextInt(ids.size())));
++            if (pool != null) return pool.query(row.cluster(), r);
+             return p.latent() == 0 ? near(row.vec(), QUERY_NOISE) : draw(row.cluster());
+         }
+ 
+diff --git a/src/bench/size-screen.variants b/src/bench/size-screen.variants
+new file mode 100644
+index 0000000..e3f3bc3
+--- /dev/null
++++ b/src/bench/size-screen.variants
+@@ -0,0 +1,19 @@
++# The variants of the size-threshold screen S26 (docs/SCREEN-IDEAS.md, "The size-threshold screen", issue #275), one per line:
++# name arm key=value ... Every tier variant keeps a clock of its own (MemoryArm.Tier): writesPerMinute written rows a minute, 3 (one row
++# every 20 s) except fast-a60. virtualAgeMs is the tailAgeMs that the arm applies on that clock; 0 means no seal by age. The tier's defaults
++# are smallLimit 1000, tailLimit 2000, and tailAgeMs 60000; a name says what differs from them. The rules were posted before the first run.
++exact exact
++d-a60 tier writesPerMinute=3 virtualAgeMs=60000
++d-a0 tier writesPerMinute=3 virtualAgeMs=0
++d-a10s tier writesPerMinute=3 virtualAgeMs=10000
++d-a600 tier writesPerMinute=3 virtualAgeMs=600000
++d-a3600 tier writesPerMinute=3 virtualAgeMs=3600000
++s100-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=100
++s250-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=250
++s4000-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=4000
++s100-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=100
++s250-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=250
++s4000-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=4000
++t500-a0 tier writesPerMinute=3 virtualAgeMs=0 tailLimit=500
++t8000-a0 tier writesPerMinute=3 virtualAgeMs=0 tailLimit=8000
++fast-a60 tier writesPerMinute=600 virtualAgeMs=60000
+-- 
+2.53.0
+

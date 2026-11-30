@@ -1,8 +1,8 @@
 """The size-threshold screen S26 (docs/SCREEN-IDEAS.md, "The size-threshold screen", issue #275): tables and the three rules.
 
-Run: uv run --no-project python results/275/report.py results/275/runs > results/275/analysis.txt
+Run: uv run --no-project python results/275/report.py results/screen/46384064542 results/screen/46404204516 > results/275/analysis.txt
 
-The directory holds one folder per artifact of the workflow (result.txt and results.tsv of one data and seed, any part), and the folder
+Each directory (one run) holds one folder per artifact of the workflow (result.txt and results.tsv of one data and seed, any part), and the folder
 size-screen-age-seal-check. Every number printed comes from those files; nothing is typed in.
 """
 
@@ -17,9 +17,9 @@ SHAPES = ("p200", "p2000", "a10k")
 COLS = ("recallChurnMean", "recallFinal", "distancesPerSearch", "rowsBuiltPerRowWritten", "bytesHeldPerRow")
 
 
-def load(root):
+def load(roots):
     rows, counters, bad, collections, files = {}, {}, set(), {}, []
-    for folder in sorted(p for p in root.iterdir() if p.is_dir() and (p / "result.txt").exists()):
+    for folder in sorted((p for root in roots for p in root.iterdir() if p.is_dir() and (p / "result.txt").exists()), key=lambda p: p.name):
         text = (folder / "result.txt").read_text()
         data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
         seed = re.search(r"^OPTIONS .*\bseed=(\d+)", text, re.M).group(1)
@@ -83,16 +83,17 @@ def derived(c, n):
     }
 
 
-def main(root):
-    rows, counters, bad, collections, files = load(root)
+def main(roots):
+    rows, counters, bad, collections, files = load(roots)
     variants = []
     for k in rows:
         if k[3] not in variants:
             variants.append(k[3])
     print("# Size-threshold screen S26: analysis")
     print()
-    print("Printed by results/275/report.py from the files in", root.name + "/.")
-    check = root / "size-screen-age-seal-check" / "age-seal.txt"
+    print("Printed by results/275/report.py from the files in", " and ".join(f"results/screen/{root.name}/" for root in roots) + ".")
+    check = next((root / "size-screen-age-seal-check" / "age-seal.txt" for root in roots
+                  if (root / "size-screen-age-seal-check" / "age-seal.txt").exists()), roots[0] / "missing")
     print()
     print("## Age-seal check (library clock)")
     print()
@@ -261,7 +262,35 @@ def main(root):
             per = [counters[(d, s, sh, "d-a60")]["mergedRows"] / counters[(d, s, sh, "d-a60")]["merges"] for s in SEEDS if (d, s, sh, "d-a60") in counters]
             mins = [der(d, s, sh, "d-a60", "minutes") for s in SEEDS]
             print(f"| {sh}, {d} | {span(per, 0)} | {span(mins, 0)} |")
+    print()
+    print("Share of graph edges between clusters at the last checkpoint (graph.tsv), the rule of #270:")
+    print()
+    print("| shape, data | " + " | ".join(f"`{v}`" for v in ("d-a60", "d-a0", "d-a600", "d-a3600")) + " |")
+    print("|---|---|---|---|---|")
+    share = cross_cluster(roots)
+    for sh in ("p2000", "a10k"):
+        for d in DATA:
+            cells = [span([share[(d, s, sh, v)] for s in SEEDS if (d, s, sh, v) in share], 4) for v in ("d-a60", "d-a0", "d-a600", "d-a3600")]
+            print(f"| {sh}, {d} | " + " | ".join(cells) + " |")
+
+
+def cross_cluster(roots):
+    """{(data, seed, shape, variant): crossClusterShare at the last checkpoint} from graph.tsv of every folder."""
+    share = {}
+    for root in roots:
+        for folder in sorted(p for p in root.iterdir() if (p / "graph.tsv").exists()):
+            text = (folder / "result.txt").read_text()
+            data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
+            seed = re.search(r"^OPTIONS .*\bseed=(\d+)", text, re.M).group(1)
+            last = {}
+            with open(folder / "graph.tsv", newline="") as f:
+                for r in csv.DictReader(f, delimiter="\t"):
+                    key = (data, seed, r["shape"], r["variant"])
+                    if key not in last or int(r["checkpoint"]) >= last[key][0]:
+                        last[key] = (int(r["checkpoint"]), float(r["crossClusterShare"]))
+            share.update({k: v for k, (_, v) in last.items()})
+    return share
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main([Path(a) for a in sys.argv[1:]])

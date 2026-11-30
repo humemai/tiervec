@@ -3,8 +3,8 @@
 The counting screen of `smallLimit`, `tailLimit`, and `tailAgeMs` on a slow writer, under [the rules](../../docs/SCREEN-IDEAS.md#the-size-threshold-screen) posted on [#275](https://github.com/humemai/tiervec/issues/275#issuecomment-7273246083) before the first run. It times nothing and changes no default.
 
 - Runs: [46384064542](https://github.com/humemai/tiervec/actions/runs/46384064542) (`p200`, `p2000`) and [46404204516](https://github.com/humemai/tiervec/actions/runs/46404204516) (`a10k`), commit `6424495b4302942488d05fac08271adeb9779d91`, one job per data and seed, at most 4 at once.
-- `runs/`: the result files of every job (`result.txt`, `results.tsv`, `curve.tsv`, `graph.tsv`, `summary.md`) and the output of `AgeSealCheck` (`size-screen-age-seal-check`). The runbooks are left out; the same seed on the same commit writes them again, and `result.txt` holds their SHA-256.
-- `report.py`: prints `analysis.txt` from `runs/`: `uv run --no-project python results/275/report.py results/275/runs > results/275/analysis.txt`.
+- The result files of every job (`result.txt`, `results.tsv`, `curve.tsv`, `graph.tsv`, `summary.md`) and the output of `AgeSealCheck` (`size-screen-age-seal-check`) are in [`results/screen/46384064542`](../screen/46384064542/) and [`results/screen/46404204516`](../screen/46404204516/), with the [index of cited runs](../screen/index.md). The runbooks and the 1.5 GB pool are left out; the same seed on the same commit writes them again, and `result.txt` holds their SHA-256. The commit is kept as [`s26-6424495.patch`](../screen/s26-6424495.patch) on `01a45b7` of main.
+- `report.py`: prints `analysis.txt` from those folders: `uv run --no-project python results/275/report.py results/screen/46384064542 results/screen/46404204516 > results/275/analysis.txt`.
 
 ## Result
 

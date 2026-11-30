@@ -1,6 +1,6 @@
 # Size-threshold screen S26: analysis
 
-Printed by results/275/report.py from the files in runs/.
+Printed by results/275/report.py from the files in results/screen/46384064542/ and results/screen/46404204516/.
 
 ## Age-seal check (library clock)
 
@@ -472,3 +472,12 @@ Rows merged per merge of d-a60, and minutes of the replay clock per collection:
 | p2000, real | 287 to 288 | 4,067 |
 | a10k, generated | 1,448 to 1,453 | 20,333 |
 | a10k, real | 1,450 | 20,333 |
+
+Share of graph edges between clusters at the last checkpoint (graph.tsv), the rule of #270:
+
+| shape, data | `d-a60` | `d-a0` | `d-a600` | `d-a3600` |
+|---|---|---|---|---|
+| p2000, generated | 0.4198 to 0.4249 | 0.2761 to 0.2862 | 0.3278 to 0.3347 | 0.1620 to 0.1752 |
+| p2000, real | 0.6472 to 0.6515 | 0.5862 to 0.5883 | 0.5746 to 0.5789 | 0.3733 to 0.4114 |
+| a10k, generated | 0.2055 to 0.2097 | 0.0352 to 0.0367 | 0.1995 to 0.2041 | 0.0998 to 0.1065 |
+| a10k, real | 0.5520 to 0.5564 | 0.2486 to 0.2576 | 0.5483 to 0.5516 | 0.4288 to 0.4713 |

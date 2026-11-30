@@ -99,10 +99,13 @@ BELONGS = {
     "46360614950": "Compactor merges, the first run on synthetic data, #249 (results/249)",
     "46386826498": "Compactor merges, the second run on the DBpedia pool, #249 (results/249)",
     "46386831465": "Compactor merges, the second run on 1M synthetic rows, #249 (results/249)",
+    "46384064542": "S26, the size-threshold screen, p200 and p2000 (#275, results/275)",
+    "46404204516": "S26, the size-threshold screen, a10k (#275, results/275)",
 }
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
-INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB"}
+INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB",
+              "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB"}
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
 NO_FILES = {
@@ -126,7 +129,8 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4": "s23-b41a860.patch",
            "9f86d8328dd621a6fd83741836961d8787d4cc62": "s24-9f86d83.patch",
            "ef5bca6f3f673d7029638b5f3ce1fff9407fb972": "heap227-ef5bca6.patch",
-           "a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468": "heap13-a4c4a3b.patch"}
+           "a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468": "heap13-a4c4a3b.patch",
+           "6424495b4302942488d05fac08271adeb9779d91": "s26-6424495.patch"}
 
 
 def cited() -> dict:

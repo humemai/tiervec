@@ -26,7 +26,7 @@ public final class AgentMemory {
 
     private static final List<Shape> SHAPES = List.of(new Shape("smoke", 3000, 1, 50, 1), new Shape("p20", 20, 50, 20, 1),
             new Shape("p200", 200, 20, 20, 1), new Shape("p2000", 2000, 5, 40, 1), new Shape("a10k", 10_000, 1, 100, 10),
-            new Shape("a100k", 100_000, 1, 100, 100));
+            new Shape("a100k", 100_000, 1, 100, 100), new Shape("a30k", 30_000, 1, 100, 100)); // a30k: research only (S24)
 
     /** the arms of the smoke: the exact scan, the tier (defaults, and small limits that make it seal and merge), and the live graph */
     private static final String SMOKE_VARIANTS = "exact exact; tier tier; tier-small tier tailLimit=300 smallLimit=100 maxSegments=3;"
@@ -72,6 +72,8 @@ public final class AgentMemory {
             "recallWorst1pctLowest", "recallMinQuery");
     private final boolean counted = DistanceCount.active();
     private int failures, selfQueries;
+    /** research only, screen S24 (issue #161): the directory of a pool of real vectors (scripts/prep_pool.py), or null for generated data */
+    private Path pool;
 
     private void line(String s) {
         lines.add(s);
@@ -90,6 +92,7 @@ public final class AgentMemory {
         List<Runbook.Params> params = new ArrayList<>();
         double floor;
         int selfQueries = MemoryReplay.SELF_QUERIES;
+        Path pool = null;
         try {
             if (args.length % 2 != 0) throw new IllegalArgumentException("options are --key value pairs");
             String preset = "smoke";
@@ -98,6 +101,11 @@ public final class AgentMemory {
             for (int i = 0; i < args.length; i += 2) {
                 // issue #250: the rows that a checkpoint searches for with their own vector, per collection (0: none). It has a line of its
                 // own, SELF-QUERIES, so that the line OPTIONS stays the one of the runs before it.
+                // research only (S24): rows and queries from a pool of real vectors; a line of its own, POOL, as for --self-queries
+                if (args[i].equals("--pool")) {
+                    pool = Path.of(args[i + 1]);
+                    continue;
+                }
                 if (args[i].equals("--self-queries")) {
                     selfQueries = Integer.parseInt(args[i + 1]);
                     if (selfQueries < 0) throw new IllegalArgumentException("--self-queries must be 0 or more");
@@ -137,6 +145,7 @@ public final class AgentMemory {
         }
         AgentMemory run = new AgentMemory();
         run.selfQueries = selfQueries;
+        run.pool = pool;
         if (o.get("preset").equals("screen") && !run.counted) {
             System.err.println("the screen reports distance computations: compile the copy of the library that scripts/instrument_distances.py makes");
             System.exit(2);
@@ -150,6 +159,7 @@ public final class AgentMemory {
         run.line("RUN started=" + Instant.now() + " " + machine);
         run.line("OPTIONS " + o);
         run.line("SELF-QUERIES perCollection=" + selfQueries + " k=" + MemoryReplay.K + " badRecall=" + MemoryReplay.BAD_RECALL);
+        if (pool != null) run.line("POOL dir=" + pool);
         // the columns of issue #250 come after those of the runs before it, so that a column keeps its place
         run.table.add(String.join("\t", "shape", "variant", "arm", "settings", "atomicBatches", "violations", "writeNotSeen", "deletedReturned", "oldScore",
                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
@@ -203,14 +213,27 @@ public final class AgentMemory {
 
     private void shape(Shape shape, Runbook.Params params, List<MemoryArm.Variant> variants, double floor, Path out) throws IOException {
         Path file = out.resolve(shape.name() + ".runbook");
-        String written = Runbook.generate(params).write(file);
-        Runbook.Read read = Runbook.read(file);
-        if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
+        String written;
+        Runbook book;
+        if (pool == null) {
+            written = Runbook.generate(params).write(file);
+            Runbook.Read read = Runbook.read(file);
+            if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
+            book = read.runbook();
+        } else {
+            // research only (S24): the runbook of the pool as screen S23 made it; the file is not kept (at 100,000 rows of the long churn it
+            // would hold gigabytes), only the SHA-256 of what it would hold
+            RealPool real = new RealPool(pool, params.seed(), 2000);
+            Runbook.poolCentres = real.centres();
+            book = Runbook.generate(params, real);
+            written = book.write(Path.of("/dev/null"));
+            line("POOL shape=" + shape.name() + " " + real.describe());
+        }
         line("SHAPE name=" + shape.name() + " probeEvery=" + shape.probeEvery() + " runbookSha256=" + written + " " + params.describe());
         summary.add("");
         summary.add("### " + shape.name() + ": " + shape.collections() + " x " + shape.rows() + " rows, runbook `" + written.substring(0, 12) + "`");
         summary.add("");
-        MemoryReplay.Answers answers = new MemoryReplay.Answers(read.runbook());
+        MemoryReplay.Answers answers = new MemoryReplay.Answers(book);
         int neighbours = Math.min(MemoryReplay.DIMENSION_NEIGHBOURS, shape.rows() - 1);
         line(Bench.f("DATA shape=%s queries=%d intrinsicDimension=%.1f dimensionNeighbours=%d contrast10=%.3f", shape.name(), answers.queries,
                 answers.intrinsicDimension(), neighbours, answers.contrast()));
@@ -224,7 +247,7 @@ public final class AgentMemory {
             String who = "shape=" + shape.name() + " variant=" + v.name();
             try {
                 PruneCount.reset();
-                MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
+                MemoryReplay.Result r = MemoryReplay.run(book, answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
                 report(shape.name(), who, v, r, floor);
                 if (params.extended()) reportOperations(shape.name(), who, v.name(), r);
                 pruning(who);

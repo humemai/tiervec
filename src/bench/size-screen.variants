@@ -1,0 +1,19 @@
+# The variants of the size-threshold screen S26 (docs/SCREEN-IDEAS.md, "The size-threshold screen", issue #275), one per line:
+# name arm key=value ... Every tier variant keeps a clock of its own (MemoryArm.Tier): writesPerMinute written rows a minute, 3 (one row
+# every 20 s) except fast-a60. virtualAgeMs is the tailAgeMs that the arm applies on that clock; 0 means no seal by age. The tier's defaults
+# are smallLimit 1000, tailLimit 2000, and tailAgeMs 60000; a name says what differs from them. The rules were posted before the first run.
+exact exact
+d-a60 tier writesPerMinute=3 virtualAgeMs=60000
+d-a0 tier writesPerMinute=3 virtualAgeMs=0
+d-a10s tier writesPerMinute=3 virtualAgeMs=10000
+d-a600 tier writesPerMinute=3 virtualAgeMs=600000
+d-a3600 tier writesPerMinute=3 virtualAgeMs=3600000
+s100-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=100
+s250-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=250
+s4000-a60 tier writesPerMinute=3 virtualAgeMs=60000 smallLimit=4000
+s100-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=100
+s250-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=250
+s4000-a0 tier writesPerMinute=3 virtualAgeMs=0 smallLimit=4000
+t500-a0 tier writesPerMinute=3 virtualAgeMs=0 tailLimit=500
+t8000-a0 tier writesPerMinute=3 virtualAgeMs=0 tailLimit=8000
+fast-a60 tier writesPerMinute=600 virtualAgeMs=60000

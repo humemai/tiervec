@@ -35,6 +35,8 @@ env:
   BASE: ${{ inputs.base || '3000' }}
   GENERATIONS: ${{ inputs.generations || '3' }}
   JV777_SHA: ${{ inputs.jvector-777-sha || 'dff9ac52b0a8b0f17921c6b490facf1364a1c263' }}
+  # twelve jobs fetching from Maven Central at once got a 429 (Too Many Requests): the resolver waits and tries again
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
 
 jobs:
   merges:
@@ -43,6 +45,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         churn: ["5", "20"]
         arm: [tier-rebuild, tier-insert, jv-compact, jv-rebuild]

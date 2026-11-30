@@ -305,7 +305,10 @@ final class OutsideConfirm {
                         String end = g.traceExhausted ? "budget" : g.traceCollected < K ? "short" : g.traceCollected < ef ? "drained" : "full";
                         // the rule of S18 for a scan: it asks the filter about every live row, which a walk does not
                         boolean scanned = end.equals("budget") || end.equals("short");
-                        if (scanned != calls[0] >= rows.size()) throw new IllegalStateException("end " + end + " with " + calls[0] + " filter calls");
+                        // (in a graph so small that a walk reaches every row, as in the smoke, a walk can ask about every row too)
+                        if (scanned ? calls[0] < rows.size() : calls[0] >= rows.size() && g.traceVisited + 1 < rows.size()) {
+                            throw new IllegalStateException("end " + end + " with " + calls[0] + " filter calls, " + g.traceVisited + " nodes visited");
+                        }
                         int good = 0;
                         for (Hit h : hits) {
                             Integer c = clusterOf.get(h.id());

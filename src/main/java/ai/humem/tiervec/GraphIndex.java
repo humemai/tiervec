@@ -3,6 +3,8 @@ package ai.humem.tiervec;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -151,6 +153,21 @@ public final class GraphIndex implements VecIndex {
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
 
+    /**
+     * Research only, screen S25 (issue #161), package-private and off by default: an in-place delete after IP-DiskANN (arXiv 2502.13826,
+     * Algorithm 5). A delete, and the replacement of an id by add(), searches for the removed node's vector on layer 0 (search list
+     * {@link #IPD_SEARCH}), takes the {@link #IPD_CANDIDATES} nearest live nodes it finds as candidates, and treats the expanded nodes whose
+     * layer-0 list holds the removed node as its in-neighbours. Each in-neighbour drops the node and gets its {@link #IPD_REPLACE} nearest
+     * candidates; each live out-neighbour of the node is added to the lists of its {@link #IPD_REPLACE} nearest candidates. A list over
+     * the layer-0 cap is pruned as a full list that takes a reverse link is. consolidate() then only drops the entries of removed nodes from
+     * layer-0 lists, with no distance computation (the paper's Algorithm 6); upper layers are repaired as before.
+     */
+    boolean inPlaceDelete;
+    /** the paper's l_d, k, and c */
+    static final int IPD_SEARCH = 128, IPD_CANDIDATES = 50, IPD_REPLACE = 3;
+    /** research counters (single-threaded use): calls, in-neighbours found, layer-0 lists that held the node, live out-neighbours, new entries offered, lists pruned */
+    long ipdCalls, ipdInFound, ipdInTrue, ipdOut, ipdOffered, ipdPruned;
+
     // ---------------------------------------------------------------- storage access
 
     private Chunk chunk(int o) {
@@ -264,7 +281,10 @@ public final class GraphIndex implements VecIndex {
             insert(s, o, c, off, level);
             live.incrementAndGet();
             Integer old = idMap.put(id, o);
-            if (old != null) tombstone(old);
+            if (old != null) {
+                tombstone(old);
+                if (inPlaceDelete) inPlaceRemove(s, old);
+            }
         } finally { exit(s); }
     }
 
@@ -467,7 +487,131 @@ public final class GraphIndex implements VecIndex {
         Integer o = idMap.remove(id);
         if (o == null) return false;
         tombstone(o);
+        if (inPlaceDelete) {
+            Scratch s = enter();
+            try { inPlaceRemove(s, o); } finally { exit(s); }
+        }
         return true;
+    }
+
+    /** research only (S25): the in-place delete of {@link #inPlaceDelete} for the tombstoned node p */
+    private void inPlaceRemove(Scratch s, int p) {
+        Entry e = entry;
+        if (e == null) return;
+        ipdCalls++;
+        ipdInTrue += indegOf(p);
+        Chunk cp = chunk(p); int op = p & MASK;
+        s.q = cp.vec; s.qoff = op * dim;
+        int cur = e.node;
+        float curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
+        for (int l = e.level; l >= 1; l--) { cur = greedy(s, cur, curD, l, false); curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK); }
+        int[] expanded = ipdBeam(s, cur, curD);
+        int[] cand = Arrays.copyOf(s.outN, Math.min(IPD_CANDIDATES, s.outCount)); // live nodes only, so p is not among them
+        LinkedHashMap<Integer, int[]> adds = new LinkedHashMap<>();
+        for (int z : expanded) {
+            if (z == p || stateOf(z) != LIVE || !contains(list(chunk(z), z & MASK, 0), p)) continue;
+            ipdInFound++;
+            adds.merge(z, ipdNearest(z, cand, p), GraphIndex::union);
+        }
+        for (int w : list(cp, op, 0)) {
+            if (w == p || stateOf(w) != LIVE) continue;
+            ipdOut++;
+            for (int y : ipdNearest(w, cand, p)) adds.merge(y, new int[] {w}, GraphIndex::union);
+        }
+        for (Map.Entry<Integer, int[]> a : adds.entrySet()) ipdApply(s, a.getKey(), p, a.getValue());
+    }
+
+    /** research only (S25): a beam search on layer 0 without a filter that also returns the nodes it expanded (the paper's visited list) */
+    private int[] ipdBeam(Scratch s, int entryNode, float entryDist) {
+        int ef = IPD_SEARCH;
+        s.newGen(); s.cand.clear(); s.res.clear();
+        Heap cand = s.cand, res = s.res;
+        int[] expanded = new int[64]; int ne = 0;
+        s.visit(entryNode);
+        cand.push(entryDist, entryNode);
+        if (stateOf(entryNode) == LIVE) res.push(-entryDist, entryNode);
+        while (cand.n > 0) {
+            float cdist = cand.topKey(); int cn = cand.topVal(); cand.pop();
+            if (res.n >= ef && cdist > -res.topKey()) break;
+            if (ne == expanded.length) expanded = Arrays.copyOf(expanded, ne * 2);
+            expanded[ne++] = cn;
+            for (int x : list(chunk(cn), cn & MASK, 0)) {
+                if (!s.visit(x)) continue;
+                Chunk cx = chunk(x); int ox = x & MASK;
+                int st = stateOf(cx, ox);
+                if (st == INIT || st >= REMOVED) continue;
+                float d = distFp(s.q, s.qoff, cx, ox);
+                if (res.n < ef || d < -res.topKey()) {
+                    cand.push(d, x);
+                    if (st == LIVE) { res.push(-d, x); if (res.n > ef) res.pop(); }
+                }
+            }
+        }
+        int n = res.n; s.ensureOut(n); s.outCount = n;
+        for (int i = n - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
+        return Arrays.copyOf(expanded, ne);
+    }
+
+    /** research only (S25): the {@link #IPD_REPLACE} candidates nearest to x, other than x and p, nearest first */
+    private int[] ipdNearest(int x, int[] cand, int p) {
+        int[] best = new int[IPD_REPLACE]; float[] bd = new float[IPD_REPLACE]; int n = 0;
+        for (int y : cand) {
+            if (y == x || y == p) continue;
+            float d = distNodes(x, y);
+            if (n == best.length && d >= bd[n - 1]) continue;
+            int j = n < best.length ? n++ : n - 1;
+            while (j > 0 && bd[j - 1] > d) { bd[j] = bd[j - 1]; best[j] = best[j - 1]; j--; }
+            bd[j] = d; best[j] = y;
+        }
+        return Arrays.copyOf(best, n);
+    }
+
+    private static int[] union(int[] a, int[] b) {
+        int[] u = Arrays.copyOf(a, a.length + b.length); int m = a.length;
+        for (int x : b) if (!contains(u, 0, m, x)) u[m++] = x;
+        return m == u.length ? u : Arrays.copyOf(u, m);
+    }
+
+    /** research only (S25): v's layer-0 list without p and with {@code add}; over the cap it is pruned as a full list that takes a reverse link */
+    private void ipdApply(Scratch s, int v, int p, int[] add) {
+        Chunk cv = chunk(v); int ov = v & MASK;
+        synchronized (stripe(v)) {
+            int[][] ls = (int[][]) VH_OUTER.getAcquire(cv.links, ov);
+            if (ls == null || stateOf(cv, ov) != LIVE) return;
+            int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
+            int[] nu = new int[cur.length + add.length]; int m = 0;
+            for (int x : cur) if (x != p) nu[m++] = x;
+            int[] kept = Arrays.copyOf(nu, m);
+            for (int x : add) if (x != v && x != p && !contains(nu, 0, m, x)) { nu[m++] = x; ipdOffered++; }
+            if (m > maxDeg0) {
+                ipdPruned++;
+                int n = 0; s.ensureSel(m + 2);
+                for (int i = 0; i < m; i++) {
+                    int x = nu[i]; int st = stateOf(x);
+                    if (st >= REMOVED || st == INIT) continue;
+                    float d = distNodes(v, x);
+                    int j = n++;
+                    while (j > 0 && s.cd[j - 1] > d) { s.cd[j] = s.cd[j - 1]; s.cn[j] = s.cn[j - 1]; j--; }
+                    s.cd[j] = d; s.cn[j] = x;
+                }
+                int k = select(s, s.cn, s.cd, n, maxDeg0, true, s.sel);
+                protect(s, kept, n, k);
+                nu = Arrays.copyOf(s.sel, k);
+            } else nu = Arrays.copyOf(nu, m);
+            if (!Arrays.equals(nu, cur)) setList(cv, ov, 0, cur, nu);
+        }
+    }
+
+    /** research only (S25): consolidate() under {@link #inPlaceDelete} drops the entries of removed nodes from x's layer-0 list, with no distance */
+    private void dropDead(int x, Chunk cx, int ox, long[] dead) {
+        synchronized (stripe(x)) {
+            int[][] ls = (int[][]) VH_OUTER.getAcquire(cx.links, ox);
+            if (ls == null || stateOf(cx, ox) != LIVE) return;
+            int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
+            int[] nu = new int[cur.length]; int m = 0;
+            for (int v : cur) if (!(v < dead.length * 64 && bit(dead, v))) nu[m++] = v;
+            if (m < cur.length) setList(cx, ox, 0, cur, Arrays.copyOf(nu, m));
+        }
     }
 
     // ---------------------------------------------------------------- search
@@ -638,7 +782,10 @@ public final class GraphIndex implements VecIndex {
                 Chunk c = chunk(o); int off = o & MASK;
                 if (stateOf(c, off) != LIVE) continue;
                 int levels = levelOf(o);
-                for (int l = 0; l <= levels; l++) repairNode(s, o, c, off, l, dead);
+                for (int l = 0; l <= levels; l++) {
+                    if (l == 0 && inPlaceDelete) dropDead(o, c, off, dead);
+                    else repairNode(s, o, c, off, l, dead);
+                }
             }
             // 2. new entry before any tombstone becomes unusable
             Entry e = entry;

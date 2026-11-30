@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke and in-place: screen S25, the in-place delete (research branch). The last nine read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -70,6 +70,8 @@ on:
           - filtered-range
           - connectivity
           - one-bit
+          - in-place-smoke
+          - in-place
 
 permissions:
   contents: read
@@ -450,4 +452,224 @@ jobs:
         with:
           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
           path: target/filter-range/out
+          if-no-files-found: ignore
+
+  # Screen S25 (issue #161, research branch): gh workflow run screen.yml --ref <branch> -f program=in-place (or in-place-smoke)
+  # An in-place delete after IP-DiskANN (GraphIndex.inPlaceDelete, package-private, off by default) over the long churn, on generated data
+  # and on the real-data pool of S23. One job compiles, makes the pool, and runs smokes that decide nothing. The calibration cells (seed 4,
+  # 10,000 rows, not judged) run graph-a10-ipd and graph-a10-eq at six triggers; scripts/s25_pick.py picks the trigger of the control per
+  # data set by the rule posted on #161; then one job per judged cell, seed, and arm. Artifacts: "in-place-<stage>-<data>-<rows>-<arm>-seed-<seed>".
+  inplace-pool:
+    name: in-place, pool and smoke (JDK 25)
+    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
+          mkdir -p target/in-place/classes
+          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
+          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
+      - name: Smoke on generated data at 400 rows (decides nothing)
+        run: |
+          for arm in graph-a10 graph-a10-ipd graph-a10-eq rebuild; do
+            extra=""
+            if [ "$arm" = graph-a10-eq ]; then extra="--consolidate-at 0.05"; fi
+            # shellcheck disable=SC2086
+            java -Xmx4g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data gen --rows 400 \
+              --turnover 3 --checkpoints 3 --arm "$arm" $extra --out "target/in-place/smoke-gen/$arm" | grep -E '^(RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
+          done
+      - name: Get the shards and make the pool
+        env:
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          mkdir -p target/in-place/dl
+          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+          for i in $(seq 0 12); do
+            shard=$(printf '%05d' "$i")
+            curl -sSfL --retry 3 -o "target/in-place/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+          done
+          uv run --python 3.12 scripts/prep_pool.py target/in-place/dl target/in-place/pool --revision "$REVISION"
+          rm -r target/in-place/dl
+      - name: Smoke on the pool at 3,000 rows (decides nothing)
+        run: |
+          for arm in graph-a10 graph-a10-ipd; do
+            java -Xmx6g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data target/in-place/pool \
+              --rows 3000 --turnover 2 --checkpoints 2 --arm "$arm" --out "target/in-place/smoke-pool/$arm" | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
+          done
+      - name: Upload the smokes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-place-smoke
+          path: |
+            target/in-place/smoke-gen
+            target/in-place/smoke-pool
+          if-no-files-found: error
+      - name: Upload the pool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-place-pool
+          path: target/in-place/pool
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  inplace-calibrate:
+    name: in-place calibration, ${{ matrix.data }}, ${{ matrix.arm.tag }} (JDK 25)
+    needs: inplace-pool
+    if: ${{ inputs.program == 'in-place' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        data: ["gen", "pool"]
+        arm:
+          - {name: graph-a10-ipd, at: "0.2", tag: ipd}
+          - {name: graph-a10-eq, at: "0.1", tag: eq-0.1}
+          - {name: graph-a10-eq, at: "0.05", tag: eq-0.05}
+          - {name: graph-a10-eq, at: "0.02", tag: eq-0.02}
+          - {name: graph-a10-eq, at: "0.01", tag: eq-0.01}
+          - {name: graph-a10-eq, at: "0.005", tag: eq-0.005}
+          - {name: graph-a10-eq, at: "0.002", tag: eq-0.002}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.data == 'pool' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: in-place-pool
+          path: target/in-place/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
+          mkdir -p target/in-place/classes
+          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
+          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
+      - name: Run the calibration cell
+        env:
+          DATA: ${{ matrix.data }}
+          ARM: ${{ matrix.arm.name }}
+          AT: ${{ matrix.arm.at }}
+        run: |
+          if [ "$DATA" = gen ]; then data=gen; else data=target/in-place/pool; fi
+          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows 10000 \
+            --probe-every 10 --seed 4 --arm "$ARM" --consolidate-at "$AT" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-place-calibrate-${{ matrix.data }}-10000-${{ matrix.arm.tag }}-seed-4
+          path: target/in-place/out
+          if-no-files-found: ignore
+
+  inplace-pick:
+    name: in-place, pick the trigger of the control
+    needs: inplace-calibrate
+    if: ${{ inputs.program == 'in-place' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      gen: ${{ steps.pick.outputs.gen }}
+      pool: ${{ steps.pick.outputs.pool }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the calibration results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: in-place-calibrate-*
+          path: target/in-place/calibrate
+      - name: Pick
+        id: pick
+        run: uv run --no-project --python 3.12 scripts/s25_pick.py target/in-place/calibrate "$GITHUB_OUTPUT"
+
+  inplace:
+    name: in-place, ${{ matrix.data }}, ${{ matrix.rows }} rows, seed ${{ matrix.seed }}, ${{ matrix.arm }} (JDK 25)
+    needs: [inplace-pool, inplace-pick]
+    if: ${{ inputs.program == 'in-place' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        rows: ["100000", "10000"]
+        data: ["gen", "pool"]
+        seed: ["1", "2", "3"]
+        arm: ["graph-a10-ipd", "graph-a10-eq", "graph-a10", "rebuild"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.data == 'pool' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: in-place-pool
+          path: target/in-place/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
+          mkdir -p target/in-place/classes
+          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
+          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: Run the cell
+        env:
+          DATA: ${{ matrix.data }}
+          ROWS: ${{ matrix.rows }}
+          SEED: ${{ matrix.seed }}
+          ARM: ${{ matrix.arm }}
+          AT_GEN: ${{ needs.inplace-pick.outputs.gen }}
+          AT_POOL: ${{ needs.inplace-pick.outputs.pool }}
+        run: |
+          if [ "$DATA" = gen ]; then data=gen; picked="$AT_GEN"; else data=target/in-place/pool; picked="$AT_POOL"; fi
+          at=0.2
+          if [ "$ARM" = graph-a10-eq ]; then at="$picked"; fi
+          if [ -z "$at" ]; then echo "no trigger picked" >&2; exit 2; fi
+          case "$ROWS" in 10000) probe=10 ;; 100000) probe=100 ;; *) echo "rows $ROWS" >&2; exit 2 ;; esac
+          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows "$ROWS" \
+            --probe-every "$probe" --seed "$SEED" --arm "$ARM" --consolidate-at "$at" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-place-judge-${{ matrix.data }}-${{ matrix.rows }}-${{ matrix.arm }}-seed-${{ matrix.seed }}
+          path: target/in-place/out
           if-no-files-found: ignore

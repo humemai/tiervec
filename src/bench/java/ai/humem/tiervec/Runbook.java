@@ -136,12 +136,50 @@ final class Runbook {
 
     static Runbook generate(Params p) {
         List<List<Op>> all = new ArrayList<>(p.collections());
-        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c).run());
+        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, null).run());
         return new Runbook(p, all);
     }
 
+    /**
+     * Research only, screen S23 (issue #161): a runbook of one collection whose rows and queries are the vectors of a real set, drawn from
+     * the pool instead of generated. The operations are chosen as for generated data.
+     */
+    static Runbook generate(Params p, Pool pool) {
+        if (p.collections() != 1) throw new IllegalArgumentException("a runbook of a pool has one collection");
+        return new Runbook(p, List.of(new Generator(p, 0, pool).run()));
+    }
+
+    /** research only (S23): the vectors of a real set by cluster */
+    interface Pool {
+        float[][] centres();
+
+        /** a vector of the cluster that no live row holds */
+        float[] take(int cluster, SplittableRandom r);
+
+        /** the vector of a row that was deleted or replaced, which can be taken again */
+        void give(int cluster, float[] v);
+
+        /** a held-out vector of the cluster, which is no row */
+        float[] query(int cluster, SplittableRandom r);
+    }
+
+    /** research only (S18, S25): {@code n} new rows of one cluster of the first collection, drawn from a random stream of their own */
+    static float[][] queriesOf(Params p, int cluster, int n, long seed) {
+        Generator g = new Generator(p, 0, null);
+        g.r = new SplittableRandom(seed);
+        float[][] all = new float[n][];
+        for (int i = 0; i < n; i++) all[i] = g.draw(cluster);
+        return all;
+    }
+
     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
-    static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
+    static float[][] centres(Params p, int collection) { return poolCentres != null ? poolCentres : new Generator(p, collection, null).centres; }
+
+    /**
+     * Research only, screen S24 (issue #161): the k-means centres of the real set while a runbook of a pool is replayed, so that the
+     * clusters of the replay (the share of edges between clusters) are those of the pool, not of generated data. Null otherwise.
+     */
+    static volatile float[][] poolCentres;
 
     // ---- the file ----
 
@@ -301,7 +339,7 @@ final class Runbook {
 
     private static final class Generator {
         private final Params p;
-        private final SplittableRandom r;
+        private SplittableRandom r;
         private final float[][] centres;
         /** the directions that the noise of the rows spans, or null when it spans every dimension */
         private final float[][] directions;
@@ -316,12 +354,16 @@ final class Runbook {
         private final int collection;
         private long filteredSearches;
 
-        Generator(Params p, int collection) {
+        /** research only (S23): where the vectors come from, or null when they are generated */
+        private final Pool pool;
+
+        Generator(Params p, int collection, Pool pool) {
             this.p = p;
             this.collection = collection;
+            this.pool = pool;
             this.r = new SplittableRandom(Bench.mix(Bench.mix(p.seed()) + collection));
-            this.centres = randomUnit(p.clusters());
-            this.directions = p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
+            this.centres = pool == null ? randomUnit(p.clusters()) : pool.centres();
+            this.directions = pool == null && p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
         }
 
         private float[][] randomUnit(int n) {
@@ -428,16 +470,20 @@ final class Runbook {
         }
 
         private Op put(Kind kind, long id, int cluster) {
-            float[] v = draw(cluster);
-            if (live.put(id, new Row(cluster, v)) == null) {
+            float[] v = pool == null ? draw(cluster) : pool.take(cluster, r);
+            Row old = live.put(id, new Row(cluster, v));
+            if (old == null) {
                 at.put(id, ids.size());
                 ids.add(id);
+            } else if (pool != null) {
+                pool.give(old.cluster(), old.vec());
             }
             return Op.write(kind, id, v);
         }
 
         private void remove(long id) {
-            live.remove(id);
+            Row old = live.remove(id);
+            if (pool != null) pool.give(old.cluster(), old.vec());
             int i = at.remove(id);
             long last = ids.remove(ids.size() - 1);
             if (last != id) {
@@ -476,6 +522,7 @@ final class Runbook {
 
         private float[] query() {
             Row row = live.get(ids.get(r.nextInt(ids.size())));
+            if (pool != null) return pool.query(row.cluster(), r);
             return p.latent() == 0 ? near(row.vec(), QUERY_NOISE) : draw(row.cluster());
         }
 

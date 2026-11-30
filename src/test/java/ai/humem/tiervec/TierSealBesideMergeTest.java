@@ -521,9 +521,18 @@ class TierSealBesideMergeTest {
                 ratio);
     }
 
-    /** deletes the {@code count} ids from {@code from} on, 0.3 of their segment or more, and returns once the gate holds the compaction */
+    /**
+     * deletes the {@code count} ids from {@code from} on, 0.3 of their segment or more, in one batch, and returns once the gate holds the
+     * compaction. One batch (issue #294): the worker can start the compaction at the delete that reaches 0.3, and the compaction reads the
+     * marks before its first look. Deleted one at a time, the later deletes would race with that read, and the ones it did not see would stay
+     * on the compacted segment as marks; with enough of them the dead rule compacts it again. {@link TieredIndex#apply} publishes all of them
+     * at once under the write lock, which the compaction takes to read them, so it sees none or all of them.
+     */
     private void heldCompaction(TieredIndex t, Gate gate, long from, int count) throws InterruptedException {
-        for (long id = from; id < from + count; id++) delete(t, id);
+        List<Long> ids = new ArrayList<>();
+        for (long id = from; id < from + count; id++) ids.add(id);
+        t.apply(new TieredIndex.Batch(List.of(), ids));
+        for (long id : ids) model.put(id, null);
         gate.await();
     }
 

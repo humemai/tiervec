@@ -20,6 +20,14 @@ final class FilterPlan {
      */
     static final double DEFAULT_BELOW = 0.02;
     private static final double PHI = 0.6180339887498949;
+    /**
+     * Walk first, a research switch of issue #298 that only the bench sets; off. With a threshold above 0, a filtered search of a
+     * {@link SealedGraph} walks first, and takes the sample (and the scan when the sample says so) only when the walk has asked the filter
+     * more than {@link #WALK_FIRST} times {@code ef} and has not ended. Its hits are those of the walk at 0 whenever the scan does not answer.
+     */
+    static volatile boolean walkFirst;
+    /** the filter calls per {@code ef} that a walk first may spend before it takes the sample; the choice is explained in results/298w/README.md */
+    static final int WALK_FIRST = 5;
 
     private FilterPlan() {}
 

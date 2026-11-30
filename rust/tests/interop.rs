@@ -184,6 +184,83 @@ fn rust_returns_what_java_returns() {
     );
 }
 
+/// Walk first (issue #298, a research switch): on every segment file alone, per query of its cases and per filter, the search with
+/// walk first at 0.02 returns the hits of the search at 0 when its walk ends, with the same filter calls (it ended within its budget)
+/// or those of the sample more (it went on after the sample), and the hits of the search at 0.02 without walk first when the sample
+/// sends it to the scan: a walk that has not ended falls back to the exact scan. All three happen.
+#[test]
+#[ignore = "needs the files that rust/interop/java writes; see rust/README.md"]
+fn walk_first_returns_the_hits_of_the_walk_or_of_the_scan() {
+    let root = PathBuf::from(
+        std::env::var("TIERVEC_INTEROP_DIR")
+            .expect("set TIERVEC_INTEROP_DIR to the directory that Java wrote"),
+    );
+    let text = fs::read_to_string(root.join("expected.tsv")).expect("expected.tsv");
+    let mut scratch = Scratch::new();
+    let mut segment: Option<(String, Segment)> = None;
+    let (mut ended, mut went_on, mut scanned) = (0usize, 0usize, 0usize);
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["case", kind, name] => {
+                segment = (*kind == "graph").then(|| {
+                    let at = root.join(name);
+                    let loaded = Segment::load(&at).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    (name.to_string(), loaded)
+                });
+            }
+            ["q", k, ef, _, _, query, _] => {
+                let Some((name, segment)) = &segment else {
+                    continue;
+                };
+                let query: Vec<f32> = query.split(',').map(bits).collect();
+                let (k, ef): (usize, usize) = (k.parse().expect("k"), ef.parse().expect("ef"));
+                let n = segment.info().n as u64;
+                for m in [2i64, 20, 100, 1000] {
+                    let calls = std::cell::Cell::new(0u64);
+                    let allow = |id: i64| {
+                        calls.set(calls.get() + 1);
+                        id.rem_euclid(m) == 0
+                    };
+                    let mut run = |below: f64, walk_first: bool| {
+                        calls.set(0);
+                        let params = SearchParams::new(k, ef)
+                            .filter(&allow)
+                            .scan_below(below)
+                            .walk_first(walk_first);
+                        let hits = segment
+                            .search(&query, &params, &mut scratch)
+                            .unwrap_or_else(|e| panic!("{name}: {e}"));
+                        (shown(&hits), calls.get())
+                    };
+                    let (off, c0) = run(0.0, false);
+                    let (plain, cs) = run(0.02, false);
+                    let (on, cw) = run(0.02, true);
+                    if on == off && cw == c0 {
+                        ended += 1;
+                    } else if on == off && cw == c0 + n.min(256) {
+                        went_on += 1;
+                    } else if on == plain && cw > cs && cs >= n {
+                        scanned += 1;
+                    } else {
+                        panic!(
+                            "{name} k={k} ef={ef} 1/{m}: {cw} filter calls against {c0} at 0 and {cs} at 0.02\n  walk first {on}\n  at 0 {off}\n  at 0.02 {plain}"
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "walk first: {ended} walks ended within the budget, {went_on} went on after the sample, {scanned} fell back to the scan"
+    );
+    assert!(
+        ended > 0 && went_on > 0 && scanned > 0,
+        "walk first takes all three ways: {ended} / {went_on} / {scanned}"
+    );
+}
+
 fn copy(from: &Path, to: &Path) {
     let _ = fs::remove_dir_all(to);
     fs::create_dir_all(to).expect("make a directory");

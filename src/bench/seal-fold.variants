@@ -1,0 +1,10 @@
+# The variants of the seal-fold screen S28 (docs/SCREEN-IDEAS.md, "The seal-fold screen", issue #297: option A with a fold into the
+# largest segment; research only), one per line: name arm key=value ... Every tier variant keeps a clock of its own (MemoryArm.Tier), as in
+# S26 and S27. ageSeal=insert runs each seal by age with TieredIndex.ageSealInsert (option A, S27). mergeTriggerRatio X merges all
+# segments into one when the live rows of the others exceed X times those of the largest, and mergeMode=INSERT builds that merge from a
+# copy of the graph of the largest, into which the rows of the others are inserted. The rules were posted on #297 before the first run.
+d-a60 tier writesPerMinute=3 virtualAgeMs=60000
+d-a0 tier writesPerMinute=3 virtualAgeMs=0
+i-a60 tier writesPerMinute=3 virtualAgeMs=60000 ageSeal=insert
+i-r25-a60 tier writesPerMinute=3 virtualAgeMs=60000 ageSeal=insert mergeTriggerRatio=0.25 mergeMode=INSERT
+i-r10-a60 tier writesPerMinute=3 virtualAgeMs=60000 ageSeal=insert mergeTriggerRatio=0.1 mergeMode=INSERT

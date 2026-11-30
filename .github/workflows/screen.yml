@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only. seal-insert-generated, seal-insert-real: option A of #297 on one data, seeds 1, 2, 3; reads shapes only"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only. seal-insert-generated, seal-insert-real: option A of #297 on one data, seeds 1, 2, 3; reads shapes only. seal-fold: S28 of #297, option A with the size-ratio fold into the largest segment, generated and real data, seeds 1, 2, 3, at most 4 jobs at once; reads shapes only"
         required: false
         default: "agent-memory"
         type: choice
@@ -73,6 +73,7 @@ on:
           - size-screen
           - seal-insert-generated
           - seal-insert-real
+          - seal-fold
 
 permissions:
   contents: read
@@ -469,7 +470,7 @@ jobs:
   # holds few of the shared runners, and a large one runs in parts). The result files are the artifacts "size-screen-<data>-seed-<seed>-<part>".
   size-pool:
     name: size screen, age-seal check and pool (JDK 25)
-    if: ${{ inputs.program == 'size-screen' || startsWith(inputs.program, 'seal-insert-') }}
+    if: ${{ inputs.program == 'size-screen' || startsWith(inputs.program, 'seal-insert-') || inputs.program == 'seal-fold' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -526,14 +527,14 @@ jobs:
   size:
     name: size screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
     needs: size-pool
-    if: ${{ inputs.program == 'size-screen' || startsWith(inputs.program, 'seal-insert-') }}
+    if: ${{ inputs.program == 'size-screen' || startsWith(inputs.program, 'seal-insert-') || inputs.program == 'seal-fold' }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        # seal-insert-<data> runs one data, so that a dispatch stays within the CI rule of the org (about 10 job-hours)
+        # seal-insert-<data> runs one data, so that a dispatch stays within the CI rule of the org (about 10 job-hours); seal-fold runs both
         data: ${{ fromJSON(inputs.program == 'seal-insert-generated' && '["generated"]' || inputs.program == 'seal-insert-real' && '["real"]' || '["generated", "real"]') }}
         seed: ["1", "2", "3"]
     steps:
@@ -570,6 +571,7 @@ jobs:
           PROGRAM: ${{ inputs.program }}
         run: |
           if [ "$PROGRAM" = size-screen ]; then shapes="${SHAPES:-p200,p2000,a10k}" file=size-screen prefix=size-screen
+          elif [ "$PROGRAM" = seal-fold ]; then shapes="${SHAPES:-p2000,a10k}" file=seal-fold prefix=seal-fold
           else shapes="${SHAPES:-p2000,a10k}" file=seal-insert prefix=seal-insert; fi
           case "$shapes" in *[!a-z0-9,]*) echo "shapes $shapes" >&2; exit 2 ;; esac
           echo "part=${shapes//,/-}" >> "$GITHUB_OUTPUT"

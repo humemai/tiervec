@@ -425,6 +425,28 @@ class SimulatedFsCrashTest {
         assertEquals(14, needed.size(), "needed: " + needed);
     }
 
+    @Test
+    void theCleanupAfterAPublishDeletesWithoutAnotherDirectoryFlush() {
+        // step 7 flushed the directory after the rename, so the cleanup of the publish deletes without a flush of its own (#226); the crashes of
+        // the tests above run on this recording, so they cover the publishes without it
+        List<CrashFs.Op> log = published.log();
+        List<Integer> renames = new ArrayList<>();
+        for (int i = 0; i < log.size(); i++) {
+            if (log.get(i).kind() == CrashFs.Kind.RENAME && log.get(i).to().endsWith(".tvm")) renames.add(i);
+        }
+        assertEquals(3, renames.size(), "one rename of a manifest per publish");
+        for (int r = 0; r < renames.size(); r++) {
+            int dir = log.get(renames.get(r)).dir(), flushes = 0, deletes = 0;
+            // from the rename to the first file of the next publish
+            for (int i = renames.get(r) + 1; i < log.size() && log.get(i).kind() != CrashFs.Kind.CREATE; i++) {
+                if (log.get(i).kind() == CrashFs.Kind.SYNC_DIR && log.get(i).node() == dir) flushes++;
+                if (log.get(i).kind() == CrashFs.Kind.DELETE) deletes++;
+            }
+            assertEquals(1, flushes, "generation " + (r + 1) + ": the flush of step 7 only");
+            if (r > 0) assertTrue(deletes > 0, "generation " + (r + 1) + " deleted the files of the one before");
+        }
+    }
+
     /** takes each flush of a recording out in turn and sorts it into the ones whose absence leaves a broken directory and the others */
     private static void removeEachFlush(Recording rec, List<String> needed, List<String> notNeeded) throws IOException {
         List<CrashFs.Op> log = rec.log();

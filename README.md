@@ -132,6 +132,7 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [docs/RELATED-WORK.md](docs/RELATED-WORK.md): each design choice compared with published research and current systems, with where tiervec is behind or unproven.
 - [docs/RESEARCH-2026-11-30.md](docs/RESEARCH-2026-11-30.md): what research and shipping software add for an index whose rows change all the time, with a ranked list of experiments.
 - [docs/CREDIBILITY-2026-11-30.md](docs/CREDIBILITY-2026-11-30.md): how far the sources of that research can be trusted, and which conclusions rest on a weak one.
+- [docs/TIER-POLICY.md](docs/TIER-POLICY.md): which algorithm and which vector codes each tier uses and why, the candidates for each, a proposed configuration per tier, and the studies that would decide its defaults. A proposal; it changes no default.
 - [docs/AGENT-MEMORY-BENCHMARK.md](docs/AGENT-MEMORY-BENCHMARK.md): the definition of the agent-memory benchmark.
 - [docs/SCREEN-IDEAS.md](docs/SCREEN-IDEAS.md): the screens, each with its rules written before the run and its result, failed ideas included.
 - [docs/EVIDENCE.md](docs/EVIDENCE.md): the studies and their result files under `results/`.

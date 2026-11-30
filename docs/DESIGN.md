@@ -148,7 +148,7 @@ A scalar result and a vector result of the same float kernel can differ by round
 
 ## Tier configuration
 
-`TieredIndex.Config` is a record. `Config.defaults()` gives the defaults below, and `with...` methods return a changed copy. The constructor rejects `tailLimit < 1`, `smallLimit < 0`, `maxSegments < 1`, `mergeFan < 2`, `hardTailFactor < 2`, `buildThreads < 1`, a negative or infinite `mergeTriggerRatio`, and a `BINARY` tail quantizer.
+`TieredIndex.Config` is a record. `Config.defaults()` gives the defaults below, and `with...` methods return a changed copy. Which algorithm and which codes each tier uses, the candidates for each, and a proposal for keys per tier are in [TIER-POLICY.md](TIER-POLICY.md), which changes nothing here. The constructor rejects `tailLimit < 1`, `smallLimit < 0`, `maxSegments < 1`, `mergeFan < 2`, `hardTailFactor < 2`, `buildThreads < 1`, a negative or infinite `mergeTriggerRatio`, and a `BINARY` tail quantizer.
 
 | Knob | Default | What it does |
 |---|---|---|

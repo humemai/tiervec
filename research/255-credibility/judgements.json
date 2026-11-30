@@ -1,0 +1,648 @@
+{
+ "names": {
+  "jean-pierreboth/hnswlib-rs": "hnsw_rs",
+  "datastax/jvector": "JVector",
+  "microsoft/diskann": "DiskANN (DiskANN3)",
+  "weijiuqi/chronos": "Chronos (TANGO code)",
+  "deeplethe/lethe": "lethe (ForgetEval code)",
+  "vectordb-ntu/rabitq-library": "RaBitQ-Library",
+  "datasysresearch/candor-bench": "CANDOR-Bench",
+  "harsha-simhadri/big-ann-benchmarks": "big-ann-benchmarks"
+ },
+ "closed": {},
+ "web": {
+  "own-claim: vendor or project blog": [
+   "mem0.ai",
+   "www.elastic.co"
+  ],
+  "official documentation or specification": [
+   "doc.rust-lang.org",
+   "docs.lancedb.com",
+   "docs.langchain.com",
+   "docs.letta.com",
+   "docs.weaviate.io",
+   "inside.java",
+   "man7.org",
+   "milvus.io",
+   "qdrant.tech",
+   "sqlite.org",
+   "turbopuffer.com",
+   "zvec.org"
+  ],
+  "package registry": [
+   "pypi.org",
+   "registry.npmjs.org",
+   "repo1.maven.org"
+  ],
+  "paper (judged in the paper table)": [
+   "harsha-simhadri.org",
+   "proceedings.neurips.cc",
+   "www.vldb.org"
+  ]
+ },
+ "other_sources": {
+  "vec1": {
+   "name": "SQLite vec1",
+   "url": "https://sqlite.org/vec1.html",
+   "flag": "caution (version 0.8, developed outside GitHub, activity and use not measured)"
+  },
+  "arcadedb-comment": {
+   "name": "ArcadeDB maintainer's comment with merge figures",
+   "url": "https://github.com/ArcadeData/arcadedb/issues/5397#issuecomment-6581365495",
+   "flag": "own-claim: one run reported by the author of the branch"
+  },
+  "user-reports": {
+   "name": "issue reports of lost rows",
+   "url": "https://github.com/chroma-core/chroma/issues/7758",
+   "flag": "single-voice each; three projects"
+  },
+  "mem0-blog": {
+   "name": "Mem0 blog on its April 2026 algorithm",
+   "url": "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm",
+   "flag": "own-claim"
+  },
+  "elastic-blog": {
+   "name": "Elastic blog posts",
+   "url": "https://www.elastic.co/search-labs/blog/concurrency-bugs-lucene-debugging",
+   "flag": "own-claim"
+  },
+  "vendor-docs": {
+   "name": "vendor documentation (Milvus, Qdrant, Weaviate, turbopuffer, LanceDB)",
+   "url": "https://github.com/humemai/tiervec/blob/main/docs/RELATED-WORK.md#sources",
+   "flag": "official documentation: what a system does, not how well"
+  },
+  "own-screens": {
+   "name": "tiervec's own screens and studies",
+   "url": "https://github.com/humemai/tiervec/blob/main/docs/SCREEN-IDEAS.md",
+   "flag": "own measurement, generated data, not reproduced by others"
+  },
+  "own-search": {
+   "name": "HumemDB's vector note and issue #71",
+   "url": "https://github.com/humemai/humemdb/blob/main/docs/research/vector-path.md",
+   "flag": "own measurement, one run per arm"
+  }
+ },
+ "conclusions": [
+  {
+   "id": "T1",
+   "use": "figure",
+   "where": "research page, answer 1 and rank 1",
+   "text": "Compare tiervec's merges with JVector's compactor first, and settle whether ArcadeDB is still a target, given the first figures of ArcadeDB's branch",
+   "sources": [
+    "arcadedb-comment",
+    "datastax/jvector"
+   ],
+   "confirm": "The benchmark of #249 on the same sealed inputs"
+  },
+  {
+   "id": "T2",
+   "use": "design",
+   "where": "research page, rank 2",
+   "text": "Add lost rows and worst queries to the benchmark, because users of other libraries report them",
+   "sources": [
+    "user-reports",
+    "2407.07871",
+    "2611.07579"
+   ],
+   "confirm": "The self-query count of #250 in every arm; it is cheap and does not need the reports to be right"
+  },
+  {
+   "id": "T3",
+   "use": "design",
+   "where": "research page, rank 3",
+   "text": "Screen in-place deletion on the long churn, as IP-DiskANN does",
+   "sources": [
+    "2502.13826",
+    "2607.29173",
+    "2607.00728",
+    "microsoft/diskann"
+   ],
+   "confirm": "The screen with its same-spend control, run here"
+  },
+  {
+   "id": "T4",
+   "use": "design",
+   "where": "research page, rank 4",
+   "text": "Test time-window filters and decayed ranking, using the reduction to an inner product",
+   "sources": [
+    "2609.00548",
+    "weijiuqi/chronos",
+    "2606.26511",
+    "mem0-blog"
+   ],
+   "confirm": "Check the identity on exact top 10 (arithmetic), then the counting screen"
+  },
+  {
+   "id": "T5",
+   "use": "depend",
+   "where": "research page, rank 5",
+   "text": "Add public runbooks and out-of-distribution queries before timed rules are written",
+   "sources": [
+    "harsha-simhadri/big-ann-benchmarks",
+    "datasysresearch/candor-bench",
+    "2611.07579",
+    "2507.21989"
+   ],
+   "confirm": "Pin a runbook commit and check its ground truth on a small run"
+  },
+  {
+   "id": "T6",
+   "use": "figure",
+   "where": "research page, rank 6",
+   "text": "Add 2-bit codes and a quantized query to the 1-bit study, and judge codes by recall on the graph",
+   "sources": [
+    "apache/lucene",
+    "microsoft/diskann",
+    "vectordb-ntu/rabitq-library",
+    "2609.09854"
+   ],
+   "confirm": "The kernel timing and recall on the graph, run here"
+  },
+  {
+   "id": "T7",
+   "use": "depend",
+   "where": "research page, rank 7",
+   "text": "Try Fray on tests for two past races, and drop it if it finds neither",
+   "sources": [
+    "cmu-pasta/fray",
+    "2501.12618",
+    "elastic-blog"
+   ],
+   "confirm": "The experiment as written"
+  },
+  {
+   "id": "T8",
+   "use": "figure",
+   "where": "research page, rank 8",
+   "text": "A merge that reuses every input graph is worth a later screen",
+   "sources": [
+    "2603.21710",
+    "2505.16064",
+    "2610.15130",
+    "apache/lucene"
+   ],
+   "confirm": "A counting screen; the speed figures are the authors' own"
+  },
+  {
+   "id": "T9",
+   "use": "design",
+   "where": "research page, partition indexes",
+   "text": "No change for partition indexes now; MicroNN is the one that bears on tight memory",
+   "sources": [
+    "2602.00563",
+    "2610.23232",
+    "2504.05573"
+   ],
+   "confirm": "The `IvfIndex` run of rank 9"
+  },
+  {
+   "id": "T10",
+   "use": "absence",
+   "where": "research page, answer",
+   "text": "Nothing read shows that the segment design is wrong",
+   "sources": [
+    "2502.13826",
+    "2505.05885",
+    "2608.15994"
+   ],
+   "confirm": "The live-graph arm of #160"
+  },
+  {
+   "id": "W1",
+   "use": "figure",
+   "where": "related work, workload",
+   "text": "A conversational memory per user is likely hundreds to a few thousand vectors, so the exact path and the cost of one collection matter most",
+   "sources": [
+    "2504.19413",
+    "2402.17753",
+    "2410.10813"
+   ],
+   "confirm": "Sizes from real deployments or from users: all three figures describe benchmark data"
+  },
+  {
+   "id": "W2",
+   "use": "figure",
+   "where": "related work, workload",
+   "text": "Model calls probably cost far more than a vector search, so an index wins by never being wrong, using little memory, and not disturbing the host",
+   "sources": [
+    "2606.06448"
+   ],
+   "confirm": "Time one memory write end to end with a pinned system"
+  },
+  {
+   "id": "V2",
+   "use": "design",
+   "where": "related work, design choices 2 and 15",
+   "text": "Immutable segments with a tail and a checkpointed host contract match common practice",
+   "sources": [
+    "2105.09613",
+    "apache/lucene",
+    "milvus-io/milvus",
+    "vendor-docs"
+   ],
+   "confirm": "The baselines of #160"
+  },
+  {
+   "id": "V4",
+   "use": "figure",
+   "where": "related work, design choice 4",
+   "text": "The mutable graph is behind: `alpha` 1.0 and no degree repair across reuse",
+   "sources": [
+    "2105.09613",
+    "2512.06200",
+    "2407.07871",
+    "own-screens"
+   ],
+   "confirm": "The long churn on real embeddings (#161); tiervec's screen did not meet the bar with either change"
+  },
+  {
+   "id": "V9",
+   "use": "design",
+   "where": "related work, design choice 9",
+   "text": "Filtered search is behind: no walk that adapts to the filter",
+   "sources": [
+    "2403.04871",
+    "2506.23397",
+    "2607.00768",
+    "2603.23710",
+    "2602.11443"
+   ],
+   "confirm": "A walk that passes the screens; two walks have failed them"
+  },
+  {
+   "id": "V10",
+   "use": "design",
+   "where": "related work, design choice 10",
+   "text": "Memory per vector is behind current one-bit and low-bit methods",
+   "sources": [
+    "2405.12497",
+    "2409.09913",
+    "2504.19874",
+    "2304.04759",
+    "own-screens"
+   ],
+   "confirm": "Resident memory at equal recall against one pinned library (#164)"
+  },
+  {
+   "id": "R1",
+   "use": "depend",
+   "where": "ecosystem, answer",
+   "text": "A general Rust vector library would add little: maintained projects already cover each part",
+   "sources": [
+    "unum-cloud/usearch",
+    "jean-pierreboth/hnswlib-rs",
+    "nnethercott/hannoy",
+    "microsoft/diskann",
+    "qdrant/qdrant",
+    "lancedb/lancedb",
+    "alibaba/zvec",
+    "ryancodrai/turbovec",
+    "asg017/sqlite-vec",
+    "vec1"
+   ],
+   "confirm": "Before depending on one: the flags below, its tests on crash and delete, and the benchmark of #159"
+  },
+  {
+   "id": "R2",
+   "use": "absence",
+   "where": "ecosystem, answer and case against",
+   "text": "No one has asked for a Rust build, and no project read documents all of tiervec's guarantees together",
+   "sources": [
+    "own-search"
+   ],
+   "confirm": "Ask the likely hosts; read the libraries not covered"
+  },
+  {
+   "id": "R3",
+   "use": "depend",
+   "where": "ecosystem, changes",
+   "text": "Before any port, compare with `vec1`, Qdrant Edge, DiskANN3, zvec, and a compressed scan",
+   "sources": [
+    "vec1",
+    "crate:qdrant-edge",
+    "crate:diskann",
+    "alibaba/zvec",
+    "ryancodrai/turbovec"
+   ],
+   "confirm": "Pinned versions and the same runbook; state each project's flags beside its row"
+  },
+  {
+   "id": "R4",
+   "use": "figure",
+   "where": "ecosystem, turbovec",
+   "text": "For one user's memories a compressed scan may be the whole answer",
+   "sources": [
+    "ryancodrai/turbovec",
+    "2504.19874",
+    "own-search"
+   ],
+   "confirm": "A 2-bit or 4-bit scan measured here at 1,000 to 100,000 rows"
+  },
+  {
+   "id": "R5",
+   "use": "depend",
+   "where": "ecosystem, storage and testing",
+   "text": "A Rust write path would be tested with loom or shuttle, Miri, and a fault-injecting file system",
+   "sources": [
+    "tokio-rs/loom",
+    "awslabs/shuttle",
+    "rust-lang/miri",
+    "tokio-rs/turmoil"
+   ],
+   "confirm": "Only needed if a write path starts"
+  },
+  {
+   "id": "R6",
+   "use": "figure",
+   "where": "ecosystem, DiskANN3 uptake",
+   "text": "Rust databases have taken up DiskANN3 (a SurrealDB fork, ScyllaDB's vector store, and a SQLite extension)",
+   "sources": [
+    "surrealdb/surrealdb",
+    "scylladb/vector-store",
+    "1yefuwang1/vectorlite"
+   ],
+   "confirm": "Read each project's release notes after its next release; vectorlite is one person's project with little use"
+  },
+  {
+   "id": "W3",
+   "use": "figure",
+   "where": "research page, time and recency",
+   "text": "Memory software has moved to append-only memories, and its users report conflicting and outdated results",
+   "sources": [
+    "mem0-blog",
+    "mem0ai/mem0",
+    "user-reports"
+   ],
+   "confirm": "Read the algorithm's code in the repository and reproduce one of the two reports"
+  }
+ ],
+ "papers": {
+  "2105.09613": {
+   "name": "FreshDiskANN",
+   "reproduced": [
+    {
+     "by": "SPFresh (SOSP 2023), which measures FreshDiskANN as its baseline",
+     "url": "https://arxiv.org/abs/2410.14452"
+    }
+   ]
+  },
+  "2111.08566": {
+   "name": "SPANN",
+   "code": "https://github.com/microsoft/SPTAG"
+  },
+  "2304.03442": {
+   "name": "Generative Agents",
+   "code": "https://github.com/joonspk-research/generative_agents"
+  },
+  "2304.04759": {
+   "name": "LVQ",
+   "code": "https://github.com/intel/ScalableVectorSearch"
+  },
+  "2308.02752": {
+   "name": "DeDrift"
+  },
+  "2310.08560": {
+   "name": "MemGPT",
+   "code": "https://github.com/letta-ai/letta"
+  },
+  "2401.07119": {
+   "name": "Curator",
+   "code": "https://github.com/hatsu3/curator"
+  },
+  "2402.17753": {
+   "name": "LoCoMo",
+   "code": "https://github.com/snap-research/locomo"
+  },
+  "2403.04871": {
+   "name": "ACORN",
+   "code": "https://github.com/guestrin-lab/ACORN"
+  },
+  "2405.12497": {
+   "name": "RaBitQ",
+   "code": "https://github.com/gaoj0017/RaBitQ"
+  },
+  "2407.07871": {
+   "name": "Unreachable points in HNSW"
+  },
+  "2409.09913": {
+   "name": "Extended RaBitQ",
+   "code": "https://github.com/VectorDB-NTU/Extended-RaBitQ"
+  },
+  "2409.17424": {
+   "name": "NeurIPS'23 Big ANN results",
+   "code": "https://github.com/harsha-simhadri/big-ann-benchmarks"
+  },
+  "2410.10813": {
+   "name": "LongMemEval",
+   "code": "https://github.com/xiaowu0162/LongMemEval"
+  },
+  "2410.14452": {
+   "name": "SPFresh",
+   "code": "https://github.com/SPFresh/SPFresh"
+  },
+  "2501.11216": {
+   "name": "TigerVector",
+   "venue": "SIGMOD 2025 industrial track"
+  },
+  "2501.12618": {
+   "name": "Fray",
+   "code": "https://github.com/cmu-pasta/fray"
+  },
+  "2501.13956": {
+   "name": "Zep",
+   "code": "https://github.com/getzep/graphiti"
+  },
+  "2502.12110": {
+   "name": "A-MEM",
+   "code": "https://github.com/WujiangXu/A-mem"
+  },
+  "2502.13826": {
+   "name": "IP-DiskANN",
+   "reproduced": [
+    {
+     "by": "MERIT (preprint, no shared authors), which measures in-memory IP-DiskANN",
+     "url": "https://arxiv.org/abs/2607.29173"
+    }
+   ]
+  },
+  "2504.05573": {
+   "name": "MicroNN",
+   "venue": "SIGMOD 2025 companion (industrial)"
+  },
+  "2504.19413": {
+   "name": "Mem0 paper",
+   "code": "https://github.com/mem0ai/mem0"
+  },
+  "2504.19874": {
+   "name": "TurboQuant"
+  },
+  "2505.05885": {
+   "name": "Cosmos DB vector search"
+  },
+  "2505.16064": {
+   "name": "Merging HNSW graphs",
+   "code": "https://github.com/aponom84/merging-navigable-graphs"
+  },
+  "2505.17152": {
+   "name": "LSM-Vec"
+  },
+  "2506.02617": {
+   "name": "Bugs in vector databases"
+  },
+  "2506.03437": {
+   "name": "Quake",
+   "code": "https://github.com/marius-team/quake"
+  },
+  "2506.23397": {
+   "name": "NaviX",
+   "code": "https://github.com/gaurav8297/kuzu"
+  },
+  "2507.21989": {
+   "name": "Filtered ANN benchmark on text embeddings"
+  },
+  "2508.18617": {
+   "name": "WoW",
+   "code": "https://github.com/nju-websoft/WoW"
+  },
+  "2512.06200": {
+   "name": "Deletion evaluation in graph ANN",
+   "reviewed": true,
+   "light": true,
+   "venue": "NeurIPS 2025 workshop (ML for Systems)"
+  },
+  "2512.18335": {
+   "name": "Quantization under streaming updates"
+  },
+  "2602.00563": {
+   "name": "UBIS",
+   "code": "https://github.com/whu-totemdb/UBIS"
+  },
+  "2602.11443": {
+   "name": "Filtered ANN in databases",
+   "code": "https://github.com/aabylay/ANN-benchmark-HQ"
+  },
+  "2603.21710": {
+   "name": "FGIM"
+  },
+  "2603.23710": {
+   "name": "Filter-agnostic search in PostgreSQL"
+  },
+  "2606.06448": {
+   "name": "Agent memory characterization",
+   "code": "https://github.com/Tambe-Lab/agent-memory-profiling"
+  },
+  "2606.15903": {
+   "name": "ForgetEval",
+   "code": "https://github.com/deeplethe/lethe"
+  },
+  "2606.26511": {
+   "name": "Temporal validity in retrieval memory"
+  },
+  "2607.00728": {
+   "name": "Repair schedules",
+   "code": "https://github.com/samyama-ai/updatable-graph-index"
+  },
+  "2607.00768": {
+   "name": "RACORN",
+   "code": "https://github.com/naver/racorn"
+  },
+  "2607.29173": {
+   "name": "MERIT",
+   "code": "https://github.com/Mingle-2012/vsag-merit"
+  },
+  "2608.15994": {
+   "name": "PostgreSQL-V 2.0",
+   "code": "https://github.com/purduedb/PostgreSQL-V"
+  },
+  "2609.00548": {
+   "name": "TANGO",
+   "code": "https://github.com/WeiJiuQi/Chronos"
+  },
+  "2609.09854": {
+   "name": "Low-bit codes and search decisions"
+  },
+  "2610.15130": {
+   "name": "Recall-bounded staleness"
+  },
+  "2610.23232": {
+   "name": "PrairieFire"
+  },
+  "2611.07579": {
+   "name": "Per-query recall",
+   "code": "https://github.com/suanlab/pqr-search"
+  },
+  "neurips19-diskann": {
+   "name": "DiskANN",
+   "code": "https://github.com/microsoft/DiskANN",
+   "url": "https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf",
+   "venue": "NeurIPS 2019",
+   "reviewed": true
+  },
+  "www23-filtered-diskann": {
+   "name": "Filtered-DiskANN",
+   "code": "https://github.com/microsoft/DiskANN",
+   "url": "https://harsha-simhadri.org/pubs/Filtered-DiskANN23.pdf"
+  },
+  "pvldb17-p3772": {
+   "name": "SingleStore-V",
+   "url": "https://www.vldb.org/pvldb/vol17/p3772-chen.pdf"
+  },
+  "pvldb13-p3152": {
+   "name": "AnalyticDB-V",
+   "url": "https://www.vldb.org/pvldb/vol13/p3152-wei.pdf",
+   "year": 2020,
+   "venue": "PVLDB 2020",
+   "reviewed": true
+  }
+ },
+ "licences": {
+  "cytosm/cytosm": {
+   "name": "Apache-2.0"
+  },
+  "falkordb/falkordb": {
+   "name": "SSPL-1.0 OR AGPL-3.0"
+  },
+  "falkordb/falkordblite": {
+   "name": "custom (FalkorDBLite licence)"
+  },
+  "hvrcharon1/agentdb": {
+   "name": "custom (AgentDB Licensing)"
+  },
+  "memgraph/memgraph": {
+   "name": "BSL-1.1 and Memgraph Enterprise License"
+  },
+  "postgres/postgres": {
+   "name": "PostgreSQL"
+  },
+  "predictable-labs/ryugraph": {
+   "name": "MIT"
+  },
+  "rogerbinns/apsw": {
+   "name": "custom (APSW licence)"
+  },
+  "surrealdb/surrealdb": {
+   "name": "BSL-1.1"
+  },
+  "jean-pierreboth/hnswlib-rs": {
+   "name": "Apache-2.0 OR MIT"
+  },
+  "meilisearch/meilisearch": {
+   "name": "MIT and BUSL-1.1"
+  },
+  "napi-rs/napi-rs": {
+   "name": "MIT"
+  },
+  "pgvector/pgvector": {
+   "name": "PostgreSQL"
+  },
+  "scylladb/vector-store": {
+   "name": "ScyllaDB source-available licence"
+  },
+  "weaviate/weaviate": {
+   "name": "BSD-3-Clause and Weaviate License"
+  }
+ },
+ "web_failed": {
+  "https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf": "timed out from this machine twice; OpenAlex and Semantic Scholar list the paper as NeurIPS 2019"
+ }
+}

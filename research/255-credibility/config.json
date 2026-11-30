@@ -1,0 +1,10 @@
+{
+ "root": "../..",
+  "as_of": "2026-11-30",
+ "note": "docs/CREDIBILITY-2026-11-30.md",
+ "documents": [
+  "docs/RESEARCH-2026-11-30.md",
+  "docs/RELATED-WORK.md",
+  "research/71-rust-pilot/ECOSYSTEM.md"
+ ]
+}

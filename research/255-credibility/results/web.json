@@ -1,0 +1,207 @@
+{
+ "https://doc.rust-lang.org/stable/core/arch/aarch64/fn.vdotq_s32.html": {
+  "bytes": 4459,
+  "status": 200,
+  "title": "vdotq_s32 in core::arch::aarch64 - Rust"
+ },
+ "https://doc.rust-lang.org/stable/core/arch/aarch64/fn.vmmlaq_s32.html": {
+  "bytes": 4610,
+  "status": 200,
+  "title": "vmmlaq_s32 in core::arch::aarch64 - Rust"
+ },
+ "https://doc.rust-lang.org/stable/core/arch/wasm32/fn.f32x4_relaxed_madd.html": {
+  "bytes": 4238,
+  "status": 200,
+  "title": "f32x4_relaxed_madd in core::arch::wasm32 - Rust"
+ },
+ "https://doc.rust-lang.org/stable/core/arch/x86_64/fn._mm512_dpbusd_epi32.html": {
+  "bytes": 4839,
+  "status": 200,
+  "title": "_mm512_dpbusd_epi32 in core::arch::x86_64 - Rust"
+ },
+ "https://doc.rust-lang.org/stable/core/simd/index.html": {
+  "bytes": 44715,
+  "status": 200,
+  "title": "core::simd - Rust"
+ },
+ "https://doc.rust-lang.org/stable/std/fs/struct.File.html#method.try_lock": {
+  "bytes": 198288,
+  "status": 200,
+  "title": "File in std::fs - Rust"
+ },
+ "https://docs.lancedb.com/enterprise/v1-14-0/indexing/incremental-indexing": {
+  "bytes": 338906,
+  "status": 200,
+  "title": "Incremental Indexing - LanceDB"
+ },
+ "https://docs.lancedb.com/indexing/reindexing": {
+  "bytes": 338906,
+  "status": 200,
+  "title": "Incremental Indexing - LanceDB"
+ },
+ "https://docs.langchain.com/oss/python/langchain/long-term-memory": {
+  "bytes": 983466,
+  "status": 200,
+  "title": "Long-term memory - Docs by LangChain"
+ },
+ "https://docs.letta.com/v1-sdk/memory/archival-memory": {
+  "bytes": 143069,
+  "status": 200,
+  "title": "Archival memory | Letta Docs"
+ },
+ "https://docs.weaviate.io/weaviate/concepts/vector-index": {
+  "bytes": 80479,
+  "status": 200,
+  "title": "Vector Indexing | Weaviate Documentation"
+ },
+ "https://harsha-simhadri.org/pubs/Filtered-DiskANN23.pdf": {
+  "bytes": 2223932,
+  "status": 200,
+  "title": null
+ },
+ "https://inside.java/2024/12/09/quality-heads-up/": {
+  "bytes": 13158,
+  "status": 200,
+  "title": "JDK 24: Prepares Restricted Native Access - Quality Outreach Heads-up - Inside.java"
+ },
+ "https://man7.org/linux/man-pages/man2/flock.2.html": {
+  "bytes": 17333,
+  "status": 200,
+  "title": "flock(2) - Linux manual page"
+ },
+ "https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm": {
+  "bytes": 605924,
+  "status": 200,
+  "title": "Introducing The Token-Efficient Memory Algorithm"
+ },
+ "https://milvus.io/docs/consistency.md": {
+  "bytes": 207918,
+  "status": 200,
+  "title": "Consistency | Milvus Documentation"
+ },
+ "https://milvus.io/docs/glossary.md": {
+  "bytes": 338674,
+  "status": 200,
+  "title": "Terminology | Milvus Documentation"
+ },
+ "https://milvus.io/docs/tiered-storage-overview.md": {
+  "bytes": 246801,
+  "status": 200,
+  "title": "Tiered Storage Overview | Milvus Documentation"
+ },
+ "https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf": {
+  "bytes": 25,
+  "status": 0,
+  "title": null
+ },
+ "https://pypi.org/project/hannoy/0.1.3/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/lancedb/0.41.0/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/qdrant-edge-py/0.9.0/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/sqlite-vec/0.1.9/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/usearch/2.26.6/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/zvec/0.8.1/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://qdrant.tech/documentation/edge/": {
+  "bytes": 78571,
+  "status": 200,
+  "title": "Qdrant Edge"
+ },
+ "https://qdrant.tech/documentation/manage-data/indexing/": {
+  "bytes": 512737,
+  "status": 200,
+  "title": "Indexing - Qdrant"
+ },
+ "https://qdrant.tech/documentation/manage-data/quantization/": {
+  "bytes": 392076,
+  "status": 200,
+  "title": "Quantization - Qdrant"
+ },
+ "https://qdrant.tech/documentation/search/search-relevance/": {
+  "bytes": 466622,
+  "status": 200,
+  "title": "Search Relevance - Qdrant"
+ },
+ "https://registry.npmjs.org/@lancedb/lancedb/latest": {
+  "bytes": 5207,
+  "status": 200,
+  "title": null
+ },
+ "https://registry.npmjs.org/@zvec/zvec/latest": {
+  "bytes": 2800,
+  "status": 200,
+  "title": null
+ },
+ "https://repo1.maven.org/maven2/cloud/unum/usearch/maven-metadata.xml": {
+  "bytes": 389,
+  "status": 200,
+  "title": null
+ },
+ "https://sqlite.org/copyright.html": {
+  "bytes": 8351,
+  "status": 200,
+  "title": "SQLite Copyright"
+ },
+ "https://sqlite.org/vec1.html": {
+  "bytes": 7848,
+  "status": 200,
+  "title": "Vec1 Vector Extension"
+ },
+ "https://turbopuffer.com/docs/architecture": {
+  "bytes": 194131,
+  "status": 200,
+  "title": "Architecture"
+ },
+ "https://www.elastic.co/search-labs/blog/better-binary-quantization-lucene-elasticsearch": {
+  "bytes": 917243,
+  "status": 200,
+  "title": "Elastic BBQ: Better Binary Quantization in Lucene &amp; Elasticsearch | Elasticsearch Labs"
+ },
+ "https://www.elastic.co/search-labs/blog/concurrency-bugs-lucene-debugging": {
+  "bytes": 928009,
+  "status": 200,
+  "title": "Concurrency bugs in Lucene: Fixing concurrency failures with Fray | Elasticsearch Labs"
+ },
+ "https://www.elastic.co/search-labs/blog/multi-graph-vector-search": {
+  "bytes": 794988,
+  "status": 200,
+  "title": "Lucene vector search: Speeding up multi-graph vector search | Elasticsearch Labs"
+ },
+ "https://www.vldb.org/pvldb/vol13/p3152-wei.pdf": {
+  "bytes": 3839398,
+  "status": 200,
+  "title": null
+ },
+ "https://www.vldb.org/pvldb/vol17/p3772-chen.pdf": {
+  "bytes": 1546364,
+  "status": 200,
+  "title": null
+ },
+ "https://zvec.org/en/docs/db/collections/optimize/": {
+  "bytes": 188076,
+  "status": 200,
+  "title": "Zvec | Optimize a Collection"
+ }
+}

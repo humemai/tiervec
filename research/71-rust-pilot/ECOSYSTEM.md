@@ -6,7 +6,7 @@ Marks: **(read)** means read in the code, documentation, or issues of the projec
 
 ## Answer
 
-- A general Rust vector library named tiervec would add little. Maintained projects that Rust can use already cover each of its parts, and some Rust databases have taken them up. (inferred)
+- A general Rust vector library named tiervec would add little. Maintained projects that Rust can use already cover each of its parts, and some Rust databases have taken them up. (inferred) The projects differ in depth: USearch, DiskANN3, and LanceDB have no flag in the [credibility check](../../docs/CREDIBILITY-2026-11-30.md), hnsw_rs, hannoy, and arroy rest on one or two main authors, turbovec and the Qdrant Edge crate are under a year old, and `sqlite-vec` has one main author and no commit since 2026-05-18 (changed 2026-11-30, credibility check).
 - No one has asked for a Rust build. The one named Rust host, HumemDB, recommends SQLite's `vec1` first and says not to port the write path now. (read)
 - What stays particular to tiervec is a contract, not an algorithm: a write is seen at once, a batch appears as a unit, a reused id is handled, the index is rebuilt from the host's rows, and the host owns threads and memory. No project read here documents all of these together, and no user was found who asks a Rust library for all of them. (inferred)
 - Recommended shape: keep the pilot as a second reader that checks the file format, run its timing comparison, and stop there. Reopen the write path when a host commits and a measurement on the agent-memory workload shows that existing libraries are not enough. (inferred)
@@ -149,7 +149,7 @@ An application with one shard per data source reported that "`wal/` only ever gr
 
 ### turbovec
 
-[turbovec](https://github.com/RyanCodrai/turbovec#readme), a Rust and Python library from 2026, is a flat index with 2 or 4 bits per dimension after [TurboQuant](https://arxiv.org/abs/2504.19874). It states no training, removal in microseconds, an id allow list, and a `sync` that is "crash-safe at any byte". It says that it scans every vector and is not a graph index. All of this is its claim. For one user's memories a compressed scan may be the whole answer (inferred).
+[turbovec](https://github.com/RyanCodrai/turbovec#readme), a Rust and Python library from 2026, is a flat index with 2 or 4 bits per dimension after [TurboQuant](https://arxiv.org/abs/2504.19874). It states no training, removal in microseconds, an id allow list, and a `sync` that is "crash-safe at any byte". It says that it scans every vector and is not a graph index. All of this is its claim, from one person's repository created in March 2026, and the TurboQuant comparison it builds on is disputed ([related work](../../docs/RELATED-WORK.md#quantization-and-memory-per-vector)) (changed 2026-11-30, credibility check). For one user's memories a compressed scan may be the whole answer (inferred).
 
 ### SQLite extensions
 

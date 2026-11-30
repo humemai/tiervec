@@ -1,15 +1,14 @@
 # What the mapped reader of the vector section costs in time and saves in heap (issue #27; docs/BENCHMARKS.md, "The cost of a row copy"):
 # two segments, each timed in 5 fresh JVMs per JDK, and the heap of an opened segment with each reader, one JVM per reader. It starts by hand,
-# and on a pull request that changes the harness, the reader, or this file. It has no speed bar and it is not a required check. A timing from a
-# shared runner is a ratio inside one run, never an absolute speed.
+# and on a pull request that changes the harness or this file (a change to the reader alone does not start it: the job slots of the organization
+# are shared, issue #277). It has no speed bar and it is not a required check. A timing from a shared runner is a ratio inside one run, never an
+# absolute speed.
 name: Mapped row copy
 
 on:
   pull_request:
     paths:
       - src/bench/java/ai/humem/tiervec/MappedRows.java
-      - src/main/java/ai/humem/tiervec/SealedVectors.java
-      - src/main/java/ai/humem/tiervec/SegmentReader.java
       - .github/workflows/mapped-rows.yml
   workflow_dispatch:
 
@@ -28,6 +27,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # the 20 job slots of the organization are shared (issue #277)
+      max-parallel: 4
       matrix:
         java: ["21", "25"]
     steps:

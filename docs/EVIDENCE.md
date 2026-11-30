@@ -21,7 +21,7 @@ These studies keep their files in the repository too. Their tables are in their 
 | [#4](https://github.com/humemai/tiervec/issues/4) | The merge policy under a paced write stream | yes | [`results/4/`](../results/4) |
 | [#12](https://github.com/humemai/tiervec/issues/12) | The filter range study | partly: the timed runs, not the screen S19 | [`results/12/`](../results/12) |
 | [#13](https://github.com/humemai/tiervec/issues/13) | The build peak against the estimate | no | [`results/13/`](../results/13) |
-| [#161](https://github.com/humemai/tiervec/issues/161) | Screens S18 and S22 over the long churn, and the trace of the rows that lose every way in | no | [`results/161/`](../results/161) |
+| [#161](https://github.com/humemai/tiervec/issues/161) | Screens S18, S22, and S23 over the long churn, and the trace of the rows that lose every way in | no | [`results/161/`](../results/161) |
 | [#163](https://github.com/humemai/tiervec/issues/163) | What reading a version costs on a tier that receives no writes | yes | [`results/163/`](../results/163) |
 | [#165](https://github.com/humemai/tiervec/issues/165) | Many small collections, one tier each against one shared tier | yes | [`results/165/`](../results/165) |
 | [#169](https://github.com/humemai/tiervec/issues/169) | What the fixed lane-sum order of the graph kernels costs | yes | [`results/169/`](../results/169) |

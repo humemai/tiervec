@@ -1,0 +1,1022 @@
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index ce3ab25..f92b067 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -57,7 +57,7 @@ on:
+           - write
+           - read
+       program:
+-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
++        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. outside-confirm: screen S23 on real embeddings (research branch). The last eight read no other input"
+         required: false
+         default: "agent-memory"
+         type: choice
+@@ -69,6 +69,7 @@ on:
+           - filtered-deleted
+           - filtered-range
+           - connectivity
++          - outside-confirm
+           - one-bit
+ 
+ permissions:
+@@ -441,3 +442,111 @@ jobs:
+           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+           path: target/filter-range/out
+           if-no-files-found: ignore
++
++  # Screen S23 (issue #161, research branch): gh workflow run screen.yml --ref <branch> -f program=outside-confirm
++  # One job makes the pool of real vectors from the first 13 shards of the DBpedia set at a pinned revision and runs a smoke at 400 rows. Then
++  # one job per size, seed, and arm replays the long churn. The result files are the artifacts "outside-confirm-<rows>-seed-<seed>-<arm>".
++  confirm-pool:
++    name: outside confirm, pool and smoke (JDK 25)
++    if: ${{ inputs.program == 'outside-confirm' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the shards and make the pool
++        env:
++          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
++        run: |
++          mkdir -p target/outside-confirm/dl
++          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
++          for i in $(seq 0 12); do
++            shard=$(printf '%05d' "$i")
++            curl -sSfL --retry 3 -o "target/outside-confirm/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
++          done
++          uv run --python 3.12 scripts/prep_pool.py target/outside-confirm/dl target/outside-confirm/pool --revision "$REVISION"
++          rm -r target/outside-confirm/dl
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/outside-confirm/src
++          mkdir -p target/outside-confirm/classes
++          find target/outside-confirm/src src/bench/java -name '*.java' > target/outside-confirm/sources.txt
++          javac -d target/outside-confirm/classes --add-modules jdk.incubator.vector @target/outside-confirm/sources.txt
++      - name: Smoke of the research switch (invariants of the lists, and the program at 400 rows)
++        run: |
++          java -Xmx2g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideSmoke
++          for arm in graph-a10 graph-a10-out rebuild; do
++            java -Xmx6g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideConfirm \
++              --data target/outside-confirm/pool --seed 1 --rows 400 --turnover 2 --checkpoints 2 --arm "$arm" --out "target/outside-confirm/smoke/$arm"
++          done
++      - name: Upload the pool
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: outside-confirm-pool
++          path: target/outside-confirm/pool
++          retention-days: 3
++          compression-level: 0
++          if-no-files-found: error
++
++  confirm:
++    name: outside confirm, ${{ matrix.rows }} rows, seed ${{ matrix.seed }}, ${{ matrix.arm }} (JDK 25)
++    needs: confirm-pool
++    if: ${{ inputs.program == 'outside-confirm' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 355
++    strategy:
++      fail-fast: false
++      max-parallel: 9
++      matrix:
++        rows: ["100000", "30000", "10000"]
++        seed: ["1", "2", "3"]
++        arm: [graph-a10, graph-a10-out, rebuild]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: outside-confirm-pool
++          path: target/outside-confirm/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/outside-confirm/src
++          mkdir -p target/outside-confirm/classes
++          find target/outside-confirm/src src/bench/java -name '*.java' > target/outside-confirm/sources.txt
++          javac -d target/outside-confirm/classes --add-modules jdk.incubator.vector @target/outside-confirm/sources.txt
++      # the inputs reach the shell as environment variables, never as part of the script
++      - name: Run the screen
++        env:
++          ROWS: ${{ matrix.rows }}
++          SEED: ${{ matrix.seed }}
++          ARM: ${{ matrix.arm }}
++        run: |
++          if [ "$ROWS" -gt 10000 ]; then every=100; else every=10; fi
++          java -Xmx12g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideConfirm \
++            --data target/outside-confirm/pool --seed "$SEED" --rows "$ROWS" --arm "$ARM" --probe-every "$every" --out target/outside-confirm/out
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: outside-confirm-${{ matrix.rows }}-seed-${{ matrix.seed }}-${{ matrix.arm }}
++          path: target/outside-confirm/out
++          if-no-files-found: ignore
+diff --git a/scripts/prep_pool.py b/scripts/prep_pool.py
+new file mode 100644
+index 0000000..8c8aab8
+--- /dev/null
++++ b/scripts/prep_pool.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++# /// script
++# requires-python = ">=3.10"
++# dependencies = ["numpy>=1.26", "pyarrow>=15"]
++# ///
++"""Make the pool of screen S23 (issue #161, research only) from parquet shards of an embedding set.
++
++usage: prep_pool.py SHARDS_DIR OUT_DIR --revision REV
++
++Of every embedding the first --dim coordinates are kept and scaled to length 1. A vector that is bit for bit equal to an earlier one is
++dropped. The rest are clustered into --clusters clusters by spherical k-means (k-means++ start on a sample, then Lloyd on every vector until
++no label changes or --iterations is reached). OUT_DIR gets pool.f32 (little endian float32), cluster.u8 (one label per vector), centres.f32,
++and meta.properties.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++from pathlib import Path
++
++import numpy as np
++import pyarrow.parquet as pq
++
++COLUMN = "text-embedding-3-large-1536-embedding"
++
++
++def unit(m: np.ndarray) -> np.ndarray:
++    return m / np.linalg.norm(m, axis=1, keepdims=True)
++
++
++def assign(x: np.ndarray, centres: np.ndarray) -> np.ndarray:
++    """The centre with the largest dot product, in float64, in blocks."""
++    c = centres.astype(np.float64)
++    return np.concatenate([np.argmax(x[s:s + 50_000].astype(np.float64) @ c.T, axis=1) for s in range(0, len(x), 50_000)])
++
++
++def main() -> None:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("src", type=Path)
++    ap.add_argument("out", type=Path)
++    ap.add_argument("--revision", required=True)
++    ap.add_argument("--dim", type=int, default=768)
++    ap.add_argument("--clusters", type=int, default=8)
++    ap.add_argument("--iterations", type=int, default=100)
++    ap.add_argument("--seed", type=int, default=42)
++    args = ap.parse_args()
++
++    shards = sorted(args.src.glob("*.parquet"))
++    if not shards:
++        raise SystemExit(f"no *.parquet file in {args.src}")
++    seen: set[bytes] = set()
++    parts, read = [], 0
++    for shard in shards:
++        for batch in pq.ParquetFile(shard).iter_batches(batch_size=4096, columns=[COLUMN]):
++            column = batch.column(0)
++            m = np.asarray(column.flatten().to_numpy(zero_copy_only=False), dtype=np.float64).reshape(len(column), -1)
++            m = unit(m[:, : args.dim]).astype("<f4")
++            read += len(m)
++            keep = []
++            for i, row in enumerate(m):
++                key = hashlib.blake2b(row.tobytes(), digest_size=16).digest()
++                if key not in seen:
++                    seen.add(key)
++                    keep.append(i)
++            parts.append(m[keep])
++        print(f"{shard.name}: {read} rows read", flush=True)
++    x = np.concatenate(parts)
++    del parts
++
++    rng = np.random.default_rng(args.seed)
++    sample = x[rng.choice(len(x), size=min(50_000, len(x)), replace=False)].astype(np.float64)
++    centres = [sample[rng.integers(len(sample))]]
++    for _ in range(args.clusters - 1):
++        far = np.maximum(0.0, 1.0 - np.max(sample @ np.asarray(centres).T, axis=1))  # half the squared distance to the nearest centre
++        centres.append(sample[rng.choice(len(sample), p=far / far.sum())])
++    c = unit(np.asarray(centres)).astype("<f4")
++    labels = assign(x, c)
++    rounds, changed = 0, len(x)
++    while rounds < args.iterations and changed > 0:
++        sums = np.zeros((args.clusters, args.dim))
++        for k in range(args.clusters):
++            mine = x[labels == k]
++            if len(mine) == 0:
++                raise SystemExit(f"cluster {k} is empty")
++            sums[k] = mine.sum(axis=0, dtype=np.float64)
++        c = unit(sums).astype("<f4")
++        new = assign(x, c)
++        changed = int((new != labels).sum())
++        labels = new
++        rounds += 1
++    sizes = np.bincount(labels, minlength=args.clusters)
++
++    args.out.mkdir(parents=True, exist_ok=True)
++    x.tofile(args.out / "pool.f32")
++    labels.astype(np.uint8).tofile(args.out / "cluster.u8")
++    c.tofile(args.out / "centres.f32")
++    digest = hashlib.sha256((args.out / "pool.f32").read_bytes()).hexdigest()
++    meta = {
++        "count": len(x),
++        "dim": args.dim,
++        "clusters": args.clusters,
++        "source": "Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M",
++        "revision": args.revision,
++        "shards": len(shards),
++        "rowsRead": read,
++        "duplicatesDropped": read - len(x),
++        "kmeansSeed": args.seed,
++        "kmeansRounds": rounds,
++        "labelsChangedInTheLastRound": changed,
++        "clusterSizes": ",".join(map(str, sizes)),
++        "poolSha256": digest,
++    }
++    (args.out / "meta.properties").write_text("".join(f"{k}={v}\n" for k, v in meta.items()))
++    print("".join(f"{k}={v}\n" for k, v in meta.items()), end="")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/bench/java/ai/humem/tiervec/OutsideConfirm.java b/src/bench/java/ai/humem/tiervec/OutsideConfirm.java
+new file mode 100644
+index 0000000..6568f84
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/OutsideConfirm.java
+@@ -0,0 +1,331 @@
++package ai.humem.tiervec;
++
++import java.io.BufferedWriter;
++import java.io.IOException;
++import java.io.OutputStreamWriter;
++import java.io.Writer;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.IdentityHashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Properties;
++import java.util.SplittableRandom;
++import java.util.function.LongPredicate;
++import java.util.zip.GZIPOutputStream;
++
++/**
++ * Screen S23 (issue #161), research only: the confirmation of screen S22 on real embeddings. One run replays the long churn into one arm
++ * (graph-a10, graph-a10-out, or rebuild) on vectors that scripts/prep_pool.py wrote, and at every checkpoint searches with a filter that
++ * allows the rows of one cluster for queries of another, as screen S18 does. Beside recall and distance computations it records how the
++ * walk of each filtered search ended: "budget" (its visit budget stopped it, and a scan answered), "short" (it ended on its own with fewer
++ * than k results, and a scan answered), "drained" (it ran out of nodes with at least k and fewer than ef results, and answered), or "full"
++ * (it answered with ef results). Counts only, nothing timed; the distances are counted by the copy of the library that
++ * scripts/instrument_distances.py makes.
++ */
++final class OutsideConfirm {
++    private static final int DIM = 768, CLUSTERS = 8, K = 10, FILTERED = 25;
++    private static final List<String> ARMS = List.of("graph-a10", "graph-a10-out", "rebuild");
++
++    private OutsideConfirm() {}
++
++    public static void main(String[] args) throws IOException {
++        Map<String, String> o = new LinkedHashMap<>();
++        o.put("data", "");
++        o.put("seed", "1");
++        o.put("rows", "10000");
++        o.put("turnover", "15");
++        o.put("checkpoints", "15");
++        o.put("arm", "graph-a10");
++        o.put("held", "2000");
++        o.put("probe-every", "10");
++        o.put("out", "target/outside-confirm/out");
++        for (int i = 0; i < args.length; i += 2) {
++            String name = args[i].startsWith("--") ? args[i].substring(2) : "";
++            if (!o.containsKey(name) || i + 1 >= args.length) throw new IllegalArgumentException("unknown option or missing value: " + args[i]);
++            o.put(name, args[i + 1]);
++        }
++        String arm = o.get("arm");
++        if (!ARMS.contains(arm)) throw new IllegalArgumentException("--arm is one of " + ARMS);
++        if (!DistanceCount.active()) throw new IllegalStateException("compile the copy of the library that scripts/instrument_distances.py makes");
++        long seed = Long.parseLong(o.get("seed"));
++        int rows = Integer.parseInt(o.get("rows"));
++        Path out = Path.of(o.get("out"));
++        Files.createDirectories(out);
++        List<String> result = new ArrayList<>();
++        line(result, "OUTSIDE-CONFIRM format=1 arm=" + arm + " jdk=" + System.getProperty("java.runtime.version") + " arch=" + System.getProperty("os.arch")
++                + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes() + " commit=" + Bench.sh("git", "rev-parse", "HEAD"));
++        RealPool pool = new RealPool(Path.of(o.get("data")), seed, Integer.parseInt(o.get("held")));
++        line(result, "DATA " + pool.describe());
++        // the settings of the long churn of the screen: write mix, 100 queries per checkpoint, batches of at most 50
++        Runbook.Params params = new Runbook.Params(seed, DIM, rows, 1, Double.parseDouble(o.get("turnover")), CLUSTERS, 0.125,
++                Integer.parseInt(o.get("checkpoints")), 100, 50, DIM);
++        Runbook runbook = Runbook.generate(params, pool);
++        // the file is not kept: only the SHA-256 of what it would hold
++        String sha = runbook.write(Path.of("/dev/null"));
++        line(result, "RUNBOOK sha256=" + sha + " probeEvery=" + o.get("probe-every") + " " + params.describe());
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(runbook);
++        line(result, Bench.f("ANSWERS queries=%d intrinsicDimension=%.1f contrast10=%.3f", answers.queries, answers.intrinsicDimension(), answers.contrast()));
++        MemoryReplay.Result r;
++        try (Writer filter = new BufferedWriter(new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(out.resolve("filter.tsv.gz"))),
++                StandardCharsets.UTF_8), 1 << 16)) {
++            filter.write("checkpoint\tfrom\tto\tquery\tallowed\tgood\thits\tend\tvisited\tcollected\tdistances\n");
++            Arm replayed = new Arm(arm, pool, filter);
++            r = MemoryReplay.run(runbook, answers, () -> replayed, Integer.parseInt(o.get("probe-every")));
++        }
++        List<String> checkpoints = new ArrayList<>(List.of("checkpoint\trecall\t" + GraphShape.HEADER));
++        for (int i = 0; i < r.recallSum.length; i++) checkpoints.add(Bench.f("%d\t%.6f\t", i, r.recall(i)) + r.shapes[i].row());
++        Files.write(out.resolve("checkpoints.tsv"), checkpoints);
++        StringBuilder kinds = new StringBuilder();
++        for (Violations.Kind k : Violations.Kind.values()) kinds.append(' ').append(k.key).append('=').append(r.violations.count(k));
++        line(result, "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + kinds + " added=" + r.added + " deleted=" + r.deleted
++                + " searches=" + r.searches + " probes=" + r.probes + " writeDistances=" + r.writeDistances + " searchDistances=" + r.searchDistances
++                + " checkpointSearches=" + r.checkpointSearches + " bytesHeld=" + r.bytesHeld + " liveRows=" + r.liveRows
++                + Bench.f(" recallChurnMean=%.6f recallFinal=%.6f recallLowest=%.6f", r.churnMeanRecall(), r.finalRecall(), r.lowestRecall()));
++        for (String x : r.violations.examples) line(result, "EXAMPLE " + x);
++        for (String x : r.failures) line(result, "FAILURE " + x);
++        line(result, "SUMMARY status=OK");
++        Files.write(out.resolve("result.txt"), result);
++    }
++
++    private static void line(List<String> result, String s) {
++        result.add(s);
++        System.out.println(s);
++    }
++
++    /**
++     * The vectors of a real set by cluster, as scripts/prep_pool.py writes them. For each cluster the seed picks {@value #FILTERED} queries of
++     * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
++     */
++    private static final class RealPool implements Runbook.Pool {
++        private final float[][] centres = new float[CLUSTERS][];
++        private final List<List<float[]>> free = new ArrayList<>();
++        private final float[][][] queries = new float[CLUSTERS][][];
++        /** the queries of the filtered searches, the same at every checkpoint */
++        final float[][][] filtered = new float[CLUSTERS][FILTERED][];
++        /** the cluster of every vector of the set */
++        final Map<float[], Integer> cluster = new IdentityHashMap<>();
++        private final String meta;
++
++        RealPool(Path dir, long seed, int held) throws IOException {
++            Properties p = new Properties();
++            try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
++                p.load(in);
++            }
++            StringBuilder m = new StringBuilder();
++            p.stringPropertyNames().stream().sorted().forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
++            int count = Integer.parseInt(p.getProperty("count"));
++            if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
++                throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
++            }
++            byte[] label = Files.readAllBytes(dir.resolve("cluster.u8"));
++            if (label.length != count) throw new IllegalArgumentException("cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
++            float[][] c = read(dir.resolve("centres.f32"), CLUSTERS);
++            System.arraycopy(c, 0, centres, 0, CLUSTERS);
++            float[][] all = read(dir.resolve("pool.f32"), count);
++            List<List<float[]>> of = new ArrayList<>();
++            for (int i = 0; i < CLUSTERS; i++) of.add(new ArrayList<>());
++            for (int i = 0; i < count; i++) {
++                of.get(label[i]).add(all[i]);
++                cluster.put(all[i], (int) label[i]);
++            }
++            for (int i = 0; i < CLUSTERS; i++) {
++                List<float[]> mine = of.get(i);
++                if (mine.size() <= FILTERED + held) throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
++                SplittableRandom r = new SplittableRandom(18_000_000L + 1000 * seed + i);
++                for (int j = 0; j < FILTERED + held; j++) java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
++                for (int j = 0; j < FILTERED; j++) filtered[i][j] = mine.get(j);
++                queries[i] = mine.subList(FILTERED, FILTERED + held).toArray(new float[0][]);
++                List<float[]> rest = new ArrayList<>(mine.subList(FILTERED + held, mine.size()));
++                free.add(rest);
++                m.append("pool").append(i).append('=').append(rest.size()).append(' ');
++            }
++            meta = m.append("filteredPerCluster=").append(FILTERED).append(" heldPerCluster=").append(held).toString();
++        }
++
++        private static float[][] read(Path file, int rows) throws IOException {
++            if (Files.size(file) != (long) rows * DIM * 4) throw new IllegalArgumentException(file + " has the wrong size");
++            float[][] v = new float[rows][DIM];
++            ByteBuffer b = ByteBuffer.allocateDirect(2048 * DIM * 4).order(ByteOrder.LITTLE_ENDIAN);
++            try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
++                for (int row = 0; row < rows; ) {
++                    int take = Math.min(2048, rows - row);
++                    b.clear().limit(take * DIM * 4);
++                    while (b.hasRemaining()) if (ch.read(b) < 0) throw new IOException(file + " ends early");
++                    b.flip();
++                    var f = b.asFloatBuffer();
++                    for (int i = 0; i < take; i++) {
++                        f.get(v[row]);
++                        RealData.check(file, row, v[row], true);
++                        row++;
++                    }
++                }
++            }
++            return v;
++        }
++
++        String describe() { return meta; }
++
++        @Override public float[][] centres() { return centres; }
++
++        @Override public float[] take(int c, SplittableRandom r) {
++            List<float[]> mine = free.get(c);
++            if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
++            int i = r.nextInt(mine.size());
++            float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
++            if (i < mine.size()) mine.set(i, last);
++            return v;
++        }
++
++        @Override public void give(int c, float[] v) { free.get(c).add(v); }
++
++        @Override public float[] query(int c, SplittableRandom r) { return queries[c][r.nextInt(queries[c].length)]; }
++    }
++
++    /** one arm of the benchmark with its default settings, which also runs the filtered searches at every checkpoint */
++    private static final class Arm implements MemoryArm {
++        private final String name;
++        private final RealPool pool;
++        private final Writer out;
++        /** the live graph, or null in the arm rebuild */
++        private final GraphIndex live;
++        /** rebuild: the graph of the last checkpoint, and the exact index that answers the searches between the checkpoints */
++        private GraphIndex built;
++        private final FlatIndex exact;
++        /** the live rows in the order of their last write */
++        private final LinkedHashMap<Long, float[]> rows = new LinkedHashMap<>();
++        private final Map<Long, Integer> clusterOf = new java.util.HashMap<>();
++        private int checkpoint;
++
++        Arm(String name, RealPool pool, Writer out) {
++            this.name = name;
++            this.pool = pool;
++            this.out = out;
++            if (name.equals("rebuild")) {
++                live = null;
++                exact = new FlatIndex(DIM, Metric.COSINE);
++            } else {
++                live = new GraphIndex(DIM, Metric.COSINE);
++                live.outsideDraws = name.equals("graph-a10-out") ? 8 : 0;
++                exact = null;
++            }
++        }
++
++        private GraphIndex graph() { return live != null ? live : built; }
++
++        @Override public void put(long id, float[] v) {
++            rows.remove(id);
++            rows.put(id, v);
++            clusterOf.put(id, pool.cluster.get(v));
++            if (live != null) live.add(id, v);
++            else exact.add(id, v);
++        }
++
++        @Override public void delete(long id) {
++            rows.remove(id);
++            clusterOf.remove(id);
++            if (live != null) live.delete(id);
++            else exact.delete(id);
++        }
++
++        @Override public void maintain() {
++            if (live == null) {
++                exact.compactIfNeeded();
++                return;
++            }
++            int dead = live.tombstoneCount();
++            if (dead > 0 && dead > 0.2 * live.size()) live.consolidate();
++        }
++
++        @Override public void beforeCheckpoint() {
++            if (live != null) return;
++            if (built != null) built.close();
++            built = new GraphIndex(DIM, Metric.COSINE);
++            rows.forEach(built::add);
++        }
++
++        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return live != null ? live.search(q, k, allow) : exact.search(q, k, allow); }
++        @Override public Hit[] checkpointSearch(float[] q, int k) { return graph().search(q, k, null); }
++        @Override public long bytesHeld() { return graph() == null ? 0 : graph().bytesHeld(); }
++
++        @Override public void close() {
++            if (live != null) live.close();
++            if (built != null) built.close();
++            if (exact != null) exact.close();
++        }
++
++        /** the shape of the graph against the centres of the real set (not the generated ones that the replay passes), then the filtered searches */
++        @Override public void describe(GraphShape shape, float[][] ignored) {
++            shape.add(graph(), pool.centres());
++            try {
++                filtered(graph());
++            } catch (IOException e) {
++                throw new java.io.UncheckedIOException(e);
++            }
++            System.out.println("checkpoint " + checkpoint + " live " + rows.size() + " unreached " + shape.unreached);
++            checkpoint++;
++        }
++
++        private void filtered(GraphIndex g) throws IOException {
++            List<List<float[]>> of = new ArrayList<>();
++            for (int c = 0; c < CLUSTERS; c++) of.add(new ArrayList<>());
++            rows.forEach((id, v) -> of.get(clusterOf.get(id)).add(v));
++            int ef = Math.max(K, g.params().efSearch());
++            for (int to = 0; to < CLUSTERS; to++) {
++                int allowed = of.get(to).size();
++                if (allowed == 0) continue;
++                for (int from = 0; from < CLUSTERS; from++) {
++                    if (from == to) continue;
++                    for (int qi = 0; qi < FILTERED; qi++) {
++                        float[] q = pool.filtered[from][qi];
++                        double[] near = new double[allowed];
++                        for (int i = 0; i < allowed; i++) near[i] = dot(q, of.get(to).get(i));
++                        Arrays.sort(near);
++                        int want = Math.min(K, allowed);
++                        double kth = near[allowed - want] - 1e-6;
++                        int target = to;
++                        int[] calls = new int[1];
++                        g.traceVisited = -1;
++                        long before = DistanceCount.soFar();
++                        Hit[] hits = g.search(q, K, id -> {
++                            calls[0]++;
++                            Integer c = clusterOf.get(id);
++                            return c != null && c == target;
++                        });
++                        long distances = DistanceCount.soFar() - before;
++                        if (g.traceVisited < 0) throw new IllegalStateException("a filtered search did not walk");
++                        String end = g.traceExhausted ? "budget" : g.traceCollected < K ? "short" : g.traceCollected < ef ? "drained" : "full";
++                        // the rule of S18 for a scan: it asks the filter about every live row, which a walk does not
++                        boolean scanned = end.equals("budget") || end.equals("short");
++                        // (in a graph so small that a walk reaches every row, as in the smoke, a walk can ask about every row too)
++                        if (scanned ? calls[0] < rows.size() : calls[0] >= rows.size() && g.traceVisited + 1 < rows.size()) {
++                            throw new IllegalStateException("end " + end + " with " + calls[0] + " filter calls, " + g.traceVisited + " nodes visited");
++                        }
++                        int good = 0;
++                        for (Hit h : hits) {
++                            Integer c = clusterOf.get(h.id());
++                            if (c == null || c != target) throw new IllegalStateException("a hit that is not allowed: " + h.id());
++                            if (dot(q, rows.get(h.id())) >= kth) good++;
++                        }
++                        out.write(checkpoint + "\t" + from + "\t" + to + "\t" + qi + "\t" + allowed + "\t" + Math.min(good, want) + "\t" + hits.length + "\t"
++                                + end + "\t" + g.traceVisited + "\t" + g.traceCollected + "\t" + distances + "\n");
++                    }
++                }
++            }
++        }
++
++        private static double dot(float[] a, float[] b) {
++            double d = 0;
++            for (int i = 0; i < a.length; i++) d += (double) a[i] * b[i];
++            return d;
++        }
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/OutsideSmoke.java b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+new file mode 100644
+index 0000000..cc0babc
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+@@ -0,0 +1,95 @@
++package ai.humem.tiervec;
++
++import java.lang.reflect.Field;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Random;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/** Smoke of the research switch of screen S22: invariants of the layer-0 lists after every consolidate of a small churn. */
++final class OutsideSmoke {
++    private static Object read(Object owner, String name) throws Exception {
++        Field f = owner.getClass().getDeclaredField(name);
++        f.setAccessible(true);
++        return f.get(owner);
++    }
++
++    public static void main(String[] args) throws Exception {
++        for (int draws : new int[] {0, 1, 8}) {
++            GraphIndex g = new GraphIndex(16, Metric.COSINE);
++            g.outsideDraws = draws;
++            Random r = new Random(7);
++            List<Long> ids = new ArrayList<>();
++            long next = 0;
++            int rounds = 0;
++            for (int round = 0; round < 60; round++) {
++                for (int i = 0; i < 200; i++) {
++                    float[] v = new float[16];
++                    int cluster = (round / 3) % 8;
++                    for (int d = 0; d < 16; d++) v[d] = (float) (r.nextGaussian() * 0.2 + (d == cluster ? 2 : 0));
++                    g.add(next, v);
++                    ids.add(next++);
++                }
++                while (ids.size() > 1500) g.delete(ids.remove(r.nextInt(ids.size() / 2)));
++                if (g.tombstoneCount() > 0.2 * g.size()) {
++                    g.consolidate();
++                    check(g, draws, round);
++                    rounds++;
++                }
++            }
++            if (g.size() != ids.size()) throw new AssertionError("size");
++            for (int q = 0; q < 50; q++) {
++                float[] v = new float[16];
++                for (int d = 0; d < 16; d++) v[d] = (float) r.nextGaussian();
++                if (g.search(v, 10, null).length != 10) throw new AssertionError("short");
++                if (g.search(v, 10, id -> id % 3 == 0).length != 10) throw new AssertionError("short filtered");
++            }
++            SealedGraph sealed = g.seal();
++            System.out.println("draws=" + draws + " ok after " + rounds + " consolidate checks, live=" + g.size() + " bytesPerRow=" + g.bytesHeld() / g.size()
++                    + " sealed=" + (sealed != null));
++        }
++    }
++
++    private static void check(GraphIndex g, int draws, int round) throws Exception {
++        GraphIndex.Chunk[] cs = (GraphIndex.Chunk[]) read(g, "chunks");
++        int n = ((AtomicInteger) read(g, "nextOrd")).get();
++        int[] indeg = new int[n];
++        long slots = 0, live = 0, over = 0, max = 0;
++        for (int o = 0; o < n; o++) {
++            GraphIndex.Chunk c = cs[o >>> GraphIndex.CHUNK_SHIFT];
++            int off = o & GraphIndex.MASK;
++            if (c.state[off] != GraphIndex.LIVE) continue;
++            live++;
++            int[] list = c.links[off][0];
++            Set<Integer> seen = new HashSet<>();
++            for (int v : list) {
++                if (v == o) throw new AssertionError("self loop at " + o + " round " + round);
++                if (!seen.add(v)) throw new AssertionError("duplicate in list of " + o + " round " + round);
++                if (cs[v >>> GraphIndex.CHUNK_SHIFT].state[v & GraphIndex.MASK] != GraphIndex.LIVE) throw new AssertionError("entry that is not live, round " + round);
++                indeg[v]++;
++            }
++            int out = c.outside == null ? -1 : c.outside[off];
++            if ((draws > 0) != (c.outside != null)) throw new AssertionError("outside array");
++            if (out >= 0) {
++                slots++;
++                if (!seen.contains(out)) throw new AssertionError("outside entry " + out + " not in the list of " + o + " round " + round);
++            }
++            int regular = list.length - (out >= 0 ? 1 : 0);
++            if (regular > 32) over++;
++            max = Math.max(max, list.length);
++        }
++        for (int o = 0; o < n; o++) {
++            GraphIndex.Chunk c = cs[o >>> GraphIndex.CHUNK_SHIFT];
++            int off = o & GraphIndex.MASK;
++            if (c.state[off] == GraphIndex.LIVE && c.indeg[off] != indeg[o]) {
++                throw new AssertionError("in-degree of " + o + " is " + c.indeg[off] + ", lists say " + indeg[o] + ", round " + round);
++            }
++        }
++        // with 1 draw, a row whose drawn row is already a neighbor gets no entry (about one in a hundred here); with 8, next to none does
++        long need = draws == 1 ? live * 95 / 100 : live - 2;
++        if (draws > 0 && slots < need) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
++        if (round % 15 == 0 || round > 56) System.out.println("  draws=" + draws + " round=" + round + " live=" + live + " slots=" + slots + " listsAboveCap=" + over + " longest=" + max);
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index 8da559d..7c467eb 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -105,12 +105,35 @@ final class Runbook {
+ 
+     static Runbook generate(Params p) {
+         List<List<Op>> all = new ArrayList<>(p.collections());
+-        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c).run());
++        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, null).run());
+         return new Runbook(p, all);
+     }
+ 
++    /**
++     * Research only, screen S23 (issue #161): a runbook of one collection whose rows and queries are the vectors of a real set, drawn from
++     * the pool instead of generated. The operations are chosen as for generated data.
++     */
++    static Runbook generate(Params p, Pool pool) {
++        if (p.collections() != 1) throw new IllegalArgumentException("a runbook of a pool has one collection");
++        return new Runbook(p, List.of(new Generator(p, 0, pool).run()));
++    }
++
++    /** research only (S23): the vectors of a real set by cluster */
++    interface Pool {
++        float[][] centres();
++
++        /** a vector of the cluster that no live row holds */
++        float[] take(int cluster, SplittableRandom r);
++
++        /** the vector of a row that was deleted or replaced, which can be taken again */
++        void give(int cluster, float[] v);
++
++        /** a held-out vector of the cluster, which is no row */
++        float[] query(int cluster, SplittableRandom r);
++    }
++
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+-    static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
++    static float[][] centres(Params p, int collection) { return new Generator(p, collection, null).centres; }
+ 
+     // ---- the file ----
+ 
+@@ -257,11 +280,15 @@ final class Runbook {
+         private long nextId = 1;
+         private double owedSearches;
+ 
+-        Generator(Params p, int collection) {
++        /** research only (S23): where the vectors come from, or null when they are generated */
++        private final Pool pool;
++
++        Generator(Params p, int collection, Pool pool) {
+             this.p = p;
++            this.pool = pool;
+             this.r = new SplittableRandom(Bench.mix(Bench.mix(p.seed()) + collection));
+-            this.centres = randomUnit(p.clusters());
+-            this.directions = p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
++            this.centres = pool == null ? randomUnit(p.clusters()) : pool.centres();
++            this.directions = pool == null && p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
+         }
+ 
+         private float[][] randomUnit(int n) {
+@@ -360,16 +387,20 @@ final class Runbook {
+         }
+ 
+         private Op put(Kind kind, long id, int cluster) {
+-            float[] v = draw(cluster);
+-            if (live.put(id, new Row(cluster, v)) == null) {
++            float[] v = pool == null ? draw(cluster) : pool.take(cluster, r);
++            Row old = live.put(id, new Row(cluster, v));
++            if (old == null) {
+                 at.put(id, ids.size());
+                 ids.add(id);
++            } else if (pool != null) {
++                pool.give(old.cluster(), old.vec());
+             }
+             return Op.write(kind, id, v);
+         }
+ 
+         private void remove(long id) {
+-            live.remove(id);
++            Row old = live.remove(id);
++            if (pool != null) pool.give(old.cluster(), old.vec());
+             int i = at.remove(id);
+             long last = ids.remove(ids.size() - 1);
+             if (last != id) {
+@@ -408,6 +439,7 @@ final class Runbook {
+ 
+         private float[] query() {
+             Row row = live.get(ids.get(r.nextInt(ids.size())));
++            if (pool != null) return pool.query(row.cluster(), r);
+             return p.latent() == 0 ? near(row.vec(), QUERY_NOISE) : draw(row.cluster());
+         }
+ 
+diff --git a/src/main/java/ai/humem/tiervec/GraphIndex.java b/src/main/java/ai/humem/tiervec/GraphIndex.java
+index 8a65b0b..be858e6 100644
+--- a/src/main/java/ai/humem/tiervec/GraphIndex.java
++++ b/src/main/java/ai/humem/tiervec/GraphIndex.java
+@@ -65,7 +65,11 @@ public final class GraphIndex implements VecIndex {
+         final int[][][] links = new int[CHUNK][][];
+         final int[] state = new int[CHUNK];
+         final int[] indeg = new int[CHUNK];
+-        Chunk(int dim, boolean sq8) {
++        /** research only (S22): the target of the outside entry of each layer-0 list, or -1; null when {@link GraphIndex#outsideDraws} is 0 */
++        final int[] outside;
++        Chunk(int dim, boolean sq8, boolean outsideSlot) {
++            outside = outsideSlot ? new int[CHUNK] : null;
++            if (outsideSlot) Arrays.fill(outside, -1);
+             vec = new float[CHUNK * dim];
+             codes = sq8 ? new byte[CHUNK * dim] : null;
+             qbase = sq8 ? new float[CHUNK] : null;
+@@ -126,6 +130,23 @@ public final class GraphIndex implements VecIndex {
+     private final ReentrantLock consolidateLock = new ReentrantLock();
+     private int[] pendingRemoved = EMPTY; // guarded by consolidateLock
+ 
++    /**
++     * Research only, screen S22 (issue #161). 0, the default, is off, and then every list is built as without it. Above 0, a layer-0 list may
++     * hold one entry more than its cap: the nearest of this many live nodes picked at random, taken by an insert and by a repair without the
++     * pruning rule. Neither the selection nor a forced link replaces it, and a repair replaces it once its target is deleted. It must be set
++     * before the first add. Only single-threaded use is tested.
++     */
++    int outsideDraws;
++    private final AtomicLong outsideSeq = new AtomicLong();
++
++    /**
++     * Research only, screen S23 (issue #161): what the layer-0 walk of the last search did, the nodes whose distance it computed, the nodes
++     * that it held as results when it ended, and whether its visit budget stopped it. A search that scans without a walk leaves them as
++     * they were. Only single-threaded use is meaningful.
++     */
++    int traceVisited, traceCollected;
++    boolean traceExhausted;
++
+     public GraphIndex(int dim, Metric metric, Params p) {
+         this.dim = dim; this.metric = metric; this.p = p; this.M = p.M(); this.maxDeg0 = 2 * p.M();
+         this.mode = metric == Metric.L2 ? L2 : metric == Metric.COSINE ? COS : DOT;
+@@ -159,7 +180,7 @@ public final class GraphIndex implements VecIndex {
+         synchronized (growLock) {
+             cs = chunks;
+             if (ci >= cs.length) { cs = Arrays.copyOf(cs, Math.max(cs.length * 2, ci + 1)); }
+-            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8()); }
++            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8(), outsideDraws > 0); }
+             chunks = cs;
+             return cs[ci];
+         }
+@@ -256,6 +277,7 @@ public final class GraphIndex implements VecIndex {
+             VH_INT.setRelease(c.state, off, INIT);
+             VH_INT.setRelease(c.indeg, off, 0);
+             writeNode(c, off, id, v);
++            if (c.outside != null) c.outside[off] = -1;
+             int level = levelFor();
+             int[][] ls = new int[level + 1][];
+             Arrays.fill(ls, EMPTY);
+@@ -340,7 +362,12 @@ public final class GraphIndex implements VecIndex {
+                 e = cu;
+             }
+         }
+-        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
++        int[] first = fwd[0];
++        if (outsideDraws > 0) {
++            int y = pickOutside(o, first, first.length);
++            if (y >= 0) { first = append(first, y); c.outside[off] = y; }
++        }
++        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, l == 0 ? first : fwd[l]);
+         Runnable hook = hookBeforeLive;
+         if (hook != null) hook.run();
+         VH_INT.setRelease(c.state, off, LIVE);
+@@ -400,14 +427,15 @@ public final class GraphIndex implements VecIndex {
+             if (ls == null || layer >= ls.length) return; // x was recycled under us: nothing to do
+             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, layer);
+             if (contains(cur, o)) return;
+-            if (cur.length < maxDeg) {
+-                int[] nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o;
+-                setList(cx, ox, layer, cur, nu);
++            int out = layer == 0 ? outsideOf(cx, ox) : -1; // outside the cap and the selection
++            int[] regular = out < 0 ? cur : without(cur, out);
++            if (regular.length < maxDeg) {
++                setList(cx, ox, layer, cur, append(cur, o));
+                 return;
+             }
+-            int n = 0; s.ensureSel(maxDeg + 2);
+-            for (int i = 0; i <= cur.length; i++) {
+-                int v = i < cur.length ? cur[i] : o;
++            int n = 0; s.ensureSel(regular.length + 2);
++            for (int i = 0; i <= regular.length; i++) {
++                int v = i < regular.length ? regular[i] : o;
+                 int st = stateOf(v);
+                 if (st >= REMOVED || st == INIT && v != o) continue;
+                 float d = distNodes(x, v);
+@@ -416,8 +444,12 @@ public final class GraphIndex implements VecIndex {
+                 s.cd[j] = d; s.cn[j] = v;
+             }
+             int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+-            if (layer == 0) protect(s, cur, n, m);
++            if (layer == 0) protect(s, regular, n, m);
+             int[] nu = Arrays.copyOf(s.sel, m);
++            if (out >= 0) {
++                if (stateOf(out) < REMOVED) nu = append(nu, out);
++                else cx.outside[ox] = -1;
++            }
+             setList(cx, ox, layer, cur, nu);
+         }
+     }
+@@ -443,11 +475,12 @@ public final class GraphIndex implements VecIndex {
+             if (ls == null) return;
+             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
+             if (contains(cur, o)) return;
++            int out = outsideOf(cx, ox);
+             int[] nu;
+-            if (cur.length < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
++            if (cur.length - (out < 0 ? 0 : 1) < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
+             else {
+                 int r = -1;
+-                for (int j = cur.length - 1; j >= 0; j--) if (indegOf(cur[j]) > 1) { r = j; break; }
++                for (int j = cur.length - 1; j >= 0; j--) if (cur[j] != out && indegOf(cur[j]) > 1) { r = j; break; }
+                 if (r >= 0) { nu = cur.clone(); nu[r] = o; }
+                 else { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
+             }
+@@ -455,6 +488,41 @@ public final class GraphIndex implements VecIndex {
+         }
+     }
+ 
++    // ---------------------------------------------------------------- research only: the outside slot (S22, issue #161)
++
++    private int outsideOf(Chunk c, int off) { return c.outside == null ? -1 : c.outside[off]; }
++
++    private static int[] append(int[] a, int v) { int[] b = Arrays.copyOf(a, a.length + 1); b[a.length] = v; return b; }
++
++    /** a copy of {@code a} without {@code v}, or {@code a} itself when it does not hold it */
++    private static int[] without(int[] a, int v) {
++        if (!contains(a, v)) return a;
++        int[] b = new int[a.length - 1]; int k = 0;
++        for (int x : a) if (x != v) b[k++] = x;
++        return b;
++    }
++
++    /**
++     * Of {@link #outsideDraws} distinct live nodes other than x, picked uniformly at random, the nearest to x that is not in
++     * {@code list[0, n)}; -1 when there is none.
++     */
++    private int pickOutside(int x, int[] list, int n) {
++        int hi = nextOrd.get();
++        int[] drawn = new int[outsideDraws]; int k = 0;
++        int best = -1; float bestD = 0;
++        for (int tries = 0; k < drawn.length && tries < 64 * drawn.length; tries++) {
++            long z = (p.seed() ^ 0x5851F42D4C957F2DL) + outsideSeq.getAndIncrement() * 0x9E3779B97F4A7C15L;
++            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L; z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL; z ^= z >>> 31;
++            int v = (int) Math.floorMod(z, (long) hi);
++            if (v == x || stateOf(v) != LIVE || contains(drawn, 0, k, v)) continue;
++            drawn[k++] = v;
++            if (contains(list, 0, n, v)) continue;
++            float d = distNodes(x, v);
++            if (best < 0 || d < bestD) { best = v; bestD = d; }
++        }
++        return best;
++    }
++
+     // ---------------------------------------------------------------- delete
+ 
+     private void tombstone(int o) {
+@@ -551,6 +619,7 @@ public final class GraphIndex implements VecIndex {
+             }
+             int budget = allow == null ? 0 : Math.max(50 * ef, nextOrd.get() / 20);
+             beam(s, cur, curD, ef, 0, allow, q8, budget);
++            traceVisited = s.visited; traceCollected = s.outCount; traceExhausted = s.exhausted; // research only (S23)
+             // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
+             if (allow != null && s.exhausted) return scanExact(s, k, allow);
+             Hit[] hits = collect(s, k, q8);
+@@ -672,6 +741,7 @@ public final class GraphIndex implements VecIndex {
+                 if (stateOf(c, off) != REMOVED) continue;
+                 for (int v : list(c, off, 0)) addIndeg(v, -1);
+                 VH_OUTER.setRelease(c.links, off, EMPTY_LINKS);
++                if (c.outside != null) c.outside[off] = -1;
+                 VH_INT.setRelease(c.state, off, FREE);
+             }
+             synchronized (freeLock) {
+@@ -699,11 +769,26 @@ public final class GraphIndex implements VecIndex {
+             boolean has = false;
+             for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) { has = true; break; }
+             if (!has) return;
++            boolean slot = layer == 0 && outsideDraws > 0;
++            int out = slot ? outsideOf(cx, ox) : -1;
++            int[] regular = out < 0 ? cur : without(cur, out);
++            boolean keep = out >= 0 && !bit(dead, out);
++            if (slot && !keep) {
++                boolean other = false;
++                for (int v : regular) if (bit(dead, v)) { other = true; break; }
++                if (!other) { // only the outside entry is deleted: the rest of the list stays as it is
++                    int y = pickOutside(x, regular, regular.length);
++                    cx.outside[ox] = y;
++                    setList(cx, ox, layer, cur, y < 0 ? regular : append(regular, y));
++                    return;
++                }
++            }
+             s.newGen(); s.visit(x);
++            if (keep) s.visit(out);
+             int n = 0; int cap = 0;
+-            for (int v : cur) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
++            for (int v : regular) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
+             s.ensureSel(cap + 2);
+-            for (int v : cur) {
++            for (int v : regular) {
+                 boolean dv = v < dead.length * 64 && bit(dead, v);
+                 if (!dv) { if (s.visit(v)) { s.cn[n] = v; n++; } continue; }
+                 for (int w : list(chunk(v), v & MASK, layer)) {
+@@ -723,7 +808,13 @@ public final class GraphIndex implements VecIndex {
+             int m;
+             if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
+             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+-            setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
++            int[] nu = Arrays.copyOf(s.sel, m);
++            if (slot) {
++                int y = keep ? out : pickOutside(x, nu, nu.length);
++                cx.outside[ox] = y;
++                if (y >= 0) nu = append(nu, y);
++            }
++            setList(cx, ox, layer, cur, nu);
+         }
+     }
+ 
+@@ -839,7 +930,7 @@ public final class GraphIndex implements VecIndex {
+         for (Chunk c : cs) {
+             if (c == null) continue;
+             b += 16L + (long) c.vec.length * 4 + (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0) + (long) CHUNK * 8
+-                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2;
++                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2 + (c.outside != null ? (long) CHUNK * 4 : 0);
+         }
+         for (int o = 0; o < hi; o++) {
+             Chunk c = chunk(o); int[][] ls = (int[][]) VH_OUTER.getAcquire(c.links, o & MASK);

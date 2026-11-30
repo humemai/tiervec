@@ -1002,8 +1002,8 @@ public final class TieredIndex implements VecIndex {
 
     /**
      * An estimate of the memory that a graph build over {@code rows} rows needs at its peak: the graph being built and its sealed copy, each
-     * with the vectors (and codes) and about 12 * M bytes of links per row, and 200 bytes per row around them. It is arithmetic and has not
-     * been compared with measurements (issue 13).
+     * with the vectors (and codes) and about 12 * M bytes of links per row, and 200 bytes per row around them. It is arithmetic; the measured
+     * peaks are in results/13 (issue 13).
      */
     long estimatedBuildBytes(long rows) {
         GraphIndex.Params g = cfg.graph();

@@ -1,0 +1,8 @@
+openjdk version "25.0.5.1" 2026-11-17 LTS
+OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)
+OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)
+4
+               total        used        free      shared  buff/cache   available
+Mem:     16759427072   915927040 15103959040    51740672  1094389760 15843500032
+Swap:     3221221376           0  3221221376
+7.0.0-1020-azure

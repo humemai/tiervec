@@ -17,10 +17,12 @@ Each run has a folder named by its id, and in it one folder for each artifact, w
 | `stats.tsv`, `cuts.tsv`, `rows.tsv.gz` | The [trace of lost rows](../../docs/SCREEN-IDEAS.md#which-operation-cuts-a-lost-row-off), one folder per seed: the figures of each checkpoint, the calls that cut rows off, and one line per lost row and checkpoint. |
 | `summary.md` | The tables of the run page. |
 | `mapped-rows-jdk*.txt`, `.md` | The [mapped-rows](../../docs/BENCHMARKS.md) run, which is not a screen. |
+| `before.txt`, `after.txt`, `peak-*.txt`, `cap-*.txt`, `env-*.txt`, `gc.tar.gz` | The heap runs of [#227](../227/README.md) and [#13](../13/README.md), which are not screens. The artifacts hold the GC logs as a folder `gc/`, which is packed here into `gc.tar.gz`. |
+| `*.c5.txt`, `*.c20.txt` | The compactor merges of [#249](../249/README.md), which are not a screen. The artifact `cm-pool` of the DBpedia run carries the input data between its jobs (1.5 GB) and is not kept. |
 
 The runbooks are not in the artifacts. The same seed on the same commit writes them again, and the result file holds their SHA-256.
 
-[`s3-570cfcc.patch`](s3-570cfcc.patch) is the one-line change of idea S3, whose commit is on no branch or pull request. [`s5-bd61d0c.patch`](s5-bd61d0c.patch) is the repair of low-degree rows of S5 and S17, with the arm setting `repair` that runs it; it is not part of the library.
+[`s3-570cfcc.patch`](s3-570cfcc.patch) is the one-line change of idea S3, whose commit is on no branch or pull request. [`s5-bd61d0c.patch`](s5-bd61d0c.patch) is the repair of low-degree rows of S5 and S17, with the arm setting `repair` that runs it; it is not part of the library. [`heap227-ef5bca6.patch`](heap227-ef5bca6.patch) and [`heap13-a4c4a3b.patch`](heap13-a4c4a3b.patch) are the measurement commits of the heap runs of #227 and #13, as `git format-patch` series on `6c1fa22` of main; no branch or pull request holds them.
 
 ## Add a run
 

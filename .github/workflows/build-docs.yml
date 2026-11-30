@@ -1,6 +1,6 @@
 # Builds the documentation site with `mkdocs build --strict`, so a link that points nowhere (a renamed page, a missing heading, a
-# file that moved) fails the pull request that did it. It also checks the vendored design system copy in docs/brand and that the
-# experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from main. Actions are
+# file that moved) fails the pull request that did it. It also checks the vendored design system copy in docs/brand, the index of
+# the cited runs in results/screen, and that the experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from main. Actions are
 # pinned to full commit SHAs (see lint-workflows.yml).
 name: Build docs
 
@@ -38,6 +38,11 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.4"
+
+      # Every run that a file of the repository cites has its result files in results/screen (or a stated reason), and index.md is up to
+      # date (results/screen/README.md). It reads the checkout only; --fetch, which asks GitHub, is not run here.
+      - name: Check the index of the cited runs
+        run: uv run --no-project --python 3.12 results/screen/index.py --check
 
       - name: Build docs
         run: uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict

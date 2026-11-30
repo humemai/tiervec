@@ -94,7 +94,15 @@ BELONGS = {
     "46320432031": "S22, the long churn (#161)",
     "46328889160": "S23, the outside slot on real embeddings (#161)",
     "46358308296": "S24, the arms of S2, S6, S9, and S17 on real embeddings (#161)",
+    "46319308456": "The heap of the task log, #227 (results/227); its peak artifacts are a first try of #13",
+    "46323025993": "The build estimate against measured peaks, #13 (results/13)",
+    "46360614950": "Compactor merges, the first run on synthetic data, #249 (results/249)",
+    "46386826498": "Compactor merges, the second run on the DBpedia pool, #249 (results/249)",
+    "46386831465": "Compactor merges, the second run on 1M synthetic rows, #249 (results/249)",
 }
+
+# artifacts that carry input data between the jobs of a run, not results: not kept here
+INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB"}
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
 NO_FILES = {
@@ -116,7 +124,9 @@ PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61
            "8320a1a03048367ee984f2b2c521c3be83ed0752": "s22-8320a1a.patch",
            "43958f08bf06189cec957f0bd4124cf444e6e913": "s22-43958f0.patch",
            "b41a8604fc61bbc6efd4b952481ec2f2e25ec8c4": "s23-b41a860.patch",
-           "9f86d8328dd621a6fd83741836961d8787d4cc62": "s24-9f86d83.patch"}
+           "9f86d8328dd621a6fd83741836961d8787d4cc62": "s24-9f86d83.patch",
+           "ef5bca6f3f673d7029638b5f3ce1fff9407fb972": "heap227-ef5bca6.patch",
+           "a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468": "heap13-a4c4a3b.patch"}
 
 
 def cited() -> dict:
@@ -170,6 +180,8 @@ def read_run(row: dict, problems: list) -> dict:
     """Seed, settings, and vector lanes from the result files of a run."""
     seeds, lanes, settings = [], [], []
     for artifact in row["artifacts"].split(","):
+        if artifact in INPUT_DATA:
+            continue
         folder = HERE / row["run"] / artifact
         files = sorted(folder.glob("result.txt")) or sorted(folder.glob("*.txt"))
         if not files:

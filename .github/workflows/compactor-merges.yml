@@ -44,6 +44,9 @@ on:
       jvector-777-sha:
         description: the commit of datastax/jvector#777 to build (its head on lvca/jvector)
         default: dff9ac52b0a8b0f17921c6b490facf1364a1c263
+      cells:
+        description: 'the jobs to run, a JSON list of {"churn": "20", "arm": "tier-insert", "jvector": "release"}; empty: all twelve'
+        default: ""
 
 permissions:
   contents: read
@@ -107,16 +110,11 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 6
+      # the humemai org shares 20 job slots: a research matrix takes at most 4 at a time
+      max-parallel: 4
       matrix:
-        churn: ["5", "20"]
-        arm: [tier-rebuild, tier-insert, jv-compact, jv-rebuild]
-        jvector: [release]
-        include:
-          - {churn: "5", arm: jv777-compact, jvector: pr777}
-          - {churn: "20", arm: jv777-compact, jvector: pr777}
-          - {churn: "5", arm: jv-compact, jvector: pr777}
-          - {churn: "20", arm: jv-compact, jvector: pr777}
+        # a run by hand can name its jobs (#283); otherwise all twelve: the four release arms at both churns and the two arms on #777
+        include: ${{ fromJSON(inputs.cells || '[{"churn":"5","arm":"tier-rebuild","jvector":"release"},{"churn":"5","arm":"tier-insert","jvector":"release"},{"churn":"5","arm":"jv-compact","jvector":"release"},{"churn":"5","arm":"jv-rebuild","jvector":"release"},{"churn":"20","arm":"tier-rebuild","jvector":"release"},{"churn":"20","arm":"tier-insert","jvector":"release"},{"churn":"20","arm":"jv-compact","jvector":"release"},{"churn":"20","arm":"jv-rebuild","jvector":"release"},{"churn":"5","arm":"jv777-compact","jvector":"pr777"},{"churn":"20","arm":"jv777-compact","jvector":"pr777"},{"churn":"5","arm":"jv-compact","jvector":"pr777"},{"churn":"20","arm":"jv-compact","jvector":"pr777"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,6 +192,13 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             arm "target/cm/out/$name.txt"
             grep -q '^DATA .* source=synthetic$' "target/cm/out/$name.txt"
+            case "$ARM" in
+              tier-*)
+                # the in-degree counters of #283: one INDEG and one SELFHIST line per generation that added rows, at every checkpoint
+                test "$(grep -c '^INDEG g=[0-9]* from=[0-9]* rows=[0-9]* mean=[0-9.]* hist=' "target/cm/out/$name.txt")" -eq "$(( (GENERATIONS + 1) * (GENERATIONS + 2) / 2 ))"
+                test "$(grep -c '^SELFHIST g=' "target/cm/out/$name.txt")" -eq "$(( (GENERATIONS + 1) * (GENERATIONS + 2) / 2 ))"
+                ;;
+            esac
             arm "target/cm/out/$name.pool.txt" --data target/cm/pool --self-queries 1000
             grep -q '^DATA .* dim=768 .* source=pool poolCount=' "target/cm/out/$name.pool.txt"
             test "$(grep -c '^GEN .* selfQueries=1000 ' "target/cm/out/$name.pool.txt")" -eq "$((GENERATIONS + 1))"

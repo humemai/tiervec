@@ -103,6 +103,8 @@ BELONGS = {
     "46386826498": "Compactor merges, the second run on the DBpedia pool, #249 (results/249)",
     "46386831465": "Compactor merges, the second run on 1M synthetic rows, #249 (results/249)",
     "46384064542": "S26, the size-threshold screen, p200 and p2000 (#275, results/275)",
+    "46464437879": "In-degree of INSERT and REBUILD merges, 1,000,000 generated rows, #283 (results/283)",
+    "46464443894": "In-degree of INSERT and REBUILD merges, the DBpedia pool, #283 (results/283)",
     "46404204516": "S26, the size-threshold screen, a10k (#275, results/275)",
     "46472852467": "S27, the seal-insert screen, generated data (#297, results/297)",
     "46472857732": "S27, the seal-insert screen, the real pool (#297, results/297)",

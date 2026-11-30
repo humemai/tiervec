@@ -1,0 +1,131 @@
+# #283: in-degree of INSERT and REBUILD merges, and the rows a self search at ef 10 loses
+# made by results/283/report.py; buckets [(0, 2), (3, 4), (5, 8), (9, 16), (17, 24), (25, 32)] and 33 up; late = checkpoints 6 to 10
+
+## dbpedia-100k
+
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        43  0.00026     24.72          0  0.00000           0.00         100000  0.00026         24.72      0.79350     0.88280     0.97880           378.3  -
+1        53  0.00033     28.63      20000  0.00115          15.25          80000  0.00013         31.98      0.79400     0.89150     0.97810           404.8  143186290
+2        47  0.00028     28.68      36039  0.00061          18.53          63961  0.00009         34.40      0.80840     0.88930     0.97920           404.9  179418040
+3        60  0.00042     28.65      48839  0.00078          20.98          51161  0.00008         35.96      0.79890     0.89440     0.98240           403.0  179039744
+4        77  0.00054     28.62      59186  0.00084          22.87          40814  0.00010         36.97      0.80160     0.89250     0.98430           404.5  177945430
+5        75  0.00051     28.61      67399  0.00071          24.25          32601  0.00009         37.63      0.79660     0.89490     0.98190           406.3  177384482
+6        62  0.00076     28.61      73864  0.00096          25.26          26136  0.00019         38.05      0.80670     0.89860     0.98150           399.1  176814386
+7        81  0.00052     28.60      79017  0.00061          26.03          20983  0.00019         38.29      0.79760     0.88680     0.97800           399.7  176082891
+8        81  0.00055     28.59      83340  0.00061          26.63          16660  0.00024         38.36      0.79680     0.89170     0.98110           403.2  175708368
+9        78  0.00059     28.59      86658  0.00066          27.07          13342  0.00015         38.44      0.79340     0.88760     0.98050           396.3  175741556
+10       86  0.00058     28.59      89343  0.00064          27.42          10657  0.00009         38.38      0.80020     0.89210     0.98260           397.2  175122357
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        53  0.00027     24.73          0  0.00000           0.00         100000  0.00027         24.73      0.79860     0.88790     0.97890           378.8  -
+1        56  0.00014     24.72      20000  0.00035          17.85          80000  0.00009         26.44      0.78260     0.87990     0.97970           383.1  402815007
+2        49  0.00013     24.74      36039  0.00019          20.66          63961  0.00009         27.03      0.79030     0.88470     0.97810           382.7  402759752
+3        82  0.00016     24.74      48839  0.00012          24.09          51161  0.00020         25.35      0.78150     0.89080     0.98310           379.4  403572219
+4        56  0.00018     24.73      59186  0.00022          23.40          40814  0.00012         26.65      0.78910     0.88890     0.98160           379.2  402954905
+5        68  0.00017     24.74      67399  0.00024          22.64          32601  0.00003         29.07      0.78560     0.89100     0.98130           378.6  402948191
+6        60  0.00017     24.72      73864  0.00022          22.61          26136  0.00004         30.67      0.79370     0.89210     0.98420           380.9  403032892
+7        73  0.00016     24.72      79017  0.00020          22.82          20983  0.00000         31.86      0.78410     0.88360     0.98010           377.9  402788057
+8        54  0.00019     24.73      83340  0.00023          22.91          16660  0.00000         33.80      0.78530     0.88620     0.98320           381.1  403093554
+9        54  0.00018     24.72      86658  0.00021          23.18          13342  0.00000         34.69      0.78730     0.88870     0.97960           376.7  403815472
+10       54  0.00013     24.73      89343  0.00015          23.41          10657  0.00000         35.76      0.79210     0.88920     0.98340           382.0  403596962
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-insert.c20.txt  late selfLost=388 (SELFLOST lines 388)
+  in-degree 0-2: sampled=5 lost=0 rate=0.00000
+  in-degree 3-4: sampled=29 lost=1 rate=0.03448
+  in-degree 5-8: sampled=514 lost=15 rate=0.02918
+  in-degree 9-16: sampled=10252 lost=112 rate=0.01092
+  in-degree 17-24: sampled=11916 lost=119 rate=0.00999
+  in-degree 25-32: sampled=10290 lost=71 rate=0.00690
+  in-degree 33-up: sampled=16994 lost=70 rate=0.00412
+  lost rows added by a merge (from >= 1): 326 of 388; level 0: 373; found at ef 20: 310; at ef 100: 387
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-rebuild.c20.txt  late selfLost=295 (SELFLOST lines 295)
+  in-degree 0-2: sampled=0 lost=0 rate=nan
+  in-degree 3-4: sampled=9 lost=0 rate=0.00000
+  in-degree 5-8: sampled=247 lost=3 rate=0.01215
+  in-degree 9-16: sampled=9462 lost=98 rate=0.01036
+  in-degree 17-24: sampled=19958 lost=130 rate=0.00651
+  in-degree 25-32: sampled=10549 lost=37 rate=0.00351
+  in-degree 33-up: sampled=9775 lost=27 rate=0.00276
+  lost rows added by a merge (from >= 1): 251 of 295; level 0: 282; found at ef 20: 245; at ef 100: 295
+  self-searched rows added by a merge: 41260 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 388, REBUILD lost 295, excess 93
+  expected INSERT lost at REBUILD's in-degree shares: 423.3 (REBUILD sampled 50000); bar: at most 341.5: fails
+  INSERT lost rate, in-degree <= 4: 0.02941 (1/34); above 4: 0.00775 (387/49966); ratio 3.80; bar 3: holds
+
+## synthetic-1m
+
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        85  0.00944     20.81          0  0.00000           0.00        1000000  0.00944         20.81      0.82920     0.93390     0.99460           368.5  -
+1        80  0.01101     26.82     200000  0.02449          12.88         800000  0.00764         30.31      0.85870     0.94860     0.99730           405.9  915682244
+2       110  0.01523     26.87     360004  0.02658          16.53         639996  0.00884         32.69      0.85670     0.94450     0.99460           403.8  1238641601
+3       148  0.01817     26.59     487796  0.02689          19.14         512204  0.00986         33.69      0.84270     0.93160     0.99380           401.9  1244258473
+4       133  0.02019     26.43     590244  0.02684          21.01         409756  0.01060         34.25      0.84120     0.93780     0.99590           401.0  1235928321
+5       142  0.02142     26.36     671843  0.02638          22.33         328157  0.01127         34.60      0.83780     0.93050     0.99350           404.4  1229944831
+6       157  0.02211     26.33     737532  0.02568          23.31         262468  0.01209         34.81      0.84660     0.93720     0.99530           404.6  1227605693
+7       160  0.02258     26.31     789877  0.02514          24.01         210123  0.01296         34.96      0.83180     0.92970     0.98920           409.1  1225527952
+8       135  0.02311     26.31     832088  0.02509          24.55         167912  0.01333         34.99      0.83680     0.93380     0.99260           404.9  1225347829
+9       145  0.02335     26.31     865849  0.02479          24.96         134151  0.01406         35.04      0.83270     0.93020     0.99030           400.4  1223914359
+10      169  0.02358     26.31     892741  0.02467          25.25         107259  0.01444         35.07      0.83450     0.92990     0.99140           401.7  1223553006
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        85  0.00948     20.81          0  0.00000           0.00        1000000  0.00948         20.81      0.82260     0.92910     0.99260           369.5  -
+1        89  0.00945     20.81     200000  0.01421          14.89         800000  0.00826         22.29      0.83440     0.93920     0.99820           369.8  2154421924
+2        97  0.00962     20.82     360004  0.01161          17.57         639996  0.00850         22.64      0.83500     0.94110     0.99640           366.1  2153274168
+3        95  0.00961     20.81     487796  0.00971          20.49         512204  0.00951         21.13      0.81610     0.93140     0.99110           365.6  2157033419
+4        96  0.00945     20.81     590244  0.01049          19.66         409756  0.00797         22.46      0.83360     0.93760     0.99510           367.2  2154097778
+5        85  0.00943     20.81     671843  0.01079          19.18         328157  0.00663         24.15      0.83230     0.93760     0.99820           369.5  2155742104
+6        96  0.00952     20.81     737532  0.01087          19.08         262468  0.00574         25.68      0.84120     0.93990     0.99580           369.4  2157574069
+7        79  0.00973     20.81     789877  0.01088          19.13         210123  0.00539         27.11      0.82480     0.93470     0.99330           367.9  2154360624
+8        76  0.00971     20.82     832088  0.01073          19.29         167912  0.00462         28.38      0.83030     0.93330     0.99780           369.6  2154817342
+9        88  0.00969     20.81     865849  0.01052          19.49         134151  0.00435         29.34      0.82860     0.93640     0.99710           365.8  2155727726
+10       77  0.00960     20.80     892741  0.01033          19.66         107259  0.00356         30.31      0.83730     0.93560     0.99890           369.6  2154462657
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-insert.c20.txt  late selfLost=766 (SELFLOST lines 766)
+  in-degree 0-2: sampled=285 lost=91 rate=0.31930
+  in-degree 3-4: sampled=857 lost=114 rate=0.13302
+  in-degree 5-8: sampled=4115 lost=185 rate=0.04496
+  in-degree 9-16: sampled=13878 lost=192 rate=0.01383
+  in-degree 17-24: sampled=9811 lost=103 rate=0.01050
+  in-degree 25-32: sampled=6366 lost=35 rate=0.00550
+  in-degree 33-up: sampled=14688 lost=46 rate=0.00313
+  lost rows added by a merge (from >= 1): 623 of 766; level 0: 732; found at ef 20: 235; at ef 100: 512
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-rebuild.c20.txt  late selfLost=416 (SELFLOST lines 416)
+  in-degree 0-2: sampled=108 lost=32 rate=0.29630
+  in-degree 3-4: sampled=387 lost=55 rate=0.14212
+  in-degree 5-8: sampled=2848 lost=94 rate=0.03301
+  in-degree 9-16: sampled=15533 lost=138 rate=0.00888
+  in-degree 17-24: sampled=16461 lost=67 rate=0.00407
+  in-degree 25-32: sampled=8412 lost=18 rate=0.00214
+  in-degree 33-up: sampled=6251 lost=12 rate=0.00192
+  lost rows added by a merge (from >= 1): 339 of 416; level 0: 402; found at ef 20: 115; at ef 100: 289
+  self-searched rows added by a merge: 41252 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 766, REBUILD lost 416, excess 350
+  expected INSERT lost at REBUILD's in-degree shares: 667.5 (REBUILD sampled 50000); bar: at most 591.0: fails
+  INSERT lost rate, in-degree <= 4: 0.17951 (205/1142); above 4: 0.01148 (561/48858); ratio 15.63; bar 3: holds
+

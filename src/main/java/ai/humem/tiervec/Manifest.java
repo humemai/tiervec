@@ -366,6 +366,16 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
      * not counted, and a later call tries again.
      */
     public static int gc(Path dir, Manifest live) throws IOException {
+        return gc(dir, live, false);
+    }
+
+    /**
+     * {@link #gc(Path, Manifest)} for the caller of a {@link #publish} of {@code live} that has returned, with {@code published} true. That
+     * publish flushed the directory after its rename (step 7), so the rename and every file and name of {@code live} are durable already, and
+     * every delete here comes after that flush: the flush before the first delete is skipped (#226). The deletes touch only files that
+     * {@code live} does not name, so no order among them, or against a later change, can take anything from {@code live}.
+     */
+    static int gc(Path dir, Manifest live, boolean published) throws IOException {
         Set<String> keep = new HashSet<>();
         keep.add(manifestName(live.generation()));
         keep.add(tombName(live.tombGeneration()));
@@ -377,7 +387,7 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
                 String name = p.getFileName().toString();
                 if (keep.contains(name) || !(GEN_FILE.matcher(name).matches() || SEG_FILE.matcher(name).matches())) continue;
                 if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) continue;
-                if (deleted == 0) flushDir(dir);
+                if (deleted == 0 && !published) flushDir(dir);
                 try {
                     if (Files.deleteIfExists(p)) deleted++;
                 } catch (FileSystemException e) {

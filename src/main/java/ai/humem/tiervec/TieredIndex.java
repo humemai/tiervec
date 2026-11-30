@@ -2243,7 +2243,7 @@ public final class TieredIndex implements VecIndex {
             persistedManifest = done;
             persistedBytes = done.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR); // what the publish wrote
             persistedFlushed = true; // the publish flushed every file it named and the directory
-            Manifest.gc(dir, done);
+            Manifest.gc(dir, done, true); // the publish flushed the directory after its rename (#226)
             kept = keep(claim);
         } finally {
             claim.leave();

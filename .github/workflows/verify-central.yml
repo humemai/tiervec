@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Maven Central answers bursts of downloads with 429 (Too Many Requests). Maven 3.9.15 (resolver 1.9.27) tries 3 more times over 30 s by
+  # default, which was not enough (issue #281); with these settings it tries 6 more times, waiting 15, 30, ... 90 s (315 s in all).
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+
 jobs:
   verify:
     name: verify on Central

@@ -4,6 +4,8 @@ Every idea for the index is listed here before its first run, with its source, w
 
 The ideas are tested in two stages ([plan on #159](https://github.com/humemai/tiervec/issues/159#issuecomment-7222822816)): many quick rounds on the [screen](AGENT-MEMORY-BENCHMARK.md#the-screen), at small sizes, and then a confirmation at larger sizes only for the ideas that pass, under rules written before that run. A screen has no timing, and its sizes and data are small and generated, so no default changes on a screen result alone.
 
+Since 2026-12-01 ([decision on #270](https://github.com/humemai/tiervec/issues/270#issuecomment-7284245156)), every screen also runs on one real-data pool, to start with the DBpedia pool of [S23](#the-outside-slot-on-real-embeddings), and reports the share of graph edges between clusters next to its verdict. The verdicts of S1 to S18 and S22 rest on generated data only and stay as recorded, as generated-data verdicts, and a library change that rested on one of them is checked again on the pool when it is next touched.
+
 The links to runs on this page lead to GitHub Actions, which deletes the files of a run after 90 days. The result files of the cited runs are kept in [results/screen/](../results/screen/README.md), one folder per run, with an [index](../results/screen/index.md) of what each run belongs to and which commit it ran on.
 
 ## The data of the screen

@@ -1,0 +1,599 @@
+From a218e75c9cf76a768385db6b097edffaba876c93 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 07:42:31 +0900
+Subject: [PATCH 1/3] Index: grow the task log with the tasks instead of
+ reserving 96 KiB per tier (#227)
+
+Every tier allocated four arrays of 4,096 slots for the task log in its
+constructor, about 96 KiB that bytesHeld() did not count. The arrays now
+start empty and double as seals and merges finish, up to the same cap, and
+bytesHeld() counts them. Stats is unchanged.
+---
+ CHANGELOG.md                                  |  1 +
+ .../java/ai/humem/tiervec/TieredIndex.java    | 17 +++++--
+ .../java/ai/humem/tiervec/TaskLogTest.java    | 49 +++++++++++++++++++
+ 3 files changed, 62 insertions(+), 5 deletions(-)
+ create mode 100644 src/test/java/ai/humem/tiervec/TaskLogTest.java
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9a10e40..91c6fc2 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -43,6 +43,7 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
+ - `TieredIndex.open` flushes the directory before it deletes the files of an older generation. Before, after a process was killed between the rename of a manifest and the flush that follows it, the next open removed the previous generation while the rename was still unflushed, so a power cut at that point could leave no generation at all ([#125](https://github.com/humemai/tiervec/issues/125)).
+ - `checkpoint` flushes the name of a directory that it creates into its parent. Before, a power cut after the first `checkpoint` into a new directory had returned could lose the whole directory ([#126](https://github.com/humemai/tiervec/issues/126)).
+ - A search of a `GraphIndex` or a `SealedGraph` that runs beside a `delete` no longer returns fewer than `k` hits while `k` or more rows qualify. Before, a row that was deleted after the search had picked it was dropped from the result and not replaced ([issue #230](https://github.com/humemai/tiervec/issues/230)).
++- A tier no longer reserves 96 KiB of heap for its task log when it is made: the log grows with the seals and merges that finish, still up to 4,096 slots. `bytesHeld` now counts it, so a host that compares `bytesHeld` with a memory budget sees up to 96 KiB more for a tier whose log is full ([issue #227](https://github.com/humemai/tiervec/issues/227)).
+ 
+ ## 0.1.1 - 2026-11-13
+ 
+diff --git a/src/main/java/ai/humem/tiervec/TieredIndex.java b/src/main/java/ai/humem/tiervec/TieredIndex.java
+index 77ea121..a47ba4f 100644
+--- a/src/main/java/ai/humem/tiervec/TieredIndex.java
++++ b/src/main/java/ai/humem/tiervec/TieredIndex.java
+@@ -660,10 +660,10 @@ public final class TieredIndex implements VecIndex {
+     // task log: the seal and merge intervals as System.nanoTime() stamps, so a benchmark can compare them with its own timestamps. doSeal and doMerge always run
+     // under the work lock (the worker loop, sealNow, mergeNow), so there is one writer; stats() reads the slots below taskCount, which is written after the slot (volatile).
+     private static final int TASK_LOG_CAP = 4096;
+-    private final int[] taskKind = new int[TASK_LOG_CAP];
+-    private final int[] taskRows = new int[TASK_LOG_CAP];
+-    private final long[] taskStart = new long[TASK_LOG_CAP];
+-    private final long[] taskEnd = new long[TASK_LOG_CAP];
++    // the arrays start empty and double as tasks finish, so a tier pays for the slots that it uses (issue #227); a reader takes taskCount first, and the arrays it reads
++    // after that are at least that long
++    private volatile int[] taskKind = new int[0], taskRows = new int[0];
++    private volatile long[] taskStart = new long[0], taskEnd = new long[0];
+     private volatile int taskCount;
+     private final AtomicLong taskDropped = new AtomicLong();
+     /** seal builds are throttled to this many inserts per second (0 = unthrottled); a benchmark knob set by setSealRatePerSec, not a Config component */
+@@ -676,6 +676,13 @@ public final class TieredIndex implements VecIndex {
+             taskDropped.incrementAndGet();
+             return;
+         }
++        if (i == taskKind.length) {
++            int slots = Math.min(TASK_LOG_CAP, Math.max(8, 2 * i));
++            taskKind = Arrays.copyOf(taskKind, slots);
++            taskRows = Arrays.copyOf(taskRows, slots);
++            taskStart = Arrays.copyOf(taskStart, slots);
++            taskEnd = Arrays.copyOf(taskEnd, slots);
++        }
+         taskKind[i] = kind;
+         taskStart[i] = startNs;
+         taskEnd[i] = endNs;
+@@ -2471,7 +2478,7 @@ public final class TieredIndex implements VecIndex {
+     @Override
+     public long bytesHeld() {
+         View v = view;
+-        long b = 512;
++        long b = 512 + 4 * 16 + (4L + 4 + 8 + 8) * taskKind.length; // the object and its task log
+         b += tailBytes(v.active);
+         if (v.frozen != null) b += tailBytes(v.frozen);
+         for (Segment s : v.segs) b += s.bytes();
+diff --git a/src/test/java/ai/humem/tiervec/TaskLogTest.java b/src/test/java/ai/humem/tiervec/TaskLogTest.java
+new file mode 100644
+index 0000000..dc51109
+--- /dev/null
++++ b/src/test/java/ai/humem/tiervec/TaskLogTest.java
+@@ -0,0 +1,49 @@
++package ai.humem.tiervec;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import org.junit.jupiter.api.Test;
++
++/**
++ * The task log of a tier (the arrays of {@link TieredIndex.Stats}) starts empty, grows with the tasks that finish, and stops at 4096 slots
++ * (issue #227). {@code bytesHeld} counts what it holds.
++ */
++class TaskLogTest {
++    private static final int DIM = 2, CAP = 4096, SLOT_BYTES = 4 + 4 + 8 + 8;
++
++    @Test
++    void theLogGrowsWithTheTasksUpToItsCapAndItsBytesAreCounted() {
++        TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(1_000_000, 0).withMaxSegments(10_000);
++        try (TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg)) {
++            assertEquals(0, t.stats().taskKinds().length);
++            long empty = t.bytesHeld();
++            t.add(0, new float[] {0, 0});
++            long oneRow = t.bytesHeld();
++            t.sealNow();
++            assertEquals(1, t.stats().taskKinds().length);
++            assertTrue(oneRow > empty);
++            for (int i = 1; i < CAP + 3; i++) {
++                t.add(i, new float[] {i, 1});
++                t.sealNow();
++            }
++            TieredIndex.Stats s = t.stats();
++            assertEquals(CAP, s.taskKinds().length);
++            assertEquals(CAP, s.taskStartNs().length);
++            assertEquals(CAP, s.taskEndNs().length);
++            assertEquals(CAP, s.taskRows().length);
++            assertEquals(3, s.taskDropped());
++            for (int i = 0; i < CAP; i++) { // every slot survived the growth of the arrays
++                assertEquals(1, s.taskKinds()[i], "kind of slot " + i);
++                assertEquals(1, s.taskRows()[i], "rows of slot " + i);
++                assertTrue(s.taskEndNs()[i] - s.taskStartNs()[i] >= 0, "interval of slot " + i);
++                if (i > 0) assertTrue(s.taskStartNs()[i] - s.taskEndNs()[i - 1] >= 0, "order of slot " + i);
++            }
++            long segments = t.bytesHeld();
++            t.mergeNow(); // dropped from the full log; the segments become one
++            assertEquals(4, t.stats().taskDropped());
++            assertTrue(t.bytesHeld() < segments);
++            assertTrue(t.bytesHeld() >= empty + (long) CAP * SLOT_BYTES, "a full log is counted: " + t.bytesHeld());
++        }
++    }
++}
+-- 
+2.53.0
+
+
+From ef5bca6f3f673d7029638b5f3ce1fff9407fb972 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 07:42:45 +0900
+Subject: [PATCH 2/3] Throwaway: heap measurements for #227 and #13 on CI
+
+---
+ .github/workflows/tv227-measure.yml           |  56 ++++++
+ .../harness/ai/humem/tiervec/BuildPeak.java   | 160 ++++++++++++++++++
+ results/13/run.sh                             |  36 ++++
+ .../harness/ai/humem/tiervec/TierHeap.java    |  74 ++++++++
+ results/227/run.sh                            |  24 +++
+ 5 files changed, 350 insertions(+)
+ create mode 100644 .github/workflows/tv227-measure.yml
+ create mode 100644 results/13/harness/ai/humem/tiervec/BuildPeak.java
+ create mode 100755 results/13/run.sh
+ create mode 100644 results/227/harness/ai/humem/tiervec/TierHeap.java
+ create mode 100755 results/227/run.sh
+
+diff --git a/.github/workflows/tv227-measure.yml b/.github/workflows/tv227-measure.yml
+new file mode 100644
+index 0000000..7cd6793
+--- /dev/null
++++ b/.github/workflows/tv227-measure.yml
+@@ -0,0 +1,56 @@
++# Throwaway, on the branch tv227-measure only: the heap measurements of issues #227 and #13. Not timed. Never merged.
++name: tv227 measure
++on:
++  push:
++    branches: [tv227-measure]
++permissions:
++  contents: read
++jobs:
++  peak:
++    name: peak ${{ matrix.kind }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    strategy:
++      fail-fast: false
++      matrix:
++        kind: [seal, merge, rebuild, rebuild-held]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Compile and measure
++        run: |
++          javac -d "$RUNNER_TEMP/classes" --add-modules jdk.incubator.vector $(find src/main/java -name '*.java')
++          results/13/run.sh "$RUNNER_TEMP/classes" "$RUNNER_TEMP/out" "${{ matrix.kind }}"
++          { java -version 2>&1; nproc; free -b; uname -r; } > "$RUNNER_TEMP/out/env-${{ matrix.kind }}.txt"
++      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        if: always()
++        with:
++          name: peak-${{ matrix.kind }}
++          path: ${{ runner.temp }}/out
++  heap227:
++    name: heap per tier
++    runs-on: ubuntu-latest
++    timeout-minutes: 45
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          fetch-depth: 0
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Compile both sides and measure
++        run: |
++          javac -d "$RUNNER_TEMP/after" --add-modules jdk.incubator.vector $(find src/main/java -name '*.java')
++          git worktree add "$RUNNER_TEMP/main" origin/main
++          javac -d "$RUNNER_TEMP/before" --add-modules jdk.incubator.vector $(find "$RUNNER_TEMP/main/src/main/java" -name '*.java')
++          results/227/run.sh "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" "$RUNNER_TEMP/out"
++          { java -version 2>&1; nproc; free -b; uname -r; git rev-parse origin/main HEAD; } > "$RUNNER_TEMP/out/env.txt"
++      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        if: always()
++        with:
++          name: heap227
++          path: ${{ runner.temp }}/out
+diff --git a/results/13/harness/ai/humem/tiervec/BuildPeak.java b/results/13/harness/ai/humem/tiervec/BuildPeak.java
+new file mode 100644
+index 0000000..0d78b74
+--- /dev/null
++++ b/results/13/harness/ai/humem/tiervec/BuildPeak.java
+@@ -0,0 +1,160 @@
++package ai.humem.tiervec;
++
++import com.sun.management.GarbageCollectorMXBean;
++import java.lang.management.ManagementFactory;
++import java.lang.management.MemoryPoolMXBean;
++import java.lang.management.MemoryType;
++import java.lang.management.MemoryUsage;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.Iterator;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.SplittableRandom;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * tiervec#13: the heap that one build needs at its peak against the estimate that the tier gives HostEnv.acquireBuild. Not timed.
++ *
++ * <p>Args: KIND ROWS DIM SQ8 MODE. KIND: seal (the tail of ROWS rows becomes a segment), merge (four segments of ROWS/4 rows become one),
++ * rebuild (rebuildFrom over records that the source makes one by one), rebuild-held (the same over vectors that the host holds before).
++ * MODE sample: a second thread asks for a full collection again and again while the build runs; the peak is the largest heap in use right
++ * after one of those collections, so it holds live objects only and can miss a phase that is shorter than the gap between two. MODE run: the
++ * build alone, for a run under a heap cap. All vectors are normal floats from a seeded generator; M 16, efConstruction 200, 4 build threads,
++ * no rate limit.
++ */
++public final class BuildPeak {
++    static final Set<String> HEAP_POOLS = new HashSet<>();
++    static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getPlatformMXBeans(GarbageCollectorMXBean.class);
++
++    public static void main(String[] args) throws Exception {
++        String kind = args[0];
++        int rows = Integer.parseInt(args[1]), dim = Integer.parseInt(args[2]);
++        boolean sq8 = args[3].equals("1"), sample = args[4].equals("sample");
++        for (MemoryPoolMXBean p : ManagementFactory.getMemoryPoolMXBeans()) if (p.getType() == MemoryType.HEAP) HEAP_POOLS.add(p.getName());
++        ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
++            Thread t = new Thread(r);
++            t.setDaemon(true);
++            return t;
++        });
++        HostEnv env = new HostEnv() {
++            public java.util.concurrent.Executor executor() { return pool; }
++            public Permit acquireBuild(BuildKind k, long bytes) { return () -> {}; }
++        };
++        GraphIndex.Params graph = GraphIndex.Params.defaults().withSq8(sq8);
++        // no seal or merge starts on its own: a tail limit that is never reached, no seal by age, room for many segments
++        TieredIndex.Config cfg = new TieredIndex.Config(1 << 26, 0L, 0, 64, 4, 0.3, 0, 4, Quant.NONE, graph, 4, false, 0.0);
++        build("seal", 3000, dim, cfg, env).run(); // loads the classes of every path, so that the baseline holds them
++        build("merge", 3000, dim, cfg, env).run();
++        build("rebuild", 3000, dim, cfg, env).run();
++        Job job = build(kind, rows, dim, cfg, env);
++        long estimate = job.tier.estimatedBuildBytes(rows);
++        long held = job.tier.bytesHeld();
++        if (!sample) {
++            job.run();
++            System.out.printf("RUN kind=%s rows=%d dim=%d sq8=%d estimate=%d ok%n", kind, rows, dim, sq8 ? 1 : 0, estimate);
++            return;
++        }
++        long base = fullCollections(3);
++        long[] peak = {base};
++        int[] samples = {0};
++        boolean[] done = {false};
++        long pause = rows <= 20_000 ? 1 : 5;
++        Thread sampler = new Thread(() -> {
++            while (!isDone(done)) {
++                System.gc();
++                peak[0] = Math.max(peak[0], usedAfterLastGc());
++                samples[0]++;
++                try {
++                    Thread.sleep(pause);
++                } catch (InterruptedException e) {
++                    return;
++                }
++            }
++        });
++        sampler.start();
++        Thread.sleep(20);
++        job.run();
++        synchronized (done) { done[0] = true; }
++        sampler.join();
++        long after = fullCollections(3);
++        peak[0] = Math.max(peak[0], after);
++        System.out.printf("PEAK kind=%s rows=%d dim=%d sq8=%d estimate=%d base=%d peak=%d after=%d samples=%d heldBefore=%d heldAfter=%d%n",
++                kind, rows, dim, sq8 ? 1 : 0, estimate, base, peak[0], after, samples[0], held, job.tier.bytesHeld());
++    }
++
++    static boolean isDone(boolean[] done) {
++        synchronized (done) { return done[0]; }
++    }
++
++    record Job(TieredIndex tier, Runnable work) {
++        void run() { work.run(); }
++    }
++
++    static Job build(String kind, int rows, int dim, TieredIndex.Config cfg, HostEnv env) {
++        TieredIndex t = new TieredIndex(dim, Metric.COSINE, cfg, env);
++        SplittableRandom r = new SplittableRandom(rows * 31L + dim);
++        switch (kind) {
++            case "seal" -> {
++                for (int i = 0; i < rows; i++) t.add(i, vector(dim, r));
++                return new Job(t, t::sealNow);
++            }
++            case "merge" -> {
++                int at = 0;
++                for (int s = 0; s < 4; s++) {
++                    for (int end = (int) ((long) rows * (s + 1) / 4); at < end; at++) t.add(at, vector(dim, r));
++                    t.sealNow();
++                }
++                if (t.segmentSizes().length != 4) throw new IllegalStateException("segments " + t.segmentSizes().length);
++                return new Job(t, () -> {
++                    t.mergeNow();
++                    if (t.segmentSizes().length != 1 || t.segmentSizes()[0] != rows) throw new IllegalStateException("merge");
++                });
++            }
++            case "rebuild" -> {
++                Iterable<TieredIndex.IdVector> src = () -> new Iterator<>() {
++                    int i;
++                    public boolean hasNext() { return i < rows; }
++                    public TieredIndex.IdVector next() { return new TieredIndex.IdVector(i++, vector(dim, r)); }
++                };
++                return new Job(t, () -> t.rebuildFrom(src));
++            }
++            case "rebuild-held" -> {
++                List<TieredIndex.IdVector> src = new ArrayList<>(rows);
++                for (int i = 0; i < rows; i++) src.add(new TieredIndex.IdVector(i, vector(dim, r)));
++                return new Job(t, () -> t.rebuildFrom(src));
++            }
++            default -> throw new IllegalArgumentException(kind);
++        }
++    }
++
++    static float[] vector(int dim, SplittableRandom r) {
++        float[] v = new float[dim];
++        for (int d = 0; d < dim; d++) v[d] = (float) r.nextGaussian();
++        return v;
++    }
++
++    static long fullCollections(int n) throws InterruptedException {
++        for (int i = 0; i < n; i++) {
++            System.gc();
++            Thread.sleep(30);
++        }
++        return usedAfterLastGc();
++    }
++
++    /** the heap in use right after the latest collection of any collector */
++    static long usedAfterLastGc() {
++        long end = -1, used = 0;
++        for (GarbageCollectorMXBean c : COLLECTORS) {
++            var info = c.getLastGcInfo();
++            if (info == null || info.getEndTime() < end) continue;
++            end = info.getEndTime();
++            used = 0;
++            for (Map.Entry<String, MemoryUsage> e : info.getMemoryUsageAfterGc().entrySet())
++                if (HEAP_POOLS.contains(e.getKey())) used += e.getValue().getUsed();
++        }
++        return used;
++    }
++}
+diff --git a/results/13/run.sh b/results/13/run.sh
+new file mode 100755
+index 0000000..5eec6e9
+--- /dev/null
++++ b/results/13/run.sh
+@@ -0,0 +1,36 @@
++#!/usr/bin/env bash
++# tiervec#13: the build peak against the estimate. Not timed. Needs JDK 25 on the PATH.
++# Usage: run.sh MAIN_CLASSES OUT_DIR KIND   (KIND: seal, merge, rebuild, rebuild-held)
++set -euo pipefail
++classes=$1 out=$2 kind=$3
++here=$(cd "$(dirname "$0")" && pwd)
++mkdir -p "$out/gc" "$out/probe"
++javac -d "$out/probe" --add-modules jdk.incubator.vector -cp "$classes" "$here/harness/ai/humem/tiervec/BuildPeak.java"
++J=(java --add-modules jdk.incubator.vector -XX:ActiveProcessorCount=4 -cp "$classes:$out/probe")
++: > "$out/peak-$kind.txt"
++: > "$out/cap-$kind.txt"
++for shape in "128 0" "384 0" "768 0" "384 1"; do
++    read -r dim sq8 <<< "$shape"
++    for rows in 100 1000 2000 10000 50000; do
++        id="$kind-d$dim-q$sq8-n$rows"
++        # the live peak: Serial GC, so that the heap in use after a full collection is the live objects
++        line=$("${J[@]}" -XX:+UseSerialGC -Xmx3g "-Xlog:gc:file=$out/gc/$id-sample.log" ai.humem.tiervec.BuildPeak "$kind" "$rows" "$dim" "$sq8" sample | grep '^PEAK')
++        echo "$line" | tee -a "$out/peak-$kind.txt"
++        [ "$rows" -ge 10000 ] || continue
++        estimate=$(sed -E 's/.* estimate=([0-9]+).*/\1/' <<< "$line")
++        base=$(sed -E 's/.* base=([0-9]+).*/\1/' <<< "$line")
++        # the default collector (G1) with a heap of what is held before the build plus a multiple of the estimate
++        for percent in 100 125 150 200 300; do
++            mib=$(( (base + estimate * percent / 100 + 1048575) / 1048576 ))
++            code=0
++            timeout 600 "${J[@]}" "-Xmx${mib}m" -XX:+ExitOnOutOfMemoryError "-Xlog:gc:file=$out/gc/$id-cap$percent.log" \
++                ai.humem.tiervec.BuildPeak "$kind" "$rows" "$dim" "$sq8" run > "$out/last.log" 2>&1 || code=$?
++            if [ "$code" = 0 ]; then result=ok
++            elif grep -q 'OutOfMemoryError' "$out/last.log"; then result=oom
++            elif [ "$code" = 124 ]; then result=timeout
++            else result="exit$code"; fi
++            echo "CAP kind=$kind rows=$rows dim=$dim sq8=$sq8 percent=$percent xmxMiB=$mib result=$result" | tee -a "$out/cap-$kind.txt"
++        done
++    done
++done
++rm -rf "$out/probe" "$out/last.log"
+diff --git a/results/227/harness/ai/humem/tiervec/TierHeap.java b/results/227/harness/ai/humem/tiervec/TierHeap.java
+new file mode 100644
+index 0000000..91a7758
+--- /dev/null
++++ b/results/227/harness/ai/humem/tiervec/TierHeap.java
+@@ -0,0 +1,74 @@
++package ai.humem.tiervec;
++
++import java.lang.management.ManagementFactory;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.SplittableRandom;
++import javax.management.ObjectName;
++
++/**
++ * tiervec#227: the heap that one tier takes against what bytesHeld() reports, and the classes that make up the difference.
++ * Args: TIERS ROWS DIM [histogram]. Heap: used heap after full collections minus a baseline in the same JVM. Not timed.
++ */
++public final class TierHeap {
++    public static void main(String[] args) throws Exception {
++        int tiers = Integer.parseInt(args[0]), rows = Integer.parseInt(args[1]), dim = Integer.parseInt(args[2]);
++        boolean histogram = args.length > 3;
++        HostEnv env = new HostEnv() {
++            public java.util.concurrent.Executor executor() { return Runnable::run; }
++            public Permit acquireBuild(BuildKind kind, long bytes) { return () -> {}; }
++        };
++        List<TieredIndex> keep = new ArrayList<>(tiers);
++        make(dim, rows, env, new SplittableRandom(0)).close(); // loads the classes, so that the baseline holds them
++        Map<String, long[]> h0 = histogram ? histogram() : null;
++        long base = used();
++        SplittableRandom r = new SplittableRandom(1);
++        for (int i = 0; i < tiers; i++) keep.add(make(dim, rows, env, r));
++        long heap = used() - base;
++        long held = 0;
++        for (TieredIndex t : keep) held += t.bytesHeld();
++        System.out.printf("tiers=%d rows=%d dim=%d heapPerTier=%d bytesHeldPerTier=%d difference=%d%n", tiers, rows, dim,
++                heap / tiers, held / tiers, (heap - held) / tiers);
++        if (histogram) {
++            Map<String, long[]> h1 = histogram();
++            List<Object[]> d = new ArrayList<>();
++            for (Map.Entry<String, long[]> e : h1.entrySet()) {
++                long[] before = h0.getOrDefault(e.getKey(), new long[2]);
++                d.add(new Object[] {e.getKey(), e.getValue()[0] - before[0], e.getValue()[1] - before[1]});
++            }
++            d.sort((a, b) -> Long.compare((long) b[2], (long) a[2]));
++            System.out.println("bytesPerTier instancesPerTier class");
++            for (Object[] o : d.subList(0, Math.min(30, d.size())))
++                System.out.printf("%10.0f %8.2f %s%n", (long) o[2] / (double) tiers, (long) o[1] / (double) tiers, o[0]);
++        }
++        for (TieredIndex t : keep) t.close();
++    }
++
++    static TieredIndex make(int dim, int rows, HostEnv env, SplittableRandom r) {
++        TieredIndex t = new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults(), env);
++        for (int i = 0; i < rows; i++) {
++            float[] v = new float[dim];
++            for (int d = 0; d < dim; d++) v[d] = (float) r.nextDouble() - 0.5f;
++            t.add(i, v);
++        }
++        return t;
++    }
++
++    static long used() throws InterruptedException {
++        for (int i = 0; i < 4; i++) { System.gc(); Thread.sleep(50); }
++        return ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
++    }
++
++    static Map<String, long[]> histogram() throws Exception {
++        String s = (String) ManagementFactory.getPlatformMBeanServer().invoke(new ObjectName("com.sun.management:type=DiagnosticCommand"),
++                "gcClassHistogram", new Object[] {new String[0]}, new String[] {String[].class.getName()});
++        Map<String, long[]> m = new HashMap<>();
++        for (String line : s.split("\n")) {
++            String[] f = line.trim().split("\\s+");
++            if (f.length >= 4 && f[0].endsWith(":")) m.put(f[3], new long[] {Long.parseLong(f[1]), Long.parseLong(f[2])});
++        }
++        return m;
++    }
++}
+diff --git a/results/227/run.sh b/results/227/run.sh
+new file mode 100755
+index 0000000..a54fe42
+--- /dev/null
++++ b/results/227/run.sh
+@@ -0,0 +1,24 @@
++#!/usr/bin/env bash
++# tiervec#227: the heap per tier against bytesHeld(), before and after the change. Not timed. Needs JDK 25 on the PATH.
++# Usage: heap227.sh MAIN_CLASSES_BEFORE MAIN_CLASSES_AFTER OUT_DIR
++set -euo pipefail
++before=$1 after=$2 out=$3
++here=$(cd "$(dirname "$0")" && pwd)
++mkdir -p "$out/probe"
++javac -d "$out/probe" --add-modules jdk.incubator.vector -cp "$after" "$here/harness/ai/humem/tiervec/TierHeap.java"
++for side in before after; do
++    classes=$before; [ "$side" = after ] && classes=$after
++    J=(java --add-modules jdk.incubator.vector -XX:ActiveProcessorCount=4 -cp "$classes:$out/probe")
++    : > "$out/$side.txt"
++    for shape in "1000 0" "1000 20" "1000 200" "10000 0"; do
++        read -r tiers rows <<< "$shape"
++        "${J[@]}" -Xmx6g ai.humem.tiervec.TierHeap "$tiers" "$rows" 384 | tee -a "$out/$side.txt"
++    done
++    "${J[@]}" -Xmx3g ai.humem.tiervec.TierHeap 1000 0 384 histogram | tee "$out/histogram-$side.txt"
++    # 2,000 rows, one sealed segment per tier: the size of a G1 region decides whether the vector array of a segment takes whole regions
++    for gc in "-XX:G1HeapRegionSize=1m" "-XX:G1HeapRegionSize=4m" "-XX:G1HeapRegionSize=16m" "-XX:+UseSerialGC"; do
++        echo "flags $gc" | tee -a "$out/$side.txt"
++        "${J[@]}" -Xmx5g "$gc" ai.humem.tiervec.TierHeap 100 2000 384 | tee -a "$out/$side.txt"
++    done
++done
++rm -rf "$out/probe"
+-- 
+2.53.0
+
+
+From a4c4a3bd8ca669edfcc5a57e28f34e5bbbe72468 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 08:22:59 +0900
+Subject: [PATCH 3/3] Measure with no dead space in the Serial collector
+
+---
+ .github/workflows/tv227-measure.yml | 24 ------------------------
+ results/13/run.sh                   |  6 +++---
+ 2 files changed, 3 insertions(+), 27 deletions(-)
+
+diff --git a/.github/workflows/tv227-measure.yml b/.github/workflows/tv227-measure.yml
+index 7cd6793..cd56706 100644
+--- a/.github/workflows/tv227-measure.yml
++++ b/.github/workflows/tv227-measure.yml
+@@ -30,27 +30,3 @@ jobs:
+         with:
+           name: peak-${{ matrix.kind }}
+           path: ${{ runner.temp }}/out
+-  heap227:
+-    name: heap per tier
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 45
+-    steps:
+-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+-        with:
+-          fetch-depth: 0
+-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+-        with:
+-          distribution: temurin
+-          java-version: "25"
+-      - name: Compile both sides and measure
+-        run: |
+-          javac -d "$RUNNER_TEMP/after" --add-modules jdk.incubator.vector $(find src/main/java -name '*.java')
+-          git worktree add "$RUNNER_TEMP/main" origin/main
+-          javac -d "$RUNNER_TEMP/before" --add-modules jdk.incubator.vector $(find "$RUNNER_TEMP/main/src/main/java" -name '*.java')
+-          results/227/run.sh "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" "$RUNNER_TEMP/out"
+-          { java -version 2>&1; nproc; free -b; uname -r; git rev-parse origin/main HEAD; } > "$RUNNER_TEMP/out/env.txt"
+-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+-        if: always()
+-        with:
+-          name: heap227
+-          path: ${{ runner.temp }}/out
+diff --git a/results/13/run.sh b/results/13/run.sh
+index 5eec6e9..b63811c 100755
+--- a/results/13/run.sh
++++ b/results/13/run.sh
+@@ -13,14 +13,14 @@ for shape in "128 0" "384 0" "768 0" "384 1"; do
+     read -r dim sq8 <<< "$shape"
+     for rows in 100 1000 2000 10000 50000; do
+         id="$kind-d$dim-q$sq8-n$rows"
+-        # the live peak: Serial GC, so that the heap in use after a full collection is the live objects
+-        line=$("${J[@]}" -XX:+UseSerialGC -Xmx3g "-Xlog:gc:file=$out/gc/$id-sample.log" ai.humem.tiervec.BuildPeak "$kind" "$rows" "$dim" "$sq8" sample | grep '^PEAK')
++        # the live peak: Serial GC that leaves no dead space behind, so that the heap in use after a full collection is the live objects
++        line=$("${J[@]}" -XX:+UseSerialGC -XX:MarkSweepDeadRatio=0 -Xmx3g "-Xlog:gc:file=$out/gc/$id-sample.log" ai.humem.tiervec.BuildPeak "$kind" "$rows" "$dim" "$sq8" sample | grep '^PEAK')
+         echo "$line" | tee -a "$out/peak-$kind.txt"
+         [ "$rows" -ge 10000 ] || continue
+         estimate=$(sed -E 's/.* estimate=([0-9]+).*/\1/' <<< "$line")
+         base=$(sed -E 's/.* base=([0-9]+).*/\1/' <<< "$line")
+         # the default collector (G1) with a heap of what is held before the build plus a multiple of the estimate
+-        for percent in 100 125 150 200 300; do
++        for percent in 100 125 150 175 200; do
+             mib=$(( (base + estimate * percent / 100 + 1048575) / 1048576 ))
+             code=0
+             timeout 600 "${J[@]}" "-Xmx${mib}m" -XX:+ExitOnOutOfMemoryError "-Xlog:gc:file=$out/gc/$id-cap$percent.log" \
+-- 
+2.53.0
+

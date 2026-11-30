@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (77)
+## Runs with their result files here (78)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -85,6 +85,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46464443894](https://github.com/humemai/tiervec/actions/runs/46464443894) | In-degree of INSERT and REBUILD merges, the DBpedia pool, #283 (results/283) | [folder](46464443894/) | `6dd5231f3d` | #288 | 2026-11-30 | - | - | - |
 | [46472852467](https://github.com/humemai/tiervec/actions/runs/46472852467) | S27, the seal-insert screen, generated data (#297, results/297) | [folder](46472852467/) | `7133f85a2f` | [patch](s297-7133f85.patch) | 2026-11-30 | 1, 2, 3 | 16, 8, 8 | shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3 |
 | [46472857732](https://github.com/humemai/tiervec/actions/runs/46472857732) | S27, the seal-insert screen, the real pool (#297, results/297) | [folder](46472857732/) | `7133f85a2f` | [patch](s297-7133f85.patch) | 2026-11-30 | 1, 2, 3 | 16, 8, 16 | shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46488369045](https://github.com/humemai/tiervec/actions/runs/46488369045) | S28, the seal-fold screen, generated data and the real pool (#297, results/297) | [folder](46488369045/) | `d24d2b9152` | [patch](s28-d24d2b9.patch) | 2026-11-30 | 1, 2, 3, 1, 2, 3 | 16, 8, 16, 8, 16, 16 | shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3 |
 
 ## Runs without result files (8)
 

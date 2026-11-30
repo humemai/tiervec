@@ -203,9 +203,8 @@ fn read_queries(path: &Path, dim: usize) -> Result<Vec<Vec<f32>>, String> {
     Ok(bytes
         .chunks_exact(dim * 4)
         .map(|row| {
-            row.chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect()
+            let (words, _) = row.as_chunks::<4>();
+            words.iter().map(|b| f32::from_le_bytes(*b)).collect()
         })
         .collect())
 }

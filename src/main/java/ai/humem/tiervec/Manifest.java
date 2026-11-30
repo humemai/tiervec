@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -70,6 +71,12 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
     private static final int FRAME = 16;
     private static final int ENTRY_BYTES = 48;
     private static final long MAX_MANIFEST = 64L << 20;
+    /**
+     * The directories, by real path, in which a publish or a flush of this process threw an {@code IOException} and no publish has succeeded
+     * since. A system may drop what a failed flush could not write and report success for the next one, so {@link #holds} accepts no generation
+     * there: the next checkpoint writes one.
+     */
+    private static final Set<Path> FAILED = ConcurrentHashMap.newKeySet();
 
     /** the data-affecting configuration: segments built with other values are not this index's. efSearch is a search knob and is not part of it. */
     public record Fingerprint(int dim, Metric metric, int M, int efConstruction, boolean sq8) {}
@@ -129,6 +136,26 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
      * the tail file, in the order of their versions; no tail file is written when there are none.
      */
     static Manifest publish(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
+        try {
+            Manifest out = write(dir, m, hidden, tail, hook);
+            FAILED.remove(key(dir)); // every file of the new generation was written anew and flushed, segments that it reuses aside
+            return out;
+        } catch (IOException e) {
+            FAILED.add(key(dir));
+            throw e;
+        }
+    }
+
+    private static Path key(Path dir) {
+        try {
+            return dir.toRealPath();
+        } catch (IOException gone) {
+            return dir.toAbsolutePath().normalize();
+        }
+    }
+
+    /** the steps of {@link #publish} */
+    private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
         Objects.requireNonNull(hook, "hook");
         final Path fin = dir.resolve(manifestName(m.generation()));
         if (Files.exists(fin)) throw new FileAlreadyExistsException(fin.toString());
@@ -248,12 +275,13 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
      * True when the newest generation of {@code dir} is {@code m}, its manifest is byte for byte what this code writes for {@code m} (so not an
      * older major or another minor), every file it names is present as it describes them, its tombstone file holds exactly the bytes for
      * {@code hidden} and its tail file exactly the rows of {@code tail}: publishing them again would record nothing new. False for anything
-     * else, a file that cannot be read included; the caller then publishes. Segment files are checked as {@link #readLatest} checks them, which
-     * reads no section, like a publish that reuses them. Nothing is written.
+     * else, a file that cannot be read included, and a directory in which a publish or a flush has failed ({@link #FAILED}); the caller then
+     * publishes. Segment files are checked as {@link #readLatest} checks them, which reads no section, like a publish that reuses them. Nothing
+     * is written.
      */
     static boolean holds(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail) {
         final long g = m.generation();
-        if (m.tombGeneration() != g || m.tailRows() != tail.size()) return false;
+        if (m.tombGeneration() != g || m.tailRows() != tail.size() || FAILED.contains(key(dir))) return false;
         try {
             if (highestOnDisk(dir)[0] != g) return false; // another tier of this process has published here, or a publish was cut off
             if (!Arrays.equals(Files.readAllBytes(dir.resolve(manifestName(g))), m.encode(FORMAT_MAJOR, FORMAT_MINOR))) return false;
@@ -273,12 +301,27 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
     static void flush(Path dir, Manifest m) throws IOException {
         List<String> names = new ArrayList<>(List.of(manifestName(m.generation()), tombName(m.tombGeneration())));
         if (m.tailRows() > 0) names.add(tailName(m.generation()));
-        for (String name : names) {
-            try (FileChannel ch = FileChannel.open(dir.resolve(name), StandardOpenOption.WRITE)) {
-                ch.force(true);
+        try {
+            for (String name : names) {
+                try (FileChannel ch = FileChannel.open(dir.resolve(name), StandardOpenOption.WRITE)) {
+                    ch.force(true);
+                }
             }
+        } catch (IOException e) {
+            FAILED.add(key(dir));
+            throw e;
         }
-        SegmentFormat.fsyncDir(dir);
+        flushDir(dir);
+    }
+
+    /** {@link SegmentFormat#fsyncDir}, with a failure remembered in {@link #FAILED} */
+    private static void flushDir(Path dir) throws IOException {
+        try {
+            SegmentFormat.fsyncDir(dir);
+        } catch (IOException e) {
+            FAILED.add(key(dir));
+            throw e;
+        }
     }
 
     // ---- cleanup ----
@@ -306,7 +349,7 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
                 String name = p.getFileName().toString();
                 if (keep.contains(name) || !(GEN_FILE.matcher(name).matches() || SEG_FILE.matcher(name).matches())) continue;
                 if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) continue;
-                if (deleted == 0) SegmentFormat.fsyncDir(dir);
+                if (deleted == 0) flushDir(dir);
                 try {
                     if (Files.deleteIfExists(p)) deleted++;
                 } catch (FileSystemException e) {

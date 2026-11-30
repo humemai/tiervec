@@ -2139,7 +2139,8 @@ public final class TieredIndex implements VecIndex {
      * tier, no change has been made since that the generation there lacks, and its newest manifest, its tombstone file and its tail file are
      * read back and hold exactly what this call would write. The call then flushes that generation and its directory if this tier has not done
      * so (the case after an {@link #open}), deletes the files that the generation does not name, and returns. When anything differs, or a file
-     * cannot be read, a new generation is written.
+     * cannot be read, a new generation is written; so it is after a publish or a flush in that directory has failed in this process, until
+     * a publish there has succeeded.
      *
      * <p>No segment is built: the tail is written as it is, every checkpoint that writes a generation writes the whole tail again, and the next
      * {@link #open} puts it back into the tail. It refuses a directory that holds files of a newer format, with a {@link SegmentFormat.UnsupportedException}, and

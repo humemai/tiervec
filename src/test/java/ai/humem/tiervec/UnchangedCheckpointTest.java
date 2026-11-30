@@ -4,7 +4,9 @@ import static ai.humem.tiervec.SegmentTestSupport.vectors;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -168,6 +170,50 @@ class UnchangedCheckpointTest {
         t.checkpoint(dir);
         assertEquals(2, Manifest.readLatest(dir).generation());
         assertTrue(Files.notExists(tomb) && Files.notExists(part));
+    }
+
+    @Test
+    void aGenerationOfAFailedPublishIsWrittenAgainByATierThatOpensIt() throws IOException {
+        // a system may drop what a failed flush could not write and report success for the next one, so flushing it again proves nothing
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir);
+        t.add(300, DATA[300]);
+        assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
+            if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("the flush of the directory failed");
+        }));
+        t.close();
+
+        TieredIndex u = track(TieredIndex.open(dir, TierReopenTest.cfg()));
+        long read = Manifest.readLatest(dir).generation();
+        u.checkpoint(dir);
+        assertEquals(read + 1, Manifest.readLatest(dir).generation());
+        u.checkpoint(dir);
+        assertEquals(read + 1, Manifest.readLatest(dir).generation(), "after a publish that succeeded there is nothing to record");
+        assertReopens(u, dir, "after the failed publish");
+    }
+
+    @Test
+    void aFailedFlushOfAnUnchangedCheckpointMakesTheNextOnePublish() throws IOException {
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir);
+        t.close();
+
+        TieredIndex u = track(TieredIndex.open(dir, TierReopenTest.cfg()));
+        long read = Manifest.readLatest(dir).generation();
+        // the first flush after the open cannot open the manifest for writing; reading it still works
+        Path manifest = dir.resolve(Manifest.manifestName(read));
+        assertTrue(manifest.toFile().setWritable(false));
+        try {
+            assumeFalse(Files.isWritable(manifest), "this user writes to a read-only file");
+            assertThrows(IOException.class, () -> u.checkpoint(dir));
+        } finally {
+            assertTrue(manifest.toFile().setWritable(true));
+        }
+        u.checkpoint(dir);
+        assertEquals(read + 1, Manifest.readLatest(dir).generation(), "the failed flush is not repeated and trusted");
+        assertReopens(u, dir, "after the failed flush");
     }
 
     private void assertReopens(TieredIndex t, Path dir, String what) throws IOException {

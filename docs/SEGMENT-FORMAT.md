@@ -207,7 +207,7 @@ On Windows the directory flush of steps 3 and 7 does nothing, because Java canno
 - In memory nothing differs from N: the version counter (every `add`, `delete` of a live id, and `apply` that changes something raises it), the epoch, the segments (the same files in the same order; a segment that a seal, a merge, or a rebuild made has no file yet), the fingerprint, and the high-water id.
 - On disk nothing differs either. No file name in the directory has a higher generation than N. The manifest of N is byte for byte what this version writes for N, so a manifest of an older major or another minor is rewritten. Every segment it names passes the checks of `Manifest.readLatest`. The tombstone file holds the bytes this checkpoint would write, and the tail file holds exactly the rows of the tail.
 
-When any of these fails, or a file cannot be read, the call publishes a generation as the table above says.
+When any of these fails, or a file cannot be read, the call publishes a generation as the table above says. It also publishes when a publish or a flush of this process in `dir`, by this tier or another, has failed with an `IOException` and no publish there has succeeded since.
 
 Otherwise the call takes the lock like every checkpoint, flushes the manifest, the tombstone file, the tail file, and the directory unless this tier has already done so (it has after its own publish, and has not for a generation that it read at `open`), and runs the cleanup of step 8.
 
@@ -215,9 +215,10 @@ Why every guarantee of a publish still holds:
 
 - **What is visible.** The call writes no file and renames nothing, so a kill at any point of it leaves generation N, which was whole before the call. The cleanup deletes only files that N does not name, after a directory flush, as after a publish and at `open`.
 - **What is durable on return.** After a publish by this tier, every file that N names and every name was flushed in the publish order before `checkpoint` returned, and nothing has written to them since. After an `open`, the writer of N flushed the file contents before the rename, but may have been killed before the flush of step 7; the first unchanged checkpoint flushes the directory, and the manifest, tombstone, and tail files again, which also covers files that another program copied there. Segment files are not flushed again, here or by a publish that reuses them.
+- **After a failed flush.** A system may drop what a failed flush could not write and report success for the next one, so a failed flush is not repeated and trusted: the next checkpoint writes the manifest, tombstone, and tail files anew, as a publish. The process remembers this in memory only. A flush that failed in an earlier process is not known, and there the repeated flush is all that an unchanged checkpoint adds.
 - **What the host sees.** The directory holds the state of the tier, which is what the call promises. The one difference from a publish is that the generation number does not rise.
 
-`UnchangedCheckpointTest` covers each kind of change and of difference on disk. `SimulatedFsCrashTest` kills the first publish between the rename and its flush, opens, checkpoints, and expects every directory that a power cut can then leave to open as that generation.
+`UnchangedCheckpointTest` covers each kind of change and of difference on disk, a failed publish, and a failed flush. `SimulatedFsCrashTest` kills the first publish between the rename and its flush, opens, checkpoints, and expects every directory that a power cut can then leave to open as that generation.
 
 ### Guarantees per platform
 

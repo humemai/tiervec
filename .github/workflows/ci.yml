@@ -37,6 +37,9 @@ permissions:
 env:
   # "-Ppr" on an ordinary pull request, empty on every other run, so that every other run has the full fast set (issue #154).
   FAST_PROFILE: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && '-Ppr' || '' }}
+  # Maven Central answers bursts of downloads with 429 (Too Many Requests). Maven 3.9.15 (resolver 1.9.27) tries 3 more times over 30 s by
+  # default, which was not enough (issue #281); with these settings it tries 6 more times, waiting 15, 30, ... 90 s (315 s in all).
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
 
 # A newer push to a pull request cancels the run of the older one; a push to main and every run by hand have a group of their own and are never
 # cancelled (issue #277).
@@ -174,6 +177,7 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          cache: maven
       - name: Toolchain
         run: |
           java -version

@@ -19,6 +19,11 @@ concurrency:
   group: jvector-lost-rows-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Maven Central answers bursts of downloads with 429 (Too Many Requests). Maven 3.9.15 (resolver 1.9.27) tries 3 more times over 30 s by
+  # default, which was not enough (issue #281); with these settings it tries 6 more times, waiting 15, 30, ... 90 s (315 s in all).
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+
 jobs:
   repro:
     name: JDK ${{ matrix.jdk }}, seed ${{ matrix.seed }}, degrees ${{ matrix.degrees }}
@@ -44,6 +49,7 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.jdk }}
+          cache: maven
       - name: Fetch JVector
         working-directory: research/250-jvector-lost-rows
         run: mvn -B -ntp dependency:copy-dependencies -DoutputDirectory=lib -DincludeScope=runtime
@@ -87,6 +93,7 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.jdk }}
+          cache: maven
       # 10.6.0 is the version of the Lucene arm of the agent-memory benchmark (the pom at the root, profile bench); it has no dependency
       - name: Fetch Lucene
         working-directory: research/250-jvector-lost-rows

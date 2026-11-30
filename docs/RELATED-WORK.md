@@ -1,6 +1,6 @@
 # Related work
 
-This page compares the design of tiervec with published research and with what current systems document, for one workload: the memory of an agent inside a database engine. That means continuous creates, reads, updates, and deletes, many small and medium collections, queries that see a write at once, and filtered search. It was written on 2026-11-28 against `main` at commit `df857c3`. The benchmark that would test its judgements is defined in [AGENT-MEMORY-BENCHMARK.md](AGENT-MEMORY-BENCHMARK.md).
+This page compares the design of tiervec with published research and with what current systems document, for one workload: the memory of an agent inside a database engine. That means continuous creates, reads, updates, and deletes, many small and medium collections, queries that see a write at once, and filtered search. It was written on 2026-11-28 against `main` at commit `df857c3`. The benchmark that would test its judgements is defined in [AGENT-MEMORY-BENCHMARK.md](AGENT-MEMORY-BENCHMARK.md). Later findings, and a ranked list of next experiments, are in [RESEARCH-2026-11-30.md](RESEARCH-2026-11-30.md).
 
 How to read it:
 
@@ -41,7 +41,7 @@ tiervec cannot claim to be the best vector index for agent memory, and it cannot
 
 | System or benchmark | What its source says | What it asks of an index *(inference)* |
 |---|---|---|
-| [Mem0](https://arxiv.org/abs/2504.19413) | A language model picks `ADD`, `UPDATE`, `DELETE`, or `NOOP` for each new fact. On its benchmark the stored memory is about 7k tokens per conversation | Real updates and deletes, small collections |
+| [Mem0](https://arxiv.org/abs/2504.19413) | In the paper, a language model picks `ADD`, `UPDATE`, `DELETE`, or `NOOP` for each new fact, and on its benchmark the stored memory is about 7k tokens per conversation. Its [algorithm of April 2026](https://mem0.ai/blog/mem0-the-token-efficient-memory-algorithm) only adds (read on 2026-11-30) | Updates and deletes in the older design, growth by appends in the newer one, small collections |
 | [A-MEM](https://arxiv.org/abs/2502.12110) | A new memory can trigger changes to the context and attributes of older memories | Updates of old rows, not only appends |
 | [Zep and Graphiti](https://arxiv.org/abs/2501.13956) | 1024-dimension embeddings, cosine search beside full-text and graph search. A contradicted fact is marked invalid with timestamps | Time and validity filters, hybrid retrieval |
 | [MemGPT](https://arxiv.org/abs/2310.08560) | Archival memory is a read and write database. Its default setup is PostgreSQL with a pgvector HNSW index | A vector index inside a database |

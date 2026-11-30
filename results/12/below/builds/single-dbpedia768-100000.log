@@ -1,0 +1,7 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+FILTER-RANGE format=1
+RUN started=2026-11-29T21:00:54.532141592Z commit=b7116834d0e421ca420dfffed2d350ee9c1cbcf5 jdk=25.0.5+8-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {seed=1, data=~/build-scratch/tv12b/data/dbpedia, rows=100000, dim=768, clusters=8, queries=200, shares=0.5,0.3,0.2,0.1,0.05,0.03,0.02,0.01,0.005,0.002,0.001, kinds=random,positive,negative, arms=walk,below, passes=1, graph=~/build-scratch/tv12b/graphs/dbpedia768-100000.tvg, build-only=true, below=0.02, segments=1, out=~/build-scratch/tv12b/logs/build-single-dbpedia768-100000} k=10 ef=100
+DATASET path=~/build-scratch/tv12b/data/dbpedia column=text-embedding-3-large-1536-embedding count=100000 created=2026-11-29T17:03:21Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=shards source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10
+CLUSTERS sizes=[11053, 11503, 7152, 21077, 16482, 6561, 14553, 11619]
+GRAPH data=dbpedia-768 metric=COSINE rows=100000 dim=768 M=16 efConstruction=200 alpha=1.0 sq8=false layer0Edges=2545063 bytesHeld=320771872

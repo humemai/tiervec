@@ -1,0 +1,7 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+FILTER-RANGE format=1
+RUN started=2026-11-29T20:33:14.553731611Z commit=b7116834d0e421ca420dfffed2d350ee9c1cbcf5 jdk=25.0.5+8-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {seed=1, data=~/build-scratch/kits28-data/sift128-l2, rows=10000, dim=0, clusters=8, queries=200, shares=0.5,0.3,0.2,0.1,0.05,0.03,0.02,0.01,0.005,0.002,0.001, kinds=random,positive,negative, arms=walk,below, passes=1, graph=~/build-scratch/tv12b/graphs/sift128-10000.tvg, build-only=true, below=0.02, segments=1, out=~/build-scratch/tv12b/logs/build-single-sift128-10000} k=10 ef=100
+DATASET path=~/build-scratch/kits28-data/sift128-l2 checked-queries=20 count=1000000 created=2026-11-26T22:45:36Z dim=128 format=1 heldout=test-set-of-the-file metric=l2 normalized=false prep-script=scripts/prep_ann_hdf5.py queries=1000 source=sift-128-euclidean.hdf5 truth-k=10
+CLUSTERS sizes=[1032, 853, 2224, 1422, 693, 641, 466, 2669]
+GRAPH data=sift128-l2-128 metric=L2 rows=10000 dim=128 M=16 efConstruction=200 alpha=1.0 sq8=false layer0Edges=176875 bytesHeld=6153076

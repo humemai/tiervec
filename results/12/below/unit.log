@@ -1,0 +1,73 @@
+warning: [incubating] using incubating module(s): jdk.incubator.vector
+1 warning
+06:47:30 compiled 9b6063f838eb595b2072a2ea55b0aa4c6239d6be
+06:47:30 prep done
+06:47:30 start smoke=1 deadline=2026-11-30 11:00:00 KST commit=9b6063f838eb595b2072a2ea55b0aa4c6239d6be
+06:47:30 run round 1 tier8 sift128 100000 attempt 1
+06:47:37 run round 1 tier8 dbpedia768 100000 attempt 1
+06:52:55 timed runs done, problems=0
+06:52:55 waiting for the other timed unit (at the latest until 08:30:30 KST)
+07:13:56 start smoke=0 deadline=2026-11-30 11:00:00 KST commit=9b6063f838eb595b2072a2ea55b0aa4c6239d6be
+07:13:56 run round 1 single sift128 100000 attempt 1
+07:15:23 done in 85 s, throttle 0 ms, other processes on the cores 801 ms
+07:15:23 run round 1 single dbpedia768 100000 attempt 1
+07:19:22 done in 236 s, throttle 0 ms, other processes on the cores 1830 ms
+07:19:22 run round 1 single dbpedia1536 100000 attempt 1
+07:24:38 done in 314 s, throttle 0 ms, other processes on the cores 3610 ms
+07:24:38 run round 1 tier8 sift128 100000 attempt 1
+07:27:49 done in 188 s, throttle 0 ms, other processes on the cores 2390 ms
+07:27:49 run round 1 tier8 dbpedia768 100000 attempt 1
+07:34:49 done in 418 s, throttle 0 ms, other processes on the cores 8190 ms
+07:34:49 run round 1 tier8 dbpedia1536 100000 attempt 1
+07:45:33 done in 642 s, throttle 0 ms, other processes on the cores 32310 ms
+07:45:33 run round 1 single sift128 10000 attempt 1
+Terminated                 flock -w 30 8
+07:57:02 stop requested: the run in flight is dropped; the same command resumes
+warning: [incubating] using incubating module(s): jdk.incubator.vector
+1 warning
+12:29:56 compiled 9b6063f838eb595b2072a2ea55b0aa4c6239d6be
+12:29:56 prep done
+12:29:56 start smoke=0 deadline=2026-11-30 18:30:00 KST commit=9b6063f838eb595b2072a2ea55b0aa4c6239d6be
+12:29:56 run round 1 single sift128 10000 attempt 1
+12:30:46 done in 27 s, throttle 0 ms, other processes on the cores 860 ms
+12:30:46 run round 1 single dbpedia768 10000 attempt 1
+12:32:03 done in 75 s, throttle 0 ms, other processes on the cores 1520 ms
+12:32:03 run round 1 single dbpedia1536 10000 attempt 1
+12:34:24 done in 139 s, throttle 0 ms, other processes on the cores 4390 ms
+12:34:24 run round 2 single sift128 100000 attempt 1
+12:35:50 done in 84 s, throttle 0 ms, other processes on the cores 3430 ms
+12:35:50 run round 2 single dbpedia768 100000 attempt 1
+12:39:25 done in 213 s, throttle 0 ms, other processes on the cores 7290 ms
+12:39:25 run round 2 single dbpedia1536 100000 attempt 1
+12:44:51 done in 318 s, throttle 0 ms, other processes on the cores 6990 ms
+12:44:51 run round 2 tier8 sift128 100000 attempt 1
+12:48:02 done in 189 s, throttle 0 ms, other processes on the cores 3400 ms
+12:48:02 run round 2 tier8 dbpedia768 100000 attempt 1
+12:55:00 done in 416 s, throttle 0 ms, other processes on the cores 4020 ms
+12:55:00 run round 2 tier8 dbpedia1536 100000 attempt 1
+13:05:33 done in 630 s, throttle 0 ms, other processes on the cores 7970 ms
+13:05:33 run round 2 single sift128 10000 attempt 1
+13:06:03 done in 28 s, throttle 0 ms, other processes on the cores 510 ms
+13:06:03 run round 2 single dbpedia768 10000 attempt 1
+13:07:19 done in 74 s, throttle 0 ms, other processes on the cores 1090 ms
+13:07:19 run round 2 single dbpedia1536 10000 attempt 1
+13:09:38 done in 138 s, throttle 0 ms, other processes on the cores 1960 ms
+13:09:38 run round 3 single sift128 100000 attempt 1
+13:11:06 done in 85 s, throttle 0 ms, other processes on the cores 1310 ms
+13:11:06 run round 3 single dbpedia768 100000 attempt 1
+13:14:31 done in 203 s, throttle 0 ms, other processes on the cores 2100 ms
+13:14:31 run round 3 single dbpedia1536 100000 attempt 1
+13:19:51 done in 318 s, throttle 0 ms, other processes on the cores 2890 ms
+13:19:51 run round 3 tier8 sift128 100000 attempt 1
+13:23:00 done in 188 s, throttle 0 ms, other processes on the cores 2250 ms
+13:23:01 run round 3 tier8 dbpedia768 100000 attempt 1
+13:30:03 done in 421 s, throttle 0 ms, other processes on the cores 5091 ms
+13:30:03 run round 3 tier8 dbpedia1536 100000 attempt 1
+13:40:42 done in 636 s, throttle 0 ms, other processes on the cores 6540 ms
+13:40:42 run round 3 single sift128 10000 attempt 1
+13:41:11 done in 27 s, throttle 0 ms, other processes on the cores 180 ms
+13:41:11 run round 3 single dbpedia768 10000 attempt 1
+13:42:28 done in 75 s, throttle 0 ms, other processes on the cores 1440 ms
+13:42:28 run round 3 single dbpedia1536 10000 attempt 1
+13:44:47 done in 137 s, throttle 0 ms, other processes on the cores 2270 ms
+13:44:47 timed runs done, problems=0

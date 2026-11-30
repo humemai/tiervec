@@ -691,6 +691,15 @@ public final class GraphIndex implements VecIndex {
         return best < 0 ? null : new Entry(best, bl);
     }
 
+    /**
+     * Research of issue #283 (screen S29), not for the library: when set, the repair below chooses each list that pointed at a deleted row with
+     * the select rule of an insert at the list's cap, without filling it up, also when there are at most cap candidates. TieredIndex sets it on
+     * the graph of an INSERT merge only. The counters are of layer 0 and count with the switch on or off (consolidate() is single-threaded):
+     * lists the repair rewrote, their entries before it (deleted ones included), the deleted entries, the candidates, and the entries kept.
+     */
+    boolean researchPruneRepair;
+    long researchRepairLists, researchRepairBefore, researchRepairDead, researchRepairCandidates, researchRepairKept;
+
     private void repairNode(Scratch s, int x, Chunk cx, int ox, int layer, long[] dead) {
         int maxDeg = layer == 0 ? maxDeg0 : M;
         synchronized (stripe(x)) {
@@ -722,8 +731,16 @@ public final class GraphIndex implements VecIndex {
                 s.cd[j] = d; s.cn[j] = v;
             }
             int m;
-            if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
+            if (researchPruneRepair) m = select(s, s.cn, s.cd, n, maxDeg, false, s.sel); // #283, S29: the rule of an insert, no fill
+            else if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+            if (layer == 0) {
+                researchRepairLists++;
+                researchRepairBefore += cur.length;
+                for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) researchRepairDead++;
+                researchRepairCandidates += n;
+                researchRepairKept += m;
+            }
             setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
         }
     }

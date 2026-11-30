@@ -136,7 +136,7 @@ public final class CompactorMerges {
                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
                 o.put(args[i].substring(2), args[i + 1]);
             }
-            if (!ARMS.contains(o.get("arm"))) throw new IllegalArgumentException("--arm is one of " + ARMS);
+            if (!ARMS.contains(o.get("arm")) && !o.get("arm").equals("tier-insert-prune")) throw new IllegalArgumentException("--arm is one of " + ARMS);
             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
             double churn = Double.parseDouble(o.get("churn-pct"));
             if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
@@ -285,10 +285,20 @@ public final class CompactorMerges {
         TieredIndex tier;
 
         TierArm(Run run, TieredIndex.MergeMode mode) {
+            this(run, mode, false);
+        }
+
+        /** prune: the research switch of #283 (screen S29) on the research branch, the repair of an INSERT merge prunes like an insert */
+        TierArm(Run run, TieredIndex.MergeMode mode, boolean prune) {
             this.run = run;
             this.mode = mode;
             this.dir = run.work.resolve("tier");
+            this.prune = prune;
+            TieredIndex.researchPruneRepair = prune;
         }
+
+        final boolean prune;
+        int merges;
 
         @Override public void build(int[] ids) throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
@@ -317,10 +327,16 @@ public final class CompactorMerges {
 
         @Override public long[] merge(int[] live, int liveCount) {
             TieredIndex.Stats s0 = tier.stats();
+            long[] r0 = new long[6];
+            for (int i = 0; i < 6; i++) r0[i] = TieredIndex.researchRepair.get(i);
             tier.mergeNow();
             TieredIndex.Stats s1 = tier.stats();
             if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
                 throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
+            long[] r = new long[6];
+            for (int i = 0; i < 6; i++) r[i] = TieredIndex.researchRepair.get(i) - r0[i];
+            // #283, S29: what the repair of the tombstones did on layer 0 in this merge (all 0 when the merge rebuilt)
+            run.out.line(Bench.f("REPAIR g=%d lists=%d before=%d dead=%d candidates=%d kept=%d orphans=%d", ++merges, r[0], r[1], r[2], r[3], r[4], r[5]));
             return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
         }
 
@@ -375,7 +391,7 @@ public final class CompactorMerges {
         }
 
         @Override public String about() {
-            return "library=tiervec mode=" + mode;
+            return "library=tiervec mode=" + mode + (prune ? " pruneRepair=true (research switch of #283, screen S29, not in the library)" : "");
         }
 
         @Override public void close() {
@@ -747,6 +763,7 @@ public final class CompactorMerges {
             return switch (o.get("arm")) {
                 case "tier-rebuild" -> new TierArm(this, TieredIndex.MergeMode.REBUILD);
                 case "tier-insert" -> new TierArm(this, TieredIndex.MergeMode.INSERT);
+                case "tier-insert-prune" -> new TierArm(this, TieredIndex.MergeMode.INSERT, true);
                 case "jv-compact" -> new CompactArm(this, false);
                 case "jv777-compact" -> new CompactArm(this, true);
                 default -> new RebuildArm(this);

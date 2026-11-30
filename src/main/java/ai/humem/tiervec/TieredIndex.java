@@ -167,6 +167,15 @@ public final class TieredIndex implements VecIndex {
     public enum MergeMode { REBUILD, INSERT }
 
     /**
+     * Research switch of issue #283 (screen S29), package-private, off by default, not for the library: the repair of the tombstones of an
+     * INSERT merge prunes each list it rewrites with the select rule of an insert, without filling it ({@link GraphIndex#researchPruneRepair}).
+     * {@link #researchRepair} adds up what the repairs of INSERT merges did on layer 0, with the switch on or off: lists rewritten, their
+     * entries before, deleted entries, candidates, entries kept, and rows the orphan pass linked.
+     */
+    static volatile boolean researchPruneRepair;
+    static final AtomicLongArray researchRepair = new AtomicLongArray(6);
+
+    /**
      * Where a segment that {@code open} reads from a directory keeps its fp32 vectors. HEAP (default): copied into a heap array. MAPPED: left
      * in the segment file, which is mapped read-only; each distance copies its row into a scratch array of the searching thread first. The
      * graph, the ids and the SQ8 codes are heap arrays with both, and the checks of {@code open} are the same, the checksum of every section
@@ -1697,6 +1706,7 @@ public final class TieredIndex implements VecIndex {
                 try {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(largest.g);
+                        gi.researchPruneRepair = researchPruneRepair;
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                         }
@@ -1713,6 +1723,12 @@ public final class TieredIndex implements VecIndex {
                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
                         built = no;
                         sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
+                        researchRepair.addAndGet(0, gi.researchRepairLists);
+                        researchRepair.addAndGet(1, gi.researchRepairBefore);
+                        researchRepair.addAndGet(2, gi.researchRepairDead);
+                        researchRepair.addAndGet(3, gi.researchRepairCandidates);
+                        researchRepair.addAndGet(4, gi.researchRepairKept);
+                        researchRepair.addAndGet(5, gi.orphansRepaired());
                     } else {
                         sg = build(mi, m, rows, true, cfg.buildThreads(), beside);
                     }

@@ -3,6 +3,8 @@
 # and the reach of every level at each checkpoint. It runs by hand (gh workflow run jvector-lost-rows.yml --ref <branch>) and on a push to main
 # that changes the folder or this file. A pull request does not start it (issue #285: the checks of a pull request end in about 10 minutes, 15
 # at most). Every run is kept: none cancels another.
+# By hand with jvector_refs (commits of datastax/jvector, also of its pull requests), it builds JVector from each commit instead and runs
+# JDK 25, seeds 1 to 3, with and without cleanup() at every checkpoint (job source); the other jobs are then skipped.
 # Actions are pinned to full commit SHAs (see lint-workflows.yml).
 name: JVector lost rows (#250)
 
@@ -14,6 +16,11 @@ on:
       - "research/250-jvector-lost-rows/**"
       - ".github/workflows/jvector-lost-rows.yml"
   workflow_dispatch:
+    inputs:
+      jvector_refs:
+        description: 'JSON list of datastax/jvector commits to build and run, e.g. ["<40 hex>", "<40 hex>"]; [] runs the Maven Central jobs'
+        required: false
+        default: "[]"
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ env:
 jobs:
   repro:
     name: JDK ${{ matrix.jdk }}, seed ${{ matrix.seed }}, degrees ${{ matrix.degrees }}
+    if: github.event_name != 'workflow_dispatch' || inputs.jvector_refs == '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -75,6 +83,7 @@ jobs:
   # the same churn into Lucene (LuLostRows.java, Lucene's public API alone), for its queries with recall 0
   lucene:
     name: Lucene, JDK ${{ matrix.jdk }}, seed ${{ matrix.seed }}
+    if: github.event_name != 'workflow_dispatch' || inputs.jvector_refs == '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -115,3 +124,64 @@ jobs:
         with:
           name: lucene-jdk${{ matrix.jdk }}-seed${{ matrix.seed }}
           path: research/250-jvector-lost-rows/lucene-*.txt
+
+  # JVector built from a commit (datastax/jvector#805 and the main it is based on): jvector-base and jvector-twenty (the Panama provider)
+  # on the class path, no native module, so every commit runs with the same provider
+  source:
+    name: JVector ${{ matrix.jvector }}, seed ${{ matrix.seed }}, cleanup ${{ matrix.cleanup }}
+    if: github.event_name == 'workflow_dispatch' && inputs.jvector_refs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # the 20 job slots of the organization are shared (issue #277)
+      max-parallel: 4
+      matrix:
+        jvector: ${{ fromJSON(inputs.jvector_refs) }}
+        seed: ["1", "2", "3"]
+        cleanup: ["false", "true"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: datastax/jvector
+          ref: ${{ matrix.jvector }}
+          path: jvector-src
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Build JVector
+        working-directory: jvector-src
+        shell: bash
+        run: |
+          mvn -B -ntp -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -pl jvector-base,jvector-twenty -am package
+          lib="$GITHUB_WORKSPACE/research/250-jvector-lost-rows/lib"
+          mvn -B -ntp -pl jvector-base dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$lib"
+          find jvector-base/target jvector-twenty/target -maxdepth 1 -name 'jvector-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' \
+            ! -name '*-tests.jar' -exec cp {} "$lib/" \;
+          ls "$lib"
+      - name: Compile
+        working-directory: research/250-jvector-lost-rows
+        run: javac --release 21 -d classes -cp 'lib/*' JvLostRows.java
+      - name: Run
+        working-directory: research/250-jvector-lost-rows
+        shell: bash
+        env:
+          JVECTOR: ${{ matrix.jvector }}
+          SEED: ${{ matrix.seed }}
+          CLEANUP: ${{ matrix.cleanup }}
+        run: |
+          out="src-${JVECTOR}-seed${SEED}-cleanup${CLEANUP}.txt"
+          echo "jvector=$(git -C "$GITHUB_WORKSPACE/jvector-src" rev-parse HEAD)" | tee "$out"
+          java -Xmx6g --add-modules jdk.incubator.vector -cp 'classes:lib/*' JvLostRows --seed "$SEED" --degrees 32,16 --cleanup "$CLEANUP" \
+            | tee -a "$out"
+      - name: Upload the output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: src-${{ matrix.jvector }}-seed${{ matrix.seed }}-cleanup${{ matrix.cleanup }}
+          path: research/250-jvector-lost-rows/src-*.txt

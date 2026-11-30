@@ -39,6 +39,9 @@ import java.util.concurrent.ForkJoinPool;
  * the entry node, and, per level from the entry's level down, the nodes that the edges of that level reach from the entry and the clusters
  * they cover. When more than 20% of the rows are lost, it also moves the entry to a live node of another cluster on the entry's level
  * (setEntryPoint), counts the lost rows again, and puts the entry back.
+ *
+ * <p>With {@code --cleanup true} (datastax/jvector#805, which repairs unreachable nodes in cleanup()), every checkpoint also calls cleanup()
+ * after its measures and prints the same measures again on a line that starts with CLEANUP; the churn then goes on from the cleaned graph.
  */
 public final class JvLostRows {
     private static final VectorTypeSupport VTS = VectorizationProvider.getInstance().getVectorTypeSupport();
@@ -49,6 +52,7 @@ public final class JvLostRows {
     private int dim = 768, rows = 10_000, clusters = 8, checkpoints = 15, queries = 100, efSearch = 100, k = 10;
     private double turnover = 15, removeAt = 0.2;
     private List<Integer> degrees = List.of(32, 16);
+    private boolean cleanup;
 
     private SplittableRandom r;
     private float[][] centres;
@@ -57,7 +61,7 @@ public final class JvLostRows {
     /** live rows: id to ordinal, in the order of their creation */
     private final LinkedHashMap<Long, Integer> live = new LinkedHashMap<>();
     private long nextId;
-    private int marked, removals, entryReplacedByRemoval, entryRaisedByInsert;
+    private int marked, removals, entryReplacedByRemoval, entryRaisedByInsert, cleanups, lostMostAfterCleanup;
     private GraphIndexBuilder builder;
     private ImmutableGraphIndex graph;
 
@@ -73,6 +77,7 @@ public final class JvLostRows {
                 case "--turnover" -> run.turnover = Double.parseDouble(v);
                 case "--checkpoints" -> run.checkpoints = Integer.parseInt(v);
                 case "--degrees" -> run.degrees = Arrays.stream(v.split(",")).map(Integer::valueOf).toList();
+                case "--cleanup" -> run.cleanup = Boolean.parseBoolean(v);
                 default -> throw new IllegalArgumentException("unknown option " + args[i]);
             }
         }
@@ -84,7 +89,8 @@ public final class JvLostRows {
         System.out.println("java=" + System.getProperty("java.version") + " library=" + jar.substring(jar.lastIndexOf('/') + 1) + " provider="
                 + VectorizationProvider.getInstance().getClass().getSimpleName());
         System.out.println("seed=" + seed + " dim=" + dim + " rows=" + rows + " clusters=" + clusters + " turnover=" + turnover + " checkpoints="
-                + checkpoints + " degrees=" + degrees + " beamWidth=200 alpha=1.2 neighborOverflow=1.2 efSearch=" + efSearch + " removeAt=" + removeAt);
+                + checkpoints + " degrees=" + degrees + " beamWidth=200 alpha=1.2 neighborOverflow=1.2 efSearch=" + efSearch + " removeAt=" + removeAt
+                + " cleanup=" + cleanup);
         store = new Store(dim);
         r = new SplittableRandom(seed);
         centres = new float[clusters][];
@@ -103,7 +109,8 @@ public final class JvLostRows {
             if ((long) (round + 1) * points / rounds > (long) round * points / rounds) worst = Math.max(worst, checkpoint(n++, round));
         }
         System.out.println("SUMMARY seed=" + seed + " degrees=" + degrees + " lostMost=" + worst + " removals=" + removals + " entryReplacedByRemoval="
-                + entryReplacedByRemoval + " entryRaisedByInsert=" + entryRaisedByInsert);
+                + entryReplacedByRemoval + " entryRaisedByInsert=" + entryRaisedByInsert
+                + (cleanup ? " cleanups=" + cleanups + " lostMostAfterCleanup=" + lostMostAfterCleanup : ""));
         builder.close();
         pool.shutdown();
     }
@@ -206,6 +213,17 @@ public final class JvLostRows {
 
     private int checkpoint(int n, int round) {
         maintain();
+        int lost = measure("CHECKPOINT", n, round);
+        if (cleanup) {
+            builder.cleanup();
+            marked = 0; // cleanup() removes every marked node
+            cleanups++;
+            lostMostAfterCleanup = Math.max(lostMostAfterCleanup, measure("CLEANUP", n, round));
+        }
+        return lost;
+    }
+
+    private int measure(String label, int n, int round) {
         var view = graph.getView();
         NodeAtLevel entry = view.entryNode();
         int[] liveBy = new int[clusters];
@@ -216,7 +234,7 @@ public final class JvLostRows {
         double mean = Arrays.stream(recall).average().orElse(1), min = Arrays.stream(recall).min().orElse(1);
         long below = Arrays.stream(recall).filter(x -> x < 0.9).count();
         StringBuilder s = new StringBuilder();
-        s.append("CHECKPOINT ").append(n).append(" round=").append(round + 1).append(" live=").append(live.size()).append(" marked=").append(marked)
+        s.append(label).append(' ').append(n).append(" round=").append(round + 1).append(" live=").append(live.size()).append(" marked=").append(marked)
                 .append(" lost=").append(lost).append(" lostShare=").append(String.format("%.4f", lost / (double) live.size()))
                 .append(" recallMean=").append(String.format("%.4f", mean)).append(" recallMin=").append(String.format("%.2f", min))
                 .append(" below0.9=").append(below).append('/').append(recall.length)
@@ -226,7 +244,7 @@ public final class JvLostRows {
         s.append(" liveByCluster=").append(Arrays.toString(liveBy)).append(" lostByCluster=").append(Arrays.toString(lostBy));
         for (int level = entry.level; level >= 0; level--) s.append(' ').append(reach(view, entry, level));
         System.out.println(s);
-        if (lost > 0.2 * live.size()) moveEntry(entry, lost);
+        if (label.equals("CHECKPOINT") && lost > 0.2 * live.size()) moveEntry(entry, lost);
         return lost;
     }
 

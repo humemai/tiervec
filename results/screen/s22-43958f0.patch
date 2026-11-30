@@ -1,0 +1,871 @@
+From a72bf23d950a2f7a517f57fce8abca93453c33ae Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 00:56:23 +0900
+Subject: [PATCH 1/5] Bench: research only, screen S18, filtered queries of one
+ cluster for the rows of another over the long churn (#161)
+
+---
+ .github/workflows/screen.yml                  |  40 +++++
+ .../java/ai/humem/tiervec/FilterChurn.java    | 157 ++++++++++++++++++
+ src/bench/java/ai/humem/tiervec/Runbook.java  |  11 +-
+ 3 files changed, 207 insertions(+), 1 deletion(-)
+ create mode 100644 src/bench/java/ai/humem/tiervec/FilterChurn.java
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index 30d2258..0440915 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -69,6 +69,7 @@ on:
+           - filtered-deleted
+           - filtered-range
+           - connectivity
++          - filter-churn
+ 
+ permissions:
+   contents: read
+@@ -370,3 +371,42 @@ jobs:
+           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+           path: target/filter-range/out
+           if-no-files-found: ignore
++
++  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screen S18, research branch). One job per seed.
++  filter-churn:
++    name: filter churn, seed ${{ matrix.seed }} (JDK 25)
++    if: ${{ inputs.program == 'filter-churn' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    strategy:
++      fail-fast: false
++      matrix:
++        seed: ["1", "2", "3"]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Compile the benchmark with the library
++        run: |
++          mkdir -p target/filter-churn/classes
++          find src/main/java src/bench/java -name '*.java' > target/filter-churn/sources.txt
++          javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
++      - name: Run the screen
++        env:
++          SEED: ${{ matrix.seed }}
++        run: |
++          java -Xmx10g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.FilterChurn \
++            --seed "$SEED" --out target/filter-churn/out
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: filter-churn-results-seed-${{ matrix.seed }}
++          path: |
++            target/filter-churn/out/result.txt
++            target/filter-churn/out/s18.tsv
++          if-no-files-found: ignore
+diff --git a/src/bench/java/ai/humem/tiervec/FilterChurn.java b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+new file mode 100644
+index 0000000..10e5b2e
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+@@ -0,0 +1,157 @@
++package ai.humem.tiervec;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.SplittableRandom;
++import java.util.function.LongPredicate;
++
++/**
++ * Screen S18 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on the live graph (graph-a10) and on
++ * a graph built from the same rows at every checkpoint (rebuild). Counts only, nothing timed.
++ */
++final class FilterChurn {
++    private static final int DIM = 768, CLUSTERS = 8, K = 10;
++
++    private FilterChurn() {}
++
++    public static void main(String[] args) throws IOException {
++        Map<String, String> o = new LinkedHashMap<>(Map.of("seed", "1", "rows", "10000", "turnover", "15", "checkpoints", "15", "queries", "25",
++                "out", "target/filter-churn/out"));
++        for (int i = 0; i + 1 < args.length; i += 2) {
++            if (!args[i].startsWith("--") || o.put(args[i].substring(2), args[i + 1]) == null) throw new IllegalArgumentException("bad option " + args[i]);
++        }
++        // the data and the write mix of the screen, and the shape a10k (AgentMemory)
++        Runbook.Params params = new Runbook.Params(Long.parseLong(o.get("seed")), DIM, Integer.parseInt(o.get("rows")), 1,
++                Double.parseDouble(o.get("turnover")), CLUSTERS, 0.125, Integer.parseInt(o.get("checkpoints")), 100, 50, DIM);
++        Path out = Path.of(o.get("out"));
++        Files.createDirectories(out);
++        Path file = out.resolve("churn.runbook");
++        String sha = Runbook.generate(params).write(file);
++        Runbook.Read read = Runbook.read(file);
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(read.runbook());
++        float[][] centres = Runbook.centres(read.runbook().params, 0);
++        // the queries: new rows of each cluster, from a stream of their own, the same at every checkpoint
++        float[][][] queries = new float[CLUSTERS][][];
++        for (int c = 0; c < CLUSTERS; c++) {
++            queries[c] = Runbook.queriesOf(read.runbook().params, c, Integer.parseInt(o.get("queries")), 18_000_000L + 1000 * params.seed() + c);
++        }
++        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits"));
++        MemoryReplay.Result r;
++        try (Live arm = new Live(o.get("seed"), centres, queries, lines)) {
++            r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10);
++        }
++        Files.write(out.resolve("s18.tsv"), lines);
++        List<String> result = List.of("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " "
++                + params.describe(), "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
++                + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
++        Files.write(out.resolve("result.txt"), result);
++        result.forEach(System.out::println);
++        Files.delete(file);
++    }
++
++    /** the arm {@code graph} of the benchmark with its default settings, which also runs the filtered searches at every checkpoint */
++    private static final class Live implements MemoryArm {
++        private final String seed;
++        private final GraphIndex index = new GraphIndex(DIM, Metric.COSINE);
++        private final float[][] centres;
++        private final float[][][] queries;
++        private final List<String> lines;
++        /** the live rows in the order of their last write, as the arm rebuild keeps them */
++        private final LinkedHashMap<Long, float[]> live = new LinkedHashMap<>();
++        private final Map<Long, Integer> clusterOf = new java.util.HashMap<>();
++        private int checkpoint;
++
++        Live(String seed, float[][] centres, float[][][] queries, List<String> lines) {
++            this.seed = seed;
++            this.centres = centres;
++            this.queries = queries;
++            this.lines = lines;
++        }
++
++        @Override public void put(long id, float[] v) {
++            live.remove(id);
++            live.put(id, v);
++            clusterOf.put(id, GraphShape.cluster(v, centres));
++            index.add(id, v);
++        }
++
++        @Override public void delete(long id) {
++            live.remove(id);
++            clusterOf.remove(id);
++            index.delete(id);
++        }
++
++        @Override public void maintain() {
++            int dead = index.tombstoneCount();
++            if (dead > 0 && dead > 0.2 * index.size()) index.consolidate();
++        }
++
++        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
++        @Override public long bytesHeld() { return index.bytesHeld(); }
++        @Override public void close() {}
++
++        @Override public void beforeCheckpoint() {
++            GraphIndex rebuild = new GraphIndex(DIM, Metric.COSINE);
++            live.forEach(rebuild::add);
++            List<List<Long>> rows = new ArrayList<>();
++            for (int c = 0; c < CLUSTERS; c++) rows.add(new ArrayList<>());
++            for (long id : live.keySet()) rows.get(clusterOf.get(id)).add(id);
++            for (int to = 0; to < CLUSTERS; to++) {
++                int allowed = rows.get(to).size();
++                if (allowed == 0) continue;
++                for (int from = 0; from < CLUSTERS; from++) {
++                    if (from == to) continue;
++                    long[][] sum = new long[2][5]; // shortOfAllowed, shortOfTen, empty, scans, hits
++                    double[] recall = new double[2];
++                    int want = Math.min(K, allowed);
++                    for (float[] q : queries[from]) {
++                        double[] near = new double[allowed];
++                        for (int i = 0; i < allowed; i++) near[i] = dot(q, live.get(rows.get(to).get(i)));
++                        Arrays.sort(near);
++                        double kth = near[allowed - want] - 1e-6;
++                        for (int a = 0; a < 2; a++) {
++                            int target = to;
++                            int[] calls = new int[1];
++                            Hit[] hits = (a == 0 ? index : rebuild).search(q, K, id -> {
++                                calls[0]++;
++                                Integer c = clusterOf.get(id);
++                                return c != null && c == target;
++                            });
++                            int good = 0;
++                            for (Hit h : hits) {
++                                Integer c = clusterOf.get(h.id());
++                                if (c == null || c != target) throw new IllegalStateException("a hit that is not allowed: " + h.id());
++                                if (dot(q, live.get(h.id())) >= kth) good++;
++                            }
++                            recall[a] += (double) Math.min(good, want) / want;
++                            if (hits.length < want) sum[a][0]++;
++                            if (allowed >= K && hits.length < K) sum[a][1]++;
++                            if (hits.length == 0) sum[a][2]++;
++                            // a walk asks about fewer rows than are live here; a scan asks about every live row
++                            if (calls[0] >= live.size()) sum[a][3]++;
++                            sum[a][4] += hits.length;
++                        }
++                    }
++                    for (int a = 0; a < 2; a++) {
++                        lines.add(seed + "\t" + checkpoint + "\t" + (a == 0 ? "graph-a10" : "rebuild") + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
++                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]);
++                    }
++                }
++            }
++            System.out.println("checkpoint " + checkpoint + " live " + live.size() + " per cluster " + rows.stream().map(List::size).toList());
++            checkpoint++;
++        }
++
++        private static double dot(float[] a, float[] b) {
++            double d = 0;
++            for (int i = 0; i < a.length; i++) d += (double) a[i] * b[i];
++            return d;
++        }
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index 8da559d..6135506 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -112,6 +112,15 @@ final class Runbook {
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+     static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
+ 
++    /** research only (S18): {@code n} new rows of one cluster of the first collection, drawn from a random stream of their own */
++    static float[][] queriesOf(Params p, int cluster, int n, long seed) {
++        Generator g = new Generator(p, 0);
++        g.r = new SplittableRandom(seed);
++        float[][] all = new float[n][];
++        for (int i = 0; i < n; i++) all[i] = g.draw(cluster);
++        return all;
++    }
++
+     // ---- the file ----
+ 
+     /** writes the runbook and returns the SHA-256 of the file */
+@@ -244,7 +253,7 @@ final class Runbook {
+ 
+     private static final class Generator {
+         private final Params p;
+-        private final SplittableRandom r;
++        private SplittableRandom r;
+         private final float[][] centres;
+         /** the directions that the noise of the rows spans, or null when it spans every dimension */
+         private final float[][] directions;
+-- 
+2.53.0
+
+
+From aba5b85868a124a8649a0347dc349515b0469c58 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 07:53:49 +0900
+Subject: [PATCH 2/5] Bench: research only, screen S22, one outside slot per
+ layer-0 list over the long churn (#161)
+
+An off-by-default, package-private switch, GraphIndex.outsideDraws: above 0, an insert and a repair give a row one layer-0 entry beyond the cap, the nearest of that many live rows picked at random, kept without the pruning rule while its target is live. The arm graph takes it as outside=N, and FilterChurn runs graph-a10, outside=8, outside=1, and rebuild with distance counts. Not part of the library.
+---
+ .github/workflows/screen.yml                  |  13 +-
+ .../java/ai/humem/tiervec/FilterChurn.java    |  50 +++++---
+ .../java/ai/humem/tiervec/MemoryArm.java      |  10 +-
+ .../java/ai/humem/tiervec/GraphIndex.java     | 114 +++++++++++++++---
+ 4 files changed, 148 insertions(+), 39 deletions(-)
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index 0440915..c6cd8fe 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -372,7 +372,7 @@ jobs:
+           path: target/filter-range/out
+           if-no-files-found: ignore
+ 
+-  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screen S18, research branch). One job per seed.
++  # gh workflow run screen.yml --ref <branch> -f program=filter-churn (screens S18 and S22, research branch). One job per seed.
+   filter-churn:
+     name: filter churn, seed ${{ matrix.seed }} (JDK 25)
+     if: ${{ inputs.program == 'filter-churn' }}
+@@ -390,10 +390,15 @@ jobs:
+         with:
+           distribution: temurin
+           java-version: "25"
+-      - name: Compile the benchmark with the library
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Compile the benchmark with the copy of the library that counts distances
+         run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filter-churn/src
+           mkdir -p target/filter-churn/classes
+-          find src/main/java src/bench/java -name '*.java' > target/filter-churn/sources.txt
++          find target/filter-churn/src src/bench/java -name '*.java' > target/filter-churn/sources.txt
+           javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
+       - name: Run the screen
+         env:
+@@ -408,5 +413,5 @@ jobs:
+           name: filter-churn-results-seed-${{ matrix.seed }}
+           path: |
+             target/filter-churn/out/result.txt
+-            target/filter-churn/out/s18.tsv
++            target/filter-churn/out/s22.tsv
+           if-no-files-found: ignore
+diff --git a/src/bench/java/ai/humem/tiervec/FilterChurn.java b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+index 10e5b2e..ed63e17 100644
+--- a/src/bench/java/ai/humem/tiervec/FilterChurn.java
++++ b/src/bench/java/ai/humem/tiervec/FilterChurn.java
+@@ -12,11 +12,16 @@ import java.util.SplittableRandom;
+ import java.util.function.LongPredicate;
+ 
+ /**
+- * Screen S18 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on the live graph (graph-a10) and on
+- * a graph built from the same rows at every checkpoint (rebuild). Counts only, nothing timed.
++ * Screens S18 and S22 (issue #161): over the long churn, queries of one cluster filtered to the rows of another, on live graphs (graph-a10,
++ * and the same graph with the outside slot of S22 at 8 draws, graph-a10-out, and at 1 draw, graph-a10-out1) and on a graph built from the
++ * same rows at every checkpoint (rebuild). Counts only, nothing timed; the distances are counted by the copy of the library that
++ * scripts/instrument_distances.py makes.
+  */
+ final class FilterChurn {
+     private static final int DIM = 768, CLUSTERS = 8, K = 10;
++    /** the live graphs, by the value of {@link GraphIndex#outsideDraws}; the arm rebuild follows them in the output */
++    private static final String[] ARMS = {"graph-a10", "graph-a10-out", "graph-a10-out1", "rebuild"};
++    private static final int[] DRAWS = {0, 8, 1};
+ 
+     private FilterChurn() {}
+ 
+@@ -41,12 +46,13 @@ final class FilterChurn {
+         for (int c = 0; c < CLUSTERS; c++) {
+             queries[c] = Runbook.queriesOf(read.runbook().params, c, Integer.parseInt(o.get("queries")), 18_000_000L + 1000 * params.seed() + c);
+         }
+-        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits"));
++        if (!DistanceCount.active()) throw new IllegalStateException("compile the copy of the library that scripts/instrument_distances.py makes");
++        List<String> lines = new ArrayList<>(List.of("seed\tcheckpoint\tarm\tfrom\tto\tqueries\tallowed\trecallSum\tshortOfAllowed\tshortOfTen\tempty\tscans\thits\tdistances"));
+         MemoryReplay.Result r;
+         try (Live arm = new Live(o.get("seed"), centres, queries, lines)) {
+             r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10);
+         }
+-        Files.write(out.resolve("s18.tsv"), lines);
++        Files.write(out.resolve("s22.tsv"), lines);
+         List<String> result = List.of("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " "
+                 + params.describe(), "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
+                 + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
+@@ -58,7 +64,9 @@ final class FilterChurn {
+     /** the arm {@code graph} of the benchmark with its default settings, which also runs the filtered searches at every checkpoint */
+     private static final class Live implements MemoryArm {
+         private final String seed;
+-        private final GraphIndex index = new GraphIndex(DIM, Metric.COSINE);
++        private final GraphIndex[] graphs = new GraphIndex[DRAWS.length];
++        /** graph-a10, which also answers the searches of the replay */
++        private final GraphIndex index;
+         private final float[][] centres;
+         private final float[][][] queries;
+         private final List<String> lines;
+@@ -72,24 +80,31 @@ final class FilterChurn {
+             this.centres = centres;
+             this.queries = queries;
+             this.lines = lines;
++            for (int g = 0; g < DRAWS.length; g++) {
++                graphs[g] = new GraphIndex(DIM, Metric.COSINE);
++                graphs[g].outsideDraws = DRAWS[g];
++            }
++            this.index = graphs[0];
+         }
+ 
+         @Override public void put(long id, float[] v) {
+             live.remove(id);
+             live.put(id, v);
+             clusterOf.put(id, GraphShape.cluster(v, centres));
+-            index.add(id, v);
++            for (GraphIndex g : graphs) g.add(id, v);
+         }
+ 
+         @Override public void delete(long id) {
+             live.remove(id);
+             clusterOf.remove(id);
+-            index.delete(id);
++            for (GraphIndex g : graphs) g.delete(id);
+         }
+ 
+         @Override public void maintain() {
+-            int dead = index.tombstoneCount();
+-            if (dead > 0 && dead > 0.2 * index.size()) index.consolidate();
++            for (GraphIndex g : graphs) {
++                int dead = g.tombstoneCount();
++                if (dead > 0 && dead > 0.2 * g.size()) g.consolidate();
++            }
+         }
+ 
+         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+@@ -107,22 +122,24 @@ final class FilterChurn {
+                 if (allowed == 0) continue;
+                 for (int from = 0; from < CLUSTERS; from++) {
+                     if (from == to) continue;
+-                    long[][] sum = new long[2][5]; // shortOfAllowed, shortOfTen, empty, scans, hits
+-                    double[] recall = new double[2];
++                    long[][] sum = new long[ARMS.length][6]; // shortOfAllowed, shortOfTen, empty, scans, hits, distances
++                    double[] recall = new double[ARMS.length];
+                     int want = Math.min(K, allowed);
+                     for (float[] q : queries[from]) {
+                         double[] near = new double[allowed];
+                         for (int i = 0; i < allowed; i++) near[i] = dot(q, live.get(rows.get(to).get(i)));
+                         Arrays.sort(near);
+                         double kth = near[allowed - want] - 1e-6;
+-                        for (int a = 0; a < 2; a++) {
++                        for (int a = 0; a < ARMS.length; a++) {
+                             int target = to;
+                             int[] calls = new int[1];
+-                            Hit[] hits = (a == 0 ? index : rebuild).search(q, K, id -> {
++                            long before = DistanceCount.soFar();
++                            Hit[] hits = (a < graphs.length ? graphs[a] : rebuild).search(q, K, id -> {
+                                 calls[0]++;
+                                 Integer c = clusterOf.get(id);
+                                 return c != null && c == target;
+                             });
++                            sum[a][5] += DistanceCount.soFar() - before;
+                             int good = 0;
+                             for (Hit h : hits) {
+                                 Integer c = clusterOf.get(h.id());
+@@ -138,9 +155,10 @@ final class FilterChurn {
+                             sum[a][4] += hits.length;
+                         }
+                     }
+-                    for (int a = 0; a < 2; a++) {
+-                        lines.add(seed + "\t" + checkpoint + "\t" + (a == 0 ? "graph-a10" : "rebuild") + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
+-                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]);
++                    for (int a = 0; a < ARMS.length; a++) {
++                        lines.add(seed + "\t" + checkpoint + "\t" + ARMS[a] + "\t" + from + "\t" + to + "\t" + queries[from].length + "\t" + allowed
++                                + "\t" + Bench.f("%.6f", recall[a]) + "\t" + sum[a][0] + "\t" + sum[a][1] + "\t" + sum[a][2] + "\t" + sum[a][3] + "\t" + sum[a][4]
++                                + "\t" + sum[a][5]);
+                     }
+                 }
+             }
+diff --git a/src/bench/java/ai/humem/tiervec/MemoryArm.java b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+index 050301d..e48afeb 100644
+--- a/src/bench/java/ai/humem/tiervec/MemoryArm.java
++++ b/src/bench/java/ai/humem/tiervec/MemoryArm.java
+@@ -141,11 +141,14 @@ interface MemoryArm extends AutoCloseable {
+                     yield new Tier(dim, c, reopen.equals("true"));
+                 }
+                 case "graph" -> {
+-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
++                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt", "outside"));
+                     GraphIndex.Params p = graphParams();
+                     double at = Double.parseDouble(value("consolidateAt", 0.2));
+                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
+-                    yield new Graph(dim, p, at);
++                    // research only, screen S22 (issue #161): GraphIndex.outsideDraws; 0, the default, is off
++                    int outside = Integer.parseInt(value("outside", 0));
++                    if (outside < 0) throw new IllegalArgumentException("outside must be 0 or more");
++                    yield new Graph(dim, p, at, outside);
+                 }
+                 case "rebuild" -> {
+                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8"));
+@@ -330,8 +333,9 @@ interface MemoryArm extends AutoCloseable {
+         private final double consolidateAt;
+         private long added;
+ 
+-        Graph(int dim, GraphIndex.Params params, double consolidateAt) {
++        Graph(int dim, GraphIndex.Params params, double consolidateAt, int outside) {
+             this.index = new GraphIndex(dim, Metric.COSINE, params);
++            this.index.outsideDraws = outside;
+             this.consolidateAt = consolidateAt;
+         }
+ 
+diff --git a/src/main/java/ai/humem/tiervec/GraphIndex.java b/src/main/java/ai/humem/tiervec/GraphIndex.java
+index 8a65b0b..7c23304 100644
+--- a/src/main/java/ai/humem/tiervec/GraphIndex.java
++++ b/src/main/java/ai/humem/tiervec/GraphIndex.java
+@@ -65,7 +65,11 @@ public final class GraphIndex implements VecIndex {
+         final int[][][] links = new int[CHUNK][][];
+         final int[] state = new int[CHUNK];
+         final int[] indeg = new int[CHUNK];
+-        Chunk(int dim, boolean sq8) {
++        /** research only (S22): the target of the outside entry of each layer-0 list, or -1; null when {@link GraphIndex#outsideDraws} is 0 */
++        final int[] outside;
++        Chunk(int dim, boolean sq8, boolean outsideSlot) {
++            outside = outsideSlot ? new int[CHUNK] : null;
++            if (outsideSlot) Arrays.fill(outside, -1);
+             vec = new float[CHUNK * dim];
+             codes = sq8 ? new byte[CHUNK * dim] : null;
+             qbase = sq8 ? new float[CHUNK] : null;
+@@ -126,6 +130,15 @@ public final class GraphIndex implements VecIndex {
+     private final ReentrantLock consolidateLock = new ReentrantLock();
+     private int[] pendingRemoved = EMPTY; // guarded by consolidateLock
+ 
++    /**
++     * Research only, screen S22 (issue #161). 0, the default, is off, and then every list is built as without it. Above 0, a layer-0 list may
++     * hold one entry more than its cap: the nearest of this many live nodes picked at random, taken by an insert and by a repair without the
++     * pruning rule. Neither the selection nor a forced link replaces it, and a repair replaces it once its target is deleted. It must be set
++     * before the first add. Only single-threaded use is tested.
++     */
++    int outsideDraws;
++    private final AtomicLong outsideSeq = new AtomicLong();
++
+     public GraphIndex(int dim, Metric metric, Params p) {
+         this.dim = dim; this.metric = metric; this.p = p; this.M = p.M(); this.maxDeg0 = 2 * p.M();
+         this.mode = metric == Metric.L2 ? L2 : metric == Metric.COSINE ? COS : DOT;
+@@ -159,7 +172,7 @@ public final class GraphIndex implements VecIndex {
+         synchronized (growLock) {
+             cs = chunks;
+             if (ci >= cs.length) { cs = Arrays.copyOf(cs, Math.max(cs.length * 2, ci + 1)); }
+-            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8()); }
++            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8(), outsideDraws > 0); }
+             chunks = cs;
+             return cs[ci];
+         }
+@@ -256,6 +269,7 @@ public final class GraphIndex implements VecIndex {
+             VH_INT.setRelease(c.state, off, INIT);
+             VH_INT.setRelease(c.indeg, off, 0);
+             writeNode(c, off, id, v);
++            if (c.outside != null) c.outside[off] = -1;
+             int level = levelFor();
+             int[][] ls = new int[level + 1][];
+             Arrays.fill(ls, EMPTY);
+@@ -340,7 +354,12 @@ public final class GraphIndex implements VecIndex {
+                 e = cu;
+             }
+         }
+-        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
++        int[] first = fwd[0];
++        if (outsideDraws > 0) {
++            int y = pickOutside(o, first, first.length);
++            if (y >= 0) { first = append(first, y); c.outside[off] = y; }
++        }
++        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, l == 0 ? first : fwd[l]);
+         Runnable hook = hookBeforeLive;
+         if (hook != null) hook.run();
+         VH_INT.setRelease(c.state, off, LIVE);
+@@ -400,14 +419,15 @@ public final class GraphIndex implements VecIndex {
+             if (ls == null || layer >= ls.length) return; // x was recycled under us: nothing to do
+             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, layer);
+             if (contains(cur, o)) return;
+-            if (cur.length < maxDeg) {
+-                int[] nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o;
+-                setList(cx, ox, layer, cur, nu);
++            int out = layer == 0 ? outsideOf(cx, ox) : -1; // outside the cap and the selection
++            int[] regular = out < 0 ? cur : without(cur, out);
++            if (regular.length < maxDeg) {
++                setList(cx, ox, layer, cur, append(cur, o));
+                 return;
+             }
+-            int n = 0; s.ensureSel(maxDeg + 2);
+-            for (int i = 0; i <= cur.length; i++) {
+-                int v = i < cur.length ? cur[i] : o;
++            int n = 0; s.ensureSel(regular.length + 2);
++            for (int i = 0; i <= regular.length; i++) {
++                int v = i < regular.length ? regular[i] : o;
+                 int st = stateOf(v);
+                 if (st >= REMOVED || st == INIT && v != o) continue;
+                 float d = distNodes(x, v);
+@@ -416,8 +436,12 @@ public final class GraphIndex implements VecIndex {
+                 s.cd[j] = d; s.cn[j] = v;
+             }
+             int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+-            if (layer == 0) protect(s, cur, n, m);
++            if (layer == 0) protect(s, regular, n, m);
+             int[] nu = Arrays.copyOf(s.sel, m);
++            if (out >= 0) {
++                if (stateOf(out) < REMOVED) nu = append(nu, out);
++                else cx.outside[ox] = -1;
++            }
+             setList(cx, ox, layer, cur, nu);
+         }
+     }
+@@ -443,11 +467,12 @@ public final class GraphIndex implements VecIndex {
+             if (ls == null) return;
+             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
+             if (contains(cur, o)) return;
++            int out = outsideOf(cx, ox);
+             int[] nu;
+-            if (cur.length < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
++            if (cur.length - (out < 0 ? 0 : 1) < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
+             else {
+                 int r = -1;
+-                for (int j = cur.length - 1; j >= 0; j--) if (indegOf(cur[j]) > 1) { r = j; break; }
++                for (int j = cur.length - 1; j >= 0; j--) if (cur[j] != out && indegOf(cur[j]) > 1) { r = j; break; }
+                 if (r >= 0) { nu = cur.clone(); nu[r] = o; }
+                 else { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
+             }
+@@ -455,6 +480,41 @@ public final class GraphIndex implements VecIndex {
+         }
+     }
+ 
++    // ---------------------------------------------------------------- research only: the outside slot (S22, issue #161)
++
++    private int outsideOf(Chunk c, int off) { return c.outside == null ? -1 : c.outside[off]; }
++
++    private static int[] append(int[] a, int v) { int[] b = Arrays.copyOf(a, a.length + 1); b[a.length] = v; return b; }
++
++    /** a copy of {@code a} without {@code v}, or {@code a} itself when it does not hold it */
++    private static int[] without(int[] a, int v) {
++        if (!contains(a, v)) return a;
++        int[] b = new int[a.length - 1]; int k = 0;
++        for (int x : a) if (x != v) b[k++] = x;
++        return b;
++    }
++
++    /**
++     * Of {@link #outsideDraws} distinct live nodes other than x, picked uniformly at random, the nearest to x that is not in
++     * {@code list[0, n)}; -1 when there is none.
++     */
++    private int pickOutside(int x, int[] list, int n) {
++        int hi = nextOrd.get();
++        int[] drawn = new int[outsideDraws]; int k = 0;
++        int best = -1; float bestD = 0;
++        for (int tries = 0; k < drawn.length && tries < 64 * drawn.length; tries++) {
++            long z = (p.seed() ^ 0x5851F42D4C957F2DL) + outsideSeq.getAndIncrement() * 0x9E3779B97F4A7C15L;
++            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L; z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL; z ^= z >>> 31;
++            int v = (int) Math.floorMod(z, (long) hi);
++            if (v == x || stateOf(v) != LIVE || contains(drawn, 0, k, v)) continue;
++            drawn[k++] = v;
++            if (contains(list, 0, n, v)) continue;
++            float d = distNodes(x, v);
++            if (best < 0 || d < bestD) { best = v; bestD = d; }
++        }
++        return best;
++    }
++
+     // ---------------------------------------------------------------- delete
+ 
+     private void tombstone(int o) {
+@@ -672,6 +732,7 @@ public final class GraphIndex implements VecIndex {
+                 if (stateOf(c, off) != REMOVED) continue;
+                 for (int v : list(c, off, 0)) addIndeg(v, -1);
+                 VH_OUTER.setRelease(c.links, off, EMPTY_LINKS);
++                if (c.outside != null) c.outside[off] = -1;
+                 VH_INT.setRelease(c.state, off, FREE);
+             }
+             synchronized (freeLock) {
+@@ -699,11 +760,26 @@ public final class GraphIndex implements VecIndex {
+             boolean has = false;
+             for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) { has = true; break; }
+             if (!has) return;
++            boolean slot = layer == 0 && outsideDraws > 0;
++            int out = slot ? outsideOf(cx, ox) : -1;
++            int[] regular = out < 0 ? cur : without(cur, out);
++            boolean keep = out >= 0 && !bit(dead, out);
++            if (slot && !keep) {
++                boolean other = false;
++                for (int v : regular) if (bit(dead, v)) { other = true; break; }
++                if (!other) { // only the outside entry is deleted: the rest of the list stays as it is
++                    int y = pickOutside(x, regular, regular.length);
++                    cx.outside[ox] = y;
++                    setList(cx, ox, layer, cur, y < 0 ? regular : append(regular, y));
++                    return;
++                }
++            }
+             s.newGen(); s.visit(x);
++            if (keep) s.visit(out);
+             int n = 0; int cap = 0;
+-            for (int v : cur) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
++            for (int v : regular) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
+             s.ensureSel(cap + 2);
+-            for (int v : cur) {
++            for (int v : regular) {
+                 boolean dv = v < dead.length * 64 && bit(dead, v);
+                 if (!dv) { if (s.visit(v)) { s.cn[n] = v; n++; } continue; }
+                 for (int w : list(chunk(v), v & MASK, layer)) {
+@@ -723,7 +799,13 @@ public final class GraphIndex implements VecIndex {
+             int m;
+             if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
+             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+-            setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
++            int[] nu = Arrays.copyOf(s.sel, m);
++            if (slot) {
++                int y = keep ? out : pickOutside(x, nu, nu.length);
++                cx.outside[ox] = y;
++                if (y >= 0) nu = append(nu, y);
++            }
++            setList(cx, ox, layer, cur, nu);
+         }
+     }
+ 
+@@ -839,7 +921,7 @@ public final class GraphIndex implements VecIndex {
+         for (Chunk c : cs) {
+             if (c == null) continue;
+             b += 16L + (long) c.vec.length * 4 + (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0) + (long) CHUNK * 8
+-                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2;
++                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2 + (c.outside != null ? (long) CHUNK * 4 : 0);
+         }
+         for (int o = 0; o < hi; o++) {
+             Chunk c = chunk(o); int[][] ls = (int[][]) VH_OUTER.getAcquire(c.links, o & MASK);
+-- 
+2.53.0
+
+
+From 5b3a3539c8fe472c642833017319bf9dee82be24 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 07:54:05 +0900
+Subject: [PATCH 3/5] Bench: research only, smoke of the outside slot before
+ the screen S22 (#161)
+
+---
+ .../java/ai/humem/tiervec/OutsideSmoke.java   | 93 +++++++++++++++++++
+ 1 file changed, 93 insertions(+)
+ create mode 100644 src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+
+diff --git a/src/bench/java/ai/humem/tiervec/OutsideSmoke.java b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+new file mode 100644
+index 0000000..20d59c8
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+@@ -0,0 +1,93 @@
++package ai.humem.tiervec;
++
++import java.lang.reflect.Field;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Random;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/** Smoke of the research switch of screen S22: invariants of the layer-0 lists after every consolidate of a small churn. */
++final class OutsideSmoke {
++    private static Object read(Object owner, String name) throws Exception {
++        Field f = owner.getClass().getDeclaredField(name);
++        f.setAccessible(true);
++        return f.get(owner);
++    }
++
++    public static void main(String[] args) throws Exception {
++        for (int draws : new int[] {0, 1, 8}) {
++            GraphIndex g = new GraphIndex(16, Metric.COSINE);
++            g.outsideDraws = draws;
++            Random r = new Random(7);
++            List<Long> ids = new ArrayList<>();
++            long next = 0;
++            int rounds = 0;
++            for (int round = 0; round < 60; round++) {
++                for (int i = 0; i < 200; i++) {
++                    float[] v = new float[16];
++                    int cluster = (round / 3) % 8;
++                    for (int d = 0; d < 16; d++) v[d] = (float) (r.nextGaussian() * 0.2 + (d == cluster ? 2 : 0));
++                    g.add(next, v);
++                    ids.add(next++);
++                }
++                while (ids.size() > 1500) g.delete(ids.remove(r.nextInt(ids.size() / 2)));
++                if (g.tombstoneCount() > 0.2 * g.size()) {
++                    g.consolidate();
++                    check(g, draws, round);
++                    rounds++;
++                }
++            }
++            if (g.size() != ids.size()) throw new AssertionError("size");
++            for (int q = 0; q < 50; q++) {
++                float[] v = new float[16];
++                for (int d = 0; d < 16; d++) v[d] = (float) r.nextGaussian();
++                if (g.search(v, 10, null).length != 10) throw new AssertionError("short");
++                if (g.search(v, 10, id -> id % 3 == 0).length != 10) throw new AssertionError("short filtered");
++            }
++            SealedGraph sealed = g.seal();
++            System.out.println("draws=" + draws + " ok after " + rounds + " consolidate checks, live=" + g.size() + " bytesPerRow=" + g.bytesHeld() / g.size()
++                    + " sealed=" + (sealed != null));
++        }
++    }
++
++    private static void check(GraphIndex g, int draws, int round) throws Exception {
++        GraphIndex.Chunk[] cs = (GraphIndex.Chunk[]) read(g, "chunks");
++        int n = ((AtomicInteger) read(g, "nextOrd")).get();
++        int[] indeg = new int[n];
++        long slots = 0, live = 0, over = 0, max = 0;
++        for (int o = 0; o < n; o++) {
++            GraphIndex.Chunk c = cs[o >>> GraphIndex.CHUNK_SHIFT];
++            int off = o & GraphIndex.MASK;
++            if (c.state[off] != GraphIndex.LIVE) continue;
++            live++;
++            int[] list = c.links[off][0];
++            Set<Integer> seen = new HashSet<>();
++            for (int v : list) {
++                if (v == o) throw new AssertionError("self loop at " + o + " round " + round);
++                if (!seen.add(v)) throw new AssertionError("duplicate in list of " + o + " round " + round);
++                if (cs[v >>> GraphIndex.CHUNK_SHIFT].state[v & GraphIndex.MASK] != GraphIndex.LIVE) throw new AssertionError("entry that is not live, round " + round);
++                indeg[v]++;
++            }
++            int out = c.outside == null ? -1 : c.outside[off];
++            if ((draws > 0) != (c.outside != null)) throw new AssertionError("outside array");
++            if (out >= 0) {
++                slots++;
++                if (!seen.contains(out)) throw new AssertionError("outside entry " + out + " not in the list of " + o + " round " + round);
++            }
++            int regular = list.length - (out >= 0 ? 1 : 0);
++            if (regular > 32) over++;
++            max = Math.max(max, list.length);
++        }
++        for (int o = 0; o < n; o++) {
++            GraphIndex.Chunk c = cs[o >>> GraphIndex.CHUNK_SHIFT];
++            int off = o & GraphIndex.MASK;
++            if (c.state[off] == GraphIndex.LIVE && c.indeg[off] != indeg[o]) {
++                throw new AssertionError("in-degree of " + o + " is " + c.indeg[off] + ", lists say " + indeg[o] + ", round " + round);
++            }
++        }
++        if (draws > 0 && slots < live - 2) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
++        if (round % 15 == 0 || round > 56) System.out.println("  draws=" + draws + " round=" + round + " live=" + live + " slots=" + slots + " listsAboveCap=" + over + " longest=" + max);
++    }
++}
+-- 
+2.53.0
+
+
+From 8320a1a03048367ee984f2b2c521c3be83ed0752 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 07:54:19 +0900
+Subject: [PATCH 4/5] CI: research only, run the smoke of the outside slot
+ before the filter churn screen (#161)
+
+---
+ .github/workflows/screen.yml | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index c6cd8fe..ddf1fac 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -400,6 +400,11 @@ jobs:
+           mkdir -p target/filter-churn/classes
+           find target/filter-churn/src src/bench/java -name '*.java' > target/filter-churn/sources.txt
+           javac -d target/filter-churn/classes --add-modules jdk.incubator.vector @target/filter-churn/sources.txt
++      - name: Smoke of the research switch (invariants of the lists, and the program at 400 rows)
++        run: |
++          java -Xmx2g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.OutsideSmoke
++          java -Xmx2g --add-modules jdk.incubator.vector -cp target/filter-churn/classes ai.humem.tiervec.FilterChurn \
++            --seed 1 --rows 400 --turnover 2 --checkpoints 2 --out target/filter-churn/smoke
+       - name: Run the screen
+         env:
+           SEED: ${{ matrix.seed }}
+-- 
+2.53.0
+
+
+From 43958f08bf06189cec957f0bd4124cf444e6e913 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 08:21:44 +0900
+Subject: [PATCH 5/5] Bench: research only, the smoke of S22 allows a row
+ without an extra entry when its draw is already a neighbor (#161)
+
+---
+ src/bench/java/ai/humem/tiervec/OutsideSmoke.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/bench/java/ai/humem/tiervec/OutsideSmoke.java b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+index 20d59c8..cc0babc 100644
+--- a/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
++++ b/src/bench/java/ai/humem/tiervec/OutsideSmoke.java
+@@ -87,7 +87,9 @@ final class OutsideSmoke {
+                 throw new AssertionError("in-degree of " + o + " is " + c.indeg[off] + ", lists say " + indeg[o] + ", round " + round);
+             }
+         }
+-        if (draws > 0 && slots < live - 2) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
++        // with 1 draw, a row whose drawn row is already a neighbor gets no entry (about one in a hundred here); with 8, next to none does
++        long need = draws == 1 ? live * 95 / 100 : live - 2;
++        if (draws > 0 && slots < need) throw new AssertionError("live " + live + " but only " + slots + " outside entries, round " + round);
+         if (round % 15 == 0 || round > 56) System.out.println("  draws=" + draws + " round=" + round + " live=" + live + " slots=" + slots + " listsAboveCap=" + over + " longest=" + max);
+     }
+ }
+-- 
+2.53.0
+

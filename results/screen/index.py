@@ -86,6 +86,12 @@ BELONGS = {
     "46279017547": "Which operation cuts a lost row off (#161)",
     "46281192590": "S18, filtered queries across clusters over the long churn, judged (#161)",
     "46281245213": "S18, the same on the library with the fix of #220, not judged (#161)",
+    "46319046959": "S18, rerun on main before S22 (#161)",
+    "46320423442": "S22, the first filtered run; its smoke check stopped it before the screen (#161)",
+    "46322903539": "S22, the filtered queries (#161)",
+    "46320426251": "S22, the long churn (#161)",
+    "46320429151": "S22, the long churn (#161)",
+    "46320432031": "S22, the long churn (#161)",
 }
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
@@ -96,13 +102,17 @@ NO_FILES = {
     "43165203453": "no artifact; cited for a test failure",
     "46125658829": "no artifact; the lines quoted from it are in its job log on GitHub only",
     "46125748729": "no artifact; cited for tests that passed",
+    "46320423442": "no artifact; the smoke check failed before the screen started",
 }
 
 # commits that neither main nor a pull request holds
 PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61d0c85c259cd14c0f6cc083ec78309a45c08e": "s5-bd61d0c.patch",
            "345286c2417f1a564cd546a570368a92bdea765d": "lost-ways-345286c.patch",
            "bd163b6fc0b9744f1eded9da3c71623ec768fcdb": "s18-bd163b6.patch",
-           "8c0eee602c9506d3081f1e06bf9423dd7a9c486b": "s18-8c0eee6.patch"}
+           "8c0eee602c9506d3081f1e06bf9423dd7a9c486b": "s18-8c0eee6.patch",
+           "a72bf23d950a2f7a517f57fce8abca93453c33ae": "s18-a72bf23.patch",
+           "8320a1a03048367ee984f2b2c521c3be83ed0752": "s22-8320a1a.patch",
+           "43958f08bf06189cec957f0bd4124cf444e6e913": "s22-43958f0.patch"}
 
 
 def cited() -> dict:

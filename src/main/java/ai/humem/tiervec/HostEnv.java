@@ -36,8 +36,10 @@ public interface HostEnv {
     Executor executor();
 
     /**
-     * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters; the measured peak is above it for small builds
-     * and for a rebuild over records that the source creates one by one (results/13, issue 13).
+     * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters: the graph being built
+     * and its sealed copy, one block of 1,024 graph slots, and for a rebuild the vectors that it reads. The live peaks measured in results/13
+     * stayed at or below it. The collector needs free heap above the live bytes: under G1 a host leaves about 1.75 times the estimate free
+     * (issue 13).
      *
      * @param kind what is to be built
      * @param estimatedPeakBytes the memory that the build is expected to need at its peak, on top of what the index holds

@@ -16,6 +16,8 @@ The estimate is what a tier gives `HostEnv.acquireBuild` and adds to `bytesHeld(
 - A graph is built in blocks of 1,024 slots, so one block (1.5 MiB at 384 dimensions) is allocated even for one row.
 - Under G1 a build needs free heap above its live bytes.
 
+Since #13 the estimate adds one block of the builder to every build and 4 bytes per dimension and row to a rebuild. Against it the highest live peak of these runs is 0.97 of the estimate (`summary.md`, computed from the same runs). The harness prints `estimatedBuildBytes` of the measured commit; a rebuild asks with `estimatedRebuildBytes` since #13.
+
 ## What the figures do not say
 
 The live peak is sampled with full collections while the build runs, so it can only miss. At 100 to 2,000 rows a build can end between two samples, and a low figure there says nothing. The heap caps are `-Xmx` set to the heap in use before the build (read under the Serial collector) plus a share of the estimate, so the share also pays for G1's headroom on what was already held.

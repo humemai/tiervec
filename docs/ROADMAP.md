@@ -57,7 +57,6 @@ Being worked on now: an open pull request or a run in progress.
 After the Now items.
 
 - [#4](https://github.com/humemai/tiervec/issues/4): Choose the default merge policy: one large segment plus a small recent one (milestone: 0.2.0 scale and host contract)
-- [#13](https://github.com/humemai/tiervec/issues/13): Host-owned executor, build permits, and memory budget instead of own threads (milestone: 0.2.0 scale and host contract)
 - [#60](https://github.com/humemai/tiervec/issues/60): Scale target: one shared agent memory for a team (1M to 10M vectors, many concurrent writers and readers, crash safe) (milestone: 0.3.0 scale and research)
 - [#159](https://github.com/humemai/tiervec/issues/159): Benchmark: replay an agent-memory runbook and score recall, freshness, latency, write cost, memory, and restart under churn (milestone: agent-memory workload)
 - [#160](https://github.com/humemai/tiervec/issues/160): Benchmark baselines under churn: a live-graph arm, a JVector update arm, and a Lucene arm (milestone: agent-memory workload)

@@ -1002,14 +1002,22 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * An estimate of the memory that a graph build over {@code rows} rows needs at its peak: the graph being built and its sealed copy, each
-     * with the vectors (and codes) and about 12 * M bytes of links per row, and 200 bytes per row around them. It is arithmetic; the measured
-     * peaks are in results/13 (issue 13).
+     * An estimate of the memory that a seal or a merge of {@code rows} rows needs at its peak, on top of what the tier holds: the graph being
+     * built and its sealed copy, each with the vectors (and codes) and about 12 * M bytes of links per row, 200 bytes per row around them, and
+     * one block of the builder, which allocates its slots 1,024 at a time, so the last block can be almost empty. It is arithmetic. The live
+     * peaks measured in results/13 stay at or below it (BuildEstimateTest); G1 needs free heap above it (issue 13). No rows, no build: 0.
      */
     long estimatedBuildBytes(long rows) {
+        if (rows <= 0) return 0L;
         GraphIndex.Params g = cfg.graph();
         long vector = 4L * dim + (g.sq8() ? dim + 12L : 0L);
-        return rows * (2L * (vector + 12L * g.M()) + 200L);
+        long block = (long) GraphIndex.CHUNK * (vector + 20L); // per slot also the id (8), the state (4), the in-degree (4), and the link reference (4)
+        return rows * (2L * (vector + 12L * g.M()) + 200L) + block;
+    }
+
+    /** the estimate of a rebuild: {@link #estimatedBuildBytes} plus the vectors that {@code rebuildFrom} reads and holds, 4 * dim bytes per row */
+    long estimatedRebuildBytes(long rows) {
+        return rows <= 0 ? 0L : estimatedBuildBytes(rows) + 4L * dim * rows;
     }
 
     /** the seal threshold in force: {@code tailLimit}, or less when the memory budget of the host is small (about an eighth of it for the tail) */
@@ -2092,7 +2100,7 @@ public final class TieredIndex implements VecIndex {
         }
         SealedGraph sg = null;
         if (n >= cfg.smallLimit() && n > 0) {
-            HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedBuildBytes(n));
+            HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedRebuildBytes(n));
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
                 sg = build(ids, n, j -> vecs[j].clone(), false, cfg.buildThreads(), null);

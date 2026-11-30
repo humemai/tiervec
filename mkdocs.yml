@@ -108,9 +108,6 @@ nav:
       - Roadmap: ROADMAP.md
   - Design:
       - Design: DESIGN.md
-      - Related work: RELATED-WORK.md
-      - Research of 2026-11-30: RESEARCH-2026-11-30.md
-      - Credibility of that research: CREDIBILITY-2026-11-30.md
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
@@ -118,6 +115,10 @@ nav:
       - API and stability policy: API.md
       - Host contract: PROVIDER-CONTRACT.md
       - Benchmark harness: BENCHMARKS.md
+  - Research:
+      - Related work: RELATED-WORK.md
+      - Research of 2026-11-30: RESEARCH-2026-11-30.md
+      - Credibility of that research: CREDIBILITY-2026-11-30.md
       - Agent-memory benchmark: AGENT-MEMORY-BENCHMARK.md
       - Screen ideas: SCREEN-IDEAS.md
       - Evidence: EVIDENCE.md

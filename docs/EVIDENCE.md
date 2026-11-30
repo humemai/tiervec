@@ -14,6 +14,22 @@ A study is listed when its files are in the repository.
 | [#106](https://github.com/humemai/tiervec/issues/106), real embeddings | DBpedia entities, OpenAI embeddings cut to 768 dimensions, 100,000 and 999,000 vectors | [`results/106/real/`](../results/106/real) |
 | [#16](https://github.com/humemai/tiervec/issues/16), merge by insertion | the same real embeddings, 100,000 base rows and 10 generations of writes | [`results/16/`](../results/16) |
 
+These studies keep their files in the repository too. Their tables are in their folders, in the pages they cite, or on their issues, and the script above does not print them.
+
+| Study | What the folder holds | Timed | Result files |
+|---|---|---|---|
+| [#4](https://github.com/humemai/tiervec/issues/4) | The merge policy under a paced write stream | yes | [`results/4/`](../results/4) |
+| [#12](https://github.com/humemai/tiervec/issues/12) | The filter range study | partly: the timed runs, not the screen S19 | [`results/12/`](../results/12) |
+| [#13](https://github.com/humemai/tiervec/issues/13) | The build peak against the estimate | no | [`results/13/`](../results/13) |
+| [#161](https://github.com/humemai/tiervec/issues/161) | Screens S18 and S22 over the long churn, and the trace of the rows that lose every way in | no | [`results/161/`](../results/161) |
+| [#163](https://github.com/humemai/tiervec/issues/163) | What reading a version costs on a tier that receives no writes | yes | [`results/163/`](../results/163) |
+| [#165](https://github.com/humemai/tiervec/issues/165) | Many small collections, one tier each against one shared tier | yes | [`results/165/`](../results/165) |
+| [#169](https://github.com/humemai/tiervec/issues/169) | What the fixed lane-sum order of the graph kernels costs | yes | [`results/169/`](../results/169) |
+| [#181](https://github.com/humemai/tiervec/issues/181) | Graph chunks of 64 slots against 1,024 | yes, first run, no decision | [`results/181/`](../results/181) |
+| [#216](https://github.com/humemai/tiervec/issues/216) | Sealing the tail beside a running merge, without and with a fold | yes | [`results/216/`](../results/216) |
+| [#227](https://github.com/humemai/tiervec/issues/227) | Heap per tier against `bytesHeld()` | no | [`results/227/`](../results/227) |
+| screens | The result files of the GitHub Actions runs that the pages cite | no | [`results/screen/`](../results/screen) |
+
 ## #16, merge by insertion
 
 | Field | Content |

@@ -2,13 +2,13 @@
 
 A tiered vector index for agent-memory databases on the JVM.
 
-**Status: experimental.** The API is not stable, the first release is `0.1.0`, and nothing is wired into a database engine yet. No speed result is claimed: the measurements published so far are about recall ([docs/EVIDENCE.md](docs/EVIDENCE.md)). [What is proven](#what-is-proven) says what the repository shows today, and [docs/STATUS.md](docs/STATUS.md) has the detail.
+**Status: experimental.** The API is not stable, the first release is `0.1.0`, and nothing is wired into a database engine yet. No absolute speed is claimed: the published measurements are recall results, counting screens, and timed comparisons of two arms (two versions of the code, or two settings) on one machine, which give ratios between them ([docs/EVIDENCE.md](docs/EVIDENCE.md)). [What is proven](#what-is-proven) says what the repository shows today, and [docs/STATUS.md](docs/STATUS.md) has the detail.
 
 ## What it is
 
 A library of vector-index algorithms meant to live inside a database engine, in the same process, with no network between the engine and the index. The first host is [ArcadeDB](https://github.com/ArcadeData/arcadedb).
 
-The design aims at the workload of an agent's memory: many small and medium collections, a steady stream of small writes, deletes and updates, and queries that must see a write right away. Whether it is the best choice for that workload is not shown. [docs/RELATED-WORK.md](docs/RELATED-WORK.md) compares each design choice with published research and current systems and says where tiervec is behind or unproven, and [docs/AGENT-MEMORY-BENCHMARK.md](docs/AGENT-MEMORY-BENCHMARK.md) defines the benchmark that would settle it, which is not built yet.
+The design aims at the workload of an agent's memory: many small and medium collections, a steady stream of small writes, deletes and updates, and queries that must see a write right away. Whether it is the best choice for that workload is not shown. [docs/RELATED-WORK.md](docs/RELATED-WORK.md) compares each design choice with published research and current systems and says where tiervec is behind or unproven, and [docs/AGENT-MEMORY-BENCHMARK.md](docs/AGENT-MEMORY-BENCHMARK.md) defines the benchmark that would settle it. Its program replays writes, batches, searches, filtered searches, and restarts against exact answers and has run as untimed screens; the comparison with other designs under churn is not done ([#159](https://github.com/humemai/tiervec/issues/159), [#160](https://github.com/humemai/tiervec/issues/160)). [docs/RESEARCH-2026-11-30.md](docs/RESEARCH-2026-11-30.md) ranks the next experiments, and [docs/CREDIBILITY-2026-11-30.md](docs/CREDIBILITY-2026-11-30.md) says how far its sources can be trusted.
 
 - **Exact tail.** Recent writes sit in a bounded buffer that is scanned exactly, so a write is visible to the next query without waiting for an index build.
 - **Sealed segments.** Older vectors live in immutable HNSW graph segments. Below a size threshold no graph is built and every search is an exact scan. Segments are merged in the background and swapped in atomically.
@@ -16,7 +16,7 @@ The design aims at the workload of an agent's memory: many small and medium coll
 - **Scalar twins of every kernel** (flat, IVF, and graph), chosen once per JVM, so every index, the graph tier and the tiered index included, also runs without the Vector API module.
 - **Pure Java**, no native dependencies. It also builds into a GraalVM native image, where every kernel except hamming (fp32, int8, SQ8, and block) uses the Vector API too (see [Native image](#native-image)).
 
-**Many small collections.** Use one `TieredIndex` per collection, all on one `HostEnv`. One study on generated data compared that with one shared tier and a filter, and gives the costs ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#many-small-collections)).
+**Many small collections.** Use one `TieredIndex` per collection, all on one `HostEnv`. One study on generated data compared that with one shared tier and a filter, and gives the costs ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#many-small-collections)). The advice assumes that one memory holds hundreds to a few thousand vectors, a size that rests on benchmark datasets, not on deployed memories ([#263](https://github.com/humemai/tiervec/issues/263)).
 
 The repository also holds a standalone IVF (inverted file) index, which is not a tier segment yet. The host engine would own persistence, transactions and recovery: the tier can rebuild all of its derived state from the raw vectors. Serialization exists for the flat index and, as a first cut, for a settled tier: segment files with a manifest, written by `TieredIndex.checkpoint` and read by `TieredIndex.open` ([docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md)). [docs/DESIGN.md](docs/DESIGN.md) describes what the code does.
 
@@ -29,11 +29,11 @@ Every row says what the repository itself shows, and links the evidence. "Not me
 | Does it build and pass its tests? | Yes, on Linux x86-64 (JDK 21 and 25, fast and slow tests), Linux arm64, macOS arm64 and Windows x64 (fast tests on these three, and on Windows the two slow crash tests too). Native image smoke jobs run on the same four platforms. | [Platform support](#platform-support), [docs/STATUS.md](docs/STATUS.md#what-exists) |
 | Sizes the tests use | The tests run on small collections. The long id-reuse test (`RidReuseBigLongTest`) and the long IVF program use 20,000 vectors, and the threaded graph program stays below 67,000. A self-search probe on the graph index ran at 100,000 to 200,000 vectors. | [docs/STATUS.md](docs/STATUS.md#graph-self-search-recall) |
 | Speed and recall at scale | Barely measured: recall at 100,000 and about 1,000,000 vectors, one build per arm. Speed is not established, and nothing is measured at 10,000,000. On one set of real embeddings (DBpedia with OpenAI embeddings, cut to 768 dimensions, 1,000 queries) the default build has recall@10 0.9943 at 100,000 vectors and 0.9763 at 999,000, at `ef` 100. On generated clustered Gaussian data the same defaults have 1.0000 at 100,000 and 0.5830 at 1,000,000. The runs used low-power or efficiency cores and were not timed studies, so their latency columns show a direction only. CI runs the harness at 10,000 vectors as a smoke test. | [docs/EVIDENCE.md](docs/EVIDENCE.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/STATUS.md](docs/STATUS.md) |
-| Concurrent readers and writers | Tested at small sizes: threaded programs of 5 to 60 seconds, batch stress tests, and tests that hold a search inside a merge or a seal. Concurrent writers at scale: not proven. | [docs/STATUS.md](docs/STATUS.md#record-id-reuse-and-tombstones) |
+| Concurrent readers and writers | Tested at small sizes: threaded programs of 5 to 60 seconds, batch stress tests, tests that hold a search inside a merge or a seal, and a crash test that kills a process with several writers and searchers and compares the reopened index with an exact model. Concurrent writers at scale: not proven. | [docs/STATUS.md](docs/STATUS.md#record-id-reuse-and-tombstones), [docs/STATUS.md](docs/STATUS.md#kills-under-many-threads) |
 | Deletes, updates, reused ids, atomic batches | Tested, including races between a search and a merge or a rebuild. The races found so far ([#3](https://github.com/humemai/tiervec/issues/3), [#26](https://github.com/humemai/tiervec/issues/26), [#28](https://github.com/humemai/tiervec/issues/28)) have tests. | [docs/STATUS.md](docs/STATUS.md#record-id-reuse-and-tombstones), [docs/STATUS.md](docs/STATUS.md#atomic-batches) |
 | Restart and recovery | A tier can be checkpointed and reopened, deleted and replaced ids and the rows of its tail included. Tests stop the publish after each step (a simulated process kill, and a child JVM that halts itself at each step), flip bits in every byte that a CRC covers, forge files with valid CRCs, and open the directories that a power cut could leave if the flushes keep the documented order. The order itself is tested on a simulated file system that drops what was not flushed; that is a model, so power loss is not claimed. | [docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md), [docs/STATUS.md](docs/STATUS.md#id-epoch-and-replay) |
 | Native image | Smoke tests build and run an image and compare every answer with an exact scan. They do not cover segment files, `rebuildFrom` or concurrent writers. The image is not published. | [docs/STATUS.md](docs/STATUS.md#what-does-not-exist-yet) |
-| Inside a database engine | No. Nothing here is wired into ArcadeDB or any other engine. | [docs/PROVIDER-CONTRACT.md](docs/PROVIDER-CONTRACT.md#status-of-every-guarantee) |
+| Inside a database engine | No. Nothing here is wired into ArcadeDB or any other engine. What ArcadeDB's index interface asks of a new index type is in [docs/ARCADEDB-INTEGRATION.md](docs/ARCADEDB-INTEGRATION.md), and further integration work waits for the comparison of tiervec's merges with JVector's compactor ([#249](https://github.com/humemai/tiervec/issues/249)). | [docs/PROVIDER-CONTRACT.md](docs/PROVIDER-CONTRACT.md#status-of-every-guarantee) |
 | Release | `0.1.0` is the first release. The Maven coordinates are `ai.humem:tiervec`. The API is not stable. | [CHANGELOG.md](CHANGELOG.md), [docs/RELEASING.md](docs/RELEASING.md) |
 
 **Known limits**
@@ -99,7 +99,7 @@ There are three tiers. For tier 1, each row names the CI job that proves it. A j
 
 The full slow tests run on Linux x86-64 only; Windows x64 runs the two slow crash tests. There is no scalar-kernel native image job on Windows. The native image jobs run on a push to `main` that changes `src/main`, `src/smoke` or their workflow file. On a pull request they run only when it changes `src/smoke`, `META-INF/native-image`, `Kern.java`, `Kernels.java`, `NKernels.java` or their workflow file.
 
-**Tier 2: measured.** None yet. The result files committed so far ([docs/EVIDENCE.md](docs/EVIDENCE.md)) are recall results of one run per arm on low-power or efficiency cores, in runs that were not timed studies, and they move no platform into this tier. The harness is described in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); a row moves here when a result file with its hardware, JDK and commit is committed under `results/`. The `SPEED` lines that the native image jobs print are informational, and the one measurement in the repository (the graph self-search recall in [docs/STATUS.md](docs/STATUS.md#graph-self-search-recall)) does not record its hardware. The shared GitHub runners are not a benchmark machine: a timing from them is a ratio between two things measured in the same run, not an absolute speed. A row moves here when its numbers and its hardware are published.
+**Tier 2: measured.** None yet. The result files committed so far ([docs/EVIDENCE.md](docs/EVIDENCE.md)) are recall results, counting screens, measured memory, and timed comparisons of two arms on one machine. A ratio between two arms on one machine is not the speed of a platform, so they move no platform into this tier. The harness is described in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); a row moves here when a result file with its hardware, JDK and commit is committed under `results/`. The `SPEED` lines that the native image jobs print are informational, and the graph self-search recall in [docs/STATUS.md](docs/STATUS.md#graph-self-search-recall) does not record its hardware. The shared GitHub runners are not a benchmark machine: a timing from them is a ratio between two things measured in the same run, not an absolute speed. A row moves here when its numbers and its hardware are published.
 
 **Tier 3: best effort.** The code is plain Java 21 and has no native dependency, so it is expected to work, but nothing checks it and a problem there is fixed when it is cheap to do.
 
@@ -111,7 +111,9 @@ The full slow tests run on Linux x86-64 only; Windows x64 runs the two slow cras
 
 ## Documentation
 
-The pages below are published at <https://docs.humem.ai/tiervec/>. The default version is `latest`, the newest release (`0.1.1`). The version `dev` follows `main` and has changes that are not released yet. The site is built from the Markdown files of this repository ([how to build it](CONTRIBUTING.md#build-the-documentation)).
+The pages below are published at <https://docs.humem.ai/tiervec/>. The default version is `latest`, the newest release (`0.1.1`). The version `dev` follows `main` and has changes that are not released yet. The site is built from the Markdown files of this repository ([how to build it](CONTRIBUTING.md#build-the-documentation)). tiervec is a research project as much as a library, so both parts are documented.
+
+**The software**
 
 - [docs/API.md](docs/API.md): the supported public classes, the internal ones, and what may change in a 0.x release.
 - [docs/DESIGN.md](docs/DESIGN.md): the architecture and the knobs of the tier configuration.
@@ -120,10 +122,20 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [docs/ARCADEDB-INTEGRATION.md](docs/ARCADEDB-INTEGRATION.md): what ArcadeDB's index interface asks of a new index type, compared with the host contract. Notes from reading source; nothing is built.
 - [docs/SEGMENT-FORMAT.md](docs/SEGMENT-FORMAT.md): the segment file, the manifest, the publish order, and reopen, as the first cut implements them.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): the benchmark harness, how to run it, and what a result file holds.
-- [rust/README.md](rust/README.md): a pilot of the sealed-segment read path in Rust ([#71](https://github.com/humemai/tiervec/issues/71)). It reads the files that this library writes and is not published.
+- [rust/README.md](rust/README.md): a pilot of the sealed-segment read path in Rust ([#71](https://github.com/humemai/tiervec/issues/71)). It reads the files that this library writes and is not published. No write path is ported until a host commits to Rust.
 - [docs/STATUS.md](docs/STATUS.md): what exists, what does not exist yet.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is planned and in what order, with the open issues, and the non-goals.
 - [docs/RELEASING.md](docs/RELEASING.md): the version rule and the steps of a release. [CHANGELOG.md](CHANGELOG.md) lists the changes.
+
+**The research**
+
+- [docs/RELATED-WORK.md](docs/RELATED-WORK.md): each design choice compared with published research and current systems, with where tiervec is behind or unproven.
+- [docs/RESEARCH-2026-11-30.md](docs/RESEARCH-2026-11-30.md): what research and shipping software add for an index whose rows change all the time, with a ranked list of experiments.
+- [docs/CREDIBILITY-2026-11-30.md](docs/CREDIBILITY-2026-11-30.md): how far the sources of that research can be trusted, and which conclusions rest on a weak one.
+- [docs/AGENT-MEMORY-BENCHMARK.md](docs/AGENT-MEMORY-BENCHMARK.md): the definition of the agent-memory benchmark.
+- [docs/SCREEN-IDEAS.md](docs/SCREEN-IDEAS.md): the screens, each with its rules written before the run and its result, failed ideas included.
+- [docs/EVIDENCE.md](docs/EVIDENCE.md): the studies and their result files under `results/`.
+- [research/README.md](research/README.md): plans, scripts, and records of studies that are not part of the build.
 
 ## Contributing and support
 

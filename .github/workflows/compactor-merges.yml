@@ -1,12 +1,15 @@
 # Merges of one large and one small graph over many generations with deletes: tiervec's REBUILD and INSERT, JVector's OnDiskGraphIndexCompactor
 # of the release in the profile "bench" with the vectors inline, the same compactor with the vectors from the caller on a build of the head of
 # datastax/jvector#777, and a full JVector rebuild (issue #249, results/249/README.md). Distance computations, rows and bytes are counted; wall
-# times from a shared runner are indicative only. A pull request that changes the program runs every arm at a smoke size, on generated rows and
-# on a pool of real vectors from one shard; a run by hand runs the data and size of its inputs. It is not a required check.
+# times from a shared runner are indicative only. A push to main that changes the program runs every arm at a smoke size, on generated rows and
+# on a pool of real vectors from one shard; a run by hand runs the data and size of its inputs. A pull request does not start it (issue #285: the
+# checks of a pull request end in about 10 minutes, 15 at most). It is not a required check. Every run is kept: none cancels another.
 name: Compactor merges
 
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
       - src/bench/jvector/java/ai/humem/tiervec/JvCount.java
@@ -45,10 +48,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: compactor-merges-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
-
 env:
   BASE: ${{ inputs.base || '3000' }}
   GENERATIONS: ${{ inputs.generations || '3' }}
@@ -64,10 +63,10 @@ env:
   MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
 
 jobs:
-  # the pool of real vectors: 13 shards for a run by hand (about 500,000 vectors), one shard for the smoke of a pull request
+  # the pool of real vectors: 13 shards for a run by hand (about 500,000 vectors), one shard for the smoke of a push to main
   pool:
     name: pool of real vectors
-    if: ${{ github.event_name == 'pull_request' || inputs.data == 'dbpedia' }}
+    if: ${{ github.event_name == 'push' || inputs.data == 'dbpedia' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -80,7 +79,7 @@ jobs:
           version: "0.13.4"
       - name: Get the shards and make the pool
         env:
-          SHARDS: ${{ github.event_name == 'pull_request' && '1' || '13' }}
+          SHARDS: ${{ github.event_name == 'push' && '1' || '13' }}
         run: |
           mkdir -p target/pool/dl
           base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
@@ -132,7 +131,7 @@ jobs:
         with:
           version: "0.13.4"
       - name: Get the pool
-        if: ${{ github.event_name == 'pull_request' || inputs.data == 'dbpedia' }}
+        if: ${{ github.event_name == 'push' || inputs.data == 'dbpedia' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cm-pool
@@ -192,7 +191,7 @@ jobs:
             test "$(grep -c '^GEN ' "$out")" -eq "$((GENERATIONS + 1))"
             test "$(grep -c '^GEN .* selfQueries=[1-9][0-9]* selfLost=[0-9]* selfTies=[0-9]*$' "$out")" -eq "$((GENERATIONS + 1))"
           }
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
             arm "target/cm/out/$name.txt"
             grep -q '^DATA .* source=synthetic$' "target/cm/out/$name.txt"
             arm "target/cm/out/$name.pool.txt" --data target/cm/pool --self-queries 1000

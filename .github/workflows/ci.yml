@@ -168,7 +168,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java: ["21", "25"]
+        # JDK 21 alone on an ordinary pull request (issue #285: its checks end in about 10 minutes, 15 at most); JDK 21 and 25 on a push to
+        # main, by hand, on a pull request from a release/ branch, and on one with the label `ci:slow` (from its next push)
+        java: ${{ fromJSON((github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && !contains(github.event.pull_request.labels.*.name, 'ci:slow')) && '["21"]' || '["21", "25"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

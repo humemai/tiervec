@@ -21,10 +21,13 @@ def kv(line):
 
 
 def load(path):
-    gens, indeg, selfhist, lost = {}, {}, {}, []
+    gens, indeg, selfhist, lost, repair = {}, {}, {}, [], {}
     status = None
     for line in path.read_text().splitlines():
-        if line.startswith("GEN "):
+        if line.startswith("REPAIR "):
+            d = {k: int(v) for k, v in kv(line).items()}
+            repair[d["g"]] = d
+        elif line.startswith("GEN "):
             d = kv(line)
             gens[int(d["g"])] = d
         elif line.startswith(("INDEG ", "SELFHIST ")):
@@ -35,7 +38,7 @@ def load(path):
             lost.append({k: int(v) for k, v in kv(line).items()})
         elif line.startswith("SUMMARY "):
             status = kv(line)["status"]
-    return {"gens": gens, "indeg": indeg, "selfhist": selfhist, "lost": lost, "status": status, "name": path.name}
+    return {"gens": gens, "indeg": indeg, "selfhist": selfhist, "lost": lost, "repair": repair, "status": status, "name": path.name}
 
 
 def bucket(d):
@@ -89,11 +92,11 @@ def late_lost(run):
     return sum(int(run["gens"][g]["selfLost"]) for g in LATE)
 
 
-def shape_report(folder):
-    runs = {p.name: load(p) for p in sorted((folder / "runs").glob("*.txt"))}
+def shape_report(title, paths):
+    runs = {p.name: load(p) for p in paths}
     ins = runs.get("release.tier-insert.c20.txt")
     reb = runs.get("release.tier-rebuild.c20.txt")
-    print(f"## {folder.name}\n")
+    print(f"## {title}\n")
     for name, run in runs.items():
         bad = sum(int(d["bad"]) for d in run["gens"].values())
         unreached = max(int(d["unreached"]) for d in run["gens"].values())
@@ -162,6 +165,15 @@ def shape_report(folder):
             print(f"  4 search work: {sv:.1f} / INSERT {si2:.1f} = {sv / si2:.3f}, bound 1.1: {'holds' if sv <= 1.1 * si2 else 'fails'}")
             ok = run["status"] == "OK" and all(int(d["unreached"]) == 0 and int(d["bad"]) == 0 for d in run["gens"].values())
             print(f"  5 no unreached row, no bad answer, status OK: {'holds' if ok else 'fails'}")
+    for name, run in runs.items():
+        if not run["repair"]:
+            continue
+        print(f"\nRepair of the tombstones on layer 0, per merge (S29 counters): {name}")
+        print("g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList")
+        for g, r in sorted(run["repair"].items()):
+            n = r["lists"]
+            print(f"{g:<3} {n:<10} {r['before']:<10} {r['dead']:<10} {r['candidates']:<11} {r['kept']:<10} {r['orphans']:<8} "
+                  f"{(r['before'] - r['dead']) / n if n else 0:<18.2f} {r['candidates'] / n if n else 0:<18.2f} {r['kept'] / n if n else 0:.2f}")
     print()
 
 
@@ -216,8 +228,140 @@ def markdown(root):
     return out
 
 
+# Screen S29 (rule: https://github.com/humemai/tiervec/issues/283#issuecomment-7288873675): the repair of an INSERT merge prunes like an insert.
+# Its result files stay in the run folders of results/screen/; step 1 is the folder runs/ of each shape here.
+S29_RUNS = {"synthetic-1m": ("46495528488", "cm-synthetic-1000000"), "dbpedia-100k": ("46491977591", "cm-dbpedia-100000")}
+S29_ARMS = [("rebuild", "`REBUILD`"), ("insert", "`INSERT`"), ("insert-prune", "`INSERT`, pruning repair")]
+SHAPES = [("synthetic-1m", "1M generated"), ("dbpedia-100k", "DBpedia 100k")]
+
+
+def s29_paths(root, folder):
+    """{arm: path of its result file} of the S29 run of a shape; an arm whose file is missing is left out"""
+    run, prefix = S29_RUNS[folder]
+    out = {}
+    for a, _ in S29_ARMS:
+        p = root.parent / "screen" / run / f"{prefix}-release.tier-{a}.c20" / f"release.tier-{a}.c20.txt"
+        if p.is_file():
+            out[a] = p
+    return out
+
+
+def arm_figures(run):
+    gs = run["gens"]
+    h10 = merged_hist(run["indeg"], 10) if 10 in gs else []
+    late = all(g in gs for g in LATE)
+    return {"lost0": gs[0]["selfLost"] if 0 in gs else "-", "lost10": gs[10]["selfLost"] if 10 in gs else "-",
+            "latemean": late_lost(run) / len(LATE) if late else None, "deg10": mean(h10), "low10": low_share(h10), "hi10": share_at_least(h10, 33),
+            "search": sum(float(gs[g]["searchFullPerQuery"]) for g in LATE) / len(LATE) if late else None,
+            "work": sum(int(gs[g]["mergeFull"]) for g in gs if g > 0)}
+
+
+def figures_row(lab, arm_lab, f):
+    if f["latemean"] is None:
+        return f"| {lab} | {arm_lab} | {f['lost0']} | {f['lost10']} | not finished | - | - | - | - | - |"
+    return (f"| {lab} | {arm_lab} | {f['lost0']} | {f['lost10']} | {f['latemean']:.1f} | {f['deg10']:.2f} | {f['low10']:.4f} | {f['hi10']:.4f} | "
+            f"{f['search']:.1f} | {f['work']:,} |")
+
+
+def s29_bars(run, ins, reb):
+    """the five bars of step 2 for one arm against the controls of the same dispatch: [(text, holds)]"""
+    if run is None or ins is None or reb is None or any(not all(g in r["gens"] for g in range(11)) for r in (run, ins, reb)):
+        return [("not run", False)] * 5
+    mv, mi, mr = (late_lost(r) / len(LATE) for r in (run, ins, reb))
+    bound = mr + 0.5 * (mi - mr)
+    drop = max(float(ins["gens"][g][k]) - float(run["gens"][g][k]) for g in run["gens"] for k in ("recall", "recallEf20", "recallEf100"))
+    wv = sum(int(run["gens"][g]["mergeFull"]) for g in run["gens"] if g > 0)
+    wi = sum(int(ins["gens"][g]["mergeFull"]) for g in ins["gens"] if g > 0)
+    sv = sum(float(run["gens"][g]["searchFullPerQuery"]) for g in LATE) / len(LATE)
+    si = sum(float(ins["gens"][g]["searchFullPerQuery"]) for g in LATE) / len(LATE)
+    ok = run["status"] == "OK" and all(int(d["unreached"]) == 0 and int(d["bad"]) == 0 for d in run["gens"].values())
+    bad = sum(int(d["bad"]) for d in run["gens"].values())
+    unreached = max(int(d["unreached"]) for d in run["gens"].values())
+    return [(f"{mv:.1f} (bound {bound:.1f})", mv <= bound),
+            (f"{drop:.4f}", drop <= 0.005),
+            (f"{wv / wi:.3f}", wv <= 1.25 * wi),
+            (f"{sv / si:.3f}", sv <= 1.1 * si),
+            (f"`status={run['status']}`, unreached {unreached}, bad {bad}", ok)]
+
+
+def s29_markdown(root):
+    """the S29 tables of README.md and docs/SCREEN-IDEAS.md, and the figures their text quotes as {{name}}"""
+    head = ("| Shape | Merge | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | "
+            "Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |")
+    t1 = [head, "|---|---|---|---|---|---|---|---|---|---|"]
+    tb = ["| Shape | 1. Mean lost, 6 to 10 (at most the bound) | 2. Largest recall drop below `INSERT` (at most 0.005) | "
+          "3. Merge work, times `INSERT` (at most 1.25) | 4. Distances per search, times `INSERT` (at most 1.1) | 5. Files | Verdict |",
+          "|---|---|---|---|---|---|---|"]
+    tr = ["| Shape | Merge | Lists rewritten, 10 merges | Live entries before, per list | Candidates per list | Entries kept per list | "
+          "Rows the orphan pass linked |", "|---|---|---|---|---|---|---|"]
+    tp = [head.replace("| Shape | Merge |", "| Shape | Merge | Run |"), "|---|---|---|---|---|---|---|---|---|---|---|"]
+    vals = {}
+    passed_all = True
+    for folder, lab in SHAPES:
+        paths = s29_paths(root, folder)
+        runs = {a: load(p) for a, p in paths.items()}
+        for a, alab in S29_ARMS:
+            if a in runs:
+                f = arm_figures(runs[a])
+                t1.append(figures_row(lab, alab, f))
+                vals[f"s29.{folder}.{a}.deg10"] = f["deg10"]
+                if f["latemean"] is not None:
+                    vals[f"s29.{folder}.{a}.recall"] = sum(float(runs[a]["gens"][g]["recall"]) for g in LATE) / len(LATE)
+            else:
+                t1.append(f"| {lab} | {alab} | not run | - | - | - | - | - | - | - |")
+        bars = s29_bars(runs.get("insert-prune"), runs.get("insert"), runs.get("rebuild"))
+        verdict = all(h for _, h in bars)
+        passed_all &= verdict
+        tb.append(f"| {lab} | " + " | ".join(t + ("" if h else " (fails)") if t != "not run" else "not run" for t, h in bars)
+                  + f" | {'passed' if verdict else 'not passed'} |")
+        for a, alab in S29_ARMS[1:]:
+            rep = runs[a]["repair"] if a in runs else {}
+            n = sum(r["lists"] for r in rep.values())
+            if not n:
+                tr.append(f"| {lab} | {alab} | - | - | - | - | - |")
+                continue
+            live = sum(r["before"] - r["dead"] for r in rep.values())
+            cand = sum(r["candidates"] for r in rep.values())
+            kept = sum(r["kept"] for r in rep.values())
+            orph = sum(r["orphans"] for r in rep.values())
+            tr.append(f"| {lab} | {alab} | {n:,} | {live / n:.2f} | {cand / n:.2f} | {kept / n:.2f} | {orph:,} |")
+            vals[f"s29.{folder}.{a}.keptPerList"] = kept / n
+            vals[f"s29.{folder}.{a}.livePerList"] = live / n
+            # the share of the live rows of the merged graph whose layer-0 list a merge's repair rewrote, over the 10 merges
+            vals[f"s29.{folder}.{a}.listShare"] = n / sum(int(runs[a]["gens"][g]["live"]) for g in rep)
+        for a, alab in S29_ARMS[:2]:
+            step1 = load(root / folder / "runs" / f"release.tier-{a}.c20.txt")
+            if a in runs:
+                f1, f2 = arm_figures(step1), arm_figures(runs[a])
+                vals["s29.port.workPct"] = max(vals.get("s29.port.workPct", 0.0), 100 * abs(f2["work"] / f1["work"] - 1))
+                vals["s29.port.degDiff"] = max(vals.get("s29.port.degDiff", 0.0), abs(f2["deg10"] - f1["deg10"]))
+            tp.append(figures_row(lab, alab, arm_figures(step1)).replace(f"| {alab} |", f"| {alab} | step 1 |", 1))
+            if a in runs:
+                tp.append(figures_row(lab, alab, arm_figures(runs[a])).replace(f"| {alab} |", f"| {alab} | S29 |", 1))
+            else:
+                tp.append(f"| {lab} | {alab} | S29 | not run | - | - | - | - | - | - | - |")
+    out = {"S29T1": "\n".join(t1), "S29BARS": "\n".join(tb), "S29REPAIR": "\n".join(tr), "S29PORT": "\n".join(tp),
+           "S29VERDICT": "passed" if passed_all else "not passed"}
+    for k, v in vals.items():
+        out[k] = f"{v:.4f}" if k.endswith((".recall", ".degDiff")) else f"{v:.3f}" if k.endswith(".listShare") else f"{v:.2f}"
+    return out
+
+
 def main():
     root = Path(sys.argv[1])
+    if len(sys.argv) > 3 and sys.argv[2] == "--fill-s29":
+        text = Path(sys.argv[3]).read_text()
+        for k, v in s29_markdown(root).items():
+            text = text.replace("{{" + k + "}}", v)
+        assert "{{" not in text, text[text.index("{{"):][:60]
+        print(text, end="")
+        return
+    if len(sys.argv) > 2 and sys.argv[2] == "--s29":
+        print("# #283, screen S29: the repair of an INSERT merge prunes like an insert, against INSERT and REBUILD of the same dispatch")
+        print(f"# made by results/283/report.py results/283 --s29; runs {', '.join(r for r, _ in S29_RUNS.values())} in results/screen/\n")
+        for folder, _ in SHAPES:
+            shape_report(f"{folder} (S29, run {S29_RUNS[folder][0]})", list(s29_paths(root, folder).values()))
+        return
     if len(sys.argv) > 3 and sys.argv[2] == "--fill":
         # fill the {{name}} marks of a template with the tables and figures above
         text = Path(sys.argv[3]).read_text()
@@ -229,7 +373,7 @@ def main():
     print("# #283: in-degree of INSERT and REBUILD merges, and the rows a self search at ef 10 loses")
     print(f"# made by results/283/report.py; buckets {BUCKETS[:-1]} and 33 up; late = checkpoints {LATE.start} to {LATE.stop - 1}\n")
     for folder in sorted(p for p in root.iterdir() if (p / "runs").is_dir()):
-        shape_report(folder)
+        shape_report(folder.name, sorted((folder / "runs").glob("*.txt")))
 
 
 if __name__ == "__main__":

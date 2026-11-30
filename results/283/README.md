@@ -83,3 +83,76 @@ Limits: one run per arm; 20% churn only; ten merges; `ef` 10, a narrow beam chos
 - `synthetic-1m/runs/`, `dbpedia-100k/runs/`: the result files of the four jobs, unchanged.
 - `analysis.txt`: every figure above and more, from `uv run --no-project python results/283/report.py results/283`.
 - `report.py`: the analysis; the tables of this page come from its `--fill` mode.
+
+## Screen S29: a repair that prunes like an insert
+
+[The rule](https://github.com/humemai/tiervec/issues/283#issuecomment-7288873675) was posted before any run. Step 1 inferred that the repair of tombstones, which only `INSERT` runs, turns pruned lists into lists of the nearest candidates. S29 counts what that repair does, and screens a repair that chooses each list it rewrites with the `select` rule of an insert at the list's cap, without filling it to 32, also when there are 32 candidates or fewer. The switch is package-private and only the bench sets it (branch `research/283-prune-repair`, commit `b8a6eae`, [patch](../screen/s29-b8a6eae.patch)); it is not merged, and no default or public API changed.
+
+| | |
+|---|---|
+| Program | `CompactorMerges` of the research commit, with the arm `tier-insert-prune` and one `REPAIR` line per merge (layer 0: lists the repair rewrote, their entries before it, the deleted entries, the candidates, the entries kept, and the rows the orphan pass linked) |
+| Workflow | `compactor-merges.yml` on `b8a6eae`: runs `46495528488` (generated rows) and `46491977591` (DBpedia), each with `tier-rebuild`, `tier-insert`, and `tier-insert-prune`, one run per arm; a smoke at 3,000 rows (`46491739171`) decided nothing |
+| Settings | those of step 1 above |
+
+Every file ended `status=OK`, with no bad answer and no unreached row at any checkpoint.
+
+Per arm, as in step 1:
+
+| Shape | Merge | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |
+|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | 71 | 88 | 82.6 | 20.80 | 0.0097 | 0.1250 | 367.9 | 21,546,619,620 |
+| 1M generated | `INSERT` | 81 | 111 | 135.0 | 26.31 | 0.0234 | 0.2949 | 406.8 | 11,993,505,461 |
+| 1M generated | `INSERT`, pruning repair | 57 | 408 | 429.2 | 12.52 | 0.0368 | 0.0006 | 265.3 | 5,797,737,487 |
+| DBpedia 100k | `REBUILD` | 57 | 58 | 61.4 | 24.73 | 0.0002 | 0.1932 | 381.6 | 4,031,796,712 |
+| DBpedia 100k | `INSERT` | 63 | 83 | 84.6 | 28.59 | 0.0005 | 0.3393 | 403.5 | 1,736,813,340 |
+| DBpedia 100k | `INSERT`, pruning repair | 69 | 147 | 143.8 | 17.15 | 0.0043 | 0.0262 | 308.1 | 924,256,457 |
+
+The bars of step 2, against the `INSERT` and `REBUILD` of the same dispatch:
+
+| Shape | 1. Mean lost, 6 to 10 (at most the bound) | 2. Largest recall drop below `INSERT` (at most 0.005) | 3. Merge work, times `INSERT` (at most 1.25) | 4. Distances per search, times `INSERT` (at most 1.1) | 5. Files | Verdict |
+|---|---|---|---|---|---|---|
+| 1M generated | 429.2 (bound 108.8) (fails) | 0.1402 (fails) | 0.483 | 0.652 | `status=OK`, unreached 0, bad 0 | not passed |
+| DBpedia 100k | 143.8 (bound 73.0) (fails) | 0.0922 (fails) | 0.532 | 0.763 | `status=OK`, unreached 0, bad 0 | not passed |
+
+What the repair of the tombstones did on layer 0, summed over the 10 merges (`REBUILD` repairs nothing; live entries are those the merge did not delete):
+
+| Shape | Merge | Lists rewritten, 10 merges | Live entries before, per list | Candidates per list | Entries kept per list | Rows the orphan pass linked |
+|---|---|---|---|---|---|---|
+| 1M generated | `INSERT` | 7,836,490 | 23.06 | 128.03 | 31.86 | 1,149 |
+| 1M generated | `INSERT`, pruning repair | 7,256,362 | 13.90 | 48.59 | 12.78 | 1,504 |
+| DBpedia 100k | `INSERT` | 793,597 | 24.03 | 134.41 | 31.98 | 2 |
+| DBpedia 100k | `INSERT`, pruning repair | 775,811 | 17.89 | 74.74 | 17.93 | 3 |
+
+### Verdict of S29
+
+Not passed. The pruning repair misses bars 1 and 2 on both shapes: it loses more rows than today's `INSERT`, not fewer, and its mean recall@10 at `ef` 10 over checkpoints 6 to 10 is 0.7077 (generated) and 0.7211 (DBpedia), against 0.8401 and 0.8012 for `INSERT`. Bars 3 to 5 hold: its lists are short, so its merges and searches compute fewer distances.
+
+Observed:
+
+- The counters measure what step 1 inferred. Each `INSERT` merge rewrites the layer-0 lists of 0.784 (generated) and 0.794 (DBpedia) of the live rows, and fills them from 23.06 and 24.03 live entries to 31.86 and 31.98. That is the rise of the mean degree of `INSERT` (26.31 and 28.59 at checkpoint 10, against 20.80 and 24.73 for `REBUILD`).
+- The pruning repair keeps 12.78 and 17.93 entries per list, and the mean degree falls below that of `REBUILD`: 12.52 and 17.15 at checkpoint 10.
+- The orphan pass linked few rows in either arm (table above), and no row was unreached.
+
+Inferred, not measured: the lost rows follow the degree that the repair leaves, in both directions. Filling to 32 makes the graph denser than a build, and pruning without filling makes it sparser; neither gives the lists of a build. Since the repair rewrites most lists at every merge, the reverse links that an insert adds to a list after its own pruning do not last under the pruning repair.
+
+Port check: the controls repeat step 1. Mean degree at checkpoint 10 differs by at most 0.0046 and merge work by at most 0.03% from step 1. The counts of lost rows move from run to run (the builds use two threads), and in both dispatches `INSERT` loses more rows than `REBUILD` over checkpoints 6 to 10:
+
+| Shape | Merge | Run | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | step 1 | 85 | 77 | 83.2 | 20.80 | 0.0096 | 0.1250 | 368.5 | 21,551,511,811 |
+| 1M generated | `REBUILD` | S29 | 71 | 88 | 82.6 | 20.80 | 0.0097 | 0.1250 | 367.9 | 21,546,619,620 |
+| 1M generated | `INSERT` | step 1 | 85 | 169 | 153.2 | 26.31 | 0.0236 | 0.2950 | 404.1 | 11,990,404,309 |
+| 1M generated | `INSERT` | S29 | 81 | 111 | 135.0 | 26.31 | 0.0234 | 0.2949 | 406.8 | 11,993,505,461 |
+| DBpedia 100k | `REBUILD` | step 1 | 53 | 54 | 59.0 | 24.73 | 0.0001 | 0.1934 | 379.7 | 4,031,377,011 |
+| DBpedia 100k | `REBUILD` | S29 | 57 | 58 | 61.4 | 24.73 | 0.0002 | 0.1932 | 381.6 | 4,031,796,712 |
+| DBpedia 100k | `INSERT` | step 1 | 43 | 86 | 77.6 | 28.59 | 0.0006 | 0.3394 | 399.1 | 1,736,443,544 |
+| DBpedia 100k | `INSERT` | S29 | 63 | 83 | 84.6 | 28.59 | 0.0005 | 0.3393 | 403.5 | 1,736,813,340 |
+
+### Options after S29
+
+No default and no public API changes; `REBUILD` stays the default.
+
+1. Screen, under its own rule, a repair that keeps the length a list had before the merge: the `select` rule, filled only up to the old length (the deleted entries are replaced, nothing is added), so the degree neither rises nor falls over the merges. My recommendation, as the next and last repair screen of #283.
+2. Keep `INSERT` as it is and describe it: about half the merge work of `REBUILD`, slightly more distances per search, and more rows lost by narrow-beam self searches after many merges.
+
+Files of S29: the result files are in the run folders `results/screen/46495528488/`, `results/screen/46491977591/`, and `results/screen/46491739171/` (the smoke); `s29-analysis.txt` has every figure, from `uv run --no-project python results/283/report.py results/283 --s29`, and the tables of this section come from its `--fill-s29` mode.

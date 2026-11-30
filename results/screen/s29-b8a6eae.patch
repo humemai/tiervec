@@ -1,0 +1,173 @@
+From b8a6eae09d3c9122e0147098b29e85e68b5af4ac Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Tue, 1 Dec 2026 04:06:40 +0900
+Subject: [PATCH] Research (#283, S29, not for main): the repair of an INSERT
+ merge prunes like an insert
+
+A package-private switch, off by default: when it is on, the repair of
+consolidate() on the graph of an INSERT merge chooses each list that pointed
+at a deleted row with the select rule of an insert at the list's cap (32 on
+layer 0), without filling it, also when there are at most 32 candidates.
+Today it keeps every candidate up to 32 and fills a pruned list back to 32.
+
+Counters of layer 0, with the switch on or off: lists the repair rewrote,
+their entries before, the deleted entries, the candidates, the entries kept,
+and the rows the orphan pass linked. CompactorMerges runs the switch as the
+arm tier-insert-prune and writes one REPAIR line per merge.
+---
+ .../ai/humem/tiervec/CompactorMerges.java     | 21 +++++++++++++++++--
+ .../java/ai/humem/tiervec/GraphIndex.java     | 19 ++++++++++++++++-
+ .../java/ai/humem/tiervec/TieredIndex.java    | 16 ++++++++++++++
+ 3 files changed, 53 insertions(+), 3 deletions(-)
+
+diff --git a/src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java b/src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
+index 5262f7b..84f4397 100644
+--- a/src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
++++ b/src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
+@@ -136,7 +136,7 @@ public final class CompactorMerges {
+                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
+                 o.put(args[i].substring(2), args[i + 1]);
+             }
+-            if (!ARMS.contains(o.get("arm"))) throw new IllegalArgumentException("--arm is one of " + ARMS);
++            if (!ARMS.contains(o.get("arm")) && !o.get("arm").equals("tier-insert-prune")) throw new IllegalArgumentException("--arm is one of " + ARMS);
+             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
+             double churn = Double.parseDouble(o.get("churn-pct"));
+             if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
+@@ -285,11 +285,21 @@ public final class CompactorMerges {
+         TieredIndex tier;
+ 
+         TierArm(Run run, TieredIndex.MergeMode mode) {
++            this(run, mode, false);
++        }
++
++        /** prune: the research switch of #283 (screen S29) on the research branch, the repair of an INSERT merge prunes like an insert */
++        TierArm(Run run, TieredIndex.MergeMode mode, boolean prune) {
+             this.run = run;
+             this.mode = mode;
+             this.dir = run.work.resolve("tier");
++            this.prune = prune;
++            TieredIndex.researchPruneRepair = prune;
+         }
+ 
++        final boolean prune;
++        int merges;
++
+         @Override public void build(int[] ids) throws Exception {
+             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
+             GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), run.ef, gp0.alpha(), false, gp0.seed());
+@@ -317,10 +327,16 @@ public final class CompactorMerges {
+ 
+         @Override public long[] merge(int[] live, int liveCount) {
+             TieredIndex.Stats s0 = tier.stats();
++            long[] r0 = new long[6];
++            for (int i = 0; i < 6; i++) r0[i] = TieredIndex.researchRepair.get(i);
+             tier.mergeNow();
+             TieredIndex.Stats s1 = tier.stats();
+             if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
+                 throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
++            long[] r = new long[6];
++            for (int i = 0; i < 6; i++) r[i] = TieredIndex.researchRepair.get(i) - r0[i];
++            // #283, S29: what the repair of the tombstones did on layer 0 in this merge (all 0 when the merge rebuilt)
++            run.out.line(Bench.f("REPAIR g=%d lists=%d before=%d dead=%d candidates=%d kept=%d orphans=%d", ++merges, r[0], r[1], r[2], r[3], r[4], r[5]));
+             return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
+         }
+ 
+@@ -375,7 +391,7 @@ public final class CompactorMerges {
+         }
+ 
+         @Override public String about() {
+-            return "library=tiervec mode=" + mode;
++            return "library=tiervec mode=" + mode + (prune ? " pruneRepair=true (research switch of #283, screen S29, not in the library)" : "");
+         }
+ 
+         @Override public void close() {
+@@ -747,6 +763,7 @@ public final class CompactorMerges {
+             return switch (o.get("arm")) {
+                 case "tier-rebuild" -> new TierArm(this, TieredIndex.MergeMode.REBUILD);
+                 case "tier-insert" -> new TierArm(this, TieredIndex.MergeMode.INSERT);
++                case "tier-insert-prune" -> new TierArm(this, TieredIndex.MergeMode.INSERT, true);
+                 case "jv-compact" -> new CompactArm(this, false);
+                 case "jv777-compact" -> new CompactArm(this, true);
+                 default -> new RebuildArm(this);
+diff --git a/src/main/java/ai/humem/tiervec/GraphIndex.java b/src/main/java/ai/humem/tiervec/GraphIndex.java
+index 50529cf..46a034a 100644
+--- a/src/main/java/ai/humem/tiervec/GraphIndex.java
++++ b/src/main/java/ai/humem/tiervec/GraphIndex.java
+@@ -691,6 +691,15 @@ public final class GraphIndex implements VecIndex {
+         return best < 0 ? null : new Entry(best, bl);
+     }
+ 
++    /**
++     * Research of issue #283 (screen S29), not for the library: when set, the repair below chooses each list that pointed at a deleted row with
++     * the select rule of an insert at the list's cap, without filling it up, also when there are at most cap candidates. TieredIndex sets it on
++     * the graph of an INSERT merge only. The counters are of layer 0 and count with the switch on or off (consolidate() is single-threaded):
++     * lists the repair rewrote, their entries before it (deleted ones included), the deleted entries, the candidates, and the entries kept.
++     */
++    boolean researchPruneRepair;
++    long researchRepairLists, researchRepairBefore, researchRepairDead, researchRepairCandidates, researchRepairKept;
++
+     private void repairNode(Scratch s, int x, Chunk cx, int ox, int layer, long[] dead) {
+         int maxDeg = layer == 0 ? maxDeg0 : M;
+         synchronized (stripe(x)) {
+@@ -722,8 +731,16 @@ public final class GraphIndex implements VecIndex {
+                 s.cd[j] = d; s.cn[j] = v;
+             }
+             int m;
+-            if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
++            if (researchPruneRepair) m = select(s, s.cn, s.cd, n, maxDeg, false, s.sel); // #283, S29: the rule of an insert, no fill
++            else if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
+             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
++            if (layer == 0) {
++                researchRepairLists++;
++                researchRepairBefore += cur.length;
++                for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) researchRepairDead++;
++                researchRepairCandidates += n;
++                researchRepairKept += m;
++            }
+             setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
+         }
+     }
+diff --git a/src/main/java/ai/humem/tiervec/TieredIndex.java b/src/main/java/ai/humem/tiervec/TieredIndex.java
+index e80332e..4bdc2a4 100644
+--- a/src/main/java/ai/humem/tiervec/TieredIndex.java
++++ b/src/main/java/ai/humem/tiervec/TieredIndex.java
+@@ -166,6 +166,15 @@ public final class TieredIndex implements VecIndex {
+      */
+     public enum MergeMode { REBUILD, INSERT }
+ 
++    /**
++     * Research switch of issue #283 (screen S29), package-private, off by default, not for the library: the repair of the tombstones of an
++     * INSERT merge prunes each list it rewrites with the select rule of an insert, without filling it ({@link GraphIndex#researchPruneRepair}).
++     * {@link #researchRepair} adds up what the repairs of INSERT merges did on layer 0, with the switch on or off: lists rewritten, their
++     * entries before, deleted entries, candidates, entries kept, and rows the orphan pass linked.
++     */
++    static volatile boolean researchPruneRepair;
++    static final AtomicLongArray researchRepair = new AtomicLongArray(6);
++
+     /**
+      * Where a segment that {@code open} reads from a directory keeps its fp32 vectors. HEAP (default): copied into a heap array. MAPPED: left
+      * in the segment file, which is mapped read-only; each distance copies its row into a scratch array of the searching thread first. The
+@@ -1697,6 +1706,7 @@ public final class TieredIndex implements VecIndex {
+                 try {
+                     if (insert) {
+                         GraphIndex gi = GraphIndex.fromSealed(largest.g);
++                        gi.researchPruneRepair = researchPruneRepair;
+                         for (int r = 0; r < kept.length; r++) {
+                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
+                         }
+@@ -1713,6 +1723,12 @@ public final class TieredIndex implements VecIndex {
+                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
+                         built = no;
+                         sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
++                        researchRepair.addAndGet(0, gi.researchRepairLists);
++                        researchRepair.addAndGet(1, gi.researchRepairBefore);
++                        researchRepair.addAndGet(2, gi.researchRepairDead);
++                        researchRepair.addAndGet(3, gi.researchRepairCandidates);
++                        researchRepair.addAndGet(4, gi.researchRepairKept);
++                        researchRepair.addAndGet(5, gi.orphansRepaired());
+                     } else {
+                         sg = build(mi, m, rows, true, cfg.buildThreads(), beside);
+                     }
+-- 
+2.53.0
+

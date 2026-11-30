@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The claim of one process on an index directory: an exclusive operating system lock on the file {@code LOCK} in it. The tiers of one process
@@ -31,6 +32,8 @@ final class DirectoryLock implements AutoCloseable {
     private static final class Held {
         final FileChannel channel;
         int handles;
+        /** held by a checkpoint and by an open while they read and write the directory, so the tiers of this process do that one at a time */
+        final ReentrantLock users = new ReentrantLock();
 
         Held(FileChannel channel) {
             this.channel = channel;
@@ -38,9 +41,26 @@ final class DirectoryLock implements AutoCloseable {
     }
 
     private Path key; // null for a handle that holds nothing, and after close; guarded by HELD
+    private final Held held; // the lock of this handle, null for a handle that holds nothing
 
-    private DirectoryLock(Path key) {
+    private DirectoryLock(Path key, Held held) {
         this.key = key;
+        this.held = held;
+    }
+
+    /**
+     * Waits until no other thread of this process is inside {@link #enter} for this directory, then holds it until {@link #leave}: a
+     * checkpoint, and an open from its first read to its cleanup, run one at a time per directory, so that one tier never reads a generation
+     * that another tier is replacing, or deletes the files of a publish that has not named them yet (#247). Reentrant; does nothing for a handle
+     * that holds nothing. Call it before close.
+     */
+    void enter() {
+        if (held != null) held.users.lock();
+    }
+
+    /** ends an {@link #enter} */
+    void leave() {
+        if (held != null) held.users.unlock();
     }
 
     /**
@@ -49,7 +69,7 @@ final class DirectoryLock implements AutoCloseable {
      * @throws DirectoryLockedException when another process holds the lock
      */
     static DirectoryLock acquire(Path dir) throws IOException {
-        if (dir.getFileSystem() != FileSystems.getDefault()) return new DirectoryLock(null);
+        if (dir.getFileSystem() != FileSystems.getDefault()) return new DirectoryLock(null, null);
         Path real = dir.toRealPath();
         synchronized (HELD) {
             Held h = HELD.get(real);
@@ -58,7 +78,7 @@ final class DirectoryLock implements AutoCloseable {
                 try {
                     ch = FileChannel.open(real.resolve(FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 } catch (IOException e) {
-                    if (!Files.isWritable(real)) return new DirectoryLock(null);
+                    if (!Files.isWritable(real)) return new DirectoryLock(null, null);
                     throw e;
                 }
                 FileLock lock;
@@ -80,7 +100,7 @@ final class DirectoryLock implements AutoCloseable {
                 HELD.put(real, h);
             }
             h.handles++;
-            return new DirectoryLock(real);
+            return new DirectoryLock(real, h);
         }
     }
 

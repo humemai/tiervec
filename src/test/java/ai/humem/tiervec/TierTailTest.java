@@ -228,12 +228,15 @@ class TierTailTest {
         assertHolds(u, h.records, "after open");
 
         // the reopened tier has nothing to record, so its checkpoint keeps the generation (#226). A directory that does not hold what this
-        // code would write (here a newer minor) gets the tail again and no segment, and the generation before goes with its tail file
+        // code would write (here a newer minor, read by an open) gets the tail again and no segment, and the generation before goes with its
+        // tail file. A manifest that changes under a tier after it has read it makes it write its segments again (#247).
         Set<String> segs = segments(dir);
         u.checkpoint(dir);
         Manifest first = Manifest.readLatest(dir);
         assertEquals(1, first.generation());
         Files.write(dir.resolve(Manifest.manifestName(1)), first.encode(Manifest.FORMAT_MAJOR, 9));
+        u.close();
+        u = track(TieredIndex.open(dir, cfg()));
         u.checkpoint(dir);
         Manifest m = Manifest.readLatest(dir);
         assertEquals(2, m.generation());

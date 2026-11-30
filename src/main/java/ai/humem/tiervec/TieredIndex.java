@@ -646,6 +646,7 @@ public final class TieredIndex implements VecIndex {
     private Path persistedDir;           // the directory of the last checkpoint or open, guarded by mu
     private DirectoryLock dirLock;       // the claim on the directory that this tier uses, null before it uses one and after close; guarded by mu
     private Manifest persistedManifest;  // the generation that directory holds, guarded by mu
+    private byte[] persistedBytes;       // its manifest file as this tier read or wrote it, null when unknown; guarded by mu
     private boolean persistedFlushed;    // guarded by mu: this tier has flushed that generation itself (false for one that an open read)
     private volatile Throwable fallbackCause; // why open fell back to a rebuild, null when the segments were read from files
     /** the host's id epoch: set by a rebuild with an epoch, by open with a record source, and read back from a manifest; {@link Manifest#NONE} when none was ever given */
@@ -2137,8 +2138,9 @@ public final class TieredIndex implements VecIndex {
     // ---- persistence: segments, their hidden rows, and the tail ----
 
     /**
-     * Records the tier in a directory as a generation: one file per segment (a segment that an earlier checkpoint or open already put in
-     * this directory is not written again), a tombstone file that marks the rows that a delete or a replace has hidden, a tail file with the
+     * Records the tier in a directory as a generation: one file per segment (a segment that the last checkpoint or open of this tier put in
+     * this directory is not written again, as long as the newest manifest there is byte for byte the one that call read or wrote; after another
+     * tier of this process has published there, every segment is written again under a new id), a tombstone file that marks the rows that a delete or a replace has hidden, a tail file with the
      * rows that no segment holds yet (none when the tail is empty), and a manifest, in the publish order of {@link Manifest#publish}. A process
      * kill at any point leaves the previous generation or this one, never a mixture. Files that the new generation no longer names are deleted
      * afterwards. Hidden rows stay in their segment files until a merge rewrites the segment.
@@ -2157,7 +2159,7 @@ public final class TieredIndex implements VecIndex {
      *
      * <p>One process owns a directory at a time. The call locks the file {@code LOCK} in it and throws {@link DirectoryLockedException}, having
      * changed nothing, when another process holds that lock. The tier keeps the lock until {@link #close}, or until a checkpoint into another
-     * directory has succeeded; the tiers of one process share it.
+     * directory has succeeded; the tiers of one process share it, and their checkpoints and opens of one directory run one at a time.
      */
     public void checkpoint(Path dir) throws IOException {
         checkpoint(dir, FaultHook.NONE);
@@ -2187,8 +2189,10 @@ public final class TieredIndex implements VecIndex {
     private void publishGeneration(Path dir, View v, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
         DirectoryLock claim = DirectoryLock.acquire(dir);
         boolean kept = false;
+        claim.enter();
         try {
-            Manifest cur = dir.equals(persistedDir) ? persistedManifest : null;
+            // the files of the last generation of this tier are its own only while no other tier of this process has published here since (#247)
+            Manifest cur = dir.equals(persistedDir) && Manifest.isNewest(dir, persistedBytes) ? persistedManifest : null;
             if (cur != null && records(cur, v) && Manifest.holds(dir, cur, hidden, tail)) {
                 // nothing to record (#226): the live generation of the directory is the state of the tier
                 if (!persistedFlushed) {
@@ -2237,10 +2241,12 @@ public final class TieredIndex implements VecIndex {
             for (int i = 0; i < v.segs.length; i++) v.segs[i].fileId = fileIds[i];
             persistedDir = dir;
             persistedManifest = done;
+            persistedBytes = done.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR); // what the publish wrote
             persistedFlushed = true; // the publish flushed every file it named and the directory
             Manifest.gc(dir, done);
             kept = keep(claim);
         } finally {
+            claim.leave();
             if (!kept) claim.close();
         }
     }
@@ -2309,6 +2315,7 @@ public final class TieredIndex implements VecIndex {
         Config c = cfg != null ? cfg : Config.defaults();
         DirectoryLock claim = DirectoryLock.acquireIfPresent(dir);
         boolean kept = false;
+        if (claim != null) claim.enter();
         try {
             Manifest m = Manifest.readLatest(dir);
             if (m == null) throw new NoSuchFileException(dir.toString(), null, "no manifest in the directory");
@@ -2320,6 +2327,7 @@ public final class TieredIndex implements VecIndex {
         } catch (SegmentFormat.CorruptException damaged) {
             throw new CorruptStateException(damaged.getMessage(), damaged);
         } finally {
+            if (claim != null) claim.leave();
             if (!kept && claim != null) claim.close();
         }
     }
@@ -2345,6 +2353,7 @@ public final class TieredIndex implements VecIndex {
             Throwable cause;
             try {
                 claim = DirectoryLock.acquireIfPresent(dir);
+                if (claim != null) claim.enter();
                 Manifest m = Manifest.readLatest(dir);
                 if (m != null) {
                     TieredIndex t = restore(dir, m, dim, metric, c, env);
@@ -2369,6 +2378,7 @@ public final class TieredIndex implements VecIndex {
             kept = true;
             return t;
         } finally {
+            if (claim != null) claim.leave();
             if (!kept && claim != null) claim.close();
         }
     }
@@ -2406,6 +2416,7 @@ public final class TieredIndex implements VecIndex {
             Throwable cause;
             try {
                 claim = DirectoryLock.acquireIfPresent(dir);
+                if (claim != null) claim.enter();
                 Manifest m = Manifest.readLatest(dir);
                 if (m == null) {
                     cause = new NoSuchFileException(dir.toString(), null, "no manifest in the directory");
@@ -2444,6 +2455,7 @@ public final class TieredIndex implements VecIndex {
             kept = true;
             return t;
         } finally {
+            if (claim != null) claim.leave();
             if (!kept && claim != null) claim.close();
         }
     }
@@ -2599,6 +2611,7 @@ public final class TieredIndex implements VecIndex {
             t.live.set(live);
             t.persistedDir = dir;
             t.persistedManifest = m;
+            t.persistedBytes = Manifest.bytesOf(dir, m);
         } finally {
             t.mu.unlock();
             t.work.unlock();

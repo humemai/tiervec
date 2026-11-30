@@ -56,6 +56,17 @@ The host names its numbering of ids with an epoch ([#7](https://github.com/humem
 
 The tests use `FakeHost`, a host that holds the records, mints increasing ids, and forgets its unflushed transactions in a simulated crash: `EpochReplayTest` (deterministic, fast), `EpochReplayStressTest` (a crash and reopen loop with random fault points, and a host thread that writes while the tier is rebuilt; three seeds, fast), and `EpochReplayLongTest` (the same, longer, slow). Not covered: power loss, a crash inside the replay itself, a crash inside the publish that `open` makes when it drops rows, a check of the id order, and a delete that the library persisted and the host then forgot (the host flushes its deletes before it lets the library checkpoint).
 
+## Kills under many threads
+
+`TierStressKillTest` (fast) and `TierStressKillLongTest` (slow) check crash recovery while the tier is busy ([#60](https://github.com/humemai/tiervec/issues/60)). A child JVM runs 4 writer threads (add, replace, delete, apply), 3 reader threads (searches with and without filters), a thread that checkpoints, and a thread that calls `sealNow`, `mergeNow`, and `rebuildFrom`, beside the background seals and merges. The parent kills it at a random moment, during the recovering open, between checkpoints, inside one, or after a named publish step, checks a copy of the directory against the journals of the child, and starts the next child on the directory as the kill left it.
+
+| Mode | What recovery is | What is checked after the kill |
+|---|---|---|
+| `TIER` | `open(dir, config)`, writers without a lock of their own | the index holds exactly the state of one moment of the run, no older than the start of the last checkpoint that returned, and no half of a batch |
+| `HOST` | `open` with a record source, a host that journals each batch before `apply` and sometimes loses the end of its log | the index holds exactly the records of the host, without a fallback to a rebuild when a generation was published |
+
+In both modes every search, beside the writers and after the open, may return only ids that were live while it ran, with the score of a vector that was current then, and returns `k` hits when `k` rows qualify. The recovered directory then takes more writes, a checkpoint, and another open. The seed fixes the settings, the calls that the writers draw, and the kill plan, not the interleaving of the threads. A failure prints the command that runs its seed again and keeps the files in `target/surefire-reports/tier-stress`. The fast test runs 10 kills per mode on every pull request, also on Windows. The slow test takes new seeds on every run on GitHub, and `-Dtiervec.stress.minutes` makes it longer. Not covered: power loss, damaged files (other tests), a host that persisted a delete and then forgot it, two tiers of one process that write one directory ([#247](https://github.com/humemai/tiervec/issues/247)), and indexes larger than about 2,000 rows.
+
 ## Atomic batches
 
 `TieredIndex.apply(batch)` applies the adds and then the deletes of one host transaction under one hold of the write lock, and a search sees all of the batch or none of it ([#10](https://github.com/humemai/tiervec/issues/10)). Applying the same batch again changes nothing visible. `awaitCapacity(deadlineNanos)` is the separate back pressure check: `apply` never waits for the worker and does not look at the hard tail limit, so one batch can take the tail above it.

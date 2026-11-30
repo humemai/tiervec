@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. outside-confirm: screen S23 on real embeddings (research branch). The last eight read no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -69,6 +69,7 @@ on:
           - filtered-deleted
           - filtered-range
           - connectivity
+          - outside-confirm
           - one-bit
 
 permissions:
@@ -440,4 +441,112 @@ jobs:
         with:
           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
           path: target/filter-range/out
+          if-no-files-found: ignore
+
+  # Screen S23 (issue #161, research branch): gh workflow run screen.yml --ref <branch> -f program=outside-confirm
+  # One job makes the pool of real vectors from the first 13 shards of the DBpedia set at a pinned revision and runs a smoke at 400 rows. Then
+  # one job per size, seed, and arm replays the long churn. The result files are the artifacts "outside-confirm-<rows>-seed-<seed>-<arm>".
+  confirm-pool:
+    name: outside confirm, pool and smoke (JDK 25)
+    if: ${{ inputs.program == 'outside-confirm' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the shards and make the pool
+        env:
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          mkdir -p target/outside-confirm/dl
+          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+          for i in $(seq 0 12); do
+            shard=$(printf '%05d' "$i")
+            curl -sSfL --retry 3 -o "target/outside-confirm/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+          done
+          uv run --python 3.12 scripts/prep_pool.py target/outside-confirm/dl target/outside-confirm/pool --revision "$REVISION"
+          rm -r target/outside-confirm/dl
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/outside-confirm/src
+          mkdir -p target/outside-confirm/classes
+          find target/outside-confirm/src src/bench/java -name '*.java' > target/outside-confirm/sources.txt
+          javac -d target/outside-confirm/classes --add-modules jdk.incubator.vector @target/outside-confirm/sources.txt
+      - name: Smoke of the research switch (invariants of the lists, and the program at 400 rows)
+        run: |
+          java -Xmx2g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideSmoke
+          for arm in graph-a10 graph-a10-out rebuild; do
+            java -Xmx6g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideConfirm \
+              --data target/outside-confirm/pool --seed 1 --rows 400 --turnover 2 --checkpoints 2 --arm "$arm" --out "target/outside-confirm/smoke/$arm"
+          done
+      - name: Upload the pool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: outside-confirm-pool
+          path: target/outside-confirm/pool
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  confirm:
+    name: outside confirm, ${{ matrix.rows }} rows, seed ${{ matrix.seed }}, ${{ matrix.arm }} (JDK 25)
+    needs: confirm-pool
+    if: ${{ inputs.program == 'outside-confirm' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        rows: ["100000", "30000", "10000"]
+        seed: ["1", "2", "3"]
+        arm: [graph-a10, graph-a10-out, rebuild]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: outside-confirm-pool
+          path: target/outside-confirm/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/outside-confirm/src
+          mkdir -p target/outside-confirm/classes
+          find target/outside-confirm/src src/bench/java -name '*.java' > target/outside-confirm/sources.txt
+          javac -d target/outside-confirm/classes --add-modules jdk.incubator.vector @target/outside-confirm/sources.txt
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: Run the screen
+        env:
+          ROWS: ${{ matrix.rows }}
+          SEED: ${{ matrix.seed }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          if [ "$ROWS" -gt 10000 ]; then every=100; else every=10; fi
+          java -Xmx12g --add-modules jdk.incubator.vector -cp target/outside-confirm/classes ai.humem.tiervec.OutsideConfirm \
+            --data target/outside-confirm/pool --seed "$SEED" --rows "$ROWS" --arm "$ARM" --probe-every "$every" --out target/outside-confirm/out
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: outside-confirm-${{ matrix.rows }}-seed-${{ matrix.seed }}-${{ matrix.arm }}
+          path: target/outside-confirm/out
           if-no-files-found: ignore

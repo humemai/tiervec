@@ -47,6 +47,8 @@ def load(root):
 def fmt(x, digits=4):
     if x is None:
         return "-"
+    if digits == 0:
+        return f"{x:,.0f}"
     if isinstance(x, int) or float(x).is_integer() and abs(x) >= 100:
         return f"{int(x):,}"
     return f"{x:.{digits}f}"
@@ -56,8 +58,8 @@ def span(values, digits=4):
     values = [v for v in values if v is not None]
     if not values:
         return "-"
-    lo, hi = min(values), max(values)
-    return fmt(lo, digits) if lo == hi else f"{fmt(lo, digits)} to {fmt(hi, digits)}"
+    lo, hi = fmt(min(values), digits), fmt(max(values), digits)
+    return lo if lo == hi else f"{lo} to {hi}"
 
 
 def derived(c, n):
@@ -228,6 +230,37 @@ def main(root):
     print()
     for v, h in rule3.items():
         print(f"Rule 3 for {v}: {'CANDIDATE' if h else 'not a candidate'}")
+
+    # the tables that the pull request, the issues, and SCREEN-IDEAS.md quote, so that no figure there is typed by hand
+    print()
+    print("## Summary for posts")
+    print()
+    print("Range over seeds 1 to 3. Seals and merges per collection.")
+    print()
+    print("| shape, data | variant | seals by age | rows per age seal | rows built per row written | distances per search | segments per search | recallChurnMean |")
+    print("|---|---|---|---|---|---|---|---|")
+    for sh in ("p2000", "a10k"):
+        for d in DATA:
+            for v in ("exact", "d-a60", "d-a0", "d-a600", "d-a3600"):
+                cells = [
+                    span([der(d, s, sh, v, "ageSeals") for s in SEEDS], 0) if v != "exact" else "-",
+                    span([der(d, s, sh, v, "rowsPerAgeSeal") for s in SEEDS], 1) if v != "exact" else "-",
+                    span([get(d, s, sh, v, "rowsBuiltPerRowWritten") for s in SEEDS], 1),
+                    span([get(d, s, sh, v, "distancesPerSearch") for s in SEEDS], 0),
+                    span([der(d, s, sh, v, "segmentsPerSearch") for s in SEEDS], 2) if v != "exact" else "-",
+                    span([get(d, s, sh, v, "recallChurnMean") for s in SEEDS], 4),
+                ]
+                print(f"| {sh}, {d} | `{v}` | " + " | ".join(cells) + " |")
+    print()
+    print("Rows merged per merge of d-a60, and minutes of the replay clock per collection:")
+    print()
+    print("| shape, data | rows merged per merge | minutes |")
+    print("|---|---|---|")
+    for sh in ("p2000", "a10k"):
+        for d in DATA:
+            per = [counters[(d, s, sh, "d-a60")]["mergedRows"] / counters[(d, s, sh, "d-a60")]["merges"] for s in SEEDS if (d, s, sh, "d-a60") in counters]
+            mins = [der(d, s, sh, "d-a60", "minutes") for s in SEEDS]
+            print(f"| {sh}, {d} | {span(per, 0)} | {span(mins, 0)} |")
 
 
 if __name__ == "__main__":

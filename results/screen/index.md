@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (57)
+## Runs with their result files here (62)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -64,9 +64,14 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46281192590](https://github.com/humemai/tiervec/actions/runs/46281192590) | S18, filtered queries across clusters over the long churn, judged (#161) | [folder](46281192590/) | `bd163b6fc0` | [patch](s18-bd163b6.patch) | 2026-11-29 | 1, 2, 3 | 8, 16, 16 | - |
 | [46281245213](https://github.com/humemai/tiervec/actions/runs/46281245213) | S18, the same on the library with the fix of #220, not judged (#161) | [folder](46281245213/) | `8c0eee602c` | [patch](s18-8c0eee6.patch) | 2026-11-29 | 1, 2, 3 | 16, 16, 16 | - |
 | [46287299837](https://github.com/humemai/tiervec/actions/runs/46287299837) | S19, the filter range screen (#12) | [folder](46287299837/) | `b424063aa8` | #233 | 2026-11-29 | 1, 2, 3, 1, 2, 3, 1, 2, 3 | 16, 16, 8, 16, 8, 16, 8, 16, 8 | - |
+| [46319046959](https://github.com/humemai/tiervec/actions/runs/46319046959) | S18, rerun on main before S22 (#161) | [folder](46319046959/) | `a72bf23d95` | [patch](s18-a72bf23.patch) | 2026-11-29 | 1, 2, 3 | 8, 8, 16 | - |
 | [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881) | S20 and S21, the 1-bit code screen (#164) | [folder](46319515881/) | `9c02f90c9e` | #243 | 2026-11-29 | 1, 2, 3, 1, 2, 3 | 16, 16, 16, 16, 8, 16 | - |
+| [46320426251](https://github.com/humemai/tiervec/actions/runs/46320426251) | S22, the long churn (#161) | [folder](46320426251/) | `8320a1a030` | [patch](s22-8320a1a.patch) | 2026-11-29 | 1 | 8 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46320429151](https://github.com/humemai/tiervec/actions/runs/46320429151) | S22, the long churn (#161) | [folder](46320429151/) | `8320a1a030` | [patch](s22-8320a1a.patch) | 2026-11-29 | 2 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46320432031](https://github.com/humemai/tiervec/actions/runs/46320432031) | S22, the long churn (#161) | [folder](46320432031/) | `8320a1a030` | [patch](s22-8320a1a.patch) | 2026-11-29 | 3 | 16 | shapes=a10k latent=768 clusters=8 turnover=15 |
+| [46322903539](https://github.com/humemai/tiervec/actions/runs/46322903539) | S22, the filtered queries (#161) | [folder](46322903539/) | `43958f08bf` | [patch](s22-43958f0.patch) | 2026-11-29 | 1, 2, 3 | 16, 8, 16 | - |
 
-## Runs without result files (6)
+## Runs without result files (7)
 
 | Run | Belongs to | Workflow | Commit | Held by | Why there is no file |
 |---|---|---|---|---|---|
@@ -76,3 +81,4 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [43165203453](https://github.com/humemai/tiervec/actions/runs/43165203453) | A failure described in `VKernFixedOrderTest` | `ci.yml` | `d7a790ab9c` | main | no artifact; cited for a test failure |
 | [46125658829](https://github.com/humemai/tiervec/actions/runs/46125658829) | A CI smoke quoted in AGENT-MEMORY-BENCHMARK.md | `ci.yml` | `0d0309679f` | #183 | no artifact; the lines quoted from it are in its job log on GitHub only |
 | [46125748729](https://github.com/humemai/tiervec/actions/runs/46125748729) | S4: the fast tests on the commit of its runs | `ci.yml` | `7995dddea8` | #185 | no artifact; cited for tests that passed |
+| [46320423442](https://github.com/humemai/tiervec/actions/runs/46320423442) | S22, the first filtered run; its smoke check stopped it before the screen (#161) | `screen.yml` | `8320a1a030` | [patch](s22-8320a1a.patch) | no artifact; the smoke check failed before the screen started |

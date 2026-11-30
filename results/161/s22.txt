@@ -1,0 +1,167 @@
+== S18 on main against S18 on the fix of #220 ==
+
+5208 lines (checkpoint, arm, pair of clusters) compared over all their columns, 4 differ
+S22 run against S18 on main, arms graph-a10 and rebuild: 5208 lines, 2 differ
+replay, S18 on main, seed 1: lanes=8 runbookSha256=fe44f195f0e6 violations=0 recallChurnMean=0.9772 recallFinal=0.9800
+replay, S22 run, seed 1: lanes=16 runbookSha256=fe44f195f0e6 violations=0 recallChurnMean=0.9772 recallFinal=0.9800
+replay, S18 on main, seed 2: lanes=8 runbookSha256=4a95eaa58908 violations=0 recallChurnMean=0.9750 recallFinal=0.9720
+replay, S22 run, seed 2: lanes=8 runbookSha256=4a95eaa58908 violations=0 recallChurnMean=0.9750 recallFinal=0.9720
+replay, S18 on main, seed 3: lanes=16 runbookSha256=8be6237aa630 violations=0 recallChurnMean=0.9700 recallFinal=0.9730
+replay, S22 run, seed 3: lanes=16 runbookSha256=8be6237aa630 violations=0 recallChurnMean=0.9700 recallFinal=0.9730
+
+| Seed | recall@10: `graph-a10` / `rebuild` | Lowest difference (checkpoint) | Checkpoints below -0.01, of 16 | Share ending in a scan |
+|---|---|---|---|---|
+| 1 | 0.9527 / 0.9582 | -0.0271 (4) | 7 | 0.777 / 0.700 |
+| 2 | 0.9506 / 0.9596 | -0.0275 (7) | 7 | 0.760 / 0.716 |
+| 3 | 0.9525 / 0.9584 | -0.0194 (7) | 6 | 0.777 / 0.712 |
+
+== S22, bar 1: the rule of S18 ==
+
+| Arm | Seed | recall@10: arm / `rebuild` | Lowest difference, arm minus `rebuild` (checkpoint; at least -0.01) | Checkpoints below -0.01, of 16 | Searches with fewer than 10 hits | Share ending in a scan: arm / `rebuild` | Holds |
+|---|---|---|---|---|---|---|---|
+| `graph-a10-out` | 1 | 0.9700 / 0.9582 | +0.0078 (14) | 0 | 0 of 21,700 | 0.801 / 0.700 | yes |
+| `graph-a10-out` | 2 | 0.9721 / 0.9596 | +0.0094 (8) | 0 | 0 of 21,700 | 0.816 / 0.716 | yes |
+| `graph-a10-out` | 3 | 0.9706 / 0.9584 | +0.0064 (5) | 0 | 0 of 21,700 | 0.813 / 0.712 | yes |
+| `graph-a10-out1` | 1 | 0.9778 / 0.9582 | +0.0146 (14) | 0 | 0 of 21,700 | 0.873 / 0.700 | yes |
+| `graph-a10-out1` | 2 | 0.9791 / 0.9596 | +0.0128 (8) | 0 | 0 of 21,700 | 0.881 / 0.716 | yes |
+| `graph-a10-out1` | 3 | 0.9793 / 0.9584 | +0.0152 (1) | 0 | 0 of 21,700 | 0.885 / 0.712 | yes |
+| `graph-a10` | 1 | 0.9527 / 0.9582 | -0.0270 (4) | 7 | 0 of 21,700 | 0.777 / 0.700 | no |
+| `graph-a10` | 2 | 0.9506 / 0.9596 | -0.0275 (7) | 7 | 0 of 21,700 | 0.760 / 0.716 | no |
+| `graph-a10` | 3 | 0.9525 / 0.9584 | -0.0194 (7) | 6 | 0 of 21,700 | 0.777 / 0.712 | no |
+
+== S22, bar 2: the bar of S6 ==
+
+| Arm | Seed | `recallChurnMean`: arm / `rebuild` | Difference (at least -0.005) | `recallFinal`: arm / `rebuild` | Difference (at least -0.01) | Most unreached rows at any checkpoint: arm (at most 10) / `rebuild` | Checkpoints above 10 | Violations | Holds |
+|---|---|---|---|---|---|---|---|---|---|
+| `graph-a10-out` | 1 | 0.9789 / 0.9799 | -0.0010 | 0.9850 / 0.9850 | +0.0000 | 0 / 0 | 0 | 0 | yes |
+| `graph-a10-out` | 2 | 0.9773 / 0.9800 | -0.0027 | 0.9750 / 0.9730 | +0.0020 | 0 / 2 | 0 | 0 | yes |
+| `graph-a10-out` | 3 | 0.9753 / 0.9793 | -0.0040 | 0.9750 / 0.9790 | -0.0040 | 0 / 0 | 0 | 0 | yes |
+| `graph-a10-out1` | 1 | 0.9777 / 0.9799 | -0.0022 | 0.9830 / 0.9850 | -0.0020 | 0 / 0 | 0 | 0 | yes |
+| `graph-a10-out1` | 2 | 0.9759 / 0.9800 | -0.0041 | 0.9730 / 0.9730 | +0.0000 | 0 / 2 | 0 | 0 | yes |
+| `graph-a10-out1` | 3 | 0.9752 / 0.9793 | -0.0041 | 0.9740 / 0.9790 | -0.0050 | 0 / 0 | 0 | 0 | yes |
+| `graph-a10` | 1 | 0.9772 / 0.9799 | -0.0027 | 0.9800 / 0.9850 | -0.0050 | 8,523 / 0 | 8 | 0 | no |
+| `graph-a10` | 2 | 0.9750 / 0.9800 | -0.0050 | 0.9720 / 0.9730 | -0.0010 | 6,836 / 2 | 8 | 0 | no |
+| `graph-a10` | 3 | 0.9700 / 0.9793 | -0.0093 | 0.9730 / 0.9790 | -0.0060 | 8,469 / 0 | 9 | 0 | no |
+
+== S22, bars 3 and 4: cost against graph-a10 ==
+
+| Arm | Seed | Distances per row written: arm / `graph-a10` | Ratio (at most 1.25) | Holds | Distances per filtered search: arm / `graph-a10` | Ratio (at most 1.1) | Holds |
+|---|---|---|---|---|---|---|---|
+| `graph-a10-out` | 1 | 6131.9 / 7093.7 | 0.864 | yes | 5859 / 4797 | 1.222 | no |
+| `graph-a10-out` | 2 | 6142.7 / 6843.1 | 0.898 | yes | 5885 / 4962 | 1.186 | no |
+| `graph-a10-out` | 3 | 6106.2 / 6544.4 | 0.933 | yes | 5901 / 4847 | 1.218 | no |
+| `graph-a10-out1` | 1 | 6275.4 / 7093.7 | 0.885 | yes | 6084 / 4797 | 1.268 | no |
+| `graph-a10-out1` | 2 | 6283.1 / 6843.1 | 0.918 | yes | 6095 / 4962 | 1.228 | no |
+| `graph-a10-out1` | 3 | 6245.1 / 6544.4 | 0.954 | yes | 6113 / 4847 | 1.261 | no |
+
+== reported: all variants of the long churn ==
+
+| Arm | Seed | Distances per unfiltered search | Distances per row written | Bytes held per row | Share of edges between clusters, checkpoint 15 | Most unreached rows | Vector lanes of the runner |
+|---|---|---|---|---|---|---|---|
+| `graph-a10-out` | 1 | 1287.0 | 6131.9 | 4079 | 0.0183 | 0 | 8 |
+| `graph-a10-out` | 2 | 1285.1 | 6142.7 | 4078 | 0.0178 | 0 | 16 |
+| `graph-a10-out` | 3 | 1280.6 | 6106.2 | 4079 | 0.0188 | 0 | 16 |
+| `graph-a10-out1` | 1 | 1340.9 | 6275.4 | 4079 | 0.0413 | 0 | 8 |
+| `graph-a10-out1` | 2 | 1338.0 | 6283.1 | 4078 | 0.0414 | 0 | 16 |
+| `graph-a10-out1` | 3 | 1332.6 | 6245.1 | 4079 | 0.0408 | 0 | 16 |
+| `graph-a10` | 1 | 1216.6 | 7093.7 | 4065 | 0.0008 | 8523 | 8 |
+| `graph-a10` | 2 | 1214.2 | 6843.1 | 4065 | 0.0001 | 6836 | 16 |
+| `graph-a10` | 3 | 1211.5 | 6544.4 | 4066 | 0.0002 | 8469 | 16 |
+| `rebuild` | 1 | 1110.3 | 2411.4 | 3374 | 0.0142 | 0 | 8 |
+| `rebuild` | 2 | 1115.9 | 2427.4 | 3374 | 0.0153 | 2 | 16 |
+| `rebuild` | 3 | 1114.6 | 2418.4 | 3375 | 0.0148 | 0 | 16 |
+
+== reported: filtered queries, all arms ==
+
+| Arm | Seed | recall@10 | Share ending in a scan | Distances per filtered search |
+|---|---|---|---|---|
+| `graph-a10-out` | 1 | 0.9700 | 0.801 | 5859 |
+| `graph-a10-out` | 2 | 0.9721 | 0.816 | 5885 |
+| `graph-a10-out` | 3 | 0.9706 | 0.813 | 5901 |
+| `graph-a10-out1` | 1 | 0.9778 | 0.873 | 6084 |
+| `graph-a10-out1` | 2 | 0.9791 | 0.881 | 6095 |
+| `graph-a10-out1` | 3 | 0.9793 | 0.885 | 6113 |
+| `graph-a10` | 1 | 0.9527 | 0.777 | 4797 |
+| `graph-a10` | 2 | 0.9506 | 0.760 | 4962 |
+| `graph-a10` | 3 | 0.9525 | 0.777 | 4847 |
+| `rebuild` | 1 | 0.9582 | 0.700 | 5503 |
+| `rebuild` | 2 | 0.9596 | 0.716 | 5551 |
+| `rebuild` | 3 | 0.9584 | 0.712 | 5552 |
+
+== replay against the runs of S6 (library of 7ab31fd) ==
+
+seed 1 graph-a10: recallChurnMean, recallFinal now 0.9772, 0.9800; S6 0.9772, 0.9800; same=yes
+seed 1 rebuild: recallChurnMean, recallFinal now 0.9799, 0.9850; S6 0.9799, 0.9850; same=yes
+seed 1: commit=8320a1a runbookSha256=fe44f195f0e6 status=('OK', '0')
+seed 2 graph-a10: recallChurnMean, recallFinal now 0.9750, 0.9720; S6 0.9750, 0.9720; same=yes
+seed 2 rebuild: recallChurnMean, recallFinal now 0.9800, 0.9730; S6 0.9800, 0.9730; same=yes
+seed 2: commit=8320a1a runbookSha256=4a95eaa58908 status=('OK', '0')
+seed 3 graph-a10: recallChurnMean, recallFinal now 0.9700, 0.9730; S6 0.9700, 0.9730; same=yes
+seed 3 rebuild: recallChurnMean, recallFinal now 0.9793, 0.9790; S6 0.9793, 0.9790; same=yes
+seed 3: commit=8320a1a runbookSha256=8be6237aa630 status=('OK', '0')
+
+== verdict ==
+
+graph-a10-out bar 1: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out bar 2: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out bar 3: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out bar 4: seed 1=no seed 2=no seed 3=no
+graph-a10-out1 bar 1: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out1 bar 2: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out1 bar 3: seed 1=yes seed 2=yes seed 3=yes
+graph-a10-out1 bar 4: seed 1=no seed 2=no seed 3=no
+graph-a10 bar 1: seed 1=no seed 2=no seed 3=no
+graph-a10 bar 2: seed 1=no seed 2=no seed 3=no
+S22 (graph-a10-out) failed
+
+== recall@10 of the filtered queries per checkpoint, arm minus rebuild ==
+
+seed checkpoint graph-a10-out graph-a10-out1 graph-a10
+1 0 +0.0117 +0.0513 +0.0000
+1 1 +0.0081 +0.0171 -0.0078
+1 2 +0.0138 +0.0174 -0.0128
+1 3 +0.0102 +0.0216 -0.0151
+1 4 +0.0095 +0.0170 -0.0270
+1 5 +0.0140 +0.0186 -0.0046
+1 6 +0.0109 +0.0154 -0.0114
+1 7 +0.0106 +0.0194 +0.0161
+1 8 +0.0116 +0.0159 +0.0173
+1 9 +0.0171 +0.0209 +0.0098
+1 10 +0.0108 +0.0177 -0.0232
+1 11 +0.0144 +0.0234 -0.0198
+1 12 +0.0107 +0.0189 -0.0039
+1 13 +0.0139 +0.0184 +0.0082
+1 14 +0.0078 +0.0146 -0.0111
+1 15 +0.0134 +0.0225 -0.0006
+2 0 +0.0114 +0.0547 +0.0000
+2 1 +0.0132 +0.0201 -0.0027
+2 2 +0.0101 +0.0179 -0.0121
+2 3 +0.0125 +0.0188 -0.0204
+2 4 +0.0127 +0.0168 -0.0154
+2 5 +0.0138 +0.0191 -0.0018
+2 6 +0.0151 +0.0196 -0.0239
+2 7 +0.0114 +0.0160 -0.0275
+2 8 +0.0094 +0.0128 -0.0116
+2 9 +0.0139 +0.0213 +0.0071
+2 10 +0.0155 +0.0240 -0.0081
+2 11 +0.0119 +0.0195 -0.0039
+2 12 +0.0113 +0.0167 -0.0262
+2 13 +0.0095 +0.0151 -0.0096
+2 14 +0.0145 +0.0201 +0.0014
+2 15 +0.0126 +0.0163 +0.0139
+3 0 +0.0110 +0.0480 +0.0000
+3 1 +0.0066 +0.0152 -0.0066
+3 2 +0.0120 +0.0194 -0.0154
+3 3 +0.0151 +0.0223 -0.0153
+3 4 +0.0099 +0.0195 -0.0183
+3 5 +0.0064 +0.0187 +0.0002
+3 6 +0.0143 +0.0201 -0.0076
+3 7 +0.0126 +0.0201 -0.0194
+3 8 +0.0089 +0.0177 -0.0189
+3 9 +0.0135 +0.0232 -0.0055
+3 10 +0.0105 +0.0174 -0.0182
+3 11 +0.0142 +0.0222 +0.0144
+3 12 +0.0152 +0.0223 -0.0051
+3 13 +0.0144 +0.0206 -0.0021
+3 14 +0.0123 +0.0193 +0.0041
+3 15 +0.0172 +0.0221 +0.0210

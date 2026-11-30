@@ -628,11 +628,11 @@ public final class TieredIndex implements VecIndex {
      */
     private final ReentrantLock work = new ReentrantLock(true);
     private volatile View view;
-    private volatile double filterScanBelow;
+    private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
     /**
      * Filtered searches: a segment whose allowed share is estimated at or below this fraction is scanned exactly instead of walked first
-     * (see FilterPlan and {@link GraphIndex#filterScanBelow(double)}). Default 0 = off: the segment is walked, and scanned when the walk
-     * passes its visit budget.
+     * (see FilterPlan and {@link GraphIndex#filterScanBelow(double)}). Default 0.02; the scan asks the filter about every live row of the
+     * segment. 0 = off: the segment is walked, and scanned when the walk passes its visit budget.
      * The tails are always scanned exactly. Takes effect for the next search.
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }

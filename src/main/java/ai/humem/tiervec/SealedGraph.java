@@ -110,8 +110,8 @@ public final class SealedGraph implements VecIndex {
 
     @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return search(q, k, allow, Math.max(k, params.efSearch())); }
 
-    private volatile double filterScanBelow;
-    /** Scan-first threshold for filtered searches, as {@link GraphIndex#filterScanBelow(double)}. Default 0 = off. */
+    private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
+    /** Scan-first threshold for filtered searches, as {@link GraphIndex#filterScanBelow(double)}. Default 0.02; 0 = off. */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
 

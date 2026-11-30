@@ -14,6 +14,11 @@ import java.util.function.LongPredicate;
 final class FilterPlan {
     /** predicate calls spent on the estimate; an index with fewer id slots is sampled completely */
     static final int SAMPLE = 256;
+    /**
+     * The default scan-first threshold ({@code filterScanBelow}) of {@link GraphIndex}, {@link SealedGraph} and {@link TieredIndex}. It passed
+     * a timed study against 0 on sealed graphs and a tier of sealed segments (issue #12, results/12/below); 0 turns the plan off.
+     */
+    static final double DEFAULT_BELOW = 0.02;
     private static final double PHI = 0.6180339887498949;
 
     private FilterPlan() {}

@@ -140,7 +140,10 @@ public final class TierTests {
         TierT.check(ix.size() == 3150 && ix.stats().failures() == 0, "seg: size and no worker failure");
     }
 
-    /** filterScanBelow on the tier: a small allowed share is answered exactly in every segment, a larger share is unchanged by the option. */
+    /**
+     * filterScanBelow on the tier: the default is 0.02, a small allowed share is answered exactly in every segment, a larger share is unchanged
+     * by the option, and 0 can be set.
+     */
     static void testFilterScanBelow() {
         TieredIndex ix = mk(Metric.COSINE, cfg(500, 300, 8));
         Map<Long, float[]> model = new HashMap<>();
@@ -148,10 +151,15 @@ public final class TierTests {
         TierT.check(ix.awaitIdle(120_000), "scanbelow: idle");
         fill(ix, model, 41, 3000, 3150);
         TierT.check(ix.segmentCount() >= 1, "scanbelow: at least one segment");
-        TierT.check(ix.filterScanBelow() == 0.0, "scanbelow: off by default");
+        TierT.check(ix.filterScanBelow() == 0.02, "scanbelow: 0.02 by default");
+        java.util.function.LongPredicate tiny = id -> id % 250 == 0; // share 0.004, below the default
+        double r0 = meanRecall(ix, model, Metric.COSINE, 40, 45, tiny);
+        TierT.check(r0 >= 0.995, "scanbelow: with the default, share 0.004 equals brute force in every segment, up to float ties (recall " + r0 + ")");
         for (double bad : new double[] { -0.5, 2.0, Double.NaN }) {
             try { ix.filterScanBelow(bad); TierT.check(false, "scanbelow: " + bad + " must throw"); } catch (IllegalArgumentException ok) { }
         }
+        ix.filterScanBelow(0.0);
+        TierT.check(ix.filterScanBelow() == 0.0, "scanbelow: 0 can be set, the plan is off");
         java.util.function.LongPredicate big = id -> id % 5 == 0; // share 0.2
         Hit[][] before = new Hit[20][];
         for (int i = 0; i < 20; i++) before[i] = ix.search(TierT.vec(42, i, DIM), 10, big);

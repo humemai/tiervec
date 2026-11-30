@@ -57,7 +57,7 @@ impl<'a> SearchParams<'a> {
     }
 
     /// The scan-first threshold of filtered searches (`filterScanBelow` of Java): scan when a sample says that the filter allows at most
-    /// this share of the rows. 0, the default, is off.
+    /// this share of the rows. 0, the default here, is off. Java's default is 0.02 since issue #12; this port is not timed at it.
     pub fn scan_below(mut self, share: f64) -> Self {
         self.scan_below = share;
         self

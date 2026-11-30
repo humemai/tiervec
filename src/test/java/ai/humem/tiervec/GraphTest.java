@@ -155,7 +155,8 @@ public final class GraphTest {
     /**
      * filterScanBelow: with the option on and a small allowed share, a filtered search calls the predicate at most SAMPLE times for the
      * estimate (a slot that is not live is not asked) and once per live id for the scan (no walk before it), and equals brute force; a share above the threshold walks as
-     * before and returns the same hits as with the option off; the option is validated; the default is off.
+     * before and returns the same hits as with the option off; the option is validated; the default is 0.02 and the 4-argument search uses
+     * it; 0 can be set to turn the plan off.
      */
     static void testFilterScanBelow() {
         int n = 10000; GraphT.Gen g = new GraphT.Gen(DIM, 31, 40, 0.4f); float[][] d = data(g, n);
@@ -165,9 +166,9 @@ public final class GraphTest {
         boolean[] del = new boolean[n];
         for (int i = 0; i < n; i += 9) del[i] = true;
         int live = idx.size();
-        GraphT.check(idx.filterScanBelow() == 0.0, "filterScanBelow is off by default");
+        GraphT.check(idx.filterScanBelow() == 0.02, "filterScanBelow is 0.02 by default");
         SealedGraph sg = idx.seal();
-        GraphT.check(sg.filterScanBelow() == 0.0, "sealed filterScanBelow is off by default");
+        GraphT.check(sg.filterScanBelow() == 0.02, "sealed filterScanBelow is 0.02 by default");
         for (double bad : new double[] { -0.1, 1.5, Double.NaN }) {
             try { idx.filterScanBelow(bad); GraphT.check(false, "filterScanBelow " + bad + " must throw"); } catch (IllegalArgumentException ok) { }
             try { sg.filterScanBelow(bad); GraphT.check(false, "sealed filterScanBelow " + bad + " must throw"); } catch (IllegalArgumentException ok) { }
@@ -177,7 +178,7 @@ public final class GraphTest {
         for (int which = 0; which < 2; which++) {
             final int w = which;
             Searcher on = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.05) : sg.search(q, 10, allow, 100, 0.05);
-            Searcher off = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100) : sg.search(q, 10, allow, 100);
+            Searcher off = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.0) : sg.search(q, 10, allow, 100, 0.0);
             for (int mod : new int[] { 100, 1000 }) { // shares 0.01 and 0.001, below 0.05
                 long[] calls = { 0 };
                 java.util.function.LongPredicate allow = id -> { calls[0]++; return id % mod == 0; };
@@ -220,6 +221,13 @@ public final class GraphTest {
         idx.filterScanBelow(0.0);
         GraphT.check(idx.search(g.vec(5), 10, id -> id % 500 == 0, 100).length > 0, "option off again");
         GraphT.check(idx.search(g.vec(5), 10, id -> false, 100, 0.05).length == 0, "reject-all with scan-first returns nothing");
+        GraphT.check(idx.filterScanBelow() == 0.0, "0 stays available as an explicit setting");
+        // the default: a new index has 0.02, and a sealed graph that keeps it scans first at a small share in the 4-argument search
+        GraphT.check(new GraphIndex(DIM, Metric.COSINE).filterScanBelow() == 0.02, "a new GraphIndex has filterScanBelow 0.02");
+        long[] sealedCalls = { 0 };
+        Hit[] hs = sg.search(g.vec(6), 10, id -> { sealedCalls[0]++; return id % 500 == 0; }, 100);
+        GraphT.check(sealedCalls[0] > live && sealedCalls[0] <= live + FilterPlan.SAMPLE && hs.length > 0,
+                "the default 0.02 scans first in search(q, k, allow, ef): " + sealedCalls[0] + " calls for " + live + " live ids");
     }
 
     static void testReplace() {

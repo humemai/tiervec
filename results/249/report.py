@@ -37,8 +37,9 @@ def main(d):
         print(f"{arm} c{churn}: status={h['SUMMARY']['status']} commit={h['COMMIT']['sha'][:12]} jdk={h['JDK']['version']} "
               f"jvector={h['ABOUT'].get('jar', 'none')} label={h['ABOUT'].get('label', 'none')} provider={h['ABOUT'].get('provider', 'none')} "
               f"rowsCrc={h['DATA']['rowsCrc']} deadAsks={h['ABOUT-END'].get('deadAsks', '-')}")
-    crcs = {r["head"]["DATA"]["rowsCrc"] + r["head"]["DATA"]["queriesCrc"] for r in runs.values()}
-    print(f"same rows and queries in every file: {len(crcs) == 1}")
+    for churn in sorted({c for _, c in runs}):
+        crcs = {r["head"]["DATA"]["rowsCrc"] + r["head"]["DATA"]["queriesCrc"] for (_, c), r in runs.items() if c == churn}
+        print(f"churn {churn}: the same rows and queries in every file: {len(crcs) == 1}")
     for churn in sorted({c for _, c in runs}):
         print(f"\n## churn {churn}% per generation")
         print("| arm | recall g0 | recall last | max drop | below 0.9 last | self-miss last /1000 | unreached max | missing max | deleted left max "
@@ -65,6 +66,14 @@ def main(d):
                   f"| {sum(x['rowsBuilt'] for x in m):,.0f} | {sum(x['mergeSeconds'] for x in m):.1f} | {g[-1]['outBytes'] / g[-1]['rowsWritten']:,.0f} |")
         print("\nmerge work: whole-vector distance computations of the 10 merges (partial products as whole vectors); code scores of the merges:",
               ", ".join(f"{a} {s['codes']:,.0f}" for a, s in summary.items()))
+        print("\nmerge work relative to the full rebuild of the same library (no bar; the libraries' own build costs differ):")
+        for arm, s in summary.items():
+            ref = summary.get(REBUILD_OF["tier" if "tier" in arm else "jv"])
+            if ref is not None and ref is not s:
+                print(f"- {arm}: {s['merge'] / ref['merge']:.2f}")
+        print("\nunreached live rows at checkpoints 0 to 10:")
+        for arm in summary:
+            print(f"- {arm}: " + " ".join(f"{x['unreached']:.0f}" for x in runs[(arm, churn)]["gens"]))
         print("\nverdicts (bars of the rules):")
         for arm, s in summary.items():
             ref = summary.get(REBUILD_OF["tier" if "tier" in arm else "jv"])

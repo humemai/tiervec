@@ -1,12 +1,13 @@
 //! The Rust half of issue #280: times `SearchParams::scan_below` 0 (the default) against 0.02, and 0 again as an A/A arm,
 //! on the graphs and tiers that the Java study of `results/12/below` built, with filters of the same three kinds.
+//! With `--walk-first 1`, arm B walks first (issue #298, `results/298w`): the sample and the scan wait for a walk that has not ended.
 //! It is not part of the library. The rules, the cells, and how a run is read are in `results/280/README.md`.
 //!
 //! ```text
 //! cargo build --release --locked --example scan_below
 //! target/release/examples/scan_below --index PATH --data DIR --metric l2|dot --rows N --round R --label L --out FILE
 //!     [--dim D] [--queries 100] [--passes 2] [--shares 0.001,0.01,0.02,0.05,0.5] [--kinds random,positive,negative]
-//!     [--seed 1] [--below 0.02]
+//!     [--seed 1] [--below 0.02] [--walk-first 0]
 //! ```
 //!
 //! `--index` is a segment file (one sealed graph) or an index directory (a tier). `--data` is a directory of the benchmark's
@@ -64,6 +65,7 @@ struct Args {
     kinds: Vec<String>,
     seed: u64,
     below: f64,
+    walk_first: bool,
     round: usize,
     label: String,
     out: String,
@@ -92,6 +94,7 @@ fn parse() -> Result<Args, String> {
         kinds: vec!["random".into(), "positive".into(), "negative".into()],
         seed: 1,
         below: 0.02,
+        walk_first: false,
         round: 1,
         label: String::new(),
         out: String::new(),
@@ -116,6 +119,13 @@ fn parse() -> Result<Args, String> {
             "--round" => a.round = num(&v)?,
             "--seed" => a.seed = num(&v)? as u64,
             "--below" => a.below = v.parse().map_err(|e| format!("--below: {e}"))?,
+            "--walk-first" => {
+                a.walk_first = match v.as_str() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return Err("--walk-first is 0 or 1".into()),
+                }
+            }
             "--shares" => {
                 a.shares = v
                     .split(',')
@@ -310,7 +320,10 @@ fn run() -> Result<(), String> {
                         calls.set(calls.get() + 1);
                         ok[id as usize]
                     };
-                    let params = SearchParams::new(K, EF).filter(&filter).scan_below(arm.1);
+                    let params = SearchParams::new(K, EF)
+                        .filter(&filter)
+                        .scan_below(arm.1)
+                        .walk_first(a.walk_first && arm.0 == 'B');
                     calls.set(0);
                     let t = Instant::now();
                     let hits = index.search(q, &params, &mut scratch)?;

@@ -36,6 +36,7 @@ pub struct SearchParams<'a> {
     pub(crate) k: usize,
     pub(crate) ef: usize,
     pub(crate) scan_below: f64,
+    pub(crate) walk_first: bool,
     pub(crate) filter: Option<&'a dyn IdFilter>,
 }
 
@@ -46,6 +47,7 @@ impl<'a> SearchParams<'a> {
             k,
             ef,
             scan_below: 0.0,
+            walk_first: false,
             filter: None,
         }
     }
@@ -60,6 +62,16 @@ impl<'a> SearchParams<'a> {
     /// this share of the rows. 0, the default here, is off. Java's default is 0.02 since issue #12; this port is not timed at it.
     pub fn scan_below(mut self, share: f64) -> Self {
         self.scan_below = share;
+        self
+    }
+
+    /// Walk first, a research switch of issue #298 that only `examples/scan_below.rs` sets; off, and not part of the API. With
+    /// `scan_below` above 0, a filtered search walks first, and takes the sample (and the scan when the sample says so) only when
+    /// the walk has asked the filter more than `WALK_FIRST` times `ef` and has not ended. Its hits are those of the walk at 0
+    /// whenever the scan does not answer.
+    #[doc(hidden)]
+    pub fn walk_first(mut self, on: bool) -> Self {
+        self.walk_first = on;
         self
     }
 
@@ -290,6 +302,73 @@ impl Search<'_> {
         (visited + 1, exhausted)
     }
 
+    /// The walk of `beam` for walk first (issue #298, a research switch): a walk that has asked the filter more than `WALK_FIRST`
+    /// times `ef` and has not ended takes the sample of `scan_first` there, and goes on only when the sample says that the share is
+    /// above `below`. `None`: the exact scan answers (the sample said so, or the budget of visits stopped the walk). Otherwise the
+    /// rows that the walk looked at, with the scratch as `beam` leaves it: step by step it is the walk of `beam`.
+    fn walk_first(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+        below: f64,
+    ) -> Option<usize> {
+        s.candidates.clear();
+        s.results.clear();
+        let mut calls = ef.saturating_mul(WALK_FIRST);
+        let (mut visited, mut asked) = (0usize, 1usize);
+        s.stamp[entry] = s.walk;
+        s.candidates.push(entry_distance, entry as u32);
+        if self.passes(entry) {
+            s.results.push(-entry_distance, entry as u32);
+        }
+        while let Some((candidate_distance, c)) = s.candidates.top() {
+            if s.results.len() >= ef
+                && s.results
+                    .top()
+                    .is_some_and(|(key, _)| candidate_distance > -key)
+            {
+                break;
+            }
+            if budget > 0 && visited > budget {
+                return None;
+            }
+            if calls > 0 && asked > calls {
+                if scan_first(below, self.seg.info.n, |row| self.passes(row)) {
+                    return None;
+                }
+                calls = 0;
+                continue;
+            }
+            s.candidates.pop();
+            let c = c as usize;
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            for &x in self.seg.edges0.get(from..to).unwrap_or_default() {
+                let row = x as usize;
+                if s.stamp[row] == s.walk {
+                    continue;
+                }
+                s.stamp[row] = s.walk;
+                visited += 1;
+                let d = self.distance(&s.query, row);
+                if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
+                    s.candidates.push(d, x);
+                    asked += 1;
+                    if self.passes(row) {
+                        s.results.push(-d, x);
+                        if s.results.len() > ef {
+                            s.results.pop();
+                        }
+                    }
+                }
+            }
+        }
+        s.drain_results();
+        Some(visited + 1)
+    }
+
     /// the first `k` rows of `out` as hits; with `rescore` they are put in the order of their fp32 distances first
     fn collect(&self, s: &mut Scratch, k: usize, rescore: bool) -> Vec<Hit> {
         if rescore {
@@ -337,6 +416,9 @@ impl Search<'_> {
 
 /// predicate calls spent on the estimate of the allowed share
 const SAMPLE: usize = 256;
+/// walk first (issue #298): the filter calls per `ef` that a walk may spend before it takes the sample; the choice is explained in
+/// `results/298w/README.md`
+const WALK_FIRST: usize = 5;
 const PHI: f64 = 0.618_033_988_749_894_9;
 
 /// `FilterPlan.scanFirst`: true when the sampled rows pass at a share of at most `below`
@@ -462,7 +544,9 @@ pub(crate) fn search(
         }
     }
     s.start_walk(n);
-    if filtered && scan_first(params.scan_below, n, |row| search.passes(row)) {
+    // walk first (issue #298, a research switch): the sample and the scan wait for a walk that has not ended
+    let walk_first = filtered && params.walk_first && params.scan_below > 0.0;
+    if filtered && !walk_first && scan_first(params.scan_below, n, |row| search.passes(row)) {
         return search.scan(s, k);
     }
     let budget = if filtered {
@@ -470,7 +554,14 @@ pub(crate) fn search(
     } else {
         0
     };
-    let (seen, exhausted) = search.beam(s, current, current_distance, ef, budget);
+    let (seen, exhausted) = if walk_first {
+        match search.walk_first(s, current, current_distance, ef, budget, params.scan_below) {
+            Some(seen) => (seen, false),
+            None => return search.scan(s, k),
+        }
+    } else {
+        search.beam(s, current, current_distance, ef, budget)
+    };
     // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds
     if filtered && exhausted {
         return search.scan(s, k);

@@ -230,6 +230,53 @@ public final class GraphTest {
                 "the default 0.02 scans first in search(q, k, allow, ef): " + sealedCalls[0] + " calls for " + live + " live ids");
     }
 
+    /**
+     * Walk first (issue #298, a research switch): with {@link FilterPlan#walkFirst}, a filtered search of a sealed graph at 0.02 returns, query
+     * by query, the hits of the search at 0 when its walk ends, with the same predicate calls (the walk ended within its budget) or SAMPLE more
+     * (it went on after the sample), and the hits of the search at 0.02 without the switch when the sample sends it to the scan: a walk that
+     * has not ended falls back to the exact scan. All three happen.
+     */
+    static void testWalkFirst() {
+        int n = 10000; GraphT.Gen g = new GraphT.Gen(DIM, 37, 40, 0.4f); float[][] d = data(g, n);
+        GraphIndex idx = new GraphIndex(DIM, Metric.COSINE);
+        for (int i = 0; i < n; i++) idx.add(i, d[i]);
+        SealedGraph sg = idx.seal();
+        int ended = 0, wentOn = 0, scanned = 0;
+        long[] calls = { 0 };
+        for (int i = 0; i < 20; i++) {
+            float[] q = g.vec(600000 + i);
+            Set<Long> near = new HashSet<>();
+            for (long id : GraphT.brute(d, null, q, 500, null, Metric.COSINE)) near.add(id);
+            java.util.function.LongPredicate[] filters = {
+                id -> { calls[0]++; return near.contains(id); }, // the 500 rows nearest the query: share 0.05
+                id -> { calls[0]++; return id % 2 == 0; }, id -> { calls[0]++; return id % 20 == 0; },
+                id -> { calls[0]++; return id % 100 == 0; }, id -> { calls[0]++; return id % 1000 == 0; } };
+            String[] names = { "nearest 500", "1/2", "1/20", "1/100", "1/1000" };
+            for (int f = 0; f < filters.length; f++) {
+                calls[0] = 0; Hit[] off = sg.search(q, 10, filters[f], 100, 0.0); long c0 = calls[0];
+                calls[0] = 0; Hit[] plain = sg.search(q, 10, filters[f], 100, 0.02); long cs = calls[0];
+                Hit[] on; long cw;
+                FilterPlan.walkFirst = true;
+                try { calls[0] = 0; on = sg.search(q, 10, filters[f], 100, 0.02); cw = calls[0]; } finally { FilterPlan.walkFirst = false; }
+                if (cw == c0 && identicalHits(on, off)) ended++;
+                else if (cw == c0 + FilterPlan.SAMPLE && identicalHits(on, off)) wentOn++;
+                else if (cw > cs && cs >= n && identicalHits(on, plain)) scanned++;
+                else GraphT.check(false, "walk first, " + names[f] + ", query " + i + ": " + cw + " predicate calls against " + c0 + " at 0 and " + cs
+                        + " at 0.02; the hits of 0: " + identicalHits(on, off) + ", of 0.02: " + identicalHits(on, plain));
+            }
+        }
+        System.out.printf("  walk first: %d walks ended within the budget, %d went on after the sample, %d fell back to the scan%n", ended, wentOn, scanned);
+        GraphT.check(ended > 0 && wentOn > 0 && scanned > 0, "walk first takes all three ways: " + ended + " / " + wentOn + " / " + scanned);
+        GraphT.check(!FilterPlan.walkFirst, "walk first is off by default");
+    }
+
+    /** the same ids with the same score bits, in the same order */
+    static boolean identicalHits(Hit[] a, Hit[] b) {
+        if (a.length != b.length) return false;
+        for (int j = 0; j < a.length; j++) if (a[j].id() != b[j].id() || Float.floatToRawIntBits(a[j].score()) != Float.floatToRawIntBits(b[j].score())) return false;
+        return true;
+    }
+
     static void testReplace() {
         GraphT.Gen g = new GraphT.Gen(DIM, 17, 20, 0.4f); GraphIndex idx = new GraphIndex(DIM, Metric.COSINE);
         for (int i = 0; i < 2000; i++) idx.add(i, g.vec(i));
@@ -340,6 +387,7 @@ public final class GraphTest {
             GraphT.run("L2 and DOT", GraphTest::testL2Dot);
             GraphT.run("filter", GraphTest::testFilter);
             GraphT.run("filter scan-first", GraphTest::testFilterScanBelow);
+            GraphT.run("walk first (issue #298)", GraphTest::testWalkFirst);
             GraphT.run("delete + consolidate", GraphTest::testDeleteConsolidate);
             GraphT.run("seal + fromSealed", GraphTest::testSealAndRoundTrip);
             if (mode.equals("all")) GraphT.run("recall curve n=20000", GraphTest::testRecall);

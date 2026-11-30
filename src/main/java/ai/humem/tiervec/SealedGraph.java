@@ -153,12 +153,15 @@ public final class SealedGraph implements VecIndex {
             }
         }
         s.prep(n);
-        if (filtered && scanBelow > 0) {
+        boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, a research switch: the sample waits for the walk
+        if (filtered && scanBelow > 0 && !walkFirst) {
             if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
             if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll);
         }
         int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
-        beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
+        if (walkFirst) {
+            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanExact(s, k, allow, rows, poll);
+        } else beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
         // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
         if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll);
         Hit[] hits = collect(s, k, q8, poll);
@@ -220,6 +223,48 @@ public final class SealedGraph implements VecIndex {
         s.seen = visited + 1;
         int m = res.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
         for (int i = m - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
+    }
+
+    /**
+     * The walk of {@link #beam} for walk first (issue #298, {@link FilterPlan#walkFirst}): a walk that has asked the filter more than
+     * {@link FilterPlan#WALK_FIRST} times {@code ef} and has not ended takes the sample of {@link FilterPlan#scanFirst} there, and goes on only
+     * when the sample says that the share is above {@code scanBelow}. True: the exact scan answers (the sample said so, or the visit budget
+     * stopped the walk). False: {@code s} holds what {@link #beam} leaves; step by step it is the walk of {@link #beam}.
+     */
+    private boolean walkFirstBeam(Sc s, int entryNode, float entryDist, int ef, LongPredicate allow, IntPredicate rows, boolean q8, int budget, double scanBelow, Poll poll) {
+        Heap cand = s.cand, res = s.res; cand.clear(); res.clear(); s.exhausted = false; int visited = 0; long asked = 0;
+        long calls = (long) FilterPlan.WALK_FIRST * ef;
+        s.stamp[entryNode] = s.gen;
+        cand.push(entryDist, entryNode);
+        if (poll != null) poll.before(1);
+        if (!isDead(entryNode)) { asked++; if (passes(entryNode, allow, rows)) res.push(-entryDist, entryNode); }
+        while (cand.n > 0) {
+            float cd = cand.topKey();
+            if (res.n >= ef && cd > -res.topKey()) break;
+            if (budget > 0 && visited > budget) { s.exhausted = true; return true; }
+            if (calls > 0 && asked > calls) {
+                if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
+                if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return true;
+                calls = 0;
+                continue;
+            }
+            int c = cand.topVal(); cand.pop();
+            for (int i = off0[c], e = off0[c + 1]; i < e; i++) {
+                int x = edges0[i];
+                if (s.stamp[x] == s.gen) continue;
+                if (poll != null) poll.before(1);
+                s.stamp[x] = s.gen; visited++;
+                float d = dist(s, x, q8);
+                if (res.n < ef || d < -res.topKey()) {
+                    cand.push(d, x);
+                    if (!isDead(x)) { asked++; if (passes(x, allow, rows)) { res.push(-d, x); if (res.n > ef) res.pop(); } }
+                }
+            }
+        }
+        s.seen = visited + 1;
+        int m = res.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
+        for (int i = m - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
+        return false;
     }
 
     private Hit[] collect(Sc s, int k, boolean q8, Poll poll) {

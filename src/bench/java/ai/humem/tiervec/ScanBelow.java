@@ -22,7 +22,7 @@ import java.util.stream.IntStream;
  * <pre>
  * java --add-modules jdk.incubator.vector -cp CLASSES ai.humem.tiervec.ScanBelow --index PATH --data DIR --metric l2|dot --rows N
  *     --round R --label L --out FILE [--dim D] [--queries 100] [--passes 2] [--shares 0.001,0.01,0.02,0.05,0.5]
- *     [--kinds random,positive,negative] [--seed 1] [--below 0.02] [--warmup 2]
+ *     [--kinds random,positive,negative] [--seed 1] [--below 0.02] [--warmup 2] [--walk-first 0]
  * </pre>
  *
  * <p>{@code --index} is a segment file (one sealed graph) or the directory of a tier's checkpoint. {@code --data} is a directory of
@@ -39,6 +39,9 @@ import java.util.stream.IntStream;
  * rotated, reversed on odd turns). Each line of the output is one cell, arm, and pass: the per-search p50, mean, and p95 in microseconds,
  * recall@10 against the exact top 10 of the allowed rows, the share of searches that asked the filter about every row, and the filter calls
  * per search. A hit that the filter does not allow stops the program with exit 1; a wrong option exits 2.
+ *
+ * <p>With {@code --walk-first 1}, arm B walks first ({@link FilterPlan#walkFirst}, issue #298, {@code results/298w}): the sample and the
+ * scan wait for a walk that has not ended.
  */
 public final class ScanBelow {
     private static final int K = 10, EF = 100;
@@ -67,7 +70,7 @@ public final class ScanBelow {
         }
     }
 
-    private record Arm(String name, double below) {}
+    private record Arm(String name, double below, boolean walkFirst) {}
 
     /** the filters of one cell, one per query, and the exact top K of the allowed rows of each query */
     private record Cell(String kind, double share, int m, Counting[] filters, long[][] truth) {}
@@ -76,7 +79,7 @@ public final class ScanBelow {
         Map<String, String> o = new LinkedHashMap<>();
         String[][] defaults = {{"index", ""}, {"data", ""}, {"metric", ""}, {"rows", "0"}, {"dim", "0"}, {"queries", "100"}, {"passes", "2"},
             {"shares", "0.001,0.01,0.02,0.05,0.5"}, {"kinds", "random,positive,negative"}, {"seed", "1"}, {"below", "0.02"}, {"round", "1"},
-            {"label", ""}, {"out", ""}, {"warmup", "2"}};
+            {"label", ""}, {"out", ""}, {"warmup", "2"}, {"walk-first", "0"}};
         for (String[] kv : defaults) o.put(kv[0], kv[1]);
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -147,6 +150,10 @@ public final class ScanBelow {
                 + " processors=" + Runtime.getRuntime().availableProcessors() + " maxHeapMiB=" + (Runtime.getRuntime().maxMemory() >> 20));
         System.out.println("DATASET " + set.describe() + " rows=" + rows + " dim=" + d);
 
+        String wf = o.get("walk-first");
+        if (!wf.equals("0") && !wf.equals("1")) return usage("--walk-first is 0 or 1");
+        boolean walkFirst = wf.equals("1");
+        System.out.println("ARMS A=0 B=" + below + (walkFirst ? " walk-first" : "") + " Z=0");
         long t = System.nanoTime();
         Path p = Path.of(o.get("index"));
         Index index;
@@ -183,7 +190,7 @@ public final class ScanBelow {
         long exactMs = (System.nanoTime() - t) / 1_000_000;
         data = null;
 
-        Arm[] arms = {new Arm("A", 0.0), new Arm("B", below), new Arm("Z", 0.0)};
+        Arm[] arms = {new Arm("A", 0.0, false), new Arm("B", below, walkFirst), new Arm("Z", 0.0, false)};
         for (int w = 0; w < warmup; w++) {
             for (int ki = 0; ki < kinds.length; ki++) {
                 for (int si : new int[] {0, shares.length - 1}) {
@@ -295,6 +302,7 @@ public final class ScanBelow {
     /** one pass of an arm over every query; with {@code out}, one line of the output */
     private static void pass(Index index, Cell c, Arm arm, float[][] asked, int n, PrintWriter out, String head, int pass) {
         int nq = asked.length, scanned = 0;
+        FilterPlan.walkFirst = arm.walkFirst();
         long[] ns = new long[nq];
         long calls = 0;
         double recall = 0;

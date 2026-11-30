@@ -25,6 +25,46 @@ Java's `filterScanBelow` defaults to 0.02 since #272, after the timed study in [
 
 Every cell needs 10 rounds, and the A/A control (Z/A by p50, its interval holding 1.0 or lying within 0.97 to 1.03) must be clean in at least nine tenths of the cells; otherwise the result is reported as incomplete or not reportable.
 
+## Result (run of 2026-12-01)
+
+The run used tiervec `094300fc2d` (the program of #291) on compare lane `6-7` of my laptop, with the search on core 7. All 60 cells have 10 rounds. The A/A control was clean in all 60 cells, the lane recorded 0 ms of throttle time, and a job on the other compare lane overlapped this run for 185 s of its 39 minutes. The files are in this folder: `analysis.txt`, `timed/rN/*.tsv` (one line per cell, arm, and pass), `env.txt`, `lane-evidence.json`, `meta.tsv`, `run.log`, and the kit (`run_ab.sh`, `config.env`, `data.sha256`, `graphs.sha256`).
+
+**Outcome: not passed.** Rule 1 (recall) holds: no cell loses recall. Rule 2 (no cost) fails in 7 of 60 cells and rule 3 (gain) in 1 of 24. By the rule set before the run, the Rust default stays 0. Java's default (0.02) and the question of parity go to #298.
+
+Speed is the p50 at 0 divided by the p50 at 0.02 (above 1: 0.02 is faster), per cell; the counts use the 95 percent intervals of the per-round ratios.
+
+| Filter | Share | Speed at 0.02, p50 (min to max) | Cells faster / same / slower (p50) |
+|---|---:|---|---|
+| random | 0.001 | 5.13 to 43.19 | 4 / 0 / 0 |
+| random | 0.01 | 3.36 to 20.97 | 4 / 0 / 0 |
+| random | 0.02 | 2.38 to 3.15 | 4 / 0 / 0 |
+| random | 0.05 | 0.99 to 1.00 | 0 / 4 / 0 |
+| random | 0.5 | 0.97 to 1.00 | 0 / 4 / 0 |
+| negative | 0.001 | 5.26 to 43.31 | 4 / 0 / 0 |
+| negative | 0.01 | 4.25 to 21.21 | 4 / 0 / 0 |
+| negative | 0.02 | 1.11 to 3.45 | 4 / 0 / 0 |
+| negative | 0.05 | 0.99 to 1.10 | 1 / 3 / 0 |
+| negative | 0.5 | 0.99 to 1.00 | 0 / 4 / 0 |
+| positive | 0.001 | 1.51 to 43.49 | 4 / 0 / 0 |
+| positive | 0.01 | 0.58 to 8.63 | 3 / 0 / 1 |
+| positive | 0.02 | 0.44 to 1.88 | 2 / 0 / 2 |
+| positive | 0.05 | 0.94 to 0.99 | 0 / 3 / 1 |
+| positive | 0.5 | 0.94 to 0.99 | 0 / 3 / 1 |
+
+The seven cells that are slower by p50 or by mean are all `positive`:
+
+| Layout | Filter | Share | p50 at 0, µs | p50 at 0.02, µs | Ratio p50 [95%] | Ratio mean [95%] | Filter calls per search, 0 / 0.02 |
+|---|---|---:|---:|---:|---|---|---|
+| single-dbpedia768 | positive | 0.02 | 705.4 | 903.2 | 1.277 [1.271, 1.285] | 1.189 [1.183, 1.194] | 292 / 62364 |
+| single-dbpedia768 | positive | 0.05 | 702.3 | 718.9 | 1.025 [1.017, 1.027] | 1.067 [1.065, 1.070] | 285 / 3532 |
+| single-sift128 | positive | 0.01 | 168.9 | 291.7 | 1.727 [1.725, 1.739] | 1.742 [1.732, 1.751] | 252 / 95268 |
+| single-sift128 | positive | 0.02 | 168.4 | 383.3 | 2.284 [2.263, 2.309] | 1.980 [1.971, 2.007] | 247 / 66339 |
+| single-sift128 | positive | 0.05 | 170.2 | 180.4 | 1.058 [1.057, 1.069] | 1.095 [1.091, 1.100] | 245 / 1499 |
+| single-sift128 | positive | 0.5 | 171.2 | 181.0 | 1.055 [1.049, 1.063] | 1.063 [1.056, 1.071] | 245 / 501 |
+| tier8-sift128 | positive | 0.5 | 947.7 | 1008.3 | 1.057 [1.053, 1.068] | 1.058 [1.055, 1.071] | 1728 / 3776 |
+
+Two costs explain them, by the code and the call counts. (1) The scan asks the filter about every row (`Search::scan` in `rust/src/graph.rs` loops over `0..n`); with a `positive` filter the walk finds its 10 hits after about 250 calls on the single graph, so at 0.01 and 0.02 the scan's 62,000 to 95,000 calls cost more. (2) Whenever `scan_below` is above 0, `scan_first` asks the filter about a 256-row sample in each segment, scan or not: at 0.5 the calls rise by 256 on the single graph (245 to 501) and by 2,048 on the tier of 8 segments (1,728 to 3,776), about 5 percent of these searches.
+
 ## How to run
 
 ```sh

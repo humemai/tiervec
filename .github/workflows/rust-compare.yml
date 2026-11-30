@@ -1,0 +1,83 @@
+# The harness of the comparison of the Rust read path with the Java native image (issue #71, research/71-rust-pilot/PLAN.md), run once as a
+# smoke of the whole chain on small generated cells, on x86-64 and arm64 Linux: build the arms (the Rust driver, the Java driver as a jar and
+# as a native image with the Vector API), write four cells with the shapes of the plan, check that the arms do the same work (Rust and the
+# JVM return the same ids and score bits, the image opens every directory and its recall is within 0.001 of Rust), run two counted rounds,
+# and compute the verdict table from the run files. A shared runner is not a benchmark host, so the numbers of this job are not figures.
+# Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml. GraalVM
+# Community is pinned to 25.0.2, the version of native-image.yml; the timed run builds with the newest release (see the plan).
+name: Rust comparison harness
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**"
+      - "research/71-rust-pilot/harness/**"
+      - ".github/workflows/rust-compare.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "research/71-rust-pilot/harness/**"
+      - ".github/workflows/rust-compare.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-compare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: comparison harness smoke (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: temurin
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
+        with:
+          distribution: graalvm-community
+          java-version: "25.0.2"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+      - name: Toolchain
+        working-directory: rust
+        env:
+          TEMURIN_HOME: ${{ steps.temurin.outputs.path }}
+        run: |
+          rustup toolchain install
+          cargo --version
+          "$TEMURIN_HOME/bin/java" -version
+          "$GRAALVM_HOME/bin/native-image" --version
+      - name: Smoke of the whole chain
+        env:
+          TEMURIN_HOME: ${{ steps.temurin.outputs.path }}
+        run: research/71-rust-pilot/harness/chain.sh smoke target/pilot71-smoke
+      - name: Keep the run files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pilot71-smoke-${{ matrix.arch }}
+          path: |
+            target/pilot71-smoke/run
+            target/pilot71-smoke/build/build.tsv
+          if-no-files-found: warn

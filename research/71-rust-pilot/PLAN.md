@@ -1,6 +1,6 @@
 # Rust read path against the Java native image (#71): rules written on 2026-11-30, before any timed run
 
-Nothing here has run. The harness it needs is listed at the end and is not built.
+No timed run has happened. The harness is in [`harness/`](harness/), and its untimed smoke runs on CI (see "Harness" at the end).
 
 ## Question
 
@@ -67,9 +67,33 @@ A cell that fails one of these is not timed. The cause is fixed first, and the f
 - Writes, merges, concurrency, a tail, mapped vectors, filters, and arm64. None of them is in the cells.
 - Memory is that of a reader process that holds sealed segments only, not that of a tier that takes writes.
 
-## To build before the first run
+## Harness
 
-- A Rust driver (open a directory, read the query file, time each query, print recall and the figures) and the same driver in Java, which runs in the image and on the JVM.
-- A build script for the images, which records the GraalVM version and the checksums.
-- The script that computes the intervals and verdicts from the run files, with a check that runs it on made-up files with known answers.
-- One untimed run of the whole chain on a small cell.
+Written on 2026-11-30, before any timed run. The settings below are part of the rules above.
+
+| File | Role |
+|---|---|
+| [`harness/java/.../Pilot71Prepare.java`](harness/java/ai/humem/tiervec/Pilot71Prepare.java) | Writes a cell once on the JVM: the index directory, `queries.f32`, the exact top `k` over the visible rows in double precision (`exact.tsv`), and `cell.properties` |
+| [`harness/java/.../Pilot71Driver.java`](harness/java/ai/humem/tiervec/Pilot71Driver.java) | The Java driver: arm `J` on the JVM, arms `N` and `O` in a native image |
+| [`rust/examples/pilot71.rs`](../../rust/examples/pilot71.rs) | The Rust driver, arms `R` and `Z`; the same steps in the same order |
+| [`harness/build.sh`](harness/build.sh) | Builds the arms and writes `build.tsv`: commit, versions, flags, sizes, and SHA-256 of the jar and every binary |
+| [`harness/pilot71.py`](harness/pilot71.py) | Runs the checks and the rounds, and computes every figure, interval, and verdict from the run files; `self-test` runs it on made-up files with known answers |
+| [`harness/chain.sh`](harness/chain.sh) | The whole chain: `smoke` on small generated cells, `timed` on the four cells above |
+
+Settings:
+
+- A driver reads the cell, opens the directory, and answers query 0; `open` is the wall clock of that answer minus the wall clock just before the runner started the process. Then untimed passes over all queries (1 for `N`, `O`, `R`, and `Z`, 10 for `J`), the first of which gives the answers; `rss` (`VmRSS`) after them; one timed pass on one thread, which gives `lat50`, `lat95`, `lat99`, and `qps1`; one pass with one thread per allowed core at once, which gives `qpsN`; and `peak rss` (`VmHWM`).
+- `lat50` is the median of the per-query times of the timed pass, `lat95` and `lat99` the nearest rank.
+- The Java arms run with `-Xmx3g`. The image builder gets `--no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport` and the properties file of the library. The Java driver opens with a configuration that seals, merges, and compacts nothing.
+- Every cell has 1,000 queries: the first 1,000 of the query file of the data set. The rows are the first 100,000 of `vectors.f32`, so the DBpedia set has to be prepared with at least 101,000 rows (`--limit 101000`). The hidden rows of cell 4 are deleted after the seal, chosen by a hash of the id.
+- Checks, per cell, one untimed run of every arm: every arm opens the directory, answers, repeats its answers in the timed pass, and sees the live rows; `R`, `Z`, and `J` return the same ids and score bits; the recall@10 of `N` (and `O`) is within 0.001 of that of `R`; `N` and `O` use the Vector API kernels of an image, `J` those of the JVM.
+- A round is clean when every run of it exited normally, returned the answers of the check, and the thermal throttle counters of the allowed cores did not change (where the kernel has them). A run that fails or gives other answers stops the job. Rounds continue until 10 rounds after round 0 are clean, with at most 20 rounds after round 0.
+- The bootstrap draws 10,000 resamples with a fixed seed, and the interval is the 2.5 and 97.5 percentiles of their medians.
+
+The timed run needs the benchmark host and nothing beside it, with the cores of one kind pinned by the job runner. From the root of the repository, with a Temurin 25 JDK, the newest GraalVM Community release, rustup, and uv:
+
+```
+TEMURIN_HOME=... GRAALVM_HOME=... research/71-rust-pilot/harness/chain.sh timed WORK SIFT_DIR DBPEDIA_DIR results/71/RUN
+```
+
+`SIFT_DIR` and `DBPEDIA_DIR` hold the files of `scripts/prep_ann_hdf5.py` and `scripts/prep_real_dataset.py`. With `ORACLE_GRAALVM_HOME` set, the build adds arm `O`. The CI job `Rust comparison harness` runs `chain.sh smoke` on x86-64 and arm64 Linux; its numbers are not figures.

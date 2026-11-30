@@ -70,4 +70,4 @@ CI runs it on x86-64 and arm64 Linux (`.github/workflows/rust.yml`) when the cra
 
 ## Speed
 
-Not measured. The rules of the comparison with the Java native image, written before any run, are in [`research/71-rust-pilot/PLAN.md`](../research/71-rust-pilot/PLAN.md).
+Not measured. The rules of the comparison with the Java native image, written before any run, are in [`research/71-rust-pilot/PLAN.md`](../research/71-rust-pilot/PLAN.md). Its Rust driver is [`examples/pilot71.rs`](examples/pilot71.rs), which is not part of the library; the rest of the harness is in [`research/71-rust-pilot/harness/`](../research/71-rust-pilot/harness/).

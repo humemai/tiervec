@@ -1,0 +1,602 @@
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index ce3ab25..7a26a0f 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -57,7 +57,7 @@ on:
+           - write
+           - read
+       program:
+-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
++        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. real-rescreen: screen S24 on real embeddings (research branch). The last eight read no other input"
+         required: false
+         default: "agent-memory"
+         type: choice
+@@ -70,6 +70,7 @@ on:
+           - filtered-range
+           - connectivity
+           - one-bit
++          - real-rescreen
+ 
+ permissions:
+   contents: read
+@@ -441,3 +442,144 @@ jobs:
+           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+           path: target/filter-range/out
+           if-no-files-found: ignore
++
++  # Screen S24 (issue #161, research branch): gh workflow run screen.yml --ref <branch> -f program=real-rescreen
++  # The arms whose screens failed on one graph updated in place (S2, S6, S9, S17), replayed by the agent-memory benchmark on the pool of
++  # real vectors of S23 (DBpedia, text-embedding-3-large, first 768 coordinates, 8 k-means clusters). One job compiles, makes the pool, and
++  # runs a smoke at 3,000 rows. Then one job per cell and seed; "long" is the long churn (15 turnovers, 15 checkpoints), "short" the
++  # defaults (3 turnovers, 10 checkpoints) as S2 ran. The result files are the artifacts "real-rescreen-<rows>-<churn>-<tag>-seed-<seed>".
++  rescreen-pool:
++    name: real rescreen, pool and smoke (JDK 25)
++    if: ${{ inputs.program == 'real-rescreen' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/real-rescreen/src
++          mkdir -p target/real-rescreen/classes
++          find target/real-rescreen/src src/bench/java -name '*.java' > target/real-rescreen/sources.txt
++          javac -d target/real-rescreen/classes --add-modules jdk.incubator.vector @target/real-rescreen/sources.txt
++      - name: Get the shards and make the pool
++        env:
++          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
++        run: |
++          mkdir -p target/real-rescreen/dl
++          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
++          for i in $(seq 0 12); do
++            shard=$(printf '%05d' "$i")
++            curl -sSfL --retry 3 -o "target/real-rescreen/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
++          done
++          uv run --python 3.12 scripts/prep_pool.py target/real-rescreen/dl target/real-rescreen/pool --revision "$REVISION"
++          rm -r target/real-rescreen/dl
++      - name: Smoke at 3,000 rows (decides nothing)
++        run: |
++          java -Xmx6g --add-modules jdk.incubator.vector -cp target/real-rescreen/classes ai.humem.tiervec.AgentMemory --preset screen \
++            --pool target/real-rescreen/pool --shapes smoke --turnover 2 --checkpoints 2 --seed 1 --out target/real-rescreen/smoke \
++            --variants "rebuild rebuild; graph-a10 graph graph.alpha=1.0; tier-m1 tier maxSegments=1; tier-m1-insert tier maxSegments=1 mergeMode=INSERT"
++          grep -E '^(POOL|SHAPE|RESULT|FINDABILITY|SUMMARY)' target/real-rescreen/smoke/result.txt
++      - name: Upload the pool
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: real-rescreen-pool
++          path: target/real-rescreen/pool
++          retention-days: 3
++          compression-level: 0
++          if-no-files-found: error
++
++  rescreen:
++    name: real rescreen, ${{ matrix.cell.rows }} rows, ${{ matrix.cell.churn }}, ${{ matrix.cell.arms }}, seed ${{ matrix.seed }} (JDK 25)
++    needs: rescreen-pool
++    if: ${{ inputs.program == 'real-rescreen' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 355
++    strategy:
++      fail-fast: false
++      max-parallel: 12
++      matrix:
++        cell:
++          - {rows: "100000", churn: long, arms: "rebuild", tag: rebuild}
++          - {rows: "100000", churn: long, arms: "graph-a10", tag: graph-a10}
++          - {rows: "100000", churn: long, arms: "graph-a12", tag: graph-a12}
++          - {rows: "100000", churn: long, arms: "tier-m1-insert", tag: tier-m1-insert}
++          - {rows: "100000", churn: long, arms: "tier-m1-insert-a12", tag: tier-m1-insert-a12}
++          - {rows: "100000", churn: short, arms: "tier-m1", tag: tier-m1}
++          - {rows: "100000", churn: short, arms: "tier-m1-insert", tag: tier-m1-insert}
++          - {rows: "30000", churn: long, arms: "rebuild", tag: rebuild}
++          - {rows: "30000", churn: long, arms: "graph-a10", tag: graph-a10}
++          - {rows: "30000", churn: long, arms: "graph-a12", tag: graph-a12}
++          - {rows: "30000", churn: long, arms: "tier-m1", tag: tier-m1}
++          - {rows: "30000", churn: long, arms: "tier-m1-insert", tag: tier-m1-insert}
++          - {rows: "30000", churn: long, arms: "tier-m1-insert-a12", tag: tier-m1-insert-a12}
++          - {rows: "30000", churn: short, arms: "tier-m1 tier-m1-insert", tag: tier}
++          - {rows: "10000", churn: long, arms: "rebuild graph-a10 graph-a12 tier-m1 tier-m1-insert tier-m1-insert-a12", tag: all}
++          - {rows: "10000", churn: short, arms: "tier-m1 tier-m1-insert", tag: tier}
++        seed: ["1", "2", "3"]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: real-rescreen-pool
++          path: target/real-rescreen/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/real-rescreen/src
++          mkdir -p target/real-rescreen/classes
++          find target/real-rescreen/src src/bench/java -name '*.java' > target/real-rescreen/sources.txt
++          javac -d target/real-rescreen/classes --add-modules jdk.incubator.vector @target/real-rescreen/sources.txt
++      # the inputs reach the shell as environment variables, never as part of the script
++      - name: Run the screen
++        env:
++          ROWS: ${{ matrix.cell.rows }}
++          CHURN: ${{ matrix.cell.churn }}
++          ARMS: ${{ matrix.cell.arms }}
++          SEED: ${{ matrix.seed }}
++        run: |
++          case "$ROWS" in 10000) shape=a10k ;; 30000) shape=a30k ;; 100000) shape=a100k ;; *) echo "rows $ROWS" >&2; exit 2 ;; esac
++          case "$CHURN" in long) churn="--turnover 15 --checkpoints 15" ;; short) churn="--turnover 3 --checkpoints 10" ;; *) echo "churn $CHURN" >&2; exit 2 ;; esac
++          variants=""
++          for arm in $ARMS; do
++            case "$arm" in
++              rebuild) d="rebuild rebuild" ;;
++              graph-a10) d="graph-a10 graph graph.alpha=1.0" ;;
++              graph-a12) d="graph-a12 graph graph.alpha=1.2" ;;
++              tier-m1) d="tier-m1 tier maxSegments=1" ;;
++              tier-m1-insert) d="tier-m1-insert tier maxSegments=1 mergeMode=INSERT" ;;
++              tier-m1-insert-a12) d="tier-m1-insert-a12 tier maxSegments=1 mergeMode=INSERT graph.alpha=1.2" ;;
++              *) echo "arm $arm" >&2; exit 2 ;;
++            esac
++            variants="${variants:+$variants; }$d"
++          done
++          echo "variants: $variants"
++          # shellcheck disable=SC2086
++          java -Xmx12g --add-modules jdk.incubator.vector -cp target/real-rescreen/classes ai.humem.tiervec.AgentMemory --preset screen \
++            --pool target/real-rescreen/pool --shapes "$shape" $churn --seed "$SEED" --variants "$variants" --out target/real-rescreen/out
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: real-rescreen-${{ matrix.cell.rows }}-${{ matrix.cell.churn }}-${{ matrix.cell.tag }}-seed-${{ matrix.seed }}
++          path: target/real-rescreen/out
++          if-no-files-found: ignore
+diff --git a/scripts/prep_pool.py b/scripts/prep_pool.py
+new file mode 100644
+index 0000000..8c8aab8
+--- /dev/null
++++ b/scripts/prep_pool.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++# /// script
++# requires-python = ">=3.10"
++# dependencies = ["numpy>=1.26", "pyarrow>=15"]
++# ///
++"""Make the pool of screen S23 (issue #161, research only) from parquet shards of an embedding set.
++
++usage: prep_pool.py SHARDS_DIR OUT_DIR --revision REV
++
++Of every embedding the first --dim coordinates are kept and scaled to length 1. A vector that is bit for bit equal to an earlier one is
++dropped. The rest are clustered into --clusters clusters by spherical k-means (k-means++ start on a sample, then Lloyd on every vector until
++no label changes or --iterations is reached). OUT_DIR gets pool.f32 (little endian float32), cluster.u8 (one label per vector), centres.f32,
++and meta.properties.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++from pathlib import Path
++
++import numpy as np
++import pyarrow.parquet as pq
++
++COLUMN = "text-embedding-3-large-1536-embedding"
++
++
++def unit(m: np.ndarray) -> np.ndarray:
++    return m / np.linalg.norm(m, axis=1, keepdims=True)
++
++
++def assign(x: np.ndarray, centres: np.ndarray) -> np.ndarray:
++    """The centre with the largest dot product, in float64, in blocks."""
++    c = centres.astype(np.float64)
++    return np.concatenate([np.argmax(x[s:s + 50_000].astype(np.float64) @ c.T, axis=1) for s in range(0, len(x), 50_000)])
++
++
++def main() -> None:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("src", type=Path)
++    ap.add_argument("out", type=Path)
++    ap.add_argument("--revision", required=True)
++    ap.add_argument("--dim", type=int, default=768)
++    ap.add_argument("--clusters", type=int, default=8)
++    ap.add_argument("--iterations", type=int, default=100)
++    ap.add_argument("--seed", type=int, default=42)
++    args = ap.parse_args()
++
++    shards = sorted(args.src.glob("*.parquet"))
++    if not shards:
++        raise SystemExit(f"no *.parquet file in {args.src}")
++    seen: set[bytes] = set()
++    parts, read = [], 0
++    for shard in shards:
++        for batch in pq.ParquetFile(shard).iter_batches(batch_size=4096, columns=[COLUMN]):
++            column = batch.column(0)
++            m = np.asarray(column.flatten().to_numpy(zero_copy_only=False), dtype=np.float64).reshape(len(column), -1)
++            m = unit(m[:, : args.dim]).astype("<f4")
++            read += len(m)
++            keep = []
++            for i, row in enumerate(m):
++                key = hashlib.blake2b(row.tobytes(), digest_size=16).digest()
++                if key not in seen:
++                    seen.add(key)
++                    keep.append(i)
++            parts.append(m[keep])
++        print(f"{shard.name}: {read} rows read", flush=True)
++    x = np.concatenate(parts)
++    del parts
++
++    rng = np.random.default_rng(args.seed)
++    sample = x[rng.choice(len(x), size=min(50_000, len(x)), replace=False)].astype(np.float64)
++    centres = [sample[rng.integers(len(sample))]]
++    for _ in range(args.clusters - 1):
++        far = np.maximum(0.0, 1.0 - np.max(sample @ np.asarray(centres).T, axis=1))  # half the squared distance to the nearest centre
++        centres.append(sample[rng.choice(len(sample), p=far / far.sum())])
++    c = unit(np.asarray(centres)).astype("<f4")
++    labels = assign(x, c)
++    rounds, changed = 0, len(x)
++    while rounds < args.iterations and changed > 0:
++        sums = np.zeros((args.clusters, args.dim))
++        for k in range(args.clusters):
++            mine = x[labels == k]
++            if len(mine) == 0:
++                raise SystemExit(f"cluster {k} is empty")
++            sums[k] = mine.sum(axis=0, dtype=np.float64)
++        c = unit(sums).astype("<f4")
++        new = assign(x, c)
++        changed = int((new != labels).sum())
++        labels = new
++        rounds += 1
++    sizes = np.bincount(labels, minlength=args.clusters)
++
++    args.out.mkdir(parents=True, exist_ok=True)
++    x.tofile(args.out / "pool.f32")
++    labels.astype(np.uint8).tofile(args.out / "cluster.u8")
++    c.tofile(args.out / "centres.f32")
++    digest = hashlib.sha256((args.out / "pool.f32").read_bytes()).hexdigest()
++    meta = {
++        "count": len(x),
++        "dim": args.dim,
++        "clusters": args.clusters,
++        "source": "Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M",
++        "revision": args.revision,
++        "shards": len(shards),
++        "rowsRead": read,
++        "duplicatesDropped": read - len(x),
++        "kmeansSeed": args.seed,
++        "kmeansRounds": rounds,
++        "labelsChangedInTheLastRound": changed,
++        "clusterSizes": ",".join(map(str, sizes)),
++        "poolSha256": digest,
++    }
++    (args.out / "meta.properties").write_text("".join(f"{k}={v}\n" for k, v in meta.items()))
++    print("".join(f"{k}={v}\n" for k, v in meta.items()), end="")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/bench/java/ai/humem/tiervec/AgentMemory.java b/src/bench/java/ai/humem/tiervec/AgentMemory.java
+index b244920..3f840c1 100644
+--- a/src/bench/java/ai/humem/tiervec/AgentMemory.java
++++ b/src/bench/java/ai/humem/tiervec/AgentMemory.java
+@@ -26,7 +26,7 @@ public final class AgentMemory {
+ 
+     private static final List<Shape> SHAPES = List.of(new Shape("smoke", 3000, 1, 50, 1), new Shape("p20", 20, 50, 20, 1),
+             new Shape("p200", 200, 20, 20, 1), new Shape("p2000", 2000, 5, 40, 1), new Shape("a10k", 10_000, 1, 100, 10),
+-            new Shape("a100k", 100_000, 1, 100, 100));
++            new Shape("a100k", 100_000, 1, 100, 100), new Shape("a30k", 30_000, 1, 100, 100)); // a30k: research only (S24)
+ 
+     /** the arms of the smoke: the exact scan, the tier (defaults, and small limits that make it seal and merge), and the live graph */
+     private static final String SMOKE_VARIANTS = "exact exact; tier tier; tier-small tier tailLimit=300 smallLimit=100 maxSegments=3;"
+@@ -72,6 +72,8 @@ public final class AgentMemory {
+             "recallWorst1pctLowest", "recallMinQuery");
+     private final boolean counted = DistanceCount.active();
+     private int failures, selfQueries;
++    /** research only, screen S24 (issue #161): the directory of a pool of real vectors (scripts/prep_pool.py), or null for generated data */
++    private Path pool;
+ 
+     private void line(String s) {
+         lines.add(s);
+@@ -90,6 +92,7 @@ public final class AgentMemory {
+         List<Runbook.Params> params = new ArrayList<>();
+         double floor;
+         int selfQueries = MemoryReplay.SELF_QUERIES;
++        Path pool = null;
+         try {
+             if (args.length % 2 != 0) throw new IllegalArgumentException("options are --key value pairs");
+             String preset = "smoke";
+@@ -98,6 +101,11 @@ public final class AgentMemory {
+             for (int i = 0; i < args.length; i += 2) {
+                 // issue #250: the rows that a checkpoint searches for with their own vector, per collection (0: none). It has a line of its
+                 // own, SELF-QUERIES, so that the line OPTIONS stays the one of the runs before it.
++                // research only (S24): rows and queries from a pool of real vectors; a line of its own, POOL, as for --self-queries
++                if (args[i].equals("--pool")) {
++                    pool = Path.of(args[i + 1]);
++                    continue;
++                }
+                 if (args[i].equals("--self-queries")) {
+                     selfQueries = Integer.parseInt(args[i + 1]);
+                     if (selfQueries < 0) throw new IllegalArgumentException("--self-queries must be 0 or more");
+@@ -137,6 +145,7 @@ public final class AgentMemory {
+         }
+         AgentMemory run = new AgentMemory();
+         run.selfQueries = selfQueries;
++        run.pool = pool;
+         if (o.get("preset").equals("screen") && !run.counted) {
+             System.err.println("the screen reports distance computations: compile the copy of the library that scripts/instrument_distances.py makes");
+             System.exit(2);
+@@ -150,6 +159,7 @@ public final class AgentMemory {
+         run.line("RUN started=" + Instant.now() + " " + machine);
+         run.line("OPTIONS " + o);
+         run.line("SELF-QUERIES perCollection=" + selfQueries + " k=" + MemoryReplay.K + " badRecall=" + MemoryReplay.BAD_RECALL);
++        if (pool != null) run.line("POOL dir=" + pool);
+         // the columns of issue #250 come after those of the runs before it, so that a column keeps its place
+         run.table.add(String.join("\t", "shape", "variant", "arm", "settings", "atomicBatches", "violations", "writeNotSeen", "deletedReturned", "oldScore",
+                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
+@@ -203,14 +213,27 @@ public final class AgentMemory {
+ 
+     private void shape(Shape shape, Runbook.Params params, List<MemoryArm.Variant> variants, double floor, Path out) throws IOException {
+         Path file = out.resolve(shape.name() + ".runbook");
+-        String written = Runbook.generate(params).write(file);
+-        Runbook.Read read = Runbook.read(file);
+-        if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
++        String written;
++        Runbook book;
++        if (pool == null) {
++            written = Runbook.generate(params).write(file);
++            Runbook.Read read = Runbook.read(file);
++            if (!read.sha256().equals(written)) throw new IOException(file + " changed between the write and the read");
++            book = read.runbook();
++        } else {
++            // research only (S24): the runbook of the pool as screen S23 made it; the file is not kept (at 100,000 rows of the long churn it
++            // would hold gigabytes), only the SHA-256 of what it would hold
++            RealPool real = new RealPool(pool, params.seed(), 2000);
++            Runbook.poolCentres = real.centres();
++            book = Runbook.generate(params, real);
++            written = book.write(Path.of("/dev/null"));
++            line("POOL shape=" + shape.name() + " " + real.describe());
++        }
+         line("SHAPE name=" + shape.name() + " probeEvery=" + shape.probeEvery() + " runbookSha256=" + written + " " + params.describe());
+         summary.add("");
+         summary.add("### " + shape.name() + ": " + shape.collections() + " x " + shape.rows() + " rows, runbook `" + written.substring(0, 12) + "`");
+         summary.add("");
+-        MemoryReplay.Answers answers = new MemoryReplay.Answers(read.runbook());
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(book);
+         int neighbours = Math.min(MemoryReplay.DIMENSION_NEIGHBOURS, shape.rows() - 1);
+         line(Bench.f("DATA shape=%s queries=%d intrinsicDimension=%.1f dimensionNeighbours=%d contrast10=%.3f", shape.name(), answers.queries,
+                 answers.intrinsicDimension(), neighbours, answers.contrast()));
+@@ -224,7 +247,7 @@ public final class AgentMemory {
+             String who = "shape=" + shape.name() + " variant=" + v.name();
+             try {
+                 PruneCount.reset();
+-                MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
++                MemoryReplay.Result r = MemoryReplay.run(book, answers, () -> v.open(params.dim()), shape.probeEvery(), selfQueries);
+                 report(shape.name(), who, v, r, floor);
+                 if (params.extended()) reportOperations(shape.name(), who, v.name(), r);
+                 pruning(who);
+diff --git a/src/bench/java/ai/humem/tiervec/RealPool.java b/src/bench/java/ai/humem/tiervec/RealPool.java
+new file mode 100644
+index 0000000..888180a
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/RealPool.java
+@@ -0,0 +1,107 @@
++package ai.humem.tiervec;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.util.ArrayList;
++import java.util.IdentityHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Properties;
++import java.util.SplittableRandom;
++
++/**
++ * Research only, screens S23 and S24 (issue #161), moved here from OutsideConfirm of S23 unchanged. The vectors of a real set by cluster, as scripts/prep_pool.py writes them. For each cluster the seed picks {@value #FILTERED} queries of
++ * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
++ */
++final class RealPool implements Runbook.Pool {
++    /** as in screen S23 (OutsideConfirm on its branch): the dimension, the clusters, and the filtered queries per cluster */
++    static final int DIM = 768, CLUSTERS = 8, FILTERED = 25;
++
++    private final float[][] centres = new float[CLUSTERS][];
++    private final List<List<float[]>> free = new ArrayList<>();
++    private final float[][][] queries = new float[CLUSTERS][][];
++    /** the queries of the filtered searches, the same at every checkpoint */
++    final float[][][] filtered = new float[CLUSTERS][FILTERED][];
++    /** the cluster of every vector of the set */
++    final Map<float[], Integer> cluster = new IdentityHashMap<>();
++    private final String meta;
++
++    RealPool(Path dir, long seed, int held) throws IOException {
++        Properties p = new Properties();
++        try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
++            p.load(in);
++        }
++        StringBuilder m = new StringBuilder();
++        p.stringPropertyNames().stream().sorted().forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
++        int count = Integer.parseInt(p.getProperty("count"));
++        if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
++            throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
++        }
++        byte[] label = Files.readAllBytes(dir.resolve("cluster.u8"));
++        if (label.length != count) throw new IllegalArgumentException("cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
++        float[][] c = read(dir.resolve("centres.f32"), CLUSTERS);
++        System.arraycopy(c, 0, centres, 0, CLUSTERS);
++        float[][] all = read(dir.resolve("pool.f32"), count);
++        List<List<float[]>> of = new ArrayList<>();
++        for (int i = 0; i < CLUSTERS; i++) of.add(new ArrayList<>());
++        for (int i = 0; i < count; i++) {
++            of.get(label[i]).add(all[i]);
++            cluster.put(all[i], (int) label[i]);
++        }
++        for (int i = 0; i < CLUSTERS; i++) {
++            List<float[]> mine = of.get(i);
++            if (mine.size() <= FILTERED + held) throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
++            SplittableRandom r = new SplittableRandom(18_000_000L + 1000 * seed + i);
++            for (int j = 0; j < FILTERED + held; j++) java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
++            for (int j = 0; j < FILTERED; j++) filtered[i][j] = mine.get(j);
++            queries[i] = mine.subList(FILTERED, FILTERED + held).toArray(new float[0][]);
++            List<float[]> rest = new ArrayList<>(mine.subList(FILTERED + held, mine.size()));
++            free.add(rest);
++            m.append("pool").append(i).append('=').append(rest.size()).append(' ');
++        }
++        meta = m.append("filteredPerCluster=").append(FILTERED).append(" heldPerCluster=").append(held).toString();
++    }
++
++    private static float[][] read(Path file, int rows) throws IOException {
++        if (Files.size(file) != (long) rows * DIM * 4) throw new IllegalArgumentException(file + " has the wrong size");
++        float[][] v = new float[rows][DIM];
++        ByteBuffer b = ByteBuffer.allocateDirect(2048 * DIM * 4).order(ByteOrder.LITTLE_ENDIAN);
++        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
++            for (int row = 0; row < rows; ) {
++                int take = Math.min(2048, rows - row);
++                b.clear().limit(take * DIM * 4);
++                while (b.hasRemaining()) if (ch.read(b) < 0) throw new IOException(file + " ends early");
++                b.flip();
++                var f = b.asFloatBuffer();
++                for (int i = 0; i < take; i++) {
++                    f.get(v[row]);
++                    RealData.check(file, row, v[row], true);
++                    row++;
++                }
++            }
++        }
++        return v;
++    }
++
++    String describe() { return meta; }
++
++    @Override public float[][] centres() { return centres; }
++
++    @Override public float[] take(int c, SplittableRandom r) {
++        List<float[]> mine = free.get(c);
++        if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
++        int i = r.nextInt(mine.size());
++        float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
++        if (i < mine.size()) mine.set(i, last);
++        return v;
++    }
++
++    @Override public void give(int c, float[] v) { free.get(c).add(v); }
++
++    @Override public float[] query(int c, SplittableRandom r) { return queries[c][r.nextInt(queries[c].length)]; }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index bfada86..eaac285 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -136,12 +136,41 @@ final class Runbook {
+ 
+     static Runbook generate(Params p) {
+         List<List<Op>> all = new ArrayList<>(p.collections());
+-        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c).run());
++        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, null).run());
+         return new Runbook(p, all);
+     }
+ 
++    /**
++     * Research only, screen S23 (issue #161): a runbook of one collection whose rows and queries are the vectors of a real set, drawn from
++     * the pool instead of generated. The operations are chosen as for generated data.
++     */
++    static Runbook generate(Params p, Pool pool) {
++        if (p.collections() != 1) throw new IllegalArgumentException("a runbook of a pool has one collection");
++        return new Runbook(p, List.of(new Generator(p, 0, pool).run()));
++    }
++
++    /** research only (S23): the vectors of a real set by cluster */
++    interface Pool {
++        float[][] centres();
++
++        /** a vector of the cluster that no live row holds */
++        float[] take(int cluster, SplittableRandom r);
++
++        /** the vector of a row that was deleted or replaced, which can be taken again */
++        void give(int cluster, float[] v);
++
++        /** a held-out vector of the cluster, which is no row */
++        float[] query(int cluster, SplittableRandom r);
++    }
++
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+-    static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
++    static float[][] centres(Params p, int collection) { return poolCentres != null ? poolCentres : new Generator(p, collection, null).centres; }
++
++    /**
++     * Research only, screen S24 (issue #161): the k-means centres of the real set while a runbook of a pool is replayed, so that the
++     * clusters of the replay (the share of edges between clusters) are those of the pool, not of generated data. Null otherwise.
++     */
++    static volatile float[][] poolCentres;
+ 
+     // ---- the file ----
+ 
+@@ -316,12 +345,16 @@ final class Runbook {
+         private final int collection;
+         private long filteredSearches;
+ 
+-        Generator(Params p, int collection) {
++        /** research only (S23): where the vectors come from, or null when they are generated */
++        private final Pool pool;
++
++        Generator(Params p, int collection, Pool pool) {
+             this.p = p;
+             this.collection = collection;
++            this.pool = pool;
+             this.r = new SplittableRandom(Bench.mix(Bench.mix(p.seed()) + collection));
+-            this.centres = randomUnit(p.clusters());
+-            this.directions = p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
++            this.centres = pool == null ? randomUnit(p.clusters()) : pool.centres();
++            this.directions = pool == null && p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
+         }
+ 
+         private float[][] randomUnit(int n) {
+@@ -428,16 +461,20 @@ final class Runbook {
+         }
+ 
+         private Op put(Kind kind, long id, int cluster) {
+-            float[] v = draw(cluster);
+-            if (live.put(id, new Row(cluster, v)) == null) {
++            float[] v = pool == null ? draw(cluster) : pool.take(cluster, r);
++            Row old = live.put(id, new Row(cluster, v));
++            if (old == null) {
+                 at.put(id, ids.size());
+                 ids.add(id);
++            } else if (pool != null) {
++                pool.give(old.cluster(), old.vec());
+             }
+             return Op.write(kind, id, v);
+         }
+ 
+         private void remove(long id) {
+-            live.remove(id);
++            Row old = live.remove(id);
++            if (pool != null) pool.give(old.cluster(), old.vec());
+             int i = at.remove(id);
+             long last = ids.remove(ids.size() - 1);
+             if (last != id) {
+@@ -476,6 +513,7 @@ final class Runbook {
+ 
+         private float[] query() {
+             Row row = live.get(ids.get(r.nextInt(ids.size())));
++            if (pool != null) return pool.query(row.cluster(), r);
+             return p.latent() == 0 ? near(row.vec(), QUERY_NOISE) : draw(row.cluster());
+         }
+ 

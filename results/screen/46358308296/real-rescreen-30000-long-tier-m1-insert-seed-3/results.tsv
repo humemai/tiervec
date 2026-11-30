@@ -1,0 +1,2 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery
+a30k	tier-m1-insert	tier	maxSegments=1,mergeMode=INSERT	true	0	0	0	0	0	0	0.9890	0.9890	0.9927	2854.5	0.0	14327.9	1.984	0.990	3431	3450	0.0000	0.0000	0.0200	0.8600	0.8000	0.8000

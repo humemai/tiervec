@@ -1,0 +1,2 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery
+a30k	rebuild	rebuild	defaults	false	0	0	0	0	15299	0	0.9890	0.9850	0.9915	1680.8	0.0	4850.4	1.000	0.000	3392	7885	0.0000	0.0000	0.0400	0.8200	0.7000	0.7000

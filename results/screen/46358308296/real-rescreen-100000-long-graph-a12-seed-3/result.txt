@@ -1,0 +1,50 @@
+AGENT-MEMORY format=1
+RUN started=2026-11-30T06:06:44.480343893Z commit=9f86d8328dd621a6fd83741836961d8787d4cc62 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=a100k, variants=graph-a12 graph graph.alpha=1.2, seed=3, dim=768, latent=768, clusters=8, mix=write, turnover=15, checkpoints=15, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/real-rescreen/out}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+POOL dir=target/real-rescreen/pool
+POOL shape=a100k clusterSizes=43985,57686,29376,67513,131203,52907,56898,60438 clusters=8 count=500006 dim=768 duplicatesDropped=0 kmeansRounds=87 kmeansSeed=42 labelsChangedInTheLastRound=0 poolSha256=562be8ef374c65426b78ac63d0615cf344dafe5d8b0d53f14291061329394184 revision=4a9731217921bc476a0f03544f11f22ae4903fa5 rowsRead=500006 shards=13 source=Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M pool0=41960 pool1=55661 pool2=27351 pool3=65488 pool4=129178 pool5=50882 pool6=54873 pool7=58413 filteredPerCluster=25 heldPerCluster=2000
+SHAPE name=a100k probeEvery=100 runbookSha256=e4d820562b637eaabda3d820c602c6713e72f834233a946f1537a4162ce4d9e8 seed=3 dim=768 rows=100000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+DATA shape=a100k queries=1600 intrinsicDimension=30.9 dimensionNeighbours=100 contrast10=1.329
+VARIANT shape=a100k variant=graph-a12 arm=graph atomicBatches=false fullAnswers=true settings=graph.alpha=1.2
+CHECKPOINT shape=a100k variant=graph-a12 n=0 recall=0.9930
+FINDABLE shape=a100k variant=graph-a12 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a100k variant=graph-a12 n=1 recall=0.9940
+FINDABLE shape=a100k variant=graph-a12 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0100 recallWorst5pct=0.8800 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=2 recall=0.9860
+FINDABLE shape=a100k variant=graph-a12 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=3 recall=0.9810
+FINDABLE shape=a100k variant=graph-a12 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=4 recall=0.9890
+FINDABLE shape=a100k variant=graph-a12 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=5 recall=0.9880
+FINDABLE shape=a100k variant=graph-a12 n=5 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.8600 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a100k variant=graph-a12 n=6 recall=0.9840
+FINDABLE shape=a100k variant=graph-a12 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=7 recall=0.9880
+FINDABLE shape=a100k variant=graph-a12 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0100 recallWorst5pct=0.8400 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a100k variant=graph-a12 n=8 recall=0.9940
+FINDABLE shape=a100k variant=graph-a12 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a100k variant=graph-a12 n=9 recall=0.9920
+FINDABLE shape=a100k variant=graph-a12 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a100k variant=graph-a12 n=10 recall=0.9870
+FINDABLE shape=a100k variant=graph-a12 n=10 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a100k variant=graph-a12 n=11 recall=0.9830
+FINDABLE shape=a100k variant=graph-a12 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0500 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a100k variant=graph-a12 n=12 recall=0.9910
+FINDABLE shape=a100k variant=graph-a12 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a100k variant=graph-a12 n=13 recall=0.9900
+FINDABLE shape=a100k variant=graph-a12 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0100 recallWorst5pct=0.8800 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=14 recall=0.9810
+FINDABLE shape=a100k variant=graph-a12 n=14 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a100k variant=graph-a12 n=15 recall=0.9890
+FINDABLE shape=a100k variant=graph-a12 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0100 recallWorst5pct=0.8800 recallWorst1pct=0.8000 recallMinQuery=0.8000
+RESULT shape=a100k variant=graph-a12 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=50526 tooFewHits=0 added=1600000 deleted=1050000 batches=51575 searches=331250 probes=64987 recallFinal=0.9890 recallLowest=0.9810 recallChurnMean=0.9878 rowsBuiltPerWrite=1.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=4010 distancesPerSearch=2131.9 quantizedPerSearch=0.0 distancesPerRowWritten=18723.9 heapBytesPerRow=4031
+FINDABILITY shape=a100k variant=graph-a12 lostShareFinal=0.0000 lostShareMax=0.0001 shareBelow90Max=0.0500 recallWorst5pctLowest=0.7800 recallWorst1pctLowest=0.6000 recallMinQuery=0.6000
+EXAMPLE shape=a100k variant=graph-a12 partOfBatch: collection 0 operation 112557 (BATCH) of 31 writes was seen in part
+EXAMPLE shape=a100k variant=graph-a12 partOfBatch: collection 0 operation 112582 (BATCH) of 37 writes was seen in part
+EXAMPLE shape=a100k variant=graph-a12 partOfBatch: collection 0 operation 112645 (BATCH) of 49 writes was seen in part
+PRUNE shape=a100k variant=graph-a12 site=insert calls=1706597 candidates=341188915 examined=132309038 keptByRule=27300745 keptByFill=0 stoppedAtLimit=1524632
+PRUNE shape=a100k variant=graph-a12 site=reverse calls=19196424 candidates=606222616 examined=605550822 keptByRule=582988619 keptByFill=4037573 stoppedAtLimit=671794
+PRUNE shape=a100k variant=graph-a12 site=repair calls=7115920 candidates=954799031 examined=940984428 keptByRule=219254777 keptByFill=1680679 stoppedAtLimit=243347
+SUMMARY status=OK failures=0

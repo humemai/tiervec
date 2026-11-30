@@ -1,0 +1,2 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery
+a100k	graph-a10	graph	graph.alpha=1.0	false	0	0	0	0	50624	0	0.9890	0.9730	0.9863	2096.4	0.0	10068.2	1.000	0.000	4009	4027	0.0000	0.0001	0.0600	0.6800	0.1000	0.1000

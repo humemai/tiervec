@@ -97,6 +97,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 | S21 | As S20, but the rerank reads a row only while the error bound of the estimate allows it to be among the best 10; arm `rabitq-bound`; [#164](https://github.com/humemai/tiervec/issues/164) | Far fewer fp32 reads than S20 at about the same recall | As S20 | passed with every seed on `dbpedia768` and `dbpedia1536` at 100,000 rows: 0.26 to 0.29 times the bytes per row of `sq8`, 0.19 to 0.95 times its fp32 rows at recall 0.95 and 0.99; no time measured (run [46319515881](https://github.com/humemai/tiervec/actions/runs/46319515881); [results](#s20-and-s21-results)) |
 | S22 | One more layer-0 entry per row, beside the 32: the nearest of 8 live rows drawn at random, taken at an insert and at a repair of `consolidate()`, and kept without the pruning rule while its target lives (`outsideDraws`, new, off by default); first proposed as S19 in [a comment](https://github.com/humemai/tiervec/issues/161#issuecomment-7258365123); [#161](https://github.com/humemai/tiervec/issues/161) | The long churn cuts rows off by whole clusters, and random entries keep links between clusters, so no row is lost and filtered searches across clusters keep the recall of the rebuild | The four bars of [the outside slot](#the-outside-slot), with each of the seeds 1, 2, and 3 | failed: bars 1 to 3 held with every seed (no unreached row at any checkpoint), and bar 4 was missed: 1.186 to 1.222 times the distances per filtered search of `graph-a10`, bound 1.1 ([results](#s22-results)); not merged |
 | S23 | The slot of S22 on real embeddings (DBpedia entities, `text-embedding-3-large`, 768 dimensions) at 10,000, 30,000, and 100,000 rows, with the filtered search cost judged against `rebuild`, and counters for how each filtered walk ends; [#161](https://github.com/humemai/tiervec/issues/161) | On real embeddings the extra entry costs little and keeps the recall of the rebuild | The four bars of [the outside slot on real embeddings](#the-outside-slot-on-real-embeddings), in each of 9 cells | passed: all four bars held in all 9 cells, and `graph-a10` held bars 1 and 2 in all 9 as well, so there was no failure for the slot to repair ([results](#s23-results)); not merged |
+| S24 | The arms of S2, S6, S9, and S17 whose failures were about one graph updated in place (`graph-a10`, `graph-a12`, `tier-m1-insert`, `tier-m1-insert-a12`), again on the real embeddings of [S23](#s23-results) at 10,000, 30,000, and 100,000 rows: a second data set, not a correction; [#161](https://github.com/humemai/tiervec/issues/161) | On real embeddings, where a graph keeps many edges between clusters, the live graph and the insert merge keep the recall of a rebuild and every row reached | The bars of S2, S6, S9, and S17, unchanged ([the rule](#the-re-screen-on-real-embeddings)) | passed where it ran: every judged arm held its bars in every cell that finished, and no arm or control had an unreached row at any checkpoint; on the churn of S2 at 100,000 rows `tier-m1` hit the job limit with seeds 2 and 3, so S2 is not judged at that size ([results](#s24-results)). S2, S6, S9, and S17 stay failed on the generated data; not merged |
 
 ### The long churn
 
@@ -190,6 +191,17 @@ The confirmation of [S22](#s22-results), screen S23. [The rule](https://github.c
 4. Distance computations per filtered search, over all 16 checkpoints, at most 1.1 times those of `rebuild` (S22: times `graph-a10`).
 
 A cell in which `graph-a10` also holds bars 1 and 2 shows no failure there for the slot to repair; it is judged all the same. Counters, reported and not judged: how the walk of each filtered search ended (`budget`: the visit budget, the larger of 50 `ef` and the node slots divided by 20, stopped it, and a scan answers; `short`: it ended with fewer than 10 results, and a scan answers; `drained`: it ran out of nodes with 10 to 99 results, and it answers; `full`: it ended with 100 results, and it answers), with the nodes visited, the results held, the hits, and the distances, and the same search paired between the arms.
+
+### The re-screen on real embeddings
+
+Screen S24. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7269442247) was posted on 2026-11-30, after [S23](#s23-results) and before any run of the program. On the real embeddings of S23, `graph-a10` left no row unreached up to 100,000 rows, while on the generated data of S6, S18, and S22 it left 6,836 to 8,523, and the share of edges between clusters was 0.27 to 0.37 against 0.0001 to 0.0008. So the failures of the screens about one graph updated in place may come from the data, not from the method. S24 runs their arms again on the real data, under their own bars. It is a second data set, not a correction: S2, S6, S9, and S17 stay failed on the generated data.
+
+- Data: the pool of S23, unchanged (DBpedia entities, `text-embedding-3-large`, first 768 coordinates scaled to length 1, 8 clusters by spherical k-means). Rows and queries are drawn as in S23, so a runbook is the one of S23 for the same seed and size, which the results check.
+- Program: the agent-memory benchmark of `main`, with the lost-row count of [#250](https://github.com/humemai/tiervec/issues/250), and a research-only option `--pool` that takes rows and queries from the pool and the cluster centres from the k-means, plus a shape `a30k` (30,000 rows, a probe after every 100th write). Screen preset, write mix, GitHub CI, JDK 25, distances counted, nothing timed. The option is on commit `9f86d83` only, not merged; no library code changed.
+- Cells: 10,000, 30,000, and 100,000 rows, seeds 1, 2, and 3, one job per arm (all arms in one job at 10,000 rows).
+- Bars, those of the original rows: S2 on its churn (3 turnovers, 10 checkpoints), `tier-m1-insert` against `tier-m1`; S6 on the [long churn](#the-long-churn), `graph-a10` against `rebuild` and `tier-m1-insert` against `tier-m1`; S9, `graph-a12` against `rebuild`; S17, `graph-a12` against `rebuild` and `tier-m1-insert-a12` against `tier-m1`. A failing violation fails an arm.
+- Not run: the repaired arms of S17 and so S5 (the repair is on `bd61d0c` only), and `tier-m1` on the long churn at 100,000 rows, which would rebuild its segment 800 times at 100,000 rows. There `tier-m1-insert` and `tier-m1-insert-a12` are judged on unreached rows and violations only, with recall reported against `rebuild`. A job that does not finish counts as not run, and its arm is not judged at that size.
+- Reported, not judged: lost rows (#250), the share of edges between clusters, distances per search and per written row, and the runbooks and controls against S23.
 
 ### The filter screen
 
@@ -1501,3 +1513,43 @@ How the filtered walks ended, per size and arm, seeds pooled:
 | 100000 | `rebuild` | `full` | 0.036 | 0.9922 | 3,612 | 100.0 | 3,706 |
 
 Not tested here: the insert merge (`MergeMode.INSERT`) and the tier, `alpha` above 1, other embedding models and dimensions (only the first 768 of 1536 coordinates of one model), data with fewer or more than 8 clusters, and any timing. At 100,000 rows each vector of the set was taken about three times over the run, as new rows. The arms of a cell ran on runners with 8 or 16 vector lanes, so a count can differ in a few lines between arms of one cell, as it did in S22 (not checked). No default and no public API changes, and the slot is not merged.
+
+### S24 results
+
+S24 passed where it ran: on the real embeddings every judged arm held the bars of its original screen in every cell that finished, and no arm or control had an unreached row at any checkpoint. [The rule](https://github.com/humemai/tiervec/issues/161#issuecomment-7269442247) was posted before the run. The 46 jobs that finished are in run [46358308296](https://github.com/humemai/tiervec/actions/runs/46358308296), on commit `9f86d83` ([patch](../results/screen/s24-9f86d83.patch)). Two jobs did not finish: `tier-m1` on the churn of S2 at 100,000 rows with seeds 2 and 3 reached the 355 minute job limit (seed 1 took 316 minutes), so S2 is not judged at 100,000 rows. Nothing is timed, and no default or public API changes: `alpha` stays 1.0 and `INSERT` stays off.
+
+The long churn, one row per arm and size over the seeds:
+
+| Screen | Arm / control | Rows | `recallChurnMean` minus control (at least -0.005) | `recallFinal` minus control (at least -0.01) | Most unreached rows (at most 10) | Most lost rows (#256), arm | Distances per row written, times control | Bar |
+|---|---|---|---|---|---|---|---|---|
+| S6 | `graph-a10` / `rebuild` | 10,000 | -0.0006 to +0.0006 | +0.0010 to +0.0040 | 0 | 0 | 2.314 to 2.319 | holds |
+| S6 | `graph-a10` / `rebuild` | 30,000 | +0.0000 to +0.0009 | -0.0040 to +0.0030 | 0 | 0 | 2.027 to 2.029 | holds |
+| S6 | `graph-a10` / `rebuild` | 100,000 | -0.0004 to +0.0006 | -0.0010 to +0.0010 | 0 | 0 to 1 | 1.878 to 1.879 | holds |
+| S6 | `tier-m1-insert` / `tier-m1` | 10,000 | -0.0010 to -0.0004 | -0.0020 to +0.0000 | 0 | 0 | 0.500 to 0.501 | holds |
+| S6 | `tier-m1-insert` / `tier-m1` | 30,000 | -0.0001 to +0.0008 | -0.0020 to +0.0010 | 0 | 0 to 1 | 0.200 to 0.201 | holds |
+| S6 | `tier-m1-insert` / `rebuild` | 100,000 | +0.0000 to +0.0005 (not judged) | -0.0020 to +0.0030 (not judged) | 0 | 1 | 3.369 to 3.372 | holds |
+| S9 and S17 | `graph-a12` / `rebuild` | 10,000 | -0.0001 to +0.0013 | +0.0010 to +0.0050 | 0 | 0 to 1 | 4.563 to 4.576 | holds |
+| S9 and S17 | `graph-a12` / `rebuild` | 30,000 | +0.0002 to +0.0008 | -0.0030 to +0.0010 | 0 | 0 | 3.841 to 3.843 | holds |
+| S9 and S17 | `graph-a12` / `rebuild` | 100,000 | -0.0003 to +0.0015 | +0.0000 to +0.0020 | 0 | 1 to 2 | 3.490 to 3.493 | holds |
+| S17 | `tier-m1-insert-a12` / `tier-m1` | 10,000 | -0.0009 to +0.0000 | -0.0010 to +0.0010 | 0 | 0 | 1.021 to 1.023 | holds |
+| S17 | `tier-m1-insert-a12` / `tier-m1` | 30,000 | +0.0007 to +0.0010 | -0.0060 to +0.0020 | 0 | 0 | 0.419 | holds |
+| S17 | `tier-m1-insert-a12` / `rebuild` | 100,000 | +0.0000 to +0.0024 (not judged) | -0.0040 to +0.0010 (not judged) | 0 | 0 to 1 | 6.898 to 6.901 | holds |
+
+The churn of S2:
+
+| Rows | Seeds that ran | `recallChurnMean` minus `tier-m1` (at least -0.005) | `distancesPerRowWritten` times `tier-m1` (at most 0.7) | Most unreached rows | Bar |
+|---|---|---|---|---|---|
+| 10,000 | 1, 2, 3 | -0.0008 to +0.0005 | 0.496 to 0.497 | 0 | holds |
+| 30,000 | 1, 2, 3 | -0.0006 to +0.0007 | 0.200 to 0.201 | 0 | holds |
+| 100,000 | 1 | +0.0003 | 0.069 | 0 | seed 1 holds; seeds 2 and 3 not run, so not judged |
+
+All cells, every arm, and the checks against S23 are in [`results/161/s24.txt`](../results/161/s24.txt), which [`results/161/s24.py`](../results/161/s24.py) writes from the folders of the run.
+
+What was observed:
+
+- The runbooks are those of S23 (equal SHA-256 in all 9 cells), and `graph-a10` and `rebuild` repeat the `recallChurnMean`, `recallFinal`, and unreached rows of S23 in all 9 cells, so the port to the agent-memory benchmark changed nothing.
+- No arm and no control had an unreached row at any checkpoint, and at most 2 live rows were not found by a search with their own vector. On the generated data the same arms had 6,836 to 9,213 unreached rows at their worst checkpoint ([S6](#s6-results), [S9](#s9-results), [S5 and S17](#s5-and-s17-results)).
+- At the last checkpoint of the long churn the share of edges between clusters was 0.2725 to 0.3691 for `graph-a10`, 0.2807 to 0.3818 for `graph-a12`, 0.2807 to 0.3664 for `tier-m1-insert`, and 0.2870 to 0.4104 for `rebuild` (generated data: 0.0001 to 0.0008 for `graph-a10`, 0.0142 to 0.0153 for `rebuild`).
+- The write cost of `tier-m1`, which rebuilds its one segment at every merge, grows with the rows: the insert merge took 0.500 to 0.501 of its distances per row written at 10,000 rows, 0.200 to 0.201 at 30,000, and 0.069 on the churn of S2 at 100,000. `graph-a12` took 1.86 to 1.97 times the distances per row written of `graph-a10`, less at larger sizes (S9 on generated data: 2.46 to 2.68).
+
+Not tested here: timing, other embedding models, other cluster counts, the repaired arms of S17, `tier-m1` on the long churn at 100,000 rows, and the screens on generated data other than these four. Whether the generated data should stay the reference of the screens is [#270](https://github.com/humemai/tiervec/issues/270).

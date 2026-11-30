@@ -677,6 +677,7 @@ class TierCorruptionTest {
                     assertNull(u.openFallbackCause(), what);
                     assertServes(u, want1);
                     assertTrue(!Files.exists(m2) && !Files.exists(seg(3)), what);
+                    SegmentTestSupport.asNewerMinor(dir); // so that the next checkpoint publishes although the tier has nothing to record (#226)
                     u.checkpoint(dir);
                 }
                 assertEquals(2, Manifest.readLatest(dir).generation(), what);

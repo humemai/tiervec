@@ -10,6 +10,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.zip.CRC32C;
 
 /**
@@ -41,6 +42,15 @@ final class TailFile {
 
         int size() {
             return ids.length;
+        }
+
+        /** true when both hold the same rows in the same order: ids, versions and vectors, the floats compared by their bits */
+        boolean sameAs(Rows o) {
+            if (!Arrays.equals(ids, o.ids) || !Arrays.equals(vers, o.vers)) return false;
+            for (int i = 0; i < vecs.length; i++) {
+                if (!Arrays.equals(vecs[i], o.vecs[i])) return false;
+            }
+            return true;
         }
     }
 

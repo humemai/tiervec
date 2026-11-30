@@ -228,6 +228,7 @@ class TierPowerCutTest {
             assertServes(u, want, cut.name());
             assertEquals(expected(latest), names(dir), cut.name() + ": open removed every file of the other generation and every temporary file");
             // the work goes on from here: the next checkpoint is the next generation, and it opens
+            SegmentTestSupport.asNewerMinor(dir); // so that the next checkpoint publishes although the tier has nothing to record (#226)
             u.checkpoint(dir);
         }
         assertEquals(gen + 1, Manifest.readLatest(dir).generation(), cut.name());

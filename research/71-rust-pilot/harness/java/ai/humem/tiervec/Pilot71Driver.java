@@ -54,8 +54,10 @@ public final class Pilot71Driver {
         int ef = Integer.parseInt(p.getProperty("ef"));
         float[][] queries = readQueries(cell.resolve("queries.f32"), dim);
 
-        // the same configuration as RustInterop and Pilot71Prepare: no seal, no merge, no compaction, so nothing runs beside the searches
-        TieredIndex.Config cfg = new TieredIndex.Config(1_000_000, 0L, 0, 100, 4, 2.0, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
+        // the same configuration as RustInterop and Pilot71Prepare: no seal, no merge, no compaction, so nothing runs beside the searches. The
+        // graph parameters are part of the fingerprint that open checks, so they say whether the segments carry SQ8 codes.
+        GraphIndex.Params params = GraphIndex.Params.defaults().withSq8("sq8".equals(p.getProperty("codes")));
+        TieredIndex.Config cfg = new TieredIndex.Config(1_000_000, 0L, 0, 100, 4, 2.0, 0, 4, Quant.NONE, params, 1);
         try (TieredIndex t = TieredIndex.open(cell.resolve("index"), cfg)) {
             Hit[] first = t.search(queries[0], k, null, ef);
             Instant firstAt = Instant.now();

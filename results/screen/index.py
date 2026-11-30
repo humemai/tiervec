@@ -108,7 +108,8 @@ BELONGS = {
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
 INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB",
-              "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB"}
+              "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB",
+              "in-place-pool": "the DBpedia pool of the in-place delete screen S25 (screen.yml), 1.5 GB"}
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
 NO_FILES = {
@@ -119,6 +120,7 @@ NO_FILES = {
     "46125658829": "no artifact; the lines quoted from it are in its job log on GitHub only",
     "46125748729": "no artifact; cited for tests that passed",
     "46320423442": "no artifact; the smoke check failed before the screen started",
+    "46372427911": "the smoke of S25, which decides nothing; its lines are in its job log on GitHub only",
 }
 
 # commits that neither main nor a pull request holds

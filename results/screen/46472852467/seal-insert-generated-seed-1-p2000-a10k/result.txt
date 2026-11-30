@@ -1,0 +1,349 @@
+AGENT-MEMORY format=1
+RUN started=2026-11-30T17:29:18.644967890Z commit=7133f85a2fd651dfe904c4e4b1e465c560c51527 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=p2000,a10k, variants=@src/bench/seal-insert.variants, seed=1, dim=768, latent=768, clusters=8, mix=write, turnover=3, checkpoints=10, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/size/out}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+SHAPE name=p2000 probeEvery=1 runbookSha256=cece128346b51d3959bc0db36c45a247fe8cd78b9c8aab321faf24f2bdf4e8e0 seed=1 dim=768 rows=2000 collections=5 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=40 maxBatch=50 latent=768
+DATA shape=p2000 queries=2200 intrinsicDimension=68.1 dimensionNeighbours=100 contrast10=1.571
+VARIANT shape=p2000 variant=exact arm=exact atomicBatches=false fullAnswers=true settings=defaults
+CHECKPOINT shape=p2000 variant=exact n=0 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=1 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=2 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=3 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=4 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=5 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=6 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=7 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=8 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=9 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=10 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=1045 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6253 distancesPerSearch=2000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=7298
+FINDABILITY shape=p2000 variant=exact lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2310 (BATCH) of 32 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2317 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2409 (BATCH) of 14 writes was seen in part
+VARIANT shape=p2000 variant=d-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=60000
+COUNTERS shape=p2000 variant=d-a60 ageSeals=7601 ageSealRows=39957 ageSealRows1=665 ageSealRows2to10=6233 ageSealRows11to100=698 ageSealRows101to1000=5 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=2538 mergedRows=731327 searchCalls=349476 segmentsSearched=2756864 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=45 segmentsFinal=35 tailFinal=42 bigMerges=13 minutes=20335
+CHECKPOINT shape=p2000 variant=d-a60 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=0 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a60 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=d-a60 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=d-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=19.282 rowsRebuiltPerWrite=18.283 bytesHeldPerRow=3414 distancesPerSearch=1919.1 quantizedPerSearch=0.0 distancesPerRowWritten=8855.2 heapBytesPerRow=3440
+FINDABILITY shape=p2000 variant=d-a60 lostShareFinal=0.0000 lostShareMax=0.0001 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+PRUNE shape=p2000 variant=d-a60 site=insert calls=809489 candidates=99241823 examined=98179399 keptByRule=5104648 keptByFill=0 stoppedAtLimit=7740
+PRUNE shape=p2000 variant=d-a60 site=reverse calls=15824 candidates=522080 examined=521986 keptByRule=217609 keptByFill=288647 stoppedAtLimit=94
+VARIANT shape=p2000 variant=d-a0 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0
+COUNTERS shape=p2000 variant=d-a0 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=10 sizeSealRows=20000 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=10 sealsShared=0 merges=101 mergedRows=34736 searchCalls=271642 segmentsSearched=260384 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=7 segmentsFinal=5 tailFinal=5903 bigMerges=94 minutes=20335
+CHECKPOINT shape=p2000 variant=d-a0 n=0 recall=0.9985
+FINDABLE shape=p2000 variant=d-a0 n=0 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9700 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=d-a0 n=1 recall=0.9995
+FINDABLE shape=p2000 variant=d-a0 n=1 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=d-a0 n=2 recall=0.9995
+FINDABLE shape=p2000 variant=d-a0 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=d-a0 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=3 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=8 recall=0.9995
+FINDABLE shape=p2000 variant=d-a0 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=d-a0 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=d-a0 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=d-a0 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=d-a0 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=1.0000 recallLowest=0.9985 recallChurnMean=0.9999 rowsBuiltPerWrite=1.368 rowsRebuiltPerWrite=0.868 bytesHeldPerRow=6517 distancesPerSearch=1559.1 quantizedPerSearch=0.0 distancesPerRowWritten=1388.6 heapBytesPerRow=6577
+FINDABILITY shape=p2000 variant=d-a0 lostShareFinal=0.0000 lostShareMax=0.0001 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9700 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=p2000 variant=d-a0 site=insert calls=58441 candidates=9742610 examined=8678038 keptByRule=525762 keptByFill=0 stoppedAtLimit=7715
+PRUNE shape=p2000 variant=d-a0 site=reverse calls=35611 candidates=1166011 examined=1164133 keptByRule=677105 keptByFill=453295 stoppedAtLimit=1878
+VARIANT shape=p2000 variant=i-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=60000,ageSeal=insert
+COUNTERS shape=p2000 variant=i-a60 ageSeals=7601 ageSealRows=39957 ageSealRows1=665 ageSealRows2to10=6233 ageSealRows11to100=698 ageSealRows101to1000=5 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=43 mergedRows=36919 searchCalls=325114 segmentsSearched=607540 ageInserts=7591 ageInsertCopiedRows=8117346 segmentsMax=10 segmentsFinal=10 tailFinal=42 bigMerges=10 minutes=20335
+CHECKPOINT shape=p2000 variant=i-a60 n=0 recall=0.9985
+FINDABLE shape=p2000 variant=i-a60 n=0 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9700 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=i-a60 n=1 recall=0.9995
+FINDABLE shape=p2000 variant=i-a60 n=1 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=i-a60 n=2 recall=0.9985
+FINDABLE shape=p2000 variant=i-a60 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9700 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=i-a60 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=4 recall=0.9995
+FINDABLE shape=p2000 variant=i-a60 n=4 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=i-a60 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=5 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=6 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=7 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=9 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=i-a60 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=i-a60 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=i-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=1.0000 recallLowest=0.9985 recallChurnMean=0.9998 rowsBuiltPerWrite=1.922 rowsRebuiltPerWrite=0.923 bytesHeldPerRow=3522 distancesPerSearch=905.4 quantizedPerSearch=0.0 distancesPerRowWritten=4312.5 heapBytesPerRow=3542
+FINDABILITY shape=p2000 variant=i-a60 lostShareFinal=0.0000 lostShareMax=0.0004 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9700 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=p2000 variant=i-a60 site=insert calls=80786 candidates=14462823 examined=12882616 keptByRule=757801 keptByFill=0 stoppedAtLimit=11584
+PRUNE shape=p2000 variant=i-a60 site=reverse calls=154042 candidates=5052186 examined=5048896 keptByRule=2123617 keptByFill=2774527 stoppedAtLimit=3290
+PRUNE shape=p2000 variant=i-a60 site=repair calls=363502 candidates=19354478 examined=19336443 keptByRule=3851958 keptByFill=7637242 stoppedAtLimit=1001
+VARIANT shape=p2000 variant=fast-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=600,virtualAgeMs=60000
+COUNTERS shape=p2000 variant=fast-a60 ageSeals=95 ageSealRows=38450 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=95 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=265 mergedRows=69387 searchCalls=246377 segmentsSearched=1505823 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=45 segmentsFinal=34 tailFinal=721 bigMerges=28 minutes=100
+CHECKPOINT shape=p2000 variant=fast-a60 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=0 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=3 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=4 recall=0.9995
+FINDABLE shape=p2000 variant=fast-a60 n=4 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-a60 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=5 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=6 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=7 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-a60 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=fast-a60 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=fast-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=1.0000 recallLowest=0.9995 recallChurnMean=1.0000 rowsBuiltPerWrite=2.696 rowsRebuiltPerWrite=1.735 bytesHeldPerRow=4020 distancesPerSearch=1997.4 quantizedPerSearch=0.0 distancesPerRowWritten=1396.1 heapBytesPerRow=4023
+FINDABILITY shape=p2000 variant=fast-a60 lostShareFinal=0.0000 lostShareMax=0.0003 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9900 recallWorst1pctLowest=0.9500 recallMinQuery=0.9000
+PRUNE shape=p2000 variant=fast-a60 site=insert calls=114655 candidates=14871135 examined=14223428 keptByRule=781195 keptByFill=0 stoppedAtLimit=4994
+PRUNE shape=p2000 variant=fast-a60 site=reverse calls=8890 candidates=293178 examined=292732 keptByRule=171626 keptByFill=112662 stoppedAtLimit=446
+VARIANT shape=p2000 variant=fast-i-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=600,virtualAgeMs=60000,ageSeal=insert
+COUNTERS shape=p2000 variant=fast-i-a60 ageSeals=95 ageSealRows=38450 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=95 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=0 mergedRows=0 searchCalls=368526 segmentsSearched=362901 ageInserts=90 ageInsertCopiedRows=172439 segmentsMax=5 segmentsFinal=5 tailFinal=721 bigMerges=0 minutes=100
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=0 recall=0.9990
+FINDABLE shape=p2000 variant=fast-i-a60 n=0 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=1 recall=0.9990
+FINDABLE shape=p2000 variant=fast-i-a60 n=1 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=2 recall=0.9985
+FINDABLE shape=p2000 variant=fast-i-a60 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9700 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=3 recall=0.9985
+FINDABLE shape=p2000 variant=fast-i-a60 n=3 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0050 recallWorst5pct=0.9700 recallWorst1pct=0.8500 recallMinQuery=0.8000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=4 recall=0.9995
+FINDABLE shape=p2000 variant=fast-i-a60 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9900 recallWorst1pct=0.9500 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=5 recall=0.9985
+FINDABLE shape=p2000 variant=fast-i-a60 n=5 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9700 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=fast-i-a60 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=fast-i-a60 n=7 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=fast-i-a60 n=8 selfQueried=10000 lost=7 lostShare=0.0007 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=fast-i-a60 n=9 selfQueried=10000 lost=6 lostShare=0.0006 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=fast-i-a60 n=10 recall=0.9980
+FINDABLE shape=p2000 variant=fast-i-a60 n=10 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=p2000 variant=fast-i-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1069 searches=7625 probes=37753 recallFinal=0.9980 recallLowest=0.9980 recallChurnMean=0.9992 rowsBuiltPerWrite=0.961 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=3767 distancesPerSearch=590.3 quantizedPerSearch=0.0 distancesPerRowWritten=2840.8 heapBytesPerRow=4899
+FINDABILITY shape=p2000 variant=fast-i-a60 lostShareFinal=0.0003 lostShareMax=0.0007 shareBelow90Max=0.0050 recallWorst5pctLowest=0.9600 recallWorst1pctLowest=0.8500 recallMinQuery=0.8000
+PRUNE shape=p2000 variant=fast-i-a60 site=insert calls=41142 candidates=7856472 examined=6511733 keptByRule=430178 keptByFill=0 stoppedAtLimit=9430
+PRUNE shape=p2000 variant=fast-i-a60 site=reverse calls=199308 candidates=6453100 examined=6448791 keptByRule=2694427 keptByFill=3559365 stoppedAtLimit=4309
+PRUNE shape=p2000 variant=fast-i-a60 site=repair calls=132086 candidates=12178716 examined=12149109 keptByRule=1473499 keptByFill=2633093 stoppedAtLimit=687
+SHAPE name=a10k probeEvery=10 runbookSha256=7228cd10eb08ac781ad5f1d832361e7d47882b406443e2173780b35bc373504d seed=1 dim=768 rows=10000 collections=1 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=100 maxBatch=50 latent=768
+DATA shape=a10k queries=1100 intrinsicDimension=103.4 dimensionNeighbours=100 contrast10=1.599
+VARIANT shape=a10k variant=exact arm=exact atomicBatches=false fullAnswers=true settings=defaults
+CHECKPOINT shape=a10k variant=exact n=0 recall=1.0000
+FINDABLE shape=a10k variant=exact n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=1 recall=1.0000
+FINDABLE shape=a10k variant=exact n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=2 recall=1.0000
+FINDABLE shape=a10k variant=exact n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=3 recall=1.0000
+FINDABLE shape=a10k variant=exact n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=4 recall=1.0000
+FINDABLE shape=a10k variant=exact n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=5 recall=1.0000
+FINDABLE shape=a10k variant=exact n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=6 recall=1.0000
+FINDABLE shape=a10k variant=exact n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=7 recall=1.0000
+FINDABLE shape=a10k variant=exact n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=8 recall=1.0000
+FINDABLE shape=a10k variant=exact n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=9 recall=1.0000
+FINDABLE shape=a10k variant=exact n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=10 recall=1.0000
+FINDABLE shape=a10k variant=exact n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=1015 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=5067 distancesPerSearch=10000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=6535
+FINDABILITY shape=a10k variant=exact lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=d-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=60000
+COUNTERS shape=a10k variant=d-a60 ageSeals=8237 ageSealRows=39992 ageSealRows1=616 ageSealRows2to10=6890 ageSealRows11to100=730 ageSealRows101to1000=1 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=2743 mergedRows=3976407 searchCalls=1164022 segmentsSearched=10159967 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=9 segmentsFinal=8 tailFinal=8 bigMerges=56 minutes=20333
+CHECKPOINT shape=a10k variant=d-a60 n=0 recall=0.9980
+FINDABLE shape=a10k variant=d-a60 n=0 selfQueried=10000 lost=5 lostShare=0.0005 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a60 n=1 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=1 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=2 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=3 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=4 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=5 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=5 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=6 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=6 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=7 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=7 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=8 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=8 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=9 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=9 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a60 n=10 recall=1.0000
+FINDABLE shape=a10k variant=d-a60 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=d-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=1.0000 rowsBuiltPerWrite=100.410 rowsRebuiltPerWrite=99.410 bytesHeldPerRow=3247 distancesPerSearch=3042.8 quantizedPerSearch=0.0 distancesPerRowWritten=113521.8 heapBytesPerRow=5201
+FINDABILITY shape=a10k variant=d-a60 lostShareFinal=0.0000 lostShareMax=0.0005 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9600 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=a10k variant=d-a60 site=insert calls=4292353 candidates=756236502 examined=682343193 keptByRule=39702851 keptByFill=0 stoppedAtLimit=549862
+PRUNE shape=a10k variant=d-a60 site=reverse calls=2637800 candidates=86427432 examined=86288912 keptByRule=47968396 keptByFill=35821236 stoppedAtLimit=138520
+VARIANT shape=a10k variant=d-a0 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0
+COUNTERS shape=a10k variant=d-a0 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=19 sizeSealRows=38039 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=19 sealsShared=0 merges=85 mergedRows=69040 searchCalls=195125 segmentsSearched=1366204 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=8 segmentsFinal=8 tailFinal=996 bigMerges=2 minutes=20333
+CHECKPOINT shape=a10k variant=d-a0 n=0 recall=0.9990
+FINDABLE shape=a10k variant=d-a0 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=1 recall=1.0000
+FINDABLE shape=a10k variant=d-a0 n=1 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a0 n=2 recall=0.9990
+FINDABLE shape=a10k variant=d-a0 n=2 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=3 recall=1.0000
+FINDABLE shape=a10k variant=d-a0 n=3 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a0 n=4 recall=0.9980
+FINDABLE shape=a10k variant=d-a0 n=4 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=5 recall=1.0000
+FINDABLE shape=a10k variant=d-a0 n=5 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a0 n=6 recall=0.9980
+FINDABLE shape=a10k variant=d-a0 n=6 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=7 recall=0.9980
+FINDABLE shape=a10k variant=d-a0 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=8 recall=0.9980
+FINDABLE shape=a10k variant=d-a0 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=d-a0 n=9 recall=1.0000
+FINDABLE shape=a10k variant=d-a0 n=9 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=d-a0 n=10 recall=1.0000
+FINDABLE shape=a10k variant=d-a0 n=10 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=d-a0 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=1.0000 recallLowest=0.9980 recallChurnMean=0.9991 rowsBuiltPerWrite=2.677 rowsRebuiltPerWrite=1.726 bytesHeldPerRow=4399 distancesPerSearch=5326.5 quantizedPerSearch=0.0 distancesPerRowWritten=3131.0 heapBytesPerRow=5677
+FINDABILITY shape=a10k variant=d-a0 lostShareFinal=0.0003 lostShareMax=0.0003 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9600 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=a10k variant=d-a0 site=insert calls=114556 candidates=20063636 examined=16726612 keptByRule=1100400 keptByFill=0 stoppedAtLimit=23368
+PRUNE shape=a10k variant=d-a0 site=reverse calls=110911 candidates=3642479 examined=3628355 keptByRule=2511654 keptByFill=1019914 stoppedAtLimit=14124
+VARIANT shape=a10k variant=i-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=60000,ageSeal=insert
+COUNTERS shape=a10k variant=i-a60 ageSeals=8237 ageSealRows=39992 ageSealRows1=616 ageSealRows2to10=6890 ageSealRows11to100=730 ageSealRows101to1000=1 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=46 mergedRows=64021 searchCalls=211228 segmentsSearched=1524204 ageInserts=8209 ageInsertCopiedRows=10115071 segmentsMax=9 segmentsFinal=7 tailFinal=8 bigMerges=0 minutes=20333
+CHECKPOINT shape=a10k variant=i-a60 n=0 recall=0.9990
+FINDABLE shape=a10k variant=i-a60 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=i-a60 n=1 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=1 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=2 recall=0.9990
+FINDABLE shape=a10k variant=i-a60 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=i-a60 n=3 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=3 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=4 recall=0.9990
+FINDABLE shape=a10k variant=i-a60 n=4 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=i-a60 n=5 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=5 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=6 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=6 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=7 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=7 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=8 recall=0.9990
+FINDABLE shape=a10k variant=i-a60 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=i-a60 n=9 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=9 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=i-a60 n=10 recall=1.0000
+FINDABLE shape=a10k variant=i-a60 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=i-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=1.0000 recallLowest=0.9990 recallChurnMean=0.9997 rowsBuiltPerWrite=2.600 rowsRebuiltPerWrite=1.601 bytesHeldPerRow=3592 distancesPerSearch=4053.9 quantizedPerSearch=0.0 distancesPerRowWritten=3745.6 heapBytesPerRow=5062
+FINDABILITY shape=a10k variant=i-a60 lostShareFinal=0.0000 lostShareMax=0.0004 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9800 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=a10k variant=i-a60 site=insert calls=109526 candidates=19774272 examined=16750354 keptByRule=1063389 keptByFill=0 stoppedAtLimit=21267
+PRUNE shape=a10k variant=i-a60 site=reverse calls=124772 candidates=4096484 examined=4085560 keptByRule=2466458 keptByFill=1505254 stoppedAtLimit=10924
+PRUNE shape=a10k variant=i-a60 site=repair calls=112602 candidates=5979505 examined=5964354 keptByRule=1331915 keptByFill=2222805 stoppedAtLimit=774
+VARIANT shape=a10k variant=fast-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=600,virtualAgeMs=60000
+COUNTERS shape=a10k variant=fast-a60 ageSeals=99 ageSealRows=39671 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=99 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=68 mergedRows=114215 searchCalls=228756 segmentsSearched=1693246 ageInserts=0 ageInsertCopiedRows=0 segmentsMax=9 segmentsFinal=6 tailFinal=298 bigMerges=0 minutes=102
+CHECKPOINT shape=a10k variant=fast-a60 n=0 recall=1.0000
+FINDABLE shape=a10k variant=fast-a60 n=0 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-a60 n=1 recall=1.0000
+FINDABLE shape=a10k variant=fast-a60 n=1 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-a60 n=2 recall=0.9970
+FINDABLE shape=a10k variant=fast-a60 n=2 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=3 recall=1.0000
+FINDABLE shape=a10k variant=fast-a60 n=3 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-a60 n=4 recall=0.9990
+FINDABLE shape=a10k variant=fast-a60 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=5 recall=0.9990
+FINDABLE shape=a10k variant=fast-a60 n=5 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=6 recall=0.9980
+FINDABLE shape=a10k variant=fast-a60 n=6 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=7 recall=0.9960
+FINDABLE shape=a10k variant=fast-a60 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=8 recall=0.9990
+FINDABLE shape=a10k variant=fast-a60 n=8 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=9 recall=0.9990
+FINDABLE shape=a10k variant=fast-a60 n=9 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-a60 n=10 recall=1.0000
+FINDABLE shape=a10k variant=fast-a60 n=10 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=fast-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=1.0000 recallLowest=0.9960 recallChurnMean=0.9987 rowsBuiltPerWrite=3.847 rowsRebuiltPerWrite=2.855 bytesHeldPerRow=3913 distancesPerSearch=4658.2 quantizedPerSearch=0.0 distancesPerRowWritten=4180.8 heapBytesPerRow=5424
+FINDABILITY shape=a10k variant=fast-a60 lostShareFinal=0.0002 lostShareMax=0.0003 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9200 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=a10k variant=fast-a60 site=insert calls=164388 candidates=27927962 examined=23440502 keptByRule=1553221 keptByFill=0 stoppedAtLimit=31685
+PRUNE shape=a10k variant=fast-a60 site=reverse calls=150408 candidates=4932584 examined=4913708 keptByRule=3385542 keptByFill=1396634 stoppedAtLimit=18876
+VARIANT shape=a10k variant=fast-i-a60 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=600,virtualAgeMs=60000,ageSeal=insert
+COUNTERS shape=a10k variant=fast-i-a60 ageSeals=99 ageSealRows=39671 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=99 ageSealRowsOver1000=0 sizeSeals=0 sizeSealRows=0 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=0 sealsShared=0 merges=50 mergedRows=58129 searchCalls=220233 segmentsSearched=1494618 ageInserts=91 ageInsertCopiedRows=118172 segmentsMax=8 segmentsFinal=8 tailFinal=298 bigMerges=0 minutes=102
+CHECKPOINT shape=a10k variant=fast-i-a60 n=0 recall=1.0000
+FINDABLE shape=a10k variant=fast-i-a60 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=1 recall=1.0000
+FINDABLE shape=a10k variant=fast-i-a60 n=1 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=2 recall=1.0000
+FINDABLE shape=a10k variant=fast-i-a60 n=2 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=3 recall=0.9990
+FINDABLE shape=a10k variant=fast-i-a60 n=3 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=4 recall=0.9990
+FINDABLE shape=a10k variant=fast-i-a60 n=4 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=5 recall=0.9990
+FINDABLE shape=a10k variant=fast-i-a60 n=5 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=6 recall=1.0000
+FINDABLE shape=a10k variant=fast-i-a60 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=7 recall=0.9970
+FINDABLE shape=a10k variant=fast-i-a60 n=7 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=8 recall=0.9980
+FINDABLE shape=a10k variant=fast-i-a60 n=8 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=9 recall=1.0000
+FINDABLE shape=a10k variant=fast-i-a60 n=9 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=fast-i-a60 n=10 recall=0.9990
+FINDABLE shape=a10k variant=fast-i-a60 n=10 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a10k variant=fast-i-a60 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=40000 deleted=21000 batches=1043 searches=7625 probes=4555 recallFinal=0.9990 recallLowest=0.9970 recallChurnMean=0.9991 rowsBuiltPerWrite=2.445 rowsRebuiltPerWrite=1.453 bytesHeldPerRow=3763 distancesPerSearch=4465.5 quantizedPerSearch=0.0 distancesPerRowWritten=3255.6 heapBytesPerRow=4968
+FINDABILITY shape=a10k variant=fast-i-a60 lostShareFinal=0.0002 lostShareMax=0.0004 shareBelow90Max=0.0000 recallWorst5pctLowest=0.9400 recallWorst1pctLowest=0.9000 recallMinQuery=0.9000
+PRUNE shape=a10k variant=fast-i-a60 site=insert calls=104735 candidates=18814885 examined=15685031 keptByRule=1026906 keptByFill=0 stoppedAtLimit=21885
+PRUNE shape=a10k variant=fast-i-a60 site=reverse calls=115888 candidates=3789920 examined=3777174 keptByRule=2496986 keptByFill=1177046 stoppedAtLimit=12746
+PRUNE shape=a10k variant=fast-i-a60 site=repair calls=36411 candidates=2388890 examined=2377046 keptByRule=458029 keptByFill=682227 stoppedAtLimit=367
+SUMMARY status=OK failures=0

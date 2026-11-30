@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (73)
+## Runs with their result files here (75)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -81,6 +81,8 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46386831465](https://github.com/humemai/tiervec/actions/runs/46386831465) | Compactor merges, the second run on 1M synthetic rows, #249 (results/249) | [folder](46386831465/) | `df0ac95803` | main | 2026-11-30 | - | - | - |
 | [46404204516](https://github.com/humemai/tiervec/actions/runs/46404204516) | S26, the size-threshold screen, a10k (#275, results/275) | [folder](46404204516/) | `6424495b43` | [patch](s26-6424495.patch) | 2026-11-30 | 1, 2, 3, 1, 2, 3 | 16, 16, 16, 16, 16, 16 | shapes=a10k latent=768 clusters=8 turnover=3; shapes=a10k latent=768 clusters=8 turnover=3; shapes=a10k latent=768 clusters=8 turnover=3; shapes=a10k latent=768 clusters=8 turnover=3; shapes=a10k latent=768 clusters=8 turnover=3; shapes=a10k latent=768 clusters=8 turnover=3 |
 | [46440812026](https://github.com/humemai/tiervec/actions/runs/46440812026) | S25, the in-place delete, the 10,000-row cells (#161) | [folder](46440812026/) | `7638f0a260` | [patch](s25-7638f0a.patch) | 2026-11-30 | - | - | - |
+| [46472852467](https://github.com/humemai/tiervec/actions/runs/46472852467) | S27, the seal-insert screen, generated data (#297, results/297) | [folder](46472852467/) | `7133f85a2f` | [patch](s297-7133f85.patch) | 2026-11-30 | 1, 2, 3 | 16, 8, 8 | shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3 |
+| [46472857732](https://github.com/humemai/tiervec/actions/runs/46472857732) | S27, the seal-insert screen, the real pool (#297, results/297) | [folder](46472857732/) | `7133f85a2f` | [patch](s297-7133f85.patch) | 2026-11-30 | 1, 2, 3 | 16, 8, 16 | shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=3 |
 
 ## Runs without result files (8)
 

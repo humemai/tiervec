@@ -163,6 +163,12 @@ public final class TieredIndex implements VecIndex {
      * {@code deadFraction}. The graph of repeated INSERT merges is not the graph that a rebuild makes. In a study at 100,000 rows (issue 16)
      * with 10% added per generation, the inserting merges took less time, and in both of its cells with deletes the searches after ten
      * generations were slower than after rebuilds, so REBUILD stays the default.
+     *
+     * <p>INSERT does about half the merge work, and its graph gets denser over the merges. In issue 283 (1,000,000 generated and 100,000
+     * DBpedia rows, 20% churn per generation, 10 merges, one run each) its 10 merges computed 0.56 and 0.43 times the distances of REBUILD.
+     * Each merge refilled most layer-0 lists to 32, and self searches at ef 10 lost more rows than after rebuilds; most of those rows were
+     * found at ef 100, and the mean recall@10 of the queries at ef 10 did not drop. Two repairs that keep the refilled lists shorter lost
+     * more rows, so INSERT stays as it is. Figures: results/283/README.md.
      */
     public enum MergeMode { REBUILD, INSERT }
 
@@ -222,7 +228,8 @@ public final class TieredIndex implements VecIndex {
      * F8X4) and reranks the best 5 * k candidates in fp32. mergeTriggerRatio (default 0 = off): the size-ratio merge trigger. When it is above 0 and
      * the live rows of all segments except the largest exceed mergeTriggerRatio times the live rows of the largest, the worker merges ALL segments into one (the small ones go into the big one); otherwise
      * the count rule (maxSegments, mergeFan) applies to the small segments only (the largest is not a candidate) when maxSegments is at least 2, and to all segments when it is 1 (merge at every seal).
-     * mergeMode (default REBUILD): how a merge that takes the largest segment builds its result, see {@link MergeMode}.
+     * mergeMode (default REBUILD): how a merge that takes the largest segment builds its result; INSERT does about half the merge work
+     * and leaves a denser graph, see {@link MergeMode}.
      */
     public record Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
                          int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,

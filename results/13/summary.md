@@ -42,6 +42,48 @@ Serial collector, no dead space, a full collection again and again while the bui
 | 768 | 3.3 (5.11) | 0.0 (0.01) | 9.7 (0.76) | 61.1 (0.95) | 310.9 (0.97) |
 | 384 SQ8 | 1.9 (4.54) | 1.4 (0.33) | 4.1 (0.48) | 37.4 (0.88) | 200.5 (0.95) |
 
+## The same peaks against the estimate since #13
+
+`estimatedBuildBytes` adds one block of 1,024 builder slots, and a rebuild (`estimatedRebuildBytes`) also 4 bytes per dimension and row. The figures divide the peaks above by that estimate; the builds were not run again. Each cell: peak divided by the estimate.
+
+### seal
+
+| Dimensions | 100 rows | 1,000 rows | 2,000 rows | 10,000 rows | 50,000 rows |
+| --- | --- | --- | --- | --- | --- |
+| 128 | 0.95 | 0.18 | 0.82 | 0.91 | 0.91 |
+| 384 | 0.87 | 0.65 | 0.63 | 0.90 | 0.95 |
+| 768 | 0.86 | 0.36 | 0.61 | 0.91 | 0.97 |
+| 384 SQ8 | 0.87 | 0.12 | 0.43 | 0.91 | 0.96 |
+
+### merge
+
+| Dimensions | 100 rows | 1,000 rows | 2,000 rows | 10,000 rows | 50,000 rows |
+| --- | --- | --- | --- | --- | --- |
+| 128 | 0.08 | 0.03 | 0.24 | 0.77 | 0.88 |
+| 384 | 0.03 | 0.01 | 0.60 | 0.84 | 0.91 |
+| 768 | 0.02 | 0.01 | 0.59 | 0.90 | 0.94 |
+| 384 SQ8 | 0.02 | 0.02 | 0.63 | 0.84 | 0.93 |
+
+### rebuild
+
+| Dimensions | 100 rows | 1,000 rows | 2,000 rows | 10,000 rows | 50,000 rows |
+| --- | --- | --- | --- | --- | --- |
+| 128 | 0.82 | 0.09 | 0.19 | 0.91 | 0.93 |
+| 384 | 0.80 | 0.52 | 0.72 | 0.88 | 0.96 |
+| 768 | 0.84 | 0.26 | 0.44 | 0.87 | 0.97 |
+| 384 SQ8 | 0.84 | 0.16 | 0.62 | 0.89 | 0.97 |
+
+### rebuild-held
+
+| Dimensions | 100 rows | 1,000 rows | 2,000 rows | 10,000 rows | 50,000 rows |
+| --- | --- | --- | --- | --- | --- |
+| 128 | 0.87 | 0.14 | 0.25 | 0.67 | 0.67 |
+| 384 | 0.81 | 0.01 | 0.44 | 0.61 | 0.66 |
+| 768 | 0.83 | 0.00 | 0.45 | 0.63 | 0.66 |
+| 384 SQ8 | 0.78 | 0.18 | 0.31 | 0.63 | 0.70 |
+
+Highest: 0.97 (rebuild, 768 dimensions, 50,000 rows), and 0.56 of 1.75 times the estimate.
+
 ## Estimate in MiB
 
 | Dimensions | 100 rows | 1,000 rows | 2,000 rows | 10,000 rows | 50,000 rows |

@@ -141,10 +141,11 @@ public final class GraphIndex implements VecIndex {
     public int tombstoneCount() { return tombstones.get(); }
     public Params params() { return p; }
 
-    private volatile double filterScanBelow;
+    private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
     /**
      * Filtered searches whose allowed share is estimated at or below this fraction scan the allowed ids exactly instead of walking the graph
-     * first (see FilterPlan). Default 0 = off: a filtered search then walks, and scans when the walk passes its visit budget. Any search,
+     * first (see FilterPlan). Default 0.02. A scan from the start asks the filter about every live id, so a host whose filter is costly per
+     * call may prefer a smaller value. 0 = off: a filtered search then walks, and scans when the walk passes its visit budget. Any search,
      * filtered or not, also scans when its walk ends with fewer than {@code k} hits.
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }

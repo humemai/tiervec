@@ -131,7 +131,8 @@ class SearchContextTest {
         try (TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual(Quant.NONE))) {
             addRange(ix, 0, 5000);
             ix.sealNow();
-            // few ids pass: the walk spends its visit budget and falls back to the scan
+            // few ids pass: with the plan off, the walk spends its visit budget and falls back to the scan
+            ix.filterScanBelow(0);
             assertStopsWithinTheInterval(id -> id % 1000 == 0, 5000, c -> ix.search(query(0), 10, c, 10, c));
             // the scan-first plan: a sample of the predicate, then the scan
             ix.filterScanBelow(1.0);

@@ -59,3 +59,44 @@ jobs:
         with:
           name: out-jdk${{ matrix.jdk }}-seed${{ matrix.seed }}-degrees${{ matrix.degrees == '32' && '32' || '32-16' }}
           path: research/250-jvector-lost-rows/out-*.txt
+
+  # the same churn into Lucene (LuLostRows.java, Lucene's public API alone), for its queries with recall 0
+  lucene:
+    name: Lucene, JDK ${{ matrix.jdk }}, seed ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: ["21", "25"]
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.jdk }}
+      # 10.6.0 is the version of the Lucene arm of the agent-memory benchmark (the pom at the root, profile bench); it has no dependency
+      - name: Fetch Lucene
+        working-directory: research/250-jvector-lost-rows
+        run: mvn -B -ntp dependency:copy -Dartifact=org.apache.lucene:lucene-core:10.6.0 -DoutputDirectory=lucene-lib
+      - name: Compile
+        working-directory: research/250-jvector-lost-rows
+        run: javac --release 21 -d lucene-classes -cp 'lucene-lib/*' LuLostRows.java
+      - name: Run
+        working-directory: research/250-jvector-lost-rows
+        shell: bash
+        env:
+          JDK: ${{ matrix.jdk }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          java -Xmx6g --add-modules jdk.incubator.vector -cp 'lucene-classes:lucene-lib/*' LuLostRows --seed "$SEED" \
+            | tee "lucene-jdk${JDK}-seed${SEED}.txt"
+      - name: Upload the output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lucene-jdk${{ matrix.jdk }}-seed${{ matrix.seed }}
+          path: research/250-jvector-lost-rows/lucene-*.txt

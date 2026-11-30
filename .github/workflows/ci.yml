@@ -225,6 +225,11 @@ jobs:
           test "$(grep -c '^RESULT .* violations=0 ' "$r")" -eq 12
           # the exact arm answers exactly; the arms without atomic batches are seen in the middle of a batch, the tier never
           test "$(grep -c '^RESULT .* variant=exact .* recallFinal=1.0000 recallLowest=1.0000 ' "$r")" -eq 2
+          # issue #250: lost rows and the worst queries at every checkpoint of every variant, with rows searched for; the exact arm is the control
+          test "$(grep -c '^FINDABLE .* selfQueried=[1-9][0-9]* lost=' "$r")" -eq "$(grep -c '^CHECKPOINT ' "$r")"
+          test "$(grep -c '^FINDABILITY ' "$r")" -eq 12
+          f='lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000'
+          test "$(grep -c "^FINDABILITY .* variant=exact $f\$" "$r")" -eq 2
           test "$(grep -c -E '^RESULT .* variant=(exact|graph-a10|graph-a12) .* partOfBatch=[1-9]' "$r")" -eq 6
           test "$(grep -c -E '^RESULT .* variant=tier[a-z-]* .* partOfBatch=0 ' "$r")" -eq 6
           # the tier with small limits sealed and merged
@@ -253,7 +258,8 @@ jobs:
           echo "agent-memory smoke, JVector: $(( $(date +%s) - start )) s"
           s=target/bench/agent-memory-jvector/result.txt
           p=target/bench/agent-memory-jvector-p20/result.txt
-          grep -h -E '^(ABOUT|COUNTERS|RESULT) ' "$s" "$p"
+          grep -h -E '^(ABOUT|COUNTERS|RESULT|FINDABILITY) ' "$s" "$p"
+          test "$(grep -h -c '^FINDABILITY ' "$s" "$p" | paste -sd+ | bc)" -eq 4
           grep -q '^SUMMARY status=OK failures=0' "$s"
           grep -q '^SUMMARY status=OK failures=0' "$p"
           # 1 shape and 2 variants in each file; a write not seen, a deleted id returned, and an old score fail the run
@@ -281,8 +287,9 @@ jobs:
           run ai.humem.tiervec.AgentMemory --variants 'lucene lucene; lucene-int8 lucene quant=int8' --min-recall 0.9 --out target/bench/agent-memory-lucene
           echo "agent-memory smoke, Lucene: $(( $(date +%s) - start )) s"
           r=target/bench/agent-memory-lucene/result.txt
-          grep -E '^(ABOUT|COUNTERS|RESULT) ' "$r"
+          grep -E '^(ABOUT|COUNTERS|RESULT|FINDABILITY) ' "$r"
           grep -q '^SUMMARY status=OK failures=0' "$r"
+          test "$(grep -c '^FINDABILITY ' "$r")" -eq 4
           # 2 shapes and 2 variants
           test "$(grep -c '^RESULT .* violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 ' "$r")" -eq 4
           test "$(grep -c '^ABOUT .* library=lucene-core-10\.[0-9.]*\.jar version=10\.[0-9.]* scorer=Lucene99MemorySegmentFlatVectorsScorer ' "$r")" -eq 4
@@ -343,9 +350,9 @@ jobs:
           grep -E '^(COUNTERS|RESULT) ' "$l"
           grep -q -E '^RESULT shape=smoke variant=lucene .* distancesPerSearch=[1-9][0-9.]* quantizedPerSearch=0\.0 distancesPerRowWritten=[1-9]' "$l"
           grep -q -E '^RESULT shape=smoke variant=lucene-int8 .* distancesPerSearch=[1-9][0-9.]* quantizedPerSearch=[1-9][0-9.]* distancesPerRowWritten=[1-9]' "$l"
-          # No column but the last one, the heap, depends on the run, except in the JVector arm: its removal picks neighbors at random for a node
+          # No column but the heap (the 21st) depends on the run, except in the JVector arm: its removal picks neighbors at random for a node
           # that has no candidate left, so its rows are left out of the comparison.
-          for i in 1 2; do cut -f1-20 "target/agent-memory/screen$i/results.tsv" > "target/agent-memory/screen$i.rows"; done
+          for i in 1 2; do cut -f1-20,22- "target/agent-memory/screen$i/results.tsv" > "target/agent-memory/screen$i.rows"; done
           test "$(wc -l < target/agent-memory/screen1.rows)" -eq 15
           same() { diff <(grep -v -w jvector "$1") <(grep -v -w jvector "$2"); }
           same target/agent-memory/screen1.rows target/agent-memory/screen2.rows
@@ -390,7 +397,7 @@ jobs:
           test "$(grep -c '^OPERATIONS .* notAllowed=0 ' "$o")" -eq 4
           test "$(grep -c -E '^RESTART .* persists=false .* rowsReloaded=[1-9]' "$o")" -eq 8
           for f in curve.tsv filtered.tsv restart.tsv; do diff "target/agent-memory/ops1/$f" "target/agent-memory/ops2/$f"; done
-          diff <(cut -f1-20 target/agent-memory/ops1/results.tsv) <(cut -f1-20 target/agent-memory/ops2/results.tsv)
+          diff <(cut -f1-20,22- target/agent-memory/ops1/results.tsv) <(cut -f1-20,22- target/agent-memory/ops2/results.tsv)
       - name: Prepare a small data set in the layout of the real one
         run: |
           uv run --python 3.12 .github/scripts/make-smoke-parquet.py target/bench/smoke-parquet 5100 64 3

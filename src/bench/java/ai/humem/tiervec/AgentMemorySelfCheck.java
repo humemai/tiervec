@@ -3,6 +3,7 @@ package ai.humem.tiervec;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,6 +42,7 @@ public final class AgentMemorySelfCheck {
         rowFilters();
         operationsInTheRunbook();
         replayOfFiltersAndRestarts();
+        lostRowsAndWorstQueries();
         System.out.println("SELFCHECK-SUMMARY checks=" + checks + " failures=" + failures);
         System.exit(failures == 0 && checks > 0 ? 0 : 1);
     }
@@ -173,6 +175,125 @@ public final class AgentMemorySelfCheck {
             check(r.violations.failing(r.atomicBatches, r.fullAnswers, r.fullFilteredAnswers) == 0 && r.failures.isEmpty(),
                     "no violation under filters and restarts in " + text + " " + r.violations.examples);
             check(r.persists == (variant.arm().equals("exact") || variant.arm().equals("tier")) && r.rowsBuilt >= 0, "what " + text + " persists");
+        }
+    }
+
+    // ---- lost rows and the worst queries (issue #250) ----
+
+    /** the exact arm, whose searches without a filter never return one id, as a row that no walk of a graph reaches; a filter finds it */
+    private static final class HidingArm implements MemoryArm {
+        private final MemoryArm.Exact exact = new MemoryArm.Exact(8);
+        private final long hidden;
+
+        HidingArm(long hidden) { this.hidden = hidden; }
+
+        @Override public void put(long id, float[] v) { exact.put(id, v); }
+        @Override public void delete(long id) { exact.delete(id); }
+
+        @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+            if (allow != null) return exact.search(q, k, allow);
+            Hit[] all = exact.search(q, k + 1, null);
+            Hit[] kept = Arrays.stream(all).filter(h -> h.id() != hidden).toArray(Hit[]::new);
+            return Arrays.copyOf(kept, Math.min(k, kept.length));
+        }
+
+        @Override public long bytesHeld() { return exact.bytesHeld(); }
+        @Override public void close() { exact.close(); }
+    }
+
+    private static void lostRowsAndWorstQueries() {
+        // a search with the vector of a row misses it unless it returns it, or k other rows tied with its own score
+        LiveRows live = new LiveRows();
+        live.apply(create(1, 0));
+        live.apply(create(2, 10));
+        live.apply(create(3, 20));
+        check(!live.missed(1, hits(3, 1), 10) && live.missed(1, hits(2, 3), 10) && live.missed(1, hits(), 10), "a row is found only when it is returned");
+        for (long id = 100; id < 110; id++) live.apply(create(id, 0));
+        check(!live.missed(1, hits(100, 101, 102, 103, 104, 105, 106, 107, 108, 109), 10), "a row tied with the tenth score is not missed");
+        check(live.missed(1, hits(100, 101, 102, 103, 104, 105, 106, 107, 108, 2), 10), "a row behind nine tied rows and a worse one is missed");
+        check(live.missed(1, hits(100, 101, 102, 103, 104, 105, 106, 107, 108, 108), 10), "a tied row returned twice counts once");
+
+        // the worst queries of a checkpoint, with known answers: 37 queries at 1, and 0.9, 0.8, and 0.5
+        MemoryReplay.Result made = new MemoryReplay.Result();
+        made.queryRecall = new double[][] {new double[41]};
+        made.queryRecallFilled = new int[] {40};
+        Arrays.fill(made.queryRecall[0], 1);
+        made.queryRecall[0][3] = 0.9;
+        made.queryRecall[0][17] = 0.5;
+        made.queryRecall[0][30] = 0.8;
+        made.queryRecall[0][40] = 0; // not filled in, so not read
+        check(close(made.shareBelow(0, MemoryReplay.BAD_RECALL), 0.05), "two of 40 queries are below 0.9: " + made.shareBelow(0, MemoryReplay.BAD_RECALL));
+        check(close(made.worstRecall(0, 0.05), 0.65) && close(made.worstRecall(0, 0.01), 0.5) && made.queryMinRecall(0) == 0.5,
+                "the worst 5% (2 queries), the worst 1% (1 query), and the lowest: " + made.worstRecall(0, 0.05));
+
+        // the sample of the rows: all of them up to the limit, otherwise the same subset for one salt
+        long[] ids = new long[100];
+        for (int i = 0; i < ids.length; i++) ids[i] = 3 * i;
+        long[] a = MemoryReplay.sample(ids, 10, 7), b = MemoryReplay.sample(ids, 10, 7), c = MemoryReplay.sample(ids, 10, 8);
+        Set<Long> all = new HashSet<>();
+        for (long id : ids) all.add(id);
+        check(a.length == 10 && Arrays.equals(a, b) && !Arrays.equals(a, c) && Arrays.stream(a).allMatch(all::contains) && Arrays.stream(a).distinct().count() == 10
+                && Arrays.equals(a, Arrays.stream(a).sorted().toArray()), "a sample of ten: " + Arrays.toString(a) + " " + Arrays.toString(c));
+        check(MemoryReplay.sample(ids, 100, 7) == ids, "every row when there are no more than the limit");
+
+        // a replay with a row that searches without a filter never return: the probes, which have a filter, see every write, so no violation
+        // counts it; the self queries count it at each checkpoint where it is live, and the exact arm loses nothing
+        Runbook rb = Runbook.generate(new Runbook.Params(11, 8, 100, 2, 2.0, 4, 0.5, 3, 5, 8));
+        MemoryReplay.Answers answers = new MemoryReplay.Answers(rb);
+        List<LiveRows> lives = new ArrayList<>();
+        List<long[]> liveAt = new ArrayList<>(); // by collection: the live rows at each checkpoint
+        for (List<Runbook.Op> ops : rb.collections) {
+            LiveRows rows = new LiveRows();
+            List<Long> counts = new ArrayList<>();
+            for (Runbook.Op op : ops) {
+                switch (op.kind()) {
+                    case BATCH -> op.writes().forEach(rows::apply);
+                    case CREATE, UPDATE, DELETE, REUSE -> rows.apply(op);
+                    case CHECKPOINT -> counts.add((long) rows.size());
+                    default -> {}
+                }
+            }
+            lives.add(rows);
+            liveAt.add(counts.stream().mapToLong(Long::longValue).toArray());
+        }
+        long hidden = lives.get(0).ids()[0]; // live at the end of the first collection
+        long[] expected = new long[answers.checkpoints];
+        for (List<Runbook.Op> ops : rb.collections) {
+            LiveRows rows = new LiveRows();
+            int checkpoint = 0;
+            for (Runbook.Op op : ops) {
+                switch (op.kind()) {
+                    case BATCH -> op.writes().forEach(rows::apply);
+                    case CREATE, UPDATE, DELETE, REUSE -> rows.apply(op);
+                    case CHECKPOINT -> expected[checkpoint++] += rows.holds(hidden) ? 1 : 0;
+                    default -> {}
+                }
+            }
+        }
+        MemoryReplay.Result hiding = MemoryReplay.run(rb, answers, () -> new HidingArm(hidden), 1);
+        long[] queried = new long[answers.checkpoints];
+        for (long[] counts : liveAt) for (int i = 0; i < counts.length; i++) queried[i] += counts[i];
+        check(hiding.violations.failing(false) == 0 && Arrays.stream(expected).sum() > 0, "the hidden row fails no violation counter: "
+                + hiding.violations.examples + " " + Arrays.toString(expected));
+        check(Arrays.equals(hiding.lost, expected) && Arrays.equals(hiding.selfQueried, queried), "the hidden row is lost at each checkpoint where it is live: "
+                + Arrays.toString(hiding.lost) + " expected " + Arrays.toString(expected) + ", searched " + Arrays.toString(hiding.selfQueried));
+        check(hiding.lowestRecall() > 0.9, "the mean recall hides it: " + hiding.lowestRecall());
+        MemoryReplay.Result exact = MemoryReplay.run(rb, answers, () -> new MemoryArm.Exact(8), 1);
+        boolean none = true;
+        for (int i = 0; i < answers.checkpoints; i++) {
+            none &= exact.lost[i] == 0 && exact.selfQueried[i] == queried[i] && exact.queryMinRecall(i) == 1 && exact.shareBelow(i, MemoryReplay.BAD_RECALL) == 0
+                    && exact.queryRecallFilled[i] == answers.queriesAt(i);
+        }
+        check(none, "the exact arm loses no row and has no bad query: " + Arrays.toString(exact.lost));
+
+        // the self queries change no other figure of a replay
+        for (String text : List.of("e exact", "t tier tailLimit=50 smallLimit=20 maxSegments=2", "g graph", "b rebuild")) {
+            MemoryArm.Variant variant = MemoryArm.Variant.parse(text);
+            MemoryReplay.Result with = MemoryReplay.run(rb, answers, () -> variant.open(8), 1), without = MemoryReplay.run(rb, answers, () -> variant.open(8), 1, 0);
+            check(Arrays.equals(with.recallSum, without.recallSum) && with.violations.total() == without.violations.total() && with.rowsBuilt == without.rowsBuilt
+                    && with.rowsRebuilt == without.rowsRebuilt && with.searchDistances == without.searchDistances && with.writeDistances == without.writeDistances
+                    && with.bytesHeld == without.bytesHeld && Arrays.stream(without.selfQueried).sum() == 0 && Arrays.stream(with.selfQueried).sum() > 0,
+                    "the self queries change nothing else in " + text);
         }
     }
 

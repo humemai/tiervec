@@ -50,7 +50,8 @@ public final class ConnectivityTrace {
                 + "\tcrossEdges\tentryChanged\tentryCluster\tunreachedByCluster");
         result.add("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " " + params.describe());
         Traced arm = new Traced(dim, Runbook.centres(read.runbook().params, 0), trace);
-        MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10);
+        // no searches by the rows' own vectors (issue #250): the trace reports none, and they would only add time
+        MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10, 0);
         result.add("REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
                 + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
         arm.sums.forEach((phase, sum) -> {

@@ -1,0 +1,1209 @@
+From 3e334731a7f223ceb0a7387552e9b157822f37f0 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 16:16:00 +0900
+Subject: [PATCH 1/3] Bench: research only, screen S25, an in-place delete
+ after IP-DiskANN over the long churn (#161)
+
+GraphIndex gets a package-private switch inPlaceDelete, off by default: a delete (and the replacement of an id by add())
+searches for the removed node on layer 0 (l_d 128), takes the 50 nearest live nodes as candidates, gives each in-neighbour
+found among the expanded nodes its 3 nearest candidates, and adds each live out-neighbour to the lists of its 3 nearest
+candidates (IP-DiskANN, arXiv 2502.13826, Algorithm 5, read from the paper). consolidate() then only drops removed entries
+from layer-0 lists. InPlaceScreen replays the long churn on generated data or on the pool of S23 (Runbook pool and RealPool
+taken unchanged from the S24 branch) for graph-a10, graph-a10-ipd, graph-a10-eq (another consolidate() trigger, the control
+at equal write distances), and rebuild, with the lost-row count of #256 and the cross-cluster filtered searches of S18.
+Not part of the library.
+---
+ .github/workflows/screen.yml                  | 224 ++++++++++++++-
+ scripts/s25_pick.py                           |  62 ++++
+ .../java/ai/humem/tiervec/InPlaceScreen.java  | 269 ++++++++++++++++++
+ src/bench/java/ai/humem/tiervec/RealPool.java | 107 +++++++
+ src/bench/java/ai/humem/tiervec/Runbook.java  |  65 ++++-
+ .../java/ai/humem/tiervec/GraphIndex.java     | 151 +++++++++-
+ 6 files changed, 866 insertions(+), 12 deletions(-)
+ create mode 100644 scripts/s25_pick.py
+ create mode 100644 src/bench/java/ai/humem/tiervec/InPlaceScreen.java
+ create mode 100644 src/bench/java/ai/humem/tiervec/RealPool.java
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index 8f20d34..ea2c454 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -57,7 +57,7 @@ on:
+           - write
+           - read
+       program:
+-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input"
++        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke and in-place: screen S25, the in-place delete (research branch). The last nine read no other input"
+         required: false
+         default: "agent-memory"
+         type: choice
+@@ -70,6 +70,8 @@ on:
+           - filtered-range
+           - connectivity
+           - one-bit
++          - in-place-smoke
++          - in-place
+ 
+ permissions:
+   contents: read
+@@ -451,3 +453,223 @@ jobs:
+           name: filtered-range-results-${{ matrix.data }}-seed-${{ matrix.seed }}
+           path: target/filter-range/out
+           if-no-files-found: ignore
++
++  # Screen S25 (issue #161, research branch): gh workflow run screen.yml --ref <branch> -f program=in-place (or in-place-smoke)
++  # An in-place delete after IP-DiskANN (GraphIndex.inPlaceDelete, package-private, off by default) over the long churn, on generated data
++  # and on the real-data pool of S23. One job compiles, makes the pool, and runs smokes that decide nothing. The calibration cells (seed 4,
++  # 10,000 rows, not judged) run graph-a10-ipd and graph-a10-eq at six triggers; scripts/s25_pick.py picks the trigger of the control per
++  # data set by the rule posted on #161; then one job per judged cell, seed, and arm. Artifacts: "in-place-<stage>-<data>-<rows>-<arm>-seed-<seed>".
++  inplace-pool:
++    name: in-place, pool and smoke (JDK 25)
++    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 90
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
++          mkdir -p target/in-place/classes
++          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
++          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
++      - name: Smoke on generated data at 400 rows (decides nothing)
++        run: |
++          for arm in graph-a10 graph-a10-ipd graph-a10-eq rebuild; do
++            extra=""
++            if [ "$arm" = graph-a10-eq ]; then extra="--consolidate-at 0.05"; fi
++            # shellcheck disable=SC2086
++            java -Xmx4g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data gen --rows 400 \
++              --turnover 3 --checkpoints 3 --arm "$arm" $extra --out "target/in-place/smoke-gen/$arm" | grep -E '^(RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
++          done
++      - name: Get the shards and make the pool
++        env:
++          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
++        run: |
++          mkdir -p target/in-place/dl
++          base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
++          for i in $(seq 0 12); do
++            shard=$(printf '%05d' "$i")
++            curl -sSfL --retry 3 -o "target/in-place/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
++          done
++          uv run --python 3.12 scripts/prep_pool.py target/in-place/dl target/in-place/pool --revision "$REVISION"
++          rm -r target/in-place/dl
++      - name: Smoke on the pool at 3,000 rows (decides nothing)
++        run: |
++          for arm in graph-a10 graph-a10-ipd; do
++            java -Xmx6g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data target/in-place/pool \
++              --rows 3000 --turnover 2 --checkpoints 2 --arm "$arm" --out "target/in-place/smoke-pool/$arm" | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
++          done
++      - name: Upload the smokes
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: in-place-smoke
++          path: |
++            target/in-place/smoke-gen
++            target/in-place/smoke-pool
++          if-no-files-found: error
++      - name: Upload the pool
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: in-place-pool
++          path: target/in-place/pool
++          retention-days: 3
++          compression-level: 0
++          if-no-files-found: error
++
++  inplace-calibrate:
++    name: in-place calibration, ${{ matrix.data }}, ${{ matrix.arm.tag }} (JDK 25)
++    needs: inplace-pool
++    if: ${{ inputs.program == 'in-place' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 355
++    strategy:
++      fail-fast: false
++      matrix:
++        data: ["gen", "pool"]
++        arm:
++          - {name: graph-a10-ipd, at: "0.2", tag: ipd}
++          - {name: graph-a10-eq, at: "0.1", tag: eq-0.1}
++          - {name: graph-a10-eq, at: "0.05", tag: eq-0.05}
++          - {name: graph-a10-eq, at: "0.02", tag: eq-0.02}
++          - {name: graph-a10-eq, at: "0.01", tag: eq-0.01}
++          - {name: graph-a10-eq, at: "0.005", tag: eq-0.005}
++          - {name: graph-a10-eq, at: "0.002", tag: eq-0.002}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        if: ${{ matrix.data == 'pool' }}
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: in-place-pool
++          path: target/in-place/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
++          mkdir -p target/in-place/classes
++          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
++          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
++      - name: Run the calibration cell
++        env:
++          DATA: ${{ matrix.data }}
++          ARM: ${{ matrix.arm.name }}
++          AT: ${{ matrix.arm.at }}
++        run: |
++          if [ "$DATA" = gen ]; then data=gen; else data=target/in-place/pool; fi
++          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows 10000 \
++            --probe-every 10 --seed 4 --arm "$ARM" --consolidate-at "$AT" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: in-place-calibrate-${{ matrix.data }}-10000-${{ matrix.arm.tag }}-seed-4
++          path: target/in-place/out
++          if-no-files-found: ignore
++
++  inplace-pick:
++    name: in-place, pick the trigger of the control
++    needs: inplace-calibrate
++    if: ${{ inputs.program == 'in-place' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    outputs:
++      gen: ${{ steps.pick.outputs.gen }}
++      pool: ${{ steps.pick.outputs.pool }}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the calibration results
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          pattern: in-place-calibrate-*
++          path: target/in-place/calibrate
++      - name: Pick
++        id: pick
++        run: uv run --no-project --python 3.12 scripts/s25_pick.py target/in-place/calibrate "$GITHUB_OUTPUT"
++
++  inplace:
++    name: in-place, ${{ matrix.data }}, ${{ matrix.rows }} rows, seed ${{ matrix.seed }}, ${{ matrix.arm }} (JDK 25)
++    needs: [inplace-pool, inplace-pick]
++    if: ${{ inputs.program == 'in-place' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 355
++    strategy:
++      fail-fast: false
++      max-parallel: 16
++      matrix:
++        rows: ["100000", "10000"]
++        data: ["gen", "pool"]
++        seed: ["1", "2", "3"]
++        arm: ["graph-a10-ipd", "graph-a10-eq", "graph-a10", "rebuild"]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        if: ${{ matrix.data == 'pool' }}
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: in-place-pool
++          path: target/in-place/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
++          mkdir -p target/in-place/classes
++          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
++          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
++      # the inputs reach the shell as environment variables, never as part of the script
++      - name: Run the cell
++        env:
++          DATA: ${{ matrix.data }}
++          ROWS: ${{ matrix.rows }}
++          SEED: ${{ matrix.seed }}
++          ARM: ${{ matrix.arm }}
++          AT_GEN: ${{ needs.inplace-pick.outputs.gen }}
++          AT_POOL: ${{ needs.inplace-pick.outputs.pool }}
++        run: |
++          if [ "$DATA" = gen ]; then data=gen; picked="$AT_GEN"; else data=target/in-place/pool; picked="$AT_POOL"; fi
++          at=0.2
++          if [ "$ARM" = graph-a10-eq ]; then at="$picked"; fi
++          if [ -z "$at" ]; then echo "no trigger picked" >&2; exit 2; fi
++          case "$ROWS" in 10000) probe=10 ;; 100000) probe=100 ;; *) echo "rows $ROWS" >&2; exit 2 ;; esac
++          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows "$ROWS" \
++            --probe-every "$probe" --seed "$SEED" --arm "$ARM" --consolidate-at "$at" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: in-place-judge-${{ matrix.data }}-${{ matrix.rows }}-${{ matrix.arm }}-seed-${{ matrix.seed }}
++          path: target/in-place/out
++          if-no-files-found: ignore
+diff --git a/scripts/s25_pick.py b/scripts/s25_pick.py
+new file mode 100644
+index 0000000..5b00344
+--- /dev/null
++++ b/scripts/s25_pick.py
+@@ -0,0 +1,62 @@
++"""Screen S25 (issue #161), research only: pick the trigger of the control graph-a10-eq from the calibration cells.
++
++For each data set, the calibration cell (seed 4, 10,000 rows) ran graph-a10-ipd and graph-a10-eq at every trigger of the ladder. The
++trigger picked is the one whose write distances are nearest to those of graph-a10-ipd by the absolute log ratio; a tie goes to the
++larger trigger. Usage: s25_pick.py <dir with one folder per calibration job> <file for GITHUB_OUTPUT>
++"""
++
++import math
++import pathlib
++import re
++import sys
++
++
++def replay(path):
++    head, rep = None, None
++    for line in path.read_text().splitlines():
++        if line.startswith("IN-PLACE "):
++            head = line
++        elif line.startswith("REPLAY "):
++            rep = line
++    if head is None or rep is None:
++        raise SystemExit(f"{path}: no IN-PLACE or REPLAY line")
++    arm = re.search(r" arm=(\S+)", head).group(1)
++    at = float(re.search(r" consolidateAt=(\S+)", head).group(1))
++    f = dict(re.findall(r" (\w+)=(\S+)", rep))
++    if f["violations"] != "0":
++        raise SystemExit(f"{path}: violations={f['violations']}")
++    return arm, at, int(f["writeDistances"]), int(f["added"]) + int(f["deleted"])
++
++
++def main():
++    root, output = pathlib.Path(sys.argv[1]), sys.argv[2]
++    picked = {}
++    for data in ("gen", "pool"):
++        ipd, ladder = None, {}
++        for result in sorted(root.glob(f"in-place-calibrate-{data}-*/result.txt")):
++            arm, at, dist, writes = replay(result)
++            if arm == "graph-a10-ipd":
++                ipd = (dist, writes)
++            elif arm == "graph-a10-eq":
++                ladder[at] = (dist, writes)
++        if ipd is None or len(ladder) != 6:
++            raise SystemExit(f"{data}: graph-a10-ipd {'found' if ipd else 'missing'}, {len(ladder)} of 6 triggers")
++        print(f"{data}: graph-a10-ipd {ipd[0] / ipd[1]:.1f} distances per write")
++        best = None
++        for at in sorted(ladder, reverse=True):
++            dist, writes = ladder[at]
++            if writes != ipd[1]:
++                raise SystemExit(f"{data}: {writes} writes at {at}, {ipd[1]} for graph-a10-ipd")
++            gap = abs(math.log(dist / ipd[0]))
++            print(f"{data}: graph-a10-eq at {at}: {dist / writes:.1f} distances per write, {dist / ipd[0]:.3f} times graph-a10-ipd")
++            if best is None or gap < best[0]:
++                best = (gap, at)
++        picked[data] = best[1]
++        print(f"{data}: picked {best[1]}")
++    with open(output, "a", encoding="utf-8") as out:
++        for data, at in picked.items():
++            out.write(f"{data}={at}\n")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/bench/java/ai/humem/tiervec/InPlaceScreen.java b/src/bench/java/ai/humem/tiervec/InPlaceScreen.java
+new file mode 100644
+index 0000000..80f8989
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/InPlaceScreen.java
+@@ -0,0 +1,269 @@
++package ai.humem.tiervec;
++
++import java.io.BufferedWriter;
++import java.io.IOException;
++import java.io.OutputStreamWriter;
++import java.io.Writer;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.function.LongPredicate;
++import java.util.zip.GZIPOutputStream;
++
++/**
++ * Screen S25 (issue #161), research only: an in-place delete after IP-DiskANN ({@link GraphIndex#inPlaceDelete}) over the long churn. One
++ * run replays the long churn into one arm, on generated data ({@code --data gen}, the runbook of S6, S18, and S22) or on the real-data pool
++ * of S23 ({@code --data <dir>} that scripts/prep_pool.py wrote). Arms: graph-a10 (the defaults, consolidate() when deleted nodes pass 0.2 of
++ * the live ones), graph-a10-ipd (the in-place delete, the same trigger for the sweep), graph-a10-eq (graph-a10 with the trigger of
++ * {@code --consolidate-at}, the control at equal write distances), and rebuild (a new graph of the live rows at every checkpoint). At every
++ * checkpoint, besides the searches and the lost-row count of the replay (issue #256), queries of one cluster search with a filter that
++ * allows only the live rows of another, as in screen S18. Counts only, nothing timed; the distances are counted by the copy of the library
++ * that scripts/instrument_distances.py makes.
++ */
++final class InPlaceScreen {
++    private static final int DIM = 768, CLUSTERS = 8, K = 10, FILTERED = 25;
++    private static final List<String> ARMS = List.of("graph-a10", "graph-a10-ipd", "graph-a10-eq", "rebuild");
++
++    private InPlaceScreen() {}
++
++    public static void main(String[] args) throws IOException {
++        Map<String, String> o = new LinkedHashMap<>();
++        o.put("data", "gen");
++        o.put("seed", "1");
++        o.put("rows", "10000");
++        o.put("turnover", "15");
++        o.put("checkpoints", "15");
++        o.put("arm", "graph-a10");
++        o.put("consolidate-at", "0.2");
++        o.put("held", "2000");
++        o.put("probe-every", "10");
++        o.put("self-queries", String.valueOf(MemoryReplay.SELF_QUERIES));
++        o.put("out", "target/in-place/out");
++        for (int i = 0; i < args.length; i += 2) {
++            String name = args[i].startsWith("--") ? args[i].substring(2) : "";
++            if (!o.containsKey(name) || i + 1 >= args.length) throw new IllegalArgumentException("unknown option or missing value: " + args[i]);
++            o.put(name, args[i + 1]);
++        }
++        String arm = o.get("arm");
++        if (!ARMS.contains(arm)) throw new IllegalArgumentException("--arm is one of " + ARMS);
++        double at = Double.parseDouble(o.get("consolidate-at"));
++        if (!arm.equals("graph-a10-eq") && at != 0.2) throw new IllegalArgumentException("--consolidate-at is for graph-a10-eq only");
++        if (!(at > 0 && at <= 1)) throw new IllegalArgumentException("--consolidate-at is above 0 and at most 1");
++        if (!DistanceCount.active()) throw new IllegalStateException("compile the copy of the library that scripts/instrument_distances.py makes");
++        long seed = Long.parseLong(o.get("seed"));
++        int rows = Integer.parseInt(o.get("rows"));
++        Path out = Path.of(o.get("out"));
++        Files.createDirectories(out);
++        List<String> result = new ArrayList<>();
++        line(result, "IN-PLACE format=1 arm=" + arm + " consolidateAt=" + at + " jdk=" + System.getProperty("java.runtime.version") + " arch="
++                + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes() + " commit="
++                + Bench.sh("git", "rev-parse", "HEAD"));
++        // the settings of the long churn of the screen: write mix, 100 queries per checkpoint, batches of at most 50, noise in every dimension
++        Runbook.Params params = new Runbook.Params(seed, DIM, rows, 1, Double.parseDouble(o.get("turnover")), CLUSTERS, 0.125,
++                Integer.parseInt(o.get("checkpoints")), 100, 50, DIM);
++        Runbook runbook;
++        float[][] centres;
++        float[][][] filtered = new float[CLUSTERS][][];
++        Map<float[], Integer> poolCluster;
++        if (o.get("data").equals("gen")) {
++            runbook = Runbook.generate(params);
++            centres = Runbook.centres(params, 0);
++            // the queries of S18: new rows of each cluster from a random stream of their own
++            for (int c = 0; c < CLUSTERS; c++) filtered[c] = Runbook.queriesOf(params, c, FILTERED, 18_000_000L + 1000 * seed + c);
++            poolCluster = null;
++            line(result, "DATA generated");
++        } else {
++            RealPool pool = new RealPool(Path.of(o.get("data")), seed, Integer.parseInt(o.get("held")));
++            line(result, "DATA " + pool.describe());
++            runbook = Runbook.generate(params, pool);
++            centres = pool.centres();
++            Runbook.poolCentres = centres;
++            for (int c = 0; c < CLUSTERS; c++) filtered[c] = pool.filtered[c];
++            poolCluster = pool.cluster;
++        }
++        // the file is not kept: only the SHA-256 of what it would hold
++        String sha = runbook.write(Path.of("/dev/null"));
++        line(result, "RUNBOOK sha256=" + sha + " probeEvery=" + o.get("probe-every") + " " + params.describe());
++        MemoryReplay.Answers answers = new MemoryReplay.Answers(runbook);
++        line(result, Bench.f("ANSWERS queries=%d intrinsicDimension=%.1f contrast10=%.3f", answers.queries, answers.intrinsicDimension(), answers.contrast()));
++        MemoryReplay.Result r;
++        Arm replayed;
++        try (Writer filter = new BufferedWriter(new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(out.resolve("filter.tsv.gz"))),
++                StandardCharsets.UTF_8), 1 << 16)) {
++            filter.write("checkpoint\tfrom\tto\tquery\tallowed\twant\tgood\thits\tdistances\n");
++            replayed = new Arm(arm, at, centres, poolCluster, filtered, filter);
++            r = MemoryReplay.run(runbook, answers, () -> replayed, Integer.parseInt(o.get("probe-every")), Integer.parseInt(o.get("self-queries")));
++        }
++        List<String> checkpoints = new ArrayList<>(List.of("checkpoint\trecall\tselfQueried\tlost\t" + GraphShape.HEADER));
++        for (int i = 0; i < r.recallSum.length; i++) {
++            checkpoints.add(Bench.f("%d\t%.6f\t%d\t%d\t", i, r.recall(i), r.selfQueried[i], r.lost[i]) + r.shapes[i].row());
++        }
++        Files.write(out.resolve("checkpoints.tsv"), checkpoints);
++        StringBuilder kinds = new StringBuilder();
++        for (Violations.Kind k : Violations.Kind.values()) kinds.append(' ').append(k.key).append('=').append(r.violations.count(k));
++        line(result, "REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + kinds + " added=" + r.added + " deleted=" + r.deleted
++                + " searches=" + r.searches + " probes=" + r.probes + " writeDistances=" + r.writeDistances + " searchDistances=" + r.searchDistances
++                + " checkpointSearches=" + r.checkpointSearches + " bytesHeld=" + r.bytesHeld + " liveRows=" + r.liveRows
++                + Bench.f(" recallChurnMean=%.6f recallFinal=%.6f recallLowest=%.6f", r.churnMeanRecall(), r.finalRecall(), r.lowestRecall()));
++        line(result, "MAINTAIN consolidations=" + replayed.consolidations + " orphansRepaired=" + replayed.orphansRepaired() + " " + replayed.ipd());
++        for (String x : r.violations.examples) line(result, "EXAMPLE " + x);
++        for (String x : r.failures) line(result, "FAILURE " + x);
++        line(result, "SUMMARY status=OK");
++        Files.write(out.resolve("result.txt"), result);
++    }
++
++    private static void line(List<String> result, String s) {
++        result.add(s);
++        System.out.println(s);
++    }
++
++    /** one arm with the settings of the screen, which also runs the filtered searches at every checkpoint */
++    private static final class Arm implements MemoryArm {
++        private final double at;
++        private final float[][] centres;
++        /** the cluster of every vector of the real set, or null on generated data (then the nearest centre) */
++        private final Map<float[], Integer> poolCluster;
++        private final float[][][] filtered;
++        private final Writer out;
++        /** the live graph, or null in the arm rebuild */
++        private final GraphIndex live;
++        /** rebuild: the graph of the last checkpoint, and the exact index that answers the searches between the checkpoints */
++        private GraphIndex built;
++        private final FlatIndex exact;
++        /** the live rows in the order of their last write */
++        private final LinkedHashMap<Long, float[]> rows = new LinkedHashMap<>();
++        private final Map<Long, Integer> clusterOf = new HashMap<>();
++        private int checkpoint;
++        long consolidations;
++
++        Arm(String name, double at, float[][] centres, Map<float[], Integer> poolCluster, float[][][] filtered, Writer out) {
++            this.at = at;
++            this.centres = centres;
++            this.poolCluster = poolCluster;
++            this.filtered = filtered;
++            this.out = out;
++            if (name.equals("rebuild")) {
++                live = null;
++                exact = new FlatIndex(DIM, Metric.COSINE);
++            } else {
++                live = new GraphIndex(DIM, Metric.COSINE);
++                live.inPlaceDelete = name.equals("graph-a10-ipd");
++                exact = null;
++            }
++        }
++
++        private GraphIndex graph() { return live != null ? live : built; }
++
++        int orphansRepaired() { return live == null ? 0 : live.orphansRepaired(); }
++
++        String ipd() {
++            if (live == null) return "ipd=off";
++            return "ipd=" + (live.inPlaceDelete ? "on" : "off") + " ipdCalls=" + live.ipdCalls + " ipdInFound=" + live.ipdInFound + " ipdInTrue="
++                    + live.ipdInTrue + " ipdOut=" + live.ipdOut + " ipdOffered=" + live.ipdOffered + " ipdPruned=" + live.ipdPruned;
++        }
++
++        @Override public void put(long id, float[] v) {
++            rows.remove(id);
++            rows.put(id, v);
++            clusterOf.put(id, poolCluster != null ? poolCluster.get(v) : GraphShape.cluster(v, centres));
++            if (live != null) live.add(id, v);
++            else exact.add(id, v);
++        }
++
++        @Override public void delete(long id) {
++            rows.remove(id);
++            clusterOf.remove(id);
++            if (live != null) live.delete(id);
++            else exact.delete(id);
++        }
++
++        @Override public void maintain() {
++            if (live == null) {
++                exact.compactIfNeeded();
++                return;
++            }
++            int dead = live.tombstoneCount();
++            if (dead > 0 && dead > at * live.size()) {
++                live.consolidate();
++                consolidations++;
++            }
++        }
++
++        @Override public void beforeCheckpoint() {
++            if (live != null) return;
++            if (built != null) built.close();
++            built = new GraphIndex(DIM, Metric.COSINE);
++            rows.forEach(built::add);
++        }
++
++        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return live != null ? live.search(q, k, allow) : exact.search(q, k, allow); }
++        @Override public Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return graph().search(q, k, allow); }
++        @Override public long bytesHeld() { return graph() == null ? 0 : graph().bytesHeld(); }
++
++        @Override public void close() {
++            if (live != null) live.close();
++            if (built != null) built.close();
++            if (exact != null) exact.close();
++        }
++
++        /** the shape of the graph against the centres of the data, then the filtered searches */
++        @Override public void describe(GraphShape shape, float[][] ignored) {
++            shape.add(graph(), centres);
++            try {
++                filtered(graph());
++            } catch (IOException e) {
++                throw new java.io.UncheckedIOException(e);
++            }
++            System.out.println("checkpoint " + checkpoint + " live " + rows.size() + " unreached " + shape.unreached);
++            checkpoint++;
++        }
++
++        private void filtered(GraphIndex g) throws IOException {
++            List<List<float[]>> of = new ArrayList<>();
++            for (int c = 0; c < CLUSTERS; c++) of.add(new ArrayList<>());
++            rows.forEach((id, v) -> of.get(clusterOf.get(id)).add(v));
++            for (int to = 0; to < CLUSTERS; to++) {
++                int allowed = of.get(to).size();
++                if (allowed == 0) continue;
++                for (int from = 0; from < CLUSTERS; from++) {
++                    if (from == to) continue;
++                    for (int qi = 0; qi < filtered[from].length; qi++) {
++                        float[] q = filtered[from][qi];
++                        double[] near = new double[allowed];
++                        for (int i = 0; i < allowed; i++) near[i] = dot(q, of.get(to).get(i));
++                        Arrays.sort(near);
++                        int want = Math.min(K, allowed);
++                        double kth = near[allowed - want] - 1e-6;
++                        int target = to;
++                        long before = DistanceCount.soFar();
++                        Hit[] hits = g.search(q, K, id -> {
++                            Integer c = clusterOf.get(id);
++                            return c != null && c == target;
++                        });
++                        long distances = DistanceCount.soFar() - before;
++                        int good = 0;
++                        for (Hit h : hits) {
++                            Integer c = clusterOf.get(h.id());
++                            if (c == null || c != target) throw new IllegalStateException("a hit that is not allowed: " + h.id());
++                            if (dot(q, rows.get(h.id())) >= kth) good++;
++                        }
++                        out.write(checkpoint + "\t" + from + "\t" + to + "\t" + qi + "\t" + allowed + "\t" + want + "\t" + Math.min(good, want) + "\t"
++                                + hits.length + "\t" + distances + "\n");
++                    }
++                }
++            }
++        }
++
++        private static double dot(float[] a, float[] b) {
++            double d = 0;
++            for (int i = 0; i < a.length; i++) d += (double) a[i] * b[i];
++            return d;
++        }
++    }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/RealPool.java b/src/bench/java/ai/humem/tiervec/RealPool.java
+new file mode 100644
+index 0000000..888180a
+--- /dev/null
++++ b/src/bench/java/ai/humem/tiervec/RealPool.java
+@@ -0,0 +1,107 @@
++package ai.humem.tiervec;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.util.ArrayList;
++import java.util.IdentityHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Properties;
++import java.util.SplittableRandom;
++
++/**
++ * Research only, screens S23 and S24 (issue #161), moved here from OutsideConfirm of S23 unchanged. The vectors of a real set by cluster, as scripts/prep_pool.py writes them. For each cluster the seed picks {@value #FILTERED} queries of
++ * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
++ */
++final class RealPool implements Runbook.Pool {
++    /** as in screen S23 (OutsideConfirm on its branch): the dimension, the clusters, and the filtered queries per cluster */
++    static final int DIM = 768, CLUSTERS = 8, FILTERED = 25;
++
++    private final float[][] centres = new float[CLUSTERS][];
++    private final List<List<float[]>> free = new ArrayList<>();
++    private final float[][][] queries = new float[CLUSTERS][][];
++    /** the queries of the filtered searches, the same at every checkpoint */
++    final float[][][] filtered = new float[CLUSTERS][FILTERED][];
++    /** the cluster of every vector of the set */
++    final Map<float[], Integer> cluster = new IdentityHashMap<>();
++    private final String meta;
++
++    RealPool(Path dir, long seed, int held) throws IOException {
++        Properties p = new Properties();
++        try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
++            p.load(in);
++        }
++        StringBuilder m = new StringBuilder();
++        p.stringPropertyNames().stream().sorted().forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
++        int count = Integer.parseInt(p.getProperty("count"));
++        if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
++            throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
++        }
++        byte[] label = Files.readAllBytes(dir.resolve("cluster.u8"));
++        if (label.length != count) throw new IllegalArgumentException("cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
++        float[][] c = read(dir.resolve("centres.f32"), CLUSTERS);
++        System.arraycopy(c, 0, centres, 0, CLUSTERS);
++        float[][] all = read(dir.resolve("pool.f32"), count);
++        List<List<float[]>> of = new ArrayList<>();
++        for (int i = 0; i < CLUSTERS; i++) of.add(new ArrayList<>());
++        for (int i = 0; i < count; i++) {
++            of.get(label[i]).add(all[i]);
++            cluster.put(all[i], (int) label[i]);
++        }
++        for (int i = 0; i < CLUSTERS; i++) {
++            List<float[]> mine = of.get(i);
++            if (mine.size() <= FILTERED + held) throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
++            SplittableRandom r = new SplittableRandom(18_000_000L + 1000 * seed + i);
++            for (int j = 0; j < FILTERED + held; j++) java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
++            for (int j = 0; j < FILTERED; j++) filtered[i][j] = mine.get(j);
++            queries[i] = mine.subList(FILTERED, FILTERED + held).toArray(new float[0][]);
++            List<float[]> rest = new ArrayList<>(mine.subList(FILTERED + held, mine.size()));
++            free.add(rest);
++            m.append("pool").append(i).append('=').append(rest.size()).append(' ');
++        }
++        meta = m.append("filteredPerCluster=").append(FILTERED).append(" heldPerCluster=").append(held).toString();
++    }
++
++    private static float[][] read(Path file, int rows) throws IOException {
++        if (Files.size(file) != (long) rows * DIM * 4) throw new IllegalArgumentException(file + " has the wrong size");
++        float[][] v = new float[rows][DIM];
++        ByteBuffer b = ByteBuffer.allocateDirect(2048 * DIM * 4).order(ByteOrder.LITTLE_ENDIAN);
++        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
++            for (int row = 0; row < rows; ) {
++                int take = Math.min(2048, rows - row);
++                b.clear().limit(take * DIM * 4);
++                while (b.hasRemaining()) if (ch.read(b) < 0) throw new IOException(file + " ends early");
++                b.flip();
++                var f = b.asFloatBuffer();
++                for (int i = 0; i < take; i++) {
++                    f.get(v[row]);
++                    RealData.check(file, row, v[row], true);
++                    row++;
++                }
++            }
++        }
++        return v;
++    }
++
++    String describe() { return meta; }
++
++    @Override public float[][] centres() { return centres; }
++
++    @Override public float[] take(int c, SplittableRandom r) {
++        List<float[]> mine = free.get(c);
++        if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
++        int i = r.nextInt(mine.size());
++        float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
++        if (i < mine.size()) mine.set(i, last);
++        return v;
++    }
++
++    @Override public void give(int c, float[] v) { free.get(c).add(v); }
++
++    @Override public float[] query(int c, SplittableRandom r) { return queries[c][r.nextInt(queries[c].length)]; }
++}
+diff --git a/src/bench/java/ai/humem/tiervec/Runbook.java b/src/bench/java/ai/humem/tiervec/Runbook.java
+index bfada86..8e1d12e 100644
+--- a/src/bench/java/ai/humem/tiervec/Runbook.java
++++ b/src/bench/java/ai/humem/tiervec/Runbook.java
+@@ -136,12 +136,50 @@ final class Runbook {
+ 
+     static Runbook generate(Params p) {
+         List<List<Op>> all = new ArrayList<>(p.collections());
+-        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c).run());
++        for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, null).run());
+         return new Runbook(p, all);
+     }
+ 
++    /**
++     * Research only, screen S23 (issue #161): a runbook of one collection whose rows and queries are the vectors of a real set, drawn from
++     * the pool instead of generated. The operations are chosen as for generated data.
++     */
++    static Runbook generate(Params p, Pool pool) {
++        if (p.collections() != 1) throw new IllegalArgumentException("a runbook of a pool has one collection");
++        return new Runbook(p, List.of(new Generator(p, 0, pool).run()));
++    }
++
++    /** research only (S23): the vectors of a real set by cluster */
++    interface Pool {
++        float[][] centres();
++
++        /** a vector of the cluster that no live row holds */
++        float[] take(int cluster, SplittableRandom r);
++
++        /** the vector of a row that was deleted or replaced, which can be taken again */
++        void give(int cluster, float[] v);
++
++        /** a held-out vector of the cluster, which is no row */
++        float[] query(int cluster, SplittableRandom r);
++    }
++
++    /** research only (S18, S25): {@code n} new rows of one cluster of the first collection, drawn from a random stream of their own */
++    static float[][] queriesOf(Params p, int cluster, int n, long seed) {
++        Generator g = new Generator(p, 0, null);
++        g.r = new SplittableRandom(seed);
++        float[][] all = new float[n][];
++        for (int i = 0; i < n; i++) all[i] = g.draw(cluster);
++        return all;
++    }
++
+     /** the cluster centres of one collection, as the generator draws them; the shape of a graph is measured against them ({@link GraphShape}) */
+-    static float[][] centres(Params p, int collection) { return new Generator(p, collection).centres; }
++    static float[][] centres(Params p, int collection) { return poolCentres != null ? poolCentres : new Generator(p, collection, null).centres; }
++
++    /**
++     * Research only, screen S24 (issue #161): the k-means centres of the real set while a runbook of a pool is replayed, so that the
++     * clusters of the replay (the share of edges between clusters) are those of the pool, not of generated data. Null otherwise.
++     */
++    static volatile float[][] poolCentres;
+ 
+     // ---- the file ----
+ 
+@@ -301,7 +339,7 @@ final class Runbook {
+ 
+     private static final class Generator {
+         private final Params p;
+-        private final SplittableRandom r;
++        private SplittableRandom r;
+         private final float[][] centres;
+         /** the directions that the noise of the rows spans, or null when it spans every dimension */
+         private final float[][] directions;
+@@ -316,12 +354,16 @@ final class Runbook {
+         private final int collection;
+         private long filteredSearches;
+ 
+-        Generator(Params p, int collection) {
++        /** research only (S23): where the vectors come from, or null when they are generated */
++        private final Pool pool;
++
++        Generator(Params p, int collection, Pool pool) {
+             this.p = p;
+             this.collection = collection;
++            this.pool = pool;
+             this.r = new SplittableRandom(Bench.mix(Bench.mix(p.seed()) + collection));
+-            this.centres = randomUnit(p.clusters());
+-            this.directions = p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
++            this.centres = pool == null ? randomUnit(p.clusters()) : pool.centres();
++            this.directions = pool == null && p.latent() > 0 && p.latent() < p.dim() ? randomUnit(p.latent()) : null;
+         }
+ 
+         private float[][] randomUnit(int n) {
+@@ -428,16 +470,20 @@ final class Runbook {
+         }
+ 
+         private Op put(Kind kind, long id, int cluster) {
+-            float[] v = draw(cluster);
+-            if (live.put(id, new Row(cluster, v)) == null) {
++            float[] v = pool == null ? draw(cluster) : pool.take(cluster, r);
++            Row old = live.put(id, new Row(cluster, v));
++            if (old == null) {
+                 at.put(id, ids.size());
+                 ids.add(id);
++            } else if (pool != null) {
++                pool.give(old.cluster(), old.vec());
+             }
+             return Op.write(kind, id, v);
+         }
+ 
+         private void remove(long id) {
+-            live.remove(id);
++            Row old = live.remove(id);
++            if (pool != null) pool.give(old.cluster(), old.vec());
+             int i = at.remove(id);
+             long last = ids.remove(ids.size() - 1);
+             if (last != id) {
+@@ -476,6 +522,7 @@ final class Runbook {
+ 
+         private float[] query() {
+             Row row = live.get(ids.get(r.nextInt(ids.size())));
++            if (pool != null) return pool.query(row.cluster(), r);
+             return p.latent() == 0 ? near(row.vec(), QUERY_NOISE) : draw(row.cluster());
+         }
+ 
+diff --git a/src/main/java/ai/humem/tiervec/GraphIndex.java b/src/main/java/ai/humem/tiervec/GraphIndex.java
+index 50529cf..049de7c 100644
+--- a/src/main/java/ai/humem/tiervec/GraphIndex.java
++++ b/src/main/java/ai/humem/tiervec/GraphIndex.java
+@@ -3,6 +3,8 @@ package ai.humem.tiervec;
+ import java.lang.invoke.MethodHandles;
+ import java.lang.invoke.VarHandle;
+ import java.util.Arrays;
++import java.util.LinkedHashMap;
++import java.util.Map;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.ConcurrentLinkedQueue;
+ import java.util.concurrent.atomic.AtomicInteger;
+@@ -151,6 +153,21 @@ public final class GraphIndex implements VecIndex {
+     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
+     public double filterScanBelow() { return filterScanBelow; }
+ 
++    /**
++     * Research only, screen S25 (issue #161), package-private and off by default: an in-place delete after IP-DiskANN (arXiv 2502.13826,
++     * Algorithm 5). A delete, and the replacement of an id by add(), searches for the removed node's vector on layer 0 (search list
++     * {@link #IPD_SEARCH}), takes the {@link #IPD_CANDIDATES} nearest live nodes it finds as candidates, and treats the expanded nodes whose
++     * layer-0 list holds the removed node as its in-neighbours. Each in-neighbour drops the node and gets its {@link #IPD_REPLACE} nearest
++     * candidates; each live out-neighbour of the node is added to the lists of its {@link #IPD_REPLACE} nearest candidates. A list over
++     * the layer-0 cap is pruned as a full list that takes a reverse link is. consolidate() then only drops the entries of removed nodes from
++     * layer-0 lists, with no distance computation (the paper's Algorithm 6); upper layers are repaired as before.
++     */
++    boolean inPlaceDelete;
++    /** the paper's l_d, k, and c */
++    static final int IPD_SEARCH = 128, IPD_CANDIDATES = 50, IPD_REPLACE = 3;
++    /** research counters (single-threaded use): calls, in-neighbours found, layer-0 lists that held the node, live out-neighbours, new entries offered, lists pruned */
++    long ipdCalls, ipdInFound, ipdInTrue, ipdOut, ipdOffered, ipdPruned;
++
+     // ---------------------------------------------------------------- storage access
+ 
+     private Chunk chunk(int o) {
+@@ -264,7 +281,10 @@ public final class GraphIndex implements VecIndex {
+             insert(s, o, c, off, level);
+             live.incrementAndGet();
+             Integer old = idMap.put(id, o);
+-            if (old != null) tombstone(old);
++            if (old != null) {
++                tombstone(old);
++                if (inPlaceDelete) inPlaceRemove(s, old);
++            }
+         } finally { exit(s); }
+     }
+ 
+@@ -467,9 +487,133 @@ public final class GraphIndex implements VecIndex {
+         Integer o = idMap.remove(id);
+         if (o == null) return false;
+         tombstone(o);
++        if (inPlaceDelete) {
++            Scratch s = enter();
++            try { inPlaceRemove(s, o); } finally { exit(s); }
++        }
+         return true;
+     }
+ 
++    /** research only (S25): the in-place delete of {@link #inPlaceDelete} for the tombstoned node p */
++    private void inPlaceRemove(Scratch s, int p) {
++        Entry e = entry;
++        if (e == null) return;
++        ipdCalls++;
++        ipdInTrue += indegOf(p);
++        Chunk cp = chunk(p); int op = p & MASK;
++        s.q = cp.vec; s.qoff = op * dim;
++        int cur = e.node;
++        float curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
++        for (int l = e.level; l >= 1; l--) { cur = greedy(s, cur, curD, l, false); curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK); }
++        int[] expanded = ipdBeam(s, cur, curD);
++        int[] cand = Arrays.copyOf(s.outN, Math.min(IPD_CANDIDATES, s.outCount)); // live nodes only, so p is not among them
++        LinkedHashMap<Integer, int[]> adds = new LinkedHashMap<>();
++        for (int z : expanded) {
++            if (z == p || stateOf(z) != LIVE || !contains(list(chunk(z), z & MASK, 0), p)) continue;
++            ipdInFound++;
++            adds.merge(z, ipdNearest(z, cand, p), GraphIndex::union);
++        }
++        for (int w : list(cp, op, 0)) {
++            if (w == p || stateOf(w) != LIVE) continue;
++            ipdOut++;
++            for (int y : ipdNearest(w, cand, p)) adds.merge(y, new int[] {w}, GraphIndex::union);
++        }
++        for (Map.Entry<Integer, int[]> a : adds.entrySet()) ipdApply(s, a.getKey(), p, a.getValue());
++    }
++
++    /** research only (S25): a beam search on layer 0 without a filter that also returns the nodes it expanded (the paper's visited list) */
++    private int[] ipdBeam(Scratch s, int entryNode, float entryDist) {
++        int ef = IPD_SEARCH;
++        s.newGen(); s.cand.clear(); s.res.clear();
++        Heap cand = s.cand, res = s.res;
++        int[] expanded = new int[64]; int ne = 0;
++        s.visit(entryNode);
++        cand.push(entryDist, entryNode);
++        if (stateOf(entryNode) == LIVE) res.push(-entryDist, entryNode);
++        while (cand.n > 0) {
++            float cdist = cand.topKey(); int cn = cand.topVal(); cand.pop();
++            if (res.n >= ef && cdist > -res.topKey()) break;
++            if (ne == expanded.length) expanded = Arrays.copyOf(expanded, ne * 2);
++            expanded[ne++] = cn;
++            for (int x : list(chunk(cn), cn & MASK, 0)) {
++                if (!s.visit(x)) continue;
++                Chunk cx = chunk(x); int ox = x & MASK;
++                int st = stateOf(cx, ox);
++                if (st == INIT || st >= REMOVED) continue;
++                float d = distFp(s.q, s.qoff, cx, ox);
++                if (res.n < ef || d < -res.topKey()) {
++                    cand.push(d, x);
++                    if (st == LIVE) { res.push(-d, x); if (res.n > ef) res.pop(); }
++                }
++            }
++        }
++        int n = res.n; s.ensureOut(n); s.outCount = n;
++        for (int i = n - 1; i >= 0; i--) { s.outD[i] = -res.topKey(); s.outN[i] = res.topVal(); res.pop(); }
++        return Arrays.copyOf(expanded, ne);
++    }
++
++    /** research only (S25): the {@link #IPD_REPLACE} candidates nearest to x, other than x and p, nearest first */
++    private int[] ipdNearest(int x, int[] cand, int p) {
++        int[] best = new int[IPD_REPLACE]; float[] bd = new float[IPD_REPLACE]; int n = 0;
++        for (int y : cand) {
++            if (y == x || y == p) continue;
++            float d = distNodes(x, y);
++            if (n == best.length && d >= bd[n - 1]) continue;
++            int j = n < best.length ? n++ : n - 1;
++            while (j > 0 && bd[j - 1] > d) { bd[j] = bd[j - 1]; best[j] = best[j - 1]; j--; }
++            bd[j] = d; best[j] = y;
++        }
++        return Arrays.copyOf(best, n);
++    }
++
++    private static int[] union(int[] a, int[] b) {
++        int[] u = Arrays.copyOf(a, a.length + b.length); int m = a.length;
++        for (int x : b) if (!contains(u, 0, m, x)) u[m++] = x;
++        return m == u.length ? u : Arrays.copyOf(u, m);
++    }
++
++    /** research only (S25): v's layer-0 list without p and with {@code add}; over the cap it is pruned as a full list that takes a reverse link */
++    private void ipdApply(Scratch s, int v, int p, int[] add) {
++        Chunk cv = chunk(v); int ov = v & MASK;
++        synchronized (stripe(v)) {
++            int[][] ls = (int[][]) VH_OUTER.getAcquire(cv.links, ov);
++            if (ls == null || stateOf(cv, ov) != LIVE) return;
++            int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
++            int[] nu = new int[cur.length + add.length]; int m = 0;
++            for (int x : cur) if (x != p) nu[m++] = x;
++            int[] kept = Arrays.copyOf(nu, m);
++            for (int x : add) if (x != v && x != p && !contains(nu, 0, m, x)) { nu[m++] = x; ipdOffered++; }
++            if (m > maxDeg0) {
++                ipdPruned++;
++                int n = 0; s.ensureSel(m + 2);
++                for (int i = 0; i < m; i++) {
++                    int x = nu[i]; int st = stateOf(x);
++                    if (st >= REMOVED || st == INIT) continue;
++                    float d = distNodes(v, x);
++                    int j = n++;
++                    while (j > 0 && s.cd[j - 1] > d) { s.cd[j] = s.cd[j - 1]; s.cn[j] = s.cn[j - 1]; j--; }
++                    s.cd[j] = d; s.cn[j] = x;
++                }
++                int k = select(s, s.cn, s.cd, n, maxDeg0, true, s.sel);
++                protect(s, kept, n, k);
++                nu = Arrays.copyOf(s.sel, k);
++            } else nu = Arrays.copyOf(nu, m);
++            if (!Arrays.equals(nu, cur)) setList(cv, ov, 0, cur, nu);
++        }
++    }
++
++    /** research only (S25): consolidate() under {@link #inPlaceDelete} drops the entries of removed nodes from x's layer-0 list, with no distance */
++    private void dropDead(int x, Chunk cx, int ox, long[] dead) {
++        synchronized (stripe(x)) {
++            int[][] ls = (int[][]) VH_OUTER.getAcquire(cx.links, ox);
++            if (ls == null || stateOf(cx, ox) != LIVE) return;
++            int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
++            int[] nu = new int[cur.length]; int m = 0;
++            for (int v : cur) if (!(v < dead.length * 64 && bit(dead, v))) nu[m++] = v;
++            if (m < cur.length) setList(cx, ox, 0, cur, Arrays.copyOf(nu, m));
++        }
++    }
++
+     // ---------------------------------------------------------------- search
+ 
+     private int greedy(Scratch s, int cur, float curD, int layer, boolean q8) {
+@@ -638,7 +782,10 @@ public final class GraphIndex implements VecIndex {
+                 Chunk c = chunk(o); int off = o & MASK;
+                 if (stateOf(c, off) != LIVE) continue;
+                 int levels = levelOf(o);
+-                for (int l = 0; l <= levels; l++) repairNode(s, o, c, off, l, dead);
++                for (int l = 0; l <= levels; l++) {
++                    if (l == 0 && inPlaceDelete) dropDead(o, c, off, dead);
++                    else repairNode(s, o, c, off, l, dead);
++                }
+             }
+             // 2. new entry before any tombstone becomes unusable
+             Entry e = entry;
+-- 
+2.53.0
+
+
+From 8846d02f108f6562db6e56dc8ff685c4f40b6648 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 23:35:16 +0900
+Subject: [PATCH 2/3] Bench: research only, S25 runs named cells in parts, at
+ most 4 jobs at a time (#161)
+
+The org has 20 CI job slots. The first full run of S25 held about 9 of them and was cancelled; program in-place-cells
+runs only the cells that the input variants lists as JSON, with the trigger of the control that the calibration of
+run 46379551350 picked (0.02 for both data sets). Every matrix of S25 now has max-parallel 4.
+---
+ .github/workflows/screen.yml | 70 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 67 insertions(+), 3 deletions(-)
+
+diff --git a/.github/workflows/screen.yml b/.github/workflows/screen.yml
+index ea2c454..add78cd 100644
+--- a/.github/workflows/screen.yml
++++ b/.github/workflows/screen.yml
+@@ -57,7 +57,7 @@ on:
+           - write
+           - read
+       program:
+-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke and in-place: screen S25, the in-place delete (research branch). The last nine read no other input"
++        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. in-place-smoke, in-place, and in-place-cells: screen S25, the in-place delete (research branch; in-place-cells runs the cells that the input variants lists as JSON). The last nine read no other input"
+         required: false
+         default: "agent-memory"
+         type: choice
+@@ -72,6 +72,7 @@ on:
+           - one-bit
+           - in-place-smoke
+           - in-place
++          - in-place-cells
+ 
+ permissions:
+   contents: read
+@@ -461,7 +462,7 @@ jobs:
+   # data set by the rule posted on #161; then one job per judged cell, seed, and arm. Artifacts: "in-place-<stage>-<data>-<rows>-<arm>-seed-<seed>".
+   inplace-pool:
+     name: in-place, pool and smoke (JDK 25)
+-    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' }}
++    if: ${{ inputs.program == 'in-place' || inputs.program == 'in-place-smoke' || inputs.program == 'in-place-cells' }}
+     runs-on: ubuntu-latest
+     timeout-minutes: 90
+     steps:
+@@ -534,6 +535,7 @@ jobs:
+     timeout-minutes: 355
+     strategy:
+       fail-fast: false
++      max-parallel: 4
+       matrix:
+         data: ["gen", "pool"]
+         arm:
+@@ -619,7 +621,7 @@ jobs:
+     timeout-minutes: 355
+     strategy:
+       fail-fast: false
+-      max-parallel: 16
++      max-parallel: 4
+       matrix:
+         rows: ["100000", "10000"]
+         data: ["gen", "pool"]
+@@ -673,3 +675,65 @@ jobs:
+           name: in-place-judge-${{ matrix.data }}-${{ matrix.rows }}-${{ matrix.arm }}-seed-${{ matrix.seed }}
+           path: target/in-place/out
+           if-no-files-found: ignore
++
++  inplace-cells:
++    # the cells of a run that did not finish, in parts (issue #161): variants holds a JSON list of {data, rows, seed, arm, at}, with the
++    # trigger of graph-a10-eq that the calibration of run 46379551350 picked
++    name: in-place, ${{ matrix.cell.data }}, ${{ matrix.cell.rows }} rows, seed ${{ matrix.cell.seed }}, ${{ matrix.cell.arm }} (JDK 25)
++    needs: inplace-pool
++    if: ${{ inputs.program == 'in-place-cells' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 355
++    strategy:
++      fail-fast: false
++      max-parallel: 4
++      matrix:
++        cell: ${{ fromJSON(inputs.variants) }}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
++        with:
++          distribution: temurin
++          java-version: "25"
++      - name: Set up uv
++        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.13.4"
++      - name: Get the pool
++        if: ${{ matrix.cell.data == 'pool' }}
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: in-place-pool
++          path: target/in-place/pool
++      - name: Compile the benchmark with the copy of the library that counts distances
++        run: |
++          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/in-place/src
++          mkdir -p target/in-place/classes
++          find target/in-place/src src/bench/java -name '*.java' > target/in-place/sources.txt
++          javac -d target/in-place/classes --add-modules jdk.incubator.vector @target/in-place/sources.txt
++      # the inputs reach the shell as environment variables, never as part of the script
++      - name: Run the cell
++        env:
++          DATA: ${{ matrix.cell.data }}
++          ROWS: ${{ matrix.cell.rows }}
++          SEED: ${{ matrix.cell.seed }}
++          ARM: ${{ matrix.cell.arm }}
++          PICKED: ${{ matrix.cell.at }}
++        run: |
++          if [ "$DATA" = gen ]; then data=gen; else data=target/in-place/pool; fi
++          picked="$PICKED"
++          at=0.2
++          if [ "$ARM" = graph-a10-eq ]; then at="$picked"; fi
++          if [ -z "$at" ]; then echo "no trigger picked" >&2; exit 2; fi
++          case "$ROWS" in 10000) probe=10 ;; 100000) probe=100 ;; *) echo "rows $ROWS" >&2; exit 2 ;; esac
++          java -Xmx12g --add-modules jdk.incubator.vector -cp target/in-place/classes ai.humem.tiervec.InPlaceScreen --data "$data" --rows "$ROWS" \
++            --probe-every "$probe" --seed "$SEED" --arm "$ARM" --consolidate-at "$at" --out target/in-place/out | grep -E '^(DATA|RUNBOOK|REPLAY|MAINTAIN|FAILURE|SUMMARY)'
++      - name: Upload the result files
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: in-place-judge-${{ matrix.cell.data }}-${{ matrix.cell.rows }}-${{ matrix.cell.arm }}-seed-${{ matrix.cell.seed }}
++          path: target/in-place/out
++          if-no-files-found: ignore
+-- 
+2.53.0
+
+
+From 7638f0a260bf7c82d59a8530d975ca8691c8e5c9 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Mon, 30 Nov 2026 23:35:41 +0900
+Subject: [PATCH 3/3] Bench: research only, S25 keeps the scan-first plan off,
+ as on the commit of its first run (#161)
+
+Main made 0.02 the default of filterScanBelow (#12) after the first run of S25 on 92ea8a6. The cells that run again
+set 0 so that they measure the same library as the cells that finished.
+---
+ src/bench/java/ai/humem/tiervec/InPlaceScreen.java | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/bench/java/ai/humem/tiervec/InPlaceScreen.java b/src/bench/java/ai/humem/tiervec/InPlaceScreen.java
+index 80f8989..f356f16 100644
+--- a/src/bench/java/ai/humem/tiervec/InPlaceScreen.java
++++ b/src/bench/java/ai/humem/tiervec/InPlaceScreen.java
+@@ -154,6 +154,8 @@ final class InPlaceScreen {
+             } else {
+                 live = new GraphIndex(DIM, Metric.COSINE);
+                 live.inPlaceDelete = name.equals("graph-a10-ipd");
++                // no scan-first plan, as on the commit of the first run (92ea8a6), before #12 made 0.02 the default
++                live.filterScanBelow(0);
+                 exact = null;
+             }
+         }
+@@ -199,6 +201,7 @@ final class InPlaceScreen {
+             if (live != null) return;
+             if (built != null) built.close();
+             built = new GraphIndex(DIM, Metric.COSINE);
++            built.filterScanBelow(0);
+             rows.forEach(built::add);
+         }
+ 
+-- 
+2.53.0
+

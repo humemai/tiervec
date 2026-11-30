@@ -363,6 +363,34 @@ jobs:
           echo "screen without the counter, exit code: $code"
           test "$code" -eq 2
           grep -q 'the screen reports distance computations' target/agent-memory/uncounted.log
+      # issue #159: filtered searches and restarts, on the copy that counts distances, so that their work is in the numbers. The arms of the
+      # library run twice and must give the same files. Then the JVector and Lucene arms replay the same operations.
+      - name: Filtered searches and restarts of the agent-memory benchmark at a smoke size
+        run: |
+          run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/agent-memory/classes:target/bench/lib/*' \
+            ai.humem.tiervec.AgentMemory --dim 64 --latent 16 --mix write --filtered 0.25 --filter-queries 5 --restarts 2 "$@"; }
+          start=$(date +%s)
+          v='exact exact; tier tier; tier-small tier tailLimit=300 smallLimit=100 maxSegments=3; graph-a10 graph graph.alpha=1.0'
+          for i in 1 2; do run --variants "$v" --min-recall 0.9 --out "target/agent-memory/ops$i"; done
+          run --variants 'jvector jvector; lucene lucene' --out target/agent-memory/ops-others
+          echo "agent-memory filters and restarts: $(( $(date +%s) - start )) s"
+          cat target/agent-memory/ops1/summary.md
+          r=target/agent-memory/ops1/result.txt
+          o=target/agent-memory/ops-others/result.txt
+          grep -h -E '^(OPERATIONS|RESTART) ' "$r" "$o"
+          grep -q '^SUMMARY status=OK failures=0' "$r"
+          grep -q '^SUMMARY status=OK failures=0' "$o"
+          # 2 shapes: no id outside a filter and no short filtered answer in the 4 variants of the library, and no violation at a restart
+          test "$(grep -c '^OPERATIONS .* notAllowed=0 filterShortfall=0 fullFilteredAnswers=true restarts=2 ' "$r")" -eq 8
+          test "$(grep -c '^RESTART .* violations=0$' "$r")" -eq 16
+          # after a kill the exact arm and the tier get writes again; the live graph persists nothing and is loaded from the rows
+          test "$(grep -c -E '^RESTART .* variant=(exact|tier|tier-small) n=1 mode=kill persists=true .* writesReplayed=[1-9][0-9]* rowsReloaded=0 ' "$r")" -eq 6
+          test "$(grep -c -E '^RESTART .* variant=graph-a10 .* persists=false .* writesReplayed=0 rowsReloaded=[1-9]' "$r")" -eq 4
+          # the other libraries take part without a setting of their own
+          test "$(grep -c '^OPERATIONS .* notAllowed=0 ' "$o")" -eq 4
+          test "$(grep -c -E '^RESTART .* persists=false .* rowsReloaded=[1-9]' "$o")" -eq 8
+          for f in curve.tsv filtered.tsv restart.tsv; do diff "target/agent-memory/ops1/$f" "target/agent-memory/ops2/$f"; done
+          diff <(cut -f1-20 target/agent-memory/ops1/results.tsv) <(cut -f1-20 target/agent-memory/ops2/results.tsv)
       - name: Prepare a small data set in the layout of the real one
         run: |
           uv run --python 3.12 .github/scripts/make-smoke-parquet.py target/bench/smoke-parquet 5100 64 3

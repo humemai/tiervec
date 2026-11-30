@@ -13,8 +13,9 @@ import java.util.Map;
  * The agent-memory benchmark (docs/AGENT-MEMORY-BENCHMARK.md, issue #159). For every shape it generates a runbook from the seed, writes it
  * to a file, reads the file back, and replays it into every variant. It counts violations, scores recall at every checkpoint, and writes the
  * result files into {@code --out}: {@code result.txt} (one line per fact), {@code results.tsv} (one row per shape and variant),
- * {@code curve.tsv} (recall per checkpoint), and {@code summary.md}. Nothing is timed. Exit code 0: no failure; 1: a violation that fails the
- * run, a failed arm, or recall below the floor; 2: wrong options.
+ * {@code curve.tsv} (recall per checkpoint), and {@code summary.md}; with filtered searches also {@code filtered.tsv} (one row per filter
+ * cell), and with restarts {@code restart.tsv} (one row per restart). Nothing is timed. Exit code 0: no failure; 1: a violation that fails
+ * the run, a failed arm, or recall below the floor; 2: wrong options.
  *
  * <p>{@code --preset screen} is the quick round for an idea: the small shapes, many variants, and measures that do not depend on timing. It
  * needs the copy of the library that counts distance computations (scripts/instrument_distances.py).
@@ -50,6 +51,9 @@ public final class AgentMemory {
         d.put("mix", screen ? "write" : "read"); // read: 4 searches per written row; write: 1 search per 8 written rows
         d.put("turnover", "3");                  // retired row versions per live row
         d.put("checkpoints", "10");
+        d.put("filtered", "0");                  // filtered searches per search of the runbook
+        d.put("filter-queries", "0");            // the queries of a checkpoint that are also scored under every filter cell, at most all of them
+        d.put("restarts", "0");                  // clean restarts and kills, in turn
         d.put("min-recall", "0");                // the run fails when the mean recall of a checkpoint is below this
         d.put("out", "target/agent-memory/out"); // the directory of the runbooks and the results
         return d;
@@ -59,6 +63,8 @@ public final class AgentMemory {
     private final List<String> table = new ArrayList<>();
     private final List<String> curve = new ArrayList<>();
     private final List<String> graphs = new ArrayList<>();
+    private final List<String> filtered = new ArrayList<>();
+    private final List<String> restarts = new ArrayList<>();
     private final List<String> summary = new ArrayList<>();
     private final boolean counted = DistanceCount.active();
     private int failures;
@@ -107,7 +113,9 @@ public final class AgentMemory {
             for (Shape s : shapes) {
                 params.add(new Runbook.Params(Long.parseLong(o.get("seed")), Integer.parseInt(o.get("dim")), s.rows(), s.collections(),
                         Double.parseDouble(o.get("turnover")), clusters == 0 ? Math.max(4, Math.min(16, s.rows() / 20)) : clusters, searchesPerWrite,
-                        Integer.parseInt(o.get("checkpoints")), s.queries(), 50, Integer.parseInt(o.get("latent"))));
+                        Integer.parseInt(o.get("checkpoints")), s.queries(), 50, Integer.parseInt(o.get("latent")),
+                        Double.parseDouble(o.get("filtered")), Math.min(s.queries(), Integer.parseInt(o.get("filter-queries"))),
+                        Integer.parseInt(o.get("restarts"))));
             }
             floor = Double.parseDouble(o.get("min-recall"));
         } catch (IllegalArgumentException | IOException e) {
@@ -133,6 +141,10 @@ public final class AgentMemory {
                 "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow"));
         run.curve.add(String.join("\t", "shape", "variant", "checkpoint", "recall"));
         run.graphs.add(String.join("\t", "shape", "variant", "checkpoint", GraphShape.HEADER));
+        run.filtered.add(String.join("\t", "shape", "variant", "rows", "share", "searches", "meanAllowed", "filterShortfall", "recallLowest",
+                "recallChurnMean", "distancesPerSearch"));
+        run.restarts.add(String.join("\t", "shape", "variant", "restart", "mode", "persists", "liveRows", "writesReplayed", "rowsReloaded", "rowsBuilt",
+                "distances", "recallBefore", "recallAfter", "violations"));
         run.summary.add("## Agent-memory benchmark, preset " + o.get("preset"));
         run.summary.add("");
         run.summary.add("Seed " + o.get("seed") + ", " + o.get("dim") + " dimensions, " + o.get("mix") + " mix, generated data with latent "
@@ -141,14 +153,30 @@ public final class AgentMemory {
                 + " promise `k` ids, whose shorter answers do not fail the run.");
         for (int i = 0; i < shapes.size(); i++) run.shape(shapes.get(i), params.get(i), variants, floor, out);
         run.line("SUMMARY status=" + (run.failures == 0 ? "OK" : "FAILED") + " failures=" + run.failures);
+        run.section("Filtered searches", run.filtered);
+        run.section("Restarts", run.restarts);
         run.summary.add("");
         run.summary.add(run.failures == 0 ? "No failure." : "**" + run.failures + " failures**, see `result.txt`.");
         Files.write(out.resolve("result.txt"), run.lines);
         Files.write(out.resolve("results.tsv"), run.table);
         Files.write(out.resolve("curve.tsv"), run.curve);
         Files.write(out.resolve("graph.tsv"), run.graphs);
+        if (run.filtered.size() > 1) Files.write(out.resolve("filtered.tsv"), run.filtered);
+        if (run.restarts.size() > 1) Files.write(out.resolve("restart.tsv"), run.restarts);
         Files.write(out.resolve("summary.md"), run.summary);
         System.exit(run.failures == 0 ? 0 : 1);
+    }
+
+    /** the rows of a tab-separated table as a table of the summary; nothing when it has a header only */
+    private void section(String title, List<String> rows) {
+        if (rows.size() < 2) return;
+        summary.add("");
+        summary.add("### " + title);
+        summary.add("");
+        for (int i = 0; i < rows.size(); i++) {
+            summary.add("| " + rows.get(i).replace("\t", " | ") + " |");
+            if (i == 0) summary.add("|" + "---|".repeat(rows.get(0).split("\t").length));
+        }
     }
 
     private void shape(Shape shape, Runbook.Params params, List<MemoryArm.Variant> variants, double floor, Path out) throws IOException {
@@ -176,6 +204,7 @@ public final class AgentMemory {
                 PruneCount.reset();
                 MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> v.open(params.dim()), shape.probeEvery());
                 report(shape.name(), who, v, r, floor);
+                if (params.extended()) reportOperations(shape.name(), who, v.name(), r);
                 pruning(who);
             } catch (RuntimeException | OutOfMemoryError e) {
                 e.printStackTrace();
@@ -198,6 +227,46 @@ public final class AgentMemory {
     /** a count of distances over a number of things, or "-" in a build that does not count */
     private String per(long distances, long things) { return counted ? Bench.f("%.1f", (double) distances / things) : "-"; }
 
+    /** the filtered searches and the restarts of one variant */
+    private void reportOperations(String shape, String who, String variant, MemoryReplay.Result r) {
+        line("OPERATIONS " + who + " filteredSearches=" + r.filteredSearches + " notAllowed=" + r.violations.notAllowed() + " filterShortfall="
+                + r.violations.filterShortfall() + " fullFilteredAnswers=" + r.fullFilteredAnswers + " restarts=" + r.restarts.length
+                + " persists=" + r.persists);
+        for (int cell = 0; cell < RowFilter.CELLS; cell++) {
+            if (r.cellSearches[cell] == 0) continue;
+            RowFilter f = RowFilter.cell(cell, 0);
+            String lowest = "-", churnMean = "-", distances = "-";
+            if (r.cellScored[cell] > 0) {
+                double min = 1, sum = 0;
+                // the mean leaves out the checkpoint that follows the load, as the one of the unfiltered searches does
+                int first = r.filteredSum.length == 1 ? 0 : 1;
+                for (int i = 0; i < r.filteredSum.length; i++) {
+                    min = Math.min(min, r.filteredRecall(i, cell));
+                    if (i >= first) sum += r.filteredRecall(i, cell);
+                }
+                lowest = Bench.f("%.4f", min);
+                churnMean = Bench.f("%.4f", sum / (r.filteredSum.length - first));
+                distances = per(r.cellDistances[cell], r.cellScored[cell]);
+            }
+            String searches = String.valueOf(r.cellSearches[cell]), allowed = Bench.f("%.1f", (double) r.cellAllowed[cell] / r.cellSearches[cell]);
+            String shortfall = String.valueOf(r.cellShort[cell]);
+            line("FILTERED " + who + " rows=" + f.rows().key() + " share=" + f.share() + " searches=" + searches + " meanAllowed=" + allowed
+                    + " filterShortfall=" + shortfall + " recallLowest=" + lowest + " recallChurnMean=" + churnMean + " distancesPerSearch=" + distances);
+            filtered.add(String.join("\t", shape, variant, f.rows().key(), String.valueOf(f.share()), searches, allowed, shortfall, lowest, churnMean, distances));
+        }
+        for (int i = 0; i < r.restarts.length; i++) {
+            MemoryReplay.Restart x = r.restarts[i];
+            String mode = x.kill ? "kill" : "restart", distances = counted ? String.valueOf(x.distances) : "-";
+            String before = Bench.f("%.4f", x.recallBefore / x.queries), after = Bench.f("%.4f", x.recallAfter / x.queries);
+            line("RESTART " + who + " n=" + i + " mode=" + mode + " persists=" + r.persists + " liveRows=" + x.liveRows + " writesReplayed=" + x.writesReplayed
+                    + " rowsReloaded=" + x.rowsReloaded + " rowsBuilt=" + x.rowsBuilt + " distances=" + distances + " recallBefore=" + before
+                    + " recallAfter=" + after + " violations=" + x.violations);
+            restarts.add(String.join("\t", shape, variant, String.valueOf(i), mode, String.valueOf(r.persists), String.valueOf(x.liveRows),
+                    String.valueOf(x.writesReplayed), String.valueOf(x.rowsReloaded), String.valueOf(x.rowsBuilt), distances, before, after,
+                    String.valueOf(x.violations)));
+        }
+    }
+
     private void report(String shape, String who, MemoryArm.Variant v, MemoryReplay.Result r, double floor) {
         line("VARIANT " + who + " arm=" + v.arm() + " atomicBatches=" + r.atomicBatches + " fullAnswers=" + r.fullAnswers + " settings=" + v.describe());
         if (r.about != null) line("ABOUT " + who + " " + r.about);
@@ -216,7 +285,7 @@ public final class AgentMemory {
             counts.append(' ').append(k.key).append('=').append(r.violations.count(k));
             cells.append('\t').append(r.violations.count(k));
         }
-        long failing = r.violations.failing(r.atomicBatches, r.fullAnswers);
+        long failing = r.violations.failing(r.atomicBatches, r.fullAnswers, r.fullFilteredAnswers);
         String recallFinal = Bench.f("%.4f", r.finalRecall()), recallLowest = Bench.f("%.4f", r.lowestRecall());
         String recallChurnMean = Bench.f("%.4f", r.churnMeanRecall());
         String perSearch = per(r.searchDistances, r.checkpointSearches), quantized = per(r.searchQuantized, r.checkpointSearches);

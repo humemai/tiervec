@@ -15,7 +15,7 @@ On a stream of creates, reads, updates, and deletes, does an index stay correct 
 | `Bench` ([BENCHMARKS.md](BENCHMARKS.md)) | Static recall and latency, filtered cells with random filters, checks of writes, a concurrent phase of adds and deletes with recall scored once at its end, a JVector arm | Replacements under load, recall during the stream, real data in the concurrent phase, updates in the JVector arm |
 | [`PacedWrites`](BENCHMARKS.md#paced-writes) | Adds at a fixed rate with paced searches, write amplification | Deletes and replacements |
 | [`MergeGenerations`](BENCHMARKS.md#successive-merges) | Recall over successive merges with deletes | Writes during searches, other libraries |
-| `AgentMemory`, the first step of [#159](https://github.com/humemai/tiervec/issues/159): [the runbook](#the-runbook) replayed into the exact, tier, live graph, JVector, and Lucene arms ([how](#how-the-program-replays-a-runbook)) | Creates, updates, deletes, reuses, batches, searches, and checkpoints from a seed; violation counts; recall at every checkpoint; distance computations; rows built per row written; memory per row; the [screen](#the-screen), started by hand | Restarts, filtered searches, many collections as its own study, real embeddings, every timing |
+| `AgentMemory` ([#159](https://github.com/humemai/tiervec/issues/159)): [the runbook](#the-runbook) replayed into the exact, tier, live graph, JVector, and Lucene arms ([how](#how-the-program-replays-a-runbook)) | Creates, updates, deletes, reuses, batches, searches, checkpoints, [filtered searches and restarts](#filtered-searches-and-restarts) from a seed; violation counts; recall at every checkpoint; distance computations; rows built per row written; memory per row; the [screen](#the-screen), started by hand | The skewed many-collection mix and many collections as their own study, real embeddings, every [timing](#rules-for-a-timed-run) |
 
 ## The workload
 
@@ -62,9 +62,62 @@ A **runbook** is a file of operations that is generated once from a seed and rep
 - A collection starts with a load of its rows and a checkpoint. Then it runs in rounds. A round retires a tenth of the rows (at least 4): 30 percent expire (the oldest), 30 percent are rows of one cluster that are deleted, 30 percent are updated, and the rest are deleted and added again later under the same id (`reuse`). New rows replace the deleted ones.
 - New and replaced vectors come from the cluster that grows in that round, so the distribution moves. The rounds end when as many row versions have been retired as the chosen turnover asks for.
 - Part of the writes arrive in batches of 1 to 50, and no id appears twice in one batch. Searches are placed between the writes at a chosen number per written row, with the queries of the table above.
-- A checkpoint carries the queries that recall is scored on. In this first version nothing is persisted at a checkpoint: restarts are a later step.
+- A checkpoint carries the queries that recall is scored on. It persists nothing: that is the operation `PERSIST`.
 
 `--clusters` sets the clusters of a collection; by default there is one per 20 rows, at least 4 and at most 16. For every shape the program says how hard the queries of the checkpoints are, from the live rows alone and before any arm runs: the local intrinsic dimension (the maximum likelihood estimate from the 100 nearest rows, or all rows but one in a smaller collection) and the relative contrast (the mean distance to the live rows over the distance to the 10th nearest). Both use the Euclidean distance between unit vectors. The line is `DATA` in `result.txt`.
+
+### Filtered searches and restarts
+
+Three options add operations to a runbook. All are 0 by default; the file then has format 2 and is byte for byte what it was before these operations. With any of them it has format 3, whose header holds the three values. None of them draws a random number, so one seed gives the same rows, writes, searches, and queries with or without them.
+
+| Option | Adds |
+|---|---|
+| `--filtered F` | `F` filtered searches per search. Each reuses the query of the search before it and takes the 12 filter cells (3 kinds times 4 shares) in turn |
+| `--filter-queries N` | At every checkpoint, the first `N` queries are also scored under all 12 cells |
+| `--restarts N` | `N` restarts, spread over the rounds: a clean restart, then a kill, and so on in turn. At most one per round |
+
+| Operation | In the file | What the replay does |
+|---|---|---|
+| `FILTERED` | query, kind of rows, share, salt | Searches with a `SizedIdFilter` over the allowed ids |
+| `PERSIST` | nothing | An arm that persists writes its state |
+| `RESTART` | nothing | Persists, stops, and opens again |
+| `KILL` | nothing | Stops without writing, opens what was persisted last, and applies the writes since then again, as a host would from its log. Its `PERSIST` stands one round before it |
+
+**The allowed set** is a function of the filter, the query, and the live rows, so it is the same for every arm. It has `max(1, round(share * live))` rows; the shares are 0.5, 0.1, 0.01, and 0.001, and `meanAllowed` in the results says how many rows that was. `random` takes the rows with the smallest hash of salt and id. `near` takes whole clusters, the one of the query first and then outward by the cosine of the cluster centres, and `far` the other way round; the cluster that the share cuts gives its rows with the smallest hashes. The cluster of a row or a query is the nearest centre of the generated data. The filter says how many ids it allows, so an arm may scan a small set exactly.
+
+**Scoring of filtered searches.** Recall of a filtered query of a checkpoint is measured against the exact top 10 over the allowed live rows, with `min(10, allowed)` places, per cell. Every filtered search, of the runbook or of a checkpoint, is checked: a deleted id and an old score count as in any search; a live id outside the filter (`notAllowed`) fails every arm; fewer than `min(10, allowed)` ids (`filterShortfall`) fails an arm that promises `k` ids under a filter (exact, tier, live graph, and rebuild, because the library scans when a walk ends short) and is counted for the others.
+
+**Scoring of restarts.** The queries of the last checkpoint are scored right before the stop and right after the open (`recallBefore`, `recallAfter`). Then every id that the collection has ever held is probed, 50 at a time: a live one has to be found with its current vector, and a deleted one must not come back. Counted per restart: the writes that the host applied again (`writesReplayed`), the rows it loaded (`rowsReloaded`), the rows put into a graph, and, in a build that counts them, the distance computations from the open until the arm could answer. This work is not part of the rows built or distances per written row.
+
+**What an arm persists.** The exact arm writes `FlatIndex.serialize` and reads it with `load`. The tier writes `checkpoint` into a directory and opens it with `open`. The other arms persist nothing here (`persists=false`): at a restart or a kill they are closed, opened empty, and loaded from the live rows in the order of their ids. A new arm needs no code for either operation; one that can persist overrides `persists`, `persist`, and `reopen` of `MemoryArm`.
+
+**What this does not test.** The replay is one process. A kill closes the index without a checkpoint, which writes nothing; it does not cut a write in the middle and does not lose the page cache. Torn files are the subject of the library's own crash tests.
+
+```text
+java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemory \
+  --mix write --filtered 0.25 --filter-queries 5 --restarts 2 --variants 'exact exact; tier tier' --out target/agent-memory/ops
+```
+
+The results are `filtered.tsv` (one row per shape, variant, and cell) and `restart.tsv` (one row per shape, variant, and restart), with the same lines in `result.txt` (`FILTERED`, `RESTART`, and `OPERATIONS`).
+
+## Rules for a timed run
+
+No timed run of this benchmark exists, and the program times nothing. A timed study writes its claim, arms, shapes, rates, number of runs, and bounds on its issue before its first run ([ROADMAP.md](ROADMAP.md#how-to-read-measurements)), and follows these rules.
+
+| Subject | Rule |
+|---|---|
+| Correctness first | The same runbook (same SHA-256) passes the untimed replay in every arm of the study. A timed run does no exact scoring and no probes on the threads that it measures |
+| Process | One arm and one shape per fresh JVM, with the same JDK, heap limit, and cores. The order of the arms changes between repetitions. An A/A pair of one arm is part of the study |
+| Host | One timed job at a time on an idle host. The run records CPU, kernel, JDK, frequency settings, and any throttling, and a throttled run is discarded |
+| Warm-up | The load and a fixed first part of the rounds, named in the rules, are not measured |
+| Offered rate | Writes and searches start on a fixed schedule that does not wait for earlier ones. All arms of a comparison get the same rates and thread counts |
+| Latency | From the scheduled start to the return, so waiting counts. For a write, to the point where a search sees it, refreshes included. p50, p99, the maximum, and the number of operations |
+| Sustained write rate | The highest offered rate of a fixed ladder at which the backlog does not grow over the measured window and no write is refused. The window and the ladder are in the rules |
+| CPU | Process CPU time over the measured window, collector and background threads included, per 1,000 operations |
+| Memory | Heap after a full collection, resident bytes (`VmRSS`, and the peak `VmHWM`), and mapped bytes, each over live rows, and each named with its counter |
+| Restart | From the start of a new process to the first answer that passes the checks of a restart, with the time to open and the time to apply the log apart. After a clean stop, and after `SIGKILL` with unpersisted writes. The state of the page cache is stated |
+| Filtered searches | Latency per cell, next to its recall and its shortfall |
+| Comparison | Latencies of two arms are compared only at matched recall. At least five runs for a claim of 1.3x or more, more for a smaller one |
 
 ## Ground truth
 

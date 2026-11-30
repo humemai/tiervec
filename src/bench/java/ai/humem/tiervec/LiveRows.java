@@ -81,12 +81,28 @@ final class LiveRows {
     record Top(long[] ids, double[] scores) {}
 
     Top top(float[] q, int k) {
-        int n = Math.min(k, rows.size()), held = 0;
+        long[] all = new long[rows.size()];
+        int i = 0;
+        for (long id : rows.keySet()) all[i++] = id;
+        return top(q, k, all);
+    }
+
+    /** the live ids, in increasing order */
+    long[] ids() {
+        long[] all = new long[rows.size()];
+        int i = 0;
+        for (long id : rows.keySet()) all[i++] = id;
+        Arrays.sort(all);
+        return all;
+    }
+
+    /** the exact answer among {@code candidates}, which are different live ids, as the allowed set of a filtered search is */
+    Top top(float[] q, int k, long[] candidates) {
+        int n = Math.min(k, candidates.length), held = 0;
         long[] ids = new long[n];
         double[] scores = new double[n];
-        for (Map.Entry<Long, float[]> e : rows.entrySet()) {
-            long id = e.getKey();
-            double s = cosine(q, e.getValue());
+        for (long id : candidates) {
+            double s = cosine(q, rows.get(id));
             if (held == n && (n == 0 || s < scores[n - 1] || s == scores[n - 1] && id > ids[n - 1])) continue;
             int j = held < n ? held++ : n - 1;
             while (j > 0 && (scores[j - 1] < s || scores[j - 1] == s && ids[j - 1] > id)) {

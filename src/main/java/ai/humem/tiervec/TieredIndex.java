@@ -167,6 +167,13 @@ public final class TieredIndex implements VecIndex {
     public enum MergeMode { REBUILD, INSERT }
 
     /**
+     * Research switch of issue #283, package-private, 0 (off) by default, not for the library: the layer-0 in-degree floor that an INSERT merge
+     * restores after the repair of its tombstones ({@link GraphIndex#inDegreeFloor}). {@link #researchFloorLinks} counts the links it added.
+     */
+    static volatile int researchInFloor;
+    static final AtomicLong researchFloorLinks = new AtomicLong();
+
+    /**
      * Where a segment that {@code open} reads from a directory keeps its fp32 vectors. HEAP (default): copied into a heap array. MAPPED: left
      * in the segment file, which is mapped read-only; each distance copies its row into a scratch array of the searching thread first. The
      * graph, the ids and the SQ8 codes are heap arrays with both, and the checks of {@code open} are the same, the checksum of every section
@@ -1712,6 +1719,11 @@ public final class TieredIndex implements VecIndex {
                         insertAll(gi, others, no, j -> rows.vec(at[j]), true, cfg.buildThreads(), beside);
                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
                         built = no;
+                        int floor = researchInFloor;
+                        if (floor > 0) {
+                            gi.consolidate(); // the repair of the tombstones first, so that the floor sees the in-degrees it leaves
+                            researchFloorLinks.addAndGet(gi.inDegreeFloor(floor));
+                        }
                         sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
                     } else {
                         sg = build(mi, m, rows, true, cfg.buildThreads(), beside);

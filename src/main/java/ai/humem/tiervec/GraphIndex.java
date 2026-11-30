@@ -423,6 +423,56 @@ public final class GraphIndex implements VecIndex {
         }
     }
 
+    /**
+     * Research of issue #283, not for the library: every live row with fewer than {@code floor} layer-0 in-links gets links from its own
+     * layer-0 neighbors, nearest first, until it has {@code floor}. A neighbor adds the row through the reverse-link step ({@link #addReverse});
+     * when the pruning there drops the row, the row takes the place of the neighbor's farthest entry whose target has more than {@code floor}
+     * in-links, and the neighbor is skipped when it has none. No search. Single-threaded, on a graph that nothing else writes, with no
+     * tombstone. Returns the links it added.
+     */
+    int inDegreeFloor(int floor) {
+        Scratch s = tl.get();
+        int hi = nextOrd.get(), added = 0;
+        for (int o = 0; o < hi; o++) {
+            if (stateOf(o) != LIVE || indegOf(o) >= floor) continue;
+            int[] own = list(chunk(o), o & MASK, 0).clone(); // its neighbors, nearest first
+            float[] d = new float[own.length];
+            for (int i = 0; i < own.length; i++) d[i] = distNodes(o, own[i]);
+            for (int i = 1; i < own.length; i++) {
+                float di = d[i]; int v = own[i]; int j = i;
+                while (j > 0 && d[j - 1] > di) { d[j] = d[j - 1]; own[j] = own[j - 1]; j--; }
+                d[j] = di; own[j] = v;
+            }
+            for (int x : own) {
+                if (indegOf(o) >= floor) break;
+                if (x == o || stateOf(x) != LIVE) continue;
+                int before = indegOf(o);
+                addReverse(s, x, 0, o);
+                if (!contains(list(chunk(x), x & MASK, 0), o)) swapIn(x, o, floor);
+                if (indegOf(o) > before) added++;
+            }
+        }
+        return added;
+    }
+
+    /** issue #283 research: o replaces the farthest entry of x's layer-0 list whose target has more than {@code floor} in-links, if there is one */
+    private void swapIn(int x, int o, int floor) {
+        Chunk cx = chunk(x); int ox = x & MASK;
+        synchronized (stripe(x)) {
+            int[] cur = list(cx, ox, 0);
+            if (contains(cur, o)) return;
+            int r = -1; float far = Float.NEGATIVE_INFINITY;
+            for (int j = 0; j < cur.length; j++) {
+                if (indegOf(cur[j]) <= floor) continue;
+                float dj = distNodes(x, cur[j]);
+                if (dj > far) { far = dj; r = j; }
+            }
+            if (r < 0) return;
+            int[] nu = cur.clone(); nu[r] = o;
+            setList(cx, ox, 0, cur, nu);
+        }
+    }
+
     /** keep an old neighbor that has no other in-edge by swapping it for a selected neighbor with in-degree > 1 */
     private void protect(Scratch s, int[] oldList, int n, int m) {
         for (int di = 0; di < oldList.length; di++) {

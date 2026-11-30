@@ -136,7 +136,7 @@ public final class CompactorMerges {
                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
                 o.put(args[i].substring(2), args[i + 1]);
             }
-            if (!ARMS.contains(o.get("arm"))) throw new IllegalArgumentException("--arm is one of " + ARMS);
+            if (!ARMS.contains(o.get("arm")) && !o.get("arm").matches("tier-insert-floor[1-9][0-9]?")) throw new IllegalArgumentException("--arm is one of " + ARMS);
             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
             double churn = Double.parseDouble(o.get("churn-pct"));
             if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
@@ -285,10 +285,19 @@ public final class CompactorMerges {
         TieredIndex tier;
 
         TierArm(Run run, TieredIndex.MergeMode mode) {
+            this(run, mode, 0);
+        }
+
+        /** inFloor: the research switch of #283 on the research branch, the in-degree floor of an INSERT merge (0: off) */
+        TierArm(Run run, TieredIndex.MergeMode mode, int inFloor) {
             this.run = run;
             this.mode = mode;
             this.dir = run.work.resolve("tier");
+            this.inFloor = inFloor;
+            TieredIndex.researchInFloor = inFloor;
         }
+
+        final int inFloor;
 
         @Override public void build(int[] ids) throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
@@ -317,11 +326,13 @@ public final class CompactorMerges {
 
         @Override public long[] merge(int[] live, int liveCount) {
             TieredIndex.Stats s0 = tier.stats();
+            long f0 = TieredIndex.researchFloorLinks.get();
             tier.mergeNow();
             TieredIndex.Stats s1 = tier.stats();
+            long floorLinks = TieredIndex.researchFloorLinks.get() - f0;
             if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
                 throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
-            return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
+            return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), inFloor > 0 ? floorLinks : -1, -1};
         }
 
         @Override public long persist() throws IOException {
@@ -375,7 +386,7 @@ public final class CompactorMerges {
         }
 
         @Override public String about() {
-            return "library=tiervec mode=" + mode;
+            return "library=tiervec mode=" + mode + (inFloor > 0 ? " inFloor=" + inFloor + " (research switch of #283, not in the library)" : "");
         }
 
         @Override public void close() {
@@ -747,6 +758,7 @@ public final class CompactorMerges {
             return switch (o.get("arm")) {
                 case "tier-rebuild" -> new TierArm(this, TieredIndex.MergeMode.REBUILD);
                 case "tier-insert" -> new TierArm(this, TieredIndex.MergeMode.INSERT);
+                case String a when a.startsWith("tier-insert-floor") -> new TierArm(this, TieredIndex.MergeMode.INSERT, Integer.parseInt(a.substring(17)));
                 case "jv-compact" -> new CompactArm(this, false);
                 case "jv777-compact" -> new CompactArm(this, true);
                 default -> new RebuildArm(this);

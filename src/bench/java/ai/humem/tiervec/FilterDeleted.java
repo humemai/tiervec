@@ -48,6 +48,7 @@ public final class FilterDeleted {
     }
 
     public static void main(String[] args) throws IOException {
+        FilterPlan.walkFirst = false; // the plans of this screen's results: the scanfirst arm samples before the walk and scans (issue #298)
         Map<String, String> o = new LinkedHashMap<>();
         o.put("seed", "1");
         o.put("rows", "100000");

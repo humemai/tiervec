@@ -125,11 +125,13 @@ public final class Bench {
         d.put("ef-grid", "10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000"); // beam widths of the MATCHED block
         d.put("disk", "");                  // an empty or new directory: write the index there and print the file sizes; empty is none
         d.put("props", "0");                // the tier only: this many new ids, and this many reused ids, in the checks of the writes; 0 is none
+        // the option below came with walk first (issue #298); the same rule for the PARAMS line
+        d.put("walk-first", "0");           // 1: a filtered search of a segment walks first (the library's default since #298); 0: the sample before the walk
         return d;
     }
 
-    /** the options of issues #108, #118 and #121 */
-    static final List<String> NEW_KEYS = List.of("data", "engine", "jvector-alpha", "jvector-overflow", "quant", "targets", "ef-grid", "disk", "props");
+    /** the options of issues #108, #118, #121 and #298 */
+    static final List<String> NEW_KEYS = List.of("data", "engine", "jvector-alpha", "jvector-overflow", "quant", "targets", "ef-grid", "disk", "props", "walk-first");
 
     /** true when a run uses one of those options: then the PARAMS line lists them and the MEMORY lines of the index are printed */
     static boolean extended(Opts o) {
@@ -685,6 +687,8 @@ public final class Bench {
             seed = o.l("seed");
             shares = o.ds("shares");
             scanBelows = o.ds("scan-below");
+            if (!o.s("walk-first").equals("0") && !o.s("walk-first").equals("1")) throw new IllegalArgumentException("--walk-first is 0 or 1");
+            FilterPlan.walkFirst = o.s("walk-first").equals("1"); // 0: the plan of the results so far, the sample before the walk
             minRecall = o.d("min-recall");
             minScanRecall = o.d("min-scan-recall");
             threads = o.i("threads") > 0 ? o.i("threads") : Runtime.getRuntime().availableProcessors();

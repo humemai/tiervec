@@ -16,16 +16,20 @@ final class FilterPlan {
     static final int SAMPLE = 256;
     /**
      * The default scan-first threshold ({@code filterScanBelow}) of {@link GraphIndex}, {@link SealedGraph} and {@link TieredIndex}. It passed
-     * a timed study against 0 on sealed graphs and a tier of sealed segments (issue #12, results/12/below); 0 turns the plan off.
+     * a timed study against 0 on sealed graphs and a tier of sealed segments (issue #12, results/12/below), and with {@link #walkFirst} a
+     * check against 0 in both ports that also covers filters that allow exactly the rows nearest the query (issue #298, results/298w); 0 turns
+     * the plan off.
      */
     static final double DEFAULT_BELOW = 0.02;
     private static final double PHI = 0.6180339887498949;
     /**
-     * Walk first, a research switch of issue #298 that only the bench sets; off. With a threshold above 0, a filtered search of a
-     * {@link SealedGraph} walks first, and takes the sample (and the scan when the sample says so) only when the walk has asked the filter
+     * Walk first (issue #298), on by default. With a threshold above 0, a filtered search of a {@link SealedGraph} (also a segment of a
+     * {@link TieredIndex}) walks first, and takes the sample (and the scan when the sample says so) only when the walk has asked the filter
      * more than {@link #WALK_FIRST} times {@code ef} and has not ended. Its hits are those of the walk at 0 whenever the scan does not answer.
+     * Off, the sample comes before the walk, the plan of results/12/below, results/280 and results/298: only the benches and tests turn it
+     * off, to compare. {@link GraphIndex} keeps that plan either way.
      */
-    static volatile boolean walkFirst;
+    static volatile boolean walkFirst = true;
     /** the filter calls per {@code ef} that a walk first may spend before it takes the sample; the choice is explained in results/298w/README.md */
     static final int WALK_FIRST = 5;
 

@@ -52,6 +52,7 @@ public final class PollCost {
             cell("tail", tail, queries, null);
             cell("walk", segment, queries, null);
             segment.filterScanBelow(1.0);
+            FilterPlan.walkFirst = false; // the scan from the start, without the walk first of issue #298, as this cell has always timed it
             cell("scan", segment, queries, id -> id % 10 == 3);
         }
         if (sink == 42) System.out.println();

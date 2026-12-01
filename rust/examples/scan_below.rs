@@ -1,7 +1,8 @@
-//! The Rust half of issue #280: times `SearchParams::scan_below` 0 (the default) against 0.02, and 0 again as an A/A arm,
+//! The Rust half of issue #280: times `SearchParams::scan_below` 0 against 0.02, and 0 again as an A/A arm,
 //! on the graphs and tiers that the Java study of `results/12/below` built, with filters of the same three kinds.
-//! With `--walk-first 1`, arm B walks first (issue #298, `results/298w`): the sample and the scan wait for a walk that has not ended.
-//! It is not part of the library. The rules, the cells, and how a run is read are in `results/280/README.md`.
+//! Every arm sets walk first itself. With `--walk-first 0`, the default here, arm B takes the sample before the walk, the plan
+//! that `results/280` timed. With `--walk-first 1`, arm B walks first (issue #298, `results/298w`): the sample and the scan wait
+//! for a walk that has not ended. That is the library's default plan since #298. It is not part of the library. The rules, the cells, and how a run is read are in `results/280/README.md`.
 //!
 //! ```text
 //! cargo build --release --locked --example scan_below

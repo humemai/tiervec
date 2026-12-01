@@ -134,9 +134,10 @@ class SearchContextTest {
             // few ids pass: with the plan off, the walk spends its visit budget and falls back to the scan
             ix.filterScanBelow(0);
             assertStopsWithinTheInterval(id -> id % 1000 == 0, 5000, c -> ix.search(query(0), 10, c, 10, c));
-            // the scan-first plan: a sample of the predicate, then the scan
+            // the scan-first plan, walk first (issue #298): few ids pass, so the walk does not end within its budget; then a sample of the
+            // predicate, then the scan
             ix.filterScanBelow(1.0);
-            assertStopsWithinTheInterval(id -> true, 5000, c -> ix.search(query(1), 10, c, c));
+            assertStopsWithinTheInterval(id -> id % 100 == 0, 5000, c -> ix.search(query(1), 10, c, c));
         }
     }
 

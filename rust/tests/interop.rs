@@ -184,10 +184,11 @@ fn rust_returns_what_java_returns() {
     );
 }
 
-/// Walk first (issue #298, a research switch): on every segment file alone, per query of its cases and per filter, the search with
+/// Walk first (issue #298, the default plan): on every segment file alone, per query of its cases and per filter, the search with
 /// walk first at 0.02 returns the hits of the search at 0 when its walk ends, with the same filter calls (it ended within its budget)
 /// or those of the sample more (it went on after the sample), and the hits of the search at 0.02 without walk first when the sample
-/// sends it to the scan: a walk that has not ended falls back to the exact scan. All three happen.
+/// sends it to the scan: a walk that has not ended falls back to the exact scan. All three happen. A search with the default
+/// parameters is that same plan, with the same hits and filter calls.
 #[test]
 #[ignore = "needs the files that rust/interop/java writes; see rust/README.md"]
 fn walk_first_returns_the_hits_of_the_walk_or_of_the_scan() {
@@ -222,20 +223,22 @@ fn walk_first_returns_the_hits_of_the_walk_or_of_the_scan() {
                         calls.set(calls.get() + 1);
                         id.rem_euclid(m) == 0
                     };
-                    let mut run = |below: f64, walk_first: bool| {
+                    let mut run = |params: SearchParams| {
                         calls.set(0);
-                        let params = SearchParams::new(k, ef)
-                            .filter(&allow)
-                            .scan_below(below)
-                            .walk_first(walk_first);
                         let hits = segment
                             .search(&query, &params, &mut scratch)
                             .unwrap_or_else(|e| panic!("{name}: {e}"));
                         (shown(&hits), calls.get())
                     };
-                    let (off, c0) = run(0.0, false);
-                    let (plain, cs) = run(0.02, false);
-                    let (on, cw) = run(0.02, true);
+                    let base = SearchParams::new(k, ef).filter(&allow);
+                    let (off, c0) = run(base.scan_below(0.0).walk_first(false));
+                    let (plain, cs) = run(base.scan_below(0.02).walk_first(false));
+                    let (on, cw) = run(base.scan_below(0.02).walk_first(true));
+                    let (default, cd) = run(base);
+                    assert!(
+                        default == on && cd == cw,
+                        "{name} k={k} ef={ef} 1/{m}: the default plan is walk first at 0.02: {cd} filter calls against {cw}\n  default {default}\n  walk first {on}"
+                    );
                     if on == off && cw == c0 {
                         ended += 1;
                     } else if on == off && cw == c0 + n.min(256) {

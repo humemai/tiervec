@@ -154,7 +154,9 @@ public final class GraphTest {
 
     /**
      * filterScanBelow: with the option on and a small allowed share, a filtered search calls the predicate at most SAMPLE times for the
-     * estimate (a slot that is not live is not asked) and once per live id for the scan (no walk before it), and equals brute force; a share above the threshold walks as
+     * estimate (a slot that is not live is not asked) and once per live id for the scan, and equals brute force; the mutable graph takes the
+     * sample before its walk, and a sealed graph walks first (issue #298), so its walk asks more than WALK_FIRST times ef and at most one
+     * neighbor list more before the sample; a share above the threshold walks as
      * before and returns the same hits as with the option off; the option is validated; the default is 0.02 and the 4-argument search uses
      * it; 0 can be set to turn the plan off.
      */
@@ -175,6 +177,7 @@ public final class GraphTest {
             try { idx.search(g.vec(1), 10, id -> true, 100, bad); GraphT.check(false, "search with " + bad + " must throw"); } catch (IllegalArgumentException ok) { }
         }
         String[] names = { "mutable", "sealed" };
+        long walk = FilterPlan.WALK_FIRST * 100L, deg0 = 2L * idx.params().M(); // the walk first of a sealed graph, and one neighbor list of layer 0
         for (int which = 0; which < 2; which++) {
             final int w = which;
             Searcher on = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.05) : sg.search(q, 10, allow, 100, 0.05);
@@ -188,7 +191,9 @@ public final class GraphTest {
                     calls[0] = 0;
                     Hit[] h = on.run(q, allow);
                     long c = calls[0];
-                    GraphT.check(c > live && c <= live + FilterPlan.SAMPLE, names[w] + " 1/" + mod + ": one estimate and one scan, " + c + " predicate calls for " + live + " live ids");
+                    long lo = live + (w == 1 ? walk : 0), hi = live + FilterPlan.SAMPLE + (w == 1 ? walk + deg0 : 0);
+                    GraphT.check(c > lo && c <= hi, names[w] + " 1/" + mod + ": " + (w == 1 ? "a walk first that does not end, " : "") + "one estimate and one scan, "
+                            + c + " predicate calls for " + live + " live ids");
                     long[] t = GraphT.brute(d, del, q, 10, id -> id % mod == 0, Metric.COSINE);
                     r += GraphT.recall(h, t);
                     if (h.length != t.length) shortQ++;
@@ -222,26 +227,28 @@ public final class GraphTest {
         GraphT.check(idx.search(g.vec(5), 10, id -> id % 500 == 0, 100).length > 0, "option off again");
         GraphT.check(idx.search(g.vec(5), 10, id -> false, 100, 0.05).length == 0, "reject-all with scan-first returns nothing");
         GraphT.check(idx.filterScanBelow() == 0.0, "0 stays available as an explicit setting");
-        // the default: a new index has 0.02, and a sealed graph that keeps it scans first at a small share in the 4-argument search
+        // the default: a new index has 0.02, and a sealed graph that keeps it walks first, then samples and scans at a small share in the 4-argument search
         GraphT.check(new GraphIndex(DIM, Metric.COSINE).filterScanBelow() == 0.02, "a new GraphIndex has filterScanBelow 0.02");
         long[] sealedCalls = { 0 };
         Hit[] hs = sg.search(g.vec(6), 10, id -> { sealedCalls[0]++; return id % 500 == 0; }, 100);
-        GraphT.check(sealedCalls[0] > live && sealedCalls[0] <= live + FilterPlan.SAMPLE && hs.length > 0,
-                "the default 0.02 scans first in search(q, k, allow, ef): " + sealedCalls[0] + " calls for " + live + " live ids");
+        GraphT.check(sealedCalls[0] > live + walk && sealedCalls[0] <= live + FilterPlan.SAMPLE + walk + deg0 && hs.length > 0,
+                "the default 0.02 walks first, then samples and scans in search(q, k, allow, ef): " + sealedCalls[0] + " calls for " + live + " live ids");
     }
 
     /**
-     * Walk first (issue #298, a research switch): with {@link FilterPlan#walkFirst}, a filtered search of a sealed graph at 0.02 returns, query
-     * by query, the hits of the search at 0 when its walk ends, with the same predicate calls (the walk ended within its budget) or SAMPLE more
-     * (it went on after the sample), and the hits of the search at 0.02 without the switch when the sample sends it to the scan: a walk that
-     * has not ended falls back to the exact scan. All three happen.
+     * Walk first (issue #298, the default of a sealed graph, {@link FilterPlan#walkFirst}): a filtered search at 0.02 returns, query by query,
+     * the hits of the search at 0 when its walk ends, with the same predicate calls (the walk ended within its budget) or SAMPLE more (it went on
+     * after the sample), and the hits of the search at 0.02 without walk first when the sample sends it to the scan: a walk that has not ended
+     * falls back to the exact scan, which equals brute force. All three happen. The 4-argument search, with the default threshold, takes the
+     * same plan with the same predicate calls.
      */
     static void testWalkFirst() {
         int n = 10000; GraphT.Gen g = new GraphT.Gen(DIM, 37, 40, 0.4f); float[][] d = data(g, n);
         GraphIndex idx = new GraphIndex(DIM, Metric.COSINE);
         for (int i = 0; i < n; i++) idx.add(i, d[i]);
         SealedGraph sg = idx.seal();
-        int ended = 0, wentOn = 0, scanned = 0;
+        GraphT.check(FilterPlan.walkFirst && sg.filterScanBelow() == 0.02, "walk first at 0.02 is the default plan");
+        int ended = 0, wentOn = 0, scanned = 0; double scanRecall = 0;
         long[] calls = { 0 };
         for (int i = 0; i < 20; i++) {
             float[] q = g.vec(600000 + i);
@@ -254,20 +261,24 @@ public final class GraphTest {
             String[] names = { "nearest 500", "1/2", "1/20", "1/100", "1/1000" };
             for (int f = 0; f < filters.length; f++) {
                 calls[0] = 0; Hit[] off = sg.search(q, 10, filters[f], 100, 0.0); long c0 = calls[0];
-                calls[0] = 0; Hit[] plain = sg.search(q, 10, filters[f], 100, 0.02); long cs = calls[0];
-                Hit[] on; long cw;
-                FilterPlan.walkFirst = true;
-                try { calls[0] = 0; on = sg.search(q, 10, filters[f], 100, 0.02); cw = calls[0]; } finally { FilterPlan.walkFirst = false; }
+                calls[0] = 0; Hit[] on = sg.search(q, 10, filters[f], 100, 0.02); long cw = calls[0];
+                calls[0] = 0; Hit[] byDefault = sg.search(q, 10, filters[f], 100); long cd = calls[0];
+                Hit[] plain; long cs;
+                FilterPlan.walkFirst = false; // the plan before #298: the sample before the walk
+                try { calls[0] = 0; plain = sg.search(q, 10, filters[f], 100, 0.02); cs = calls[0]; } finally { FilterPlan.walkFirst = true; }
+                GraphT.check(cd == cw && identicalHits(byDefault, on), "walk first, " + names[f] + ", query " + i + ": the 4-argument search takes the plan of 0.02 with walk first, "
+                        + cd + " predicate calls against " + cw);
                 if (cw == c0 && identicalHits(on, off)) ended++;
                 else if (cw == c0 + FilterPlan.SAMPLE && identicalHits(on, off)) wentOn++;
-                else if (cw > cs && cs >= n && identicalHits(on, plain)) scanned++;
+                else if (cw > cs && cs >= n && identicalHits(on, plain)) { scanned++; scanRecall += GraphT.recall(on, GraphT.brute(d, null, q, 10, filters[f], Metric.COSINE)); }
                 else GraphT.check(false, "walk first, " + names[f] + ", query " + i + ": " + cw + " predicate calls against " + c0 + " at 0 and " + cs
                         + " at 0.02; the hits of 0: " + identicalHits(on, off) + ", of 0.02: " + identicalHits(on, plain));
             }
         }
         System.out.printf("  walk first: %d walks ended within the budget, %d went on after the sample, %d fell back to the scan%n", ended, wentOn, scanned);
         GraphT.check(ended > 0 && wentOn > 0 && scanned > 0, "walk first takes all three ways: " + ended + " / " + wentOn + " / " + scanned);
-        GraphT.check(!FilterPlan.walkFirst, "walk first is off by default");
+        GraphT.check(scanRecall / Math.max(1, scanned) >= 0.995, "a walk that does not end falls back to the exact scan: recall " + scanRecall / Math.max(1, scanned));
+        GraphT.check(FilterPlan.walkFirst, "walk first is on again after the test");
     }
 
     /** the same ids with the same score bits, in the same order */

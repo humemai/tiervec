@@ -2,6 +2,10 @@
 
 This page is the rule for version numbers and the steps of a release. The first release is `0.1.0`. Between releases the version on `main` is the next `-SNAPSHOT`.
 
+## When a release is cut
+
+The next release, `0.2.0`, is cut only when the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 10 million realistic vectors at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. The pass bars are written on the issue before the runs they apply to. This holds for a patch release too: there is no further release before the gates pass. There is no date.
+
 ## Version numbers
 
 - A release version is `0.MINOR.PATCH` while the API is not stable. At 1.0 it becomes `MAJOR.MINOR.PATCH`.
@@ -29,7 +33,7 @@ A pull request that changes the supported surface, the file format, or a documen
 
 Only the maintainer tags and publishes a release.
 
-1. Check that `main` is green. Do not release from a red or running `main`. A push starts `ci.yml` (with the arm64 fast tests), `slow-tests.yml` and `native-image.yml` only when it changes a file they read ([CONTRIBUTING.md](../CONTRIBUTING.md#what-ci-runs-and-when)), so the latest commit may not have them all. Check that the newest run on `main` of each of the three ended green (a skipped check is fine): `gh run list --workflow <file> --branch main --limit 1`. Every check of the latest commit must be `SUCCESS` or skipped too.
+1. Check that the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass ([When a release is cut](#when-a-release-is-cut)). Then check that `main` is green. Do not release from a red or running `main`. A push starts `ci.yml` (with the arm64 fast tests), `slow-tests.yml` and `native-image.yml` only when it changes a file they read ([CONTRIBUTING.md](../CONTRIBUTING.md#what-ci-runs-and-when)), so the latest commit may not have them all. Check that the newest run on `main` of each of the three ended green (a skipped check is fine): `gh run list --workflow <file> --branch main --limit 1`. Every check of the latest commit must be `SUCCESS` or skipped too.
 2. Create the branch `release/<version>` from that commit.
 3. In `pom.xml`, change `<version>` to the release version (no `-SNAPSHOT`).
 4. In `CHANGELOG.md`, rename `Unreleased` to `<version> - YYYY-MM-DD`, add an empty `Unreleased` above it, and read the entry once against `git log <previous tag>..HEAD`.

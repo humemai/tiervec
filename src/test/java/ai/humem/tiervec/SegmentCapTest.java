@@ -122,7 +122,7 @@ class SegmentCapTest {
         TieredIndex.Config d = TieredIndex.Config.defaults();
         assertEquals(0, d.maxSegmentRows());
         TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, d));
-        assertEquals(automatic.automaticRowCap(Runtime.getRuntime().maxMemory(), 0), automatic.segmentRowCap(), "no setting: the heap decides");
+        assertEquals(automatic.automaticRowCap(automatic.memoryRoom(), 0), automatic.segmentRowCap(), "no setting: the heap decides");
         assertEquals(2_796_202, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
         assertEquals(1_000_000, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000))).segmentRowCap());
     }

@@ -1,0 +1,50 @@
+package ai.humem.tiervec;
+
+/**
+ * How a segment is held, and the arithmetic of memory that the choice between the layouts rests on (#325). A segment holds its fp32 vectors
+ * in a heap array or in its mapped segment file ({@code mapped}), and SQ8 codes of them on the heap or none ({@code sq8}). Under
+ * {@link TieredIndex.VectorStorage#AUTO} a tier holds its segments in one of two layouts: fp32 on the heap, or compact (SQ8 codes on the heap
+ * and fp32 mapped); with {@code graph.sq8} the first one has codes too. Every figure here is arithmetic over the rows, the dimension, and
+ * {@code M}; none is a measurement.
+ */
+record Layout(boolean sq8, boolean mapped) {
+
+    /** the layout that a tier under {@code AUTO} takes when its rows do not fit in fp32 on the heap */
+    static final Layout COMPACT = new Layout(true, true);
+
+    /** the bytes of a vector in a graph under construction: fp32, and with SQ8 the codes and their three numbers */
+    long graphVectorBytes(int dim) {
+        return 4L * dim + (sq8 ? dim + 12L : 0L);
+    }
+
+    /**
+     * the peak of a build per row: the graph being built and its sealed copy, each with the vector (and codes) and about 12 * M bytes of
+     * links, and 200 bytes around them. A sealed copy that is mapped from its file has no fp32 vector on the heap
+     */
+    long buildBytesPerRow(int dim, int m) {
+        return 2L * (graphVectorBytes(dim) + 12L * m) + 200L - (mapped ? 4L * dim : 0L);
+    }
+
+    /** one block of the graph builder, which allocates its slots {@value GraphIndex#CHUNK} at a time; per slot also id, state, degree, links */
+    long buildBlockBytes(int dim) {
+        return (long) GraphIndex.CHUNK * (graphVectorBytes(dim) + 20L);
+    }
+
+    /** the estimate of a build of {@code rows} rows; no rows, no build */
+    long buildBytes(long rows, int dim, int m) {
+        return rows <= 0 ? 0L : rows * buildBytesPerRow(dim, m) + buildBlockBytes(dim);
+    }
+
+    /** the heap that a row of a sealed segment holds: the vector unless it is mapped, the codes, and the links, ids, and versions */
+    long rowBytes(int dim, int m) {
+        return (mapped ? 0L : 4L * dim) + (sq8 ? dim + 12L : 0L) + 12L * m + 100L;
+    }
+
+    /**
+     * what a tier of {@code rows} rows needs to stay in this layout: the rows, and room for one more build of at most {@code part} rows with
+     * the free heap that G1 wants above it (7/4 of the estimate, issue 13)
+     */
+    long tierBytes(long rows, long part, int dim, int m) {
+        return rows * rowBytes(dim, m) + buildBytes(Math.min(rows, part), dim, m) / 4 * 7;
+    }
+}

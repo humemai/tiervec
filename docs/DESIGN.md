@@ -100,6 +100,26 @@ A search can take a `SearchContext`, one method `expired()` for a deadline, a ca
 
 When the segment count exceeds `maxSegments`, or one segment is `deadFraction` hidden, the worker rebuilds the smallest segments (or the dead one) into one segment from their valid vectors only, throttled to `mergeRatePerSec` inserts per second so the cores that serve queries are not starved, copies the marks that were set meanwhile onto the new segment, and swaps it in. A search that started before the swap goes on with the old segments and their marks. The optional size-ratio trigger (`mergeTriggerRatio`) is described with the knobs.
 
+#### Memory budget and layout
+
+The one setting that a host needs is the memory budget, `HostEnv.memoryBudgetBytes()`: the heap that this tier should stay within. A tier takes the smaller of it and what the maximum heap of the JVM leaves after the other tiers of the process, so without a budget of the host that second figure is the budget. Every other setting is optional.
+
+With `vectorStorage` `AUTO`, the default, the library chooses the storage and the codes ([#325](https://github.com/humemai/tiervec/issues/325)). A segment is held in one of two layouts: fp32 on the heap, or compact, that is SQ8 codes on the heap and fp32 in the mapped segment file. With `graph.sq8=true` the first one has codes too. The figures below are arithmetic over rows, the dimension, and `M`; no study measured which rule is best.
+
+| Rule | Detail |
+|---|---|
+| Choice | Compact when the rows of the tier at `4 * dim + 12 * M + 100` bytes each (plus `dim + 12` with `graph.sq8`), plus 7/4 of the build estimate of one segment of at most 100,000 of them, do not fit in the budget. One choice for the whole tier. |
+| Way back | fp32 on the heap again only when the same sum fits in three quarters of the budget, so the layout does not flap. |
+| No directory | A tier cannot map before its first `checkpoint` (or an `open`), so it stays in fp32 on the heap. |
+| Change of layout | No graph rebuild and no reopen. The maintenance changes one segment at a time, the smallest first, before any merge, under a `MERGE` permit that asks for the new codes or the new array. A compact segment is written to a new segment file; hidden rows move with it at the swap, and a search that runs keeps the old segment. A segment that was built before the tier had a directory is changed the same way. |
+| Builds | A seal and a merge build in the layout that is chosen when they start. A rebuild chooses for each part; when it turns compact on the way, it changes the parts that it finished before it builds the next. |
+| `open` | Reads every segment in the layout that the rows of the directory and the budget give, makes the codes that a file lacks, and drops codes that fp32 on the heap does not use. |
+| A segment file that cannot be written | The segment is kept on the heap when it fits there, the failure is counted and kept in `lastError()`, and the change is tried again with a back-off. With `MAPPED` the build fails, as any failed build. |
+
+**A budget that is too small.** When even the smallest layout (compact, or fp32 on the heap without a directory) does not fit, a rebuild (the one inside `open` too) and `mergeNow` throw `BuildRefusedException`, whose message names the bytes that are needed and the bytes available, and a background merge is deferred with that exception in `lastError()`. Nothing is dropped. Writes, seals (a seal frees memory: the tail holds each vector twice), searches, `checkpoint`, and the reading of a directory are never refused for memory, so a budget that is far too small can still end in an out-of-memory error.
+
+**Overrides.** `vectorStorage` `HEAP` or `MAPPED` fixes the storage, with codes as `graph.sq8` says; the tier then changes no segment and refuses nothing for memory. `maxSegmentRows` fixes the segment size. `tiervec.segmentsMapped`, `tiervec.segmentsSq8`, and `tiervec.segmentRowLimit` ([Statistics](#statistics)) show what is in effect.
+
 #### Segment size
 
 A segment keeps its fp32 vectors in one `float[]`, so it holds at most about 2^31 floats, and the file format has the same bound:
@@ -112,21 +132,23 @@ Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound ins
 
 The limit that the tier builds to needs no setting:
 
-1. The memory budget is the smaller of the maximum heap of the JVM and `HostEnv.memoryBudgetBytes()`.
+1. The memory budget is the one of [the layout](#memory-budget-and-layout): the smaller of `HostEnv.memoryBudgetBytes()` and what the maximum heap of the JVM leaves after the other tiers.
 2. The free memory is that budget minus what the segments and tail rows of the tier hold. A rebuild also subtracts the vectors that it reads.
 3. The limit is the largest segment whose build estimate (`estimatedBuildBytes`, from the dimension, `graph.M`, and `graph.sq8`) times 1.75, the free heap that `HostEnv` asks for under G1, fits in the free memory, or whose estimate is at most an eighth of the budget when that is larger.
 4. It is at least 100,000 rows, and never more than a segment can hold.
 
 `maxSegmentRows` above 0 replaces steps 1 to 4 (a value above what a segment can hold counts as that). So while memory is free the limit is large and a tier merges as it did before, and the segments that are built later get smaller as the data fills the budget. With a budget of 48 GiB, default graph parameters, and fp32 at 768 dimensions, the limit is 2,796,202 rows with nothing held, 1,642,098 with 32.2 GB held, and 957,087 with the budget full.
 
-The rule is arithmetic, for the layout that the build uses: a [mapped tier with a directory](SEGMENT-FORMAT.md#mapped-vectors) holds one fp32 copy less per build, so its estimate and its limit follow that. No study has measured which limit is best, and [#325](https://github.com/humemai/tiervec/issues/325) is to replace the rule by one that chooses the storage too. The limit depends on the machine. A tier counts only its own data, so tiers that share a heap need a budget each from their host. A heap too small for the build can still run out of memory.
+The rule is arithmetic, for the layout that the build uses: a build that writes segment files (compact, or [mapped](SEGMENT-FORMAT.md#mapped-vectors)) holds one fp32 copy less, so its estimate and its limit follow that. No study has measured which limit is best, and the limit depends on the machine. A heap too small for the build can still run out of memory.
+
+The rule bounds memory and not the number of segments that a search walks. Once the live rows do not fit in one segment, that number is at most `maxSegments` plus about twice the live rows divided by the limit (below). No rule merges settled segments that are more than half full; when memory is freed, for example by a turn to the compact layout, the limit rises and the count rule merges the segments that are then at most half full. The latency gate of [#321](https://github.com/humemai/tiervec/issues/321) judges the result.
 
 - A seal, a merge, or a rebuild whose rows do not fit in one segment builds several, in arrival order, each full but the last, one after the other under one permit, and publishes them in one swap. A search, a checkpoint, and a crash therefore see all of them or none, as with one segment.
 - While the live rows of all segments fit in one segment, the merge rules above and below apply unchanged.
 - Once they do not, a background merge takes only inputs whose live rows fit in one segment. The size-ratio trigger is off. The count rule counts and takes only the segments that are at most half full, so any two of them fit together, and the segment count can stay above `maxSegments`: once no merge is due, it is at most `maxSegments` plus about twice the live rows divided by the limit. A segment that is more than half full is rewritten only by the dead rule, the fold, or `mergeNow`. The fold takes the smallest marked segments that fit.
 - `mergeNow` puts the live rows into as few segments as can hold them. It leaves a segment that has no hidden row and the limit or more rows as it is, and builds nothing when that would neither drop a row nor leave fewer segments.
 - The limit is not part of the fingerprint and changes no file. A segment above it (built when more memory was free, or read by `open`) stays until it has hidden rows and the dead rule or `mergeNow` takes it, which splits it.
-- On the heap, the estimate that a permit is asked for counts all rows of the call as one graph, so for a split build it is higher than needed. A mapped tier with a directory asks for one segment under construction plus the heap part of the segments finished before it; its rebuild asks once, for one segment and its input.
+- On the heap, the estimate that a permit is asked for counts all rows of the call as one graph, so for a split build it is higher than needed. A build that writes segment files asks for one segment under construction plus the heap part of the segments finished before it. Its rebuild holds one permit at a time: for one segment and its input first, and before each later segment it closes the permit and asks again with the finished segments on top; a refusal there leaves the tier as it was.
 
 #### Sealing beside a merge
 
@@ -158,11 +180,11 @@ The paragraph above is the standalone tier. A tier made with a `HostEnv` (`new T
 | Seals and merges | One task at a time on `env.executor()`, submitted after a write when something is due. A seal by age and a retry need `env.schedule`, or a call of `maintain()` from the host's timer. A seal beside a merge runs on a thread of the merge, inside its task. |
 | Parallel part of a build | `buildThreads` ranges, claimed by the calling thread and by helper tasks, so an executor with one thread is enough. |
 | Permits | Every seal, merge, and rebuild asks `env.acquireBuild(kind, estimatedPeakBytes)` first and closes the permit afterwards. A refused background build waits 50 ms, then twice as long each time, up to 5 s. A seal beside a merge asks for its own `SEAL` permit while the tier holds the `MERGE` permit; a host that refuses it makes `add` wait for the merge. `sealNow`, `mergeNow`, and `rebuildFrom` throw `BuildRefusedException`. |
-| Memory budget | Without `maxSegmentRows` it sets the [segment size](#segment-size). A background merge waits while `bytesHeld()` plus its estimate is above `env.memoryBudgetBytes()`. A seal beside a merge starts only when `bytesHeld()` plus the estimates of both builds fit. The seal threshold becomes the smaller of `tailLimit` and about an eighth of the budget in tail rows, at least 64, and the hard tail limit follows. A call of `mergeNow` asks for a permit only. |
+| Memory budget | It sets the [layout](#memory-budget-and-layout) and, without `maxSegmentRows`, the [segment size](#segment-size). A background merge waits while `bytesHeld()` plus its estimate is above `env.memoryBudgetBytes()`. A seal beside a merge starts only when `bytesHeld()` plus the estimates of both builds fit. The seal threshold becomes the smaller of `tailLimit` and about an eighth of the budget in tail rows, at least 64, and the hard tail limit follows. A call of `mergeNow` is not deferred by this check. |
 | `close` | Waits up to 30 s for a build that runs. A task that has not started does nothing. |
 | Health | FAILED while the executor refuses the tasks. |
 
-The estimate is arithmetic: for each row, twice the vector (with its SQ8 code; one fp32 copy less in a mapped tier with a directory) plus 12 times `M` bytes of links, and 200 bytes; one block of the graph builder, which allocates its slots 1,024 at a time (about 1.5 MiB at 384 dimensions), so the last block can be almost empty; and for a rebuild 4 bytes per dimension and row more, for the vectors that `rebuildFrom` reads and holds next to the graph. Every live peak measured in [results/13](https://github.com/humemai/tiervec/tree/main/results/13) stayed at or below it, at most 0.97 of it (computed from the same runs, which measured the estimate before the block and the rebuild term; `BuildEstimateTest` checks it). The collector needs free heap above the live bytes: under G1 a build needed up to 1.75 times the old estimate free, so a host leaves about 1.75 times the estimate free ([#13](https://github.com/humemai/tiervec/issues/13)). The budget cannot shrink what the vectors themselves need, and it does not hold `add` back.
+The estimate is arithmetic: for each row, twice the vector (with its SQ8 code; one fp32 copy less in a build that writes segment files) plus 12 times `M` bytes of links, and 200 bytes; one block of the graph builder, which allocates its slots 1,024 at a time (about 1.5 MiB at 384 dimensions), so the last block can be almost empty; and for a rebuild 4 bytes per dimension and row more, for the vectors that `rebuildFrom` reads and holds next to the graph. Every live peak measured in [results/13](https://github.com/humemai/tiervec/tree/main/results/13) stayed at or below it, at most 0.97 of it (computed from the same runs, which measured the estimate before the block and the rebuild term; `BuildEstimateTest` checks it). The collector needs free heap above the live bytes: under G1 a build needed up to 1.75 times the old estimate free, so a host leaves about 1.75 times the estimate free ([#13](https://github.com/humemai/tiervec/issues/13)). The budget cannot shrink what the rows need in the smallest layout, and it does not hold `add` back.
 
 ## Kernels and the scalar twin
 
@@ -196,7 +218,7 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
 | `splitBeam` | false | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. |
 | `mergeTriggerRatio` | 0.0 | Size-ratio merge trigger, off at 0. See below. |
-| `vectorStorage` | `HEAP` | Where a segment keeps its fp32 vectors. `HEAP` keeps them on the heap. `MAPPED` leaves them in the mapped segment file, which a tier with a directory writes at each seal, merge, and rebuild: less heap, slower fp32 distances as measured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). |
+| `vectorStorage` | `AUTO` | Where a segment keeps its fp32 vectors, and whether the library chooses. `AUTO` chooses fp32 on the heap or SQ8 codes with mapped fp32 from the [memory budget](#memory-budget-and-layout). `HEAP` keeps fp32 on the heap. `MAPPED` leaves it in the mapped segment file, which a tier with a directory writes at each seal, merge, and rebuild: less heap, slower fp32 distances as measured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). A constructor of `Config` without this component means `HEAP`. |
 
 With `mergeTriggerRatio` X above 0, the segment with the most live rows is the big one. When the live rows of all the other segments together exceed X times the live rows of the big one, all segments are merged into one. Otherwise, if `maxSegments` is at least 2 and the count exceeds it, the count rule picks among the small segments only, so the big one is rewritten only by the ratio rule. With `maxSegments` 1 the count rule includes the big one and a merge happens at every seal. A merge into the big segment rewrites about (1 + X) / X vectors per inserted vector, on top of the small-segment merges.
 
@@ -233,5 +255,7 @@ Other controls on the tier: `filterScanBelow(fraction)` (default 0.02; 0 is off)
 | `tiervec.sealMillis`, `tiervec.mergeMillis`, `tiervec.maxSealMillis`, `tiervec.maxMergeMillis` | gauge | time in seals and merges, and the longest one |
 | `tiervec.mergeWriteAmpThousandths`, `tiervec.totalWriteAmpThousandths` | gauge | rows built per add, in thousandths: by merges, and by seals and merges |
 | `tiervec.health` | gauge | 0 OK, 1 DEGRADED, 2 FAILED |
+| `tiervec.segmentsMapped`, `tiervec.segmentsSq8` | gauge | segments whose fp32 vectors are mapped, and segments with SQ8 codes |
+| `tiervec.segmentRowLimit`, `tiervec.tailLimit` | gauge | the most rows of a segment that a build which starts now may have, and the seal threshold in effect |
 
-`health()` is DEGRADED after a seal or a merge has failed three times in a row, until one of that kind works, and FAILED when the worker has ended while the tier is open.
+`health()` is DEGRADED after a seal, a merge, or a change of layout has failed three times in a row, until one of that kind works, and FAILED when the worker has ended while the tier is open.

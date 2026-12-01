@@ -38,9 +38,10 @@ public interface HostEnv {
     /**
      * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters: the graph being built
      * and its sealed copy, one block of 1,024 graph slots, and for a rebuild the vectors that it reads. The live peaks measured in results/13
-     * stayed at or below it. A {@code MAPPED} tier with a directory counts a sealed copy without fp32 vectors, one segment under construction,
-     * the heap part of the segments finished before it, and for a rebuild the input of one segment (its first permit does not count the
-     * segments that follow); the live peaks of that layout are not measured. The collector needs free heap above the live bytes: under G1 a host leaves about 1.75 times the estimate free
+     * stayed at or below it. A build that writes segment files counts a sealed copy without fp32 vectors, one segment under construction, and
+     * the heap part of the segments finished before it; such a rebuild counts the input of one segment and asks again, after it closed the
+     * permit, before each later segment. The live peaks of that layout are not measured. A change of the layout of a segment, which builds no
+     * graph, asks for a {@code MERGE} permit with the bytes of the new codes or of the new vector array. The collector needs free heap above the live bytes: under G1 a host leaves about 1.75 times the estimate free
      * (issue 13).
      *
      * @param kind what is to be built
@@ -51,10 +52,12 @@ public interface HostEnv {
     Permit acquireBuild(BuildKind kind, long estimatedPeakBytes);
 
     /**
-     * The resident bytes that this index should stay below, read at each decision. A merge is deferred while {@code bytesHeld()} plus its
+     * The resident bytes that this index should stay below, read at each decision. It is the one setting that a host needs: under
+     * {@link TieredIndex.VectorStorage#AUTO} the tier picks its layout and its segment size from it (see {@link TieredIndex}, "Memory budget").
+     * It counts for this index alone; the tier also counts what the other tiers of the process leave of the maximum heap. A merge is deferred while {@code bytesHeld()} plus its
      * estimate is above it, a seal beside a running merge starts only when {@code bytesHeld()} plus both estimates fit, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. Without
      * {@code maxSegmentRows} it also sets the size limit of a segment (see {@link TieredIndex}, "Segment size"). It cannot shrink what
-     * the vectors themselves need.
+     * the rows themselves need in the smallest layout: under {@code AUTO} a rebuild or a merge that cannot fit is refused.
      *
      * @return the budget in bytes; {@link Long#MAX_VALUE} (the default) means none
      */

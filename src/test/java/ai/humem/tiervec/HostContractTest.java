@@ -85,7 +85,7 @@ class HostContractTest {
 
     @Test
     void everyWithMethodKeepsTheOtherComponents() {
-        assertEquals(TieredIndex.VectorStorage.HEAP, TieredIndex.Config.defaults().vectorStorage());
+        assertEquals(TieredIndex.VectorStorage.AUTO, TieredIndex.Config.defaults().vectorStorage());
         assertEquals(TieredIndex.VectorStorage.HEAP, quiet().vectorStorage(), "a constructor without the component means HEAP");
         TieredIndex.Config c = unusual(); // every component differs from the default, so a method that drops one shows
         assertEquals(c, c.withTail(c.tailLimit(), c.smallLimit()).withMaxSegments(c.maxSegments()).withTailQuant(c.tailQuant()));

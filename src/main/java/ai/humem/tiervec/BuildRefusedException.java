@@ -1,10 +1,10 @@
 package ai.humem.tiervec;
 
 /**
- * The host refused a build that a call had to run on its own thread, so the call did nothing. A build that the library runs in the
- * background does not throw it: it is deferred and asked for again. This version never refuses a build, because it takes no build permit
- * from the host yet (<a href="https://github.com/humemai/tiervec/issues/13">issue 13</a>); the class is here so that a host can name the
- * whole exception family.
+ * A build that a call had to run on its own thread was refused, so the call did nothing: the host gave no permit
+ * ({@link HostEnv#acquireBuild}), or, under {@link TieredIndex.VectorStorage#AUTO}, the memory budget is too small even for the smallest
+ * layout, and then the message names the bytes that are needed. A build that the library runs in the background does not throw it: it is
+ * deferred and asked for again.
  */
 public final class BuildRefusedException extends TiervecException {
     private static final long serialVersionUID = 1L;

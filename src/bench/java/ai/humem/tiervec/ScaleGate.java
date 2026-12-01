@@ -645,6 +645,10 @@ public final class ScaleGate {
             double settledS = (System.nanoTime() - t0) / 1e9;
             say(f("LOADED rows=%d addSeconds=%.1f settledSeconds=%.1f %s", n, addS, settledS, Bench.stats(t.stats())));
             gate("ingest", "settleHours", settledS / 3600, "<=", g("ingest.maxHours"));
+            Map<String, Long> metrics = t.metrics();
+            say("LAYOUT segments=" + metrics.get("tiervec.segments") + " segmentsMapped=" + metrics.get("tiervec.segmentsMapped")
+                    + " segmentsSq8=" + metrics.get("tiervec.segmentsSq8") + " segmentRowLimit=" + metrics.get("tiervec.segmentRowLimit")
+                    + " tailLimit=" + metrics.get("tiervec.tailLimit"));
             if (gates.containsKey(HELD + dim)) {
                 double expected = g(HELD + dim) * 1e9 * n / g("memory.heldRows");
                 say("HELD bytesHeld=" + t.bytesHeld() + " expectedBytes=" + num(expected));

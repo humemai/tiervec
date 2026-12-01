@@ -635,6 +635,7 @@ public final class GraphIndex implements VecIndex {
                 if (st == DELETED || st == REMOVED) { setBit(dead, o); if (nd == deadList.length) deadList = Arrays.copyOf(deadList, nd * 2); deadList[nd++] = o; }
             }
             if (nd == 0) { repairOrphans(s, hi); return 0; }
+            if (researchPatchRepair == 1) researchOrder = new int[hi][][]; // #318, S31: the order of each deleted row, filled on first use
             // 1. repair every live node that points at a tombstone
             for (int o = 0; o < hi; o++) {
                 Chunk c = chunk(o); int off = o & MASK;
@@ -642,6 +643,7 @@ public final class GraphIndex implements VecIndex {
                 int levels = levelOf(o);
                 for (int l = 0; l <= levels; l++) repairNode(s, o, c, off, l, dead);
             }
+            researchOrder = null;
             // 2. new entry before any tombstone becomes unusable
             Entry e = entry;
             if (e != null && bit(dead, e.node)) {
@@ -693,6 +695,82 @@ public final class GraphIndex implements VecIndex {
         return best < 0 ? null : new Entry(best, bl);
     }
 
+    /**
+     * Research of issue #318 (screen S31), not for the library. 1: the repair below keeps the live entries of a list that holds a deleted
+     * entry, in their order, and replaces each deleted entry v by at most one row, the first live entry of v in ascending distance from v that
+     * is not the row itself and not already in its list; with none, the slot is dropped. No select, no alpha, no fill, no reverse link. The
+     * order of a deleted row is computed once per consolidate() (one distance per live entry of its list). 2 (diagnostic): the same, but the
+     * replacement is the live entry of v nearest to the row. 0: today's repair. TieredIndex sets it on the graph of an INSERT merge only.
+     * The counters are of layer 0 and count with the switch at any value (consolidate() is single-threaded): lists the repair rewrote, their
+     * entries before it (deleted ones included), the deleted entries, the candidates of today's repair (live entries and the live entries of
+     * the deleted ones, distinct, without the row), and the entries kept; with the switch on, also the deleted entries replaced and dropped.
+     */
+    int researchPatchRepair;
+    long researchRepairLists, researchRepairBefore, researchRepairDead, researchRepairCandidates, researchRepairKept, researchRepairReplaced,
+            researchRepairDropped;
+    private int[][][] researchOrder;
+
+    /** #318, S31: the live entries of the deleted row v on layer, ascending by distance from v; computed on first use, then kept */
+    private int[] researchOrderOf(int v, int layer, long[] dead) {
+        int[][] byLayer = researchOrder[v];
+        if (byLayer == null || byLayer.length <= layer) researchOrder[v] = byLayer = byLayer == null ? new int[layer + 1][] : Arrays.copyOf(byLayer, layer + 1);
+        if (byLayer[layer] != null) return byLayer[layer];
+        int[] lv = list(chunk(v), v & MASK, layer);
+        int[] ids = new int[lv.length]; float[] ds = new float[lv.length]; int n = 0;
+        for (int w : lv) {
+            if (bit(dead, w) || stateOf(w) != LIVE) continue;
+            float d = distNodes(v, w);
+            int j = n++;
+            while (j > 0 && ds[j - 1] > d) { ds[j] = ds[j - 1]; ids[j] = ids[j - 1]; j--; }
+            ds[j] = d; ids[j] = w;
+        }
+        return byLayer[layer] = Arrays.copyOf(ids, n);
+    }
+
+    /** #318, S31: the patch repair of the list cur of x on layer (researchPatchRepair 1 or 2); the caller holds the stripe of x */
+    private void researchPatch(Scratch s, int x, Chunk cx, int ox, int layer, int[] cur, long[] dead) {
+        if (layer == 0) {
+            // the candidates of today's repair, counted only (no distance), so the REPAIR line means the same in every arm
+            s.newGen(); s.visit(x);
+            int n = 0;
+            for (int v : cur) {
+                if (!bit(dead, v)) { if (s.visit(v)) n++; continue; }
+                for (int w : list(chunk(v), v & MASK, layer)) if (!bit(dead, w) && stateOf(w) == LIVE && s.visit(w)) n++;
+            }
+            researchRepairCandidates += n;
+        }
+        s.newGen(); s.visit(x);
+        for (int v : cur) if (!bit(dead, v)) s.visit(v); // the live entries stay: a replacement is none of them
+        int[] nu = new int[cur.length];
+        int m = 0, deadN = 0, replaced = 0;
+        for (int v : cur) {
+            if (!bit(dead, v)) { nu[m++] = v; continue; }
+            deadN++;
+            int pick = -1;
+            if (researchPatchRepair == 1) {
+                for (int w : researchOrderOf(v, layer, dead)) if (s.visit(w)) { pick = w; break; }
+            } else {
+                float best = Float.POSITIVE_INFINITY;
+                for (int w : list(chunk(v), v & MASK, layer)) {
+                    if (bit(dead, w) || stateOf(w) != LIVE || w < s.stamp.length && s.stamp[w] == s.gen) continue;
+                    float d = distNodes(x, w);
+                    if (d < best) { best = d; pick = w; }
+                }
+                if (pick >= 0) s.visit(pick);
+            }
+            if (pick >= 0) { nu[m++] = pick; replaced++; }
+        }
+        if (layer == 0) {
+            researchRepairLists++;
+            researchRepairBefore += cur.length;
+            researchRepairDead += deadN;
+            researchRepairKept += m;
+            researchRepairReplaced += replaced;
+            researchRepairDropped += deadN - replaced;
+        }
+        setList(cx, ox, layer, cur, Arrays.copyOf(nu, m));
+    }
+
     private void repairNode(Scratch s, int x, Chunk cx, int ox, int layer, long[] dead) {
         int maxDeg = layer == 0 ? maxDeg0 : M;
         synchronized (stripe(x)) {
@@ -702,6 +780,7 @@ public final class GraphIndex implements VecIndex {
             boolean has = false;
             for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) { has = true; break; }
             if (!has) return;
+            if (researchPatchRepair != 0) { researchPatch(s, x, cx, ox, layer, cur, dead); return; } // #318, S31
             s.newGen(); s.visit(x);
             int n = 0; int cap = 0;
             for (int v : cur) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
@@ -726,6 +805,13 @@ public final class GraphIndex implements VecIndex {
             int m;
             if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
+            if (layer == 0) { // #318, S31: the counters of S29 for today's repair
+                researchRepairLists++;
+                researchRepairBefore += cur.length;
+                for (int v : cur) if (bit(dead, v)) researchRepairDead++;
+                researchRepairCandidates += n;
+                researchRepairKept += m;
+            }
             setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
         }
     }

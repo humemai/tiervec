@@ -136,7 +136,8 @@ public final class CompactorMerges {
                     throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
                 o.put(args[i].substring(2), args[i + 1]);
             }
-            if (!ARMS.contains(o.get("arm"))) throw new IllegalArgumentException("--arm is one of " + ARMS);
+            if (!ARMS.contains(o.get("arm")) && !o.get("arm").equals("tier-insert-patch") && !o.get("arm").equals("tier-insert-patch-near"))
+                throw new IllegalArgumentException("--arm is one of " + ARMS);
             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
             double churn = Double.parseDouble(o.get("churn-pct"));
             if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
@@ -285,10 +286,20 @@ public final class CompactorMerges {
         TieredIndex tier;
 
         TierArm(Run run, TieredIndex.MergeMode mode) {
+            this(run, mode, 0);
+        }
+
+        /** patch: the research switch of #318 (screen S31) on the research branch; 1 the patch repair, 2 its diagnostic variant (nearest to the row) */
+        TierArm(Run run, TieredIndex.MergeMode mode, int patch) {
             this.run = run;
             this.mode = mode;
             this.dir = run.work.resolve("tier");
+            this.patch = patch;
+            TieredIndex.researchPatchRepair = patch;
         }
+
+        final int patch;
+        int merges;
 
         @Override public void build(int[] ids) throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
@@ -317,10 +328,18 @@ public final class CompactorMerges {
 
         @Override public long[] merge(int[] live, int liveCount) {
             TieredIndex.Stats s0 = tier.stats();
+            long[] r0 = new long[8];
+            for (int i = 0; i < 8; i++) r0[i] = TieredIndex.researchRepair.get(i);
             tier.mergeNow();
             TieredIndex.Stats s1 = tier.stats();
             if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
                 throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
+            long[] r = new long[8];
+            for (int i = 0; i < 8; i++) r[i] = TieredIndex.researchRepair.get(i) - r0[i];
+            // #318, S31: what the repair of the tombstones did on layer 0 in this merge (all 0 when the merge rebuilt), the fields of S29 and the
+            // deleted entries replaced and the slots dropped (0 without the switch)
+            run.out.line(Bench.f("REPAIR g=%d lists=%d before=%d dead=%d candidates=%d kept=%d orphans=%d replaced=%d dropped=%d", ++merges,
+                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]));
             return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
         }
 
@@ -374,8 +393,25 @@ public final class CompactorMerges {
             return new int[][] {in, lv};
         }
 
+        /** #318, S31: the layer-0 edges of the one sealed segment, and how many of them have the reverse edge too: {edges, reciprocal} */
+        long[] reciprocal() {
+            Object[] segs = (Object[]) read(read(tier, "view"), "segs");
+            if (segs.length != 1) throw new IllegalStateException("reverse edges need one segment, the tier has " + segs.length);
+            SealedGraph g = (SealedGraph) read(segs[0], "g");
+            long edges = 0, both = 0;
+            for (int r = 0; r < g.n; r++) {
+                for (int e = g.off0[r]; e < g.off0[r + 1]; e++) {
+                    int t = g.edges0[e];
+                    edges++;
+                    for (int f = g.off0[t]; f < g.off0[t + 1]; f++) if (g.edges0[f] == r) { both++; break; }
+                }
+            }
+            return new long[] {edges, both};
+        }
+
         @Override public String about() {
-            return "library=tiervec mode=" + mode;
+            return "library=tiervec mode=" + mode + (patch == 1 ? " patchRepair=true (research switch of #318, screen S31, not in the library)"
+                    : patch == 2 ? " patchRepair=near (diagnostic variant of the research switch of #318, screen S31, not in the library)" : "");
         }
 
         @Override public void close() {
@@ -747,6 +783,8 @@ public final class CompactorMerges {
             return switch (o.get("arm")) {
                 case "tier-rebuild" -> new TierArm(this, TieredIndex.MergeMode.REBUILD);
                 case "tier-insert" -> new TierArm(this, TieredIndex.MergeMode.INSERT);
+                case "tier-insert-patch" -> new TierArm(this, TieredIndex.MergeMode.INSERT, 1);
+                case "tier-insert-patch-near" -> new TierArm(this, TieredIndex.MergeMode.INSERT, 2);
                 case "jv-compact" -> new CompactArm(this, false);
                 case "jv777-compact" -> new CompactArm(this, true);
                 default -> new RebuildArm(this);
@@ -964,6 +1002,9 @@ public final class CompactorMerges {
                     out.line(Bench.f("SELFHIST g=%d from=%d ", g, f) + histText(selfHist[f]));
                 }
                 for (String line : lostRows) out.line(line);
+                // #318, S31: layer-0 edges of the one segment, and those whose reverse edge exists
+                long[] rc = ((TierArm) arm).reciprocal();
+                out.line(Bench.f("RECIP g=%d edges=%d reciprocal=%d", g, rc[0], rc[1]));
             }
             more.append(Bench.f(" selfQueries=%d selfLost=%d selfTies=%d", selfQ, lost, ties));
             long[] shape = arm.shape();

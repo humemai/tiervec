@@ -1,0 +1,1 @@
+{"round": 16, "fam": "j25", "wl": "search", "runs": ["r16.j25.search.s1.A", "r16.j25.search.s1.B", "r16.j25.search.s1.Z", "r16.j25.search.s2.B", "r16.j25.search.s2.Z", "r16.j25.search.s2.A"], "gate_temp_c": 60, "gate_wait_s": 0.0}

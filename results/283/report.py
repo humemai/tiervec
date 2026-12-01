@@ -21,12 +21,15 @@ def kv(line):
 
 
 def load(path):
-    gens, indeg, selfhist, lost, repair = {}, {}, {}, [], {}
+    gens, indeg, selfhist, lost, repair, recip = {}, {}, {}, [], {}, {}
     status = None
     for line in path.read_text().splitlines():
         if line.startswith("REPAIR "):
             d = {k: int(v) for k, v in kv(line).items()}
             repair[d["g"]] = d
+        elif line.startswith("RECIP "):
+            d = {k: int(v) for k, v in kv(line).items()}
+            recip[d["g"]] = d
         elif line.startswith("GEN "):
             d = kv(line)
             gens[int(d["g"])] = d
@@ -38,7 +41,7 @@ def load(path):
             lost.append({k: int(v) for k, v in kv(line).items()})
         elif line.startswith("SUMMARY "):
             status = kv(line)["status"]
-    return {"gens": gens, "indeg": indeg, "selfhist": selfhist, "lost": lost, "repair": repair, "status": status, "name": path.name}
+    return {"gens": gens, "indeg": indeg, "selfhist": selfhist, "lost": lost, "repair": repair, "recip": recip, "status": status, "name": path.name}
 
 
 def bucket(d):
@@ -170,13 +173,22 @@ def shape_report(title, paths):
             continue
         print(f"\nRepair of the tombstones on layer 0, per merge (S29 counters): {name}")
         tg = any("target" in r for r in run["repair"].values())
+        rp = any("replaced" in r for r in run["repair"].values())  # the fields replaced= and dropped= came with S31
         print("g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList"
-              + ("  target     targetPerList" if tg else ""))
+              + ("  target     targetPerList" if tg else "") + ("  replaced   dropped" if rp else ""))
         for g, r in sorted(run["repair"].items()):
             n = r["lists"]
             print(f"{g:<3} {n:<10} {r['before']:<10} {r['dead']:<10} {r['candidates']:<11} {r['kept']:<10} {r['orphans']:<8} "
                   f"{(r['before'] - r['dead']) / n if n else 0:<18.2f} {r['candidates'] / n if n else 0:<18.2f} {r['kept'] / n if n else 0:<12.2f}"
-                  .rstrip() + (f"  {r.get('target', 0):<10} {r.get('target', 0) / n if n else 0:.2f}" if tg else ""))
+                  .rstrip() + (f"  {r.get('target', 0):<10} {r.get('target', 0) / n if n else 0:.2f}" if tg else "")
+                  + (f"  {r.get('replaced', 0):<10} {r.get('dropped', 0)}" if rp else ""))
+    for name, run in runs.items():
+        if not run["recip"]:
+            continue
+        print(f"\nLayer-0 edges whose reverse edge exists, per checkpoint (S31 counter): {name}")
+        print("g   edges       reciprocal  share")
+        for g, r in sorted(run["recip"].items()):
+            print(f"{g:<3} {r['edges']:<11} {r['reciprocal']:<11} {r['reciprocal'] / r['edges'] if r['edges'] else 0:.4f}")
     print()
 
 
@@ -409,8 +421,307 @@ def s30_markdown(root):
     return screen_markdown(root, "S30", S30_RUNS, S30_ARMS, "insert-keep", "S29", s29_ref)
 
 
+# Screen S31 of #318 (rule: https://github.com/humemai/tiervec/issues/318#issuecomment-7301140156): the patch repair of an INSERT merge keeps the
+# live entries of each list and replaces each deleted entry v by at most one row, the first live entry of v by distance from v; the arm
+# insert-patch-near picks the live entry of v nearest to the row instead and is reported, not judged. Bar 2 is judged against REBUILD minus 0.005
+# (https://github.com/humemai/tiervec/issues/318#issuecomment-7301038549); the controls are compared with those of S29 and S30.
+S31_RUNS = {"synthetic-1m": ("46581050812", "cm-synthetic-1000000"), "dbpedia-100k": ("46578747271", "cm-dbpedia-100000")}
+S31_ARMS = [("rebuild", "`REBUILD`"), ("insert", "`INSERT`"), ("insert-patch", "`INSERT`, patch repair"),
+            ("insert-patch-near", "`INSERT`, patch repair, nearest to the row")]
+S31_CAND, S31_NEAR = "insert-patch", "insert-patch-near"
+BANDS = [(0, 4), (5, 8), (9, 16), (17, 24), (25, 32), (33, 10**9)]  # the in-degree bands of table 2 of #318
+HIGH = range(2, 6)  # the bands from 9 in-links up, where #318 predicts older rows lost at most 1.3 times as often as under REBUILD
+EFS = (("recall", 10), ("recallEf20", 20), ("recallEf100", 100))
+
+
+def band(d):
+    for i, (lo, hi) in enumerate(BANDS):
+        if lo <= d <= hi:
+            return i
+    raise ValueError(d)
+
+
+def band_label(i):
+    lo, hi = BANDS[i]
+    return f"{lo} to {hi}" if hi < 10**9 else f"{lo} or more"
+
+
+def age_rates(run):
+    """the self searches of checkpoints 6 to 10 per in-degree band, for the rows the last merge added (new, age 0) and the older rows:
+    {"new" or "old": (sampled per band, lost per band)}; age is the checkpoint minus the generation that added the row"""
+    out = {k: ([0] * len(BANDS), [0] * len(BANDS)) for k in ("new", "old")}
+    for (g, f), h in run["selfhist"].items():
+        if g in LATE:
+            for d, n in enumerate(h):
+                out["new" if f == g else "old"][0][band(d)] += n
+    for r in run["lost"]:
+        if r["g"] in LATE:
+            out["new" if r["from"] == r["g"] else "old"][1][band(r["indeg"])] += 1
+    return out
+
+
+def new_mean_in(run):
+    """the mean layer-0 in-degree of the rows the last merge added, pooled over checkpoints 6 to 10"""
+    h = None
+    for (g, f), x in run["indeg"].items():
+        if g in LATE and f == g:
+            h = x[:] if h is None else [a + b for a, b in zip(h, x)]
+    return mean(h or [])
+
+
+def late_recall(run, key):
+    return sum(float(run["gens"][g][key]) for g in LATE) / len(LATE)
+
+
+def complete(run):
+    return run is not None and all(g in run["gens"] for g in range(11))
+
+
+def clean(run):
+    return (run is not None and run["status"] == "OK" and len(run["gens"]) == 11
+            and all(int(d["unreached"]) == 0 and int(d["bad"]) == 0 for d in run["gens"].values()))
+
+
+def s31_bars(runs):
+    """the five bars of S31 for the arm insert-patch against the controls of the same dispatch: [(text, holds)]; bar 5 reads every file"""
+    run, ins, reb = runs.get(S31_CAND), runs.get("insert"), runs.get("rebuild")
+    if not all(complete(r) for r in (run, ins, reb)):
+        return [("not run", False)] * 5
+    mv, mi, mr = (late_lost(r) / len(LATE) for r in (run, ins, reb))
+    bound = mr + 0.5 * (mi - mr)
+    diffs = [late_recall(run, k) - late_recall(reb, k) for k, _ in EFS]
+    wv = sum(int(run["gens"][g]["mergeFull"]) for g in run["gens"] if g > 0)
+    wi = sum(int(ins["gens"][g]["mergeFull"]) for g in ins["gens"] if g > 0)
+    sv = sum(float(run["gens"][g]["searchFullPerQuery"]) for g in LATE) / len(LATE)
+    si = sum(float(ins["gens"][g]["searchFullPerQuery"]) for g in LATE) / len(LATE)
+    files = [runs.get(a) for a, _ in S31_ARMS]
+    ok = all(clean(r) for r in files)
+    bad = sum(int(d["bad"]) for r in files if r for d in r["gens"].values())
+    unreached = max(int(d["unreached"]) for r in files if r for d in r["gens"].values())
+    nok = sum(clean(r) for r in files)
+    return [(f"{mv:.1f} (bound {bound:.1f})", mv <= bound),
+            (" / ".join(f"{d:+.4f}" for d in diffs), all(d >= -0.005 for d in diffs)),
+            (f"{wv / wi:.3f}", wv <= 1.25 * wi),
+            (f"{sv / si:.3f}", sv <= 1.1 * si),
+            (f"{nok} of {len(files)} files `status=OK`, unreached {unreached}, bad {bad}", ok)]
+
+
+def s31_markdown(root):
+    """the S31 tables of README.md and docs/SCREEN-IDEAS.md, and the figures their text quotes as {{name}}"""
+    tag, key = "S31", "s31"
+    head = ("| Shape | Merge | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | "
+            "Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |")
+    t1 = [head, "|---|---|---|---|---|---|---|---|---|---|"]
+    tb = ["| Shape | 1. Mean lost, 6 to 10 (at most the bound) | 2. Mean recall@10, 6 to 10, minus `REBUILD` at `ef` 10 / 20 / 100 (at least -0.005) | "
+          "3. Merge work, times `INSERT` (at most 1.25) | 4. Distances per search, times `INSERT` (at most 1.1) | 5. Files | Verdict |",
+          "|---|---|---|---|---|---|---|"]
+    tr = ["| Shape | Merge | Lists rewritten, 10 merges | Live entries before, per list | Deleted entries, per list | Candidates per list | "
+          "Entries kept per list | Deleted entries replaced | Slots dropped | Rows the orphan pass linked |", "|---|---|---|---|---|---|---|---|---|---|"]
+    td = ["| Shape | Merge | " + " | ".join(str(g) for g in range(11)) + " |", "|---|---|" + "---|" * 11]
+    tq = ["| Shape | Merge | " + " | ".join(str(g) for g in range(11)) + " |", "|---|---|" + "---|" * 11]
+    tp = [head.replace("| Shape | Merge |", "| Shape | Merge | Run |"), "|---|---|---|---|---|---|---|---|---|---|---|"]
+    tpred = ["| Shape | Merge | Mean degree at 10, minus `REBUILD` (within 2.0) | Older rows, lost rate / `REBUILD`, in-degree "
+             + ", ".join(band_label(i) for i in HIGH) + " (at most 1.3 each) | Mean in-degree of the rows of the last merge, minus `REBUILD` (within 1.0) | "
+             "Merge work, times `INSERT` (0.3 to 0.6) | Distances per search, times `INSERT` (below 1) and `REBUILD` (at most 1.05) |",
+             "|---|---|---|---|---|---|---|"]
+    tage = ["| Shape | Rows | In-degree | " + " | ".join(lab for _, lab in S31_ARMS) + " |", "|---|---|---|" + "---|" * len(S31_ARMS)]
+    vals = {}
+    passed_all = True
+    files_ok, files_n, files_bad = True, 0, []
+    shape_runs = {}
+    for folder, lab in SHAPES:
+        paths = screen_paths(root, folder, S31_RUNS, S31_ARMS)
+        runs = {a: load(p) for a, p in paths.items()}
+        shape_runs[folder] = runs
+        for a, _ in S31_ARMS:
+            r = runs.get(a)
+            files_n += r is not None
+            if not clean(r):
+                files_ok = False
+                files_bad.append(f"{lab} {a}")
+        for a, alab in S31_ARMS:
+            r = runs.get(a)
+            if r is None:
+                t1.append(f"| {lab} | {alab} | not run | - | - | - | - | - | - | - |")
+                td.append(f"| {lab} | {alab} | " + " | ".join("-" for _ in range(11)) + " |")
+                tq.append(f"| {lab} | {alab} | " + " | ".join("-" for _ in range(11)) + " |")
+                continue
+            f = arm_figures(r)
+            t1.append(figures_row(lab, alab, f))
+            vals[f"{key}.{folder}.{a}.deg10"] = f["deg10"]
+            if f["latemean"] is not None:
+                vals[f"{key}.{folder}.{a}.latemean"] = f["latemean"]
+                for k, e in EFS:
+                    vals[f"{key}.{folder}.{a}.recall{e}"] = late_recall(r, k)
+            gs = r["gens"]
+            td.append(f"| {lab} | {alab} | " + " | ".join(f"{mean(merged_hist(r['indeg'], g)):.2f}" if g in gs else "-" for g in range(11)) + " |")
+            rc = r["recip"]
+            tq.append(f"| {lab} | {alab} | " + " | ".join(f"{rc[g]['reciprocal'] / rc[g]['edges']:.3f}" if g in rc and rc[g]["edges"] else "-"
+                                                        for g in range(11)) + " |")
+            if 10 in rc and rc[10]["edges"]:
+                vals[f"{key}.{folder}.{a}.recip10"] = rc[10]["reciprocal"] / rc[10]["edges"]
+            if 0 in rc and rc[0]["edges"]:
+                vals[f"{key}.{folder}.{a}.recip0"] = rc[0]["reciprocal"] / rc[0]["edges"]
+        bars = s31_bars(runs)
+        verdict = all(h for _, h in bars)
+        passed_all &= verdict
+        for i, (t, h) in enumerate(bars):
+            vals[f"{key}.{folder}.bar{i + 1}"] = "holds" if h else "not run" if t == "not run" else "missed"
+        tb.append(f"| {lab} | " + " | ".join(t + ("" if h else " (fails)") if t != "not run" else "not run" for t, h in bars)
+                  + f" | {'passed' if verdict else 'not passed'} |")
+        for a, alab in S31_ARMS[1:]:
+            rep = runs[a]["repair"] if a in runs else {}
+            n = sum(r["lists"] for r in rep.values())
+            if not n:
+                tr.append(f"| {lab} | {alab} | - | - | - | - | - | - | - | - |")
+                continue
+            live = sum(r["before"] - r["dead"] for r in rep.values())
+            dead = sum(r["dead"] for r in rep.values())
+            cand_n = sum(r["candidates"] for r in rep.values())
+            kept = sum(r["kept"] for r in rep.values())
+            orph = sum(r["orphans"] for r in rep.values())
+            repl = sum(r.get("replaced", 0) for r in rep.values())
+            drop = sum(r.get("dropped", 0) for r in rep.values())
+            patch = a != "insert"
+            tr.append(f"| {lab} | {alab} | {n:,} | {live / n:.2f} | {dead / n:.2f} | {cand_n / n:.2f} | {kept / n:.2f} | "
+                      + (f"{repl:,} ({repl / dead:.4f}) | {drop:,} ({drop / dead:.4f}) |" if patch else "- | - |") + f" {orph:,} |")
+            vals[f"{key}.{folder}.{a}.keptPerList"] = kept / n
+            vals[f"{key}.{folder}.{a}.livePerList"] = live / n
+            vals[f"{key}.{folder}.{a}.listShare"] = n / sum(int(runs[a]["gens"][g]["live"]) for g in rep)
+            if patch:
+                vals[f"{key}.{folder}.{a}.replacedShare"] = repl / dead
+                vals[f"{key}.{folder}.{a}.droppedShare"] = drop / dead
+        reb, ins = runs.get("rebuild"), runs.get("insert")
+        rates = {a: age_rates(runs[a]) for a in runs}
+        for kind, klab in (("new", "of the last merge"), ("old", "older")):
+            for i in range(len(BANDS)):
+                cells = []
+                for a, _ in S31_ARMS:
+                    if a not in rates:
+                        cells.append("not run")
+                        continue
+                    s, x = rates[a][kind][0][i], rates[a][kind][1][i]
+                    cells.append(f"{x / s:.4f} ({x}/{s:,})" if s else "none sampled")
+                tage.append(f"| {lab} | {klab} | {band_label(i)} | " + " | ".join(cells) + " |")
+        for a, alab in S31_ARMS[2:]:
+            r = runs.get(a)
+            if not (complete(r) and complete(reb) and complete(ins)):
+                tpred.append(f"| {lab} | {alab} | not run | - | - | - | - |")
+                continue
+            fa, fr, fi = arm_figures(r), arm_figures(reb), arm_figures(ins)
+            ddeg = fa["deg10"] - fr["deg10"]
+            ratios = []
+            for i in HIGH:
+                sa, xa = rates[a]["old"][0][i], rates[a]["old"][1][i]
+                sr, xr = rates["rebuild"]["old"][0][i], rates["rebuild"]["old"][1][i]
+                ratios.append((xa / sa) / (xr / sr) if sa and sr and xr else float("nan"))
+            dnew = new_mean_in(r) - new_mean_in(reb)
+            wratio = fa["work"] / fi["work"]
+            sri, srr = fa["search"] / fi["search"], fa["search"] / fr["search"]
+            vals[f"{key}.{folder}.{a}.degDiff"] = ddeg
+            vals[f"{key}.{folder}.{a}.newInDiff"] = dnew
+            vals[f"{key}.{folder}.{a}.workRatio"] = wratio
+            vals[f"{key}.{folder}.{a}.searchInsRatio"] = sri
+            vals[f"{key}.{folder}.{a}.searchRebRatio"] = srr
+            vals[f"{key}.{folder}.{a}.oldRatioMax"] = max(ratios)
+            vals[f"{key}.{folder}.{a}.oldRatioMin"] = min(ratios)
+            vals[f"{key}.{folder}.{a}.newIn"] = new_mean_in(r)
+            vals[f"{key}.{folder}.rebuild.newIn"] = new_mean_in(reb)
+            vals[f"{key}.{folder}.insert.newIn"] = new_mean_in(ins)
+            mark = lambda ok: "" if ok else " (outside)"
+            tpred.append(f"| {lab} | {alab} | {ddeg:+.2f}{mark(abs(ddeg) <= 2.0)} | "
+                         + ", ".join(f"{x:.2f}" for x in ratios) + mark(all(x <= 1.3 for x in ratios)) + " | "
+                         f"{dnew:+.2f}{mark(abs(dnew) <= 1.0)} | {wratio:.3f}{mark(0.3 <= wratio <= 0.6)} | "
+                         f"{sri:.3f} and {srr:.3f}{mark(sri < 1 and srr <= 1.05)} |")
+        if complete(ins) and complete(reb):
+            vals[f"{key}.{folder}.insert.workRatioReb"] = arm_figures(ins)["work"] / arm_figures(reb)["work"]
+        for a, alab in S31_ARMS[:2]:
+            for ref_label, ref_runs, ref_arms in (("S29", S29_RUNS, S29_ARMS), ("S30", S30_RUNS, S30_ARMS)):
+                p = screen_paths(root, folder, ref_runs, ref_arms).get(a)
+                r1 = load(p) if p else None
+                if r1 is None:
+                    continue
+                tp.append(figures_row(lab, alab, arm_figures(r1)).replace(f"| {alab} |", f"| {alab} | {ref_label} |", 1))
+                if a in runs:
+                    f1, f2 = arm_figures(r1), arm_figures(runs[a])
+                    k = f"{key}.port{ref_label}"
+                    vals[f"{k}.workPct"] = max(vals.get(f"{k}.workPct", 0.0), 100 * abs(f2["work"] / f1["work"] - 1))
+                    vals[f"{k}.degDiff"] = max(vals.get(f"{k}.degDiff", 0.0), abs(f2["deg10"] - f1["deg10"]))
+            if a in runs:
+                tp.append(figures_row(lab, alab, arm_figures(runs[a])).replace(f"| {alab} |", f"| {alab} | {tag} |", 1))
+            else:
+                tp.append(f"| {lab} | {alab} | {tag} | not run | - | - | - | - | - | - | - |")
+    # what kills the idea (#318), read from the same figures
+    tk = ["| Condition (#318) | Read | Applies |", "|---|---|---|"]
+    degs = {f: vals.get(f"{key}.{f}.{S31_CAND}.degDiff") for f, _ in SHAPES}
+    bar1 = {f: vals.get(f"{key}.{f}.bar1") for f, _ in SHAPES}
+    have = all(v is not None for v in degs.values())
+    k1 = have and all(abs(v) <= 2.0 for v in degs.values()) and all(b == "missed" for b in bar1.values())
+    k2 = have and any(abs(v) > 2.0 for v in degs.values())
+    nears = {f: (vals.get(f"{key}.{f}.{S31_NEAR}.latemean"), vals.get(f"{key}.{f}.{S31_CAND}.latemean")) for f, _ in SHAPES}
+    have3 = all(n is not None and c is not None for n, c in nears.values())
+    k3 = have3 and all(n <= c for n, c in nears.values())
+    deg_txt = ", ".join(f"{lab} {degs[f]:+.2f}" if degs[f] is not None else f"{lab} not run" for f, lab in SHAPES)
+    tk.append(f"| The degree stays within 2.0 of `REBUILD` and bar 1 is still missed on both shapes | degree at 10 minus `REBUILD`: {deg_txt}; "
+              f"bar 1: " + ", ".join(f"{lab} {bar1[f] or 'not run'}" for f, lab in SHAPES) + f" | {'yes' if k1 else 'no'} |")
+    tk.append(f"| The degree drifts more than 2.0 from `REBUILD` by checkpoint 10 | {deg_txt} | {'yes' if k2 else 'no'} |")
+    tk.append("| `tier-insert-patch-near` does as well as `tier-insert-patch` (its mean lost, 6 to 10, at most that of `tier-insert-patch` on both shapes) | "
+              + ", ".join(f"{lab} {n:.1f} against {c:.1f}" if n is not None and c is not None else f"{lab} not run" for (f, lab), (n, c)
+                          in zip(SHAPES, nears.values())) + f" | {'yes' if k3 else 'no'} |")
+    vals[f"{key}.kill1"] = "yes" if k1 else "no"
+    vals[f"{key}.kill2"] = "yes" if k2 else "no"
+    vals[f"{key}.kill3"] = "yes" if k3 else "no"
+    out = {f"{tag}T1": "\n".join(t1), f"{tag}BARS": "\n".join(tb), f"{tag}REPAIR": "\n".join(tr), f"{tag}PORT": "\n".join(tp),
+           f"{tag}DEG": "\n".join(td), f"{tag}RECIP": "\n".join(tq), f"{tag}PRED": "\n".join(tpred), f"{tag}AGE": "\n".join(tage),
+           f"{tag}KILL": "\n".join(tk), f"{tag}VERDICT": "passed" if passed_all else "not passed", f"{tag}GENRUN": S31_RUNS["synthetic-1m"][0],
+           f"{tag}FILES": (f"Every file ended `status=OK` with 11 checkpoints, with no bad answer and no unreached row at any checkpoint ({files_n} files)."
+                           if files_ok else "Not every file finished clean (a missing file counts): " + ", ".join(files_bad) + ".")}
+    for k, v in vals.items():
+        out[k] = (v if isinstance(v, str) else f"{v:,}" if isinstance(v, int)
+                  else f"{v:+.2f}" if k.endswith(("Diff",)) and ".port" not in k
+                  else f"{v:.4f}" if k.endswith((".degDiff", "Share")) or ".recall" in k
+                  else f"{v:.3f}" if k.endswith(("Ratio", "RatioReb", ".recip10", ".recip0", ".listShare"))
+                  else f"{v:.1f}" if k.endswith(".latemean") else f"{v:.2f}")
+    return out
+
+
 def main():
     root = Path(sys.argv[1])
+    if len(sys.argv) > 3 and sys.argv[2] == "--fill-s31":
+        text = Path(sys.argv[3]).read_text()
+        for k, v in s31_markdown(root).items():
+            text = text.replace("{{" + k + "}}", v)
+        assert "{{" not in text, text[text.index("{{"):][:60]
+        print(text, end="")
+        return
+    if len(sys.argv) > 2 and sys.argv[2] == "--s31":
+        print("# #318, screen S31: the patch repair of an INSERT merge (each deleted entry replaced by at most one row, the live entries kept),")
+        print("# its diagnostic variant (the replacement nearest to the row), against INSERT and REBUILD of the same dispatch")
+        print(f"# made by results/283/report.py results/283 --s31; runs {', '.join(r for r, _ in S31_RUNS.values())} in results/screen/\n")
+        for folder, lab in SHAPES:
+            shape_report(f"{folder} (S31, run {S31_RUNS[folder][0]})", list(screen_paths(root, folder, S31_RUNS, S31_ARMS).values()))
+            runs = {a: load(p) for a, p in screen_paths(root, folder, S31_RUNS, S31_ARMS).items()}
+            print(f"S31 bars, {folder}: insert-patch against INSERT and REBUILD of the same dispatch")
+            for i, (t, h) in enumerate(s31_bars(runs)):
+                print(f"  {i + 1}: {t}: {'holds' if h else 'fails'}")
+            for a in runs:
+                print(f"  {a}: mean recall 6 to 10 at ef 10/20/100: " + " / ".join(f"{late_recall(runs[a], k):.4f}" for k, _ in EFS)
+                      + f"; mean in-degree of the rows of the last merge, 6 to 10: {new_mean_in(runs[a]):.2f}")
+            print(f"\nS31 self searches of checkpoints 6 to 10 by age and in-degree band (lost/sampled), {folder}")
+            for a in runs:
+                ra = age_rates(runs[a])
+                for kind in ("new", "old"):
+                    print(f"  {a} {kind}: " + "; ".join(f"{band_label(i)} {x}/{s}" for i, (s, x) in enumerate(zip(*ra[kind]))))
+            print()
+        md = s31_markdown(root)
+        print("S31 figures quoted in the text")
+        for k in sorted(md):
+            if "." in k:
+                print(f"  {k} = {md[k]}")
+        print()
+        for k in ("S31PRED", "S31KILL"):
+            print(md[k] + "\n")
+        return
     if len(sys.argv) > 3 and sys.argv[2] == "--fill-s29":
         text = Path(sys.argv[3]).read_text()
         for k, v in s29_markdown(root).items():

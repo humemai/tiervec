@@ -206,7 +206,7 @@ public final class FilterRange {
         int per = rows / segments, threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
         // no seal by size or age and no merge: the only seals are the calls below
         TieredIndex.Config cfg = new TieredIndex.Config(rows + 1, 0L, 1000, Math.max(8, segments), 4, 0.3, 0, 4, Quant.NONE,
-                GraphIndex.Params.defaults(), threads);
+                GraphIndex.Params.defaults(), threads).withMaxSegmentRows(Integer.MAX_VALUE); // the number of segments is --segments
         TieredIndex tier;
         if (dir != null && Files.isDirectory(dir)) {
             tier = TieredIndex.open(dir, cfg);

@@ -96,8 +96,10 @@ import java.util.stream.LongStream;
  * swaps it in atomically. A search that still runs on an older view keeps the segments that view names, with their marks.
  *
  * <p>Segment size. A segment keeps its vectors in one array, so it holds at most about 2^31 floats: 2,796,202 rows at 768 dimensions
- * ({@code graph.M} bounds it too, which matters only below 2 * M dimensions). {@code maxSegmentRows} lowers that limit; 0, the default, is
- * the limit itself. No seal, merge, or rebuild builds a larger segment: where its rows do not fit in one, it builds several, in arrival
+ * ({@code graph.M} bounds it too, which matters only below 2 * M dimensions). The limit in rows that the tier builds to needs no setting: it
+ * is the largest segment whose build estimate is at most an eighth of the memory budget, which is the smaller of the maximum heap of the JVM
+ * and {@link HostEnv#memoryBudgetBytes}, but at least 100,000 rows and never more than a segment can hold. It is computed at each decision.
+ * {@code maxSegmentRows} above 0 replaces it. No seal, merge, or rebuild builds a larger segment: where its rows do not fit in one, it builds several, in arrival
  * order, each full but the last, and publishes them in one swap. While the live rows of all segments fit in one segment, the merge rules
  * are as described here. Once they do not, a merge takes only inputs whose live rows fit in one segment; the size-ratio trigger is off;
  * and the count rule counts and takes only the segments that are at most half full, so the segment count can stay above
@@ -239,14 +241,15 @@ public final class TieredIndex implements VecIndex {
      * the live rows of all segments except the largest exceed mergeTriggerRatio times the live rows of the largest, the worker merges ALL segments into one (the small ones go into the big one); otherwise
      * the count rule (maxSegments, mergeFan) applies to the small segments only (the largest is not a candidate) when maxSegments is at least 2, and to all segments when it is 1 (merge at every seal).
      * mergeMode (default REBUILD): how a merge that takes the largest segment builds its result; INSERT does about half the merge work
-     * and leaves a denser graph, see {@link MergeMode}. maxSegmentRows (default 0 = as many rows as a segment can hold at the dimension and
-     * graph.M): the most rows of a segment that a seal, a merge, or a rebuild builds; a larger value than a segment can hold counts as 0. It
-     * is a policy setting and not part of the fingerprint, see "Segment size" in the description of the class.
+     * and leaves a denser graph, see {@link MergeMode}. maxSegmentRows (default 0 = automatic, from the dimension, the graph parameters, and
+     * the memory budget): an optional override of the most rows of a segment that a seal, a merge, or a rebuild builds; a value above what a
+     * segment can hold counts as that. It is a policy setting and not part of the fingerprint, see "Segment size" in the description of the
+     * class.
      */
     public record Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
                          int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,
                          MergeMode mergeMode, VectorStorage vectorStorage, int maxSegmentRows) {
-        /** the 15-component form without maxSegmentRows: it is 0 (a segment holds as many rows as it can) */
+        /** the 15-component form without maxSegmentRows: it is 0 (automatic) */
         public Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
                       int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,
                       MergeMode mergeMode, VectorStorage vectorStorage) {
@@ -337,7 +340,7 @@ public final class TieredIndex implements VecIndex {
             return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, storage, maxSegmentRows);
         }
 
-        /** this configuration with another size limit of a segment in rows, 0 for the largest segment that can be built (see {@link TieredIndex}, "Segment size") */
+        /** this configuration with another size limit of a segment in rows, 0 for the automatic one (see {@link TieredIndex}, "Segment size") */
         public Config withMaxSegmentRows(int rows) {
             return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, rows);
         }
@@ -651,6 +654,7 @@ public final class TieredIndex implements VecIndex {
     private volatile long ageAskedFor = NOW; // hosted only: Tail.firstNs of the tail for which the host's timer was last asked to look again
     private static final long NOW = Long.MIN_VALUE, FIRST_BACKOFF = 50_000_000L, MAX_BACKOFF = 5_000_000_000L;
     private static final int MIN_TAIL = 64; // a memory budget does not shrink the seal threshold below this
+    private static final int LEAST_AUTOMATIC_ROWS = 100_000; // a memory budget does not shrink the automatic segment limit below this
     private final ReentrantLock mu = new ReentrantLock();
     /**
      * One seal, merge, rebuild or checkpoint at a time. Fair: the worker takes it again right after each task while more is due, and
@@ -1041,11 +1045,20 @@ public final class TieredIndex implements VecIndex {
      * peaks measured in results/13 stay at or below it (BuildEstimateTest); G1 needs free heap above it (issue 13). No rows, no build: 0.
      */
     long estimatedBuildBytes(long rows) {
-        if (rows <= 0) return 0L;
-        GraphIndex.Params g = cfg.graph();
-        long vector = 4L * dim + (g.sq8() ? dim + 12L : 0L);
-        long block = (long) GraphIndex.CHUNK * (vector + 20L); // per slot also the id (8), the state (4), the in-degree (4), and the link reference (4)
-        return rows * (2L * (vector + 12L * g.M()) + 200L) + block;
+        return rows <= 0 ? 0L : rows * buildBytesPerRow() + buildBlockBytes();
+    }
+
+    /** the bytes of a vector in a graph: fp32, and with SQ8 the codes and their three numbers */
+    private long graphVectorBytes() {
+        return 4L * dim + (cfg.graph().sq8() ? dim + 12L : 0L);
+    }
+
+    private long buildBytesPerRow() {
+        return 2L * (graphVectorBytes() + 12L * cfg.graph().M()) + 200L;
+    }
+
+    private long buildBlockBytes() {
+        return (long) GraphIndex.CHUNK * (graphVectorBytes() + 20L); // per slot also the id (8), the state (4), the in-degree (4), and the link reference (4)
     }
 
     /** the estimate of a rebuild: {@link #estimatedBuildBytes} plus the vectors that {@code rebuildFrom} reads and holds, 4 * dim bytes per row */
@@ -1067,11 +1080,23 @@ public final class TieredIndex implements VecIndex {
         return (int) Math.min(Integer.MAX_VALUE / 2, (long) cfg.hardTailFactor() * Math.max(effectiveTailLimit(), cfg.smallLimit()));
     }
 
-    /** the most rows of a segment that this tier builds: {@code maxSegmentRows}, and never more than a segment can hold */
+    /**
+     * the most rows of a segment that this tier builds: {@code maxSegmentRows} when it is set, else the automatic limit for the maximum heap
+     * of the JVM or the memory budget of the host, whichever is smaller; never more than a segment can hold
+     */
     int segmentRowCap() {
-        int most = GraphIndex.maxSealedRows(dim, cfg.graph().M());
         int set = cfg.maxSegmentRows();
-        return set == 0 ? most : Math.min(set, most);
+        if (set != 0) return Math.min(set, GraphIndex.maxSealedRows(dim, cfg.graph().M()));
+        return automaticRowCap(Math.min(env.memoryBudgetBytes(), Runtime.getRuntime().maxMemory()));
+    }
+
+    /**
+     * the largest number of rows whose {@link #estimatedBuildBytes} is at most an eighth of {@code budgetBytes}, but at least
+     * {@link #LEAST_AUTOMATIC_ROWS}, and never more than a segment can hold
+     */
+    int automaticRowCap(long budgetBytes) {
+        long rows = Math.max(0L, budgetBytes / 8 - buildBlockBytes()) / buildBytesPerRow();
+        return (int) Math.min(GraphIndex.maxSealedRows(dim, cfg.graph().M()), Math.max(LEAST_AUTOMATIC_ROWS, rows));
     }
 
     /** after a write, outside any lock: wakes the worker when the tail is full, or lets a hosted tier look for work */

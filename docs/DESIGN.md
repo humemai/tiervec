@@ -108,7 +108,15 @@ A segment keeps its fp32 vectors in one `float[]`, so it holds at most about 2^3
 |---|---:|---:|---:|---:|
 | Most rows in one segment | 5,592,405 | 2,796,202 | 2,097,151 | 1,398,101 |
 
-Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound instead. `maxSegmentRows` lowers it; 0, the default, and any value above the bound mean the bound itself. A smaller limit makes the builder of a merge or a rebuild smaller, and gives a search more segments to walk. No study has measured which limit is best.
+Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound instead.
+
+The limit that the tier builds to needs no setting:
+
+1. The memory budget is the smaller of the maximum heap of the JVM and `HostEnv.memoryBudgetBytes()`.
+2. The limit is the largest segment whose build estimate (`estimatedBuildBytes`, from the dimension, `graph.M`, and `graph.sq8`) is at most an eighth of that budget.
+3. It is at least 100,000 rows, and never more than a segment can hold.
+
+`maxSegmentRows` above 0 replaces steps 1 to 3 (a value above what a segment can hold counts as that). With a budget of 48 GiB, default graph parameters and fp32, the automatic limit is 957,087 rows at 768 dimensions. The rule is arithmetic: no study has measured which limit is best, and a smaller limit gives a search more segments to walk. The limit depends on the machine, so the same rows can end in another number of segments on a smaller heap. A heap too small for the build of 100,000 rows can still run out of memory.
 
 - A seal, a merge, or a rebuild whose rows do not fit in one segment builds several, in arrival order, each full but the last, one after the other under one permit, and publishes them in one swap. A search, a checkpoint, and a crash therefore see all of them or none, as with one segment.
 - While the live rows of all segments fit in one segment, the merge rules above and below apply unchanged.
@@ -147,7 +155,7 @@ The paragraph above is the standalone tier. A tier made with a `HostEnv` (`new T
 | Seals and merges | One task at a time on `env.executor()`, submitted after a write when something is due. A seal by age and a retry need `env.schedule`, or a call of `maintain()` from the host's timer. A seal beside a merge runs on a thread of the merge, inside its task. |
 | Parallel part of a build | `buildThreads` ranges, claimed by the calling thread and by helper tasks, so an executor with one thread is enough. |
 | Permits | Every seal, merge, and rebuild asks `env.acquireBuild(kind, estimatedPeakBytes)` first and closes the permit afterwards. A refused background build waits 50 ms, then twice as long each time, up to 5 s. A seal beside a merge asks for its own `SEAL` permit while the tier holds the `MERGE` permit; a host that refuses it makes `add` wait for the merge. `sealNow`, `mergeNow`, and `rebuildFrom` throw `BuildRefusedException`. |
-| Memory budget | A background merge waits while `bytesHeld()` plus its estimate is above `env.memoryBudgetBytes()`. A seal beside a merge starts only when `bytesHeld()` plus the estimates of both builds fit. The seal threshold becomes the smaller of `tailLimit` and about an eighth of the budget in tail rows, at least 64, and the hard tail limit follows. A call of `mergeNow` asks for a permit only. |
+| Memory budget | Without `maxSegmentRows` it sets the [segment size](#segment-size). A background merge waits while `bytesHeld()` plus its estimate is above `env.memoryBudgetBytes()`. A seal beside a merge starts only when `bytesHeld()` plus the estimates of both builds fit. The seal threshold becomes the smaller of `tailLimit` and about an eighth of the budget in tail rows, at least 64, and the hard tail limit follows. A call of `mergeNow` asks for a permit only. |
 | `close` | Waits up to 30 s for a build that runs. A task that has not started does nothing. |
 | Health | FAILED while the executor refuses the tasks. |
 
@@ -182,7 +190,7 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
 | `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 100 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
-| `maxSegmentRows` | 0 | The most rows of a segment that a seal, a merge, or a rebuild builds. 0 means as many as a segment can hold. See [Segment size](#segment-size). |
+| `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
 | `splitBeam` | false | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. |
 | `mergeTriggerRatio` | 0.0 | Size-ratio merge trigger, off at 0. See below. |
 | `vectorStorage` | `HEAP` | Where a segment that `open` reads keeps its fp32 vectors. `HEAP` copies them into the heap. `MAPPED` leaves them in the mapped segment file: less heap, slower fp32 distances as measured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). |

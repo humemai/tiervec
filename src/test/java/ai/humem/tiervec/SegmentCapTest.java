@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -120,9 +121,54 @@ class SegmentCapTest {
         assertEquals((Integer.MAX_VALUE - 8) / 32, GraphIndex.maxSealedRows(4, 16), "below 2 * M dimensions the edges set the limit");
         TieredIndex.Config d = TieredIndex.Config.defaults();
         assertEquals(0, d.maxSegmentRows());
-        assertEquals(2_796_202, track(new TieredIndex(768, Metric.COSINE, d)).segmentRowCap());
+        TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, d));
+        assertEquals(automatic.automaticRowCap(Runtime.getRuntime().maxMemory()), automatic.segmentRowCap(), "no setting: the heap decides");
         assertEquals(2_796_202, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
         assertEquals(1_000_000, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000))).segmentRowCap());
+    }
+
+    @Test
+    void theAutomaticLimitFollowsTheDimensionAndTheMemoryBudget() {
+        long gib = 1L << 30;
+        GraphIndex.Params plain = GraphIndex.Params.defaults(), sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L);
+        for (int dim : new int[] {384, 768, 1536}) {
+            for (GraphIndex.Params p : List.of(plain, sq8)) {
+                TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));
+                long budget = 48 * gib;
+                int cap = t.automaticRowCap(budget);
+                assertTrue(t.estimatedBuildBytes(cap) <= budget / 8, "dim " + dim + ": the build of a full segment takes an eighth at most");
+                assertTrue(t.estimatedBuildBytes(cap + 1L) > budget / 8, "dim " + dim + ": and it is the largest such segment");
+                assertEquals(100_000, t.automaticRowCap(1), "a small budget ends at the floor");
+                assertEquals(GraphIndex.maxSealedRows(dim, p.M()), t.automaticRowCap(Long.MAX_VALUE), "a segment holds no more");
+            }
+        }
+        TieredIndex t = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults()));
+        assertEquals(957_087, t.automaticRowCap(48 * gib));
+    }
+
+    @Test
+    void theBudgetOfAHostSetsTheLimitUnlessItIsOverridden() {
+        long budget = 1L << 20; // far below the heap of the test JVM
+        HostEnv host = new HostEnv() {
+            @Override
+            public Executor executor() {
+                return Runnable::run;
+            }
+
+            @Override
+            public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                return () -> {};
+            }
+
+            @Override
+            public long memoryBudgetBytes() {
+                return budget;
+            }
+        };
+        TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults(), host));
+        assertEquals(100_000, automatic.segmentRowCap());
+        TieredIndex set = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults().withMaxSegmentRows(250_000), host));
+        assertEquals(250_000, set.segmentRowCap(), "the setting replaces the automatic limit, above it too");
     }
 
     @Test

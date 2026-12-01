@@ -227,6 +227,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `mergeMode` (exists) | Merged | `REBUILD` | No | 4, 5 |
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
 | `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 8, 4, 0.0, 0.3, 50000 | No | 9 |
+| `maxSegmentRows` (exists since [#322](https://github.com/humemai/tiervec/issues/322), [Segment size](DESIGN.md#segment-size)) | Sealed and merged | 0 (automatic: from the dimension and the memory budget) | No | 9 |
 | `vectorStorage` (exists; new value `MAPPED_WRITTEN`) | Reopened | `HEAP` | No | 7 |
 | `filter.scanBelow` (new key for the method) | Filtered | 0.02 with walk first, the method's default today | No, search time | 1 |
 

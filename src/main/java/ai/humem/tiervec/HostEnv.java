@@ -50,7 +50,8 @@ public interface HostEnv {
 
     /**
      * The resident bytes that this index should stay below, read at each decision. A merge is deferred while {@code bytesHeld()} plus its
-     * estimate is above it, a seal beside a running merge starts only when {@code bytesHeld()} plus both estimates fit, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. It cannot shrink what
+     * estimate is above it, a seal beside a running merge starts only when {@code bytesHeld()} plus both estimates fit, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. Without
+     * {@code maxSegmentRows} it also sets the size limit of a segment (see {@link TieredIndex}, "Segment size"). It cannot shrink what
      * the vectors themselves need.
      *
      * @return the budget in bytes; {@link Long#MAX_VALUE} (the default) means none

@@ -763,8 +763,24 @@ public final class GraphIndex implements VecIndex {
 
     // ---------------------------------------------------------------- seal, memory
 
-    /** Snapshot the live nodes into an immutable compact form. Runs consolidate() first so the lists carry no tombstones. */
+    /**
+     * The most rows that a sealed graph of this dimension and M can hold: its vectors are one array of rows * dim floats, and its layer 0
+     * edges one array of up to rows * 2 * M ints.
+     */
+    static int maxSealedRows(int dim, int M) {
+        return (int) Math.max(1L, SegmentFormat.MAX_ARRAY / Math.max((long) dim, 2L * M));
+    }
+
+    /**
+     * Snapshot the live nodes into an immutable compact form. Runs consolidate() first so the lists carry no tombstones.
+     *
+     * @throws IllegalStateException when the graph has more live nodes than a sealed graph can hold (about 2^31 floats of vectors)
+     */
     public SealedGraph seal() {
+        int most = maxSealedRows(dim, M);
+        if (live.get() > most) {
+            throw new IllegalStateException("a sealed graph of dimension " + dim + " with M " + M + " holds at most " + most + " rows, and this graph has " + live.get());
+        }
         consolidate();
         int hi = nextOrd.get();
         int[] map = new int[hi]; int m = 0;
@@ -784,7 +800,7 @@ public final class GraphIndex implements VecIndex {
             ids[r] = c.ids[off];
             int lv = levelOf(o); level[r] = (byte) lv;
             off0[r] = ne;
-            for (int v : list(c, off, 0)) if (v < hi && map[v] >= 0) { if (ne == edges0.length) edges0 = Arrays.copyOf(edges0, ne * 2); edges0[ne++] = map[v]; }
+            for (int v : list(c, off, 0)) if (v < hi && map[v] >= 0) { if (ne == edges0.length) edges0 = Arrays.copyOf(edges0, (int) Math.min(SegmentFormat.MAX_ARRAY, 2L * ne)); edges0[ne++] = map[v]; }
             if (lv >= 1) {
                 upIdx[r] = nuo;
                 if (nuo + lv + 2 > upOff.length) upOff = Arrays.copyOf(upOff, Math.max(upOff.length * 2, nuo + lv + 2));

@@ -350,7 +350,7 @@ public final class MergeGenerations {
             GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), false, gp0.seed());
             TieredIndex.Config d = TieredIndex.Config.defaults();
             TieredIndex.Config cfg = new TieredIndex.Config(TAIL_LIMIT, 0L, d.smallLimit(), MAX_SEGMENTS, d.mergeFan(), d.deadFraction(), 0, d.hardTailFactor(), Quant.NONE, gp,
-                    buildThreads, false, 0.0, mode);
+                    buildThreads, false, 0.0, mode).withMaxSegmentRows(Integer.MAX_VALUE); // the method needs one graph after a merge
             out.line("CONFIG " + cfg);
             tier = new TieredIndex(real.dim, Metric.COSINE, cfg);
             List<TieredIndex.IdVector> src = new AbstractList<>() {

@@ -446,12 +446,22 @@ public final class Bench {
         }
     }
 
+    /** row i of the vectors of an exact scan: the stored array, or {@code into} (of the dimension) filled with it */
+    interface RowSource {
+        float[] row(int i, float[] into);
+    }
+
     /**
      * Exact top-k of every query over vecs[0, count), by the dot product (the vectors are unit length, so it is the cosine). Group 0 is unfiltered, group g
      * the ids with unit(id) below shares[g - 1]. The id of vecs[i] is idOf[i], or i when idOf is null. Result: [group][query] ids, best first.
      */
     static long[][][] exact(float[][] vecs, long[] idOf, int count, float[][] qs, int k, double[] shares, long fseed, int threads) throws Exception {
-        final int nq = qs.length, groups = 1 + shares.length, dim = qs[0].length;
+        return exact((i, into) -> vecs[i], Metric.COSINE, qs[0].length, idOf, count, qs, k, shares, fseed, threads);
+    }
+
+    /** the same over rows that need not be on the heap (a mapped file, {@link ScaleGate}), by the score of the metric ({@link PacedWrites#score}) */
+    static long[][][] exact(RowSource rows, Metric metric, int dim, long[] idOf, int count, float[][] qs, int k, double[] shares, long fseed, int threads) throws Exception {
+        final int nq = qs.length, groups = 1 + shares.length;
         if (shares.length > 30) throw new IllegalArgumentException("at most 30 shares");
         final int tn = Math.max(1, threads);
         final Top[][][] part = new Top[tn][groups][nq];
@@ -459,6 +469,7 @@ public final class Bench {
         final int block = 64;
         parallel(tn, count, (t, lo, hi) -> {
             int[] mask = new int[block];
+            float[][] scratch = new float[block][dim], vecs = new float[block][];
             for (int b = lo; b < hi; b += block) {
                 int e = Math.min(hi, b + block);
                 for (int i = b; i < e; i++) {
@@ -466,12 +477,13 @@ public final class Bench {
                     int mk = 0;
                     for (int g = 0; g < shares.length; g++) if (unit(id, fseed) < shares[g]) mk |= 1 << g;
                     mask[i - b] = mk;
+                    vecs[i - b] = rows.row(i, scratch[i - b]);
                 }
                 for (int q = 0; q < nq; q++) {
                     float[] qv = qs[q];
                     Top t0 = part[t][0][q];
                     for (int i = b; i < e; i++) {
-                        float sc = dot(qv, vecs[i], dim);
+                        float sc = PacedWrites.score(metric, qv, vecs[i - b]);
                         long id = idOf == null ? i : idOf[i];
                         t0.offer(sc, id);
                         int mk = mask[i - b];

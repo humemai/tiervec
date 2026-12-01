@@ -146,7 +146,7 @@ public final class MergeGenerations {
         StringBuilder ps = new StringBuilder();
         for (Map.Entry<String, String> e : new TreeMap<>(o).entrySet()) ps.append(ps.length() == 0 ? "" : " ").append(e.getKey()).append('=').append(e.getValue());
         out.line("PARAMS " + ps);
-        out.line("DATASET " + real.describe());
+        if (real != null) out.line("DATASET " + real.describe());
     }
 
     /** the rows that a run uses, outside the heap: row s of this object is the row {@code order[s]} of the file */

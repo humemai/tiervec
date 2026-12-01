@@ -400,8 +400,9 @@ public final class TieredIndex implements VecIndex {
          * metric, the id width, {@code graph.M}, {@code graph.efConstruction}, {@code graph.alpha}, {@code graph.sq8} and the layer 0 layout. It
          * does not cover the search-time knobs, the tail settings (a persisted tail holds the vectors as the host passed them, so they change
          * nothing in a directory), the seal and merge policy, or {@code graph.seed}.
-         * A host stores it with its index definition and compares it before it opens the persisted state: {@link TieredIndex#open} itself checks
-         * the dimension, the metric, {@code M}, {@code efConstruction} and {@code sq8}, and the files do not record {@code alpha}.
+         * A host stores it with its index definition and compares it before it opens the persisted state. {@link TieredIndex#open} itself checks
+         * less: the dimension and the metric always, {@code M} and {@code efConstruction} only when the configuration holds another value than
+         * the library's default, and not {@code sq8}, which each segment file records; the files do not record {@code alpha}.
          *
          * @param dim the dimension of the index
          * @param metric the metric of the index
@@ -1884,7 +1885,7 @@ public final class TieredIndex implements VecIndex {
             // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless too much of it is hidden, or the
             // result may not fit in one segment
             final boolean insert = cfg.mergeMode() == MergeMode.INSERT && intoLargest && picked.size() > 1 && largest.dead <= cfg.deadFraction() * largest.n
-                    && liveRows <= cap;
+                    && liveRows <= cap && sameGraph(largest.g.params, cfg.graph());
             final boolean[] kept = insert ? new boolean[largest.g.n] : null; // the rows of the copied graph that stay in it
             for (Segment s : picked) {
                 for (int r = 0; r < s.g.n; r++) {
@@ -1974,6 +1975,11 @@ public final class TieredIndex implements VecIndex {
         } finally {
             activity = 0;
         }
+    }
+
+    /** whether a graph that was built with {@code built} can be copied and grown for {@code now}: the same shape and the same codes */
+    private static boolean sameGraph(GraphIndex.Params built, GraphIndex.Params now) {
+        return built.M() == now.M() && built.efConstruction() == now.efConstruction() && built.alpha() == now.alpha() && built.sq8() == now.sq8();
     }
 
     /**
@@ -3074,9 +3080,13 @@ public final class TieredIndex implements VecIndex {
     private static TieredIndex restore(Path dir, Manifest m, int dim, Metric metric, Config cfg, HostEnv env) throws IOException {
         Manifest.Fingerprint fp = m.fingerprint();
         GraphIndex.Params gp = cfg.graph();
-        if (fp.dim() != dim || fp.metric() != metric || fp.M() != gp.M() || fp.efConstruction() != gp.efConstruction() || fp.sq8() != gp.sq8()) {
+        // each segment file records its own graph parameters and codes, so a directory opens whatever the codes are. M and efConstruction refuse it
+        // only when the configuration asks for a value of its own: a library whose default changed opens what an older default built (#325)
+        GraphIndex.Params standard = GraphIndex.Params.defaults();
+        if (fp.dim() != dim || fp.metric() != metric || (fp.M() != gp.M() && gp.M() != standard.M())
+                || (fp.efConstruction() != gp.efConstruction() && gp.efConstruction() != standard.efConstruction())) {
             throw new SegmentFormat.MismatchException("the persisted segments were built for " + fp + ", not for dim " + dim + " " + metric + " M "
-                    + gp.M() + " efConstruction " + gp.efConstruction() + " sq8 " + gp.sq8());
+                    + gp.M() + " efConstruction " + gp.efConstruction());
         }
         List<Segment> segs = new ArrayList<>();
         long[][] hidden = Manifest.readTombstones(dir, m);

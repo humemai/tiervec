@@ -274,7 +274,7 @@ The claim stays a process kill. The simulated file system is a model: it shows t
 `TieredIndex.open(dir, config)`:
 
 1. `Manifest.readLatest`: list the manifests, newest first. For each, check magic, version, CRC, that every named file exists with the recorded length and a valid header (for a segment also footer and locator), and that the tombstone file matches. The first that passes is current. A candidate that fails is skipped; a segment whose first eight bytes are not the magic fails like one with a bad header CRC. If none passes it throws `CorruptException`; an empty directory throws `NoSuchFileException`; a manifest in a newer format throws `UnsupportedException` at once.
-2. Compare the fingerprint with the configuration (dimension, metric, `M`, `efConstruction`, SQ8). A difference throws `MismatchException`.
+2. Compare the fingerprint with the configuration: the dimension and the metric, and `M` and `efConstruction` when the configuration holds another value than the library's default. A difference throws `MismatchException`. The SQ8 flag is not compared, because each segment file records its own codes ([#325](https://github.com/humemai/tiervec/issues/325)).
 3. Read the tail file and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vectorStorage` set to `MAPPED` the `VEC` section is checksummed and then mapped instead of copied ([Mapped vectors](#mapped-vectors)).
 4. Delete the files that the manifest does not name (orphans of a crashed publish, older generations).
 5. Restore the version counter and the epoch, mark the rows of the tombstone file as hidden, and start the tier with the segments and with the tail rows back in the tail.

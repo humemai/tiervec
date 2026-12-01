@@ -43,7 +43,7 @@ From the code (`TieredIndex.sealDue`): once the tier holds `smallLimit` live row
 
 Below `smallLimit` (1,000) live rows no graph is built and every search is the exact tail scan ([DESIGN.md](DESIGN.md#sealed-hnsw-segments)). The idea matches practice: Lucene builds no graph for a tiny segment (a threshold of 100 expected visits), and Weaviate's dynamic index starts flat and switches to HNSW above 10,000 objects by default ([Related work](RELATED-WORK.md#small-collections-and-many-collections)).
 
-Evidence: the value 1,000 is unproven. In the study of many small collections, one tier per collection answered at a p50 of 57.2 µs for 200 rows, below `smallLimit`, and 149.8 µs for 2,000 rows, at recall 1.0000, on generated data of 384 dimensions; at 10,000 collections of 20 rows it used 4.53 times the heap of one shared tier, and an empty tier holds about 115 KiB ([BENCHMARKS.md](BENCHMARKS.md#many-small-collections)). In the screen, the tier built no graph on the shapes `p20` and `p200` ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)).
+Evidence: the value 1,000 is unproven. In the study of many small collections, one tier per collection answered at a p50 of 57.2 µs for 200 rows, below `smallLimit`, and 149.8 µs for 2,000 rows, at recall 1.0000, on generated data of 384 dimensions; at 10,000 collections of 20 rows it used 4.53 times the heap of one shared tier, and an empty tier held about 115 KiB, about 17 KiB since [#239](https://github.com/humemai/tiervec/pull/239) ([BENCHMARKS.md](BENCHMARKS.md#many-small-collections)). In the screen, the tier built no graph on the shapes `p20` and `p200` ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)).
 
 ### Freshly sealed segment
 

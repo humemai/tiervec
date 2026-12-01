@@ -1,0 +1,30 @@
+== N=20, K=5 kernel, K=2 search, 1000 simulated studies; true ratio 1 or shifted by the margin
+  j21 dot128       hi/lo median 1.0513 p99 1.0729 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.569
+  j21 dot768       hi/lo median 1.0190 p99 1.0282 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 dotq8128     hi/lo median 1.0095 p99 1.0137 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 dotq8768     hi/lo median 1.0115 p99 1.0166 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 l2128        hi/lo median 1.0076 p99 1.0108 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 l2768        hi/lo median 1.0118 p99 1.0168 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 search       hi/lo median 1.0222 p99 1.0319 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dot128       hi/lo median 1.0103 p99 1.0148 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dot768       hi/lo median 1.0133 p99 1.0191 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dotq8128     hi/lo median 1.0067 p99 1.0103 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dotq8768     hi/lo median 1.0039 p99 1.0057 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 l2128        hi/lo median 1.0333 p99 1.0554 | share A/A outside [0.97,1.03] 0.014 | share hi/lo>1.15 0.000, >1.05 0.030
+  j25 l2768        hi/lo median 1.0182 p99 1.0270 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 search       hi/lo median 1.0185 p99 1.0271 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+== N=24, K=5 kernel, K=2 search, 1000 simulated studies; true ratio 1 or shifted by the margin
+  j21 dot128       hi/lo median 1.0471 p99 1.0648 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.347
+  j21 dot768       hi/lo median 1.0176 p99 1.0250 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 dotq8128     hi/lo median 1.0087 p99 1.0120 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 dotq8768     hi/lo median 1.0104 p99 1.0154 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 l2128        hi/lo median 1.0069 p99 1.0097 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 l2768        hi/lo median 1.0110 p99 1.0154 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j21 search       hi/lo median 1.0203 p99 1.0282 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dot128       hi/lo median 1.0095 p99 1.0135 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dot768       hi/lo median 1.0124 p99 1.0172 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dotq8128     hi/lo median 1.0062 p99 1.0092 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 dotq8768     hi/lo median 1.0035 p99 1.0050 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 l2128        hi/lo median 1.0309 p99 1.0484 | share A/A outside [0.97,1.03] 0.003 | share hi/lo>1.15 0.000, >1.05 0.002
+  j25 l2768        hi/lo median 1.0169 p99 1.0237 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000
+  j25 search       hi/lo median 1.0168 p99 1.0244 | share A/A outside [0.97,1.03] 0.000 | share hi/lo>1.15 0.000, >1.05 0.000

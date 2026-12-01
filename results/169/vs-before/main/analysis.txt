@@ -1,0 +1,42 @@
+vkern169b (tiervec#169): cheaper fixed-order lane sum, B = merge of #105 with the new VKern.java over A = the parent of #105; Z = A again. Ratios above 1: B is slower.
+runs 1152, failed 0, unclean by the throttle rule 0
+
+| JDK | figure | clean rounds | A | B | B/A [95% interval] | upper/lower | A/A [95% interval] | verdict | why |
+| --- | --- | ---: | ---: | ---: | --- | ---: | --- | --- | --- |
+| j21 | dot768 | 24 | 88.76 ns | 90.18 ns | 1.0165 [1.0066, 1.0266] | 1.0198 | 0.9952 [0.9852, 1.0052] | WITHIN | upper end at most 1.03 |
+| j21 | l2768 | 24 | 97.52 ns | 101.08 ns | 1.0389 [1.0331, 1.0449] | 1.0114 | 0.9969 [0.9912, 1.0029] | COST | lower end above 1.03 |
+| j21 | dotq8768 | 24 | 138.84 ns | 138.98 ns | 1.0014 [0.9998, 1.0032] | 1.0034 | 0.9999 [0.9985, 1.0011] | WITHIN | upper end at most 1.03 |
+| j21 | dot128 | 24 | 16.63 ns | 16.36 ns | 0.9854 [0.9809, 0.9907] | 1.0100 | 0.9974 [0.9943, 1.0005] | WITHIN | upper end at most 1.03, faster |
+| j21 | l2128 | 24 | 18.72 ns | 18.10 ns | 0.9710 [0.9655, 0.9773] | 1.0122 | 0.9988 [0.9939, 1.0039] | WITHIN | upper end at most 1.03, faster |
+| j21 | dotq8128 | 24 | 22.63 ns | 22.38 ns | 0.9897 [0.9870, 0.9933] | 1.0063 | 0.9990 [0.9974, 1.0003] | WITHIN | upper end at most 1.03, faster |
+| j21 | search | 24 | 109.88 us | 112.72 us | 1.0221 [1.0107, 1.0336] | 1.0227 | 1.0120 [1.0008, 1.0248] | AT THE MARGIN | the interval contains 1.03 and is narrow |
+| j25 | dot768 | 24 | 82.38 ns | 83.59 ns | 1.0047 [0.9939, 1.0155] | 1.0218 | 0.9965 [0.9864, 1.0059] | WITHIN | upper end at most 1.03 |
+| j25 | l2768 | 24 | 95.87 ns | 94.98 ns | 0.9903 [0.9833, 0.9970] | 1.0140 | 0.9981 [0.9888, 1.0072] | WITHIN | upper end at most 1.03, faster |
+| j25 | dotq8768 | 24 | 137.25 ns | 140.57 ns | 1.0230 [1.0211, 1.0248] | 1.0036 | 0.9995 [0.9984, 1.0005] | WITHIN | upper end at most 1.03 |
+| j25 | dot128 | 24 | 15.60 ns | 16.14 ns | 1.0305 [1.0203, 1.0385] | 1.0178 | 0.9959 [0.9870, 1.0033] | AT THE MARGIN | the interval contains 1.03 and is narrow |
+| j25 | l2128 | 24 | 17.23 ns | 17.97 ns | 1.0376 [1.0269, 1.0458] | 1.0184 | 0.9929 [0.9815, 1.0023] | AT THE MARGIN | the interval contains 1.03 and is narrow |
+| j25 | dotq8128 | 24 | 21.47 ns | 22.43 ns | 1.0459 [1.0428, 1.0491] | 1.0061 | 0.9998 [0.9979, 1.0012] | COST | lower end above 1.03 |
+| j25 | search | 24 | 113.17 us | 115.83 us | 1.0280 [1.0184, 1.0372] | 1.0185 | 0.9980 [0.9908, 1.0050] | AT THE MARGIN | the interval contains 1.03 and is narrow |
+
+Information only (never deciding):
+j21 recall ratio B/A 1.00000, Z/A 1.00000
+j25 recall ratio B/A 1.00000, Z/A 1.00000
+j21 dot768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 l2768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 dotq8768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 dot128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 l2128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 dotq8128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 search (medians over runs): p99 us A 150.1, B 154.1; mean us A 113.0, B 116.0; build s A 6.58, B 6.75
+j25 dot768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 l2768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 dotq8768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 dot128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 l2128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 dotq8128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 search (medians over runs): p99 us A 154.3, B 157.3; mean us A 115.8, B 118.5; build s A 6.46, B 6.61
+
+figures: 14; read 14; COST 2; AT THE MARGIN 4; WITHIN 8; WEAK 0; INVALID 0
+COST: j21 l2768, j25 dotq8128
+AT THE MARGIN: j21 search, j25 dot128, j25 l2128, j25 search
+STUDY VALID: every figure is read.

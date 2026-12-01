@@ -26,6 +26,44 @@ To run the study again, the job folder also needs the two source trees, which ar
 
 Local paths and the host name are replaced (`kit` is the folder of the job, `kit/main` its output, `study-106` the folder with the JDKs, and `bench-host` the host), and comments in `study.py` and `run_ab.sh` name the job runner in other words. This changed `study.py`, `run_ab.sh`, `config.env`, `env.txt`, and the `meta.json` files, so the sums in `env.txt` of `study.py`, `run_ab.sh`, and `config.env` are those of the files as they ran. Nothing else is changed. Where a script names `PREREG.md`, that is the plan of the job; its rules are the posted comment above. Left out are the compiled classes, the `stderr` file of each run (the one line that the JVM prints about incubator modules), the logs of the job and of the job runner, the short setup run, and the plan.
 
+## Second study: PR #214's lane order against the code before #105
+
+Its [rules](https://github.com/humemai/tiervec/issues/169#issuecomment-7257738225) were posted before its first timed run, and by them its [result](https://github.com/humemai/tiervec/issues/169#issuecomment-7298648680) is `FAIL`. Arm `A` is commit `cbc3be7`, arm `B` is commit `9128fa7` with `VKern.java` of `e17a9d0` (the form of [PR #214](https://github.com/humemai/tiervec/pull/214)), and arm `Z` is the code of `A` again in its own JVMs. The figures, workloads, JDKs, and machine are those of the first study. The files are in `vs-before/`.
+
+The run (`vkern169b-20261129`, finished 2026-11-30) had 1152 runs, 0 failed, and 0 unclean under the throttle rule. All 14 figures were read: 2 `COST`, 4 `AT THE MARGIN`, and 8 `WITHIN`. Neither search figure is `COST`. The outcome is `FAIL` because the `COST` figure `l2` at 768 on JDK 21 has the upper end 1.0449, which is not below the lower end that #105 had for it, 1.0400. The table has the two `COST` figures and the two search figures; [`analysis.txt`](vs-before/main/analysis.txt) has all 14. Above 1 means `B` is slower.
+
+| Figure, dimension | JDK | `B` / `A` [95% interval] | Verdict |
+| --- | --- | --- | --- |
+| `l2`, 768 | 21 | 1.0389 [1.0331, 1.0449] | COST |
+| `dotQ8`, 128 | 25 | 1.0459 [1.0428, 1.0491] | COST |
+| search p50, 128 | 21 | 1.0221 [1.0107, 1.0336] | AT THE MARGIN |
+| search p50, 128 | 25 | 1.0280 [1.0184, 1.0372] | AT THE MARGIN |
+
+| File in `vs-before/` | What it holds |
+|---|---|
+| `main/` | The run. `runs/` and `units/` are as in the first study, `analysis.txt` is the output of `report.py` on the benchmark host, `env.txt` the machine, the settings, the JDKs, and the sums of the job files, and `lane-evidence.json` the job runner's record of the cores, temperatures, and throttling over the run. |
+| `harness/`, `study.py`, `run_ab.sh`, `compile.sh`, `config.env`, `report.py` | The harness of this run: the Java classes that were measured with, the driver of the rounds, the launcher, the compile step, the pins, and the script that computes every figure and verdict. |
+| `sizing.py`, `sizing.out.txt` | The simulation behind the number of rounds, and its output. |
+| `ident.json`, `classes-*.sha256`, `SHA256SUMS` | The hashes of the two `VKern.class` files, of all compiled classes, and of the job files. |
+
+To compute the figures again, from this folder:
+
+```
+uv run --no-project python vs-before/report.py main vs-before/main
+```
+
+The output matches `main/analysis.txt`.
+
+To run the study again, the job folder also needs the two source trees: `src/before` is `src/main` of `cbc3be7`, and `src/after` is `src/main` of `9128fa7` with `VKern.java` of `e17a9d0`. `SHA256SUMS` has their sums. It also lists the plan of the job, so to check only the files that are here, run this in `vs-before/`:
+
+```
+grep -v -e '  PREREG.md$' -e '  src/' SHA256SUMS | sha256sum -c
+```
+
+The paths in `config.env` need to be set for the machine, with a new `SHA256SUMS` over the job. The launcher also expects the core assignment of the job runner of the benchmark host.
+
+The home directory is written as `~` in `env.txt` and in the `meta.json` files. Nothing else is changed. Where a script names `PREREG.md`, that is the plan of the job; its rules are the posted comment above. Left out are the compiled classes, the `stderr` file of each run, the logs and samples of the job and of the job runner, the file lists given to `javac`, the source trees, the short setup run, and the plan.
+
 ## Third study: PR #214 against today's `main` (rules, before any timed run)
 
 The first two studies timed a fixed lane order against the code before #105. This one asks a narrower, paired question on another machine: for the same result bits, is the form of [PR #214](https://github.com/humemai/tiervec/pull/214) faster or slower than the form on `main` today? It changes no rule of the first two studies. Its files go into `vs-main/`. `vs-main/analyze.py` applies the rules below and `vs-main/study.py` runs the rounds; both are committed here before the run, and the launcher, the pins, and the results follow after it.

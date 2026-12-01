@@ -1,0 +1,5 @@
+IDENT jdk=25.0.5+8-LTS cpus=0,2 lanes=8 vector=true q8vk=true vkern_sha256=57b7df3f5e143fe6b7c4d7ef0e15ad1fe7269f574490f4aa14fd08929fc502fe
+PARAMS n=20000 dim=128 queries=1000 warm_passes=10 timed_passes=10 k=10 ef=100
+SEARCH samples=10000 p50_ns=113002 p99_ns=162246 mean_ns=116868.4 recall=0.996100 build_s=6.419
+SINK 200000
+END ok

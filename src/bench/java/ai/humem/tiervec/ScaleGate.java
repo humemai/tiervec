@@ -1085,7 +1085,12 @@ public final class ScaleGate {
                 for (String line = in.readLine(); line != null; line = in.readLine()) take(line);
             }
             int code = p.waitFor();
-            if (code != 0) take("GATE gate=harness check=" + name + "ExitCode value=" + code + " op=<= bar=0 status=FAIL");
+            if (code != 0) {
+                take("GATE gate=harness check=" + name + "ExitCode value=" + code + " op=<= bar=0 status=FAIL");
+                // the gates whose checks this JVM takes are not complete, whatever passed before it ended
+                for (String gate : name.equals("run") ? GATES : List.of("restart", "memory"))
+                    status.computeIfAbsent(run + " " + gate, key -> new ArrayList<>()).add("NOT_MEASURED");
+            }
             return code;
         }
 

@@ -22,7 +22,6 @@ The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written fo
 |---|---|
 | [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 10 million |
 | [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: proposed bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
-| [#325](https://github.com/humemai/tiervec/issues/325) | Default settings: the library picks segment size, storage, and codes from the row count, the dimension, and the memory budget. Merged; no run at size has judged the rules |
 | [#326](https://github.com/humemai/tiervec/issues/326) | A search over mapped vectors reads fewer rows from disk |
 | [#164](https://github.com/humemai/tiervec/issues/164) | The measurement of SQ8 codes in memory with mapped fp32 vectors, the route at 1,536 dimensions, and the decision on 1-bit codes, which come afterwards and only if timing shows they are worth it |
 | [#4](https://github.com/humemai/tiervec/issues/4) | The default merge policy, which sets how many segments a search walks |

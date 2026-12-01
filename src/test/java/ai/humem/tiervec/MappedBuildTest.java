@@ -527,8 +527,11 @@ class MappedBuildTest {
         assertEquals(heap.estimatedBuildBytes(1000) - 4L * DIM * 1000, t.estimatedBuildBytes(1000), "one fp32 copy less");
         asked.clear();
         t.rebuildFrom(records(SEED, 0, 8 * CAP));
-        assertEquals(List.of(t.estimatedBuildBytes(CAP) + 4L * DIM * CAP), asked);
-        assertTrue(asked.get(0) < heap.estimatedRebuildBytes(8 * CAP));
+        // one permit at a time: the first for one part and its input, each later one with the segments finished before it on top
+        assertEquals(8, asked.size(), asked.toString());
+        assertEquals(t.estimatedBuildBytes(CAP) + 4L * DIM * CAP, asked.get(0));
+        for (int i = 1; i < asked.size(); i++) assertTrue(asked.get(i) > asked.get(i - 1), asked.toString());
+        assertTrue(asked.get(7) < heap.estimatedRebuildBytes(8 * CAP));
         long finished = 12L * 16 + 100;
         assertEquals(t.estimatedBuildBytes(CAP) + 3L * CAP * finished, t.permitBytes(4 * CAP), "one part, and what the others keep on the heap");
     }

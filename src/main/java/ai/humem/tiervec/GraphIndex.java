@@ -278,18 +278,24 @@ public final class GraphIndex implements VecIndex {
             if (n > 0) { float inv = (float) (1.0 / Math.sqrt(n)); for (int i = 0; i < dim; i++) c.vec[vo + i] *= inv; }
         }
         c.ids[off] = id;
-        if (p.sq8()) {
-            float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
-            for (int i = 0; i < dim; i++) { float x = c.vec[vo + i]; if (x < lo) lo = x; if (x > hi) hi = x; }
-            float delta = (hi - lo) / 255f; if (!(delta > 0)) delta = 1f;
-            float base = lo + 128f * delta; double nn = 0;
-            for (int i = 0; i < dim; i++) {
-                int code = Math.round((c.vec[vo + i] - lo) / delta); if (code < 0) code = 0; if (code > 255) code = 255;
-                c.codes[vo + i] = (byte) (code - 128);
-                float xr = base + delta * (code - 128); nn += (double) xr * xr;
-            }
-            c.qbase[off] = base; c.qdelta[off] = delta; c.qnorm[off] = (float) nn;
+        if (p.sq8()) quantize(c.vec, vo, dim, c.codes, vo, c.qbase, c.qdelta, c.qnorm, off);
+    }
+
+    /**
+     * The SQ8 codes of the vector at {@code vec[vo]}: {@code dim} codes from {@code codes[co]} on, and the three numbers of row {@code row}.
+     * A builder and a change of layout of a sealed graph ({@link SealedGraph#as}) use it, so both make the same codes of the same vector.
+     */
+    static void quantize(float[] vec, int vo, int dim, byte[] codes, int co, float[] qbase, float[] qdelta, float[] qnorm, int row) {
+        float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < dim; i++) { float x = vec[vo + i]; if (x < lo) lo = x; if (x > hi) hi = x; }
+        float delta = (hi - lo) / 255f; if (!(delta > 0)) delta = 1f;
+        float base = lo + 128f * delta; double nn = 0;
+        for (int i = 0; i < dim; i++) {
+            int code = Math.round((vec[vo + i] - lo) / delta); if (code < 0) code = 0; if (code > 255) code = 255;
+            codes[co + i] = (byte) (code - 128);
+            float xr = base + delta * (code - 128); nn += (double) xr * xr;
         }
+        qbase[row] = base; qdelta[row] = delta; qnorm[row] = (float) nn;
     }
 
     private void insert(Scratch s, int o, Chunk c, int off, int level) {

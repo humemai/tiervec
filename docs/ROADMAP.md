@@ -22,9 +22,7 @@ The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written fo
 |---|---|
 | [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 10 million |
 | [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: proposed bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
-| [#322](https://github.com/humemai/tiervec/issues/322) | A segment size limit that seals, merges, and rebuilds respect |
-| [#325](https://github.com/humemai/tiervec/issues/325) | Default settings: the library picks segment size, storage, and codes from the row count, the dimension, and the memory budget |
-| [#327](https://github.com/humemai/tiervec/issues/327) | New segments are mapped without a reopen, and builds fit in memory, so that 1,536 dimensions can reach 10 million |
+| [#325](https://github.com/humemai/tiervec/issues/325) | Default settings: the library picks segment size, storage, and codes from the row count, the dimension, and the memory budget. Merged; no run at size has judged the rules |
 | [#326](https://github.com/humemai/tiervec/issues/326) | A search over mapped vectors reads fewer rows from disk |
 | [#164](https://github.com/humemai/tiervec/issues/164) | The measurement of SQ8 codes in memory with mapped fp32 vectors, the route at 1,536 dimensions, and the decision on 1-bit codes, which come afterwards and only if timing shows they are worth it |
 | [#4](https://github.com/humemai/tiervec/issues/4) | The default merge policy, which sets how many segments a search walks |
@@ -70,7 +68,7 @@ These issues are open and wait. Each has a condition under which it is taken up 
 | [#181](https://github.com/humemai/tiervec/issues/181) | Use smaller graph chunks: at 20 rows the live graph holds about 16 times more bytes per row than it needs | Revisit when memory per small collection is what stands between the release and its many-small-collections requirement, or when the spread between runs on the benchmark host is explained. |
 | [#254](https://github.com/humemai/tiervec/issues/254) | Format: name the lock call, because a Rust process can take the directory lock while Java holds it | Revisit before any Rust code takes the directory lock. |
 | [#263](https://github.com/humemai/tiervec/issues/263) | Workload: the size of an agent's memory is an assumption; find sizes from real deployments | Revisit when one of the asked projects answers, or when a default for small collections depends on their size. |
-| [#275](https://github.com/humemai/tiervec/issues/275) | Design: which algorithm and which vector codes each tier uses, with configurable defaults | Revisit when the default rules of #325 are chosen, or when a gate misses on a default that this design covers. |
+| [#275](https://github.com/humemai/tiervec/issues/275) | Design: which algorithm and which vector codes each tier uses, with configurable defaults | Revisit when a gate misses on a default that this design covers. |
 | [#290](https://github.com/humemai/tiervec/issues/290) | Host contract: awaitReady, flush, drop and clear, and verify are planned, but their issues are closed | Revisit when ArcadeDB integration (#78) starts, or when a release gate needs one of these calls. |
 | [#297](https://github.com/humemai/tiervec/issues/297) | Seal by age: a slow writer above smallLimit gets a new segment of about 5 rows a minute and 14 to 38 times the graph work | Revisit if a user reports the slow-writer case, or a gate run shows small segments from the seal by age. |
 | [#315](https://github.com/humemai/tiervec/issues/315) | Outside slot (S22, S23): add it as an opt-in setting, since it passed on real embeddings | Revisit when the recall gate after replaces and deletes misses because rows are cut off, or when the 0.2.0 gates pass. |
@@ -94,7 +92,7 @@ The lists below follow the labels `now`, `next`, and `later` of the open issues,
 
 Being worked on now: an open pull request or a run in progress.
 
-- [#322](https://github.com/humemai/tiervec/issues/322): A segment cannot hold more than 2^31 floats, and merges and rebuilds do not cap its size (milestone: 0.2.0 release gates)
+Nothing at the moment.
 
 ## Next
 
@@ -105,9 +103,7 @@ After the Now items.
 - [#164](https://github.com/humemai/tiervec/issues/164): Memory per vector: SQ8 codes on the heap with mapped fp32 vectors, then a decision on 1-bit codes with rerank (milestone: 0.2.0 release gates)
 - [#226](https://github.com/humemai/tiervec/issues/226): Unloading an idle tier takes about 26 ms, and an unchanged checkpoint costs as much (milestone: 0.2.0 release gates)
 - [#321](https://github.com/humemai/tiervec/issues/321): Release gate: 10 million real vectors at 768 and 1,536 dimensions must work on default settings (milestone: 0.2.0 release gates)
-- [#325](https://github.com/humemai/tiervec/issues/325): Choose segment size, storage, and codes from the row count, the dimension, and the memory budget (milestone: 0.2.0 release gates)
 - [#326](https://github.com/humemai/tiervec/issues/326): Mapped vectors: a search and a filtered scan read far more fp32 rows from disk than they need (milestone: 0.2.0 release gates)
-- [#327](https://github.com/humemai/tiervec/issues/327): Map newly sealed and merged segments without a reopen, and make builds fit in memory (milestone: 0.2.0 release gates)
 - [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (proposed bars) (milestone: 0.2.0 release gates)
 
 ## Later

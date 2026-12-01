@@ -49,15 +49,16 @@ jobs:
           mkdir -p target/bench/classes target/gates
           find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
-      # The held bytes get a loose factor: the posted estimate at 1,536 dimensions is that of SQ8 codes with mapped vectors, and the library's
-      # defaults still keep float32 on the heap (about 3.7 times the estimate, issue #325), so the posted factor fails there, as it should.
+      # The held bytes get a factor of 2.5, not the posted 1.1: at 12,000 rows the exact tail (up to 2,000 rows, each vector twice) is a large
+      # share of what the index holds, and at 10,000,000 rows it is not. The factor still fails a run at 1,536 dimensions that kept float32 on the
+      # heap (about 3.3 times the posted estimate), so the run there also checks that the library chose the compact layout (issue #325).
       - name: A bars file for the smoke, from the posted one
         run: |
           set -euo pipefail
           out=target/gates/smoke.properties
           cp results/321/gates.properties "$out"
           for kv in runs=1 queries=100 filtered.p99MaxMs=5000 latency.p50MaxMs=5000 latency.p99MaxMs=5000 writes.seconds=10 writes.idleSeconds=3 \
-              writes.p99MaxRatio=1000 writes.addMaxMs=60000 writes.minPaceShare=0.5 ingest.maxHours=1 ingest.abortHours=0.2 memory.heldMaxFactor=10 \
+              writes.p99MaxRatio=1000 writes.addMaxMs=60000 writes.minPaceShare=0.5 ingest.maxHours=1 ingest.abortHours=0.2 memory.heldMaxFactor=2.5 \
               crash.minKills=8 crash.maxAttempts=60 crash.batchRows=1500 crash.phaseWaitSeconds=60; do
             key=${kv%%=*}
             grep -q "^${key//./\\.}=" "$out"
@@ -66,20 +67,24 @@ jobs:
           diff results/321/gates.properties "$out" || true
       # 12,000 rows are loaded; the 2,000 after them are the new vectors of the churn (600) and the writes (1,000). The published answers of
       # the generated set are written by gen, so that the path that reads them runs too.
+      # The one input of a gate run is the memory budget. At 768 dimensions 3 GiB hold float32 on the heap. At 1,536 the budget is 0.25 GiB,
+      # which these rows do not fit in as float32 on the heap, so the library has to turn to SQ8 codes with mapped vectors by itself.
       - name: The gates at 768 and 1,536 dimensions, on the library's defaults
         run: |
           set -euo pipefail
           java_=(java -Xmx3g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate)
           for dim in 768 1536; do
+            budget=3
+            if [ "$dim" = 1536 ]; then budget=0.25; fi
             start=$(date +%s)
             "${java_[@]}" gen --out "target/gates/d$dim.fbin" --queries "target/gates/q$dim.fbin" --rows 14000 --dim "$dim" --query-rows 200 \
               --truth "target/gates/gt$dim.ibin" --truth-rows 12000
             code=0
             timeout 600 "${java_[@]}" gate --data "target/gates/d$dim.fbin" --queries "target/gates/q$dim.fbin" --truth "target/gates/gt$dim.ibin" \
-              --n 12000 --dir "target/gates/d$dim" --memory-budget-gb 3 --gates target/gates/smoke.properties --host-label github-runner || code=$?
+              --n 12000 --dir "target/gates/d$dim" --memory-budget-gb "$budget" --gates target/gates/smoke.properties --host-label github-runner || code=$?
             echo "dimension $dim: exit code $code, $(( $(date +%s) - start )) s"
             r="target/gates/d$dim/result.txt"
-            grep -E '^(GATE|GATE-SUMMARY|SCALEGATE-SUMMARY|KILL|CRASH|VERIFY|INPUT|INPUT-CACHE|VECTORFILES|RESTART|LATENCY|READS|HELD) ' "$r"
+            grep -E '^(GATE|GATE-SUMMARY|SCALEGATE-SUMMARY|KILL|CRASH|VERIFY|INPUT|INPUT-CACHE|VECTORFILES|RESTART|LATENCY|READS|LAYOUT|HELD) ' "$r"
             test "$code" -eq 0
             grep -q '^SCALEGATE-SUMMARY mode=gate bars=custom .* runs=1 verdict=PASS ' "$r"
             for gate in ingest memory recall filtered latency writes restart crash; do
@@ -89,9 +94,16 @@ jobs:
             for phase in seal merge checkpoint; do grep -q -P "^1\tcrash\tkillsDuring-$phase\t[1-9]" "target/gates/d$dim/gates.tsv"; done
             grep -q '^TRUTH-CHECK publishedVsExactScanOverlap=1.0000' "$r"
             grep -q '^INPUT files=1 rows=14000 directIo=true$' "$r"
-            grep -q '^CONFIG .*vectorStorage=HEAP' "$r"
+            grep -q '^CONFIG .*vectorStorage=AUTO' "$r"
             grep -q '^EFFECTIVE .*segmentRowCap=' "$r"
-            grep -q '^VECTORFILES files=0 bytes=0 ' "$r"
+            if [ "$dim" = 768 ]; then
+              grep -q '^LAYOUT segments=[1-9][0-9]* segmentsMapped=0 segmentsSq8=0 ' "$r"
+              grep -q '^VECTORFILES files=0 bytes=0 ' "$r"
+            else
+              # every segment of the loaded index is compact
+              grep -q -E '^LAYOUT segments=([1-9][0-9]*) segmentsMapped=\1 segmentsSq8=\1 ' "$r"
+              grep -q '^VECTORFILES files=[1-9]' "$r"
+            fi
             grep -q '^LATENCY kind=cold cachedShareBefore=0\.' "$r"
           done
       # The check of the index after a kill has to see a lost id, a deleted id that came back, and an id with another vector: the state file of

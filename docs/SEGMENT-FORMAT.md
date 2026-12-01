@@ -287,7 +287,7 @@ Any failure throws. The overload `open(dir, dim, metric, config, rebuildSource)`
 
 ## Mapped vectors
 
-By default every section of a segment is in heap arrays. With `Config.vectorStorage` set to `MAPPED` the fp32 vectors (section `VEC`) stay in the segment file, which is mapped read-only ([#27](https://github.com/humemai/tiervec/issues/27)): in the segments that `open` reads, and in those that a tier with a directory builds ([#327](https://github.com/humemai/tiervec/issues/327)). The file format does not change.
+Every section of a segment can be in heap arrays. With `Config.vectorStorage` set to `MAPPED`, or under the default `AUTO` when fp32 vectors do not fit in the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)), the fp32 vectors (section `VEC`) stay in the segment file, which is mapped read-only ([#27](https://github.com/humemai/tiervec/issues/27)): in the segments that `open` reads, and in those that a tier with a directory builds ([#327](https://github.com/humemai/tiervec/issues/327)). The file format does not change.
 
 ```java
 TieredIndex.Config config = TieredIndex.Config.defaults().withVectorStorage(TieredIndex.VectorStorage.MAPPED);
@@ -296,7 +296,7 @@ TieredIndex index = TieredIndex.open(dir, config);
 
 The key of the configuration map is `vectorStorage`. It is not in the fingerprint, and `reconfigure` does not change it.
 
-| | `HEAP` (default) | `MAPPED` |
+| | `HEAP` | `MAPPED` |
 |---|---|---|
 | fp32 vectors of a segment | a heap array of `4 * n * dim` bytes | the mapped file |
 | Ids, versions, graph, SQ8 codes and parameters | heap | heap |
@@ -304,7 +304,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 | Hits and scores | | the same |
 | A distance to a vector | reads the array | first copies the row into a `float[]` of the searching thread |
 
-**What it saves and costs.** On shared CI runners the used heap after opening one segment fell from 153.8 to 55.8 MiB for 200,000 vectors of dimension 128 (vector section 97.7 MiB), and from 194.2 to 46.3 MiB for 50,000 of dimension 768 (146.5 MiB). On JDK 21 without preview features the kernels read a `float[]`, so every distance on a mapped row copies it first. In that run a walk of fp32 vectors took 0.92 to 1.40 times as long as on the heap, a walk of SQ8 codes, which reads fp32 vectors only to rescore, 0.99 to 1.03 times, and the exact scan 1.10 to 1.54 times. An earlier run measured 1.13 to 1.37 for the fp32 walk. Heap stays the default for that cost. The method, the tables, and the commands are in [BENCHMARKS.md](BENCHMARKS.md#the-cost-of-a-row-copy).
+**What it saves and costs.** On shared CI runners the used heap after opening one segment fell from 153.8 to 55.8 MiB for 200,000 vectors of dimension 128 (vector section 97.7 MiB), and from 194.2 to 46.3 MiB for 50,000 of dimension 768 (146.5 MiB). On JDK 21 without preview features the kernels read a `float[]`, so every distance on a mapped row copies it first. In that run a walk of fp32 vectors took 0.92 to 1.40 times as long as on the heap, a walk of SQ8 codes, which reads fp32 vectors only to rescore, 0.99 to 1.03 times, and the exact scan 1.10 to 1.54 times. An earlier run measured 1.13 to 1.37 for the fp32 walk. For that cost the default keeps fp32 on the heap while it fits in the memory budget. The method, the tables, and the commands are in [BENCHMARKS.md](BENCHMARKS.md#the-cost-of-a-row-copy).
 
 **What it covers.** The segments that `open` reads, and the ones that a tier builds once it has a directory (next section). A segment that was built without a directory is on the heap, also after a `checkpoint` has written it; a later `open` maps it. `bytesHeld`, which `HostEnv.memoryBudgetBytes` is compared with, leaves the mapped vectors out. The pages in use are in the page cache of the operating system.
 
@@ -337,7 +337,9 @@ A `MAPPED` tier has a directory once an `open` has returned it, or after its fir
 
 **Tests.** The round-trip and corruption tests run with both readers: `MappedSegmentFormatTest`, `MappedSegmentCorruptionTest`, `MappedSegmentForgedFileTest`, `MappedManifestCrashTest`, `MappedTierReopenTest`, and `MappedTierCorruptionTest` run the tests of their parent classes with the mapped reader. They do not run on Windows: they rewrite and delete segment files right after a load, while a file can still be mapped, and that was not checked there. `MappedVectorsTest` runs on every platform: rows over several mappings, one scratch array per thread, a mapped tier that goes on writing and merging, a refused file, and a retired file that is still mapped.
 
-### SQ8 codes with mapped vectors: not a recommended setting yet
+### SQ8 codes with mapped vectors: not measured yet
+
+This is the compact layout that the default `AUTO` takes when fp32 vectors do not fit in the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)). A segment file records whether it has codes, so one directory can hold segments with and without them.
 
 `graph.sq8=true` with `vectorStorage=MAPPED` keeps the SQ8 codes on the heap and the fp32 vectors in the file. It passed the storage screen ([S14](SCREEN-IDEAS.md#s14-results)) at 10,000 rows and then at 100,000 rows of dimension 768: at 100,000 rows, against the same reopened tier with fp32 vectors on the heap, it held 0.306 times the bytes per live row, computed 1.055 times the distances per search, and had a recall under churn from 0.0011 below to 0.0014 above. A screen times nothing and reads no resident memory, so this is an opt-in setting without a recommendation. It needs these first ([#164](https://github.com/humemai/tiervec/issues/164)):
 

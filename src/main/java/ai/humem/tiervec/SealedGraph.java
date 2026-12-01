@@ -47,6 +47,35 @@ public final class SealedGraph implements VecIndex {
         return new SealedGraph(dim, metric, params, n, other, codes, qbase, qdelta, qnorm, ids, level, off0, edges0, upIdx, upOff, upEdges, entryRow, maxLevel, sortedRows);
     }
 
+    /**
+     * The same graph in another layout, with no row deleted: over {@code other}, which holds the same vectors, with SQ8 codes when
+     * {@code sq8} (those that it has, or new ones from the vectors) and without them otherwise. No list of the graph changes.
+     */
+    SealedGraph as(SealedVectors other, boolean sq8) {
+        byte[] c = sq8 ? codes : null;
+        float[] base = sq8 ? qbase : null, delta = sq8 ? qdelta : null, norm = sq8 ? qnorm : null;
+        if (sq8 && c == null) {
+            c = new byte[n * dim];
+            base = new float[n];
+            delta = new float[n];
+            norm = new float[n];
+            float[] row = new float[dim];
+            for (int r = 0; r < n; r++) {
+                other.copy(r, row, 0);
+                GraphIndex.quantize(row, 0, dim, c, r * dim, base, delta, norm, r);
+            }
+        }
+        return new SealedGraph(dim, metric, params.withSq8(sq8), n, other, c, base, delta, norm, ids, level, off0, edges0, upIdx, upOff, upEdges, entryRow,
+                maxLevel, sortedRows);
+    }
+
+    /** the vectors in one new heap array, row after row */
+    SealedVectors heapCopy() {
+        float[] a = new float[n * dim];
+        for (int r = 0; r < n; r++) vectors.copy(r, a, r * dim);
+        return new SealedVectors.OnHeap(a, dim);
+    }
+
     private static int[] sortRows(long[] ids, int n) {
         Integer[] order = new Integer[n]; for (int i = 0; i < n; i++) order[i] = i;
         Arrays.sort(order, (a, b) -> Long.compare(ids[a], ids[b]));

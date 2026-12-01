@@ -1932,7 +1932,6 @@ public final class TieredIndex implements VecIndex {
                         built = no;
                         SealedGraph sg = writesSegments() ? gi.sealView() : gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
                         gi = null; // the builder is not held while the file is written
-                        if (sg.n != m) throw new IllegalStateException("merged rows " + sg.n + " != " + m);
                         merged = List.of(finish(sg, mi, mv));
                     } else {
                         merged = buildSegments(mi, mv, m, cap, rows, true, cfg.buildThreads(), beside);
@@ -2076,9 +2075,8 @@ public final class TieredIndex implements VecIndex {
             for (int lo = 0; lo < n; ) {
                 final int from = lo, len = Math.min(cap, n - lo);
                 long[] part = len == n ? ids : Arrays.copyOfRange(ids, from, from + len);
-                SealedGraph sg = build(part, len, j -> src.vec(from + j), throttle, threads, beside);
-                if (sg.n != len) throw new IllegalStateException("built rows " + sg.n + " != " + len);
-                segs.add(finish(sg, part, Arrays.copyOfRange(vers, from, from + len)));
+                // no local holds the graph: an interpreted frame would keep the builder's vectors of this part while the next one is built
+                segs.add(finish(build(part, len, j -> src.vec(from + j), throttle, threads, beside), part, Arrays.copyOfRange(vers, from, from + len)));
                 lo += len;
             }
             done = true;
@@ -2094,6 +2092,7 @@ public final class TieredIndex implements VecIndex {
      * from {@link GraphIndex#sealView}). A failure deletes the file and fails the build.
      */
     private Segment finish(SealedGraph g, long[] ids, long[] vers) {
+        if (g.n != ids.length) throw new IllegalStateException("built rows " + g.n + " != " + ids.length);
         Segment s = new Segment(g, ids, vers);
         Path dir = spillDir;
         if (dir == null) return s;

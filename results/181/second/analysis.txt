@@ -1,0 +1,20 @@
+chunk181 (tiervec#181): write and search of a live graph. B = chunks of 64 slots (570cfcc) over A = chunks of 1,024 slots (9754ef8, its parent); Z = A again. Ratios above 1: B is slower.
+runs 324, failed 0, unclean by the throttle rule 0
+
+| JDK | figure | clean rounds | A | B | B/A [95% interval] | upper/lower | A/A [95% interval] | verdict | why |
+| --- | --- | ---: | ---: | ---: | --- | ---: | --- | --- | --- |
+| j21 | write10k | 18 |  |  | not reported |  | 1.0265 [0.9437, 1.1104] | WEAK | the interval contains 1.03 and upper over lower 1.1394 is above 1.05 |
+| j21 | search10k | 18 |  |  | not reported |  | 1.0159 [0.9596, 1.0713] | WEAK | the interval contains 1.03 and upper over lower 1.0888 is above 1.05 |
+| j21 | write100k | 18 |  |  | not reported |  | 0.9117 [0.8561, 0.9677] | INVALID | A/A estimate 0.9117 outside [0.97, 1.03] |
+| j21 | search100k | 18 |  |  | not reported |  | 0.9084 [0.8612, 0.9531] | INVALID | A/A estimate 0.9084 outside [0.97, 1.03] |
+| j25 | write10k | 18 |  |  | not reported |  | 0.9460 [0.8960, 0.9931] | INVALID | A/A estimate 0.9460 outside [0.97, 1.03] |
+| j25 | search10k | 18 |  |  | not reported |  | 0.9630 [0.9281, 0.9977] | INVALID | A/A estimate 0.9630 outside [0.97, 1.03] |
+| j25 | write100k | 18 |  |  | not reported |  | 1.0610 [1.0088, 1.1262] | INVALID | A/A estimate 1.0610 outside [0.97, 1.03] |
+| j25 | search100k | 18 |  |  | not reported |  | 1.0461 [0.9793, 1.1246] | INVALID | A/A estimate 1.0461 outside [0.97, 1.03] |
+
+Information only (never deciding):
+
+figures: 8; read 0; COST 0; AT THE MARGIN 0; WITHIN 0; WEAK 2; INVALID 6
+WEAK: j21 write10k, j21 search10k
+INVALID: j21 write100k, j21 search100k, j25 write10k, j25 search10k, j25 write100k, j25 search100k
+STUDY NOT COMPLETE: the figures above that are WEAK or INVALID report nothing (PREREG.md, reruns: one unchanged rerun of the whole study).

@@ -25,7 +25,7 @@ These studies keep their files in the repository too. Their tables are in their 
 | [#163](https://github.com/humemai/tiervec/issues/163) | What reading a version costs on a tier that receives no writes | yes | [`results/163/`](../results/163) |
 | [#165](https://github.com/humemai/tiervec/issues/165) | Many small collections, one tier each against one shared tier | yes | [`results/165/`](../results/165) |
 | [#169](https://github.com/humemai/tiervec/issues/169) | What the fixed lane-sum order of the graph kernels costs | yes | [`results/169/`](../results/169) |
-| [#181](https://github.com/humemai/tiervec/issues/181) | Graph chunks of 64 slots against 1,024 | yes, first run, no decision | [`results/181/`](../results/181) |
+| [#181](https://github.com/humemai/tiervec/issues/181) | Graph chunks of 64 slots against 1,024 | yes, two runs, no decision | [`results/181/`](../results/181) |
 | [#216](https://github.com/humemai/tiervec/issues/216) | Sealing the tail beside a running merge, without and with a fold | yes | [`results/216/`](../results/216) |
 | [#227](https://github.com/humemai/tiervec/issues/227) | Heap per tier against `bytesHeld()` | no | [`results/227/`](../results/227) |
 | [#283](https://github.com/humemai/tiervec/issues/283) | `INSERT` merges against `REBUILD`: in-degree, rows lost by self search, and the repair screens S29 and S30 | no | [`results/283/`](../results/283) |

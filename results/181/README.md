@@ -1,6 +1,8 @@
 # #181: graph chunks of 64 slots against 1,024
 
-The files of the first run of the study whose [rules](https://github.com/humemai/tiervec/issues/181#issuecomment-7226815283) were posted before the first timed run. The run read 1 of the 8 figures (5 are WEAK, 2 are INVALID), so by those rules it does not decide, and the whole study runs once more, unchanged. The [result](https://github.com/humemai/tiervec/issues/181#issuecomment-7263159932) says what the run read. Arm `A` is commit `9754ef8` (`CHUNK_SHIFT` 10), arm `B` is commit `570cfcc` (`CHUNK_SHIFT` 6, [idea S3](../../docs/SCREEN-IDEAS.md#s3-results), on the branch `research/s3-small-chunks`, not merged), and arm `Z` is the code of `A` again in its own JVMs.
+The files of the two runs of the study whose [rules](https://github.com/humemai/tiervec/issues/181#issuecomment-7226815283) were posted before the first timed run. The first run (2026-11-29) read 1 of the 8 figures (5 are WEAK, 2 are INVALID), so by those rules it did not decide, and the whole study ran once more, unchanged ([result of the first run](https://github.com/humemai/tiervec/issues/181#issuecomment-7263159932)). The second run (2026-12-01), the one that the rules report and that decides all 8 figures, read none of them (2 are WEAK, 6 are INVALID). No figure is COST in it, so 64 slots neither passes nor fails: the timed condition stays open, and the rules allow no further rerun. Arm `A` is commit `9754ef8` (`CHUNK_SHIFT` 10), arm `B` is commit `570cfcc` (`CHUNK_SHIFT` 6, [idea S3](../../docs/SCREEN-IDEAS.md#s3-results), on the branch `research/s3-small-chunks`, not merged), and arm `Z` is the code of `A` again in its own JVMs.
+
+The files of the first run are in this folder, and those of the second run are in [`second/`](second), under the same names. The harness and the scripts are the same for both and are kept once.
 
 | File | What it holds |
 |---|---|
@@ -15,14 +17,16 @@ The files of the first run of the study whose [rules](https://github.com/humemai
 | `env.txt` | The machine, the settings, the JDKs, and the SHA-256 of every file of the job. |
 | `answers.json`, `ident.json`, `classes-*.sha256`, `classes-changed.txt` | The checksum of the answers per JDK and size, the hashes of the compiled classes, and the classes that differ between `A` and `B`. |
 
-To compute the figures again, from this folder:
+To compute the figures again, from this folder (first run, then second run):
 
 ```
 uv run --no-project python -B report.py main .
 uv run --no-project python -B check.py .
+uv run --no-project python -B report.py main second
+uv run --no-project python -B check.py second
 ```
 
-The output of `report.py` matches `analysis.txt`, and it exits with status 6, the code of a run with an INVALID figure. It prints a ratio for the one figure that this run read. That ratio decides nothing: with unread figures left, the second run is the one that is reported and that decides, for all 8.
+For each run the output of `report.py` matches its `analysis.txt`, and it exits with status 6, the code of a run with an INVALID figure. For the first run it prints a ratio for the one figure that this run read. That ratio decides nothing: the second run is the one that decides, for all 8. For the second run it prints no ratio of `B` over `A`.
 
 To run the study again, the job folder also needs the two source trees, which are `src/main` of the two commits (`git archive <commit> src/main`, unpacked into `src/A` and `src/B`), a `SHA256SUMS` file over the job, and the paths in `config.env` set for the machine. The launcher also expects the core assignment of the job runner of the benchmark host.
 

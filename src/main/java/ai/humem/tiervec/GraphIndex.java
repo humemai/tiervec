@@ -146,7 +146,9 @@ public final class GraphIndex implements VecIndex {
      * Filtered searches whose allowed share is estimated at or below this fraction scan the allowed ids exactly instead of walking the graph
      * first (see FilterPlan). Default 0.02. A scan from the start asks the filter about every live id, so a host whose filter is costly per
      * call may prefer a smaller value. 0 = off: a filtered search then walks, and scans when the walk passes its visit budget. Any search,
-     * filtered or not, also scans when its walk ends with fewer than {@code k} hits.
+     * filtered or not, also scans when its walk ends with fewer than {@code k} hits. This mutable graph takes the sample before its walk: the
+     * walk first of {@link SealedGraph} and of the segments of a {@link TieredIndex} (issue #298) is not timed here, and a tier never
+     * searches a {@code GraphIndex} (its tails are scanned and its segments are sealed graphs).
      */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }

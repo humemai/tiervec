@@ -40,8 +40,9 @@ import java.util.stream.IntStream;
  * recall@10 against the exact top 10 of the allowed rows, the share of searches that asked the filter about every row, and the filter calls
  * per search. A hit that the filter does not allow stops the program with exit 1; a wrong option exits 2.
  *
- * <p>With {@code --walk-first 1}, arm B walks first ({@link FilterPlan#walkFirst}, issue #298, {@code results/298w}): the sample and the
- * scan wait for a walk that has not ended.
+ * <p>Every pass sets walk first for its arm. With {@code --walk-first 0}, the default here, arm B takes the sample before the walk, the plan
+ * that {@code results/298} timed. With {@code --walk-first 1}, arm B walks first ({@link FilterPlan#walkFirst}, issue #298,
+ * {@code results/298w}): the sample and the scan wait for a walk that has not ended. That is the library's default since #298.
  */
 public final class ScanBelow {
     private static final int K = 10, EF = 100;

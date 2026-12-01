@@ -33,7 +33,10 @@ import java.util.stream.IntStream;
  * {@code --dim} (0: the dimension of the data, 128 for generated vectors; below the dimension of a cosine set: the first coordinates, scaled to
  * length 1 again), {@code --clusters}, {@code --queries}, {@code --shares}, {@code --kinds}, {@code --arms}, {@code --passes}, {@code --graph}
  * (a segment file, or with more than one segment the directory of a checkpoint: read when it exists, else written after the build),
- * {@code --build-only} (true: stop after the graph), {@code --below}, {@code --segments}, {@code --out}.
+ * {@code --build-only} (true: stop after the graph), {@code --below}, {@code --segments}, {@code --walk-first}, {@code --out}.
+ *
+ * <p>{@code --walk-first} is 0 by default: the arms {@code scanfirst} and {@code below} take the sample before the walk, the plan that
+ * results/12 measured. With 1 they walk first ({@link FilterPlan#walkFirst}, the library's default since issue #298, results/298w).
  */
 public final class FilterRange {
     private static final String SHARES = "0.5,0.3,0.2,0.1,0.05,0.03,0.02,0.01,0.005,0.002,0.001";
@@ -84,6 +87,7 @@ public final class FilterRange {
         o.put("build-only", "false");
         o.put("below", "0.02");
         o.put("segments", "1");
+        o.put("walk-first", "0");
         o.put("out", "target/filter-range/out");
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -128,6 +132,11 @@ public final class FilterRange {
             System.err.println("--segments is at least 1 and divides --rows, and --below is from 0 to 1");
             return 2;
         }
+        if (!o.get("walk-first").equals("0") && !o.get("walk-first").equals("1")) {
+            System.err.println("--walk-first is 0 or 1");
+            return 2;
+        }
+        FilterPlan.walkFirst = o.get("walk-first").equals("1"); // 0: the plan of results/12, the sample before the walk
         if (passes == 0 && (segments > 1 || List.of(arms).contains("below"))) {
             System.err.println("--segments above 1 and the arm below are for timed runs");
             return 2;

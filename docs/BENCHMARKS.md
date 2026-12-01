@@ -28,6 +28,7 @@ With no options this is the 1,000,000-vector run: dimension 768, cosine, `k` = 1
 | `--queries`, `--reps` | 200, 5 | Distinct queries, and timed passes over them per cell (after one warm-up pass that also measures recall) |
 | `--shares` | `0.5,0.1,0.01,0.001` | Allowed shares of the filtered cells |
 | `--scan-below` | `0,1` | `filterScanBelow` values of the filtered cells. 0 is off (the walk, with its fallback to a scan). 1 scans first at every share |
+| `--walk-first` | 0 | 0: a threshold above 0 takes the sample before the walk, the plan of every result on this page. 1: the segments walk first and sample only when the walk has not ended within 5 times `ef` filter calls, the library's default since [#298](https://github.com/humemai/tiervec/issues/298) |
 | `--tail-limit`, `--small-limit`, `--max-segments`, `--merge-fan`, `--build-threads` | the library defaults | The tier configuration. `--build-threads 0` keeps the default of `TieredIndex.Config` |
 | `--load` | `add` | `add` calls `TieredIndex.add` n times and waits until no seal or merge is due. `rebuild` makes one `rebuildFrom` |
 | `--settle` | `none` | `merge` calls `mergeNow()` after the build, so the searches run on one segment |

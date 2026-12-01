@@ -83,7 +83,6 @@ Tracked, not scheduled. [#19](https://github.com/humemai/tiervec/issues/19) keep
 - [#117](https://github.com/humemai/tiervec/issues/117): Re-run the native INT8 against FP32 comparison on the merge of jvector 709 and on the first release that has it
 - [#121](https://github.com/humemai/tiervec/issues/121): Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M (milestone: paper evidence)
 - [#254](https://github.com/humemai/tiervec/issues/254): Format: name the lock call, because a Rust process can take the directory lock while Java holds it
-- [#298](https://github.com/humemai/tiervec/issues/298): Scan first: Java's 0.02 default is not measured on filters that allow exactly the nearest rows, and Rust stays at 0
 - [#290](https://github.com/humemai/tiervec/issues/290): Host contract: awaitReady, flush, drop and clear, and verify are planned, but their issues are closed (milestone: integration and upkeep)
 
 ## Milestones

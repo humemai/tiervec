@@ -111,7 +111,11 @@ public final class SealedGraph implements VecIndex {
     @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return search(q, k, allow, Math.max(k, params.efSearch())); }
 
     private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
-    /** Scan-first threshold for filtered searches, as {@link GraphIndex#filterScanBelow(double)}. Default 0.02; 0 = off. */
+    /**
+     * Scan-first threshold for filtered searches. Default 0.02; 0 = off. A filtered search walks first: a walk that has asked the filter more
+     * than 5 times {@code ef} and has not ended takes a sample of 256 rows, and when the sampled share is at most this threshold the exact
+     * scan answers; otherwise the walk goes on (issue #298, results/298w). {@link GraphIndex} takes the sample before its walk instead.
+     */
     public void filterScanBelow(double fraction) { FilterPlan.check(fraction); filterScanBelow = fraction; }
     public double filterScanBelow() { return filterScanBelow; }
 
@@ -153,7 +157,7 @@ public final class SealedGraph implements VecIndex {
             }
         }
         s.prep(n);
-        boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, a research switch: the sample waits for the walk
+        boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, the default: the sample waits for the walk
         if (filtered && scanBelow > 0 && !walkFirst) {
             if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
             if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll);
@@ -226,7 +230,7 @@ public final class SealedGraph implements VecIndex {
     }
 
     /**
-     * The walk of {@link #beam} for walk first (issue #298, {@link FilterPlan#walkFirst}): a walk that has asked the filter more than
+     * The walk of {@link #beam} for walk first (issue #298, {@link FilterPlan#walkFirst}, the default): a walk that has asked the filter more than
      * {@link FilterPlan#WALK_FIRST} times {@code ef} and has not ended takes the sample of {@link FilterPlan#scanFirst} there, and goes on only
      * when the sample says that the share is above {@code scanBelow}. True: the exact scan answers (the sample said so, or the visit budget
      * stopped the walk). False: {@code s} holds what {@link #beam} leaves; step by step it is the walk of {@link #beam}.

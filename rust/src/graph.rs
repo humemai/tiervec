@@ -46,8 +46,8 @@ impl<'a> SearchParams<'a> {
         SearchParams {
             k,
             ef,
-            scan_below: 0.0,
-            walk_first: false,
+            scan_below: DEFAULT_BELOW,
+            walk_first: true,
             filter: None,
         }
     }
@@ -58,17 +58,20 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// The scan-first threshold of filtered searches (`filterScanBelow` of Java): scan when a sample says that the filter allows at most
-    /// this share of the rows. 0, the default here, is off. Java's default is 0.02 since issue #12; this port is not timed at it.
+    /// The scan-first threshold of filtered searches (`filterScanBelow` of Java), 0.02 by default. A filtered search walks first; a walk
+    /// that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and when the sampled share is at
+    /// most this threshold the exact scan answers, otherwise the walk goes on. 0 is off: the walk, with its fallback to the scan. In a
+    /// timed check against 0 in both ports (issue #298, `results/298w`), no cell was slower and none lost recall.
     pub fn scan_below(mut self, share: f64) -> Self {
         self.scan_below = share;
         self
     }
 
-    /// Walk first, a research switch of issue #298 that only `examples/scan_below.rs` sets; off, and not part of the API. With
-    /// `scan_below` above 0, a filtered search walks first, and takes the sample (and the scan when the sample says so) only when
-    /// the walk has asked the filter more than `WALK_FIRST` times `ef` and has not ended. Its hits are those of the walk at 0
-    /// whenever the scan does not answer.
+    /// Walk first (issue #298), on by default and not part of the API. Off, a threshold above 0 takes the sample before the walk and
+    /// scans from the start when it says so: the plan of `results/280` and `results/298`, which the benches and tests keep for
+    /// comparison. On, a filtered search walks first, and takes the sample (and the scan when the sample says so) only when the walk
+    /// has asked the filter more than `WALK_FIRST` times `ef` and has not ended; its hits are those of the walk at 0 whenever the scan
+    /// does not answer.
     #[doc(hidden)]
     pub fn walk_first(mut self, on: bool) -> Self {
         self.walk_first = on;
@@ -302,7 +305,7 @@ impl Search<'_> {
         (visited + 1, exhausted)
     }
 
-    /// The walk of `beam` for walk first (issue #298, a research switch): a walk that has asked the filter more than `WALK_FIRST`
+    /// The walk of `beam` for walk first (issue #298, the default plan): a walk that has asked the filter more than `WALK_FIRST`
     /// times `ef` and has not ended takes the sample of `scan_first` there, and goes on only when the sample says that the share is
     /// above `below`. `None`: the exact scan answers (the sample said so, or the budget of visits stopped the walk). Otherwise the
     /// rows that the walk looked at, with the scratch as `beam` leaves it: step by step it is the walk of `beam`.
@@ -416,6 +419,8 @@ impl Search<'_> {
 
 /// predicate calls spent on the estimate of the allowed share
 const SAMPLE: usize = 256;
+/// the default scan-first threshold (`FilterPlan.DEFAULT_BELOW`), with walk first (issue #298, `results/298w`)
+const DEFAULT_BELOW: f64 = 0.02;
 /// walk first (issue #298): the filter calls per `ef` that a walk may spend before it takes the sample; the choice is explained in
 /// `results/298w/README.md`
 const WALK_FIRST: usize = 5;
@@ -544,7 +549,7 @@ pub(crate) fn search(
         }
     }
     s.start_walk(n);
-    // walk first (issue #298, a research switch): the sample and the scan wait for a walk that has not ended
+    // walk first (issue #298, the default): the sample and the scan wait for a walk that has not ended
     let walk_first = filtered && params.walk_first && params.scan_below > 0.0;
     if filtered && !walk_first && scan_first(params.scan_below, n, |row| search.passes(row)) {
         return search.scan(s, k);
@@ -605,5 +610,16 @@ mod tests {
         assert!(!scan_first(0.1, 1000, |_| true));
         assert!(scan_first(0.5, 10, |row| row < 5));
         assert!(!scan_first(0.4, 10, |row| row < 5));
+    }
+
+    /// issue #298: the default plan is 0.02 with walk first, as in Java; 0 and 0.02 without walk first stay available
+    #[test]
+    fn the_default_plan_is_walk_first_at_0_02() {
+        let p = SearchParams::new(10, 100);
+        assert_eq!(p.scan_below, 0.02);
+        assert!(p.walk_first);
+        let old = SearchParams::new(10, 100).scan_below(0.0).walk_first(false);
+        assert_eq!(old.scan_below, 0.0);
+        assert!(!old.walk_first);
     }
 }

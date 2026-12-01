@@ -16,7 +16,7 @@ How to read it:
 - **The strongest candidate change is in the codes of sealed segments.** Rotated 1-bit codes with an exact rescore held 0.26 to 0.29 times the bytes per row of SQ8 and, at matched recall, read 0.99 to 1.27 times its fp32 rows ([S20 and S21](SCREEN-IDEAS.md#s20-and-s21-results), untimed). They need only a centroid per segment, which a seal or merge can set, so churn cannot make them stale between merges *(inference)*. Two engines changed their default to codes without trained codebooks: Weaviate (8-bit rotational quantization, 1.33) and Elasticsearch (BBQ at 384 dimensions or more, 9.1).
 - **Not to build for this workload:** product quantization and its variants (trained codebooks, [#74](https://github.com/humemai/tiervec/issues/74) stands), partition indexes (SPANN, SPFresh, ScaNN aim at sizes far above one memory), disk-resident graph layouts (DiskANN, Starling), GPU graphs (CAGRA, a [non-goal](ROADMAP.md#non-goals)), and LVQ or LeanVec (closed source, Intel hardware only).
 - **A per-tier configuration can stay backward compatible.** New keys default to today's behaviour, so `Config.fromMap` of every stored map gives today's index, and a key that changes segment data enters the fingerprint text only when it is not at its default.
-- **The cheapest open default is already measured:** `filterScanBelow` 0.02 passed its timed rule in 243 of 243 cells ([#12](https://github.com/humemai/tiervec/issues/12)), and [#272](https://github.com/humemai/tiervec/pull/272) waits for the decision. If an agent memory holds at most about 1,000 rows ([#263](https://github.com/humemai/tiervec/issues/263)), only the tail kernel and the size thresholds matter, and those have never been swept.
+- **The cheapest open default is already measured:** `filterScanBelow` 0.02 passed its timed rule in 243 of 243 cells ([#12](https://github.com/humemai/tiervec/issues/12)) and is the default since [#272](https://github.com/humemai/tiervec/pull/272), with walk first since [#298](https://github.com/humemai/tiervec/issues/298). If an agent memory holds at most about 1,000 rows ([#263](https://github.com/humemai/tiervec/issues/263)), only the tail kernel and the size thresholds matter, and those have never been swept.
 
 ## Comparison
 
@@ -85,13 +85,14 @@ Evidence: a walk of fp32 vectors took 0.92 to 1.40 times as long on mapped rows 
 
 ### Filtered search
 
-The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; a sampled share at or below `filterScanBelow` (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off) is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#graph-index)). A segment with hidden rows takes this path even without a filter.
+The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#graph-index)). With `filterScanBelow` above 0 (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off), a walk that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and a sampled share at or below the threshold is scanned exactly (walk first, since [#298](https://github.com/humemai/tiervec/issues/298)). A segment with hidden rows takes this path even without a filter.
 
 | Study or screen | Result | Source |
 |---|---|---|
 | Scan when the budget stops a walk | Passed, in the library | [S15](SCREEN-IDEAS.md#s15-results) |
 | Walk against scan first, real embeddings | At shares up to 0.02 a scan first had a 2.4 to 62.7 times lower p50 | [S19](SCREEN-IDEAS.md#s19-results) |
 | `filterScanBelow` 0.02 against 0, timed | Passed in 243 of 243 cells: none slower, none more than 0.001 lower in recall | [#12](https://github.com/humemai/tiervec/issues/12) |
+| `filterScanBelow` 0.02 with walk first against 0, timed, both ports | Passed in 60 of 60 cells per port, also with filters that allow exactly the rows nearest the query: none slower, none more than 0.001 lower in recall | [#298](https://github.com/humemai/tiervec/issues/298), [results/298w](https://github.com/humemai/tiervec/blob/main/results/298w/README.md) |
 | ACORN-1 and NaviX walks | Failed, with and without hidden rows | [S7, S8](SCREEN-IDEAS.md#s7-and-s8-results), [S16](SCREEN-IDEAS.md#s16-results) |
 | Filtered walks across clusters, real embeddings | 0.906 to 0.978 ended in a scan, all by the budget | [S23](SCREEN-IDEAS.md#s23-results) |
 
@@ -227,14 +228,14 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
 | `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 8, 4, 0.0, 0.3, 50000 | No | 9 |
 | `vectorStorage` (exists; new value `MAPPED_WRITTEN`) | Reopened | `HEAP` | No | 7 |
-| `filter.scanBelow` (new key for the method) | Filtered | 0, the method's default today | No, search time | 1 |
+| `filter.scanBelow` (new key for the method) | Filtered | 0.02 with walk first, the method's default today | No, search time | 1 |
 
 Notes on the new keys:
 
 - `seal.graphMinRows`: a seal of fewer rows would write a flat segment (codes optional, no graph), which the next merge folds in. It needs a segment kind that the format does not have ("Formats for the flat tail" is listed as left out in [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#what-the-first-cut-leaves-out)), so it is the largest change here.
 - `graph.bits` and `graph.rescore`: the scope that [#164](https://github.com/humemai/tiervec/issues/164) recommends as option B, a centroid per segment set at seal and merge, the rescore of all `ef` results first and the error bound (`BOUND`) later. `graph.sq8=true` together with `graph.bits` above 0 would be refused: one code per segment.
 - `MAPPED_WRITTEN`: also map the segments that a running tier writes, after the checkpoint that writes them, which item 2 of [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#sq8-codes-with-mapped-vectors-not-a-recommended-setting-yet) says needs its own issue.
-- `filter.scanBelow`: today `filterScanBelow(fraction)` is a method and not in the map, so a host has to set it after every `open`. As a key it would follow the default that #12 decides.
+- `filter.scanBelow`: today `filterScanBelow(fraction)` is a method and not in the map, so a host has to set it after every `open`. As a key it would follow the method's default, 0.02 with walk first (#12, #298).
 
 Not proposed: presets such as a "small" profile (they hide which setting changed), keys for the filter visit budget (S23 shows that the budget decides most filtered walks on real data, so it is a policy to study before it becomes a knob), per-segment build parameters, product quantization, and IVF or disk segment types.
 
@@ -244,7 +245,7 @@ Cheapest first. Every screen runs on generated data and on the real-data pool of
 
 | Rank | Study | Decides | Kind | Status |
 |---|---|---|---|---|
-| 1 | None more | `filterScanBelow` | Decision | Passed; [#272](https://github.com/humemai/tiervec/pull/272) open |
+| 1 | None more | `filterScanBelow` | Decision | Default since [#272](https://github.com/humemai/tiervec/pull/272); walk first since [#298](https://github.com/humemai/tiervec/issues/298) |
 | 2 | Tail kernel: SQ8 against fp32 | `tailQuant`, rescore factor | Timed, short | Not registered |
 | 3 | Size thresholds and seals by age | `smallLimit`, `tailLimit`, `tailAgeMs`, `seal.graphMinRows` | Screen | Ran ([S26](SCREEN-IDEAS.md#s26-results)): no other value passed; the seal by age makes tiny segments, [#297](https://github.com/humemai/tiervec/issues/297) |
 | 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Registered ([#161](https://github.com/humemai/tiervec/issues/161)) |
@@ -290,7 +291,7 @@ If real memories are small, ranks 2 and 3 move ahead of everything else, and the
 
 | Plan or open decision | Recommendation |
 |---|---|
-| `filterScanBelow` default ([#12](https://github.com/humemai/tiervec/issues/12), [#272](https://github.com/humemai/tiervec/pull/272)) | Decide it now; it is measured and the cheapest |
+| `filterScanBelow` default ([#12](https://github.com/humemai/tiervec/issues/12), [#272](https://github.com/humemai/tiervec/pull/272)) | Decided: 0.02 ([#272](https://github.com/humemai/tiervec/pull/272)), with walk first ([#298](https://github.com/humemai/tiervec/issues/298)) |
 | 1-bit codes ([#164](https://github.com/humemai/tiervec/issues/164)) | Option B, scoped as `graph.bits` with a centroid per segment |
 | Product quantization ([#74](https://github.com/humemai/tiervec/issues/74)) | Keep the decision; nothing here favors trained codebooks under churn |
 | Sign bits ([#73](https://github.com/humemai/tiervec/issues/73)) | Document `BINARY` as the flat-index code, and put no new work into frozen thresholds |

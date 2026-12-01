@@ -122,28 +122,36 @@ class SegmentCapTest {
         TieredIndex.Config d = TieredIndex.Config.defaults();
         assertEquals(0, d.maxSegmentRows());
         TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, d));
-        assertEquals(automatic.automaticRowCap(Runtime.getRuntime().maxMemory()), automatic.segmentRowCap(), "no setting: the heap decides");
+        assertEquals(automatic.automaticRowCap(Runtime.getRuntime().maxMemory(), 0), automatic.segmentRowCap(), "no setting: the heap decides");
         assertEquals(2_796_202, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
         assertEquals(1_000_000, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000))).segmentRowCap());
     }
 
     @Test
-    void theAutomaticLimitFollowsTheDimensionAndTheMemoryBudget() {
-        long gib = 1L << 30;
+    void theAutomaticLimitFollowsTheDimensionTheBudgetAndWhatIsHeld() {
+        long budget = 48L << 30;
         GraphIndex.Params plain = GraphIndex.Params.defaults(), sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L);
         for (int dim : new int[] {384, 768, 1536}) {
             for (GraphIndex.Params p : List.of(plain, sq8)) {
                 TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));
-                long budget = 48 * gib;
-                int cap = t.automaticRowCap(budget);
-                assertTrue(t.estimatedBuildBytes(cap) <= budget / 8, "dim " + dim + ": the build of a full segment takes an eighth at most");
-                assertTrue(t.estimatedBuildBytes(cap + 1L) > budget / 8, "dim " + dim + ": and it is the largest such segment");
-                assertEquals(100_000, t.automaticRowCap(1), "a small budget ends at the floor");
-                assertEquals(GraphIndex.maxSealedRows(dim, p.M()), t.automaticRowCap(Long.MAX_VALUE), "a segment holds no more");
+                int most = GraphIndex.maxSealedRows(dim, p.M());
+                long held = budget / 2;
+                int half = t.automaticRowCap(budget, held);
+                assertTrue(t.estimatedBuildBytes(half) <= (budget - held) / 7 * 4, "dim " + dim + ": the build fits in the free memory");
+                assertTrue(half == most || t.estimatedBuildBytes(half + 1L) > (budget - held) / 7 * 4, "dim " + dim + ": and is the largest that does");
+                int full = t.automaticRowCap(budget, budget);
+                assertTrue(t.estimatedBuildBytes(full) <= budget / 8, "dim " + dim + ": with nothing free the build takes an eighth at most");
+                assertTrue(t.estimatedBuildBytes(full + 1L) > budget / 8, "dim " + dim + ": and is the largest that does");
+                assertEquals(full, t.automaticRowCap(budget, 2 * budget), "more than the budget counts as nothing free");
+                assertTrue(t.automaticRowCap(budget, 0) >= half && half >= full, "dim " + dim + ": less held, no smaller limit");
+                assertEquals(100_000, t.automaticRowCap(1, 0), "a small budget ends at the floor");
+                assertEquals(most, t.automaticRowCap(Long.MAX_VALUE, 0), "a segment holds no more");
             }
         }
         TieredIndex t = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults()));
-        assertEquals(957_087, t.automaticRowCap(48 * gib));
+        assertEquals(2_796_202, t.automaticRowCap(budget, 0), "with memory free, the most a segment can hold");
+        assertEquals(1_642_098, t.automaticRowCap(budget, 32_200_000_000L));
+        assertEquals(957_087, t.automaticRowCap(budget, budget));
     }
 
     @Test
@@ -321,9 +329,13 @@ class SegmentCapTest {
         assertTrue(forced.awaitIdle(60_000));
         assertArrayEquals(new int[] {1000}, forced.segmentSizes(), "no rule takes it by itself");
         forced.mergeNow();
-        assertArrayEquals(new int[] {300, 300, 300, 100}, forced.segmentSizes());
+        assertArrayEquals(new int[] {1000}, forced.segmentSizes(), "mergeNow leaves it too while it has no hidden row");
+        delete(forced, 0);
+        forced.mergeNow();
+        assertArrayEquals(new int[] {300, 300, 300, 99}, forced.segmentSizes());
         assertHolds(forced, 1000);
         forced.close(); // no checkpoint: the directory still holds the one segment
+        model.put(0L, SEED);
 
         TieredIndex background = track(TieredIndex.open(dir, lowered));
         AtomicBoolean once = new AtomicBoolean();

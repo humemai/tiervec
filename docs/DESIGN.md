@@ -113,16 +113,19 @@ Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound ins
 The limit that the tier builds to needs no setting:
 
 1. The memory budget is the smaller of the maximum heap of the JVM and `HostEnv.memoryBudgetBytes()`.
-2. The limit is the largest segment whose build estimate (`estimatedBuildBytes`, from the dimension, `graph.M`, and `graph.sq8`) is at most an eighth of that budget.
-3. It is at least 100,000 rows, and never more than a segment can hold.
+2. The free memory is that budget minus what the segments and tail rows of the tier hold. A rebuild also subtracts the vectors that it reads.
+3. The limit is the largest segment whose build estimate (`estimatedBuildBytes`, from the dimension, `graph.M`, and `graph.sq8`) times 1.75, the free heap that `HostEnv` asks for under G1, fits in the free memory, or whose estimate is at most an eighth of the budget when that is larger.
+4. It is at least 100,000 rows, and never more than a segment can hold.
 
-`maxSegmentRows` above 0 replaces steps 1 to 3 (a value above what a segment can hold counts as that). With a budget of 48 GiB, default graph parameters and fp32, the automatic limit is 957,087 rows at 768 dimensions. The rule is arithmetic: no study has measured which limit is best, and a smaller limit gives a search more segments to walk. The limit depends on the machine, so the same rows can end in another number of segments on a smaller heap. A heap too small for the build of 100,000 rows can still run out of memory.
+`maxSegmentRows` above 0 replaces steps 1 to 4 (a value above what a segment can hold counts as that). So while memory is free the limit is large and a tier merges as it did before, and the segments that are built later get smaller as the data fills the budget. With a budget of 48 GiB, default graph parameters, and fp32 at 768 dimensions, the limit is 2,796,202 rows with nothing held, 1,642,098 with 32.2 GB held, and 957,087 with the budget full.
+
+The rule is arithmetic for the storage of this version, in which every segment that a tier builds is on the heap. No study has measured which limit is best, and [#325](https://github.com/humemai/tiervec/issues/325) is to replace the rule by one that chooses the storage too. The limit depends on the machine. A tier counts only its own data, so tiers that share a heap need a budget each from their host. A heap too small for the build can still run out of memory.
 
 - A seal, a merge, or a rebuild whose rows do not fit in one segment builds several, in arrival order, each full but the last, one after the other under one permit, and publishes them in one swap. A search, a checkpoint, and a crash therefore see all of them or none, as with one segment.
 - While the live rows of all segments fit in one segment, the merge rules above and below apply unchanged.
 - Once they do not, a background merge takes only inputs whose live rows fit in one segment. The size-ratio trigger is off. The count rule counts and takes only the segments that are at most half full, so any two of them fit together, and the segment count can stay above `maxSegments`: once no merge is due, it is at most `maxSegments` plus about twice the live rows divided by the limit. A segment that is more than half full is rewritten only by the dead rule, the fold, or `mergeNow`. The fold takes the smallest marked segments that fit.
-- `mergeNow` puts the live rows into as few segments as can hold them, and leaves a segment that is full and has no hidden row as it is.
-- The limit is not part of the fingerprint and changes no file. A segment above it, which `open` reads when an earlier configuration allowed it, stays until a merge takes it, and that merge splits it.
+- `mergeNow` puts the live rows into as few segments as can hold them. It leaves a segment that has no hidden row and the limit or more rows as it is, and builds nothing when that would neither drop a row nor leave fewer segments.
+- The limit is not part of the fingerprint and changes no file. A segment above it (built when more memory was free, or read by `open`) stays until it has hidden rows and the dead rule or `mergeNow` takes it, which splits it.
 - The estimate that a permit is asked for still counts all rows of the call as one graph, so for a split build it is higher than needed.
 
 #### Sealing beside a merge

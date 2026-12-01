@@ -96,16 +96,19 @@ import java.util.stream.LongStream;
  * swaps it in atomically. A search that still runs on an older view keeps the segments that view names, with their marks.
  *
  * <p>Segment size. A segment keeps its vectors in one array, so it holds at most about 2^31 floats: 2,796,202 rows at 768 dimensions
- * ({@code graph.M} bounds it too, which matters only below 2 * M dimensions). The limit in rows that the tier builds to needs no setting: it
- * is the largest segment whose build estimate is at most an eighth of the memory budget, which is the smaller of the maximum heap of the JVM
- * and {@link HostEnv#memoryBudgetBytes}, but at least 100,000 rows and never more than a segment can hold. It is computed at each decision.
- * {@code maxSegmentRows} above 0 replaces it. No seal, merge, or rebuild builds a larger segment: where its rows do not fit in one, it builds several, in arrival
+ * ({@code graph.M} bounds it too, which matters only below 2 * M dimensions). The limit in rows that the tier builds to needs no setting. It
+ * follows the memory that the held data leaves free in the memory budget, which is the smaller of the maximum heap of the JVM and
+ * {@link HostEnv#memoryBudgetBytes}: it is the largest segment whose build estimate, times 1.75, fits in the budget minus what the segments
+ * and tail rows of this tier hold (a rebuild also subtracts the vectors that it reads), or whose estimate is at most an eighth of the budget
+ * when that is larger; at least 100,000 rows, and never more than a segment can hold. It counts the storage of this version, in which every
+ * segment that a tier builds is on the heap, and it is computed for each seal, merge, and rebuild. {@code maxSegmentRows} above 0 replaces
+ * it. No seal, merge, or rebuild builds a larger segment than the limit it computed: where its rows do not fit in one, it builds several, in arrival
  * order, each full but the last, and publishes them in one swap. While the live rows of all segments fit in one segment, the merge rules
  * are as described here. Once they do not, a merge takes only inputs whose live rows fit in one segment; the size-ratio trigger is off;
  * and the count rule counts and takes only the segments that are at most half full, so the segment count can stay above
  * {@code maxSegments} (once no merge is due, by at most about twice the live rows divided by the limit) and a segment that is more than half full is rewritten
- * only by the dead rule, the fold, or {@link #mergeNow}. A segment above the limit, which {@code open} reads when an earlier configuration
- * allowed it, stays as it is until a merge takes it.
+ * only by the dead rule, the fold, or {@link #mergeNow}. A segment above the limit (built when more memory was free, or read by
+ * {@code open}) stays as it is until it has hidden rows and the dead rule or {@link #mergeNow} takes it.
  *
  * <p>Size-ratio trigger ({@code mergeTriggerRatio} X, default 0 = off: merges are then picked by the count rule alone). The segment with the most live rows is the BIG one. When the live rows of all the other
  * segments together exceed X times the live rows of the big one, ALL segments are merged into one (the small ones go into the big one). Otherwise, when the count exceeds {@code maxSegments} and
@@ -935,7 +938,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private boolean due() {
-        return (ready(HostEnv.BuildKind.SEAL) && sealDue()) || (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false) != null);
+        return (ready(HostEnv.BuildKind.SEAL) && sealDue()) || (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false, segmentRowCap()) != null);
     }
 
     private void submit() {
@@ -990,7 +993,7 @@ public final class TieredIndex implements VecIndex {
                 }
             }
         }
-        if (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false) != null) {
+        if (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false, segmentRowCap()) != null) {
             boolean ran = false;
             try {
                 boolean did = doMerge(false);
@@ -1080,23 +1083,37 @@ public final class TieredIndex implements VecIndex {
         return (int) Math.min(Integer.MAX_VALUE / 2, (long) cfg.hardTailFactor() * Math.max(effectiveTailLimit(), cfg.smallLimit()));
     }
 
-    /**
-     * the most rows of a segment that this tier builds: {@code maxSegmentRows} when it is set, else the automatic limit for the maximum heap
-     * of the JVM or the memory budget of the host, whichever is smaller; never more than a segment can hold
-     */
+    /** the most rows of a segment that a build which starts now may have, see "Segment size" in the description of the class */
     int segmentRowCap() {
+        return segmentRowCap(0L);
+    }
+
+    /** {@link #segmentRowCap()} for a build whose caller holds {@code besideBytes} that the tier does not count */
+    private int segmentRowCap(long besideBytes) {
         int set = cfg.maxSegmentRows();
         if (set != 0) return Math.min(set, GraphIndex.maxSealedRows(dim, cfg.graph().M()));
-        return automaticRowCap(Math.min(env.memoryBudgetBytes(), Runtime.getRuntime().maxMemory()));
+        long budget = Math.min(env.memoryBudgetBytes(), Runtime.getRuntime().maxMemory());
+        return automaticRowCap(budget, heldBytesForLimit() + besideBytes);
     }
 
     /**
-     * the largest number of rows whose {@link #estimatedBuildBytes} is at most an eighth of {@code budgetBytes}, but at least
+     * the automatic limit: the largest number of rows whose {@link #estimatedBuildBytes} is at most four sevenths (1 / 1.75) of what
+     * {@code heldBytes} leaves of {@code budgetBytes}, or at most an eighth of the budget when that is more; at least
      * {@link #LEAST_AUTOMATIC_ROWS}, and never more than a segment can hold
      */
-    int automaticRowCap(long budgetBytes) {
-        long rows = Math.max(0L, budgetBytes / 8 - buildBlockBytes()) / buildBytesPerRow();
+    int automaticRowCap(long budgetBytes, long heldBytes) {
+        long forBuild = Math.max(budgetBytes / 8, Math.max(0L, budgetBytes - heldBytes) / 7 * 4);
+        long rows = Math.max(0L, forBuild - buildBlockBytes()) / buildBytesPerRow();
         return (int) Math.min(GraphIndex.maxSealedRows(dim, cfg.graph().M()), Math.max(LEAST_AUTOMATIC_ROWS, rows));
+    }
+
+    /** what the segments and the tail rows hold on the heap, by arithmetic and without a lock (a pick of a merge asks often) */
+    private long heldBytesForLimit() {
+        View v = view;
+        long tailRows = v.active.raw.size() + (v.frozen == null ? 0 : v.frozen.raw.size());
+        long b = tailRows * (8L * dim + 128L); // the two copies of a tail vector and the maps around them, as in effectiveTailLimit
+        for (Segment s : v.segs) b += s.bytes();
+        return b;
     }
 
     /** after a write, outside any lock: wakes the worker when the tail is full, or lets a hosted tier look for work */
@@ -1508,19 +1525,25 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * the segments one merge would consume, or null when none is due; force: all segments (or the lone one when it has hidden copies), but
-     * not those that are full and have no hidden copy, which a merge would only build again. The live rows that a background merge takes fit
-     * in one segment, except for a lone segment above the limit that the dead rule takes ("Segment size" in the description of the class)
+     * the segments one merge would consume, or null when none is due; force: every segment that has hidden rows or fewer rows than the limit,
+     * or null when their merge would neither drop a row nor leave fewer segments. cap is the size limit ({@link #segmentRowCap}). The live
+     * rows that a background merge takes fit in one segment, except for a lone segment above the limit that the dead rule takes ("Segment
+     * size" in the description of the class)
      */
-    private List<Segment> pickMerge(Segment[] segs, boolean force) {
+    private List<Segment> pickMerge(Segment[] segs, boolean force, int cap) {
         int ns = segs.length;
         if (ns == 0) return null;
-        int cap = segmentRowCap();
         if (force) {
             List<Segment> rest = new ArrayList<>(ns);
-            for (Segment s : segs) if (s.dead > 0 || s.n != cap) rest.add(s);
-            if (rest.isEmpty() || (rest.size() == 1 && rest.get(0).dead == 0 && rest.get(0).n <= cap)) return null;
-            return rest;
+            long rows = 0;
+            boolean drops = false;
+            for (Segment s : segs) {
+                if (s.dead == 0 && s.n >= cap) continue; // nothing to drop, and no room for more rows
+                rest.add(s);
+                drops |= s.dead > 0;
+                rows += s.n - s.dead;
+            }
+            return drops || (rows + cap - 1) / cap < rest.size() ? rest : null;
         }
         long liveRows = 0;
         for (Segment s : segs) liveRows += s.n - s.dead;
@@ -1680,7 +1703,7 @@ public final class TieredIndex implements VecIndex {
             }
             // beside a merge the seal runs on the thread that the merge lends it, and takes no other. A tail that holds more rows than a
             // segment may becomes several segments, which one swap publishes
-            List<SealedGraph> graphs = buildSegments(ids, n, j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
+            List<SealedGraph> graphs = buildSegments(ids, n, segmentRowCap(), j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
             List<Segment> sealedSegs = segmentsOf(graphs, ids, vers);
             for (Segment seg : sealedSegs) seg.sealedBeside = besideMerge;
             Runnable before = hookBeforePublish;
@@ -1718,7 +1741,7 @@ public final class TieredIndex implements VecIndex {
      * estimate are above the memory budget; force is the call of {@link #mergeNow}.
      */
     private boolean doMerge(boolean force) {
-        List<Segment> due = pickMerge(view.segs, force);
+        List<Segment> due = pickMerge(view.segs, force, segmentRowCap());
         if (due == null || due.isEmpty()) return false;
         long rows = 0;
         for (Segment s : due) rows += s.n;
@@ -1743,7 +1766,8 @@ public final class TieredIndex implements VecIndex {
     private boolean merge(boolean force) {
         long t0 = System.nanoTime();
         View v0 = view;
-        List<Segment> picked = pickMerge(v0.segs, force);
+        final int cap = segmentRowCap(); // one limit for the pick and the build, so that what was picked to fit in one segment ends in one
+        List<Segment> picked = pickMerge(v0.segs, force, cap);
         if (picked == null || picked.isEmpty()) return false;
         final Segment largest = v0.segs[largestIndex(v0.segs)];
         final boolean intoLargest = picked.contains(largest); // this merge rewrites the largest segment
@@ -1772,7 +1796,7 @@ public final class TieredIndex implements VecIndex {
             // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless too much of it is hidden, or the
             // result may not fit in one segment
             final boolean insert = cfg.mergeMode() == MergeMode.INSERT && intoLargest && picked.size() > 1 && largest.dead <= cfg.deadFraction() * largest.n
-                    && liveRows <= segmentRowCap();
+                    && liveRows <= cap;
             final boolean[] kept = insert ? new boolean[largest.g.n] : null; // the rows of the copied graph that stay in it
             for (Segment s : picked) {
                 for (int r = 0; r < s.g.n; r++) {
@@ -1823,7 +1847,7 @@ public final class TieredIndex implements VecIndex {
                         if (sg.n != m) throw new IllegalStateException("merged rows " + sg.n + " != " + m);
                         graphs = List.of(sg);
                     } else {
-                        graphs = buildSegments(mi, m, rows, true, cfg.buildThreads(), beside);
+                        graphs = buildSegments(mi, m, cap, rows, true, cfg.buildThreads(), beside);
                     }
                 } finally {
                     if (beside != null) beside.end(); // no seal beside this merge runs or starts after this line
@@ -1947,11 +1971,10 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * build and seal the graphs of n rows (ids[i], src.vec(i)): one graph per {@link #segmentRowCap} rows in their order, the last one with
-     * what is left; throttle and beside: see {@link #insertAll}
+     * build and seal the graphs of n rows (ids[i], src.vec(i)): one graph per {@code cap} rows in their order, the last one with what is
+     * left; throttle and beside: see {@link #insertAll}
      */
-    private List<SealedGraph> buildSegments(long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
-        int cap = segmentRowCap();
+    private List<SealedGraph> buildSegments(long[] ids, int n, int cap, VecSource src, boolean throttle, int threads, SealBeside beside) {
         List<SealedGraph> graphs = new ArrayList<>(1);
         for (int lo = 0; lo < n; ) {
             final int from = lo, len = Math.min(cap, n - lo);
@@ -2095,8 +2118,9 @@ public final class TieredIndex implements VecIndex {
 
     /**
      * merge every segment into one (or compact the lone one when it has hidden copies), on the calling thread. When the live rows do not fit
-     * in one segment ({@code maxSegmentRows}), they go into as few segments as can hold them, and a segment that is full and has no hidden
-     * copy stays as it is. The result is published in one swap
+     * in one segment (see "Segment size" in the description of the class), they go into as few segments as can hold them; a segment that has
+     * no hidden copy and the limit or more rows stays as it is, and nothing is built when that would neither drop a copy nor leave fewer
+     * segments. The result is published in one swap
      */
     public void mergeNow() {
         work.lock();
@@ -2112,9 +2136,9 @@ public final class TieredIndex implements VecIndex {
     public boolean awaitIdle(long timeoutMs) {
         long end = System.nanoTime() + timeoutMs * 1_000_000L;
         while (System.nanoTime() < end) {
-            if (!sealDue() && pickMerge(view.segs, false) == null && work.tryLock()) {
+            if (!sealDue() && pickMerge(view.segs, false, segmentRowCap()) == null && work.tryLock()) {
                 work.unlock();
-                if (!sealDue() && pickMerge(view.segs, false) == null) return true;
+                if (!sealDue() && pickMerge(view.segs, false, segmentRowCap()) == null) return true;
             }
             if (hosted ? closed : !worker.isAlive()) return false;
             maintain(); // a standalone tier ignores it
@@ -2126,7 +2150,7 @@ public final class TieredIndex implements VecIndex {
     /**
      * Rebuild everything from raw vectors, as the engine would after a crash (records are the truth): tail, segments and marks are
      * replaced. n below smallLimit: the vectors go to the exact tail; otherwise one segment is built from all of them, or several when n is
-     * above the size limit of a segment ({@code maxSegmentRows}). Writers wait for
+     * above the size limit of a segment. Writers wait for
      * the duration; searches keep using the old state until the new one is published. A search that started before answers from the old
      * state, which it keeps as long as it runs. A later duplicate id replaces an earlier one. This form keeps the epoch as it is; a host
      * that writes while the rebuild runs uses {@link #rebuildFrom(Supplier, long)}.
@@ -2246,7 +2270,7 @@ public final class TieredIndex implements VecIndex {
             HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedRebuildBytes(n));
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
-                graphs = buildSegments(ids, n, j -> vecs[j].clone(), false, cfg.buildThreads(), null);
+                graphs = buildSegments(ids, n, segmentRowCap(4L * dim * n), j -> vecs[j].clone(), false, cfg.buildThreads(), null);
             }
         }
         return new Built(ids, vecs, graphs);

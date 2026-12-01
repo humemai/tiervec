@@ -1,0 +1,177 @@
+# The program of the release gates (src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates"; issue #321)
+# at a tiny size on generated data, at 768 and 1,536 dimensions, with bars made loose enough for a shared runner: it checks that every gate
+# prints its checks and that the checks can fail. It measures nothing: no speed or memory figure of these runs says anything about the
+# library. It starts on a pull request and on a push to main that change the harness, the gates file, or this file (a change to the library
+# alone does not start it: the job slots of the organization are shared, issue #277; the job "bench smoke" of ci.yml compiles the harness).
+name: Release gates smoke
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - src/bench/java/ai/humem/tiervec/InputVectors.java
+      - src/bench/java/ai/humem/tiervec/Bench.java
+      - src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - src/bench/java/ai/humem/tiervec/RealData.java
+      - results/321/gates.properties
+      - .github/workflows/scale-gates.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one (issue #205).
+concurrency:
+  group: scale-gates-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates-smoke:
+    name: release gates smoke (JDK 21)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Compile the library and the harness
+        run: |
+          java -version
+          mkdir -p target/bench/classes target/gates
+          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
+      # The held bytes get a loose factor: the posted estimate at 1,536 dimensions is that of SQ8 codes with mapped vectors, and the library's
+      # defaults still keep float32 on the heap (about 3.7 times the estimate, issue #325), so the posted factor fails there, as it should.
+      - name: A bars file for the smoke, from the posted one
+        run: |
+          set -euo pipefail
+          out=target/gates/smoke.properties
+          cp results/321/gates.properties "$out"
+          for kv in runs=1 queries=100 filtered.p99MaxMs=5000 latency.p50MaxMs=5000 latency.p99MaxMs=5000 writes.seconds=10 writes.idleSeconds=3 \
+              writes.p99MaxRatio=1000 writes.addMaxMs=60000 writes.minPaceShare=0.5 ingest.maxHours=1 ingest.abortHours=0.2 memory.heldMaxFactor=10 \
+              crash.minKills=8 crash.maxAttempts=60 crash.batchRows=1500 crash.phaseWaitSeconds=60; do
+            key=${kv%%=*}
+            grep -q "^${key//./\\.}=" "$out"
+            sed -i "s/^${key//./\\.}=.*/$kv/" "$out"
+          done
+          diff results/321/gates.properties "$out" || true
+      # 12,000 rows are loaded; the 2,000 after them are the new vectors of the churn (600) and the writes (1,000). The published answers of
+      # the generated set are written by gen, so that the path that reads them runs too.
+      - name: The gates at 768 and 1,536 dimensions, on the library's defaults
+        run: |
+          set -euo pipefail
+          java_=(java -Xmx3g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate)
+          for dim in 768 1536; do
+            start=$(date +%s)
+            "${java_[@]}" gen --out "target/gates/d$dim.fbin" --queries "target/gates/q$dim.fbin" --rows 14000 --dim "$dim" --query-rows 200 \
+              --truth "target/gates/gt$dim.ibin" --truth-rows 12000
+            code=0
+            timeout 600 "${java_[@]}" gate --data "target/gates/d$dim.fbin" --queries "target/gates/q$dim.fbin" --truth "target/gates/gt$dim.ibin" \
+              --n 12000 --dir "target/gates/d$dim" --memory-budget-gb 3 --gates target/gates/smoke.properties --host-label github-runner || code=$?
+            echo "dimension $dim: exit code $code, $(( $(date +%s) - start )) s"
+            r="target/gates/d$dim/result.txt"
+            grep -E '^(GATE|GATE-SUMMARY|SCALEGATE-SUMMARY|KILL|CRASH|VERIFY|INPUT|INPUT-CACHE|VECTORFILES|RESTART|LATENCY|READS|HELD) ' "$r"
+            test "$code" -eq 0
+            grep -q '^SCALEGATE-SUMMARY mode=gate bars=custom .* runs=1 verdict=PASS ' "$r"
+            for gate in ingest memory recall filtered latency writes restart crash; do
+              grep -q "^GATE-SUMMARY gate=$gate runs=1 status=PASS\$" "$r"
+              grep -q -P "^1\t$gate\t" "target/gates/d$dim/gates.tsv"
+            done
+            for phase in seal merge checkpoint; do grep -q -P "^1\tcrash\tkillsDuring-$phase\t[1-9]" "target/gates/d$dim/gates.tsv"; done
+            grep -q '^TRUTH-CHECK publishedVsExactScanOverlap=1.0000' "$r"
+            grep -q '^INPUT files=1 rows=14000 directIo=true$' "$r"
+            grep -q '^CONFIG .*vectorStorage=HEAP' "$r"
+            grep -q '^EFFECTIVE .*segmentRowCap=' "$r"
+            grep -q '^VECTORFILES files=0 bytes=0 ' "$r"
+            grep -q '^LATENCY kind=cold cachedShareBefore=0\.' "$r"
+          done
+      # The check of the index after a kill has to see a lost id, a deleted id that came back, and an id with another vector: the state file of
+      # the finished run is changed in one place each time, and the directory is checked against it.
+      - name: Control, the check after a kill sees each kind of damage
+        run: |
+          set -euo pipefail
+          run=target/gates/d768/run-1
+          state="$run/state.bin"
+          cp "$state" target/gates/state.keep
+          le32() { local v=$(( $1 & 0xffffffff )); printf "\\x$(printf %02x $(( v & 255 )))\\x$(printf %02x $(( v >> 8 & 255 )))\\x$(printf %02x $(( v >> 16 & 255 )))\\x$(printf %02x $(( v >> 24 )))"; }
+          first() { od -An -v -td4 -w4 -j4 target/gates/state.keep | awk "\$1 $1 { print NR - 1, \$1; exit }"; }
+          # damage <id> <row to expect there> <the line the check must print>
+          damage() {
+            cp target/gates/state.keep "$state"
+            le32 "$2" | dd of="$state" bs=1 seek=$(( 4 + 4 * $1 )) conv=notrunc status=none
+            code=0
+            timeout 300 java -Xmx3g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate verify \
+              --data target/gates/d768.fbin --queries target/gates/q768.fbin --n 12000 --memory-budget-gb 3 --gates target/gates/smoke.properties \
+              --run-dir "$run" > target/gates/damage.log || code=$?
+            grep '^VERIFY ' target/gates/damage.log
+            test "$code" -eq 1
+            grep -q "$3" target/gates/damage.log
+          }
+          read -r live row <<< "$(first '>= 0')"
+          read -r dead _ <<< "$(first '< 0')"
+          damage "$live" -1 '^VERIFY matched=none lost=0 resurrected=1 wrongVector=0 '
+          damage "$dead" 0 '^VERIFY matched=none lost=1 resurrected=0 wrongVector=0 '
+          damage "$live" $(( row == 0 ? 1 : row - 1 )) '^VERIFY matched=none lost=0 resurrected=0 wrongVector=1 '
+      - name: Control, the gate mode refuses tuning
+        run: |
+          set -euo pipefail
+          common=(--data target/gates/d768.fbin --queries target/gates/q768.fbin --n 12000 --memory-budget-gb 3 --gates target/gates/smoke.properties)
+          refused() {
+            code=0
+            timeout 300 java -Xmx1g --add-modules jdk.incubator.vector "$@" > target/gates/refused.log 2>&1 || code=$?
+            cat target/gates/refused.log
+            test "$code" -eq 2
+          }
+          main=(-cp target/bench/classes ai.humem.tiervec.ScaleGate gate "${common[@]}" --dir target/gates/refused)
+          refused "${main[@]}" --set graph.efSearch=200
+          grep -q 'takes no --set' target/gates/refused.log
+          refused -Dai.humem.tiervec.scalar=true "${main[@]}"
+          grep -q 'takes no -Dai.humem.tiervec.scalar' target/gates/refused.log
+          refused -cp target/bench/classes ai.humem.tiervec.ScaleGate gate --data target/gates/d768.fbin --queries target/gates/q768.fbin --n 12000 \
+            --gates target/gates/smoke.properties --dir target/gates/refused
+          grep -q 'needs --memory-budget-gb' target/gates/refused.log
+          test ! -e target/gates/refused
+      # A study with overrides (mapped vectors after the reopen), on the same vectors as a file of the Caselaw layout followed by the rows of the
+      # fbin file after the first 3,000. A recall bar above 1 cannot be met, so the run must fail on recall and say so.
+      - name: Control, a study run records its settings and a bar that cannot be met fails it
+        run: |
+          set -euo pipefail
+          le32() { local v=$(( $1 & 0xffffffff )); printf "\\x$(printf %02x $(( v & 255 )))\\x$(printf %02x $(( v >> 8 & 255 )))\\x$(printf %02x $(( v >> 16 & 255 )))\\x$(printf %02x $(( v >> 24 )))"; }
+          # 1 document, dimension 768, 3,000 vectors, all of them in the document
+          # head first: a reader that stops early would end the writer of a pipe with an error
+          { le32 1; le32 768; le32 3000; le32 3000; head -c $(( 8 + 3000 * 768 * 4 )) target/gates/d768.fbin | tail -c +9; } > target/gates/caselaw.bin
+          sed -e 's/^recall\.min=.*/recall.min=1.5/' -e 's/^writes\.seconds=.*/writes.seconds=3/' -e 's/^crash\.minKills=.*/crash.minKills=3/' \
+            target/gates/smoke.properties > target/gates/control.properties
+          code=0
+          timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate study \
+            --data 'target/gates/caselaw.bin,target/gates/d768.fbin@3000' --queries target/gates/q768.fbin --n 3000 --threads 2 \
+            --set vectorStorage=MAPPED --dir target/gates/control --gates target/gates/control.properties --host-label github-runner || code=$?
+          r=target/gates/control/result.txt
+          grep -E '^(GATE|GATE-SUMMARY|SCALEGATE-SUMMARY) ' "$r"
+          test "$code" -eq 1
+          grep -q '^SCALEGATE-SUMMARY mode=study bars=custom .* verdict=FAIL ' "$r"
+          grep -q '^TUNING vectorStorage=MAPPED$' "$r"
+          grep -q '^INPUT files=2 rows=14000 directIo=true$' "$r"
+          grep -q '^HOST memoryBudgetBytes=none threads=2 ' "$r"
+          grep -q '^CONFIG .*buildThreads=2 .*vectorStorage=MAPPED' "$r"
+          grep -q '^GATE-SUMMARY gate=recall runs=1 status=FAIL$' "$r"
+          for gate in ingest filtered restart crash; do grep -q "^GATE-SUMMARY gate=$gate runs=1 status=PASS\$" "$r"; done
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gates-smoke
+          path: |
+            target/gates/*/result.txt
+            target/gates/*/gates.tsv
+          if-no-files-found: ignore
+          retention-days: 7

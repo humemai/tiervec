@@ -430,6 +430,49 @@ What a host should also know:
 - **Use a `HostEnv`.** Without one every tier starts its own thread (1,000 threads for 1,000 tiers).
 - **Raise the file limit.** A tier that was opened from a directory, or checkpointed into one, keeps the lock file of that directory open until `close` (see the Javadoc of `checkpoint` and `open`). A host with 10,000 such tiers needs a limit above that.
 
+## The release gates
+
+`ScaleGate` runs the gates of the 10 million vector plan ([issue #321](https://github.com/humemai/tiervec/issues/321)): ingest, memory, recall, filtered search, latency, behaviour under writes, restart, and survival of `SIGKILL`. The pass values are in [`results/321/gates.properties`](../results/321/gates.properties), copied from the plan, with the choices that the plan does not make listed apart. One call takes one data set, so a release needs one call at 768 and one at 1,536 dimensions.
+
+```
+javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')
+java -Xmx48g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate gate \
+  --data base.fbin --queries query.fbin --truth gt.ibin --n 1000000 --memory-budget-gb 48 --dir /path/to/empty
+```
+
+| Option | Meaning |
+|---|---|
+| `--data` | The rows, from one or more parts separated by commas; `part@r` skips the first `r` rows of a part. A part is a `.fbin` file (or a downloaded prefix of one), a multi-vector file of the Caselaw set (every vector is a row), or the directory of a [prepared set](#real-data) |
+| `--queries` | The query vectors, in the same formats. The first `queries` of them are measured and the next ones warm up before a latency series. Not needed when `--data` is one prepared set |
+| `--n` | The rows that are loaded. The rows after them are the new vectors of the churn and the writes: 5% of `--n` plus 360,000 with the posted values |
+| `--truth` | Published exact answers of the first `--n` rows (big-ann-benchmarks format). The run computes its own too and stops when the two disagree. Without it the computed answers are used |
+| `--metric` | `dot` (default), `cosine`, or `l2` |
+| `--memory-budget-gb` | The memory budget that the host gives the library (GiB) |
+| `--threads` | Threads of the host's executor and `buildThreads`; without it the library's default |
+
+`gate` runs on the library's defaults. It takes the memory budget and the thread count as a host gives them, and refuses `--set` and every `-Dai.humem.*` property. `study` is the same program with `--set key=value` for any [configuration key](DESIGN.md), and its result says `mode=study`. A study is not a gate result. `--gates FILE` reads other bars and workload sizes, and the result then says `bars=custom`.
+
+Each of the `runs` runs starts fresh JVMs with the flags of the first one:
+
+1. `run`: exact answers; load through `add` until idle (ingest, and `bytesHeld`); recall, latency, and filtered search; the churn and recall again; paced searches of the idle index, then the same pace beside paced adds and deletes (under writes); `checkpoint`; peak anonymous memory, sampled every 100 ms.
+2. `reopen`: the index files are synced and dropped from the page cache (`sync`, `dd iflag=nocache`, checked with `fincore`), then `open` without a rebuild source, the first search, and the same answers as before. A second drop and one pass of the queries give the cold-cache series, which is reported and not judged.
+3. `writer` and `verify`, in turn: the writer adds, replaces, deletes, seals, and checkpoints until it is killed inside a seal, a merge, or a checkpoint. `verify` opens the directory and compares every live id, and the score of its vector, with the last checkpoint that returned (or, for a kill during a checkpoint, that one or the new one), by exact searches over ranges of ids.
+
+The result is `result.txt` and `gates.tsv` (`run`, `gate`, `check`, `value`, `op`, `bar`, `status`) in `--dir`. Every run starts with the settings in effect (`HOST`, `CONFIG`, `EFFECTIVE`). A gate passes when every run has its checks and all of them passed; a check that could not be taken is `NOT_MEASURED`, which does not pass. Exit code 0 means every gate passed, 1 that one did not, and 2 a wrong option.
+
+The input files are read with direct I/O, so they take no heap and no page cache beside the index, and the run checks what stayed cached (`inputCachedShare`). Restart, the cache checks, and the memory figures need Linux. Each run keeps its index under `--dir`.
+
+What the program does not measure:
+
+- The fp32 rows that a search reads. `READS` lines give the 4 KiB pages fetched from storage and the major page faults per search; a row that was already cached is not counted, and the library has no counter of the rows it rescores.
+- The storage and the codes of each segment: the library reports the segment sizes only.
+- A peak of anonymous memory that lasts less than the sampling interval, and the memory of a writer that is killed.
+- A kill is placed by the writer's own report of `activity()`, polled every 0.2 ms, so a phase that ended just before the kill can still be counted.
+- The page cache after `open`: what `open` read, and pages that a mapping still holds, may stay cached in the cold-cache series. Its line states the share before it.
+- The exact answers of a filter are those of a hash of the id (as in `Bench`), uniform and independent of the vector. A filter that goes with the vectors is not measured.
+
+The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. On an ordinary pull request only the JDK 21 job runs, and a push to `main` runs both ([issue #285](https://github.com/humemai/tiervec/issues/285)). It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.

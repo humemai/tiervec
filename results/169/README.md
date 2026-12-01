@@ -59,3 +59,51 @@ The first two studies timed a fixed lane order against the code before #105. Thi
 | NO DIFFERENCE | every figure is SAME | Speed on this laptop does not choose between the two forms |
 
 Not covered: performance cores, other machines, aarch64, 16 float lanes, native images, other JDKs, search at 768 dimensions, SQ8 search, and concurrent search. The figures of this laptop are not comparable with those of the first two studies (another machine, with turbo on). There is no correction for testing 14 figures.
+
+### Third study: result
+
+**Outcome: B FASTER.** Of the 14 figures 11 are `FASTER`, 0 are `SLOWER`, and 3 are `NOT READ`. The 11 read ratios (#214 over `main`) lie between 0.7085 and 0.9278; search p50 is 0.8739 on JDK 21 and 0.8974 on JDK 25. Below 1 means the form of #214 is faster. The three unread figures are `dot` at 128 on JDK 21, `l2` at 128 on JDK 21, and `dotQ8` at 128 on JDK 25: no ratio is reported for them, and the outcome says nothing about them.
+
+The first run (`vs-main/main/`, 13:08 to 14:18 KST on 2026-12-01) left three figures unread, so the whole study ran once more, unchanged (`vs-main/main-r2/`, 15:10 to 16:20). The second run is the one reported. It left the same three figures unread, each because the upper end of its B/A interval divided by the lower end is above 1.05. `analyze.py` does not know which run it reads, so `main-r2/analysis.txt` also ends with `outcome: INCOMPLETE` and asks for the rerun that this run is. The rules allow no further run: the unread figures stay unread, and the outcome table, applied to the other 11, gives B FASTER.
+
+| Figure, dimension | JDK | `main` | #214 | #214 / `main` [95% interval] | Verdict |
+| --- | --- | ---: | ---: | --- | --- |
+| search p50, 128 | 21 | 97.89 µs | 84.96 µs | 0.8739 [0.8664, 0.8817] | FASTER |
+| search p50, 128 | 25 | 96.68 µs | 86.83 µs | 0.8974 [0.8928, 0.9020] | FASTER |
+| `dot`, 128 | 21 | not read | not read | not read | NOT READ |
+| `dot`, 128 | 25 | 17.80 ns | 13.57 ns | 0.7732 [0.7560, 0.7923] | FASTER |
+| `l2`, 128 | 21 | not read | not read | not read | NOT READ |
+| `l2`, 128 | 25 | 19.24 ns | 15.33 ns | 0.8026 [0.7886, 0.8182] | FASTER |
+| `dotQ8`, 128 | 21 | 26.49 ns | 18.87 ns | 0.7085 [0.7046, 0.7120] | FASTER |
+| `dotQ8`, 128 | 25 | not read | not read | not read | NOT READ |
+| `dot`, 768 | 21 | 76.77 ns | 68.13 ns | 0.8888 [0.8845, 0.8934] | FASTER |
+| `dot`, 768 | 25 | 72.56 ns | 66.52 ns | 0.9168 [0.9129, 0.9206] | FASTER |
+| `l2`, 768 | 21 | 84.21 ns | 74.28 ns | 0.8842 [0.8805, 0.8879] | FASTER |
+| `l2`, 768 | 25 | 80.05 ns | 72.64 ns | 0.9075 [0.9057, 0.9094] | FASTER |
+| `dotQ8`, 768 | 21 | 116.64 ns | 106.38 ns | 0.9126 [0.9100, 0.9148] | FASTER |
+| `dotQ8`, 768 | 25 | 113.69 ns | 105.48 ns | 0.9278 [0.9229, 0.9326] | FASTER |
+
+The second run had 1152 runs, 0 failed, and 0 unclean under the throttle rule. The first had 1152 runs, 0 failed, and 6 unclean. Recall was the same in all arms.
+
+**One rule was not kept.** During the second run, another job on the same laptop used one core among cores 12 to 15 from 15:30:15 to 15:33:51 KST. The study ran on cores 6 and 7, and its rules say that no other job runs. Six units overlap that time, at least in part: `r07.j25.search`, `r07.j25.micro`, `r08.j25.search`, `r08.j25.micro`, `r08.j21.search`, and `r08.j21.micro`. No run in them failed or was throttled. As a recount made after the run, for information only, `analyze.py` on a copy of `main-r2` without the `units/*.done` files of those six units gives the same verdict for all 14 figures. `lane-evidence.json` does not show that job (its `host_co_runners` is empty).
+
+The arms are `main` at `4acabf0` (A and Z) and the same tree with `VKern.java` of `e17a9d0` (B). That file is the one merged with #214, and `VKern.java` on `main` had not changed since `4acabf0`. `main` had changed four other files under `src/main` by then ([#312](https://github.com/humemai/tiervec/pull/312), the plan of filtered searches; the study times no filtered search).
+
+This is not a comparison with the code before #105. [The second study](https://github.com/humemai/tiervec/issues/169#issuecomment-7298648680) made that one for the same `VKern.java`, and by its rules it did not pass.
+
+| File in `vs-main/` | What it holds |
+|---|---|
+| `main/`, `main-r2/` | The first run and the rerun. `runs/` and `units/` are as in the first study, `analysis.txt` is the output of `analyze.py` on the laptop, `env.txt` the machine, the settings, the JDKs, and the sums of the job files, and `lane-evidence.json` the job runner's record of the cores, temperatures, and throttling over the run. |
+| `analyze.py`, `study.py` | The rules as code and the driver of the rounds, committed before the run. |
+| `run_ab.sh`, `lanes_idle.py`, `pin.sh`, `config.env` | The launcher, its check that no other job of the job runner is active, the script that built and pinned the arms, and the pins. |
+| `ident.json`, `classes.sha256`, `sources.sha256`, `jdk.sha256`, `SHA256SUMS` | The hashes of the two `VKern.class` files, of all compiled classes and their sources, of the JDKs, and of the job files. |
+
+To compute the figures of the reported run again, from this folder:
+
+```
+uv run --no-project python vs-main/analyze.py main vs-main/main-r2
+```
+
+The output matches `main-r2/analysis.txt`. The command exits with status 3, because three figures are not read.
+
+The home directory is written as `~` in `env.txt` and in the `meta.json` files. Nothing else is changed. Left out are the compiled classes, the `stderr` file of each run, the logs and samples of the job and of the job runner, and the short setup run.

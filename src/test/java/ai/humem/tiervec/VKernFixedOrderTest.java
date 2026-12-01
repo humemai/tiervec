@@ -3,16 +3,23 @@ package ai.humem.tiervec;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The graph kernels of a JVM ({@link VKern}) return the same bits for the same input in every JIT tier. A segment that is written and read back
  * is then served with the same score bits as the in-memory graph it came from ({@link SegmentForgedFileTest} compares them with
  * {@code assertArrayEquals}, run 43165203453 failed on aarch64 with a score one ulp apart).
  *
- * The test states the order of the lane sum as scalar code, {@link VKernels#hsum}: lane j gets lane j + h for h = L/2 down to 1, and lane 0 is the sum.
+ * The test states the order of the lane sum as scalar code, the one of {@link VKernels#hsum}: lane j gets lane j + h for h = L/2 down to 1, and lane 0 is the sum.
+ * {@code VKern} computes that order with shuffles and single lane reads of its own, which depend on the lane count, so the check runs twice: with the species
+ * this JVM prefers, and in a child JVM that is limited to 128-bit vectors (4 float lanes, the width of NEON).
  * {@code reduceLanes(ADD)} leaves the order to the implementation: the interpreter adds the lanes one after the other, and C1 and C2 add them in the
  * order of the instruction. The model is compared with the kernel before and after a warm-up that takes the kernel through every tier, and for lengths that
  * run the main loop, the single-vector loop and the scalar tail. This class runs in a JVM of its own (one JVM per test class, see the surefire
@@ -26,7 +33,7 @@ class VKernFixedOrderTest {
         assertTrue(Kernels.VECTOR, "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
     }
 
-    /** order 0: the lanes one after the other (the Java fallback of reduceLanes); order 1: {@link VKernels#hsum}, written as scalar code */
+    /** order 0: the lanes one after the other (the Java fallback of reduceLanes); order 1: that of {@link VKernels#hsum}, written as scalar code */
     static float laneSum(float[] lanes, int order) {
         if (order == 0) {
             float s = lanes[0];
@@ -117,6 +124,40 @@ class VKernFixedOrderTest {
 
     @Test
     void theLaneSumHasTheSameOrderBeforeAndAfterTheKernelsAreCompiled() {
+        check();
+    }
+
+    /** the same check with 4 float lanes: a child JVM, because the species of the kernels is chosen once per JVM */
+    @Test
+    void theLaneSumHasTheSameOrderWith128BitVectors(@TempDir Path tmp) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String cp = NoIncubatorTest.locationOf(Kern.class) + File.pathSeparator + NoIncubatorTest.locationOf(VKernFixedOrderTest.class)
+            + File.pathSeparator + System.getProperty("java.class.path");
+        Path log = tmp.resolve("narrow.log");
+        ProcessBuilder pb = new ProcessBuilder(java, "-Xmx512m", "-XX:MaxVectorSize=16", "--add-modules", "jdk.incubator.vector", "-cp", cp,
+            VKernFixedOrderTest.class.getName());
+        pb.redirectErrorStream(true);
+        pb.redirectOutput(log.toFile());
+        Process p = pb.start();
+        boolean ended = p.waitFor(300, TimeUnit.SECONDS);
+        if (!ended) {
+            p.destroyForcibly();
+            p.waitFor();
+        }
+        String out = Files.readString(log);
+        assertTrue(ended, "the child JVM did not end within 300 s:\n" + out);
+        assertEquals(0, p.exitValue(), "the check failed with 128-bit vectors:\n" + out);
+        assertTrue(out.contains("FIXED-ORDER OK lanes=4"), "the child JVM did not run the kernels with 4 lanes:\n" + out);
+    }
+
+    /** the entry point of the child JVM */
+    public static void main(String[] args) {
+        setUp();
+        check();
+        System.out.println("FIXED-ORDER OK lanes=" + VKern.L);
+    }
+
+    private static void check() {
         Data[] data = new Data[DIMS.length * 4];
         for (int k = 0; k < data.length; k++) data[k] = new Data(DIMS[k % DIMS.length], 500 + k);
         int cold = checkAll(data, "cold");

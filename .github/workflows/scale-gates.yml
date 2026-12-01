@@ -49,13 +49,15 @@ jobs:
           mkdir -p target/bench/classes target/gates
           find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
+      # The held bytes get a loose factor: the posted estimate at 1,536 dimensions is that of SQ8 codes with mapped vectors, and the library's
+      # defaults still keep float32 on the heap (about 3.7 times the estimate, issue #325), so the posted factor fails there, as it should.
       - name: A bars file for the smoke, from the posted one
         run: |
           set -euo pipefail
           out=target/gates/smoke.properties
           cp results/321/gates.properties "$out"
           for kv in runs=1 queries=100 filtered.p99MaxMs=5000 latency.p50MaxMs=5000 latency.p99MaxMs=5000 writes.seconds=10 writes.idleSeconds=3 \
-              writes.p99MaxRatio=1000 writes.addMaxMs=60000 writes.minPaceShare=0.5 ingest.maxHours=1 ingest.abortHours=0.2 memory.heldMaxFactor=3 \
+              writes.p99MaxRatio=1000 writes.addMaxMs=60000 writes.minPaceShare=0.5 ingest.maxHours=1 ingest.abortHours=0.2 memory.heldMaxFactor=10 \
               crash.minKills=8 crash.maxAttempts=60 crash.batchRows=1500 crash.phaseWaitSeconds=60; do
             key=${kv%%=*}
             grep -q "^${key//./\\.}=" "$out"
@@ -89,6 +91,7 @@ jobs:
             grep -q '^INPUT files=1 rows=14000 directIo=true$' "$r"
             grep -q '^CONFIG .*vectorStorage=HEAP' "$r"
             grep -q '^EFFECTIVE .*segmentRowCap=' "$r"
+            grep -q '^VECTORFILES files=0 bytes=0 ' "$r"
             grep -q '^LATENCY kind=cold cachedShareBefore=0\.' "$r"
           done
       # The check of the index after a kill has to see a lost id, a deleted id that came back, and an id with another vector: the state file of
@@ -144,7 +147,8 @@ jobs:
           set -euo pipefail
           le32() { local v=$(( $1 & 0xffffffff )); printf "\\x$(printf %02x $(( v & 255 )))\\x$(printf %02x $(( v >> 8 & 255 )))\\x$(printf %02x $(( v >> 16 & 255 )))\\x$(printf %02x $(( v >> 24 )))"; }
           # 1 document, dimension 768, 3,000 vectors, all of them in the document
-          { le32 1; le32 768; le32 3000; le32 3000; tail -c +9 target/gates/d768.fbin | head -c $(( 3000 * 768 * 4 )); } > target/gates/caselaw.bin
+          # head first: a reader that stops early would end the writer of a pipe with an error
+          { le32 1; le32 768; le32 3000; le32 3000; head -c $(( 8 + 3000 * 768 * 4 )) target/gates/d768.fbin | tail -c +9; } > target/gates/caselaw.bin
           sed -e 's/^recall\.min=.*/recall.min=1.5/' -e 's/^writes\.seconds=.*/writes.seconds=3/' -e 's/^crash\.minKills=.*/crash.minKills=3/' \
             target/gates/smoke.properties > target/gates/control.properties
           code=0

@@ -655,9 +655,10 @@ public final class ScaleGate {
             }
 
             say("PHASE search");
-            // the segment files that a search could read; none while every vector is on the heap and nothing was checkpointed since the load
-            long[] cached = residency(filesIn(index));
-            say("VECTORFILES bytes=" + cached[0] + " residentBytes=" + cached[1] + " cachedShare=" + share(cached));
+            // the segment files that a search could read: none while every vector is on the heap and no checkpoint has written one
+            List<Path> segments = filesIn(index).stream().filter(file -> file.toString().endsWith(".tvs")).toList();
+            long[] cached = residency(segments);
+            say("VECTORFILES files=" + segments.size() + " bytes=" + cached[0] + " residentBytes=" + cached[1] + " cachedShare=" + share(cached));
             Cell c = cell("idle", t, s, truth[0], null);
             say("RECALL ef=" + t.config().graph().efSearch() + " queries=" + qs.length + " warmUpQueries=" + warm.length);
             gate("recall", "afterLoad", c.recall, ">=", g("recall.min"));

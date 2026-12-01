@@ -93,7 +93,7 @@ The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allow
 | Walk against scan first, real embeddings | At shares up to 0.02 a scan first had a 2.4 to 62.7 times lower p50 | [S19](SCREEN-IDEAS.md#s19-results) |
 | `filterScanBelow` 0.02 against 0, timed | Passed in 243 of 243 cells: none slower, none more than 0.001 lower in recall | [#12](https://github.com/humemai/tiervec/issues/12) |
 | `filterScanBelow` 0.02 with walk first against 0, timed, both ports | Passed in 60 of 60 cells per port, also with filters that allow exactly the rows nearest the query: none slower, none more than 0.001 lower in recall | [#298](https://github.com/humemai/tiervec/issues/298), [results/298w](https://github.com/humemai/tiervec/blob/main/results/298w/README.md) |
-| ACORN-1 and NaviX walks | Failed, with and without hidden rows | [S7, S8](SCREEN-IDEAS.md#s7-and-s8-results), [S16](SCREEN-IDEAS.md#s16-results) |
+| ACORN-1 and NaviX walks | Parked (missed a correctness bar: recall), with and without hidden rows | [S7, S8](SCREEN-IDEAS.md#s7-and-s8-results), [S16](SCREEN-IDEAS.md#s16-results) |
 | Filtered walks across clusters, real embeddings | 0.906 to 0.978 ended in a scan, all by the budget | [S23](SCREEN-IDEAS.md#s23-results) |
 
 Two limits of the timed result: a scan first asks the filter about every row, and in the least favorable cell up to 0.02 it stays ahead only while one filter call costs less than about 32 ns ([S19](SCREEN-IDEAS.md#s19-results)); and no tier with rows in its tail and no 1,000,000-row cell was timed.
@@ -111,7 +111,7 @@ Each table gives the claim from the source, the credibility grade, what tiervec 
 | Method | Claim | Grade | Tested here | Fit |
 |---|---|---|---|---|
 | [HNSW](https://arxiv.org/abs/1603.09320) | Incremental multi-layer graph with logarithmic scaling (abstract) | TPAMI, 3,054 citations | It is the segment graph; S1 to S23 | Fits sealed and merged segments; deletes need marks or repair |
-| [Vamana, DiskANN](https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf) | Robust prune with `alpha`; a billion points from 64 GB and an SSD | solid | The prune is `graph.alpha`: S1 failed, S4 passed, S9 failed on generated data | The prune fits; the SSD layout aims at data far above memory *(inference)* |
+| [Vamana, DiskANN](https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf) | Robust prune with `alpha`; a billion points from 64 GB and an SSD | solid | The prune is `graph.alpha`: S1 and S9 parked on generated data (missed a correctness bar), S4 adopted | The prune fits; the SSD layout aims at data far above memory *(inference)* |
 | [NSG](https://arxiv.org/abs/1707.00143) | Connectivity, low out-degree, short search paths (abstract) | PVLDB, 671 citations | Its spanning tree as S12: no row unreached, mean recall bar missed | Built over a whole data set, so a candidate for a rebuild merge only *(inference)* |
 | [CAGRA](https://arxiv.org/abs/2308.15136) | Parallel graph build and search on GPUs (abstract) | ICDE, 142 citations | No | Built on GPUs; context, not a candidate |
 | [SymphonyQG](https://arxiv.org/abs/2411.12229) | Quantization codes of a node's neighbors stored with its list, no final rerank (abstract) | Proc. ACM Manag. Data, 42 citations; code archived | No | Every list rewrite moves codes, so only for immutable segments *(inference)* |
@@ -169,9 +169,9 @@ Reopening an idle tier from its files already takes 1.2 to 6.6 ms at p50 for 20 
 
 | Method | Claim | Grade | Tested here | Fit |
 |---|---|---|---|---|
-| [ACORN](https://arxiv.org/abs/2403.04871) | Predicate subgraph traversal, any predicate (abstract) | solid | S7, S16 failed (recall at a share of 0.01) | Lucene, Elasticsearch 9.1, and Qdrant ship ACORN-style search; on tiervec's graphs it lost recall |
+| [ACORN](https://arxiv.org/abs/2403.04871) | Predicate subgraph traversal, any predicate (abstract) | solid | S7, S16 parked (missed the recall bar at a share of 0.01) | Lucene, Elasticsearch 9.1, and Qdrant ship ACORN-style search; on tiervec's graphs it lost recall |
 | [Filtered-DiskANN](https://harsha-simhadri.org/pubs/Filtered-DiskANN23.pdf) | Labels built into the graph | solid | No | Needs labels at build; the host's filter is an id predicate, and filter-aware construction is out of scope of [#12](https://github.com/humemai/tiervec/issues/12) |
-| [NaviX](https://arxiv.org/abs/2506.23397) | Adaptive rule per step, inside a graph database (abstract) | caution | S8, S16 failed | As ACORN |
+| [NaviX](https://arxiv.org/abs/2506.23397) | Adaptive rule per step, inside a graph database (abstract) | caution | S8, S16 parked (missed the recall bar) | As ACORN |
 | Scan below a share | Qdrant, Lucene, and tiervec answer small or costly filters exactly | documentation | S19 and the timed #12 study passed | Fits every segment; the default waits for [#272](https://github.com/humemai/tiervec/pull/272) |
 
 ### Updatable graphs
@@ -196,7 +196,7 @@ Intel's SVS documents a streaming benchmark against FreshVamana and hnswlib with
 | Sealed segment | HNSW, `alpha` 1.0, fp32 | 1-bit codes per segment; a flat segment below a size | PQ, OPQ, LeanVec, CAGRA |
 | Merged segment | Rebuild | `INSERT`; in-place delete repair | SPANN, SPFresh |
 | Reopened, idle | Heap | `MAPPED` with codes | DiskANN or Starling layouts before #60 |
-| Filtered | Walk, budget, scan | Scan first below 0.02 | Filter-aware walks (failed), label graphs |
+| Filtered | Walk, budget, scan | Scan first below 0.02 | Filter-aware walks (parked), label graphs |
 
 ## 3. A configuration shape per tier (proposal)
 

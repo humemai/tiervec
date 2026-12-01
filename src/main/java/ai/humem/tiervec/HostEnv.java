@@ -38,7 +38,9 @@ public interface HostEnv {
     /**
      * Asks to run one build. The estimate is arithmetic over the number of rows, the dimension, and the graph parameters: the graph being built
      * and its sealed copy, one block of 1,024 graph slots, and for a rebuild the vectors that it reads. The live peaks measured in results/13
-     * stayed at or below it. The collector needs free heap above the live bytes: under G1 a host leaves about 1.75 times the estimate free
+     * stayed at or below it. A {@code MAPPED} tier with a directory counts a sealed copy without fp32 vectors, one segment under construction,
+     * the heap part of the segments finished before it, and for a rebuild the input of one segment (its first permit does not count the
+     * segments that follow); the live peaks of that layout are not measured. The collector needs free heap above the live bytes: under G1 a host leaves about 1.75 times the estimate free
      * (issue 13).
      *
      * @param kind what is to be built

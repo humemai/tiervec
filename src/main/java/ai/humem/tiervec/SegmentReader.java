@@ -68,6 +68,23 @@ public final class SegmentReader {
         }
     }
 
+    /**
+     * Maps the vector section of a segment file that this process has just written, as {@code written} describes it. The header, the footer
+     * and the locator are read back and compared with it, and the section is read once and checksummed before it is mapped, like a load.
+     */
+    static SealedVectors.Mapped mapVectors(Path file, SegmentInfo written) throws IOException {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+            SegmentInfo info = inspect(ch, file);
+            SegmentInfo.Section vec = info.section(S_VEC);
+            if (info.n() != written.n() || info.dim() != written.dim() || info.fileLength() != written.fileLength() || info.headerCrc() != written.headerCrc()
+                    || !vec.equals(written.section(S_VEC))) {
+                throw new CorruptException("segment file " + file.getFileName() + " does not read back as it was written", "HEADER");
+            }
+            new Src(ch, true).checkOnly(vec);
+            return SealedVectors.Mapped.map(ch, vec.offset(), info.n(), info.dim(), Integer.MAX_VALUE);
+        }
+    }
+
     private static ByteBuffer readAt(FileChannel ch, long pos, int len) throws IOException {
         ByteBuffer b = ByteBuffer.allocate(len).order(ByteOrder.LITTLE_ENDIAN);
         long p = pos;

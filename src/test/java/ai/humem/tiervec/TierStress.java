@@ -312,7 +312,11 @@ final class TierStress {
             if (m.tailRows() > 0) want.add(Manifest.tailName(m.generation()));
             for (Manifest.Entry e : m.entries()) want.add(Manifest.segName(e.segId()));
             try (Stream<Path> s = Files.list(dir)) {
-                Set<String> have = s.map(f -> f.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE)).collect(Collectors.toCollection(TreeSet::new));
+                // a mapped tier may have sealed or merged since the open: a segment file that it holds for the next checkpoint (or has just
+                // deleted again) is not one that the open left
+                Set<String> have = s.map(f -> f.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE))
+                        .filter(n -> want.contains(n) || !builtSinceTheOpen(dir, n))
+                        .collect(Collectors.toCollection(TreeSet::new));
                 if (!want.equals(have)) fail("open left other files than those of generation " + m.generation() + ": " + have + ", expected " + want);
             }
         }
@@ -392,6 +396,13 @@ final class TierStress {
     }
 
     // ---- files ----
+
+    /** whether {@code name} is a segment file that a tier of this process wrote when it built the segment */
+    private static boolean builtSinceTheOpen(Path dir, String name) {
+        if (!name.startsWith("seg-") || !name.endsWith(".tvs")) return false;
+        boolean held = PendingSegments.holds(PendingSegments.key(dir), Long.parseLong(name.substring(4, name.length() - 4)));
+        return held || !Files.exists(dir.resolve(name));
+    }
 
     private static void copy(Path from, Path to) throws Exception {
         if (!Files.isDirectory(from)) return;

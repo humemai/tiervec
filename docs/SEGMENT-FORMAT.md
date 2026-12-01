@@ -195,7 +195,7 @@ Every `checkpoint` that publishes a generation (see [A checkpoint with nothing t
 
 ## Publish
 
-`Manifest.publish` makes a new generation live. The segment files it names are written and flushed first (`SegmentWriter.write` creates a new file and flushes it). Before the first generation of a directory, `checkpoint` makes the directory and the parents it lacks, one level at a time, and flushes each name into its parent; it flushes the name of the deepest directory that was already there too, because a killed `checkpoint` may have made it (when that parent may not be read, the name is left to whoever made the directory).
+`Manifest.publish` makes a new generation live. The segment files it names are written and flushed first (`SegmentWriter.write` creates a new file and flushes it), by `checkpoint` or earlier, by the build of a [mapped](#mapped-vectors) tier. Before the first generation of a directory, `checkpoint` makes the directory and the parents it lacks, one level at a time, and flushes each name into its parent; it flushes the name of the deepest directory that was already there too, because a killed `checkpoint` may have made it (when that parent may not be read, the name is left to whoever made the directory).
 
 | Step | Action | Hook point (`FaultHook.Step`) |
 |---|---|---|
@@ -217,7 +217,7 @@ On Windows the directory flush of steps 3 and 7 does nothing, because Java canno
 `TieredIndex.checkpoint(dir)` publishes no generation, and returns after the steps below, when all of this holds ([#226](https://github.com/humemai/tiervec/issues/226)):
 
 - `dir` is the directory of the tier's last `checkpoint` or `open`, and the tier knows its generation N.
-- In memory nothing differs from N: the version counter (every `add`, `delete` of a live id, and `apply` that changes something raises it), the epoch, the segments (the same files in the same order; a segment that a seal, a merge, or a rebuild made has no file yet), the fingerprint, and the high-water id.
+- In memory nothing differs from N: the version counter (every `add`, `delete` of a live id, and `apply` that changes something raises it), the epoch, the segments (the same files in the same order; a segment that a seal, a merge, or a rebuild made is in no manifest yet, whether or not its build wrote a file), the fingerprint, and the high-water id.
 - On disk nothing differs either. No file name in the directory has a higher generation than N. The manifest of N is byte for byte what this version writes for N, so a manifest of an older major or another minor is rewritten. Every segment it names passes the checks of `Manifest.readLatest`. The tombstone file holds the bytes this checkpoint would write, and the tail file holds exactly the rows of the tail.
 
 When any of these fails, or a file cannot be read, the call publishes a generation as the table above says. It also publishes when a publish or a flush of this process in `dir`, by this tier or another, has failed with an `IOException` and no publish there has succeeded since.
@@ -281,13 +281,13 @@ The claim stays a process kill. The simulated file system is a model: it shows t
 
 A damaged row of the tail is found in step 3, like a damaged section of a segment: `open` throws and does not fall back to an older generation. A tail file that is missing, of another length, or with a damaged header is found in step 1.
 
-Any failure throws. The overload `open(dir, dim, metric, config, rebuildSource)` catches it and builds the tier from the records with `rebuildFrom`; `openFallbackCause()` tells why. The directory is left as it was in that case. The next `checkpoint` replaces its contents, with one exception: when `open` failed with `UnsupportedException`, `checkpoint` into that directory throws the same exception and changes nothing, so that an older reader does not destroy files of a newer format. A host that wants to give those files up deletes the directory.
+Any failure throws. The overload `open(dir, dim, metric, config, rebuildSource)` catches it and builds the tier from the records with `rebuildFrom`; `openFallbackCause()` tells why. The files of the directory are left as they were in that case; a `MAPPED` tier adds the segment files of its rebuild beside them, except when the cause is `UnsupportedException`. A process killed during such a rebuild leaves them until the next successful `open` or `checkpoint`. The next `checkpoint` replaces its contents, with one exception: when `open` failed with `UnsupportedException`, `checkpoint` into that directory throws the same exception and changes nothing, so that an older reader does not destroy files of a newer format. A host that wants to give those files up deletes the directory.
 
 `open(dir, dim, metric, config, recordSource)` adds, after step 5, the epoch comparison (another epoch gives a cold index), the drop of ids above the host's recovered maximum (rebuilt segments and a new generation before it returns), the liveness check, and the replay of the host's live records above the high-water id: see [ID-EPOCH-AND-REPLAY.md](ID-EPOCH-AND-REPLAY.md).
 
 ## Mapped vectors
 
-By default `TieredIndex.open` copies every section into heap arrays. With `Config.vectorStorage` set to `MAPPED` it leaves the fp32 vectors (section `VEC`) in the segment file and maps them read-only ([#27](https://github.com/humemai/tiervec/issues/27)). The file format does not change.
+By default every section of a segment is in heap arrays. With `Config.vectorStorage` set to `MAPPED` the fp32 vectors (section `VEC`) stay in the segment file, which is mapped read-only ([#27](https://github.com/humemai/tiervec/issues/27)): in the segments that `open` reads, and in those that a tier with a directory builds ([#327](https://github.com/humemai/tiervec/issues/327)). The file format does not change.
 
 ```java
 TieredIndex.Config config = TieredIndex.Config.defaults().withVectorStorage(TieredIndex.VectorStorage.MAPPED);
@@ -298,7 +298,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 | | `HEAP` (default) | `MAPPED` |
 |---|---|---|
-| fp32 vectors of a segment that `open` reads | a heap array of `4 * n * dim` bytes | the mapped file |
+| fp32 vectors of a segment | a heap array of `4 * n * dim` bytes | the mapped file |
 | Ids, versions, graph, SQ8 codes and parameters | heap | heap |
 | Checks at `open` | every section CRC32C | the same, `VEC` included |
 | Hits and scores | | the same |
@@ -306,7 +306,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 **What it saves and costs.** On shared CI runners the used heap after opening one segment fell from 153.8 to 55.8 MiB for 200,000 vectors of dimension 128 (vector section 97.7 MiB), and from 194.2 to 46.3 MiB for 50,000 of dimension 768 (146.5 MiB). On JDK 21 without preview features the kernels read a `float[]`, so every distance on a mapped row copies it first. In that run a walk of fp32 vectors took 0.92 to 1.40 times as long as on the heap, a walk of SQ8 codes, which reads fp32 vectors only to rescore, 0.99 to 1.03 times, and the exact scan 1.10 to 1.54 times. An earlier run measured 1.13 to 1.37 for the fp32 walk. Heap stays the default for that cost. The method, the tables, and the commands are in [BENCHMARKS.md](BENCHMARKS.md#the-cost-of-a-row-copy).
 
-**What it covers.** Only the segments that `open` reads. A segment that a seal, a merge, or a rebuild builds in a running tier has its vectors on the heap, also after a `checkpoint` has written it; a later `open` maps it. So a mapped tier saves less heap the longer it seals and merges. `bytesHeld`, which `HostEnv.memoryBudgetBytes` is compared with, leaves the mapped vectors out. The pages in use are in the page cache of the operating system.
+**What it covers.** The segments that `open` reads, and the ones that a tier builds once it has a directory (next section). A segment that was built without a directory is on the heap, also after a `checkpoint` has written it; a later `open` maps it. `bytesHeld`, which `HostEnv.memoryBudgetBytes` is compared with, leaves the mapped vectors out. The pages in use are in the page cache of the operating system.
 
 **Checks.** `open` reads the `VEC` section once through the file channel to check its CRC32C, so the open still reads every byte. It maps the section only after every check of the segment has passed: a segment that is refused is not mapped. The first searches can have to fault the pages of the mapping in.
 
@@ -319,7 +319,21 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 - Linux and macOS delete the file as usual, and free its disk space only when the mapping is gone.
 - Windows: on the CI runner (Windows Server 2025, Temurin 21) the retired file was deleted while it was still mapped, and the mapping went on serving its bytes (`MappedVectorsTest`, the line `MAPPED-DELETE`). Windows is also known to refuse such a delete. When it does, `checkpoint` and `open` leave the file and go on, and a later one tries again. No test reaches that path, because the runner allows the delete, and nothing here says which Windows versions or file systems refuse it.
 
-**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C is checked at `open` only, so a later change reaches searches unnoticed, and a page that cannot be loaded (a file that was cut short, a read error of the device) can throw an `InternalError` out of a search or end the JVM. A heap tier does not depend on its segment files after `open`. Use `HEAP` for a directory on a network file system.
+**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C is checked before the mapping only (at `open`, or right after the build wrote the file), so a later change reaches searches unnoticed, and a page that cannot be loaded (a file that was cut short, a read error of the device) can throw an `InternalError` out of a search or end the JVM. A heap tier does not depend on its segment files after `open`. Use `HEAP` for a directory on a network file system.
+
+### Segment files written at build time
+
+A `MAPPED` tier has a directory once an `open` has returned it, or after its first `checkpoint` (a checkpoint of an empty tier is enough). From then on each seal, merge, `mergeNow`, and rebuild writes every segment as soon as its graph is built: the vectors go from the builder's blocks straight into the file (no second `float[]` of them), the file is flushed, its vector section is read back and checksummed, and it is mapped, all before the next segment of the same build starts. One swap publishes the segments to searches, as before. Without a directory, in one that cannot be written, or on a file system other than the default one, the tier builds on the heap.
+
+- **No manifest names the file** until the next `checkpoint` into that directory, which names it instead of writing it again. A process killed in between leaves a file that the next `open` removes; the generation before it opens as it did. A file that has gone missing is written again from the mapping. A file whose length or header is not the written one makes `checkpoint` throw `CorruptException`.
+- **Other tiers of the process** in the same directory keep the file and do not reuse its id: the ids that wait for a checkpoint are held in memory, per directory. Other processes are kept out by `LOCK`.
+- **The tier deletes it** when a merge or a rebuild retires its segment, when a build fails (every file that the build wrote), when a `checkpoint` moves the tier to another directory, and at `close`. So a `close` without a `checkpoint` leaves the directory with the files of its generations only.
+- **A publish that fails** after the manifest step has begun may have left a manifest that names the file. The tier then neither deletes it nor names it again: the next `checkpoint` writes that segment from its vectors, and its cleanup removes the old file.
+- **A write that fails** (a full disk) fails the build. Nothing changes, and a background build is tried again later; the segment is not kept on the heap instead.
+- **Rebuild.** `rebuildFrom` reads one segment of records, reserves their versions, builds and writes the segment, and drops the vectors before it reads on; it keeps ids and graphs. An id that comes again in a later segment hides the earlier row, which stays in its file until a merge.
+- **Moving a heap segment** into the mapped layout without a reopen is not done ([#325](https://github.com/humemai/tiervec/issues/325)).
+
+`MappedBuildTest` covers each of these with segment limits of a few hundred rows, and `MappedBuildHaltTest` halts a child process after a write, after a mapping, after a swap, before a checkpoint, and inside one. Neither runs on Windows. The memory of a build in this layout is not measured.
 
 **Tests.** The round-trip and corruption tests run with both readers: `MappedSegmentFormatTest`, `MappedSegmentCorruptionTest`, `MappedSegmentForgedFileTest`, `MappedManifestCrashTest`, `MappedTierReopenTest`, and `MappedTierCorruptionTest` run the tests of their parent classes with the mapped reader. They do not run on Windows: they rewrite and delete segment files right after a load, while a file can still be mapped, and that was not checked there. `MappedVectorsTest` runs on every platform: rows over several mappings, one scratch array per thread, a mapped tier that goes on writing and merging, a refused file, and a retired file that is still mapped.
 
@@ -328,12 +342,12 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 `graph.sq8=true` with `vectorStorage=MAPPED` keeps the SQ8 codes on the heap and the fp32 vectors in the file. It passed the storage screen ([S14](SCREEN-IDEAS.md#s14-results)) at 10,000 rows and then at 100,000 rows of dimension 768: at 100,000 rows, against the same reopened tier with fp32 vectors on the heap, it held 0.306 times the bytes per live row, computed 1.055 times the distances per search, and had a recall under churn from 0.0011 below to 0.0014 above. A screen times nothing and reads no resident memory, so this is an opt-in setting without a recommendation. It needs these first ([#164](https://github.com/humemai/tiervec/issues/164)):
 
 1. A measurement, under rules written before it, of float32 and SQ8, each with `HEAP` and `MAPPED`, at 100,000 and 1,000,000 rows of dimension 768 and 1536: heap after a collection and resident bytes per live row, read after the searches with the state of the file cache stated, and recall with the p50 latency at matched recall.
-2. A way for a running tier to stay in the setting. Mapping covers only what `open` reads, so the segments that seals and merges build hold their vectors on the heap until the next `open`. Either the measurement states a schedule of `checkpoint`, close, and `open` with its cost, or the library maps the segments that it writes, which changes behaviour and needs its own issue.
+2. A way for a running tier to stay in the setting. A tier with a directory now maps the segments that it builds ([#327](https://github.com/humemai/tiervec/issues/327)); the measurement has to run on that.
 3. The costs next to the saving: the first searches after an `open` fault pages in, the exact scans and the rescoring read the mapped file, the tail keeps fp32 vectors on the heap, and a mapped file must not change (above).
 
 ## What the first cut leaves out
 
-- Memory mapping of anything but the vectors. Only `VEC` can be mapped ([Mapped vectors](#mapped-vectors)); the other sections are read into heap arrays, and so is every segment that a running tier builds.
+- Memory mapping of anything but the vectors. Only `VEC` can be mapped ([Mapped vectors](#mapped-vectors)); the other sections are in heap arrays.
 - A log of the writes between two checkpoints. The library writes at `checkpoint` only; the host replays what a generation lacks through `RecordSource`.
 - An incremental tail: every `checkpoint` writes all of it.
 - Soft-deleted rows inside a segment file: `SegmentWriter` refuses a graph that has them. The tier does not make such graphs; it records hidden rows in the tombstone file.

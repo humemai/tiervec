@@ -166,12 +166,13 @@ class MappedVectorsTest {
             }
             assertSameAnswers(heap, mapped, qs);
 
-            // a merge reads the mapped rows and builds on the heap
+            // a merge reads the mapped rows, and the mapped tier writes and maps what it builds (#327)
             heap.mergeNow();
             mapped.mergeNow();
             assertTrue(heap.awaitIdle(60_000) && mapped.awaitIdle(60_000));
             assertSameAnswers(heap, mapped, qs);
-            assertEquals(heap.bytesHeld(), mapped.bytesHeld(), "no mapped segment is left after the merge");
+            long inSegments = Arrays.stream(mapped.segmentSizes()).asLongStream().sum();
+            assertEquals(heap.bytesHeld() - 4L * inSegments * DIM, mapped.bytesHeld(), "the merged segment is mapped without a reopen");
 
             mapped.checkpoint(copy);
             try (TieredIndex read = TieredIndex.open(copy, mappedCfg)) {

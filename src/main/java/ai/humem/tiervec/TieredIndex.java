@@ -1,8 +1,10 @@
 package ai.humem.tiervec;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -13,6 +15,7 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,8 +103,9 @@ import java.util.stream.LongStream;
  * follows the memory that the held data leaves free in the memory budget, which is the smaller of the maximum heap of the JVM and
  * {@link HostEnv#memoryBudgetBytes}: it is the largest segment whose build estimate, times 1.75, fits in the budget minus what the segments
  * and tail rows of this tier hold (a rebuild also subtracts the vectors that it reads), or whose estimate is at most an eighth of the budget
- * when that is larger; at least 100,000 rows, and never more than a segment can hold. It counts the storage of this version, in which every
- * segment that a tier builds is on the heap, and it is computed for each seal, merge, and rebuild. {@code maxSegmentRows} above 0 replaces
+ * when that is larger; at least 100,000 rows, and never more than a segment can hold. The estimate is that of the layout the build uses
+ * ({@link VectorStorage}: a tier that writes segment files holds one fp32 copy less), and it is computed for each seal, merge, and rebuild
+ * (for each part of such a rebuild, which never grows). {@code maxSegmentRows} above 0 replaces
  * it. No seal, merge, or rebuild builds a larger segment than the limit it computed: where its rows do not fit in one, it builds several, in arrival
  * order, each full but the last, and publishes them in one swap. While the live rows of all segments fit in one segment, the merge rules
  * are as described here. Once they do not, a merge takes only inputs whose live rows fit in one segment; the size-ratio trigger is off;
@@ -137,7 +141,8 @@ import java.util.stream.LongStream;
  *
  * <p>Persistence (first cut). A tier can be written to a directory with {@link #checkpoint} and read back with {@link #open}: segment files,
  * a tombstone file (the rows that a delete or a replace has hidden), a tail file (the rows that no segment holds yet) and a manifest per
- * generation, see docs/SEGMENT-FORMAT.md. Only a checkpoint writes: a write between two checkpoints is in memory only. The records stay the
+ * generation, see docs/SEGMENT-FORMAT.md. Only a checkpoint publishes: a write between two checkpoints is in memory only, and a segment file
+ * that a {@code MAPPED} tier writes at a build is named by no manifest until the next checkpoint. The records stay the
  * truth; when {@code open} cannot read the directory, the host rebuilds from its records as above.
  *
  * <p>Epoch and replay (docs/ID-EPOCH-AND-REPLAY.md). The host names its numbering of ids with an epoch. A rebuild with an epoch
@@ -188,14 +193,20 @@ public final class TieredIndex implements VecIndex {
     public enum MergeMode { REBUILD, INSERT }
 
     /**
-     * Where a segment that {@code open} reads from a directory keeps its fp32 vectors. HEAP (default): copied into a heap array. MAPPED: left
-     * in the segment file, which is mapped read-only; each distance copies its row into a scratch array of the searching thread first. The
-     * graph, the ids and the SQ8 codes are heap arrays with both, and the checks of {@code open} are the same, the checksum of every section
-     * included. The hits and scores are the same.
+     * Where a segment keeps its fp32 vectors. HEAP (default): in a heap array. MAPPED: in its segment file, which is mapped read-only; each
+     * distance copies its row into a scratch array of the searching thread first. The graph, the ids and the SQ8 codes are heap arrays with
+     * both, and the checks of {@code open} are the same, the checksum of every section included. The hits and scores are the same.
      *
      * <p>MAPPED saves heap and costs time: distances on mapped rows were measured slower than on the heap, and so were searches that walk fp32
-     * vectors in most runs (docs/BENCHMARKS.md, "The cost of a row copy"). It covers only what {@code open} reads: a segment that a seal, a merge, or a rebuild builds keeps its vectors on
-     * the heap until a later {@code open} reads it from a file. {@code bytesHeld} leaves the mapped vectors out; the operating system's page
+     * vectors in most runs (docs/BENCHMARKS.md, "The cost of a row copy"). It covers the segments that {@code open} reads, and, once the tier
+     * has a directory (from {@code open}, or from a first {@link #checkpoint}, of an empty tier too), the segments that seals, merges, and
+     * rebuilds build: each one is written to a segment file there as soon as its graph is built, flushed, checked, and mapped, before the
+     * next one is built, and the next {@code checkpoint} into that directory names the file instead of writing it again. A file that no
+     * manifest named is deleted when a merge or a rebuild retires its segment, when the tier moves to another directory, and at
+     * {@code close}; after a process kill the next open removes it. A write that fails fails the build, which is tried again like any
+     * failed build. Without a directory, or in one that cannot be written, the tier builds on the heap; a segment that is on the heap stays
+     * there until a later {@code open}. A rebuild of such a tier reads one segment of records at a time and does not hold its input.
+     * {@code bytesHeld} leaves the mapped vectors out; the operating system's page
      * cache holds the pages that are in use. A mapping lasts until the garbage collector releases it, also after {@code close}, and the
      * library never unmaps: until then Windows can refuse to delete a retired segment file (which then stays for a later checkpoint or
      * open), and a deleted file can keep its disk space. Nothing may change the files while they are mapped: damage after the open is not detected, and a
@@ -480,7 +491,8 @@ public final class TieredIndex implements VecIndex {
         private volatile long[] hiddenAt;
         private int[] order; // the hidden rows in the order in which they were hidden, the first dead of them; guarded by mu
         private volatile long firstHidden = Long.MAX_VALUE, lastHidden = Long.MIN_VALUE; // the smallest and the largest mark; written under mu
-        volatile long fileId = -1; // id of the segment file this segment was written to or loaded from (seg-<id>.tvs), -1 when it has none; written under the work lock
+        volatile long fileId = -1; // id of the segment file a manifest names for this segment (seg-<id>.tvs), -1 when it has none; written under the work lock
+        Spill spill; // the file written when this segment was built, until a checkpoint names it or it is deleted; guarded by the work lock
         boolean sealedBeside; // sealed beside a merge, so a later merge folds it with the others (see pickMerge); set before the segment is published, never saved
 
         Segment(SealedGraph g, long[] idsIn, long[] versIn) {
@@ -504,6 +516,14 @@ public final class TieredIndex implements VecIndex {
             this.ids = g.sortedIds;
             this.vers = new long[n];
             for (int i = 0; i < n; i++) vers[i] = versByRow[g.sortedRows[i]];
+        }
+
+        /** this segment, which no search has seen and which hides no row, over another storage of the same graph */
+        private Segment(Segment from, SealedGraph g) {
+            this.g = g;
+            this.n = from.n;
+            this.ids = from.ids;
+            this.vers = from.vers;
         }
 
         /** the version of each row of the graph, in row order (the order a segment file stores them in) */
@@ -586,6 +606,35 @@ public final class TieredIndex implements VecIndex {
             if (o != null) b += 16 + 4L * o.length;
             return b;
         }
+    }
+
+    /** a segment file that this tier wrote and that no manifest names: its directory (the key of {@link PendingSegments}), name and id */
+    private static final class Spill {
+        final Path key, file;
+        final long id;
+        Manifest.Entry entry; // set when the file is written and flushed
+        boolean building = true; // the build that writes it has not handed over the segment yet, and deletes it itself; guarded by spills
+
+        Spill(Path key, Path file, long id) {
+            this.key = key;
+            this.file = file;
+            this.id = id;
+        }
+    }
+
+    /** the points of a build that writes segment files, for the crash and fault tests */
+    enum SpillStep {
+        /** a segment file is written and flushed, not mapped yet */
+        WRITTEN,
+        /** the file is mapped; the segment is in no view yet */
+        MAPPED,
+        /** the swap of a merge or a rebuild is published; the files of the segments that it retired are not deleted yet */
+        SWAPPED
+    }
+
+    /** a test seam in the builds that write segment files; one that throws fails the build at that point ({@link SpillStep#SWAPPED} aside) */
+    interface SpillHook {
+        void at(SpillStep step, Path file) throws IOException;
     }
 
     /**
@@ -683,6 +732,10 @@ public final class TieredIndex implements VecIndex {
     private volatile int activity; // 0 idle, 1 sealing, 2 merging
     private volatile Throwable lastError;
     private Path persistedDir;           // the directory of the last checkpoint or open, guarded by mu
+    private volatile Path spillDir;      // MAPPED only: where a build writes its segment files, null while the tier has no writable directory; written under mu
+    /** the files of {@link #spillDir} (or of an earlier one) that no manifest names and that this tier still has to name or delete; its own monitor */
+    private final Set<Spill> spills = new HashSet<>();
+    private volatile SpillHook spillHook;
     private DirectoryLock dirLock;       // the claim on the directory that this tier uses, null before it uses one and after close; guarded by mu
     private Manifest persistedManifest;  // the generation that directory holds, guarded by mu
     private byte[] persistedBytes;       // its manifest file as this tier read or wrote it, null when unknown; guarded by mu
@@ -1025,7 +1078,7 @@ public final class TieredIndex implements VecIndex {
 
     /** the permit for a build of {@code rows} rows, or null when the host refused it, and then a background build waits before its next try */
     private HostEnv.Permit permit(HostEnv.BuildKind kind, long rows) {
-        HostEnv.Permit p = env.acquireBuild(kind, estimatedBuildBytes(rows));
+        HostEnv.Permit p = env.acquireBuild(kind, permitBytes(rows));
         if (p == null) {
             count(deferrals, C_DEFERRED, 1);
             retryLater(kind);
@@ -1046,6 +1099,8 @@ public final class TieredIndex implements VecIndex {
      * built and its sealed copy, each with the vectors (and codes) and about 12 * M bytes of links per row, 200 bytes per row around them, and
      * one block of the builder, which allocates its slots 1,024 at a time, so the last block can be almost empty. It is arithmetic. The live
      * peaks measured in results/13 stay at or below it (BuildEstimateTest); G1 needs free heap above it (issue 13). No rows, no build: 0.
+     * A tier that writes segment files as it builds them ({@link #writesSegments}) has no copy of the fp32 vectors in the sealed graph, so a
+     * row costs {@code 4 * dim} bytes less there; the live peaks of that layout are not measured.
      */
     long estimatedBuildBytes(long rows) {
         return rows <= 0 ? 0L : rows * buildBytesPerRow() + buildBlockBytes();
@@ -1057,7 +1112,23 @@ public final class TieredIndex implements VecIndex {
     }
 
     private long buildBytesPerRow() {
-        return 2L * (graphVectorBytes() + 12L * cfg.graph().M()) + 200L;
+        return 2L * (graphVectorBytes() + 12L * cfg.graph().M()) + 200L - (writesSegments() ? 4L * dim : 0L);
+    }
+
+    /** whether a build of this tier writes each segment to a file and maps its vectors: {@link VectorStorage#MAPPED} and a directory */
+    private boolean writesSegments() {
+        return spillDir != null;
+    }
+
+    /**
+     * what a permit asks for, for a seal or a merge of {@code rows} rows. A tier that writes segment files holds one segment under
+     * construction and, until the swap, the heap part (codes, links, ids) of the ones finished before it
+     */
+    long permitBytes(long rows) {
+        if (!writesSegments() || rows <= 0) return estimatedBuildBytes(rows);
+        long part = Math.min(rows, segmentRowCap());
+        long finished = (cfg.graph().sq8() ? dim + 12L : 0L) + 12L * cfg.graph().M() + 100L;
+        return estimatedBuildBytes(part) + (rows - part) * finished;
     }
 
     private long buildBlockBytes() {
@@ -1138,6 +1209,18 @@ public final class TieredIndex implements VecIndex {
      * test hook: runs on a thread of a background merge build each time that thread is about to look whether to seal the tail beside the merge
      * (between its inserts, in its rate-limit pauses, and before the merged graph is sealed)
      */
+    void setSpillHook(SpillHook hook) {
+        spillHook = hook;
+    }
+
+    /** for tests: per segment, oldest first, whether its fp32 vectors are read from a mapped file */
+    boolean[] segmentsMapped() {
+        Segment[] segs = view.segs;
+        boolean[] r = new boolean[segs.length];
+        for (int i = 0; i < r.length; i++) r[i] = segs[i].g.vectors instanceof SealedVectors.Mapped;
+        return r;
+    }
+
     void setMergeHook(Runnable atEachLook) {
         hookInMerge = atEachLook;
     }
@@ -1703,22 +1786,27 @@ public final class TieredIndex implements VecIndex {
             }
             // beside a merge the seal runs on the thread that the merge lends it, and takes no other. A tail that holds more rows than a
             // segment may becomes several segments, which one swap publishes
-            List<SealedGraph> graphs = buildSegments(ids, n, segmentRowCap(), j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
-            List<Segment> sealedSegs = segmentsOf(graphs, ids, vers);
-            for (Segment seg : sealedSegs) seg.sealedBeside = besideMerge;
-            Runnable before = hookBeforePublish;
-            if (before != null) before.run();
-            mu.lock();
+            List<Segment> sealedSegs = buildSegments(ids, vers, n, segmentRowCap(), j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
+            boolean swapped = false;
             try {
-                View v = view;
-                for (Segment seg : sealedSegs) {
-                    for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran
+                for (Segment seg : sealedSegs) seg.sealedBeside = besideMerge;
+                Runnable before = hookBeforePublish;
+                if (before != null) before.run();
+                mu.lock();
+                try {
+                    View v = view;
+                    for (Segment seg : sealedSegs) {
+                        for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran
+                    }
+                    Segment[] ns = Arrays.copyOf(v.segs, v.segs.length + sealedSegs.size());
+                    for (int i = 0; i < sealedSegs.size(); i++) ns[v.segs.length + i] = sealedSegs.get(i);
+                    publish(ns, null, v.active); // the atomic swap
+                    swapped = true;
+                } finally {
+                    mu.unlock();
                 }
-                Segment[] ns = Arrays.copyOf(v.segs, v.segs.length + sealedSegs.size());
-                for (int i = 0; i < sealedSegs.size(); i++) ns[v.segs.length + i] = sealedSegs.get(i);
-                publish(ns, null, v.active); // the atomic swap
             } finally {
-                mu.unlock();
+                if (!swapped) discardFiles(sealedSegs);
             }
             Runnable after = hookAfterPublish;
             if (after != null) after.run();
@@ -1747,7 +1835,7 @@ public final class TieredIndex implements VecIndex {
         for (Segment s : due) rows += s.n;
         if (!force && hosted) {
             long budget = env.memoryBudgetBytes();
-            if (budget != Long.MAX_VALUE && bytesHeld() + estimatedBuildBytes(rows) > budget) {
+            if (budget != Long.MAX_VALUE && bytesHeld() + permitBytes(rows) > budget) {
                 count(deferrals, C_DEFERRED, 1);
                 retryLater(HostEnv.BuildKind.MERGE);
                 return false;
@@ -1824,7 +1912,6 @@ public final class TieredIndex implements VecIndex {
                 final long[] mi = permute(Arrays.copyOf(ids, m), ord);
                 final long[] mv = permute(Arrays.copyOf(vers, m), ord);
                 final VecSource rows = j -> fss[j].g.rawVector(frr[j]);
-                final List<SealedGraph> graphs;
                 try {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(largest.g);
@@ -1843,31 +1930,37 @@ public final class TieredIndex implements VecIndex {
                         insertAll(gi, others, no, j -> rows.vec(at[j]), true, cfg.buildThreads(), beside);
                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
                         built = no;
-                        SealedGraph sg = gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
-                        if (sg.n != m) throw new IllegalStateException("merged rows " + sg.n + " != " + m);
-                        graphs = List.of(sg);
+                        SealedGraph sg = writesSegments() ? gi.sealView() : gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
+                        gi = null; // the builder is not held while the file is written
+                        merged = List.of(finish(sg, mi, mv));
                     } else {
-                        graphs = buildSegments(mi, m, cap, rows, true, cfg.buildThreads(), beside);
+                        merged = buildSegments(mi, mv, m, cap, rows, true, cfg.buildThreads(), beside);
                     }
                 } finally {
                     if (beside != null) beside.end(); // no seal beside this merge runs or starts after this line
                 }
-                merged = segmentsOf(graphs, mi, mv);
             }
-            mu.lock();
+            boolean swapped = false;
             try {
-                View v = view;
-                List<Segment> keep = new ArrayList<>();
-                for (Segment s : v.segs) if (!picked.contains(s)) keep.add(s);
-                for (Segment s : merged) {
-                    carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran
-                    keep.add(s);
+                mu.lock();
+                try {
+                    View v = view;
+                    List<Segment> keep = new ArrayList<>();
+                    for (Segment s : v.segs) if (!picked.contains(s)) keep.add(s);
+                    for (Segment s : merged) {
+                        carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran
+                        keep.add(s);
+                    }
+                    Segment[] ns = keep.toArray(new Segment[0]);
+                    publish(ns, v.frozen, v.active); // the atomic swap
+                    swapped = true;
+                } finally {
+                    mu.unlock();
                 }
-                Segment[] ns = keep.toArray(new Segment[0]);
-                publish(ns, v.frozen, v.active); // the atomic swap
             } finally {
-                mu.unlock();
+                if (!swapped) discardFiles(merged);
             }
+            retire(picked);
             mergeFailStreak = 0;
             count(merges, C_MERGES, 1);
             count(mergedVectors, C_MERGED, built);
@@ -1956,7 +2049,7 @@ public final class TieredIndex implements VecIndex {
             if (budget == Long.MAX_VALUE) return true;
             View v = view;
             Tail next = v.frozen != null ? v.frozen : v.active;
-            return bytesHeld() + estimatedBuildBytes(mergeRows) + estimatedBuildBytes(next.raw.size()) <= budget;
+            return bytesHeld() + permitBytes(mergeRows) + estimatedBuildBytes(next.raw.size()) <= budget;
         }
 
         /** waits for a seal that runs beside the merge and lets no other start */
@@ -1971,39 +2064,114 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * build and seal the graphs of n rows (ids[i], src.vec(i)): one graph per {@code cap} rows in their order, the last one with what is
-     * left; throttle and beside: see {@link #insertAll}
+     * build the segments of n rows (ids[i], src.vec(i), at version vers[i]): one segment per {@code cap} rows in their order, the last one
+     * with what is left; a tier that writes segment files writes and maps each one before it builds the next, and leaves no file behind when
+     * it throws; throttle and beside: see {@link #insertAll}
      */
-    private List<SealedGraph> buildSegments(long[] ids, int n, int cap, VecSource src, boolean throttle, int threads, SealBeside beside) {
-        List<SealedGraph> graphs = new ArrayList<>(1);
-        for (int lo = 0; lo < n; ) {
-            final int from = lo, len = Math.min(cap, n - lo);
-            long[] part = len == n ? ids : Arrays.copyOfRange(ids, from, from + len);
-            SealedGraph sg = build(part, len, j -> src.vec(from + j), throttle, threads, beside);
-            if (sg.n != len) throw new IllegalStateException("built rows " + sg.n + " != " + len);
-            graphs.add(sg);
-            lo += len;
+    private List<Segment> buildSegments(long[] ids, long[] vers, int n, int cap, VecSource src, boolean throttle, int threads, SealBeside beside) {
+        List<Segment> segs = new ArrayList<>(1);
+        boolean done = false;
+        try {
+            for (int lo = 0; lo < n; ) {
+                final int from = lo, len = Math.min(cap, n - lo);
+                long[] part = len == n ? ids : Arrays.copyOfRange(ids, from, from + len);
+                // no local holds the graph: an interpreted frame would keep the builder's vectors of this part while the next one is built
+                segs.add(finish(build(part, len, j -> src.vec(from + j), throttle, threads, beside), part, Arrays.copyOfRange(vers, from, from + len)));
+                lo += len;
+            }
+            done = true;
+            return segs;
+        } finally {
+            if (!done) discardFiles(segs);
         }
-        return graphs;
     }
 
-    /** the segments of graphs that cover consecutive ranges of the rows (ids[i], vers[i]), in order */
-    private static List<Segment> segmentsOf(List<SealedGraph> graphs, long[] ids, long[] vers) {
-        List<Segment> segs = new ArrayList<>(graphs.size());
-        int lo = 0;
-        for (SealedGraph g : graphs) {
-            segs.add(new Segment(g, Arrays.copyOfRange(ids, lo, lo + g.n), Arrays.copyOfRange(vers, lo, lo + g.n)));
-            lo += g.n;
+    /**
+     * under the work lock: the segment of a graph that was just built from the rows (ids[i], vers[i]). A tier that writes segment files
+     * writes this one under an id of its own, flushes it, and maps its vectors; the graph then reads them from the file ({@code g} came
+     * from {@link GraphIndex#sealView}). A failure deletes the file and fails the build.
+     */
+    private Segment finish(SealedGraph g, long[] ids, long[] vers) {
+        if (g.n != ids.length) throw new IllegalStateException("built rows " + g.n + " != " + ids.length);
+        Segment s = new Segment(g, ids, vers);
+        Path dir = spillDir;
+        if (dir == null) return s;
+        Spill sp = null;
+        boolean done = false;
+        // a claim of its own: the process keeps the directory until the file is written, even if close stops waiting for this build
+        try (DirectoryLock claim = DirectoryLock.acquire(dir)) {
+            synchronized (spills) {
+                if (closed) throw new ClosedException("the index was closed during a build");
+                long id = PendingSegments.reserve(dir, 1L);
+                sp = new Spill(PendingSegments.key(dir), dir.resolve(Manifest.segName(id)), id);
+                spills.add(sp);
+            }
+            SegmentInfo si = SegmentWriter.write(g, s.versByRow(), sp.file);
+            sp.entry = new Manifest.Entry(sp.id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
+            spillAt(SpillStep.WRITTEN, sp.file);
+            Segment mapped = new Segment(s, g.withVectors(SegmentReader.mapVectors(sp.file, si)));
+            mapped.spill = sp;
+            spillAt(SpillStep.MAPPED, sp.file);
+            synchronized (spills) {
+                if (closed) throw new ClosedException("the index was closed during a build");
+                sp.building = false; // from here on close deletes it, unless a checkpoint has named it
+            }
+            done = true;
+            return mapped;
+        } catch (IOException e) {
+            throw new UncheckedIOException("the segment file of a build could not be written to " + dir, e);
+        } finally {
+            if (!done && sp != null) discard(sp);
         }
-        return segs;
     }
 
-    /** build and seal a graph over n rows (ids[i], src.vec(i)); throttle and beside: see {@link #insertAll} */
+    private void spillAt(SpillStep step, Path file) throws IOException {
+        SpillHook h = spillHook;
+        if (h != null) h.at(step, file);
+    }
+
+    /** deletes a file that no manifest was offered and gives up its id; nothing for one that this tier no longer holds */
+    private void discard(Spill sp) {
+        synchronized (spills) {
+            if (!spills.remove(sp)) return;
+            try {
+                Files.deleteIfExists(sp.file);
+            } catch (IOException e) {
+                // Windows can refuse to delete a mapped file: it stays, and the cleanup of a later checkpoint or open removes it
+            }
+            PendingSegments.release(sp.key, sp.id);
+        }
+    }
+
+    /** under the work lock: deletes the files of segments that no manifest was offered, because their build failed or a swap retired them */
+    private void discardFiles(List<Segment> segs) {
+        for (Segment s : segs) {
+            if (s.spill != null) {
+                discard(s.spill);
+                s.spill = null;
+            }
+        }
+    }
+
+    /** under the work lock, after a swap that took these segments out of the view: a search that still reads one reads its mapping */
+    private void retire(List<Segment> gone) {
+        try {
+            spillAt(SpillStep.SWAPPED, spillDir);
+        } catch (IOException ignored) {
+            // the swap is published: nothing is left to fail
+        }
+        discardFiles(gone);
+    }
+
+    /**
+     * build and seal a graph over n rows (ids[i], src.vec(i)), for a tier that writes segment files as a view over the builder's vectors
+     * ({@link GraphIndex#sealView}); throttle and beside: see {@link #insertAll}
+     */
     private SealedGraph build(long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
         GraphIndex gi = new GraphIndex(dim, metric, cfg.graph());
         insertAll(gi, ids, n, src, throttle, threads, beside);
         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
-        return gi.seal();
+        return writesSegments() ? gi.sealView() : gi.seal();
     }
 
     /**
@@ -2151,7 +2319,8 @@ public final class TieredIndex implements VecIndex {
      * Rebuild everything from raw vectors, as the engine would after a crash (records are the truth): tail, segments and marks are
      * replaced. n below smallLimit: the vectors go to the exact tail; otherwise one segment is built from all of them, or several when n is
      * above the size limit of a segment. Writers wait for
-     * the duration; searches keep using the old state until the new one is published. A search that started before answers from the old
+     * the duration; searches keep using the old state until the new one is published. A {@code MAPPED} tier with a directory reads, builds,
+     * and writes one segment at a time and keeps no input vector ({@link VectorStorage}). A search that started before answers from the old
      * state, which it keeps as long as it runs. A later duplicate id replaces an earlier one. This form keeps the epoch as it is; a host
      * that writes while the rebuild runs uses {@link #rebuildFrom(Supplier, long)}.
      */
@@ -2160,8 +2329,17 @@ public final class TieredIndex implements VecIndex {
         mu.lock();
         try {
             checkOpen();
-            View next = prepare(buildFrom(src));
-            publish(next.segs, null, next.active);
+            Built built = buildFrom(src);
+            List<Segment> old = Arrays.asList(view.segs);
+            boolean swapped = false;
+            try {
+                View next = prepare(built);
+                publish(next.segs, null, next.active);
+                swapped = true;
+            } finally {
+                if (!swapped) discardFiles(built.segs());
+            }
+            retire(old);
         } finally {
             mu.unlock();
             work.unlock();
@@ -2202,19 +2380,23 @@ public final class TieredIndex implements VecIndex {
             try {
                 Snapshot snap = source.get();
                 Built built = buildFrom(snap.records());
+                List<Segment> old = List.of();
                 mu.lock();
                 try {
+                    old = Arrays.asList(view.segs);
                     View next = prepare(built); // the rebuilt state, which no search sees yet
                     try {
                         this.epoch = epoch;
                         for (Change c : capture) replay(next, c, snap.position());
                     } finally {
                         publish(next.segs, null, next.active); // one write: a search sees the old state, or this one with every recorded write
+                        swapped = true;
                     }
-                    swapped = true;
                 } finally {
                     capture = null;
                     mu.unlock();
+                    if (swapped) retire(old);
+                    else discardFiles(built.segs());
                 }
             } finally {
                 if (!swapped) {
@@ -2246,11 +2428,19 @@ public final class TieredIndex implements VecIndex {
         if (epoch == Manifest.NONE) throw new IllegalArgumentException("epoch " + epoch + " is the value that stands for no epoch");
     }
 
-    /** the records of a rebuild, with the graphs that were built from them when there are enough of them (see {@link #buildSegments}), else none */
-    private record Built(long[] ids, float[][] vecs, List<SealedGraph> graphs) {}
+    /**
+     * what a rebuild made of its records. Enough rows for a graph: {@code segs}, built (see {@link #buildSegments}). Else no segment, and
+     * the rows in {@code ids} and {@code vecs}. A tier that writes segment files has given the rows of {@code segs} their versions already
+     * ({@code versioned}) and keeps no input; otherwise {@code graphs} wait for {@link #prepare}, which gives the versions
+     */
+    private record Built(long[] ids, float[][] vecs, List<Segment> segs, boolean versioned) {}
 
-    /** reads the records and builds the graphs; takes no lock of its own (a caller holds the work lock) */
+    /**
+     * reads the records and builds the segments; takes no lock of its own (a caller holds the work lock; a tier that writes segment files
+     * takes the write lock for the versions of each part)
+     */
     private Built buildFrom(Iterable<IdVector> src) {
+        if (writesSegments()) return buildWritingFiles(src);
         LinkedHashMap<Long, float[]> m = new LinkedHashMap<>();
         for (IdVector iv : src) {
             if (iv.v().length != dim) throw new IllegalArgumentException("dim " + iv.v().length + " != " + dim);
@@ -2265,28 +2455,108 @@ public final class TieredIndex implements VecIndex {
             vecs[i] = e.getValue();
             i++;
         }
-        List<SealedGraph> graphs = List.of();
+        List<Segment> segs = List.of();
         if (n >= cfg.smallLimit() && n > 0) {
             HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedRebuildBytes(n));
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
-                graphs = buildSegments(ids, n, segmentRowCap(4L * dim * n), j -> vecs[j].clone(), false, cfg.buildThreads(), null);
+                // the versions are 0 until prepare, which makes the segments that are published
+                segs = buildSegments(ids, new long[n], n, segmentRowCap(4L * dim * n), j -> vecs[j].clone(), false, cfg.buildThreads(), null);
             }
         }
-        return new Built(ids, vecs, graphs);
+        return new Built(ids, vecs, segs, false);
+    }
+
+    /** the most rows of one part of a rebuild that writes segment files: the segment limit with that part of the input held beside it */
+    private int rebuildRowCap(long finishedBytes) {
+        int alone = segmentRowCap(finishedBytes);
+        return segmentRowCap(finishedBytes + 4L * dim * alone);
+    }
+
+    /**
+     * {@link #buildFrom} for a tier that writes segment files: it reads one segment of records, builds, writes and maps it, and drops the
+     * vectors before it reads on, so what it holds does not grow with the fp32 size of the input. An id that comes again in the same part
+     * replaces the earlier vector; one that comes again in a later part hides the earlier row. One permit, for one part: no later part is
+     * larger than the first.
+     */
+    private Built buildWritingFiles(Iterable<IdVector> src) {
+        List<Segment> segs = new ArrayList<>();
+        HostEnv.Permit granted = null;
+        boolean done = false;
+        try {
+            Iterator<IdVector> it = src.iterator();
+            LinkedHashMap<Long, float[]> m = new LinkedHashMap<>();
+            int cap = rebuildRowCap(0L);
+            // the first part decides between the exact tail and graphs, so it holds smallLimit rows at least, also when the limit is lower
+            int want = Math.max(cap, Math.max(1, cfg.smallLimit()));
+            while (true) {
+                while (m.size() < want && it.hasNext()) {
+                    IdVector iv = it.next();
+                    if (iv.v().length != dim) throw new IllegalArgumentException("dim " + iv.v().length + " != " + dim);
+                    m.put(iv.id(), iv.v());
+                }
+                int n = m.size();
+                if (n == 0) break;
+                long[] ids = new long[n];
+                float[][] vecs = new float[n][];
+                int i = 0;
+                for (Map.Entry<Long, float[]> e : m.entrySet()) {
+                    ids[i] = e.getKey();
+                    vecs[i++] = e.getValue();
+                }
+                m = new LinkedHashMap<>();
+                if (granted == null) {
+                    if (n < cfg.smallLimit()) return new Built(ids, vecs, List.of(), false); // the source ended below it
+                    // one segment under construction and the input that was read for it
+                    granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimatedBuildBytes(Math.min(n, cap)) + 4L * dim * n);
+                    if (granted == null) throw new BuildRefusedException("the host refused a rebuild with parts of " + Math.min(n, cap) + " rows");
+                }
+                long[] vers = new long[n];
+                mu.lock();
+                try {
+                    for (int j = 0; j < n; j++) vers[j] = ++counter; // below the versions that the replay of the writes made meanwhile takes
+                } finally {
+                    mu.unlock();
+                }
+                for (Segment part : buildSegments(ids, vers, n, cap, j -> vecs[j], false, cfg.buildThreads(), null)) {
+                    for (Segment earlier : segs) {
+                        for (int r = 0; r < part.n; r++) earlier.hideOlder(part.ids[r], part.vers[r]);
+                    }
+                    segs.add(part);
+                }
+                Arrays.fill(vecs, null); // nothing keeps the input while the next part is read
+                if (!it.hasNext()) break;
+                long held = 0;
+                for (Segment s : segs) held += s.bytes();
+                cap = Math.min(cap, rebuildRowCap(held)); // the finished parts leave less memory free
+                want = cap;
+            }
+            done = true;
+            return new Built(null, null, segs, true);
+        } finally {
+            if (granted != null) granted.close();
+            if (!done) discardFiles(segs);
+        }
     }
 
     /** under mu and the work lock: the state of a rebuild as a view that is not published, and the live count of that state */
     private View prepare(Built b) {
-        int n = b.ids().length;
         Tail nt = new Tail(dim, metric, cfg.tailQuant());
-        Segment[] segs = new Segment[0];
-        if (!b.graphs().isEmpty()) {
-            long[] vers = new long[n];
-            for (int j = 0; j < n; j++) vers[j] = ++counter;
-            segs = segmentsOf(b.graphs(), b.ids(), vers).toArray(new Segment[0]);
-        } else {
+        Segment[] segs = b.segs().toArray(new Segment[0]);
+        int n = 0;
+        if (segs.length == 0) {
+            n = b.ids() == null ? 0 : b.ids().length;
             for (int j = 0; j < n; j++) nt.put(b.ids()[j], new Rec(b.vecs()[j].clone(), ++counter));
+        } else {
+            for (int i = 0; i < segs.length; i++) {
+                if (!b.versioned()) { // the parts cover the rows in order; each row takes the next version
+                    long[] vers = new long[segs[i].n];
+                    for (int j = 0; j < vers.length; j++) vers[j] = ++counter;
+                    segs[i] = new Segment(segs[i].g, Arrays.copyOfRange(b.ids(), n, n + vers.length), vers);
+                }
+                n += segs[i].n;
+            }
+            for (Segment s : segs) n -= s.dead; // ids that came again in a later part
         }
         live.set(n);
         return new View(segs, null, nt, counter);
@@ -2306,7 +2576,9 @@ public final class TieredIndex implements VecIndex {
      * Records the tier in a directory as a generation: one file per segment (a segment that the last checkpoint or open of this tier put in
      * this directory is not written again, as long as the newest manifest there is byte for byte the one that call read or wrote; after another
      * tier of this process has published there, every segment is written again under a new id), a tombstone file that marks the rows that a delete or a replace has hidden, a tail file with the
-     * rows that no segment holds yet (none when the tail is empty), and a manifest, in the publish order of {@link Manifest#publish}. A process
+     * rows that no segment holds yet (none when the tail is empty), and a manifest, in the publish order of {@link Manifest#publish}. A file that
+     * a build of a {@code MAPPED} tier wrote into this directory ({@link VectorStorage}) is named as it is, written again when it is gone, and
+     * refused with a {@link SegmentFormat.CorruptException} when it is not what was written. A process
      * kill at any point leaves the previous generation or this one, never a mixture. Files that the new generation no longer names are deleted
      * afterwards. Hidden rows stay in their segment files until a merge rewrites the segment.
      *
@@ -2378,32 +2650,59 @@ public final class TieredIndex implements VecIndex {
             long[] hi = Manifest.highestOnDisk(dir);
             long gen = Math.max(hi[0], cur != null ? cur.generation() : 0L) + 1;
             long nextSeg = Math.max(hi[1] + 1, cur != null ? cur.nextSegId() : 1L);
+            Path key = PendingSegments.key(dir);
             List<Manifest.Entry> entries = new ArrayList<>();
             long[] fileIds = new long[v.segs.length];
-            for (int i = 0; i < v.segs.length; i++) {
-                Segment s = v.segs[i];
-                Manifest.Entry reuse = null;
-                if (cur != null && s.fileId >= 0) {
-                    for (Manifest.Entry e : cur.entries()) {
-                        if (e.segId() == s.fileId) reuse = e;
+            List<Long> written = new ArrayList<>(); // the ids that this call took for the files it wrote
+            List<Segment> offered = new ArrayList<>(); // the segments whose file, written by their build, this publish names
+            boolean publishing = false, published = false;
+            Manifest done;
+            try {
+                for (int i = 0; i < v.segs.length; i++) {
+                    Segment s = v.segs[i];
+                    Manifest.Entry reuse = null;
+                    if (cur != null && s.fileId >= 0) {
+                        for (Manifest.Entry e : cur.entries()) {
+                            if (e.segId() == s.fileId) reuse = e;
+                        }
                     }
-                }
-                if (reuse != null) {
+                    if (reuse == null && s.spill != null && s.spill.key.equals(key) && stillThere(s.spill)) {
+                        reuse = s.spill.entry; // the file that the build wrote
+                        offered.add(s);
+                    }
+                    if (reuse == null) {
+                        long id = PendingSegments.reserve(dir, nextSeg);
+                        written.add(id);
+                        SegmentInfo si = SegmentWriter.write(s.g, s.versByRow(), dir.resolve(Manifest.segName(id)));
+                        reuse = new Manifest.Entry(id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
+                    }
                     entries.add(reuse);
                     fileIds[i] = reuse.segId();
-                    continue;
+                    nextSeg = Math.max(nextSeg, reuse.segId() + 1);
                 }
-                long id = nextSeg++;
-                SegmentInfo si = SegmentWriter.write(s.g, s.versByRow(), dir.resolve(Manifest.segName(id)));
-                entries.add(new Manifest.Entry(id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax()));
-                fileIds[i] = id;
+                GraphIndex.Params gp = cfg.graph();
+                Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8());
+                long hw = persistedHighWater(v);
+                Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
+                publishing = true;
+                done = Manifest.publish(dir, m, hidden, tail, hook);
+                published = true;
+            } finally {
+                for (long id : written) PendingSegments.release(key, id); // named now, or left for the next cleanup
+                if (publishing && !published) {
+                    // a cut publish may have left a manifest that names these files, and a failed flush may have lost one: the tier neither
+                    // deletes them nor names them again, and the next checkpoint writes those segments from their vectors
+                    for (Segment s : offered) giveUp(s);
+                }
             }
-            GraphIndex.Params gp = cfg.graph();
-            Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8());
-            long hw = persistedHighWater(v);
-            Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
-            Manifest done = Manifest.publish(dir, m, hidden, tail, hook);
-            for (int i = 0; i < v.segs.length; i++) v.segs[i].fileId = fileIds[i];
+            for (int i = 0; i < v.segs.length; i++) {
+                Segment s = v.segs[i];
+                s.fileId = fileIds[i];
+                if (s.spill == null) continue;
+                if (s.spill.key.equals(key) && s.spill.id == fileIds[i]) giveUp(s); // named
+                else discardFiles(List.of(s)); // written into a directory that the tier now leaves, or found missing
+            }
+            if (cfg.vectorStorage() == VectorStorage.MAPPED) spillDir = writableOrNull(dir);
             persistedDir = dir;
             persistedManifest = done;
             persistedBytes = done.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR); // what the publish wrote
@@ -2414,6 +2713,38 @@ public final class TieredIndex implements VecIndex {
             claim.leave();
             if (!kept) claim.close();
         }
+    }
+
+    /** under the work lock: this tier no longer holds the file of a segment, which stays on disk */
+    private void giveUp(Segment s) {
+        synchronized (spills) {
+            if (spills.remove(s.spill)) PendingSegments.release(s.spill.key, s.spill.id);
+        }
+        s.spill = null;
+    }
+
+    /**
+     * whether the file that a build wrote can be named: false when it is gone, so that it is written again from the mapping
+     *
+     * @throws SegmentFormat.CorruptException when the file is there and is not the one that was written
+     */
+    private static boolean stillThere(Spill sp) throws IOException {
+        SegmentInfo si;
+        try {
+            si = SegmentReader.inspect(sp.file);
+        } catch (NoSuchFileException gone) {
+            return false;
+        }
+        Manifest.Entry e = sp.entry;
+        if (si.n() != e.n() || si.fileLength() != e.fileLength() || si.headerCrc() != e.headerCrc() || si.verMin() != e.verMin() || si.verMax() != e.verMax()) {
+            throw new SegmentFormat.CorruptException("segment file " + sp.file.getFileName() + " changed after the tier wrote it", "MANIFEST");
+        }
+        return true;
+    }
+
+    /** a directory that a build can write segment files into and map them from, else null */
+    private static Path writableOrNull(Path dir) {
+        return dir.getFileSystem() == FileSystems.getDefault() && Files.isWritable(dir) ? dir : null;
     }
 
     /** under mu: makes {@code claim} the directory that the tier holds, and says whether it did; a closed tier holds no directory */
@@ -2533,6 +2864,7 @@ public final class TieredIndex implements VecIndex {
             }
             TieredIndex t = new TieredIndex(dim, metric, c, env);
             try {
+                t.writeInto(dir, claim, cause);
                 t.rebuildFrom(rebuildSource.get());
             } catch (RuntimeException e) {
                 t.close();
@@ -2609,6 +2941,7 @@ public final class TieredIndex implements VecIndex {
             }
             TieredIndex t = new TieredIndex(dim, metric, c, env);
             try {
+                t.writeInto(dir, claim, cause);
                 t.rebuildFrom(host.allLive());
                 t.epoch = hostEpoch;
             } catch (RuntimeException e) {
@@ -2622,6 +2955,17 @@ public final class TieredIndex implements VecIndex {
         } finally {
             if (claim != null) claim.leave();
             if (!kept && claim != null) claim.close();
+        }
+    }
+
+    /**
+     * A tier that {@code open} rebuilds because it could not read {@code dir} writes its segment files there too, beside what is there,
+     * except when the directory holds a newer format, which is left alone. {@code claim} is the open's claim, null when there is no
+     * directory.
+     */
+    private void writeInto(Path dir, DirectoryLock claim, Throwable cause) {
+        if (claim != null && cfg.vectorStorage() == VectorStorage.MAPPED && !(cause instanceof SegmentFormat.UnsupportedException)) {
+            spillDir = writableOrNull(dir);
         }
     }
 
@@ -2705,7 +3049,11 @@ public final class TieredIndex implements VecIndex {
             if (dropped) {
                 // a segment that holds a dropped row is rebuilt: the row (and the rows the host deleted) is not copied into the new segment.
                 // A drop from the tail alone builds nothing
-                if (highWater(view.segs) > recovered) mergeNow();
+                try {
+                    if (highWater(view.segs) > recovered) mergeNow();
+                } catch (UncheckedIOException e) {
+                    throw e.getCause(); // a mapped tier could not write the rebuilt segment: the open goes cold, as for a failed checkpoint
+                }
                 checkpoint(dir); // the drop is durable before the index is ready; the high-water id of the new generation is the largest id that is left
                 above = highWater(view);
             }
@@ -2777,6 +3125,7 @@ public final class TieredIndex implements VecIndex {
             t.persistedDir = dir;
             t.persistedManifest = m;
             t.persistedBytes = Manifest.bytesOf(dir, m);
+            if (cfg.vectorStorage() == VectorStorage.MAPPED) t.spillDir = writableOrNull(dir);
         } finally {
             t.mu.unlock();
             t.work.unlock();
@@ -2880,8 +3229,8 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * Closes the tier: later calls that read or change vectors or files throw {@link ClosedException}, a build that runs stops, and the lock of
-     * the directory is released. A standalone tier stops its worker thread. A hosted tier waits (up to 30 s) for a build that holds the work
+     * Closes the tier: later calls that read or change vectors or files throw {@link ClosedException}, a build that runs stops, the segment
+     * files that a {@code MAPPED} tier wrote and no manifest named are deleted, and the lock of the directory is released. A standalone tier stops its worker thread. A hosted tier waits (up to 30 s) for a build that holds the work
      * lock, and a task that the executor has not started yet does nothing when it starts. A second call is harmless.
      */
     @Override
@@ -2900,6 +3249,11 @@ public final class TieredIndex implements VecIndex {
         }
         mu.lock(); // after a checkpoint that is running: it publishes under the lock of the directory
         try {
+            List<Spill> unnamed = new ArrayList<>();
+            synchronized (spills) {
+                for (Spill sp : spills) if (!sp.building) unnamed.add(sp);
+            }
+            for (Spill sp : unnamed) discard(sp); // no manifest names them, while the directory is still this tier's
             if (dirLock != null) dirLock.close();
             dirLock = null;
         } finally {

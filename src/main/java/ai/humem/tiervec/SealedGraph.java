@@ -42,6 +42,11 @@ public final class SealedGraph implements VecIndex {
         dead = new AtomicLongArray((n + 63) / 64); live = new AtomicInteger(n);
     }
 
+    /** the same graph over other storage of the same vectors, with no row deleted: a built segment whose vectors are mapped from its file */
+    SealedGraph withVectors(SealedVectors other) {
+        return new SealedGraph(dim, metric, params, n, other, codes, qbase, qdelta, qnorm, ids, level, off0, edges0, upIdx, upOff, upEdges, entryRow, maxLevel, sortedRows);
+    }
+
     private static int[] sortRows(long[] ids, int n) {
         Integer[] order = new Integer[n]; for (int i = 0; i < n; i++) order[i] = i;
         Arrays.sort(order, (a, b) -> Long.compare(ids[a], ids[b]));

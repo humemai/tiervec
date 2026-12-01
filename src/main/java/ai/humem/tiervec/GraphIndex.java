@@ -777,6 +777,19 @@ public final class GraphIndex implements VecIndex {
      * @throws IllegalStateException when the graph has more live nodes than a sealed graph can hold (about 2^31 floats of vectors)
      */
     public SealedGraph seal() {
+        return seal(false);
+    }
+
+    /**
+     * {@link #seal} without a copy of the vectors: the graph reads them from the blocks of this builder ({@link SealedVectors.Blocks}),
+     * which stay reachable as long as it does. The caller writes it to a segment file at once and drops it (#327). The builder takes no
+     * more changes.
+     */
+    SealedGraph sealView() {
+        return seal(true);
+    }
+
+    private SealedGraph seal(boolean view) {
         int most = maxSealedRows(dim, M);
         if (live.get() > most) {
             throw new IllegalStateException("a sealed graph of dimension " + dim + " with M " + M + " holds at most " + most + " rows, and this graph has " + live.get());
@@ -785,7 +798,8 @@ public final class GraphIndex implements VecIndex {
         int hi = nextOrd.get();
         int[] map = new int[hi]; int m = 0;
         for (int o = 0; o < hi; o++) { if (stateOf(o) == LIVE) map[o] = m++; else map[o] = -1; }
-        float[] vec = new float[m * dim];
+        float[] vec = view ? null : new float[m * dim];
+        int[] ords = view ? new int[m] : null;
         byte[] codes = p.sq8() ? new byte[m * dim] : null;
         float[] qb = p.sq8() ? new float[m] : null, qd = p.sq8() ? new float[m] : null, qn = p.sq8() ? new float[m] : null;
         long[] ids = new long[m]; byte[] level = new byte[m];
@@ -795,7 +809,8 @@ public final class GraphIndex implements VecIndex {
         for (int o = 0; o < hi; o++) {
             int r = map[o]; if (r < 0) continue;
             Chunk c = chunk(o); int off = o & MASK;
-            System.arraycopy(c.vec, off * dim, vec, r * dim, dim);
+            if (view) ords[r] = o;
+            else System.arraycopy(c.vec, off * dim, vec, r * dim, dim);
             if (codes != null) { System.arraycopy(c.codes, off * dim, codes, r * dim, dim); qb[r] = c.qbase[off]; qd[r] = c.qdelta[off]; qn[r] = c.qnorm[off]; }
             ids[r] = c.ids[off];
             int lv = levelOf(o); level[r] = (byte) lv;
@@ -815,7 +830,15 @@ public final class GraphIndex implements VecIndex {
         Entry e = entry; int er = -1, ml = 0;
         if (e != null && e.node < hi && map[e.node] >= 0) { er = map[e.node]; ml = level[er]; }
         else for (int r = 0; r < m; r++) if (er < 0 || level[r] > ml) { er = r; ml = level[r]; }
-        return new SealedGraph(dim, metric, p, m, new SealedVectors.OnHeap(vec, dim), codes, qb, qd, qn, ids, level, off0, Arrays.copyOf(edges0, ne), upIdx,
+        SealedVectors vectors;
+        if (view) {
+            float[][] blocks = new float[(hi + CHUNK - 1) >>> CHUNK_SHIFT][];
+            for (int i = 0; i < blocks.length; i++) blocks[i] = chunk(i << CHUNK_SHIFT).vec;
+            vectors = new SealedVectors.Blocks(blocks, ords, dim, CHUNK_SHIFT);
+        } else {
+            vectors = new SealedVectors.OnHeap(vec, dim);
+        }
+        return new SealedGraph(dim, metric, p, m, vectors, codes, qb, qd, qn, ids, level, off0, Arrays.copyOf(edges0, ne), upIdx,
                 Arrays.copyOf(upOff, nuo), Arrays.copyOf(upEdges, nue), er, ml);
     }
 

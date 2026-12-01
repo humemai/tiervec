@@ -9,9 +9,9 @@ import java.util.Arrays;
 /**
  * The vectors of a sealed segment (section VEC in docs/SEGMENT-FORMAT.md): rows of {@code dim} floats, one after the other, never changed
  * after construction. {@link SealedGraph} reaches them only through this. {@link SegmentWriter} takes them from this, and the tier's merge
- * and {@link GraphIndex#fromSealed} read rows through the graph. There are two implementations: {@link OnHeap}, the default, and
- * {@link Mapped}, which leaves the section in the segment file ({@link TieredIndex.VectorStorage#MAPPED}, #27). The other sections of a
- * segment are heap arrays of {@code SealedGraph} and do not go through this.
+ * and {@link GraphIndex#fromSealed} read rows through the graph. There are two implementations for a segment: {@link OnHeap}, the default,
+ * and {@link Mapped}, which leaves the section in the segment file ({@link TieredIndex.VectorStorage#MAPPED}, #27). {@link Blocks} lasts
+ * only while a build writes its file. The other sections of a segment are heap arrays of {@code SealedGraph} and do not go through this.
  *
  * <p>An implementation is safe for concurrent readers. A row index is 0 until the number of rows; the callers keep it in range. A distance
  * can need a scratch array: each thread takes its own from {@link #newScratch} and passes it to every distance it asks for.
@@ -90,6 +90,78 @@ interface SealedVectors {
         @Override
         public long heapBytes() {
             return 4L * a.length;
+        }
+    }
+
+    /**
+     * The rows where the builder left them, in its blocks, so that {@link SegmentWriter} writes them without a second array of all rows
+     * ({@link GraphIndex#sealView}, #327). Row {@code r} is slot {@code ords[r]}: block {@code ords[r] >>> shift}. A graph with these
+     * vectors is written to a file and then replaced by one that maps it; nothing else searches it.
+     */
+    final class Blocks implements SealedVectors {
+        private final float[][] blocks;
+        private final int[] ords;
+        private final int dim, shift, mask;
+
+        Blocks(float[][] blocks, int[] ords, int dim, int shift) {
+            this.blocks = blocks;
+            this.ords = ords;
+            this.dim = dim;
+            this.shift = shift;
+            this.mask = (1 << shift) - 1;
+        }
+
+        @Override
+        public float l2(float[] q, int row, float[] scratch) {
+            final int o = ords[row];
+            return Kern.l2(q, 0, blocks[o >>> shift], (o & mask) * dim, dim);
+        }
+
+        @Override
+        public float dot(float[] q, int row, float[] scratch) {
+            final int o = ords[row];
+            return Kern.dot(q, 0, blocks[o >>> shift], (o & mask) * dim, dim);
+        }
+
+        @Override
+        public float[] newScratch() {
+            return null;
+        }
+
+        @Override
+        public void copy(int row, float[] dst, int dstOff) {
+            final int o = ords[row];
+            System.arraycopy(blocks[o >>> shift], (o & mask) * dim, dst, dstOff, dim);
+        }
+
+        @Override
+        public float[] row(int row) {
+            float[] r = new float[dim];
+            copy(row, r, 0);
+            return r;
+        }
+
+        @Override
+        public int length() {
+            return ords.length * dim;
+        }
+
+        @Override
+        public void put(FloatBuffer dst, int from, int count) {
+            for (int at = from, end = from + count; at < end; ) {
+                final int in = at % dim;
+                final int k = Math.min(end - at, dim - in);
+                final int o = ords[at / dim];
+                dst.put(blocks[o >>> shift], (o & mask) * dim + in, k);
+                at += k;
+            }
+        }
+
+        @Override
+        public long heapBytes() {
+            long b = 4L * ords.length;
+            for (float[] a : blocks) if (a != null) b += 4L * a.length;
+            return b;
         }
     }
 

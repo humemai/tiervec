@@ -24,7 +24,7 @@ public enum Capability {
     HOST_ENVIRONMENT,
     /** a filter that says how many ids it allows ({@link SizedIdFilter}) is scanned exactly, without a graph walk, when it allows few */
     SELECTIVE_PLAN,
-    /** {@link TieredIndex#open} can leave the fp32 vectors of the segments in their mapped files ({@link TieredIndex.VectorStorage#MAPPED}) */
+    /** the fp32 vectors of the segments can stay in their mapped files, after {@link TieredIndex#open} and after a build ({@link TieredIndex.VectorStorage#MAPPED}) */
     MAPPED_VECTORS,
     /** {@link TieredIndex#checkpoint} accepts a tail that is not empty and {@link TieredIndex#open} brings it back: no seal is needed first */
     PERSISTED_TAIL

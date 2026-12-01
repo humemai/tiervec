@@ -356,7 +356,8 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
 
     /**
      * Deletes every file of this format in the directory that {@code live} does not name: older and newer manifests, retired segment files,
-     * old tombstone and tail files and temporary files. Files of other names are left alone. Returns how many files were deleted.
+     * old tombstone and tail files and temporary files. Files of other names are left alone, and so are the segment files that a tier of this
+     * process has written and that wait for a checkpoint ({@code PendingSegments}). Returns how many files were deleted.
      *
      * <p>Before the first delete the directory is flushed, so that the rename of {@code live} is durable before anything that it replaced is
      * gone. {@link #publish} has done that already; an open after a process was killed between the rename and its flush has not (#125).
@@ -386,7 +387,7 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
             for (Path p : ds) {
                 String name = p.getFileName().toString();
                 if (keep.contains(name) || !(GEN_FILE.matcher(name).matches() || SEG_FILE.matcher(name).matches())) continue;
-                if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) || pending(dir, name)) continue;
                 if (deleted == 0 && !published) flushDir(dir);
                 try {
                     if (Files.deleteIfExists(p)) deleted++;
@@ -396,6 +397,17 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
             }
         }
         return deleted;
+    }
+
+    /** whether a segment file name is that of a segment which waits for a checkpoint; asked after the name was listed, so a new one is seen */
+    private static boolean pending(Path dir, String name) {
+        Matcher s = SEG_FILE.matcher(name);
+        if (!s.matches() || s.group(2) != null) return false;
+        try {
+            return PendingSegments.holds(PendingSegments.key(dir), Long.parseLong(s.group(1)));
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /** the highest generation and the highest segment id seen in any file name of this format, temporary files included (0 when none): new names must go above both */

@@ -100,6 +100,23 @@ A search can take a `SearchContext`, one method `expired()` for a deadline, a ca
 
 When the segment count exceeds `maxSegments`, or one segment is `deadFraction` hidden, the worker rebuilds the smallest segments (or the dead one) into one segment from their valid vectors only, throttled to `mergeRatePerSec` inserts per second so the cores that serve queries are not starved, copies the marks that were set meanwhile onto the new segment, and swaps it in. A search that started before the swap goes on with the old segments and their marks. The optional size-ratio trigger (`mergeTriggerRatio`) is described with the knobs.
 
+#### Segment size
+
+A segment keeps its fp32 vectors in one `float[]`, so it holds at most about 2^31 floats, and the file format has the same bound:
+
+| Dimensions | 384 | 768 | 1024 | 1536 |
+|---|---:|---:|---:|---:|
+| Most rows in one segment | 5,592,405 | 2,796,202 | 2,097,151 | 1,398,101 |
+
+Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound instead. `maxSegmentRows` lowers it; 0, the default, and any value above the bound mean the bound itself. A smaller limit makes the builder of a merge or a rebuild smaller, and gives a search more segments to walk. No study has measured which limit is best.
+
+- A seal, a merge, or a rebuild whose rows do not fit in one segment builds several, in arrival order, each full but the last, one after the other under one permit, and publishes them in one swap. A search, a checkpoint, and a crash therefore see all of them or none, as with one segment.
+- While the live rows of all segments fit in one segment, the merge rules above and below apply unchanged.
+- Once they do not, a background merge takes only inputs whose live rows fit in one segment. The size-ratio trigger is off. The count rule counts and takes only the segments that are at most half full, so any two of them fit together, and the segment count can stay above `maxSegments`: once no merge is due, it is at most `maxSegments` plus about twice the live rows divided by the limit. A segment that is more than half full is rewritten only by the dead rule, the fold, or `mergeNow`. The fold takes the smallest marked segments that fit.
+- `mergeNow` puts the live rows into as few segments as can hold them, and leaves a segment that is full and has no hidden row as it is.
+- The limit is not part of the fingerprint and changes no file. A segment above it, which `open` reads when an earlier configuration allowed it, stays until a merge takes it, and that merge splits it.
+- The estimate that a permit is asked for still counts all rows of the call as one graph, so for a split build it is higher than needed.
+
 #### Sealing beside a merge
 
 A merge can take far longer than the tail takes to fill. So that `add` does not wait for the end of a merge, the build threads of a background merge look at the tail between their inserts (every 64 rows, during the pauses of `mergeRatePerSec`, and once before they seal the merged graph). When the active tail holds half of the hard tail limit, one of those threads stops inserting, seals the tail by itself, with the three steps of a seal, and then goes on with the merge ([#216](https://github.com/humemai/tiervec/issues/216)). No thread is added, and with a host environment no task. A merge that ends before the tail reaches that size does nothing of this.
@@ -165,6 +182,7 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
 | `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 100 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
+| `maxSegmentRows` | 0 | The most rows of a segment that a seal, a merge, or a rebuild builds. 0 means as many as a segment can hold. See [Segment size](#segment-size). |
 | `splitBeam` | false | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. |
 | `mergeTriggerRatio` | 0.0 | Size-ratio merge trigger, off at 0. See below. |
 | `vectorStorage` | `HEAP` | Where a segment that `open` reads keeps its fp32 vectors. `HEAP` copies them into the heap. `MAPPED` leaves them in the mapped segment file: less heap, slower fp32 distances as measured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). |

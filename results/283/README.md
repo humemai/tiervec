@@ -239,3 +239,158 @@ No default and no public API changes; `REBUILD` stays the default.
 1. Keep `INSERT` as it is and document its trade-off where `MergeMode` is described: on these shapes its 10 merges compute 0.557 and 0.431 times the distances of `REBUILD`, its searches at `ef` 10 compute 1.122 and 1.054 times the distances (checkpoints 6 to 10), and narrow-beam self searches lose more rows after many merges. This is my recommendation, and I stop screening repairs of the tombstones for #283: three repairs (today's fill to 32, the pruning of S29, and the length-keeping of S30) each leave a degree other than that of a build, and both changes lost more rows than today's.
 
 Files of S30: the result files are in the run folders `results/screen/46513541772/`, `results/screen/46508851532/`, and `results/screen/46508587624/` (the smoke); `s30-analysis.txt` has every figure, from `uv run --no-project python results/283/report.py results/283 --s30`, and the tables of this section come from its `--fill-s30` mode.
+
+## Screen S31 of #318: a repair that replaces only the deleted entries
+
+[The rule](https://github.com/humemai/tiervec/issues/318#issuecomment-7301140156) was posted before any run. [#318](https://github.com/humemai/tiervec/issues/318) went back over the files of step 1, S29, and S30: the extra losses of `INSERT` sit in the older rows at equal in-degree and grow with the merges a row lives through, and each of the three repairs chooses the whole list again for almost every older row at every merge. S31 screens a repair that keeps the live entries of each list in their order and replaces each deleted entry `v` by at most one row, the first live entry of `v` in ascending distance from `v` that is not the row itself and not already in its list; with none, the slot is dropped. There is no `select`, no `alpha`, no fill, and no reverse link in the repair, and the insert path and the orphan pass are unchanged. The arm `tier-insert-patch-near` takes the live entry of `v` nearest to the row instead; it is reported, not judged. Bar 2 is judged against `REBUILD` minus 0.005 ([the answer on #318](https://github.com/humemai/tiervec/issues/318#issuecomment-7301038549)); the other bars are those of S29. The switch is package-private and only the bench sets it (branch `research/318-patch-repair`, commit `229e9ce`, [patch](../screen/s31-229e9ce.patch), one commit on `61b9550` of main); it is not merged, and no default or public API changed.
+
+| | |
+|---|---|
+| Program | `CompactorMerges` of the research commit, with the arms `tier-insert-patch` and `tier-insert-patch-near`; the `REPAIR` line of S29 with two more fields, `replaced` and `dropped` (the deleted entries replaced and the slots dropped, on layer 0); and at every checkpoint a `RECIP` line (the layer-0 edges of the segment and those whose reverse edge exists) |
+| Workflow | `compactor-merges.yml` on `229e9ce`: runs `46581050812` (generated rows) and `46578747271` (DBpedia), each with `tier-rebuild`, `tier-insert`, `tier-insert-patch`, and `tier-insert-patch-near`, one run per arm; a smoke at 3,000 rows (`46578539373`) decided nothing |
+| Settings | those of step 1 above |
+
+Every file ended `status=OK` with 11 checkpoints, with no bad answer and no unreached row at any checkpoint (8 files).
+
+Per arm, as in step 1:
+
+| Shape | Merge | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |
+|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | 83 | 69 | 71.4 | 20.81 | 0.0095 | 0.1251 | 368.2 | 21,549,504,000 |
+| 1M generated | `INSERT` | 76 | 155 | 136.6 | 26.31 | 0.0235 | 0.2950 | 398.7 | 11,983,968,171 |
+| 1M generated | `INSERT`, patch repair | 80 | 328 | 272.6 | 20.39 | 0.0349 | 0.1564 | 375.6 | 5,773,377,265 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | 88 | 378 | 328.2 | 20.61 | 0.0366 | 0.1592 | 360.2 | 6,261,879,183 |
+| DBpedia 100k | `REBUILD` | 60 | 50 | 50.6 | 24.73 | 0.0001 | 0.1932 | 381.4 | 4,031,793,821 |
+| DBpedia 100k | `INSERT` | 76 | 84 | 83.0 | 28.59 | 0.0006 | 0.3387 | 401.2 | 1,736,879,022 |
+| DBpedia 100k | `INSERT`, patch repair | 59 | 225 | 191.8 | 24.23 | 0.0016 | 0.2055 | 377.0 | 797,539,175 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | 59 | 177 | 172.4 | 24.41 | 0.0011 | 0.1935 | 367.3 | 872,891,816 |
+
+The bars of S31, against the `INSERT` and `REBUILD` of the same dispatch (bar 2 is the mean recall@10 of checkpoints 6 to 10 minus that of `REBUILD`, at `ef` 10, 20, and 100):
+
+| Shape | 1. Mean lost, 6 to 10 (at most the bound) | 2. Mean recall@10, 6 to 10, minus `REBUILD` at `ef` 10 / 20 / 100 (at least -0.005) | 3. Merge work, times `INSERT` (at most 1.25) | 4. Distances per search, times `INSERT` (at most 1.1) | 5. Files | Verdict |
+|---|---|---|---|---|---|---|
+| 1M generated | 272.6 (bound 104.0) (fails) | -0.0498 / -0.0377 / -0.0079 (fails) | 0.482 | 0.942 | 4 of 4 files `status=OK`, unreached 0, bad 0 | not passed |
+| DBpedia 100k | 191.8 (bound 66.8) (fails) | -0.0367 / -0.0261 / -0.0088 (fails) | 0.459 | 0.940 | 4 of 4 files `status=OK`, unreached 0, bad 0 | not passed |
+
+Mean layer-0 degree at each checkpoint (0 is the base build):
+
+| Shape | Merge | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | 20.81 | 20.81 | 20.82 | 20.81 | 20.80 | 20.81 | 20.81 | 20.81 | 20.82 | 20.81 | 20.81 |
+| 1M generated | `INSERT` | 20.81 | 26.82 | 26.87 | 26.59 | 26.43 | 26.36 | 26.33 | 26.31 | 26.31 | 26.31 | 26.31 |
+| 1M generated | `INSERT`, patch repair | 20.81 | 20.84 | 20.79 | 20.72 | 20.64 | 20.57 | 20.51 | 20.48 | 20.44 | 20.42 | 20.39 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | 20.81 | 20.94 | 20.97 | 20.92 | 20.83 | 20.76 | 20.71 | 20.68 | 20.64 | 20.63 | 20.61 |
+| DBpedia 100k | `REBUILD` | 24.72 | 24.73 | 24.74 | 24.74 | 24.73 | 24.74 | 24.71 | 24.72 | 24.72 | 24.72 | 24.73 |
+| DBpedia 100k | `INSERT` | 24.73 | 28.64 | 28.69 | 28.65 | 28.63 | 28.61 | 28.61 | 28.60 | 28.59 | 28.59 | 28.59 |
+| DBpedia 100k | `INSERT`, patch repair | 24.73 | 24.55 | 24.46 | 24.38 | 24.30 | 24.26 | 24.25 | 24.25 | 24.25 | 24.24 | 24.23 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | 24.72 | 24.67 | 24.63 | 24.55 | 24.49 | 24.46 | 24.44 | 24.44 | 24.43 | 24.42 | 24.41 |
+
+Share of the layer-0 edges whose reverse edge exists, at each checkpoint (the new counter):
+
+| Shape | Merge | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 | 0.927 |
+| 1M generated | `INSERT` | 0.927 | 0.686 | 0.609 | 0.580 | 0.568 | 0.563 | 0.560 | 0.560 | 0.559 | 0.559 | 0.559 |
+| 1M generated | `INSERT`, patch repair | 0.927 | 0.806 | 0.752 | 0.721 | 0.703 | 0.693 | 0.686 | 0.683 | 0.681 | 0.679 | 0.679 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | 0.927 | 0.834 | 0.778 | 0.744 | 0.724 | 0.712 | 0.704 | 0.700 | 0.698 | 0.697 | 0.696 |
+| DBpedia 100k | `REBUILD` | 0.891 | 0.891 | 0.891 | 0.891 | 0.891 | 0.892 | 0.891 | 0.891 | 0.891 | 0.890 | 0.891 |
+| DBpedia 100k | `INSERT` | 0.891 | 0.742 | 0.693 | 0.673 | 0.664 | 0.660 | 0.659 | 0.659 | 0.659 | 0.659 | 0.658 |
+| DBpedia 100k | `INSERT`, patch repair | 0.891 | 0.777 | 0.742 | 0.724 | 0.714 | 0.708 | 0.705 | 0.704 | 0.703 | 0.702 | 0.701 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | 0.891 | 0.814 | 0.782 | 0.767 | 0.759 | 0.755 | 0.754 | 0.753 | 0.753 | 0.752 | 0.751 |
+
+What the repair of the tombstones did on layer 0, summed over the 10 merges (`REBUILD` repairs nothing; the candidates are those of today's repair, counted in every arm; replaced and dropped entries also as a share of the deleted entries):
+
+| Shape | Merge | Lists rewritten, 10 merges | Live entries before, per list | Deleted entries, per list | Candidates per list | Entries kept per list | Deleted entries replaced | Slots dropped | Rows the orphan pass linked |
+|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `INSERT` | 7,836,514 | 23.06 | 5.20 | 128.03 | 31.86 | - | - | 1,145 |
+| 1M generated | `INSERT`, patch repair | 7,704,438 | 19.22 | 4.22 | 94.49 | 23.44 | 32,492,860 (0.9999) | 2,379 (0.0001) | 4,546 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | 7,702,511 | 19.20 | 4.23 | 92.84 | 23.43 | 32,577,028 (0.9999) | 2,745 (0.0001) | 4,770 |
+| DBpedia 100k | `INSERT` | 793,619 | 24.03 | 5.28 | 134.39 | 31.98 | - | - | 1 |
+| DBpedia 100k | `INSERT`, patch repair | 790,458 | 21.99 | 4.72 | 112.81 | 26.71 | 3,734,230 (1.0000) | 22 (0.0000) | 11 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | 790,481 | 21.96 | 4.74 | 110.86 | 26.70 | 3,745,412 (1.0000) | 26 (0.0000) | 4 |
+
+The predictions of #318 that are not bars ("outside" marks a figure outside the predicted range):
+
+| Shape | Merge | Mean degree at 10, minus `REBUILD` (within 2.0) | Older rows, lost rate / `REBUILD`, in-degree 9 to 16, 17 to 24, 25 to 32, 33 or more (at most 1.3 each) | Mean in-degree of the rows of the last merge, minus `REBUILD` (within 1.0) | Merge work, times `INSERT` (0.3 to 0.6) | Distances per search, times `INSERT` (below 1) and `REBUILD` (at most 1.05) |
+|---|---|---|---|---|---|---|
+| 1M generated | `INSERT`, patch repair | -0.42 | 2.17, 2.57, 4.24, 7.24 (outside) | -1.32 (outside) | 0.482 | 0.942 and 1.020 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | -0.20 | 2.72, 3.44, 4.78, 8.38 (outside) | -1.70 (outside) | 0.523 | 0.904 and 0.978 |
+| DBpedia 100k | `INSERT`, patch repair | -0.50 | 2.91, 3.22, 3.42, 4.28 (outside) | -1.24 (outside) | 0.459 | 0.940 and 0.989 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | -0.31 | 3.30, 2.79, 3.79, 3.56 (outside) | -1.70 (outside) | 0.503 | 0.915 and 0.963 |
+
+Lost rate of the self searches of checkpoints 6 to 10 at `ef` 10, per in-degree, for the rows the last merge added and for the older rows (lost / searched), as in table 2 of #318:
+
+| Shape | Rows | In-degree | `REBUILD` | `INSERT` | `INSERT`, patch repair | `INSERT`, patch repair, nearest to the row |
+|---|---|---|---|---|---|---|
+| 1M generated | of the last merge | 0 to 4 | 0.1233 (18/146) | 0.1129 (48/425) | 0.1520 (31/204) | 0.2052 (47/229) |
+| 1M generated | of the last merge | 5 to 8 | 0.0139 (14/1,005) | 0.0216 (41/1,900) | 0.0405 (49/1,210) | 0.0502 (69/1,374) |
+| 1M generated | of the last merge | 9 to 16 | 0.0053 (26/4,873) | 0.0067 (40/5,972) | 0.0139 (79/5,676) | 0.0177 (104/5,888) |
+| 1M generated | of the last merge | 17 to 24 | 0.0023 (8/3,553) | 0.0025 (4/1,571) | 0.0065 (18/2,768) | 0.0088 (21/2,373) |
+| 1M generated | of the last merge | 25 to 32 | 0.0000 (0/292) | 0.0000 (0/7) | 0.0000 (0/17) | 0.0000 (0/11) |
+| 1M generated | of the last merge | 33 or more | 0.0000 (0/6) | none sampled | none sampled | none sampled |
+| 1M generated | older | 0 to 4 | 0.1543 (52/337) | 0.2063 (151/732) | 0.2940 (429/1,459) | 0.3291 (489/1,486) |
+| 1M generated | older | 5 to 8 | 0.0324 (60/1,853) | 0.0542 (120/2,215) | 0.0750 (291/3,880) | 0.0935 (353/3,775) |
+| 1M generated | older | 9 to 16 | 0.0100 (107/10,682) | 0.0190 (150/7,893) | 0.0217 (281/12,934) | 0.0272 (313/11,488) |
+| 1M generated | older | 17 to 24 | 0.0041 (53/12,893) | 0.0079 (65/8,237) | 0.0105 (99/9,385) | 0.0141 (137/9,685) |
+| 1M generated | older | 25 to 32 | 0.0016 (13/8,121) | 0.0042 (27/6,378) | 0.0068 (31/4,568) | 0.0076 (44/5,754) |
+| 1M generated | older | 33 or more | 0.0010 (6/6,239) | 0.0025 (37/14,670) | 0.0070 (55/7,899) | 0.0081 (64/7,937) |
+| DBpedia 100k | of the last merge | 0 to 4 | 0.0000 (0/6) | 0.0476 (1/21) | 0.1429 (1/7) | 0.2500 (2/8) |
+| DBpedia 100k | of the last merge | 5 to 8 | 0.0211 (2/95) | 0.0315 (11/349) | 0.0362 (5/138) | 0.0353 (6/170) |
+| DBpedia 100k | of the last merge | 9 to 16 | 0.0083 (32/3,876) | 0.0075 (53/7,035) | 0.0182 (88/4,827) | 0.0161 (91/5,653) |
+| DBpedia 100k | of the last merge | 17 to 24 | 0.0029 (16/5,542) | 0.0034 (9/2,627) | 0.0101 (51/5,039) | 0.0093 (39/4,190) |
+| DBpedia 100k | of the last merge | 25 to 32 | 0.0000 (0/510) | 0.0000 (0/15) | 0.0000 (0/36) | 0.0000 (0/26) |
+| DBpedia 100k | of the last merge | 33 or more | 0.0000 (0/18) | none sampled | none sampled | none sampled |
+| DBpedia 100k | older | 0 to 4 | 0.0000 (0/5) | 0.0000 (0/15) | 0.3038 (24/79) | 0.3333 (19/57) |
+| DBpedia 100k | older | 5 to 8 | 0.0270 (4/148) | 0.0838 (15/179) | 0.0963 (73/758) | 0.1236 (55/445) |
+| DBpedia 100k | older | 9 to 16 | 0.0115 (65/5,640) | 0.0200 (63/3,157) | 0.0336 (322/9,596) | 0.0381 (245/6,436) |
+| DBpedia 100k | older | 17 to 24 | 0.0057 (82/14,355) | 0.0111 (105/9,422) | 0.0184 (233/12,664) | 0.0159 (218/13,674) |
+| DBpedia 100k | older | 25 to 32 | 0.0032 (32/10,067) | 0.0078 (79/10,189) | 0.0109 (73/6,721) | 0.0120 (116/9,628) |
+| DBpedia 100k | older | 33 or more | 0.0021 (20/9,738) | 0.0046 (79/16,991) | 0.0088 (89/10,135) | 0.0073 (71/9,713) |
+
+What would kill the idea, as #318 states it:
+
+| Condition (#318) | Read | Applies |
+|---|---|---|
+| The degree stays within 2.0 of `REBUILD` and bar 1 is still missed on both shapes | degree at 10 minus `REBUILD`: 1M generated -0.42, DBpedia 100k -0.50; bar 1: 1M generated missed, DBpedia 100k missed | yes |
+| The degree drifts more than 2.0 from `REBUILD` by checkpoint 10 | 1M generated -0.42, DBpedia 100k -0.50 | no |
+| `tier-insert-patch-near` does as well as `tier-insert-patch` (its mean lost, 6 to 10, at most that of `tier-insert-patch` on both shapes) | 1M generated 328.2 against 272.6, DBpedia 100k 172.4 against 191.8 | no |
+
+### Verdict of S31
+
+Not passed. The patch repair misses bars 1 and 2 on both shapes: it loses more rows than today's `INSERT`, not fewer, with a mean lost count over checkpoints 6 to 10 of 272.6 (generated) and 191.8 (DBpedia), against 136.6 and 83.0 for `INSERT` and 71.4 and 50.6 for `REBUILD`. Its mean recall@10 at `ef` 10 over the same checkpoints is 0.7840 and 0.7546, against 0.8338 and 0.7914 for `REBUILD`. Bars 3 to 5 hold: its merges compute 0.482 and 0.459 times the distances of `INSERT`, and its searches 0.942 and 0.940 times.
+
+Observed:
+
+- The repair did what the rule says. It kept the live entries and replaced 0.9999 and 1.0000 of the deleted entries; the rest of the slots were dropped. The mean degree stayed near that of a build at every checkpoint: 20.39 and 24.23 at checkpoint 10, against 20.81 and 24.73 for `REBUILD` and 26.31 and 28.59 for `INSERT`.
+- At equal in-degree, older rows are lost 2.17 to 7.24 (generated) and 2.91 to 4.28 (DBpedia) times as often as under `REBUILD` in the bands from 9 in-links up, more than under `INSERT`. The rows of the last merge have a mean in-degree of 13.56 and 16.41, between `INSERT` (12.11 and 14.71) and `REBUILD` (14.88 and 17.64).
+- The new counter: at checkpoint 10, the share of layer-0 edges whose reverse edge exists is 0.679 and 0.701 for the patch repair, 0.559 and 0.658 for `INSERT`, and 0.927 and 0.891 for `REBUILD`; every arm starts at 0.927 and 0.891 at checkpoint 0. The share falls over the merges in all three `INSERT` arms, and it does not order them: `INSERT` has the lowest share and loses the fewest rows of the three.
+- The diagnostic arm lost 328.2 (generated) and 172.4 (DBpedia) rows: more than the patch repair on the generated rows, fewer on DBpedia, so the third kill condition does not apply.
+
+By the table above, the first condition of #318 applies: the degree stayed within 2.0 of `REBUILD` and bar 1 was missed on both shapes. Then choosing lists again is not the cause of the extra losses, and the degree is not either.
+
+Inferred, not measured: the extra losses of `INSERT` merges come neither from the degree nor from choosing whole lists again, since a repair that keeps the degree of a build and never chooses a list again loses more rows than one that fills every list to 32. The files hold no edge lists, so which edges a lost row is missing is not measured.
+
+Port check: the controls repeat S29 and S30. Mean degree at checkpoint 10 differs by at most 0.0032 from S29 and 0.0035 from S30, and merge work by at most 0.08% and 0.14%. In all three dispatches `INSERT` loses more rows than `REBUILD` over checkpoints 6 to 10:
+
+| Shape | Merge | Run | Lost at checkpoint 0 | Lost at 10 | Mean lost, 6 to 10 | Mean degree at 10 | Rows with in-degree at most 4, at 10 | Rows with in-degree 33 or more, at 10 | Distances per search, 6 to 10 | Merge work, 10 merges |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1M generated | `REBUILD` | S29 | 71 | 88 | 82.6 | 20.80 | 0.0097 | 0.1250 | 367.9 | 21,546,619,620 |
+| 1M generated | `REBUILD` | S30 | 81 | 99 | 82.6 | 20.80 | 0.0097 | 0.1250 | 367.2 | 21,550,065,372 |
+| 1M generated | `REBUILD` | S31 | 83 | 69 | 71.4 | 20.81 | 0.0095 | 0.1251 | 368.2 | 21,549,504,000 |
+| 1M generated | `INSERT` | S29 | 81 | 111 | 135.0 | 26.31 | 0.0234 | 0.2949 | 406.8 | 11,993,505,461 |
+| 1M generated | `INSERT` | S30 | 94 | 118 | 140.4 | 26.31 | 0.0235 | 0.2950 | 412.2 | 12,001,095,875 |
+| 1M generated | `INSERT` | S31 | 76 | 155 | 136.6 | 26.31 | 0.0235 | 0.2950 | 398.7 | 11,983,968,171 |
+| DBpedia 100k | `REBUILD` | S29 | 57 | 58 | 61.4 | 24.73 | 0.0002 | 0.1932 | 381.6 | 4,031,796,712 |
+| DBpedia 100k | `REBUILD` | S30 | 67 | 61 | 56.2 | 24.73 | 0.0002 | 0.1937 | 380.7 | 4,032,161,296 |
+| DBpedia 100k | `REBUILD` | S31 | 60 | 50 | 50.6 | 24.73 | 0.0001 | 0.1932 | 381.4 | 4,031,793,821 |
+| DBpedia 100k | `INSERT` | S29 | 63 | 83 | 84.6 | 28.59 | 0.0005 | 0.3393 | 403.5 | 1,736,813,340 |
+| DBpedia 100k | `INSERT` | S30 | 63 | 86 | 80.2 | 28.59 | 0.0006 | 0.3389 | 401.5 | 1,737,456,309 |
+| DBpedia 100k | `INSERT` | S31 | 76 | 84 | 83.0 | 28.59 | 0.0006 | 0.3387 | 401.2 | 1,736,879,022 |
+
+### Options after S31
+
+No default and no public API changes; `REBUILD` stays the default.
+
+1. Keep `INSERT` as it is and document its trade-off where `MergeMode` is described, as after S30: on these shapes its 10 merges compute 0.556 and 0.431 times the distances of `REBUILD` (this dispatch), and narrow-beam self searches lose more rows after many merges. This is my recommendation. By the first kill condition of #318 I stop screening repairs of the tombstones of `INSERT` merges.
+
+Files of S31: the result files are in the run folders `results/screen/46581050812/`, `results/screen/46578747271/`, and `results/screen/46578539373/` (the smoke); `s31-analysis.txt` has every figure, from `uv run --no-project python results/283/report.py results/283 --s31`, and the tables of this section come from its `--fill-s31` mode.

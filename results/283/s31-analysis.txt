@@ -1,0 +1,674 @@
+# #318, screen S31: the patch repair of an INSERT merge (each deleted entry replaced by at most one row, the live entries kept),
+# its diagnostic variant (the replacement nearest to the row), against INSERT and REBUILD of the same dispatch
+# made by results/283/report.py results/283 --s31; runs 46581050812, 46578747271 in results/screen/
+
+## synthetic-1m (S31, run 46581050812)
+
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-patch.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-patch-near.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        83  0.00939     20.81          0  0.00000           0.00        1000000  0.00939         20.81      0.82580     0.93820     0.99700           369.9  -
+1        87  0.00946     20.81     200000  0.01410          14.89         800000  0.00830         22.30      0.83860     0.93620     0.99440           369.3  2154864766
+2        83  0.00964     20.82     360004  0.01181          17.49         639996  0.00842         22.69      0.83360     0.93860     0.99680           369.5  2155734992
+3        83  0.00955     20.81     487796  0.00967          20.50         512204  0.00944         21.11      0.82670     0.93420     0.99490           370.4  2156817596
+4        87  0.00959     20.80     590244  0.01069          19.64         409756  0.00800         22.49      0.83830     0.94180     0.99790           365.7  2153645183
+5        85  0.00950     20.81     671843  0.01089          19.17         328157  0.00667         24.15      0.83280     0.93450     0.99770           369.1  2154660605
+6        87  0.00963     20.81     737532  0.01096          19.06         262468  0.00591         25.73      0.83950     0.94040     0.99410           367.4  2156197411
+7        59  0.00966     20.81     789877  0.01081          19.15         210123  0.00534         27.07      0.83830     0.93800     0.99770           370.0  2154117639
+8        67  0.00963     20.82     832088  0.01065          19.30         167912  0.00460         28.33      0.83310     0.93750     0.99890           368.8  2154190319
+9        75  0.00960     20.81     865849  0.01042          19.49         134151  0.00432         29.37      0.83030     0.93810     0.99590           366.5  2154648893
+10       69  0.00951     20.81     892741  0.01022          19.66         107259  0.00358         30.36      0.82770     0.93080     0.99700           368.2  2154626596
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        76  0.00944     20.81          0  0.00000           0.00        1000000  0.00944         20.81      0.82510     0.93120     0.99540           367.6  -
+1        98  0.01103     26.82     200000  0.02466          12.88         800000  0.00762         30.31      0.85490     0.94520     0.99370           405.8  915608198
+2       134  0.01527     26.87     360004  0.02660          16.53         639996  0.00889         32.69      0.85450     0.94420     0.99860           404.6  1239193476
+3       154  0.01822     26.59     487796  0.02700          19.13         512204  0.00985         33.69      0.84980     0.93730     0.99680           402.6  1244344745
+4       114  0.02028     26.43     590244  0.02701          21.00         409756  0.01059         34.25      0.83870     0.93770     0.99670           397.4  1235883923
+5       123  0.02147     26.36     671843  0.02642          22.33         328157  0.01132         34.60      0.84310     0.93350     0.99490           397.2  1229115555
+6       135  0.02216     26.33     737532  0.02567          23.31         262468  0.01228         34.81      0.84770     0.94070     0.99680           396.5  1225932592
+7       133  0.02257     26.31     789877  0.02508          24.01         210123  0.01311         34.96      0.84510     0.93680     0.99510           398.9  1224265392
+8       117  0.02309     26.31     832088  0.02505          24.56         167912  0.01338         34.99      0.83830     0.93380     0.99420           397.0  1223632996
+9       143  0.02328     26.31     865849  0.02471          24.96         134151  0.01399         35.04      0.84330     0.93790     0.99550           399.1  1222629120
+10      155  0.02353     26.31     892741  0.02461          25.26         107259  0.01452         35.07      0.83840     0.93580     0.99390           401.9  1223362174
+
+release.tier-insert-patch.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        80  0.00944     20.81          0  0.00000           0.00        1000000  0.00944         20.81      0.82350     0.93140     0.99390           367.4  -
+1       150  0.01510     20.84     200000  0.01670          13.45         800000  0.01470         22.69      0.80790     0.91910     0.98890           372.2  596004533
+2       158  0.02001     20.79     360004  0.02030          15.29         639996  0.01985         23.88      0.79660     0.91480     0.99320           368.1  584463513
+3       190  0.02384     20.72     487796  0.02315          16.54         512204  0.02449         24.70      0.79890     0.91040     0.99220           370.7  579331620
+4       180  0.02695     20.64     590244  0.02558          17.45         409756  0.02891         25.23      0.79950     0.91370     0.99430           373.5  575839501
+5       185  0.02933     20.57     671843  0.02760          18.10         328157  0.03288         25.62      0.78400     0.90260     0.99230           371.6  574451043
+6       243  0.03095     20.51     737532  0.02908          18.62         262468  0.03619         25.84      0.79460     0.90430     0.99110           375.9  572950412
+7       249  0.03220     20.48     789877  0.03020          19.00         210123  0.03972         26.03      0.78970     0.90560     0.99070           376.0  572921092
+8       268  0.03333     20.44     832088  0.03140          19.30         167912  0.04287         26.12      0.77860     0.89600     0.98810           376.3  572909582
+9       275  0.03419     20.42     865849  0.03234          19.52         134151  0.04615         26.18      0.78510     0.89870     0.98970           375.3  572728603
+10      328  0.03494     20.39     892741  0.03331          19.69         107259  0.04850         26.24      0.77210     0.89150     0.98450           374.3  571777366
+
+release.tier-insert-patch-near.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        88  0.00951     20.81          0  0.00000           0.00        1000000  0.00951         20.81      0.82690     0.93450     0.99510           370.1  -
+1       165  0.01430     20.94     200000  0.01700          13.45         800000  0.01362         22.82      0.82730     0.92570     0.99390           367.0  652566136
+2       211  0.01895     20.97     360004  0.02011          14.98         639996  0.01829         24.33      0.82600     0.92820     0.99290           366.0  638819742
+3       232  0.02310     20.92     487796  0.02313          16.25         512204  0.02308         25.36      0.82050     0.92270     0.99360           366.4  631000299
+4       304  0.02681     20.83     590244  0.02588          17.26         409756  0.02816         25.97      0.80720     0.91670     0.98700           363.8  625709205
+5       257  0.02981     20.76     671843  0.02829          18.03         328157  0.03293         26.34      0.81540     0.91360     0.99460           362.7  622486896
+6       274  0.03186     20.71     737532  0.02997          18.63         262468  0.03717         26.53      0.81470     0.91430     0.98950           358.2  619639096
+7       330  0.03347     20.68     789877  0.03133          19.08         210123  0.04153         26.67      0.80750     0.91850     0.98640           361.4  618351228
+8       345  0.03481     20.64     832088  0.03271          19.43         167912  0.04524         26.68      0.79860     0.90820     0.98280           359.4  618170561
+9       314  0.03580     20.63     865849  0.03382          19.69         134151  0.04857         26.69      0.80760     0.91030     0.98190           360.3  617828068
+10      378  0.03658     20.61     892741  0.03480          19.87         107259  0.05134         26.70      0.79710     0.90470     0.98610           361.8  617307952
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-rebuild.c20.txt  late selfLost=357 (SELFLOST lines 357)
+  in-degree 0-2: sampled=112 lost=32 rate=0.28571
+  in-degree 3-4: sampled=371 lost=38 rate=0.10243
+  in-degree 5-8: sampled=2858 lost=74 rate=0.02589
+  in-degree 9-16: sampled=15555 lost=133 rate=0.00855
+  in-degree 17-24: sampled=16446 lost=61 rate=0.00371
+  in-degree 25-32: sampled=8413 lost=13 rate=0.00155
+  in-degree 33-up: sampled=6245 lost=6 rate=0.00096
+  lost rows added by a merge (from >= 1): 288 of 357; level 0: 339; found at ef 20: 101; at ef 100: 237
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-insert.c20.txt  late selfLost=683 (SELFLOST lines 683)
+  in-degree 0-2: sampled=279 lost=88 rate=0.31541
+  in-degree 3-4: sampled=878 lost=111 rate=0.12642
+  in-degree 5-8: sampled=4115 lost=161 rate=0.03913
+  in-degree 9-16: sampled=13865 lost=190 rate=0.01370
+  in-degree 17-24: sampled=9808 lost=69 rate=0.00704
+  in-degree 25-32: sampled=6385 lost=27 rate=0.00423
+  in-degree 33-up: sampled=14670 lost=37 rate=0.00252
+  lost rows added by a merge (from >= 1): 564 of 683; level 0: 660; found at ef 20: 202; at ef 100: 415
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-insert-patch.c20.txt  late selfLost=1363 (SELFLOST lines 1363)
+  in-degree 0-2: sampled=521 lost=256 rate=0.49136
+  in-degree 3-4: sampled=1142 lost=204 rate=0.17863
+  in-degree 5-8: sampled=5090 lost=340 rate=0.06680
+  in-degree 9-16: sampled=18610 lost=360 rate=0.01934
+  in-degree 17-24: sampled=12153 lost=117 rate=0.00963
+  in-degree 25-32: sampled=4585 lost=31 rate=0.00676
+  in-degree 33-up: sampled=7899 lost=55 rate=0.00696
+  lost rows added by a merge (from >= 1): 1058 of 1363; level 0: 1314; found at ef 20: 473; at ef 100: 910
+  self-searched rows added by a merge: 41252 of 50000
+
+release.tier-insert-patch-near.c20.txt  late selfLost=1641 (SELFLOST lines 1641)
+  in-degree 0-2: sampled=551 lost=273 rate=0.49546
+  in-degree 3-4: sampled=1164 lost=263 rate=0.22595
+  in-degree 5-8: sampled=5149 lost=422 rate=0.08196
+  in-degree 9-16: sampled=17376 lost=417 rate=0.02400
+  in-degree 17-24: sampled=12058 lost=158 rate=0.01310
+  in-degree 25-32: sampled=5765 lost=44 rate=0.00763
+  in-degree 33-up: sampled=7937 lost=64 rate=0.00806
+  lost rows added by a merge (from >= 1): 1294 of 1641; level 0: 1547; found at ef 20: 453; at ef 100: 991
+  self-searched rows added by a merge: 41252 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 683, REBUILD lost 357, excess 326
+  expected INSERT lost at REBUILD's in-degree shares: 574.2 (REBUILD sampled 50000); bar: at most 520.0: fails
+  INSERT lost rate, in-degree <= 4: 0.17200 (199/1157); above 4: 0.00991 (484/48843); ratio 17.36; bar 3: holds
+
+Step 2 bars, release.tier-insert-patch.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 272.6, INSERT 136.6, REBUILD 71.4, bound 104.0: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.06630, bound 0.005: fails
+  3 merge work: 5773377265 / INSERT 11983968171 = 0.482, bound 1.25: holds
+  4 search work: 375.6 / INSERT 398.7 = 0.942, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Step 2 bars, release.tier-insert-patch-near.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 328.2, INSERT 136.6, REBUILD 71.4, bound 104.0: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.04130, bound 0.005: fails
+  3 merge work: 6261879183 / INSERT 11983968171 = 0.523, bound 1.25: holds
+  4 search work: 360.2 / INSERT 398.7 = 0.904, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-rebuild.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+2   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+3   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+4   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+5   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+6   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+7   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+8   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+9   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+10  0          0          0          0           0          0        0.00               0.00               0.00  0          0
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   770083     17871519   3215726    70468954    24206405   54       19.03              91.51              31.43  0          0
+2   783692     22202670   4067257    102006468   24979548   54       23.14              130.16             31.87  0          0
+3   785280     22640097   4165069    104328463   25053793   81       23.53              132.86             31.90  0          0
+4   785505     22682946   4190195    104274505   25061955   94       23.54              132.75             31.91  0          0
+5   785368     22681499   4174293    103768028   25057995   112      23.57              132.13             31.91  0          0
+6   785223     22677029   4187975    103806889   25052433   116      23.55              132.20             31.90  0          0
+7   785242     22673430   4170039    103519780   25052801   139      23.56              131.83             31.90  0          0
+8   785291     22681439   4191150    103789544   25054470   153      23.55              132.17             31.90  0          0
+9   785398     22676335   4176134    103563841   25058768   161      23.56              131.86             31.91  0          0
+10  785432     22681616   4187358    103788627   25060951   181      23.55              132.14             31.91  0          0
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-patch.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   770089     17870822   3215588    70461592    17870560   123      19.03              91.50              23.21  3215326    262
+2   770706     17987219   3230667    71487516    17986993   193      19.15              92.76              23.34  3230441    226
+3   770964     18058351   3249375    72385931    18058125   258      19.21              93.89              23.42  3249149    226
+4   770797     18089181   3257739    73018839    18088970   392      19.24              94.73              23.47  3257528    211
+5   770544     18099771   3254268    73158741    18099574   448      19.27              94.94              23.49  3254071    197
+6   770279     18100513   3262958    73488976    18100278   536      19.26              95.41              23.50  3262723    235
+7   770506     18104687   3250967    73337669    18104458   624      19.28              95.18              23.50  3250738    229
+8   770235     18096940   3260563    73559374    18096676   606      19.26              95.50              23.50  3260299    264
+9   770349     18091309   3255576    73473789    18091050   667      19.26              95.38              23.48  3255317    259
+10  769969     18078065   3257538    73584845    18077795   699      19.25              95.57              23.48  3257268    270
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-patch-near.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   770045     17869134   3215433    70461429    17868863   105      19.03              91.50              23.20  3215162    271
+2   770870     17989923   3236224    70993010    17989694   179      19.14              92.09              23.34  3235995    229
+3   770950     18055914   3253488    71424443    18055673   272      19.20              92.64              23.42  3253247    241
+4   770633     18083047   3270184    71823031    18082800   373      19.22              93.20              23.46  3269937    247
+5   770447     18093876   3263184    71702323    18093633   405      19.25              93.07              23.48  3262941    243
+6   769972     18087763   3273739    71874905    18087472   566      19.24              93.35              23.49  3273448    291
+7   770160     18087528   3261770    71615389    18087214   643      19.25              92.99              23.49  3261456    314
+8   769871     18077569   3274586    71827773    18077270   661      19.23              93.30              23.48  3274287    299
+9   769875     18067489   3264183    71633508    18067196   755      19.23              93.05              23.47  3263890    293
+10  769688     18055352   3266982    71710957    18055035   811      19.21              93.17              23.46  3266665    317
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-rebuild.c20.txt
+g   edges       reciprocal  share
+0   20822202    19295324    0.9267
+1   20822617    19297926    0.9268
+2   20825564    19301236    0.9268
+3   20823132    19295540    0.9266
+4   20812070    19286954    0.9267
+5   20816049    19290598    0.9267
+6   20818658    19289530    0.9266
+7   20818496    19293572    0.9268
+8   20826281    19299014    0.9267
+9   20822602    19294484    0.9266
+10  20815023    19289970    0.9267
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert.c20.txt
+g   edges       reciprocal  share
+0   20822775    19296088    0.9267
+1   27326782    18739616    0.6858
+2   27929727    17003124    0.6088
+3   27984398    16231908    0.5800
+4   27983095    15893802    0.5680
+5   27979427    15746290    0.5628
+6   27976288    15680512    0.5605
+7   27983301    15659784    0.5596
+8   27978368    15646850    0.5592
+9   27986522    15642488    0.5589
+10  27983492    15632402    0.5586
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert-patch.c20.txt
+g   edges       reciprocal  share
+0   20821213    19294704    0.9267
+1   20991201    16908824    0.8055
+2   21094543    15861924    0.7519
+3   21157492    15260624    0.7213
+4   21179923    14891482    0.7031
+5   21192466    14679372    0.6927
+6   21192346    14543878    0.6863
+7   21196660    14473072    0.6828
+8   21188284    14419414    0.6805
+9   21182973    14391578    0.6794
+10  21167091    14362492    0.6785
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert-patch-near.c20.txt
+g   edges       reciprocal  share
+0   20820641    19294374    0.9267
+1   20989167    17507498    0.8341
+2   21093168    16418882    0.7784
+3   21153098    15745086    0.7443
+4   21171655    15324142    0.7238
+5   21178027    15069288    0.7116
+6   21175323    14917936    0.7045
+7   21176877    14833420    0.7005
+8   21164546    14772320    0.6980
+9   21157710    14737116    0.6965
+10  21140378    14706264    0.6956
+
+S31 bars, synthetic-1m: insert-patch against INSERT and REBUILD of the same dispatch
+  1: 272.6 (bound 104.0): fails
+  2: -0.0498 / -0.0377 / -0.0079: fails
+  3: 0.482: holds
+  4: 0.942: holds
+  5: 4 of 4 files `status=OK`, unreached 0, bad 0: holds
+  rebuild: mean recall 6 to 10 at ef 10/20/100: 0.8338 / 0.9370 / 0.9967; mean in-degree of the rows of the last merge, 6 to 10: 14.88
+  insert: mean recall 6 to 10 at ef 10/20/100: 0.8426 / 0.9370 / 0.9951; mean in-degree of the rows of the last merge, 6 to 10: 12.11
+  insert-patch: mean recall 6 to 10 at ef 10/20/100: 0.7840 / 0.8992 / 0.9888; mean in-degree of the rows of the last merge, 6 to 10: 13.56
+  insert-patch-near: mean recall 6 to 10 at ef 10/20/100: 0.8051 / 0.9112 / 0.9853; mean in-degree of the rows of the last merge, 6 to 10: 13.18
+
+S31 self searches of checkpoints 6 to 10 by age and in-degree band (lost/sampled), synthetic-1m
+  rebuild new: 0 to 4 18/146; 5 to 8 14/1005; 9 to 16 26/4873; 17 to 24 8/3553; 25 to 32 0/292; 33 or more 0/6
+  rebuild old: 0 to 4 52/337; 5 to 8 60/1853; 9 to 16 107/10682; 17 to 24 53/12893; 25 to 32 13/8121; 33 or more 6/6239
+  insert new: 0 to 4 48/425; 5 to 8 41/1900; 9 to 16 40/5972; 17 to 24 4/1571; 25 to 32 0/7; 33 or more 0/0
+  insert old: 0 to 4 151/732; 5 to 8 120/2215; 9 to 16 150/7893; 17 to 24 65/8237; 25 to 32 27/6378; 33 or more 37/14670
+  insert-patch new: 0 to 4 31/204; 5 to 8 49/1210; 9 to 16 79/5676; 17 to 24 18/2768; 25 to 32 0/17; 33 or more 0/0
+  insert-patch old: 0 to 4 429/1459; 5 to 8 291/3880; 9 to 16 281/12934; 17 to 24 99/9385; 25 to 32 31/4568; 33 or more 55/7899
+  insert-patch-near new: 0 to 4 47/229; 5 to 8 69/1374; 9 to 16 104/5888; 17 to 24 21/2373; 25 to 32 0/11; 33 or more 0/0
+  insert-patch-near old: 0 to 4 489/1486; 5 to 8 353/3775; 9 to 16 313/11488; 17 to 24 137/9685; 25 to 32 44/5754; 33 or more 64/7937
+
+## dbpedia-100k (S31, run 46578747271)
+
+release.tier-rebuild.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-patch.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+release.tier-insert-patch-near.c20.txt: status=OK checkpoints=11 bad=0 unreachedMax=0
+
+Per checkpoint: selfLost, live rows with in-degree <= 4 (share), mean in-degree, the same for rows added by merges (from >= 1)
+
+release.tier-rebuild.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        60  0.00027     24.72          0  0.00000           0.00         100000  0.00027         24.72      0.79740     0.88700     0.97950           381.3  -
+1        49  0.00017     24.73      20000  0.00040          17.60          80000  0.00011         26.51      0.78370     0.88090     0.97810           378.9  402817247
+2        43  0.00013     24.74      36039  0.00014          20.94          63961  0.00013         26.88      0.79420     0.88480     0.97880           383.1  402881761
+3        56  0.00016     24.74      48839  0.00014          24.31          51161  0.00018         25.14      0.79850     0.89370     0.98200           384.1  403715140
+4        66  0.00015     24.73      59186  0.00020          23.35          40814  0.00007         26.72      0.79610     0.88640     0.98110           386.2  403206593
+5        52  0.00017     24.74      67399  0.00022          22.77          32601  0.00006         28.81      0.79730     0.88810     0.98300           383.3  403018776
+6        61  0.00017     24.71      73864  0.00022          22.66          26136  0.00004         30.51      0.79610     0.89300     0.98360           383.5  402904235
+7        45  0.00016     24.72      79017  0.00020          22.75          20983  0.00000         32.13      0.79300     0.88840     0.98100           383.2  402832972
+8        45  0.00020     24.72      83340  0.00024          22.95          16660  0.00000         33.61      0.78860     0.88460     0.98150           384.5  403188101
+9        52  0.00018     24.72      86658  0.00021          23.15          13342  0.00000         34.90      0.78640     0.88760     0.97980           377.9  403836583
+10       50  0.00014     24.73      89343  0.00016          23.40          10657  0.00000         35.88      0.79270     0.88810     0.98250           377.8  403392413
+
+release.tier-insert.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        76  0.00025     24.73          0  0.00000           0.00         100000  0.00025         24.73      0.79440     0.88880     0.97920           386.3  -
+1        55  0.00037     28.64      20000  0.00135          15.26          80000  0.00013         31.98      0.79040     0.88970     0.97800           413.2  143303173
+2        68  0.00034     28.69      36039  0.00072          18.53          63961  0.00013         34.41      0.79730     0.88980     0.97970           411.2  179653991
+3        70  0.00042     28.65      48839  0.00078          20.98          51161  0.00008         35.96      0.80290     0.89340     0.98210           406.0  179037518
+4        67  0.00051     28.63      59186  0.00079          22.87          40814  0.00010         36.97      0.80290     0.89120     0.98480           397.1  177894512
+5        75  0.00044     28.61      67399  0.00062          24.25          32601  0.00006         37.63      0.80100     0.89280     0.98150           399.0  177364618
+6        74  0.00076     28.61      73864  0.00096          25.27          26136  0.00019         38.04      0.80050     0.89480     0.98270           403.0  176740543
+7        88  0.00052     28.60      79017  0.00059          26.02          20983  0.00024         38.30      0.79990     0.89080     0.97950           400.2  176074569
+8        84  0.00058     28.59      83340  0.00066          26.63          16660  0.00018         38.40      0.79790     0.89140     0.98160           402.8  175777452
+9        85  0.00060     28.59      86658  0.00069          27.08          13342  0.00000         38.46      0.79300     0.89060     0.97980           399.8  175842256
+10       84  0.00057     28.59      89343  0.00063          27.42          10657  0.00009         38.37      0.79460     0.89010     0.98300           400.0  175190390
+
+release.tier-insert-patch.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        59  0.00028     24.73          0  0.00000           0.00         100000  0.00028         24.73      0.79290     0.88390     0.97930           385.1  -
+1       100  0.00046     24.55      20000  0.00070          15.83          80000  0.00040         26.73      0.77280     0.87400     0.97730           389.0  90416213
+2       134  0.00054     24.46      36039  0.00042          18.21          63961  0.00061         27.98      0.76140     0.86860     0.97430           385.6  85005470
+3       146  0.00089     24.38      48839  0.00063          19.73          51161  0.00113         28.82      0.75490     0.86050     0.97490           383.1  81806574
+4       166  0.00105     24.30      59186  0.00076          20.80          40814  0.00147         29.38      0.76480     0.86850     0.97650           384.8  79421125
+5       177  0.00119     24.26      67399  0.00062          21.58          32601  0.00236         29.80      0.76510     0.87300     0.97430           379.5  77833402
+6       150  0.00154     24.25      73864  0.00102          22.17          26136  0.00302         30.13      0.76290     0.87410     0.97450           372.2  77365802
+7       193  0.00153     24.25      79017  0.00099          22.64          20983  0.00357         30.31      0.75720     0.86490     0.97200           378.5  76821043
+8       193  0.00187     24.25      83340  0.00136          23.03          16660  0.00444         30.35      0.75670     0.86060     0.97230           376.2  76334448
+9       198  0.00173     24.24      86658  0.00132          23.29          13342  0.00442         30.45      0.74860     0.85260     0.97150           378.3  76469522
+10      225  0.00163     24.23      89343  0.00130          23.50          10657  0.00441         30.35      0.74780     0.85900     0.97400           379.9  76065576
+
+release.tier-insert-patch-near.c20.txt
+g  selfLost  low4Share  meanIn  addedRows  addedLow4Share  addedMeanIn  baseRows  baseLow4Share  baseMeanIn  recallEf10  recallEf20  recallEf100  searchFullPerQuery  mergeFull
+0        59  0.00025     24.72          0  0.00000           0.00         100000  0.00025         24.72      0.79580     0.88340     0.97930           378.0  -
+1        68  0.00035     24.67      20000  0.00085          15.82          80000  0.00022         26.88      0.78380     0.88290     0.97740           374.8  97655469
+2       109  0.00032     24.63      36039  0.00042          17.76          63961  0.00027         28.51      0.77130     0.87660     0.97750           377.1  92465659
+3       143  0.00054     24.55      48839  0.00057          19.24          51161  0.00051         29.63      0.79360     0.88260     0.97950           376.4  89338364
+4       148  0.00069     24.49      59186  0.00054          20.44          40814  0.00091         30.37      0.79020     0.88360     0.98180           370.7  86926555
+5       158  0.00080     24.46      67399  0.00055          21.37          32601  0.00132         30.84      0.78020     0.88310     0.97990           372.2  85480960
+6       166  0.00114     24.44      73864  0.00081          22.06          26136  0.00207         31.16      0.77490     0.87100     0.97840           371.4  84929974
+7       165  0.00102     24.44      79017  0.00070          22.60          20983  0.00224         31.36      0.78550     0.87550     0.97680           369.0  84435038
+8       166  0.00118     24.43      83340  0.00089          23.03          16660  0.00264         31.41      0.77370     0.87490     0.97660           367.4  83892850
+9       188  0.00117     24.42      86658  0.00095          23.35          13342  0.00262         31.41      0.76070     0.86570     0.97720           366.7  84089770
+10      177  0.00115     24.41      89343  0.00096          23.58          10657  0.00272         31.37      0.78160     0.87310     0.97890           361.8  83677177
+
+Lost rows of checkpoints 6 to 10: per in-degree bucket, sampled rows, lost rows, lost rate
+
+release.tier-rebuild.c20.txt  late selfLost=253 (SELFLOST lines 253)
+  in-degree 0-2: sampled=0 lost=0 rate=nan
+  in-degree 3-4: sampled=11 lost=0 rate=0.00000
+  in-degree 5-8: sampled=243 lost=6 rate=0.02469
+  in-degree 9-16: sampled=9516 lost=97 rate=0.01019
+  in-degree 17-24: sampled=19897 lost=98 rate=0.00493
+  in-degree 25-32: sampled=10577 lost=32 rate=0.00303
+  in-degree 33-up: sampled=9756 lost=20 rate=0.00205
+  lost rows added by a merge (from >= 1): 213 of 253; level 0: 241; found at ef 20: 198; at ef 100: 253
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-insert.c20.txt  late selfLost=415 (SELFLOST lines 415)
+  in-degree 0-2: sampled=4 lost=0 rate=0.00000
+  in-degree 3-4: sampled=32 lost=1 rate=0.03125
+  in-degree 5-8: sampled=528 lost=26 rate=0.04924
+  in-degree 9-16: sampled=10192 lost=116 rate=0.01138
+  in-degree 17-24: sampled=12049 lost=114 rate=0.00946
+  in-degree 25-32: sampled=10204 lost=79 rate=0.00774
+  in-degree 33-up: sampled=16991 lost=79 rate=0.00465
+  lost rows added by a merge (from >= 1): 346 of 415; level 0: 398; found at ef 20: 334; at ef 100: 412
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-insert-patch.c20.txt  late selfLost=959 (SELFLOST lines 959)
+  in-degree 0-2: sampled=12 lost=5 rate=0.41667
+  in-degree 3-4: sampled=74 lost=20 rate=0.27027
+  in-degree 5-8: sampled=896 lost=78 rate=0.08705
+  in-degree 9-16: sampled=14423 lost=410 rate=0.02843
+  in-degree 17-24: sampled=17703 lost=284 rate=0.01604
+  in-degree 25-32: sampled=6757 lost=73 rate=0.01080
+  in-degree 33-up: sampled=10135 lost=89 rate=0.00878
+  lost rows added by a merge (from >= 1): 743 of 959; level 0: 924; found at ef 20: 722; at ef 100: 956
+  self-searched rows added by a merge: 41260 of 50000
+
+release.tier-insert-patch-near.c20.txt  late selfLost=862 (SELFLOST lines 862)
+  in-degree 0-2: sampled=14 lost=8 rate=0.57143
+  in-degree 3-4: sampled=51 lost=13 rate=0.25490
+  in-degree 5-8: sampled=615 lost=61 rate=0.09919
+  in-degree 9-16: sampled=12089 lost=336 rate=0.02779
+  in-degree 17-24: sampled=17864 lost=257 rate=0.01439
+  in-degree 25-32: sampled=9654 lost=116 rate=0.01202
+  in-degree 33-up: sampled=9713 lost=71 rate=0.00731
+  lost rows added by a merge (from >= 1): 702 of 862; level 0: 827; found at ef 20: 619; at ef 100: 857
+  self-searched rows added by a merge: 41260 of 50000
+
+Step 1, explained by low in-degree (rule on #283)
+  INSERT lost 415, REBUILD lost 253, excess 162
+  expected INSERT lost at REBUILD's in-degree shares: 436.1 (REBUILD sampled 50000); bar: at most 334.0: fails
+  INSERT lost rate, in-degree <= 4: 0.02778 (1/36); above 4: 0.00829 (414/49964); ratio 3.35; bar 3: holds
+
+Step 2 bars, release.tier-insert-patch.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 191.8, INSERT 83.0, REBUILD 50.6, bound 66.8: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.04800, bound 0.005: fails
+  3 merge work: 797539175 / INSERT 1736879022 = 0.459, bound 1.25: holds
+  4 search work: 377.0 / INSERT 401.2 = 0.940, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Step 2 bars, release.tier-insert-patch-near.c20.txt against the INSERT control and REBUILD
+  1 self search: late mean 172.4, INSERT 83.0, REBUILD 50.6, bound 66.8: fails
+  2 recall: largest drop below INSERT at any checkpoint and ef 0.03230, bound 0.005: fails
+  3 merge work: 872891816 / INSERT 1736879022 = 0.503, bound 1.25: holds
+  4 search work: 367.3 / INSERT 401.2 = 0.915, bound 1.1: holds
+  5 no unreached row, no bad answer, status OK: holds
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-rebuild.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+2   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+3   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+4   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+5   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+6   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+7   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+8   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+9   0          0          0          0           0          0        0.00               0.00               0.00  0          0
+10  0          0          0          0           0          0        0.00               0.00               0.00  0          0
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   79039      2118700    374862     9124727     2525288    0        22.06              115.45             31.95  0          0
+2   79375      2345411    421920     10974226    2538450    0        24.23              138.26             31.98  0          0
+3   79411      2350473    424447     10903269    2539949    0        24.25              137.30             31.98  0          0
+4   79417      2350368    425719     10886285    2540213    1        24.23              137.08             31.99  0          0
+5   79409      2350151    426028     10860277    2539762    0        24.23              136.76             31.98  0          0
+6   79398      2349903    424220     10810643    2539408    0        24.25              136.16             31.98  0          0
+7   79412      2351209    422138     10764333    2539855    0        24.29              135.55             31.98  0          0
+8   79380      2349841    423069     10779439    2538562    0        24.27              135.80             31.98  0          0
+9   79357      2349111    425359     10775709    2538350    0        24.24              135.79             31.99  0          0
+10  79421      2350946    424217     10779510    2540224    0        24.26              135.73             31.98  0          0
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-patch.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   79039      2118844    374662     9119312     2118843    0        22.07              115.38             26.81  374661     1
+2   79060      2117610    374664     9054318     2117608    0        22.05              114.52             26.78  374662     2
+3   79091      2114390    373441     8971708     2114386    0        22.01              113.44             26.73  373437     4
+4   79032      2110676    373199     8939892     2110673    2        21.98              113.12             26.71  373196     3
+5   79076      2110063    375065     8932054     2110061    0        21.94              112.96             26.68  375063     2
+6   79041      2108597    371929     8843574     2108595    1        21.97              111.89             26.68  371927     2
+7   78981      2107816    370039     8791326     2107814    4        22.00              111.31             26.69  370037     2
+8   79039      2108466    373024     8841114     2108462    0        21.96              111.86             26.68  373020     4
+9   78998      2107882    374132     8840146     2107881    2        21.95              111.90             26.68  374131     1
+10  79101      2109822    374097     8837448     2109821    2        21.94              111.72             26.67  374096     1
+
+Repair of the tombstones on layer 0, per merge (S29 counters): release.tier-insert-patch-near.c20.txt
+g   lists      before     dead       candidates  kept       orphans  livePerListBefore  candidatesPerList  keptPerList  replaced   dropped
+1   79035      2118513    374783     9123676     2118512    0        22.06              115.44             26.80  374782     1
+2   79046      2117073    375288     8990874     2117071    0        22.04              113.74             26.78  375286     2
+3   79093      2114636    375375     8886354     2114634    0        21.99              112.35             26.74  375373     2
+4   79054      2111024    375892     8812855     2111022    0        21.95              111.48             26.70  375890     2
+5   79080      2109492    376042     8749012     2109491    0        21.92              110.63             26.68  376041     1
+6   79076      2108388    373285     8648676     2108385    2        21.94              109.37             26.66  373282     3
+7   78983      2106543    372067     8600160     2106538    1        21.96              108.89             26.67  372062     5
+8   79027      2107321    373482     8613187     2107318    0        21.94              108.99             26.67  373479     3
+9   79003      2106522    375036     8605949     2106520    1        21.92              108.93             26.66  375034     2
+10  79084      2108077    374188     8598308     2108072    0        21.92              108.72             26.66  374183     5
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-rebuild.c20.txt
+g   edges       reciprocal  share
+0   2475116     2205610     0.8911
+1   2475175     2206394     0.8914
+2   2476211     2206882     0.8912
+3   2475990     2205540     0.8908
+4   2475618     2205886     0.8910
+5   2476588     2208112     0.8916
+6   2474049     2203586     0.8907
+7   2474436     2204766     0.8910
+8   2475105     2205094     0.8909
+9   2475129     2204012     0.8905
+10  2475510     2205554     0.8909
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert.c20.txt
+g   edges       reciprocal  share
+0   2475160     2205764     0.8912
+1   2878527     2134618     0.7416
+2   2886192     1999378     0.6927
+3   2885772     1941918     0.6729
+4   2885160     1916154     0.6641
+5   2885202     1905450     0.6604
+6   2885568     1902352     0.6593
+7   2885488     1901222     0.6589
+8   2884849     1900326     0.6587
+9   2885420     1900756     0.6587
+10  2885314     1899524     0.6583
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert-patch.c20.txt
+g   edges       reciprocal  share
+0   2475231     2205876     0.8912
+1   2471883     1921360     0.7773
+2   2470807     1833146     0.7419
+3   2466173     1784444     0.7236
+4   2462568     1757268     0.7136
+5   2461234     1742600     0.7080
+6   2460756     1735848     0.7054
+7   2461141     1731556     0.7036
+8   2460490     1728618     0.7026
+9   2460692     1727706     0.7021
+10  2460198     1725040     0.7012
+
+Layer-0 edges whose reverse edge exists, per checkpoint (S31 counter): release.tier-insert-patch-near.c20.txt
+g   edges       reciprocal  share
+0   2475061     2205788     0.8912
+1   2471582     2011872     0.8140
+2   2470751     1933346     0.7825
+3   2466114     1891118     0.7668
+4   2462417     1869332     0.7591
+5   2460514     1858912     0.7555
+6   2459753     1854024     0.7537
+7   2460010     1851470     0.7526
+8   2459337     1851040     0.7527
+9   2459273     1848562     0.7517
+10  2458642     1846332     0.7510
+
+S31 bars, dbpedia-100k: insert-patch against INSERT and REBUILD of the same dispatch
+  1: 191.8 (bound 66.8): fails
+  2: -0.0367 / -0.0261 / -0.0088: fails
+  3: 0.459: holds
+  4: 0.940: holds
+  5: 4 of 4 files `status=OK`, unreached 0, bad 0: holds
+  rebuild: mean recall 6 to 10 at ef 10/20/100: 0.7914 / 0.8883 / 0.9817; mean in-degree of the rows of the last merge, 6 to 10: 17.64
+  insert: mean recall 6 to 10 at ef 10/20/100: 0.7972 / 0.8915 / 0.9813; mean in-degree of the rows of the last merge, 6 to 10: 14.71
+  insert-patch: mean recall 6 to 10 at ef 10/20/100: 0.7546 / 0.8622 / 0.9729; mean in-degree of the rows of the last merge, 6 to 10: 16.41
+  insert-patch-near: mean recall 6 to 10 at ef 10/20/100: 0.7753 / 0.8720 / 0.9776; mean in-degree of the rows of the last merge, 6 to 10: 15.94
+
+S31 self searches of checkpoints 6 to 10 by age and in-degree band (lost/sampled), dbpedia-100k
+  rebuild new: 0 to 4 0/6; 5 to 8 2/95; 9 to 16 32/3876; 17 to 24 16/5542; 25 to 32 0/510; 33 or more 0/18
+  rebuild old: 0 to 4 0/5; 5 to 8 4/148; 9 to 16 65/5640; 17 to 24 82/14355; 25 to 32 32/10067; 33 or more 20/9738
+  insert new: 0 to 4 1/21; 5 to 8 11/349; 9 to 16 53/7035; 17 to 24 9/2627; 25 to 32 0/15; 33 or more 0/0
+  insert old: 0 to 4 0/15; 5 to 8 15/179; 9 to 16 63/3157; 17 to 24 105/9422; 25 to 32 79/10189; 33 or more 79/16991
+  insert-patch new: 0 to 4 1/7; 5 to 8 5/138; 9 to 16 88/4827; 17 to 24 51/5039; 25 to 32 0/36; 33 or more 0/0
+  insert-patch old: 0 to 4 24/79; 5 to 8 73/758; 9 to 16 322/9596; 17 to 24 233/12664; 25 to 32 73/6721; 33 or more 89/10135
+  insert-patch-near new: 0 to 4 2/8; 5 to 8 6/170; 9 to 16 91/5653; 17 to 24 39/4190; 25 to 32 0/26; 33 or more 0/0
+  insert-patch-near old: 0 to 4 19/57; 5 to 8 55/445; 9 to 16 245/6436; 17 to 24 218/13674; 25 to 32 116/9628; 33 or more 71/9713
+
+S31 figures quoted in the text
+  s31.dbpedia-100k.bar1 = missed
+  s31.dbpedia-100k.bar2 = missed
+  s31.dbpedia-100k.bar3 = holds
+  s31.dbpedia-100k.bar4 = holds
+  s31.dbpedia-100k.bar5 = holds
+  s31.dbpedia-100k.insert-patch-near.deg10 = 24.41
+  s31.dbpedia-100k.insert-patch-near.degDiff = -0.31
+  s31.dbpedia-100k.insert-patch-near.droppedShare = 0.0000
+  s31.dbpedia-100k.insert-patch-near.keptPerList = 26.70
+  s31.dbpedia-100k.insert-patch-near.latemean = 172.4
+  s31.dbpedia-100k.insert-patch-near.listShare = 0.7905
+  s31.dbpedia-100k.insert-patch-near.livePerList = 21.96
+  s31.dbpedia-100k.insert-patch-near.newIn = 15.94
+  s31.dbpedia-100k.insert-patch-near.newInDiff = -1.70
+  s31.dbpedia-100k.insert-patch-near.oldRatioMax = 3.79
+  s31.dbpedia-100k.insert-patch-near.oldRatioMin = 2.79
+  s31.dbpedia-100k.insert-patch-near.recall10 = 0.7753
+  s31.dbpedia-100k.insert-patch-near.recall100 = 0.9776
+  s31.dbpedia-100k.insert-patch-near.recall20 = 0.8720
+  s31.dbpedia-100k.insert-patch-near.recip0 = 0.891
+  s31.dbpedia-100k.insert-patch-near.recip10 = 0.751
+  s31.dbpedia-100k.insert-patch-near.replacedShare = 1.0000
+  s31.dbpedia-100k.insert-patch-near.searchInsRatio = 0.915
+  s31.dbpedia-100k.insert-patch-near.searchRebRatio = 0.963
+  s31.dbpedia-100k.insert-patch-near.workRatio = 0.503
+  s31.dbpedia-100k.insert-patch.deg10 = 24.23
+  s31.dbpedia-100k.insert-patch.degDiff = -0.50
+  s31.dbpedia-100k.insert-patch.droppedShare = 0.0000
+  s31.dbpedia-100k.insert-patch.keptPerList = 26.71
+  s31.dbpedia-100k.insert-patch.latemean = 191.8
+  s31.dbpedia-100k.insert-patch.listShare = 0.7905
+  s31.dbpedia-100k.insert-patch.livePerList = 21.99
+  s31.dbpedia-100k.insert-patch.newIn = 16.41
+  s31.dbpedia-100k.insert-patch.newInDiff = -1.24
+  s31.dbpedia-100k.insert-patch.oldRatioMax = 4.28
+  s31.dbpedia-100k.insert-patch.oldRatioMin = 2.91
+  s31.dbpedia-100k.insert-patch.recall10 = 0.7546
+  s31.dbpedia-100k.insert-patch.recall100 = 0.9729
+  s31.dbpedia-100k.insert-patch.recall20 = 0.8622
+  s31.dbpedia-100k.insert-patch.recip0 = 0.891
+  s31.dbpedia-100k.insert-patch.recip10 = 0.701
+  s31.dbpedia-100k.insert-patch.replacedShare = 1.0000
+  s31.dbpedia-100k.insert-patch.searchInsRatio = 0.940
+  s31.dbpedia-100k.insert-patch.searchRebRatio = 0.989
+  s31.dbpedia-100k.insert-patch.workRatio = 0.459
+  s31.dbpedia-100k.insert.deg10 = 28.59
+  s31.dbpedia-100k.insert.keptPerList = 31.98
+  s31.dbpedia-100k.insert.latemean = 83.0
+  s31.dbpedia-100k.insert.listShare = 0.7936
+  s31.dbpedia-100k.insert.livePerList = 24.03
+  s31.dbpedia-100k.insert.newIn = 14.71
+  s31.dbpedia-100k.insert.recall10 = 0.7972
+  s31.dbpedia-100k.insert.recall100 = 0.9813
+  s31.dbpedia-100k.insert.recall20 = 0.8915
+  s31.dbpedia-100k.insert.recip0 = 0.891
+  s31.dbpedia-100k.insert.recip10 = 0.658
+  s31.dbpedia-100k.insert.workRatioReb = 0.431
+  s31.dbpedia-100k.rebuild.deg10 = 24.73
+  s31.dbpedia-100k.rebuild.latemean = 50.6
+  s31.dbpedia-100k.rebuild.newIn = 17.64
+  s31.dbpedia-100k.rebuild.recall10 = 0.7914
+  s31.dbpedia-100k.rebuild.recall100 = 0.9817
+  s31.dbpedia-100k.rebuild.recall20 = 0.8883
+  s31.dbpedia-100k.rebuild.recip0 = 0.891
+  s31.dbpedia-100k.rebuild.recip10 = 0.891
+  s31.kill1 = yes
+  s31.kill2 = no
+  s31.kill3 = no
+  s31.portS29.degDiff = 0.0032
+  s31.portS29.workPct = 0.08
+  s31.portS30.degDiff = 0.0035
+  s31.portS30.workPct = 0.14
+  s31.synthetic-1m.bar1 = missed
+  s31.synthetic-1m.bar2 = missed
+  s31.synthetic-1m.bar3 = holds
+  s31.synthetic-1m.bar4 = holds
+  s31.synthetic-1m.bar5 = holds
+  s31.synthetic-1m.insert-patch-near.deg10 = 20.61
+  s31.synthetic-1m.insert-patch-near.degDiff = -0.20
+  s31.synthetic-1m.insert-patch-near.droppedShare = 0.0001
+  s31.synthetic-1m.insert-patch-near.keptPerList = 23.43
+  s31.synthetic-1m.insert-patch-near.latemean = 328.2
+  s31.synthetic-1m.insert-patch-near.listShare = 0.7703
+  s31.synthetic-1m.insert-patch-near.livePerList = 19.20
+  s31.synthetic-1m.insert-patch-near.newIn = 13.18
+  s31.synthetic-1m.insert-patch-near.newInDiff = -1.70
+  s31.synthetic-1m.insert-patch-near.oldRatioMax = 8.38
+  s31.synthetic-1m.insert-patch-near.oldRatioMin = 2.72
+  s31.synthetic-1m.insert-patch-near.recall10 = 0.8051
+  s31.synthetic-1m.insert-patch-near.recall100 = 0.9853
+  s31.synthetic-1m.insert-patch-near.recall20 = 0.9112
+  s31.synthetic-1m.insert-patch-near.recip0 = 0.927
+  s31.synthetic-1m.insert-patch-near.recip10 = 0.696
+  s31.synthetic-1m.insert-patch-near.replacedShare = 0.9999
+  s31.synthetic-1m.insert-patch-near.searchInsRatio = 0.904
+  s31.synthetic-1m.insert-patch-near.searchRebRatio = 0.978
+  s31.synthetic-1m.insert-patch-near.workRatio = 0.523
+  s31.synthetic-1m.insert-patch.deg10 = 20.39
+  s31.synthetic-1m.insert-patch.degDiff = -0.42
+  s31.synthetic-1m.insert-patch.droppedShare = 0.0001
+  s31.synthetic-1m.insert-patch.keptPerList = 23.44
+  s31.synthetic-1m.insert-patch.latemean = 272.6
+  s31.synthetic-1m.insert-patch.listShare = 0.7704
+  s31.synthetic-1m.insert-patch.livePerList = 19.22
+  s31.synthetic-1m.insert-patch.newIn = 13.56
+  s31.synthetic-1m.insert-patch.newInDiff = -1.32
+  s31.synthetic-1m.insert-patch.oldRatioMax = 7.24
+  s31.synthetic-1m.insert-patch.oldRatioMin = 2.17
+  s31.synthetic-1m.insert-patch.recall10 = 0.7840
+  s31.synthetic-1m.insert-patch.recall100 = 0.9888
+  s31.synthetic-1m.insert-patch.recall20 = 0.8992
+  s31.synthetic-1m.insert-patch.recip0 = 0.927
+  s31.synthetic-1m.insert-patch.recip10 = 0.679
+  s31.synthetic-1m.insert-patch.replacedShare = 0.9999
+  s31.synthetic-1m.insert-patch.searchInsRatio = 0.942
+  s31.synthetic-1m.insert-patch.searchRebRatio = 1.020
+  s31.synthetic-1m.insert-patch.workRatio = 0.482
+  s31.synthetic-1m.insert.deg10 = 26.31
+  s31.synthetic-1m.insert.keptPerList = 31.86
+  s31.synthetic-1m.insert.latemean = 136.6
+  s31.synthetic-1m.insert.listShare = 0.7837
+  s31.synthetic-1m.insert.livePerList = 23.06
+  s31.synthetic-1m.insert.newIn = 12.11
+  s31.synthetic-1m.insert.recall10 = 0.8426
+  s31.synthetic-1m.insert.recall100 = 0.9951
+  s31.synthetic-1m.insert.recall20 = 0.9370
+  s31.synthetic-1m.insert.recip0 = 0.927
+  s31.synthetic-1m.insert.recip10 = 0.559
+  s31.synthetic-1m.insert.workRatioReb = 0.556
+  s31.synthetic-1m.rebuild.deg10 = 20.81
+  s31.synthetic-1m.rebuild.latemean = 71.4
+  s31.synthetic-1m.rebuild.newIn = 14.88
+  s31.synthetic-1m.rebuild.recall10 = 0.8338
+  s31.synthetic-1m.rebuild.recall100 = 0.9967
+  s31.synthetic-1m.rebuild.recall20 = 0.9370
+  s31.synthetic-1m.rebuild.recip0 = 0.927
+  s31.synthetic-1m.rebuild.recip10 = 0.927
+
+| Shape | Merge | Mean degree at 10, minus `REBUILD` (within 2.0) | Older rows, lost rate / `REBUILD`, in-degree 9 to 16, 17 to 24, 25 to 32, 33 or more (at most 1.3 each) | Mean in-degree of the rows of the last merge, minus `REBUILD` (within 1.0) | Merge work, times `INSERT` (0.3 to 0.6) | Distances per search, times `INSERT` (below 1) and `REBUILD` (at most 1.05) |
+|---|---|---|---|---|---|---|
+| 1M generated | `INSERT`, patch repair | -0.42 | 2.17, 2.57, 4.24, 7.24 (outside) | -1.32 (outside) | 0.482 | 0.942 and 1.020 |
+| 1M generated | `INSERT`, patch repair, nearest to the row | -0.20 | 2.72, 3.44, 4.78, 8.38 (outside) | -1.70 (outside) | 0.523 | 0.904 and 0.978 |
+| DBpedia 100k | `INSERT`, patch repair | -0.50 | 2.91, 3.22, 3.42, 4.28 (outside) | -1.24 (outside) | 0.459 | 0.940 and 0.989 |
+| DBpedia 100k | `INSERT`, patch repair, nearest to the row | -0.31 | 3.30, 2.79, 3.79, 3.56 (outside) | -1.70 (outside) | 0.503 | 0.915 and 0.963 |
+
+| Condition (#318) | Read | Applies |
+|---|---|---|
+| The degree stays within 2.0 of `REBUILD` and bar 1 is still missed on both shapes | degree at 10 minus `REBUILD`: 1M generated -0.42, DBpedia 100k -0.50; bar 1: 1M generated missed, DBpedia 100k missed | yes |
+| The degree drifts more than 2.0 from `REBUILD` by checkpoint 10 | 1M generated -0.42, DBpedia 100k -0.50 | no |
+| `tier-insert-patch-near` does as well as `tier-insert-patch` (its mean lost, 6 to 10, at most that of `tier-insert-patch` on both shapes) | 1M generated 328.2 against 272.6, DBpedia 100k 172.4 against 191.8 | no |
+

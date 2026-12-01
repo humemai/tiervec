@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (84)
+## Runs with their result files here (87)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -92,6 +92,9 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46508587624](https://github.com/humemai/tiervec/actions/runs/46508587624) | S30, the smoke of the length-keeping repair of INSERT merges at 3,000 rows, which decides nothing (#283, results/283) | [folder](46508587624/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
 | [46508851532](https://github.com/humemai/tiervec/actions/runs/46508851532) | S30, the length-keeping repair of INSERT merges, the DBpedia pool (#283, results/283) | [folder](46508851532/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
 | [46513541772](https://github.com/humemai/tiervec/actions/runs/46513541772) | S30, the length-keeping repair of INSERT merges, 1,000,000 generated rows (#283, results/283) | [folder](46513541772/) | `c2a2bb7ab1` | [patch](s30-c2a2bb7.patch) | 2026-11-30 | - | - | - |
+| [46578539373](https://github.com/humemai/tiervec/actions/runs/46578539373) | S31, the smoke of the patch repair of INSERT merges at 3,000 rows, which decides nothing (#318, results/283) | [folder](46578539373/) | `229e9ce32e` | [patch](s31-229e9ce.patch) | 2026-12-01 | - | - | - |
+| [46578747271](https://github.com/humemai/tiervec/actions/runs/46578747271) | S31, the patch repair of INSERT merges, the DBpedia pool (#318, results/283) | [folder](46578747271/) | `229e9ce32e` | [patch](s31-229e9ce.patch) | 2026-12-01 | - | - | - |
+| [46581050812](https://github.com/humemai/tiervec/actions/runs/46581050812) | S31, the patch repair of INSERT merges, 1,000,000 generated rows (#318, results/283) | [folder](46581050812/) | `229e9ce32e` | [patch](s31-229e9ce.patch) | 2026-12-01 | - | - | - |
 
 ## Runs without result files (8)
 

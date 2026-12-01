@@ -419,12 +419,12 @@ The table above times the form of #105, which takes every step with `slice`. [#2
 | 100 x 200 | 45.9 | 1,069 | 1.0000 / 1.0000 | 1.29 | one tier per collection |
 | 100 x 2,000 | 146.4 | 506.0 | 1.0000 / 0.9998 | 1.33 | one tier per collection |
 
-The conditions: generated data, 384 dimensions, one search thread, 5 rounds per cell, one laptop with turbo on, JDK 25.0.5, code `7d954a3`. The skewed mix, 100 x 20, and 1,000 x 20 were not read, because p50 differed between rounds by more than the limit. No other library took part, and nothing was written while the searches ran.
+The conditions: generated data, 384 dimensions, one search thread, 5 rounds per cell, one laptop with turbo on, JDK 25.0.5, code `7d954a3`. The study sealed each collection by hand before it timed it. On the defaults, a collection under `smallLimit` (1,000 live rows) is not sealed and keeps its rows in the tail, so the search, reopen, and unload figures at 20 and 200 rows describe a state that the defaults do not reach by themselves. The proposed release bars for this shape are on [#331](https://github.com/humemai/tiervec/issues/331). The skewed mix, 100 x 20, and 1,000 x 20 were not read, because p50 differed between rounds by more than the limit. No other library took part, and nothing was written while the searches ran.
 
 What a host should also know:
 
 - **Very small collections are a trade-off.** At 10,000 x 20, one tier per collection used 4.5 times the heap of the shared tier.
-- **An empty tier holds about 115 KiB of heap** ([#227](https://github.com/humemai/tiervec/issues/227)).
+- **An empty tier held about 115 KiB of heap** ([#227](https://github.com/humemai/tiervec/issues/227)). That is the code of the study. After the change for that issue, an empty tier held 17.4 to 17.6 KiB ([one untimed run per cell on CI](https://github.com/humemai/tiervec/pull/239#issuecomment-7264504421)).
 - **Reopening an idle tier is cheap.** A cold open plus the first search took 1.2 to 6.6 ms at p50 (16.2 ms at the worst p99) for 20 to 2,000 rows, in 3 runs of 200 tiers per size.
 - **Unloading cost more.** `checkpoint` took 26.1 to 26.6 ms at p50, with or without a change since the last one, and `close` 0.024 to 0.027 ms ([#226](https://github.com/humemai/tiervec/issues/226)). Since that study, a `checkpoint` with nothing to record writes no new generation ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#a-checkpoint-with-nothing-to-record)), so these figures no longer describe an unchanged tier; the study did not measure the new path. A checkpoint after a change works as it did.
 - **Use a `HostEnv`.** Without one every tier starts its own thread (1,000 threads for 1,000 tiers).

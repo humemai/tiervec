@@ -14,13 +14,14 @@ There is no further release until the gates of [#321](https://github.com/humemai
 | Beyond 10 million | A database host can have larger collections, but more than 10 million is not a goal of this release. The segment cap and the file format should not rule it out |
 | A DiskANN-style build | A fallback only: it is looked at again if search over capped segments misses the latency gate at 3 or 10 million vectors |
 
-The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. No pass bar for the thousands of small memories is written yet.
+The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. The bars for the thousands of small memories are on [#331](https://github.com/humemai/tiervec/issues/331): 10,000 collections of 20 to 20,000 rows on one machine. They are proposals until confirmed there, and none has been run as a gate. Earlier measurements already miss two of them: the memory of an idle collection under 1,000 rows, and the time to unload a changed one.
 
 ### What the release needs
 
 | Issue | Part in the release |
 |---|---|
 | [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 10 million |
+| [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: proposed bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
 | [#322](https://github.com/humemai/tiervec/issues/322) | A segment size limit that seals, merges, and rebuilds respect |
 | [#325](https://github.com/humemai/tiervec/issues/325) | Default settings: the library picks segment size, storage, and codes from the row count, the dimension, and the memory budget |
 | [#327](https://github.com/humemai/tiervec/issues/327) | New segments are mapped without a reopen, and builds fit in memory, so that 1,536 dimensions can reach 10 million |
@@ -107,6 +108,7 @@ After the Now items.
 - [#325](https://github.com/humemai/tiervec/issues/325): Choose segment size, storage, and codes from the row count, the dimension, and the memory budget (milestone: 0.2.0 release gates)
 - [#326](https://github.com/humemai/tiervec/issues/326): Mapped vectors: a search and a filtered scan read far more fp32 rows from disk than they need (milestone: 0.2.0 release gates)
 - [#327](https://github.com/humemai/tiervec/issues/327): Map newly sealed and merged segments without a reopen, and make builds fit in memory (milestone: 0.2.0 release gates)
+- [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (proposed bars) (milestone: 0.2.0 release gates)
 
 ## Later
 

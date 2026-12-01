@@ -50,7 +50,7 @@ Limits of the claim:
 - Lane counts other than 4, 8, and 16 (some SVE machines) have no order here.
 - Not tested: 16 lanes unless the CI runner has AVX-512, Windows, and macOS.
 
-[#214](https://github.com/humemai/tiervec/pull/214) proposes a cheaper way to compute the Java lane sum in the same order, so it would change no result here.
+[#214](https://github.com/humemai/tiervec/pull/214) computes the Java lane sum in the same order in a cheaper form, so it changed no result here.
 
 ## Test
 

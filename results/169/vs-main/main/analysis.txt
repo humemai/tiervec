@@ -1,0 +1,39 @@
+tiervec#169, third study: B = today's main with VKern.java of PR #214 over A = today's main (the order of #105); Z = A again. Ratios above 1: B is slower.
+runs 1152, failed 0, unclean by the throttle rule 6; peak RSS of one JVM: 1137 MiB
+
+| JDK | figure | clean rounds | A | B | B/A [95% interval] | A/A [95% interval] | verdict | why |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| j21 | dot768 | 22 | 76.52 ns | 68.24 ns | 0.8956 [0.8906, 0.9007] | 1.0025 [0.9998, 1.0054] | FASTER | upper end below 0.95 |
+| j21 | l2768 | 22 | 83.97 ns | 74.18 ns | 0.8855 [0.8814, 0.8898] | 1.0001 [0.9968, 1.0031] | FASTER | upper end below 0.95 |
+| j21 | dotq8768 | 22 | 116.19 ns | 106.39 ns | 0.9159 [0.9139, 0.9177] | 1.0013 [0.9987, 1.0038] | FASTER | upper end below 0.95 |
+| j21 | dot128 | 22 |  |  | not reported | 0.9719 [0.9490, 0.9957] | NOT READ | A/A interval [0.9490, 0.9957] holds neither 1 nor lies within [0.97, 1.03] |
+| j21 | l2128 | 22 |  |  | not reported | 0.9747 [0.9532, 0.9967] | NOT READ | A/A interval [0.9532, 0.9967] holds neither 1 nor lies within [0.97, 1.03] |
+| j21 | dotq8128 | 22 | 26.71 ns | 18.82 ns | 0.7044 [0.6989, 0.7094] | 0.9879 [0.9786, 0.9967] | FASTER | upper end below 0.95 |
+| j21 | search | 24 | 97.61 us | 85.57 us | 0.8725 [0.8633, 0.8809] | 1.0043 [0.9898, 1.0190] | FASTER | upper end below 0.95 |
+| j25 | dot768 | 21 | 72.54 ns | 66.47 ns | 0.9153 [0.9106, 0.9202] | 1.0023 [0.9975, 1.0072] | FASTER | upper end below 0.95 |
+| j25 | l2768 | 21 | 80.01 ns | 72.57 ns | 0.9072 [0.9042, 0.9102] | 1.0005 [0.9982, 1.0029] | FASTER | upper end below 0.95 |
+| j25 | dotq8768 | 21 | 113.38 ns | 105.47 ns | 0.9282 [0.9228, 0.9333] | 1.0000 [0.9915, 1.0088] | FASTER | upper end below 0.95 |
+| j25 | dot128 | 21 | 17.83 ns | 13.89 ns | 0.7770 [0.7632, 0.7916] | 0.9999 [0.9965, 1.0034] | FASTER | upper end below 0.95 |
+| j25 | l2128 | 21 | 19.31 ns | 15.54 ns | 0.8031 [0.7921, 0.8148] | 0.9997 [0.9962, 1.0034] | FASTER | upper end below 0.95 |
+| j25 | dotq8128 | 21 |  |  | not reported | 0.9834 [0.9452, 1.0249] | NOT READ | upper over lower 1.0608 above 1.05 |
+| j25 | search | 24 | 98.06 us | 87.65 us | 0.8968 [0.8912, 0.9024] | 0.9958 [0.9914, 1.0004] | FASTER | upper end below 0.95 |
+
+Information only (never deciding):
+j21 recall ratio B/A 1.00000, Z/A 1.00000
+j25 recall ratio B/A 1.00000, Z/A 1.00000
+j21 dot768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 l2768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 dotq8768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 dotq8128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j21 search (medians over runs): p99 us A 133.8, B 117.9; mean us A 100.0, B 88.1; build s A 5.96, B 5.03
+j25 dot768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 l2768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 dotq8768: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 dot128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 l2128: bytes allocated per call (median over runs) A 0.00, B 0.00, Z 0.00
+j25 search (medians over runs): p99 us A 135.0, B 120.0; mean us A 100.0, B 89.5; build s A 5.90, B 4.94
+
+figures: 14; FASTER 11; SAME 0; SLOWER 0; NOT READ 3
+FASTER: j21 dot768, j21 l2768, j21 dotq8768, j21 dotq8128, j21 search, j25 dot768, j25 l2768, j25 dotq8768, j25 dot128, j25 l2128, j25 search
+NOT READ: j21 dot128, j21 l2128, j25 dotq8128
+outcome: INCOMPLETE (a figure is not read: one unchanged rerun of the whole study, OUT=main-r2; nothing is decided from this run)

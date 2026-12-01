@@ -402,6 +402,10 @@ Of the 14 figures 12 are `COST`, 1 is at the margin, and 1 is within it. Of 1152
 
 Not covered: aarch64, 16 float lanes, native images, other JDKs, search at 768 dimensions, SQ8 search, and concurrent search.
 
+### The cheaper form of the same order
+
+The table above times the form of #105, which takes every step with `slice`. [#214](https://github.com/humemai/tiervec/pull/214) computes the same order, with the same result bits, with one constant shuffle and four lane reads. It was timed twice. Against the code before #105, under [its rules](https://github.com/humemai/tiervec/issues/169#issuecomment-7257738225), it [did not pass](https://github.com/humemai/tiervec/issues/169#issuecomment-7298648680). Against `main` with the form of #105, under [rules committed before the run](../results/169/README.md#third-study-pr-214-against-todays-main-rules-before-any-timed-run), the outcome is B FASTER: of the 14 figures 11 are faster, none is slower, and 3 are not read (`dot` at 128 on JDK 21, `l2` at 128 on JDK 21, and `dotQ8` at 128 on JDK 25). The 11 read ratios of #214 over `main` lie between 0.7085 and 0.9278; search p50 is 0.8739 on JDK 21 and 0.8974 on JDK 25. This was measured on 2026-12-01 on one laptop (Intel Core Ultra X9 388H, two efficiency cores, turbo on), JDK 21.0.12 and 25.0.5, 24 rounds of fresh JVMs; another job used one other core for under four minutes of the reported run, against the rules. These figures are not comparable with the table above. The table, the conditions, and the files are in [results/169](../results/169/README.md#third-study-result).
+
 ## Many small collections
 
 **Lay out many small collections as one `TieredIndex` per collection on one `HostEnv`.** The study of [#165](https://github.com/humemai/tiervec/issues/165) compared that with one shared `TieredIndex` that holds every row and is searched with a `SizedIdFilter` for one collection. Its [rules](https://github.com/humemai/tiervec/issues/165#issuecomment-7256944338) were posted before the first timed run and named the three cells marked "decides". The files and the scripts are in [`results/165`](https://github.com/humemai/tiervec/tree/main/results/165).

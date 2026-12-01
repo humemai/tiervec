@@ -47,7 +47,6 @@ Being worked on now: an open pull request or a run in progress.
 
 - [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract
 - [#161](https://github.com/humemai/tiervec/issues/161): Graphs that live through deletes: measure alpha and repair low-degree nodes before graph reuse becomes a default (milestone: agent-memory workload)
-- [#169](https://github.com/humemai/tiervec/issues/169): Measure what the fixed lane-sum order (#105) costs in speed, before the next release (milestone: 0.2.0 scale and host contract)
 - [#249](https://github.com/humemai/tiervec/issues/249): Benchmark: compare tiervec's merges with JVector's compactor under deletes (milestone: agent-memory workload)
 - [#285](https://github.com/humemai/tiervec/issues/285): CI: pull request checks run past 15 minutes on 9 of the last 20 heads
 

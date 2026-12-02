@@ -1,0 +1,150 @@
+{
+ "version": 1,
+ "source": "tiervec#338, verified 2026-12-02; the small size (first 1,000,000 rows and the published queries and answers); the 3 million and the large sizes follow with the gates of #321",
+ "entries": [
+  {
+   "file": "wiki-cohere-768/wikipedia_query.bin",
+   "kind": "query",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_query.bin",
+   "description": "5,000 query vectors, 768-d float32, from Wikipedia simple articles (big-ann WikipediaDataset), metric inner product",
+   "licence": "Embeddings: apache-2.0 reported second hand (HF card answered 401, not read first-hand); big-ann states no licence; source text Wikipedia CC BY-SA 4.0 and GFDL. Unconfirmed (tiervec#321).",
+   "bytes": 15360008,
+   "sha256": "b695b4e50b09a3eecdbb678f0548eabcc5b3bcd9e9a618a0153db218ee5ceffe",
+   "md5": "04e007da81f8f800f45f488b0648c750",
+   "host_md5": "04e007da81f8f800f45f488b0648c750",
+   "header_count": 5000,
+   "header_dim": 768,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 15360008
+  },
+  {
+   "file": "wiki-cohere-768/wikipedia-100K",
+   "kind": "gt",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia-100K",
+   "description": "published ground truth, first 100,000 base rows: 5,000 x k=100 uint32 ids then float32 negated inner products",
+   "licence": "Embeddings: apache-2.0 reported second hand (HF card answered 401, not read first-hand); big-ann states no licence; source text Wikipedia CC BY-SA 4.0 and GFDL. Unconfirmed (tiervec#321).",
+   "bytes": 4000008,
+   "sha256": "0158500a59d955ec7caa088c126a949964020b2b60996593071861078493b357",
+   "md5": "307597beeafd72fee89c351f19ae35c8",
+   "host_md5": "307597beeafd72fee89c351f19ae35c8",
+   "header_count": 5000,
+   "header_dim": 100,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 4000008
+  },
+  {
+   "file": "wiki-cohere-768/wikipedia-1M",
+   "kind": "gt",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia-1M",
+   "description": "published ground truth, first 1,000,000 base rows: 5,000 x k=100 uint32 ids then float32 negated inner products",
+   "licence": "Embeddings: apache-2.0 reported second hand (HF card answered 401, not read first-hand); big-ann states no licence; source text Wikipedia CC BY-SA 4.0 and GFDL. Unconfirmed (tiervec#321).",
+   "bytes": 4000008,
+   "sha256": "ea7504ceffe18597f32ece7d4d93c2ad3e8b64e3ce656f317c1d938a261b04c1",
+   "md5": "348761cf6250ac4fbccc27c90b491f98",
+   "host_md5": "348761cf6250ac4fbccc27c90b491f98",
+   "header_count": 5000,
+   "header_dim": 100,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 4000008
+  },
+  {
+   "file": "wiki-cohere-768/wikipedia_base_prefix1M.bin",
+   "kind": "base",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin",
+   "description": "first 1,000,000 rows of wikipedia_base.bin (HTTP byte range 0-3072000007), bytes exactly as served: the header still says 35,000,000 rows",
+   "licence": "Embeddings: apache-2.0 reported second hand (HF card answered 401, not read first-hand); big-ann states no licence; source text Wikipedia CC BY-SA 4.0 and GFDL. Unconfirmed (tiervec#321).",
+   "bytes": 3072000008,
+   "sha256": "57b355849f913305452c8d93a6a271334eb9bd36fef622395bae9e4a8515b9c4",
+   "md5": "cacb25f1577ab223023b9164404b8bc7",
+   "host_md5": "5770c795ff55fc9f748bd2ac09b6a59f",
+   "header_count": 35000000,
+   "header_dim": 768,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 107520000008,
+   "prefix": {
+    "rows": 1000000,
+    "range": [
+     0,
+     3072000007
+    ],
+    "note": "bytes exactly as served; the header still holds the row count of the whole file, so a reader takes the count from the file size"
+   }
+  },
+  {
+   "file": "caselaw-1536/caselaw_gt_100K.bin",
+   "kind": "gt",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/caselaw/single_vector/caselaw_gt_100K.bin",
+   "description": "published ground truth, first 100,000 base rows: 89,812 x k=100 uint32 ids then float32 squared L2",
+   "licence": "Source text (COLD Cases) CC0 1.0; embeddings and auxiliary files CDLA-Permissive-2.0 per big-ann caselaw_dataset.md",
+   "bytes": 71849608,
+   "sha256": "28bd78533208020633226b0c9163e49a7e497fbc70c0d785103ed111a683b0d4",
+   "md5": "0ee674ff05b04ef44c1077b73e291e56",
+   "host_md5": null,
+   "header_count": 89812,
+   "header_dim": 100,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 71849608
+  },
+  {
+   "file": "caselaw-1536/caselaw_gt_1M.bin",
+   "kind": "gt",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/caselaw/single_vector/caselaw_gt_1M.bin",
+   "description": "published ground truth, first 1,000,000 base rows: 89,812 x k=100 uint32 ids then float32 squared L2",
+   "licence": "Source text (COLD Cases) CC0 1.0; embeddings and auxiliary files CDLA-Permissive-2.0 per big-ann caselaw_dataset.md",
+   "bytes": 71849608,
+   "sha256": "6a7003cb96aeacee420ab3a9e6e8e3f0286d513db0326e2a3c0c3b55a8752a85",
+   "md5": "b8ba6a4b46b04eb7c38dc1d1026bae80",
+   "host_md5": null,
+   "header_count": 89812,
+   "header_dim": 100,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 71849608
+  },
+  {
+   "file": "caselaw-1536/caselaw_query_embeddings.bin",
+   "kind": "query",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/caselaw/single_vector/caselaw_query_embeddings.bin",
+   "description": "89,812 query vectors, 1,536-d float32 (single-vector variant, OpenAI text-embedding-3-small)",
+   "licence": "Source text (COLD Cases) CC0 1.0; embeddings and auxiliary files CDLA-Permissive-2.0 per big-ann caselaw_dataset.md",
+   "bytes": 551804936,
+   "sha256": "ac539cfa062ddf84cd131feedfd00a966ddd406ef86a074e896bb241fdc77e13",
+   "md5": "7eab27f42dbcd766b5638e4f955a482d",
+   "host_md5": null,
+   "header_count": 89812,
+   "header_dim": 1536,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 551804936
+  },
+  {
+   "file": "caselaw-1536/caselaw_base_prefix1M.bin",
+   "kind": "base",
+   "size": "small",
+   "url": "https://comp21storage.z5.web.core.windows.net/caselaw/single_vector/caselaw_base_embeddings.bin",
+   "description": "first 1,000,000 rows of the single-vector caselaw_base_embeddings.bin (HTTP byte range 0-6143999999 plus header), bytes exactly as served: the header still says 7,414,023 rows",
+   "licence": "Source text (COLD Cases) CC0 1.0; embeddings and auxiliary files CDLA-Permissive-2.0 per big-ann caselaw_dataset.md",
+   "bytes": 6144000008,
+   "sha256": "4c6c4a758d9cde87a8c774d3122b293574b7d35048098ffd02618e02fbcc5ee7",
+   "md5": "1b6cec7da17aa99728608a20a9b73ac7",
+   "host_md5": null,
+   "header_count": 7414023,
+   "header_dim": 1536,
+   "retrieved": "2026-12-02",
+   "remote_content_length": 45551757320,
+   "prefix": {
+    "rows": 1000000,
+    "range": [
+     0,
+     6144000007
+    ],
+    "note": "bytes exactly as served; the header still holds the row count of the whole file, so a reader takes the count from the file size"
+   }
+  }
+ ]
+}

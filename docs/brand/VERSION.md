@@ -3,6 +3,7 @@
 Do not edit these files here. Change them in github.com/humemai/design-system,
 then vendor again. `./verify.sh` checks this copy against the hash below.
 
-Commit: 19edee040a025ba0551bd48dcb30d8b35046afa1
-Date: 2026-11-11
-Hash: 9d9b6f2c78a75ec59c0cfafc6b7984c258804c97cc8d2c66af98e23b6528af41
+Version: 0.3.0
+Commit: 6300e478fafbc40803317506cef222fc71d3b1c6
+Date: 2026-12-03
+Hash: 3aaeb7a133f78da6e2bef44000819c4f5dedba02629a5deeed47493b677f7bb4

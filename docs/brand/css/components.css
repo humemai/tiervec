@@ -6,10 +6,12 @@
    Without grid-auto-rows a row is only as tall as its own cards, so a last
    row holding one short card came out shorter than the rows above it
    (docs.humem.ai, 2026-11-06). Inside a card the middle row takes the spare
-   height, so the last line (a link) sits on the same baseline in every card. */
+   height, so the last line (a link) sits on the same baseline in every card.
+   The column minimum is min(100%, --hm-col-min): a bare minmax(16.25rem, 1fr)
+   overflowed a 320px window at a 200% root font size (552px against 320). */
 .hm-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16.25rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--hm-col-min)), 1fr));
   grid-auto-rows: 1fr;
   gap: var(--hm-space-5);
 }
@@ -54,6 +56,128 @@
   .hm-card:focus-visible {
     transform: none;
   }
+}
+
+/* A card that is not a link (.hm-card with .hm-card--static): the same box,
+   but nothing happens on hover or focus, because there is nothing to press, and
+   its rows take their own height. The three-row template of .hm-card is for a
+   title, a description and a link; a card of rows has a title, a list and often
+   a note, and the template would stretch whichever came second. A direct span is
+   plain text here, not the link line. Mirrored from the Humem Tower's .tw-card
+   (humemai/design-system#17). */
+.hm-card--static {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hm-space-3);
+  min-inline-size: 0;
+}
+
+.hm-card--static:hover,
+.hm-card--static:focus-visible {
+  border-color: var(--hm-border);
+  transform: none;
+}
+
+.hm-card--static > span {
+  margin-top: 0;
+  color: inherit;
+  font-weight: inherit;
+}
+
+/* Label and value rows: a definition list in two columns (dl > dt + dd). The
+   label is small and muted, and a value that wraps stays in its own column, so
+   the pairs keep their alignment and a screen reader reads them as pairs. The
+   label column is 8.5rem, or 40% of the list when that is less, so it follows
+   the width of the card with no query and a narrow card keeps a value column.
+   Label and value have different sizes, so from the top of a row a label sat
+   above the value's first line: a row is aligned on the first baseline of both.
+   Mirrored from the Humem Tower's .tw-kv (humemai/design-system#17). */
+.hm-kv {
+  display: grid;
+  grid-template-columns: minmax(0, min(8.5rem, 40%)) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--hm-space-2) var(--hm-space-4);
+  margin: 0;
+}
+
+.hm-kv dt {
+  min-inline-size: 0;
+  color: var(--hm-text-muted);
+  font-size: var(--hm-text-sm);
+  font-weight: var(--hm-weight-medium);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.hm-kv dd {
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Tabs: a row of links under a page title that switches between views of one
+   list or one subject (nav > ul > li > a, with a name on the nav). They are
+   plain links, one URL each, with no script and no ARIA tab roles: the page
+   changes, so a keyboard and a screen reader use them as the links they are. The
+   open one carries aria-current="page" and is marked as a main nav marks its
+   page, semibold with a 2px brand rule under it, so colour is not the only cue.
+   A link is --hm-control-h tall (44px at 999px and narrower, 36 above). Links
+   that do not fit one line go to the next as whole links, and a name or count
+   that is wider than the screen on its own wraps inside its link. An optional
+   count sits beside the name in .hm-tabs__count. Mirrored from the Humem Tower's
+   .tw-tabs (humemai/design-system#16). */
+.hm-tabs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hm-space-1);
+  margin: 0 0 var(--hm-space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.hm-tabs li {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* anywhere, not break-word: only then does a flex item count the break points
+   when it works out how narrow it may get ("Documentation" was 4px wider than a
+   320px window at a 200% root font size). */
+.hm-tabs a {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hm-space-2);
+  max-inline-size: 100%;
+  min-block-size: var(--hm-control-h);
+  padding-inline: var(--hm-space-3);
+  border-block-end: 2px solid transparent;
+  color: var(--hm-text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.hm-tabs a:hover {
+  color: var(--hm-link-hover);
+  text-decoration: underline;
+}
+
+.hm-tabs a:focus-visible {
+  outline: 2px solid var(--hm-focus);
+  outline-offset: 2px;
+}
+
+.hm-tabs a[aria-current="page"] {
+  border-block-end-color: var(--hm-brand);
+  font-weight: var(--hm-weight-semibold);
+}
+
+.hm-tabs__count {
+  color: var(--hm-text-muted);
+  font-size: var(--hm-text-sm);
+  font-weight: var(--hm-weight-regular);
 }
 
 /* Hint: a term's short explanation. A small ? beside the word, opened by hover
@@ -150,7 +274,7 @@
   color: var(--hm-link-hover);
 }
 
-@media (max-width: 999px) {
+@media (width < 62.5rem) {
   .hm-hint {
     position: relative;
   }
@@ -177,11 +301,33 @@
    collapsed table drops the borders of a sticky header cell when it scrolls.
    Text is --hm-text-sm (14px), the system's table size. Column widths are the
    page's own: the Tower sets them by column role, the website by layout, and
-   neither belongs here. */
+   neither belongs here.
+
+   The scroll cue (humem-ops#348, U1): an edge shadow on the right that
+   shows while more of the table is to the right, so a reader sees that the
+   table scrolls (the Tower's tables showed two columns on a phone and nothing
+   said there were more). Pure CSS, two background layers on the scroller. The
+   top layer is a surface-coloured cover with background-attachment: local, so
+   it moves with the content and sits at the far right end of the table: it
+   hides the shadow when the table is scrolled all the way, or does not scroll
+   at all. The layer under it is the shadow with background-attachment: scroll,
+   so it stays on the right edge of the box. The shadow is --hm-text at 22%, ink
+   at the edge, dark on light and light on dark, so it reads in both themes
+   with no token of its own. A header cell has its own fill and covers the
+   shadow, so the cue shows beside the body rows. The scroller's background is
+   background-color plus these two layers: a page that sets the background
+   shorthand on it removes the cue. Left to right pages only. */
 .hm-table-scroll {
   margin: 0 0 var(--hm-space-4);
   overflow-x: auto;
-  background: var(--hm-surface);
+  background-color: var(--hm-surface);
+  background-image:
+    linear-gradient(to left, var(--hm-surface) 50%, transparent),
+    linear-gradient(to left, color-mix(in srgb, var(--hm-text) 22%, transparent), transparent);
+  background-repeat: no-repeat;
+  background-position: right center, right center;
+  background-size: 2.5rem 100%, 1.25rem 100%;
+  background-attachment: local, scroll;
   border: 1px solid var(--hm-border);
   border-radius: var(--hm-radius-md);
 }

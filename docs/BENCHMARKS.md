@@ -432,6 +432,8 @@ What a host should also know:
 
 ## The release gates
 
+The data of the gates is one manifest, [`bench/vectors/manifest.json`](../bench/vectors/manifest.json) (issue [#338](https://github.com/humemai/tiervec/issues/338)): the URL, size, sha256 and, where the host sends one, md5 of every published file, and the byte range of a prefix. `uv run python bench/vectors/vectors.py verify DIR` checks a directory against it and `download DIR` fetches what is missing and checks it before it moves the file into place. It holds the small size so far (the first 1,000,000 rows of both base files with the published queries and answers); the 3 million and the large sizes follow with the gates. A prefix file is stored as served, so its header still holds the row count of the whole file and a reader takes the count from the file size, as `InputVectors` does.
+
 `ScaleGate` runs the gates of the release plan ([issue #321](https://github.com/humemai/tiervec/issues/321)): ingest, memory, recall, filtered search, latency, behaviour under writes, restart, and survival of `SIGKILL`. The pass values are in [`results/321/gates.properties`](../results/321/gates.properties), copied from the plan, with the choices that the plan does not make listed apart. One call takes one data set, so a release needs one call at 768 and one at 1,536 dimensions.
 
 ```

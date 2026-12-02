@@ -29,6 +29,11 @@ These studies keep their files in the repository too. Their tables are in their 
 | [#216](https://github.com/humemai/tiervec/issues/216) | Sealing the tail beside a running merge, without and with a fold | yes | [`results/216/`](../results/216) |
 | [#227](https://github.com/humemai/tiervec/issues/227) | Heap per tier against `bytesHeld()` | no | [`results/227/`](../results/227) |
 | [#283](https://github.com/humemai/tiervec/issues/283) | `INSERT` merges against `REBUILD`: in-degree, rows lost by self search, and the repair screens S29 and S30 | no | [`results/283/`](../results/283) |
+| [#249](https://github.com/humemai/tiervec/issues/249) | The merges of tiervec against the compactor of JVector under deletes: a count of work, times indicative only | no | [`results/249/`](../results/249) |
+| [#275](https://github.com/humemai/tiervec/issues/275) | Screen S26, the size thresholds `smallLimit`, `tailLimit`, and `tailAgeMs` on a slow writer | no | [`results/275/`](../results/275) |
+| [#280](https://github.com/humemai/tiervec/issues/280) | The Rust port's `scan_below` 0.02 against 0, on the graphs of the Java filter study | yes | [`results/280/`](../results/280) |
+| [#297](https://github.com/humemai/tiervec/issues/297) | Screens S27 (seal-insert) and S28 (seal-fold) for the seal by age; the code is on a research branch, not merged | no | [`results/297/`](../results/297) |
+| [#298](https://github.com/humemai/tiervec/issues/298) | Java's `filterScanBelow` 0.02 against 0 on nearest-row filters, and the walk-first plan in both ports | yes | [`results/298/`](../results/298), [`results/298w/`](../results/298w) |
 | screens | The result files of the GitHub Actions runs that the pages cite | no | [`results/screen/`](../results/screen) |
 
 ## #16, merge by insertion

@@ -4,7 +4,7 @@ This page is the rule for version numbers and the steps of a release. The first 
 
 ## When a release is cut
 
-The next release, `0.2.0`, is cut only when the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 10 million realistic vectors at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. The pass bars are written on the issue before the runs they apply to. This holds for a patch release too: there is no further release before the gates pass. There is no date.
+The next release, `0.2.0`, is cut only when the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 9.5 million realistic vectors (9,533,846 rows) at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. The pass bars are written on the issue before the runs they apply to. This holds for a patch release too: there is no further release before the gates pass. There is no date.
 
 ## Version numbers
 
@@ -25,7 +25,7 @@ The next release, `0.2.0`, is cut only when the release gates of [#321](https://
 
 ## The changelog
 
-[CHANGELOG.md](../CHANGELOG.md) follows the "Keep a Changelog" layout: a section `Unreleased` at the top, then one section per release, newest first. The groups in a section are `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and `Security`.
+[CHANGELOG.md](../CHANGELOG.md) follows the "Keep a Changelog" layout: a section `Unreleased` at the top, then one section per release, newest first. The groups in a section are `Added`, `Changed`, `Removed`, `Fixed` and `Security`.
 
 A pull request that changes the supported surface, the file format, or a documented guarantee adds its line to `Unreleased` in the same pull request. A breaking change says so and says what to change. A change in the file format says which older readers refuse the new files ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#versioning-and-compatibility)).
 

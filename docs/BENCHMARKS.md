@@ -432,7 +432,7 @@ What a host should also know:
 
 ## The release gates
 
-`ScaleGate` runs the gates of the 10 million vector plan ([issue #321](https://github.com/humemai/tiervec/issues/321)): ingest, memory, recall, filtered search, latency, behaviour under writes, restart, and survival of `SIGKILL`. The pass values are in [`results/321/gates.properties`](../results/321/gates.properties), copied from the plan, with the choices that the plan does not make listed apart. One call takes one data set, so a release needs one call at 768 and one at 1,536 dimensions.
+`ScaleGate` runs the gates of the 9.5 million vector plan ([issue #321](https://github.com/humemai/tiervec/issues/321)): ingest, memory, recall, filtered search, latency, behaviour under writes, restart, and survival of `SIGKILL`. The pass values are in [`results/321/gates.properties`](../results/321/gates.properties), copied from the plan, with the choices that the plan does not make listed apart. One call takes one data set, so a release needs one call at 768 and one at 1,536 dimensions.
 
 ```
 javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')

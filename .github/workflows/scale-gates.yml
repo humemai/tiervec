@@ -106,6 +106,22 @@ jobs:
             fi
             grep -q '^LATENCY kind=cold cachedShareBefore=0\.' "$r"
           done
+      # The whole data set is loaded, as at the Caselaw gate (issue #345): no row follows it, so the new vectors of the churn (600) and the writes (500)
+      # are the vectors of the replaced and the deleted rows under new ids.
+      - name: The gates with no row after the loaded ones, at 768 dimensions
+        run: |
+          set -euo pipefail
+          sed 's/^writes\.addsPerSecond=.*/writes.addsPerSecond=50/' target/gates/smoke.properties > target/gates/whole.properties
+          java_=(java -Xmx3g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate)
+          "${java_[@]}" gen --out target/gates/w.fbin --queries target/gates/wq.fbin --rows 12000 --dim 768 --query-rows 200 \
+            --truth target/gates/wgt.ibin --truth-rows 12000
+          code=0
+          timeout 600 "${java_[@]}" gate --data target/gates/w.fbin --queries target/gates/wq.fbin --truth target/gates/wgt.ibin \
+            --n 12000 --dir target/gates/w --memory-budget-gb 3 --gates target/gates/whole.properties --host-label github-runner || code=$?
+          echo "no row after: exit code $code"
+          test "$code" -eq 0
+          grep -q '^SCALEGATE-SUMMARY mode=gate bars=custom .* runs=1 verdict=PASS ' target/gates/w/result.txt
+          grep -q '^INPUT files=1 rows=12000 directIo=true$' target/gates/w/result.txt
       # The check of the index after a kill has to see a lost id, a deleted id that came back, and an id with another vector: the state file of
       # the finished run is changed in one place each time, and the directory is checked against it.
       - name: Control, the check after a kill sees each kind of damage

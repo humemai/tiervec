@@ -73,8 +73,8 @@ public final class ScaleGate {
         Map<String, String> d = new LinkedHashMap<>();
         d.put("data", "");              // the parts of the rows, see InputVectors: files, part@rowsToSkip, separated by commas
         d.put("queries", "");           // the query vectors (InputVectors): the first are measured, the next warm up; empty: those of a prepared set
-        d.put("truth", "");             // published exact answers of the first --n rows, big-ann-benchmarks format; empty: computed here only
-        d.put("n", "0");                // rows to load; the rows after them are the new vectors of the churn and the writes
+        d.put("truth", "");             // published answers of the first --n rows (big-ann-benchmarks: queries x k uint32 ids best first, then float32 scores; k=100, 5,000 queries at 768, 89,812 at 1,536); empty: computed here only
+        d.put("n", "0");                // rows to load; the new vectors of the churn and the writes are the rows after them while they last, then the replaced and deleted rows under new ids
         d.put("metric", "");            // dot (default), cosine, or l2; a single prepared set says its own
         d.put("dir", "");               // an empty or new directory for the results and the index
         d.put("memory-budget-gb", "0"); // HostEnv.memoryBudgetBytes in GiB; required by gate
@@ -452,9 +452,13 @@ public final class ScaleGate {
             writeAdds = (int) Math.round(g("writes.addsPerSecond") * g("writes.seconds"));
             writeDeletes = (int) Math.round(g("writes.deletesPerSecond") * g("writes.seconds"));
             long fresh = (long) replaced + writeAdds;
-            if (n < k || n >= base.rows || base.rows - n < fresh)
-                throw new IllegalArgumentException("--n " + n + " needs " + Math.max(1, fresh) + " more rows after it for the new vectors of the churn and the writes; "
-                        + data + " holds " + base.rows);
+            if (n < k || n > base.rows)
+                throw new IllegalArgumentException("--n " + n + " is " + k + " to the " + base.rows + " rows that " + data + " holds");
+            // the new vectors of the churn and the writes are the rows after the loaded ones while they last, then the vectors of the replaced and
+            // deleted rows under new ids (issue #321: the whole Caselaw set is the gate, so no row follows it)
+            if (fresh > (long) (base.rows - n) + replaced + deleted)
+                throw new IllegalArgumentException("--n " + n + " needs " + fresh + " new vectors for the churn and the writes; " + data + " holds " + (base.rows - n)
+                        + " rows after it and the churn replaces and deletes " + ((long) replaced + deleted));
             if ((long) replaced + deleted + writeDeletes > n)
                 throw new IllegalArgumentException("--n " + n + " is below the " + ((long) replaced + deleted + writeDeletes) + " rows that the churn and the writes replace or delete");
 
@@ -463,6 +467,35 @@ public final class ScaleGate {
             if (t > 0) cfg.putIfAbsent("buildThreads", Integer.toString(t));
             config = TieredIndex.Config.fromMap(cfg);
             threads = t > 0 ? t : config.buildThreads();
+        }
+
+        /** the order in which the churn picks ids: a seeded permutation, the same in every JVM of a run */
+        int[] order() {
+            int[] order = new int[n];
+            for (int i = 0; i < n; i++) order[i] = i;
+            SplittableRandom r = new SplittableRandom(SEED);
+            for (int i = n - 1; i > 0; i--) {
+                int j = r.nextInt(i + 1), x = order[i];
+                order[i] = order[j];
+                order[j] = x;
+            }
+            return order;
+        }
+
+        /** how many different new vectors there are: the rows after the loaded ones, then those of the replaced and the deleted rows */
+        long freshPool() {
+            return (long) (base.rows - n) + replaced + deleted;
+        }
+
+        /**
+         * The row of the {@code j}-th new vector (j at least 0; at freshPool() it starts again): the rows after the loaded ones while they last,
+         * then the row of the replaced or deleted id {@code order[j - rows after]}, whose old vector leaves the index in the churn, so that
+         * a vector comes back under another id.
+         */
+        int freshRow(long j, int[] order) {
+            long after = base.rows - n;
+            j %= freshPool();
+            return j < after ? (int) (n + j) : order[(int) (j - after)];
         }
 
         double g(String key) {
@@ -515,6 +548,23 @@ public final class ScaleGate {
             return Math.abs(h.score() - want) <= 1e-4f * (1 + Math.abs(want));
         }
 
+        /**
+         * Recall of one answer by score: a hit counts when it scores no worse, within the tolerance of {@link #scored}, than the last of the exact
+         * answers. The published answers swap near-tied neighbours between sizes (issue #345), and a vector that comes back under another id ties
+         * with its old row, so a match by id would cost recall that no index can earn. Hits that are not live, not allowed, or scored with another
+         * vector are counted by {@link #wrong}.
+         */
+        double recallByScore(float[] q, Hit[] got, long[] truth, State s, float[] buf) {
+            if (truth.length == 0) return 1;
+            int row = s.rowOf(truth[truth.length - 1]);
+            if (row < 0) return Bench.recall(got, truth);
+            float bar = PacedWrites.score(metric, q, base.get(row, buf));
+            float floor = bar - 1e-4f * (1 + Math.abs(bar));
+            int hits = 0;
+            for (Hit h : got) if (h.score() >= floor) hits++;
+            return Math.min(1.0, (double) hits / truth.length);
+        }
+
         /** hits that are malformed, not live, not allowed, or scored with another vector */
         int wrong(float[] q, Hit[] hits, State s, LongPredicate allow, float[] buf) {
             int bad = Bench.malformed(hits, k) == null ? 0 : 1;
@@ -545,7 +595,7 @@ public final class ScaleGate {
             double recall = 0;
             int wrong = 0;
             for (int q = 0; q < qs.length; q++) {
-                recall += Bench.recall(first[q], truth[q]);
+                recall += recallByScore(qs[q], first[q], truth[q], s, buf);
                 wrong += wrong(qs[q], first[q], s, allow, buf);
             }
             Arrays.sort(lat);
@@ -681,17 +731,11 @@ public final class ScaleGate {
             }
 
             say("PHASE churn");
-            int[] order = new int[n];
-            for (int i = 0; i < n; i++) order[i] = i;
-            SplittableRandom r = new SplittableRandom(SEED);
-            for (int i = n - 1; i > 0; i--) {
-                int j = r.nextInt(i + 1), x = order[i];
-                order[i] = order[j];
-                order[j] = x;
-            }
+            int[] order = order();
             for (int i = 0; i < replaced; i++) {
-                t.add(order[i], base.get(n + i, buf));
-                s.put(order[i], n + i);
+                int row = freshRow(i, order);
+                t.add(order[i], base.get(row, buf));
+                s.put(order[i], row);
             }
             for (int i = replaced; i < replaced + deleted; i++) {
                 if (!t.delete(order[i])) throw new IllegalStateException("delete of the live id " + order[i] + " said it was not there");
@@ -748,11 +792,12 @@ public final class ScaleGate {
                 float[] buf = new float[dim];
                 for (int i = 0; i < writeAdds; i++) {
                     PacedWrites.parkUntil(t0 + (long) (i / addRate * 1e9));
-                    base.get(n + replaced + i, buf);
+                    int row = freshRow((long) replaced + i, order);
+                    base.get(row, buf);
                     long a = System.nanoTime();
                     t.add(n + i, buf);
                     maxAddNs[0] = Math.max(maxAddNs[0], System.nanoTime() - a);
-                    s.put(n + i, n + replaced + i);
+                    s.put(n + i, row);
                 }
                 done[0] = System.nanoTime() - t0;
             }, "gate-adder");
@@ -875,12 +920,13 @@ public final class ScaleGate {
             long attempt = Long.parseLong(o.get("attempt"));
             SplittableRandom r = new SplittableRandom(SEED + 1000 * attempt);
             float[] buf = new float[dim];
-            int batch = (int) g("crash.batchRows"), changes = (int) g("crash.changeRows"), fresh = base.rows - n;
+            int batch = (int) g("crash.batchRows"), changes = (int) g("crash.changeRows");
+            int[] order = order();
             // a writer that nobody kills stops by itself, after the longest wait of the driver and an hour
             long end = System.nanoTime() + ((long) g("crash.phaseWaitSeconds") + 3600) * 1_000_000_000L;
             for (long cycle = 1; System.nanoTime() < end && !System.out.checkError(); cycle++) {
                 for (int i = 0; i < batch; i++) {
-                    int id = s.ids, row = n + id % fresh;
+                    int id = s.ids, row = freshRow(id, order);
                     t.add(id, base.get(row, buf));
                     s.put(id, row);
                 }
@@ -891,7 +937,7 @@ public final class ScaleGate {
                         if (!t.delete(id)) throw new IllegalStateException("delete of the live id " + id + " said it was not there");
                         s.row[id] = -1;
                     } else {
-                        int row = n + r.nextInt(fresh);
+                        int row = freshRow(r.nextLong(freshPool()), order);
                         t.add(id, base.get(row, buf));
                         s.put(id, row);
                     }

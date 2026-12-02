@@ -444,8 +444,8 @@ java -Xmx48g --add-modules jdk.incubator.vector -cp target/bench/classes ai.hume
 |---|---|
 | `--data` | The rows, from one or more parts separated by commas; `part@r` skips the first `r` rows of a part. A part is a `.fbin` file (or a downloaded prefix of one), a multi-vector file of the Caselaw set (every vector is a row), or the directory of a [prepared set](#real-data) |
 | `--queries` | The query vectors, in the same formats. The first `queries` of them are measured and the next ones warm up before a latency series. Not needed when `--data` is one prepared set |
-| `--n` | The rows that are loaded. The rows after them are the new vectors of the churn and the writes: 5% of `--n` plus 360,000 with the posted values |
-| `--truth` | Published exact answers of the first `--n` rows (big-ann-benchmarks format). The run computes its own too and stops when the two disagree. Without it the computed answers are used |
+| `--n` | The rows that are loaded. The new vectors of the churn and the writes (5% of `--n` plus 360,000 with the posted values) are the rows after them while those last, then the vectors of the replaced and the deleted rows under new ids. So `--n` may be every row of the data: the whole Caselaw set is a gate |
+| `--truth` | Published answers of the first `--n` rows (big-ann-benchmarks format: queries x `k` ids as `uint32`, best first, then as many `float32` scores; 5,000 queries at 768 dimensions, 89,812 at 1,536, `k` 100). The run computes its own too and stops when the two disagree. Without it the computed answers are used |
 | `--metric` | `dot` (default), `cosine`, or `l2` |
 | `--memory-budget-gb` | The memory budget that the host gives the library (GiB) |
 | `--threads` | Threads of the host's executor and `buildThreads`; without it the library's default |
@@ -471,7 +471,7 @@ What the program does not measure:
 - The page cache after `open`: what `open` read, and pages that a mapping still holds, may stay cached in the cold-cache series. Its line states the share before it.
 - The exact answers of a filter are those of a hash of the id (as in `Bench`), uniform and independent of the vector. A filter that goes with the vectors is not measured.
 
-The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
+Recall counts a hit when its score is no worse than the score of the last exact answer (within `1e-4 * (1 + abs(score))`, the tolerance of the check of the scores), not when its id is in the list: the published 768 answers swap near-tied neighbours between sizes, and a vector that comes back under another id ties with its old row. The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions (and once at 768 with no row after the loaded ones) with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
 
 ## The CI smoke
 

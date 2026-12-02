@@ -14,7 +14,7 @@ There is no further release until the gates of [#321](https://github.com/humemai
 | Beyond 10 million | A database host can have larger collections, but more than 10 million is not a goal of this release. The segment cap and the file format should not rule it out |
 | A DiskANN-style build | A fallback only: it is looked at again if search over capped segments misses the latency gate at 3 or 10 million vectors |
 
-The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. The bars for the thousands of small memories are on [#331](https://github.com/humemai/tiervec/issues/331): 10,000 collections of 20 to 20,000 rows on one machine. They are proposals until confirmed there, and none has been run as a gate. Earlier measurements already miss two of them: the memory of an idle collection under 1,000 rows, and the time to unload a changed one.
+The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. The bars for the thousands of small memories are on [#331](https://github.com/humemai/tiervec/issues/331): 10,000 collections of 20 to 20,000 rows on one machine. They are confirmed (2026-12-02), and none has been run as a gate. Earlier measurements already miss two of them: the memory of an idle collection under 1,000 rows, and the time to unload a changed one.
 
 ### What the release needs
 
@@ -23,7 +23,7 @@ The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written fo
 | [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 9.5 million |
 | [#329](https://github.com/humemai/tiervec/issues/329) | One program that prints every gate of the plan, so a run reports all of them in one table |
 | [#338](https://github.com/humemai/tiervec/issues/338) | One data manifest for the gates: a seeded random subset, nested sizes, and exact answers, shared with MMDBBench |
-| [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: proposed bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
+| [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
 | [#326](https://github.com/humemai/tiervec/issues/326) | A search over mapped vectors reads fewer rows from disk |
 | [#164](https://github.com/humemai/tiervec/issues/164) | The measurement of SQ8 codes in memory with mapped fp32 vectors, the route at 1,536 dimensions, and the decision on 1-bit codes, which come afterwards and only if timing shows they are worth it |
 | [#4](https://github.com/humemai/tiervec/issues/4) | The default merge policy, which sets how many segments a search walks |
@@ -93,20 +93,19 @@ The lists below follow the labels `now`, `next`, and `later` of the open issues,
 
 Being worked on now: an open pull request or a run in progress.
 
-Nothing at the moment.
+- [#4](https://github.com/humemai/tiervec/issues/4): Choose the default merge policy: one large segment plus a small recent one (milestone: 0.2.0 release gates)
 
 ## Next
 
 After the Now items.
 
-- [#4](https://github.com/humemai/tiervec/issues/4): Choose the default merge policy: one large segment plus a small recent one (milestone: 0.2.0 release gates)
 - [#60](https://github.com/humemai/tiervec/issues/60): Scale target: one shared agent memory for a team (1M to 10M vectors, many concurrent writers and readers, crash safe) (milestone: 0.2.0 release gates)
 - [#164](https://github.com/humemai/tiervec/issues/164): Memory per vector: SQ8 codes on the heap with mapped fp32 vectors, then a decision on 1-bit codes with rerank (milestone: 0.2.0 release gates)
 - [#226](https://github.com/humemai/tiervec/issues/226): Unloading an idle tier takes about 26 ms, and an unchanged checkpoint costs as much (milestone: 0.2.0 release gates)
 - [#321](https://github.com/humemai/tiervec/issues/321): Release gate: 9.5 million real vectors at 768 and at 1,536 dimensions must work on default settings (milestone: 0.2.0 release gates)
 - [#326](https://github.com/humemai/tiervec/issues/326): Mapped vectors: a search and a filtered scan read far more fp32 rows from disk than they need (milestone: 0.2.0 release gates)
-- [#329](https://github.com/humemai/tiervec/issues/329): Release gates: one program that prints every gate of the 10 million vector plan (milestone: 0.2.0 release gates)
-- [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (proposed bars) (milestone: 0.2.0 release gates)
+- [#329](https://github.com/humemai/tiervec/issues/329): Release gates: one program that prints every gate of the 9.5 million vector plan, at 768 and 1,536 dimensions (milestone: 0.2.0 release gates)
+- [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (milestone: 0.2.0 release gates)
 - [#338](https://github.com/humemai/tiervec/issues/338): One data manifest for the gates: seeded random subset, nested sizes, exact answers, shared with MMDBBench (milestone: 0.2.0 release gates)
 
 ## Later
@@ -114,18 +113,18 @@ After the Now items.
 Tracked, not scheduled.
 
 - [#19](https://github.com/humemai/tiervec/issues/19): Later: work that waits until the host contract holds (milestone: after 0.2.0)
-- [#67](https://github.com/humemai/tiervec/issues/67): Evidence page: how the tiervec measurements are published (milestone: paper evidence)
+- [#67](https://github.com/humemai/tiervec/issues/67): Evidence page: how the tiervec measurements are published (milestone: paper)
 - [#69](https://github.com/humemai/tiervec/issues/69): JOSS submission: a short software paper, not before 2027-05-08 (milestone: JOSS submission (not before 2027-05-08))
 - [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract (milestone: after 0.2.0)
 - [#72](https://github.com/humemai/tiervec/issues/72): Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image (milestone: after 0.2.0)
 - [#73](https://github.com/humemai/tiervec/issues/73): Binary quantization: recall at 1M and the re-rank policy (milestone: after 0.2.0)
 - [#74](https://github.com/humemai/tiervec/issues/74): Product quantization: scope and a decision (milestone: after 0.2.0)
-- [#76](https://github.com/humemai/tiervec/issues/76): ARM: measure the JVM kernels and the native image on real arm64 hardware (milestone: paper)
+- [#76](https://github.com/humemai/tiervec/issues/76): ARM: measure the JVM kernels and the native image on real arm64 hardware (milestone: after 0.2.0)
 - [#78](https://github.com/humemai/tiervec/issues/78): ArcadeDB integration: plan, scope and what ArcadeDB has to provide (milestone: integration and upkeep)
 - [#79](https://github.com/humemai/tiervec/issues/79): Systems paper: outline, claims and the evidence list (milestone: paper)
 - [#97](https://github.com/humemai/tiervec/issues/97): Rotate the Central user token before 2027-11 (milestone: integration and upkeep)
 - [#117](https://github.com/humemai/tiervec/issues/117): Re-run the native INT8 against FP32 comparison on the merge of jvector 709 and on the first release that has it (milestone: after 0.2.0)
-- [#121](https://github.com/humemai/tiervec/issues/121): Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M (milestone: paper evidence)
+- [#121](https://github.com/humemai/tiervec/issues/121): Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M (milestone: paper)
 - [#159](https://github.com/humemai/tiervec/issues/159): Benchmark: replay an agent-memory runbook and score recall, freshness, latency, write cost, memory, and restart under churn (milestone: after 0.2.0)
 - [#161](https://github.com/humemai/tiervec/issues/161): Graphs that live through deletes: measure alpha and repair low-degree nodes before graph reuse becomes a default (milestone: after 0.2.0)
 - [#162](https://github.com/humemai/tiervec/issues/162): Filtered search: try a filter-aware walk before falling back to a scan (milestone: after 0.2.0)
@@ -139,7 +138,7 @@ Tracked, not scheduled.
 
 ## Milestones
 
-`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper evidence`, `paper`, `JOSS submission`, and `integration and upkeep` keep their themes, and their open issues are parked too ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)), and the Central token, which expires around 2027-11 ([#97](https://github.com/humemai/tiervec/issues/97)).
+`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper`, `JOSS submission`, and `integration and upkeep` keep their themes, and their open issues are parked too ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)), and the Central token, which expires around 2027-11 ([#97](https://github.com/humemai/tiervec/issues/97)).
 
 ## How to read measurements
 

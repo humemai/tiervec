@@ -4,7 +4,7 @@ A tiered vector index for agent-memory databases on the JVM.
 
 **Status: experimental.** The API is not stable, the first release is `0.1.0`, and nothing is wired into a database engine yet. No absolute speed is claimed: the published measurements are recall results, counting screens, and timed comparisons of two arms (two versions of the code, or two settings) on one machine, which give ratios between them ([docs/EVIDENCE.md](docs/EVIDENCE.md)). [What is proven](#what-is-proven) says what the repository shows today, and [docs/STATUS.md](docs/STATUS.md) has the detail.
 
-**Next release.** There is no further release until tiervec passes the release gates of [#321](https://github.com/humemai/tiervec/issues/321): 10 million realistic vectors at 768 and at 1,536 dimensions, with both one large shared (team) memory and thousands of small memories supported, on default settings. It does not pass them today, and nothing is measured at that size. The plan and the pass bars are on the issue, and [docs/ROADMAP.md](docs/ROADMAP.md#the-next-release) lists the work. There is no date.
+**Next release.** There is no further release until tiervec passes the release gates of [#321](https://github.com/humemai/tiervec/issues/321): 9.5 million realistic vectors (9,533,846 rows) at 768 and at 1,536 dimensions, with both one large shared (team) memory and thousands of small memories supported, on default settings. It does not pass them today, and nothing is measured at that size. The plan and the pass bars are on the issue, and [docs/ROADMAP.md](docs/ROADMAP.md#the-next-release) lists the work. There is no date.
 
 ## What it is
 

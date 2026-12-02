@@ -2,7 +2,7 @@
 
 Experimental. The sources come from the first experiment and were imported unchanged except for the test wrappers and the small edits listed under "Import notes". Measurements of the experiment live in a private harness and are not published yet. The harness for new measurements of the tier is in the repository ([BENCHMARKS.md](BENCHMARKS.md)). The studies run for this repository keep their rules and result files under `results/`, listed with what they do not claim in [EVIDENCE.md](EVIDENCE.md), and the screens are in [SCREEN-IDEAS.md](SCREEN-IDEAS.md), failed ideas included. The timed studies compare two arms (two versions of the code, or two settings) on one machine and give ratios between them, not absolute speeds.
 
-**Next release.** `0.1.1` is the newest release. There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 10 million realistic vectors at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. They do not pass today ([what does not exist yet](#what-does-not-exist-yet)), and the work is listed in [ROADMAP.md](ROADMAP.md#the-next-release).
+**Next release.** `0.1.1` is the newest release. There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 9.5 million realistic vectors (9,533,846 rows) at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. They do not pass today ([what does not exist yet](#what-does-not-exist-yet)), and the work is listed in [ROADMAP.md](ROADMAP.md#the-next-release).
 
 ## What exists
 

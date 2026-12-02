@@ -11,8 +11,8 @@ There is no further release until the gates of [#321](https://github.com/humemai
 | Size | 9.5 million realistic vectors (9,533,846 rows, the size of Caselaw), at 768 and at 1,536 dimensions |
 | Both shapes of memory | One large memory that a team shares, and thousands of small memories on one machine |
 | Default settings | A user chooses no algorithm, tier layout, or quantization for a number of vectors. The library picks segment size, storage, and codes from the number of vectors, the dimension, and the memory budget that the host gives it. Overrides are optional, and the gates run on the defaults |
-| Beyond 10 million | A database host can have larger collections, but more than 10 million is not a goal of this release. The segment cap and the file format should not rule it out |
-| A DiskANN-style build | A fallback only: it is looked at again if search over capped segments misses the latency gate at 3 or 10 million vectors |
+| Beyond 9.5 million | A database host can have larger collections, but more than 9.5 million is not a goal of this release. The segment cap and the file format should not rule it out |
+| A DiskANN-style build | A fallback only: it is looked at again if search over capped segments misses the latency gate at 3 or 9.5 million vectors |
 
 The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. The bars for the thousands of small memories are on [#331](https://github.com/humemai/tiervec/issues/331): 10,000 collections of 20 to 20,000 rows on one machine. They are confirmed (2026-12-02), and none has been run as a gate. Earlier measurements already miss two of them: the memory of an idle collection under 1,000 rows, and the time to unload a changed one.
 
@@ -50,19 +50,19 @@ These issues are open and wait. Each has a condition under which it is taken up 
 
 | Issue | Subject | When to revisit |
 |---|---|---|
-| [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 or 10 million vectors, or when collections beyond 10 million become a goal. Revisit the other items when the 0.2.0 gates pass. |
+| [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 or 9.5 million vectors, or when collections beyond 9.5 million become a goal. Revisit the other items when the 0.2.0 gates pass. |
 | [#67](https://github.com/humemai/tiervec/issues/67) | Evidence page: how the tiervec measurements are published | Revisit when the results of the release gates are published. |
 | [#69](https://github.com/humemai/tiervec/issues/69) | JOSS submission: a short software paper, not before 2027-05-08 | Revisit from 2027-05-08, the earliest date for the submission. |
 | [#71](https://github.com/humemai/tiervec/issues/71) | Rust implementation: pilot, scope and a shared file format as the contract | Revisit when the 0.2.0 gates pass, or earlier if a host commits to the Rust build. |
 | [#72](https://github.com/humemai/tiervec/issues/72) | Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image | Revisit when the 1,536-dimension route (#164) needs a figure that the gate runs do not give, such as SQ8 in the native image. |
 | [#73](https://github.com/humemai/tiervec/issues/73) | Binary quantization: recall at 1M and the re-rank policy | Revisit when the 1-bit codes of #164 are timed. |
-| [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Revisit if SQ8 codes miss the memory gate at 10 million vectors, or when collections beyond 10 million become a goal. |
+| [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Revisit if SQ8 codes miss the memory gate at 9.5 million vectors, or when collections beyond 9.5 million become a goal. |
 | [#76](https://github.com/humemai/tiervec/issues/76) | ARM: measure the JVM kernels and the native image on real arm64 hardware | Revisit when dedicated arm64 hardware is available for timed runs. |
 | [#78](https://github.com/humemai/tiervec/issues/78) | ArcadeDB integration: plan, scope and what ArcadeDB has to provide | Revisit when the 0.2.0 gates pass. |
 | [#79](https://github.com/humemai/tiervec/issues/79) | Systems paper: outline, claims and the evidence list | Revisit when the results of the release gates are in. |
 | [#97](https://github.com/humemai/tiervec/issues/97) | Rotate the Central user token before 2027-11 | Revisit before the token expires, around 2027-11. |
 | [#117](https://github.com/humemai/tiervec/issues/117) | Re-run the native INT8 against FP32 comparison on the merge of jvector 709 and on the first release that has it | Revisit when the 0.2.0 gates pass, or earlier if native INT8 is considered for the graph tier. |
-| [#121](https://github.com/humemai/tiervec/issues/121) | Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M | Revisit when the 0.2.0 gates pass. Its 10 million cell can then use the data of the gates. |
+| [#121](https://github.com/humemai/tiervec/issues/121) | Head-to-head: tiervec graph tier against jvector (FP32 and INT8) at 100k, 1M and 10M | Revisit when the 0.2.0 gates pass. Its largest cell can then use the 9.5 million rows of the gates. |
 | [#159](https://github.com/humemai/tiervec/issues/159) | Benchmark: replay an agent-memory runbook and score recall, freshness, latency, write cost, memory, and restart under churn | Revisit when the 0.2.0 gates pass, for the comparison with other designs under churn. |
 | [#161](https://github.com/humemai/tiervec/issues/161) | Graphs that live through deletes: measure alpha and repair low-degree nodes before graph reuse becomes a default | Revisit when a release gate needs `INSERT` merges, or when the 0.2.0 gates pass. |
 | [#162](https://github.com/humemai/tiervec/issues/162) | Filtered search: try a filter-aware walk before falling back to a scan | Revisit when the filtered-search gate misses at 1 or 3 million vectors. |

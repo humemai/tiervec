@@ -247,7 +247,7 @@ These are the platforms that CI runs. "N or N+1" means that the directory opens 
 | Tested by many seeds and random process kills (slow: `TierHaltLongTest`, `TierKillLongTest`) | slow runs | no | no | slow runs |
 | Flush order tested on a simulated file system (`SimulatedFsCrashTest`) | every change | every change | every change | no, there is no directory flush to order |
 
-"Every change" is the fast tests of a pull request. "Slow runs" is a push to `main` that changes the library or its tests, the daily run, and a pull request with the label `ci:slow`. None of these tests cuts the power. With the default heap reader no file is mapped while a merge replaces it; what the mapped reader changes, on Windows above all, is in [Mapped vectors](#mapped-vectors).
+"Every change" is the fast tests of a pull request. "Slow runs" is a push to `main` that changes the library or its tests, the daily run, and a pull request with the label `ci:slow`. None of these tests cuts the power. With the heap reader (`HEAP`, and `AUTO` while the vectors fit in the memory budget) no file is mapped while a merge replaces it; what the mapped reader changes, on Windows above all, is in [Mapped vectors](#mapped-vectors).
 
 ### What a crash leaves behind
 
@@ -331,7 +331,7 @@ A `MAPPED` tier has a directory once an `open` has returned it, or after its fir
 - **A publish that fails** after the manifest step has begun may have left a manifest that names the file. The tier then neither deletes it nor names it again: the next `checkpoint` writes that segment from its vectors, and its cleanup removes the old file.
 - **A write that fails** (a full disk) fails the build. Nothing changes, and a background build is tried again later; the segment is not kept on the heap instead.
 - **Rebuild.** `rebuildFrom` reads one segment of records, reserves their versions, builds and writes the segment, and drops the vectors before it reads on; it keeps ids and graphs. An id that comes again in a later segment hides the earlier row, which stays in its file until a merge.
-- **Moving a heap segment** into the mapped layout without a reopen is not done ([#325](https://github.com/humemai/tiervec/issues/325)).
+- **Moving a heap segment** into the mapped layout needs no reopen: under `AUTO` the maintenance writes a compact segment file for one segment at a time ([DESIGN.md](DESIGN.md#memory-budget-and-layout), [#325](https://github.com/humemai/tiervec/issues/325)).
 
 `MappedBuildTest` covers each of these with segment limits of a few hundred rows, and `MappedBuildHaltTest` halts a child process after a write, after a mapping, after a swap, before a checkpoint, and inside one. Neither runs on Windows. The memory of a build in this layout is not measured.
 

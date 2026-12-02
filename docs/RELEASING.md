@@ -4,7 +4,7 @@ This page is the rule for version numbers and the steps of a release. The first 
 
 ## When a release is cut
 
-The next release, `0.2.0`, is cut only when the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: 9.5 million realistic vectors (9,533,846 rows) at 768 and at 1,536 dimensions, one large shared memory and thousands of small ones, on default settings. The pass bars are written on the issue before the runs they apply to. This holds for a patch release too: there is no further release before the gates pass. There is no date.
+The next release, `0.2.0`, is cut only when the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass: the published large sizes of two real data sets (10,000,000 rows of Cohere Wikipedia at 768 dimensions, all 7,414,023 vectors of the Caselaw single-vector set at 1,536 dimensions), one large shared memory and thousands of small ones, on default settings. The pass bars are written on the issue before the runs they apply to. This holds for a patch release too: there is no further release before the gates pass. There is no date.
 
 ## Version numbers
 

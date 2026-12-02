@@ -4,11 +4,11 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 ## The next release
 
-There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. The next one is `0.2.0`. The pass bars are written on the issue before the runs they apply to, and the issue holds the plan and the order of the steps. Today the gates do not pass, and nothing is measured at 10 million vectors.
+There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. The next one is `0.2.0`. The pass bars are written on the issue before the runs they apply to, and the issue holds the plan and the order of the steps. Today the gates do not pass, and nothing is measured at 9.5 million vectors.
 
 | Requirement | What it means |
 |---|---|
-| Size | 10 million realistic vectors, at 768 and at 1,536 dimensions |
+| Size | 9.5 million realistic vectors (9,533,846 rows, the size of Caselaw), at 768 and at 1,536 dimensions |
 | Both shapes of memory | One large memory that a team shares, and thousands of small memories on one machine |
 | Default settings | A user chooses no algorithm, tier layout, or quantization for a number of vectors. The library picks segment size, storage, and codes from the number of vectors, the dimension, and the memory budget that the host gives it. Overrides are optional, and the gates run on the defaults |
 | Beyond 10 million | A database host can have larger collections, but more than 10 million is not a goal of this release. The segment cap and the file format should not rule it out |
@@ -20,7 +20,9 @@ The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written fo
 
 | Issue | Part in the release |
 |---|---|
-| [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 10 million |
+| [#321](https://github.com/humemai/tiervec/issues/321) | The gates themselves: the pass bars, written before the runs, and the steps from 1 million to 9.5 million |
+| [#329](https://github.com/humemai/tiervec/issues/329) | One program that prints every gate of the plan, so a run reports all of them in one table |
+| [#338](https://github.com/humemai/tiervec/issues/338) | One data manifest for the gates: a seeded random subset, nested sizes, and exact answers, shared with MMDBBench |
 | [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: proposed bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
 | [#326](https://github.com/humemai/tiervec/issues/326) | A search over mapped vectors reads fewer rows from disk |
 | [#164](https://github.com/humemai/tiervec/issues/164) | The measurement of SQ8 codes in memory with mapped fp32 vectors, the route at 1,536 dimensions, and the decision on 1-bit codes, which come afterwards and only if timing shows they are worth it |
@@ -101,9 +103,11 @@ After the Now items.
 - [#60](https://github.com/humemai/tiervec/issues/60): Scale target: one shared agent memory for a team (1M to 10M vectors, many concurrent writers and readers, crash safe) (milestone: 0.2.0 release gates)
 - [#164](https://github.com/humemai/tiervec/issues/164): Memory per vector: SQ8 codes on the heap with mapped fp32 vectors, then a decision on 1-bit codes with rerank (milestone: 0.2.0 release gates)
 - [#226](https://github.com/humemai/tiervec/issues/226): Unloading an idle tier takes about 26 ms, and an unchanged checkpoint costs as much (milestone: 0.2.0 release gates)
-- [#321](https://github.com/humemai/tiervec/issues/321): Release gate: 10 million real vectors at 768 and 1,536 dimensions must work on default settings (milestone: 0.2.0 release gates)
+- [#321](https://github.com/humemai/tiervec/issues/321): Release gate: 9.5 million real vectors at 768 and at 1,536 dimensions must work on default settings (milestone: 0.2.0 release gates)
 - [#326](https://github.com/humemai/tiervec/issues/326): Mapped vectors: a search and a filtered scan read far more fp32 rows from disk than they need (milestone: 0.2.0 release gates)
+- [#329](https://github.com/humemai/tiervec/issues/329): Release gates: one program that prints every gate of the 10 million vector plan (milestone: 0.2.0 release gates)
 - [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (proposed bars) (milestone: 0.2.0 release gates)
+- [#338](https://github.com/humemai/tiervec/issues/338): One data manifest for the gates: seeded random subset, nested sizes, exact answers, shared with MMDBBench (milestone: 0.2.0 release gates)
 
 ## Later
 

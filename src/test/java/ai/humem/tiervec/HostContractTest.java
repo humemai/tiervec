@@ -51,7 +51,7 @@ class HostContractTest {
 
     /** a configuration in which every component differs from the default */
     private static TieredIndex.Config unusual() {
-        return new TieredIndex.Config(123, -1L, 7, 3, 5, 1.5, -1, 6, Quant.SQ8, new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L), 17, true, 0.125,
+        return new TieredIndex.Config(123, -1L, 7, 3, 5, 1.5, -1, 6, Quant.SQ8, new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L), 17, false, 0.125,
                 TieredIndex.MergeMode.INSERT, TieredIndex.VectorStorage.MAPPED, 4096);
     }
 

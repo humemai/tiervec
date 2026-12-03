@@ -14,7 +14,7 @@ class TaskLogTest {
 
     @Test
     void theLogGrowsWithTheTasksUpToItsCapAndItsBytesAreCounted() {
-        TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(1_000_000, 0).withMaxSegments(10_000);
+        TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(1_000_000, 0).withMaxSegments(10_000).withMergeTriggerRatio(0.0); // the ratio trigger of the default would merge the one-row segments
         try (TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg)) {
             assertEquals(0, t.stats().taskKinds().length);
             long empty = t.bytesHeld();

@@ -133,7 +133,7 @@ import java.util.stream.LongStream;
  * only by the dead rule, the fold, or {@link #mergeNow}. A segment above the limit (built when more memory was free, or read by
  * {@code open}) stays as it is until it has hidden rows and the dead rule or {@link #mergeNow} takes it.
  *
- * <p>Size-ratio trigger ({@code mergeTriggerRatio} X, default 0 = off: merges are then picked by the count rule alone). The segment with the most live rows is the BIG one. When the live rows of all the other
+ * <p>Size-ratio trigger ({@code mergeTriggerRatio} X, default 0.10; 0 = off: merges are then picked by the count rule alone). The segment with the most live rows is the BIG one. When the live rows of all the other
  * segments together exceed X times the live rows of the big one, ALL segments are merged into one (the small ones go into the big one). Otherwise, when the count exceeds {@code maxSegments} and
  * maxSegments is at least 2, the count rule picks among the SMALL segments only (the big one is never a candidate), so the small segments merge among themselves and the big one is rewritten only by the
  * ratio rule; with maxSegments 1 the count rule includes the big one (a merge at every seal). With a large maxSegments the small segments pile up until the ratio fires. A merge into the big segment
@@ -267,13 +267,13 @@ public final class TieredIndex implements VecIndex {
     /**
      * Parameters. tailLimit: seal when the active tail has this many vectors (default 2000). tailAgeMs: also seal when the oldest tail
      * vector is older than this (0 = never by age). smallLimit: below this many live vectors never build a graph (default 1000).
-     * maxSegments: merge when exceeded (default 8). mergeFan: smallest segments merged at once (default 4). deadFraction: compact a
+     * maxSegments: merge when exceeded (default 2). mergeFan: smallest segments merged at once (default 2). deadFraction: compact a
      * segment when this share of it is hidden (default 0.3). mergeRatePerSec: merge builder insert rate cap, 0 = unlimited.
      * hardTailFactor: back pressure threshold. tailQuant: NONE (exact fp32) or SQ8. graph: segment graph parameters (efSearch is the
-     * search beam). buildThreads: threads of one seal or merge build. splitBeam (default false = the
+     * search beam). buildThreads: threads of one seal or merge build. splitBeam (default true; false = the
      * full beam in every segment): when true and more than one segment is searched, segment s gets the beam max(k, ceil(ef * rows(s) / rows of
      * all searched segments)) instead of ef. tailQuant is the tail kernel: NONE scans fp32, SQ8 scans int8 codes (FlatIndex default kernel
-     * F8X4) and reranks the best 5 * k candidates in fp32. mergeTriggerRatio (default 0 = off): the size-ratio merge trigger. When it is above 0 and
+     * F8X4) and reranks the best 5 * k candidates in fp32. mergeTriggerRatio (default 0.10; 0 = off): the size-ratio merge trigger. When it is above 0 and
      * the live rows of all segments except the largest exceed mergeTriggerRatio times the live rows of the largest, the worker merges ALL segments into one (the small ones go into the big one); otherwise
      * the count rule (maxSegments, mergeFan) applies to the small segments only (the largest is not a candidate) when maxSegments is at least 2, and to all segments when it is 1 (merge at every seal).
      * mergeMode (default REBUILD): how a merge that takes the largest segment builds its result; INSERT does about half the merge work
@@ -331,8 +331,8 @@ public final class TieredIndex implements VecIndex {
          * and the segment size ({@code maxSegmentRows} 0) from the memory budget.
          */
         public static Config defaults() {
-            return new Config(2000, 60_000L, 1000, 8, 4, 0.3, 50_000, 4, Quant.NONE, GraphIndex.Params.defaults(),
-                    Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)), false, 0.0, MergeMode.REBUILD, VectorStorage.AUTO);
+            return new Config(2000, 60_000L, 1000, 2, 2, 0.3, 50_000, 4, Quant.NONE, GraphIndex.Params.defaults(),
+                    Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)), true, 0.10, MergeMode.REBUILD, VectorStorage.AUTO);
         }
 
         public Config withTail(int tailLimit, int smallLimit) {

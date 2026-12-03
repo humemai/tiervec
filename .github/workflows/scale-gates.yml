@@ -117,10 +117,10 @@ jobs:
             --truth target/gates/wgt.ibin --truth-rows 12000
           code=0
           timeout 600 "${java_[@]}" gate --data target/gates/w.fbin --queries target/gates/wq.fbin --truth target/gates/wgt.ibin \
-            --n 12000 --dir target/gates/w --memory-budget-gb 3 --gates target/gates/whole.properties --host-label github-runner || code=$?
+            --n 12000 --dir target/gates/w --memory-budget-gb 3 --gates target/gates/whole.properties --host-label github-runner --only-run 1 || code=$?
           echo "no row after: exit code $code"
           test "$code" -eq 0
-          grep -q '^SCALEGATE-SUMMARY mode=gate bars=custom .* runs=1 verdict=PASS ' target/gates/w/result.txt
+          grep -q '^SCALEGATE-SUMMARY mode=gate bars=custom .* of=1 first=1 runs=1 verdict=PASS ' target/gates/w/result.txt
           grep -q '^INPUT files=1 rows=12000 directIo=true$' target/gates/w/result.txt
       # The check of the index after a kill has to see a lost id, a deleted id that came back, and an id with another vector: the state file of
       # the finished run is changed in one place each time, and the directory is checked against it.
@@ -167,6 +167,8 @@ jobs:
           refused -cp target/bench/classes ai.humem.tiervec.ScaleGate gate --data target/gates/d768.fbin --queries target/gates/q768.fbin --n 12000 \
             --gates target/gates/smoke.properties --dir target/gates/refused
           grep -q 'needs --memory-budget-gb' target/gates/refused.log
+          refused "${main[@]}" --only-run 2
+          grep -q 'is not one of the 1 runs' target/gates/refused.log
           test ! -e target/gates/refused
       # A study with overrides (mapped vectors after the reopen), on the same vectors as a file of the Caselaw layout followed by the rows of the
       # fbin file after the first 3,000. A recall bar above 1 cannot be met, so the run must fail on recall and say so.

@@ -18,7 +18,7 @@ These studies keep their files in the repository too. Their tables are in their 
 
 | Study | What the folder holds | Timed | Result files |
 |---|---|---|---|
-| [#4](https://github.com/humemai/tiervec/issues/4) | The merge policy under a paced write stream | yes | [`results/4/`](../results/4) |
+| [#4](https://github.com/humemai/tiervec/issues/4) | The merge policy under a paced write stream | yes | [`results/4/`](../results/4), [`results/4/confirm/`](../results/4/confirm) |
 | [#12](https://github.com/humemai/tiervec/issues/12) | The filter range study | partly: the timed runs, not the screen S19 | [`results/12/`](../results/12) |
 | [#13](https://github.com/humemai/tiervec/issues/13) | The build peak against the estimate | no | [`results/13/`](../results/13) |
 | [#161](https://github.com/humemai/tiervec/issues/161) | Screens S18, S22, and S23 over the long churn, and the trace of the rows that lose every way in | no | [`results/161/`](../results/161) |

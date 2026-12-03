@@ -90,6 +90,7 @@ public final class ScaleGate {
         d.put("mode", "gate");          // the children: gate or study
         d.put("run-dir", "");           // the children
         d.put("attempt", "0");          // writer
+        d.put("only-run", "0");         // gate, study: 0 runs every run of the gates file; N runs the Nth alone (a claim per run), see docs/BENCHMARKS.md
         d.put("in-flight", "false");    // verify: a checkpoint had begun and not returned when the writer was killed
         return d;
     }
@@ -1048,13 +1049,15 @@ public final class ScaleGate {
         int drive() throws Exception {
             if (s.o.get("dir").isEmpty()) throw new IllegalArgumentException("--dir is required");
             Path dir = Path.of(s.o.get("dir"));
+            int runs = (int) s.g("runs"), only = Integer.parseInt(s.o.get("only-run"));
+            if (only < 0 || only > runs) throw new IllegalArgumentException("--only-run " + only + " is not one of the " + runs + " runs of the gates file (0 runs all of them)");
+            int first = only == 0 ? 1 : only, last = only == 0 ? runs : only;
             Files.createDirectories(dir);
             try (Stream<Path> list = Files.list(dir)) {
                 if (list.findAny().isPresent()) throw new IllegalArgumentException("--dir " + dir + " is not empty");
             }
             long t0 = System.nanoTime();
             String mode = s.o.get("mode"), bars = s.o.get("gates").isEmpty() ? "posted" : "custom";
-            int runs = (int) s.g("runs");
             out = new Bench.Out(dir.resolve("result.txt").toString());
             out.line("SCALEGATE-RESULT format=1 harness=ai.humem.tiervec.ScaleGate mode=" + mode + " bars=" + bars);
             MergeGenerations.machine(out, s.o, s.real);
@@ -1063,7 +1066,7 @@ public final class ScaleGate {
             out.line("GATES file=" + s.gatesFile + " sha256=" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(s.gatesFile)))
                     + " " + pairs(s.gates));
             out.line("TUNING " + (s.sets.isEmpty() ? "none" : pairs(s.sets)));
-            for (run = 1; run <= runs; run++) {
+            for (run = first; run <= last; run++) {
                 Path runDir = dir.resolve("run-" + run);
                 Files.createDirectories(runDir);
                 out.line("RUN-BEGIN run=" + run);
@@ -1079,17 +1082,17 @@ public final class ScaleGate {
             for (String gate : GATES) {
                 // a gate passes when every run has checks of it and all of them passed
                 String verdict = "PASS";
-                for (int r = 1; r <= runs; r++) {
+                for (int r = first; r <= last; r++) {
                     List<String> of = status.getOrDefault(r + " " + gate, List.of());
                     if (of.contains("FAIL")) verdict = "FAIL";
                     else if ((of.isEmpty() || of.contains("NOT_MEASURED")) && !verdict.equals("FAIL")) verdict = "NOT_MEASURED";
                 }
                 pass &= verdict.equals("PASS");
-                out.line("GATE-SUMMARY gate=" + gate + " runs=" + runs + " status=" + verdict);
+                out.line("GATE-SUMMARY gate=" + gate + " runs=" + (last - first + 1) + " status=" + verdict);
             }
             // a child that did not finish has a row of its own under the gate "harness"
             for (String key : status.keySet()) if (key.endsWith(" harness")) pass = false;
-            out.line(f("SCALEGATE-SUMMARY mode=%s bars=%s rows=%d dim=%d runs=%d verdict=%s wallSeconds=%.0f", mode, bars, s.n, s.dim, runs, pass ? "PASS" : "FAIL",
+            out.line(f("SCALEGATE-SUMMARY mode=%s bars=%s rows=%d dim=%d of=%d first=%d runs=%d verdict=%s wallSeconds=%.0f", mode, bars, s.n, s.dim, runs, first, last - first + 1, pass ? "PASS" : "FAIL",
                     (System.nanoTime() - t0) / 1e9));
             out.close();
             return pass ? 0 : 1;

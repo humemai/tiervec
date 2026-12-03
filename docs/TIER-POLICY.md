@@ -62,7 +62,7 @@ Evidence:
 
 ### Merged segment
 
-A merge rebuilds one graph from the valid rows of its inputs (`mergeMode` `REBUILD`), when there are more than `maxSegments` (8) segments, taking the `mergeFan` (4) smallest, or when a segment is `deadFraction` (0.3) hidden, at most `mergeRatePerSec` (50,000) inserts per second ([DESIGN.md](DESIGN.md#merge)). `INSERT`, off by default, copies the graph of the largest input and inserts the rest. It does about half the merge work of a rebuild, but its graph gets denser over the merges and self searches at `ef` 10 lose more rows, most of which `ef` 100 finds ([results/283](https://github.com/humemai/tiervec/blob/main/results/283/README.md), 1,000,000 generated and 100,000 DBpedia rows, 20% churn, 10 merges).
+A merge rebuilds one graph from the valid rows of its inputs (`mergeMode` `REBUILD`), when there are more than `maxSegments` (2) segments, taking the `mergeFan` (2) smallest, or when the segments other than the largest hold more than `mergeTriggerRatio` (0.10) times its live rows (then all of them are merged into one), or when a segment is `deadFraction` (0.3) hidden, at most `mergeRatePerSec` (50,000) inserts per second ([DESIGN.md](DESIGN.md#merge)). `INSERT`, off by default, copies the graph of the largest input and inserts the rest. It does about half the merge work of a rebuild, but its graph gets denser over the merges and self searches at `ef` 10 lose more rows, most of which `ef` 100 finds ([results/283](https://github.com/humemai/tiervec/blob/main/results/283/README.md), 1,000,000 generated and 100,000 DBpedia rows, 20% churn, 10 merges).
 
 | Study or screen | Result | Source |
 |---|---|---|
@@ -223,10 +223,10 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |
 | `graph.bits` (new) | Sealed, merged | 0: no 1-bit codes | Only when not 0 | 7, 10 |
 | `graph.rescore` (new) | Sealed, merged | `ALL`: every `ef` result in fp32 | No, search time | 7 |
-| `graph.efSearch`, `splitBeam` (exist) | Search | 100, false | No | 9 |
+| `graph.efSearch`, `splitBeam` (exist) | Search | 100, true | No | 9 |
 | `mergeMode` (exists) | Merged | `REBUILD` | No | 4, 5 |
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
-| `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 8, 4, 0.0, 0.3, 50000 | No | 9 |
+| `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 2, 2, 0.10, 0.3, 50000 | No | 9 |
 | `maxSegmentRows` (exists since [#322](https://github.com/humemai/tiervec/issues/322), [Segment size](DESIGN.md#segment-size)) | Sealed and merged | 0 (automatic: from the dimension and the memory budget) | No | 9 |
 | `vectorStorage` (exists; new value `MAPPED_WRITTEN`) | Reopened | `HEAP` | No | 7 |
 | `filter.scanBelow` (new key for the method) | Filtered | 0.02 with walk first, the method's default today | No, search time | 1 |

@@ -207,8 +207,8 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `tailLimit` | 2000 | Seal when the active tail has this many vectors. |
 | `tailAgeMs` | 60000 | Also seal when the oldest tail vector is older than this. 0 means never by age. |
 | `smallLimit` | 1000 | Below this many live vectors no graph is ever built and every search is an exact scan. |
-| `maxSegments` | 8 | Merge when the segment count exceeds this. |
-| `mergeFan` | 4 | How many of the smallest segments one merge takes. |
+| `maxSegments` | 2 | Merge when the segment count exceeds this. |
+| `mergeFan` | 2 | How many of the smallest segments one merge takes. |
 | `deadFraction` | 0.3 | Compact (merge) a segment when this share of it is hidden. |
 | `mergeRatePerSec` | 50000 | Insert rate cap of the merge builder. 0 means unlimited. |
 | `hardTailFactor` | 4 | Back pressure: writers wait when the active tail holds this factor times `max(tailLimit, smallLimit)` vectors. |
@@ -216,8 +216,8 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 100 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
 | `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
-| `splitBeam` | false | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. |
-| `mergeTriggerRatio` | 0.0 | Size-ratio merge trigger, off at 0. See below. |
+| `splitBeam` | true | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. |
+| `mergeTriggerRatio` | 0.10 | Size-ratio merge trigger, off at 0. See below. |
 | `vectorStorage` | `AUTO` | Where a segment keeps its fp32 vectors, and whether the library chooses. `AUTO` chooses fp32 on the heap or SQ8 codes with mapped fp32 from the [memory budget](#memory-budget-and-layout). `HEAP` keeps fp32 on the heap. `MAPPED` leaves it in the mapped segment file, which a tier with a directory writes at each seal, merge, and rebuild: less heap, slower fp32 distances as measured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). A constructor of `Config` without this component means `HEAP`. |
 
 With `mergeTriggerRatio` X above 0, the segment with the most live rows is the big one. When the live rows of all the other segments together exceed X times the live rows of the big one, all segments are merged into one. Otherwise, if `maxSegments` is at least 2 and the count exceeds it, the count rule picks among the small segments only, so the big one is rewritten only by the ratio rule. With `maxSegments` 1 the count rule includes the big one and a merge happens at every seal. A merge into the big segment rewrites about (1 + X) / X vectors per inserted vector, on top of the small-segment merges.

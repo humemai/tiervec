@@ -73,4 +73,4 @@ layout seed 3: arm A segments/mapped/sq8 = 8/8/8, arm B = 8/8/8
 OVERALL PASS
 
 
-Files: `runs/<dim>-<arm>-<seed>.log` (the full output of each run), `runs/<dim>-<arm>-<seed>/gates.tsv` and `result.txt`, `run1.sh` (one run), `gates.properties`, `judge.py`. The index files and the answers of each run are not kept. Local paths are shortened to `~/`.
+Files: `runs/d<dim>-<arm>-s<seed>.log` (the full output of each run), `runs/d<dim>-<arm>-s<seed>/gates.tsv` and `result.txt`, `run1.sh` (one run), `gates.properties`, `judge.py`. The index files and the answers of each run are not kept. Local paths are shortened to `~/`.

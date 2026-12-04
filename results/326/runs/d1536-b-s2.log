@@ -1,0 +1,113 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+SCALEGATE-RESULT format=1 harness=ai.humem.tiervec.ScaleGate mode=study bars=custom
+RUN started=2026-12-04T04:38:50.756511939Z host=laptop-screen
+COMMIT sha=71d7a067d27abc6d16fc43396290d31cbc31b561
+CPU model="Intel(R) Core(TM) Ultra X9 388H" cpusAllowedList=12-15 availableProcessors=4
+CPUFREQ governor=powersave noTurbo=0
+RAM totalKiB=31825352 availableKiB=14476820
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=3072 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xmx3g, --add-modules=jdk.incubator.vector]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS attempt=0 data=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_base_prefix1M.bin dim=0 dir=~/build-scratch/s326/runs/d1536-b-s2 gates=~/build-scratch/s326/gates.properties host-label=laptop-screen in-flight=false memory-budget-gb=1.0 metric=l2 mode=study n=100000 only-run=0 out= queries=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_query_embeddings.bin query-rows=100 repo=~/build-scratch/tiervec-wt-326 rows=0 run-dir= threads=0 truth=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_gt_100K.bin truth-rows=0
+DATA files=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_base_prefix1M.bin rows=1000000 loaded=100000 dim=1536 metric=L2 queries=1000 warmUpQueries=1000 published=true directIo=true
+GATES file=~/build-scratch/s326/gates.properties sha256=52448dd74a9f04b70b2bc9bd24a30916a5e6d877b2a927ef5a718ac0a00dee8a churn.deleteShare=0.05 churn.replaceShare=0.05 crash.batchRows=2000 crash.changeRows=100 crash.maxAttempts=1 crash.minKills=0 crash.minPerPhase=0 crash.phaseWaitSeconds=5 filtered.p99MaxMs=100 filtered.recallMin=0.95 filtered.shares=0.5,0.1,0.01,0.001 ingest.abortHours=2 ingest.maxHours=12 k=10 latency.p50MaxMs=25 latency.p99MaxMs=50 latency.passes=1 memory.heldGB.1536=19.5 memory.heldGB.768=32.2 memory.heldMaxFactor=1.1 memory.heldRows=10000000 memory.maxInputCachedShare=0.01 memory.peakAnonMaxGiB=48 queries=1000 recall.min=0.95 restart.maxResidentShare=0.01 restart.maxSeconds=120 runs=1 writes.addMaxMs=1000 writes.addsPerSecond=100 writes.deletesPerSecond=20 writes.idleSeconds=2 writes.minPaceShare=0 writes.p99MaxRatio=2 writes.searchesPerSecond=100 writes.seconds=5
+TUNING maxSegments=8 mergeFan=4 mergeTriggerRatio=0 splitBeam=false graph.seed=2
+RUN-BEGIN run=1
+WARNING: Using incubator modules: jdk.incubator.vector
+INPUT files=1 rows=1000000 directIo=true
+PHASE truth
+TRUTH rows=100000 queries=1000 computeSeconds=44.0
+TRUTH-CHECK publishedVsExactScanOverlap=1.0000
+HOST memoryBudgetBytes=1073741824 threads=3 executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers
+CONFIG tailLimit=2000 tailAgeMs=60000 smallLimit=1000 maxSegments=8 mergeFan=4 deadFraction=0.3 mergeRatePerSec=50000 hardTailFactor=4 tailQuant=NONE graph.M=16 graph.efConstruction=200 graph.efSearch=100 graph.alpha=1.0 graph.sq8=false graph.seed=2 buildThreads=3 splitBeam=false mergeTriggerRatio=0.0 mergeMode=REBUILD vectorStorage=AUTO maxSegmentRows=0
+EFFECTIVE filterScanBelow=0.02 walkFirst=true tailLimit=2000 segmentRowCap=100000 sealRatePerSec=0 maxHeapBytes=3221225472 cgroupMemoryMax=max jvmArgs=[-Xmx3g, --add-modules=jdk.incubator.vector]
+PHASE load
+LOAD added=90113 seconds=61 seals=11 merges=0 tail=8074 segments=11 segmentSizes=[2039, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000] bytesHeldMB=394.9 sealMs=61322 mergeMs=0 maxSealMs=6527 maxMergeMs=0 backpressureWaits=222942 failures=0 live=90113 floorEntries=0 totalWriteAmp=0.91
+LOADED rows=100000 addSeconds=67.5 settledSeconds=122.7 seals=13 merges=1 tail=1961 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 8000, 8000, 8000, 42039] bytesHeldMB=188.1 sealMs=72848 mergeMs=49230 maxSealMs=6527 maxMergeMs=49230 backpressureWaits=245092 failures=0 live=100000 floorEntries=0 totalWriteAmp=1.40
+GATE gate=ingest check=settleHours value=0.034086 op=<= bar=12 status=PASS
+LAYOUT segments=8 segmentsMapped=8 segmentsSq8=8 segmentRowLimit=100000 tailLimit=2000 perSegment(rows/hidden/mapped/sq8)=8000/0/1/1,8000/0/1/1,8000/0/1/1,8000/0/1/1,8000/0/1/1,8000/0/1/1,8000/0/1/1,42039/0/1/1
+HELD bytesHeld=188083155 expectedBytes=195000000
+GATE gate=memory check=bytesHeldOverExpected value=0.964529 op=<= bar=1.100000 status=PASS
+PHASE search
+VECTORFILES files=8 bytes=764507540 residentBytes=-1 cachedShare=unknown
+READS kind=idle searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=100.00
+RECALL ef=100 queries=1000 warmUpQueries=1000
+GATE gate=recall check=afterLoad value=0.994900 op=>= bar=0.950000 status=PASS
+GATE gate=recall check=afterLoadWrongHits value=0 op=<= bar=0 status=PASS
+LATENCY kind=idle searchThreads=1 samples=1000 p999Ms=38.565921
+GATE gate=latency check=p50Ms value=10.304003 op=<= bar=25 status=PASS
+GATE gate=latency check=p99Ms value=23.552727 op=<= bar=50 status=PASS
+READS kind=filtered-0.5 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=100.00
+FILTERED share=0.5 filter=predicate minTruthSize=10 p50Ms=7.865621
+GATE gate=filtered check=recall@0.5 value=0.997000 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.5 value=25.263715 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.5 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.1 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=100.00
+FILTERED share=0.1 filter=predicate minTruthSize=10 p50Ms=20.031457
+GATE gate=filtered check=recall@0.1 value=1 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.1 value=24.246234 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.1 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.01 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=100.00
+FILTERED share=0.01 filter=predicate minTruthSize=10 p50Ms=3.147812
+GATE gate=filtered check=recall@0.01 value=1 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.01 value=3.623151 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.01 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.001 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=87.00
+FILTERED share=0.001 filter=predicate minTruthSize=10 p50Ms=2.555789
+GATE gate=filtered check=recall@0.001 value=1 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.001 value=2.923175 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.001 value=0 op=<= bar=0 status=PASS
+PHASE churn
+CHURNED replaced=5000 deleted=5000 seals=16 merges=2 tail=0 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 42039, 25961, 2029, 2971] bytesHeldMB=176.1 sealMs=75298 mergeMs=79602 maxSealMs=6527 maxMergeMs=49230 backpressureWaits=245092 failures=0 live=95000 floorEntries=10000 totalWriteAmp=1.65
+READS kind=afterChurn searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=100.00
+GATE gate=recall check=afterChurn value=0.995800 op=>= bar=0.950000 status=PASS
+GATE gate=recall check=afterChurnWrongHits value=0 op=<= bar=0 status=PASS
+PHASE writes
+PACED phase=idle searches=200 seconds=2.0 p50Ms=8.278 p99Ms=14.392 maxMs=14.892
+PACED phase=writes searches=500 seconds=5.0 p50Ms=7.916 p99Ms=15.178 maxMs=18.009
+WRITES adds=500 deletes=100 addSeconds=5.0 deleteSeconds=5.0 seals=16 merges=2 tail=500 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 42039, 25961, 2029, 2971] bytesHeldMB=185.2 sealMs=75298 mergeMs=79602 maxSealMs=6527 maxMergeMs=49230 backpressureWaits=245092 failures=0 live=95400 floorEntries=10100 totalWriteAmp=1.64
+GATE gate=writes check=p99OverIdleP99 value=1.054603 op=<= bar=2 status=PASS
+GATE gate=writes check=maxAddMs value=0.422845 op=<= bar=1000 status=PASS
+GATE gate=writes check=wrongAnswers value=0 op=<= bar=0 status=PASS
+GATE gate=writes check=addPaceShare value=1 op=>= bar=0 status=PASS
+GATE gate=writes check=deletePaceShare value=1 op=>= bar=0 status=PASS
+GATE gate=writes check=searchPaceShare value=1 op=>= bar=0 status=PASS
+PHASE checkpoint
+CHECKPOINT seconds=0.05 live=95400 seals=16 merges=2 tail=500 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 42039, 25961, 2029, 2971] bytesHeldMB=185.2 sealMs=75298 mergeMs=79602 maxSealMs=6527 maxMergeMs=49230 backpressureWaits=245092 failures=0 live=95400 floorEntries=10100 totalWriteAmp=1.64
+GATE gate=writes check=failedSealsOrMerges value=0 op=<= bar=0 status=PASS
+GATE gate=memory check=outOfMemory value=0 op=<= bar=0 status=PASS
+GATE gate=memory check=peakAnonGiB value=1.390228 op=<= bar=48 status=PASS
+INPUT-CACHE bytes=6144000008 residentBytes=-1
+GATE gate=memory check=inputCachedShare value=NaN op=none bar=NaN status=NOT_MEASURED
+WARNING: Using incubator modules: jdk.incubator.vector
+HOST memoryBudgetBytes=1073741824 threads=3 executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers
+CONFIG tailLimit=2000 tailAgeMs=60000 smallLimit=1000 maxSegments=8 mergeFan=4 deadFraction=0.3 mergeRatePerSec=50000 hardTailFactor=4 tailQuant=NONE graph.M=16 graph.efConstruction=200 graph.efSearch=100 graph.alpha=1.0 graph.sq8=false graph.seed=2 buildThreads=3 splitBeam=false mergeTriggerRatio=0.0 mergeMode=REBUILD vectorStorage=AUTO maxSegmentRows=0
+EFFECTIVE filterScanBelow=0.02 walkFirst=true tailLimit=2000 segmentRowCap=100000 sealRatePerSec=0 maxHeapBytes=3221225472 cgroupMemoryMax=max jvmArgs=[-Xmx3g, --add-modules=jdk.incubator.vector]
+RESTART files=12 bytes=821965108 residentBytesBeforeOpen=-1 openSeconds=0.742 firstSearchSeconds=0.223 seals=0 merges=0 tail=500 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 42039, 25961, 2029, 2971] bytesHeldMB=185.2 sealMs=0 mergeMs=0 maxSealMs=0 maxMergeMs=0 backpressureWaits=0 failures=0 live=95400 floorEntries=10100 totalWriteAmp=0.00
+GATE gate=restart check=openPlusFirstSearchSeconds value=0.965065 op=<= bar=120 status=PASS
+GATE gate=restart check=residentShareBeforeOpen value=NaN op=none bar=NaN status=NOT_MEASURED
+GATE gate=restart check=rebuilt value=0 op=<= bar=0 status=PASS
+GATE gate=restart check=changedAnswers value=0 op=<= bar=0 status=PASS
+READS kind=cold searches=1000 storagePagesPerSearch=17.74 majorFaultsPerSearch=0.803 fp32RowsPerSearch=100.00
+LATENCY kind=cold cachedShareBefore=unknown samples=1000 p50Ms=5.877265 p99Ms=9.372460
+GATE gate=memory check=peakAnonReopenGiB value=0.492279 op=<= bar=48 status=PASS
+GATE gate=crash check=killsInAPhase value=0 op=>= bar=0 status=PASS
+GATE gate=crash check=killsDuring-seal value=0 op=>= bar=0 status=PASS
+GATE gate=crash check=killsDuring-merge value=0 op=>= bar=0 status=PASS
+GATE gate=crash check=killsDuring-checkpoint value=0 op=>= bar=0 status=PASS
+GATE gate=crash check=lost value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=resurrected value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=wrongVector value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=sizeDelta value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=openFailures value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=writerFailures value=0 op=<= bar=0 status=PASS
+CRASH kills=0
+GATE-SUMMARY gate=ingest runs=1 status=PASS
+GATE-SUMMARY gate=memory runs=1 status=NOT_MEASURED
+GATE-SUMMARY gate=recall runs=1 status=PASS
+GATE-SUMMARY gate=filtered runs=1 status=PASS
+GATE-SUMMARY gate=latency runs=1 status=PASS
+GATE-SUMMARY gate=writes runs=1 status=PASS
+GATE-SUMMARY gate=restart runs=1 status=NOT_MEASURED
+GATE-SUMMARY gate=crash runs=1 status=PASS
+SCALEGATE-SUMMARY mode=study bars=custom rows=100000 dim=1536 of=1 first=1 runs=1 verdict=FAIL wallSeconds=406

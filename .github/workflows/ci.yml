@@ -180,6 +180,11 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
+          # Its own cache key (issue #354): this job resolves a part of what the full builds do, and the first job to finish saves the cache of
+          # a key for every job that shares it, so a shared key held 3 MB and sent every full build to Maven Central, which answers with 429.
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/ci.yml
       - name: Toolchain
         run: |
           java -version

@@ -95,6 +95,11 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+          # Its own cache key (issue #354): this job resolves a part of what the full builds do, and a shared key would keep the small cache
+          # of whichever job saves first (3 MB once), which sends every full build to Maven Central, which answers with 429.
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/screen.yml
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:

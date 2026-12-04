@@ -97,7 +97,9 @@ jobs:
             shift 2
             files="$PWD/target/rust-interop/$mode"
             echo "== JVM: $mode"
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
+            # The Rust port ranks a tier search as before #326 (each segment rescores its own list, the scan reads every passing row in fp32), so
+            # the Java side runs with the two switches of #326 off until the port has the change (issue #359).
+            java -Xbatch --add-modules jdk.incubator.vector -Dai.humem.tiervec.sharedRescore=false -Dai.humem.tiervec.scanOnCodes=false "$@" -cp target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
             (
               cd rust
               if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi

@@ -97,8 +97,59 @@ public final class SealedGraph implements VecIndex {
         int[] stamp = new int[0]; int gen; final Heap cand = new Heap(), res = new Heap();
         float[] q; float sumq, qq; int[] outN = new int[256]; float[] outD = new float[256]; int outCount; boolean exhausted;
         int seen; // the rows that the last walk looked at, the one that it started from included
+        long fp32; // the rows whose fp32 vector the calls since the last prepare read (issue #329): one count per distance in fp32
         float[] row; // the scratch of the vectors for this thread, null when their distances need none
         void prep(int n) { if (stamp.length < n) stamp = new int[n]; if (++gen == 0) { Arrays.fill(stamp, 0); gen = 1; } }
+    }
+
+    /** the rows whose fp32 vector the last search, scan, or rescore of the calling thread on this graph read (issue #329, #326) */
+    long lastFp32Rows() { return tl.get().fp32; }
+
+    /** true when a walk of this graph runs on SQ8 codes and ranks its answers in fp32 afterwards */
+    boolean walksOnCodes() { return codes != null && params.sq8(); }
+
+    /**
+     * What a search of this graph found, for a caller that rescores across graphs (issue #326). Either {@code exact} is set (the answer is in
+     * fp32 already: a scan, or a graph without codes) or {@code rows} holds the rows that the walk on codes found, best first by {@code d},
+     * the distance on the codes (lower is better, the scale of {@link #dist} of the metric), with no row rescored.
+     */
+    static final class Found {
+        final SealedGraph g; final Hit[] exact; final int[] rows; final float[] d;
+        Found(SealedGraph g, Hit[] exact, int[] rows, float[] d) { this.g = g; this.exact = exact; this.rows = rows; this.d = d; }
+    }
+
+    /**
+     * {@link #search(float[], int, LongPredicate, IntPredicate, int, double, Poll)} without the last step of a walk on codes: its candidates are
+     * returned by their code distance and nothing is read in fp32 for them. Anything else (a graph without codes, a scan, a walk that ends in a
+     * scan) answers as {@code search} does.
+     */
+    Found searchFound(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll) {
+        Found[] out = new Found[1];
+        Hit[] hits = searchImpl(q, k, allow, rows, ef, scanBelow, poll, out);
+        return out[0] != null ? out[0] : new Found(this, hits, null, null);
+    }
+
+    /** {@link #scan(float[], int, LongPredicate, IntPredicate, Poll)} for a caller that rescores across graphs: see {@link #searchFound} */
+    Found scanFound(float[] q, int k, LongPredicate allow, IntPredicate rows, Poll poll) {
+        if (k <= 0 || n == 0) return new Found(this, new Hit[0], null, null);
+        Found[] out = new Found[1];
+        Hit[] hits = scanExact(prepare(q), k, allow, rows, poll, out);
+        return out[0] != null ? out[0] : new Found(this, hits, null, null);
+    }
+
+    /** the fp32 answer for rows of this graph, as hits best first (rows deleted meanwhile are dropped); reads {@code m} fp32 vectors */
+    Hit[] rescore(float[] q, int[] rows, int m) {
+        Sc s = prepare(q);
+        Hit[] out = new Hit[m]; int c = 0;
+        float[] dd = new float[m]; int[] rr = new int[m];
+        for (int i = 0; i < m; i++) {
+            int r = rows[i]; if (isDead(r)) continue;
+            float d = distFp(s, r); int j = c++;
+            while (j > 0 && dd[j - 1] > d) { dd[j] = dd[j - 1]; rr[j] = rr[j - 1]; j--; }
+            dd[j] = d; rr[j] = r;
+        }
+        for (int i = 0; i < c; i++) out[i] = new Hit(ids[rr[i]], mode == GraphIndex.COS ? 1f - dd[i] : -dd[i]);
+        return c == m ? out : Arrays.copyOf(out, c);
     }
 
     /** number of rows including soft-deleted ones (row indexes are 0 until rowCount) */
@@ -130,6 +181,7 @@ public final class SealedGraph implements VecIndex {
     }
 
     private float distFp(Sc s, int r) {
+        s.fp32++;
         switch (mode) {
             case GraphIndex.L2: return vectors.l2(s.q, r, s.row);
             case GraphIndex.COS: return 1f - vectors.dot(s.q, r, s.row);
@@ -171,10 +223,15 @@ public final class SealedGraph implements VecIndex {
      * {@code rows} lets through only.
      */
     Hit[] search(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll) {
+        return searchImpl(q, k, allow, rows, ef, scanBelow, poll, null);
+    }
+
+    /** {@code defer} not null: a walk on codes does not rescore, it leaves its candidates in {@code defer[0]} and returns null */
+    private Hit[] searchImpl(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll, Found[] defer) {
         FilterPlan.check(scanBelow);
         if (k <= 0 || n == 0) return new Hit[0];
         Sc s = prepare(q); ef = Math.max(ef, k);
-        if (FilterPlan.smallByHint(allow, ef)) return scanExact(s, k, allow, rows, poll);
+        if (FilterPlan.smallByHint(allow, ef)) return scanExact(s, k, allow, rows, poll, defer);
         boolean filtered = allow != null || rows != null;
         boolean q8 = codes != null && params.sq8();
         if (poll != null) poll.before(1);
@@ -194,19 +251,25 @@ public final class SealedGraph implements VecIndex {
         boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, the default: the sample waits for the walk
         if (filtered && scanBelow > 0 && !walkFirst) {
             if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
-            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll);
+            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll, defer);
         }
         int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
         if (walkFirst) {
-            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanExact(s, k, allow, rows, poll);
+            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanExact(s, k, allow, rows, poll, defer);
         } else beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
         // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
-        if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll);
+        if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll, defer);
+        if (defer != null && q8) {
+            // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not see every row: the scan answers
+            if (s.outCount < k && s.seen < n) return scanExact(s, k, allow, rows, poll, defer);
+            defer[0] = new Found(this, null, Arrays.copyOf(s.outN, s.outCount), Arrays.copyOf(s.outD, s.outCount));
+            return null;
+        }
         Hit[] hits = collect(s, k, q8, poll);
         // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have missed rows that pass
         // (issue #220). A delete may also have taken a row between the walk that picked it and the collection (issue #230).
         boolean lost = hits.length < Math.min(k, s.outCount);
-        return hits.length < k && (lost || s.seen < n) ? scanExact(s, k, allow, rows, poll) : hits;
+        return hits.length < k && (lost || s.seen < n) ? scanExact(s, k, allow, rows, poll, defer) : hits;
     }
 
     /** the exact top {@code k} of the live rows that pass {@code allow} (not null), without a walk */
@@ -231,7 +294,7 @@ public final class SealedGraph implements VecIndex {
         Sc s = tl.get();
         float[] qq = q.clone();
         if (mode == GraphIndex.COS) { double nn = 0; for (float x : qq) nn += (double) x * x; if (nn > 0) { float inv = (float) (1 / Math.sqrt(nn)); for (int i = 0; i < dim; i++) qq[i] *= inv; } }
-        s.q = qq; s.sumq = Kern.sum(qq, dim); s.qq = Kern.dot(qq, 0, qq, 0, dim);
+        s.q = qq; s.sumq = Kern.sum(qq, dim); s.qq = Kern.dot(qq, 0, qq, 0, dim); s.fp32 = 0;
         if (s.row == null) s.row = vectors.newScratch();
         return s;
     }
@@ -321,7 +384,21 @@ public final class SealedGraph implements VecIndex {
         return c == out.length ? out : Arrays.copyOf(out, c);
     }
 
+    /** the rows that a scan on SQ8 codes rescores in fp32 (issue #326): at least k, and this many */
+    static final int SCAN_RESCORE = 100;
+    /** screen switch of issue #326, on by default: {@code -Dai.humem.tiervec.scanOnCodes=false} gives the scan that reads every passing row in fp32 */
+    static final boolean SCAN_ON_CODES = !"false".equals(System.getProperty("ai.humem.tiervec.scanOnCodes"));
+
     private Hit[] scanExact(Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll) {
+        return scanExact(s, k, allow, rows, poll, null);
+    }
+
+    /** {@code defer} not null and the scan on codes: the best rows by code distance go to {@code defer[0]}, nothing is rescored, and null returns */
+    private Hit[] scanExact(Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll, Found[] defer) {
+        // with codes the scan ranks the passing rows on the codes, which are in memory, and rescores the best SCAN_RESCORE in fp32; without codes it reads
+        // the fp32 vector of every passing row (issue #326)
+        final boolean onCodes = SCAN_ON_CODES && codes != null && params.sq8();
+        final int keep = onCodes ? Math.max(k, SCAN_RESCORE) : k;
         while (true) {
             Heap h = s.res; h.clear();
             for (int from = 0; from < n; from += 64) { // counted by the block: a count per row costs more than a cheap predicate
@@ -329,15 +406,16 @@ public final class SealedGraph implements VecIndex {
                 if (poll != null) poll.before(to - from);
                 for (int r = from; r < to; r++) {
                     if (isDead(r) || !passes(r, allow, rows)) continue;
-                    float d = distFp(s, r);
-                    if (h.n < k) h.push(-d, r); else if (d < -h.topKey()) { h.pop(); h.push(-d, r); }
+                    float d = onCodes ? dist(s, r, true) : distFp(s, r);
+                    if (h.n < keep) h.push(-d, r); else if (d < -h.topKey()) { h.pop(); h.push(-d, r); }
                 }
             }
             int m = h.n; if (s.outN.length < m) { s.outN = new int[m * 2]; s.outD = new float[m * 2]; } s.outCount = m;
             for (int i = m - 1; i >= 0; i--) { s.outD[i] = -h.topKey(); s.outN[i] = h.topVal(); h.pop(); }
-            Hit[] hits = collect(s, k, false, poll);
+            if (onCodes && defer != null) { defer[0] = new Found(this, null, Arrays.copyOf(s.outN, m), Arrays.copyOf(s.outD, m)); return null; }
+            Hit[] hits = collect(s, k, onCodes, poll);
             // a delete took a row that this pass had picked: pick again among the rows that are left (issue #230)
-            if (hits.length == m) return hits;
+            if (hits.length == Math.min(k, m)) return hits;
         }
     }
 

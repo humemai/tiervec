@@ -584,14 +584,14 @@ public final class ScaleGate {
             for (float[] q : warm) t.search(q, k, allow);
             Hit[][] first = new Hit[qs.length][];
             long[] lat = new long[Math.max(1, (int) g("latency.passes")) * qs.length];
-            long read = storageBytesRead(), faults = majorFaults();
+            long read = storageBytesRead(), faults = majorFaults(), rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
             for (int i = 0; i < lat.length; i++) {
                 long a = System.nanoTime();
                 Hit[] h = t.search(qs[i % qs.length], k, allow);
                 lat[i] = System.nanoTime() - a;
                 if (i < qs.length) first[i] = h;
             }
-            reads(kind, lat.length, read, faults);
+            reads(kind, lat.length, read, faults, t.metrics().get("tiervec.fp32RowsRead") - rowsBefore);
             float[] buf = new float[dim];
             double recall = 0;
             int wrong = 0;
@@ -604,11 +604,12 @@ public final class ScaleGate {
         }
 
         /** what the searches of a series read from storage: 4 KiB pages and major page faults of this process, per search */
-        private static void reads(String kind, int searches, long bytesBefore, long faultsBefore) {
+        private static void reads(String kind, int searches, long bytesBefore, long faultsBefore, long fp32Rows) {
             long bytes = storageBytesRead(), faults = majorFaults();
             say("READS kind=" + kind + " searches=" + searches
                     + " storagePagesPerSearch=" + (bytes < 0 ? "unknown" : f("%.2f", (bytes - bytesBefore) / 4096.0 / searches))
-                    + " majorFaultsPerSearch=" + (faults < 0 ? "unknown" : f("%.3f", (double) (faults - faultsBefore) / searches)));
+                    + " majorFaultsPerSearch=" + (faults < 0 ? "unknown" : f("%.3f", (double) (faults - faultsBefore) / searches))
+                    + " fp32RowsPerSearch=" + f("%.2f", (double) fp32Rows / searches));
         }
 
         List<String> answers(TieredIndex t) {
@@ -699,7 +700,8 @@ public final class ScaleGate {
             Map<String, Long> metrics = t.metrics();
             say("LAYOUT segments=" + metrics.get("tiervec.segments") + " segmentsMapped=" + metrics.get("tiervec.segmentsMapped")
                     + " segmentsSq8=" + metrics.get("tiervec.segmentsSq8") + " segmentRowLimit=" + metrics.get("tiervec.segmentRowLimit")
-                    + " tailLimit=" + metrics.get("tiervec.tailLimit"));
+                    + " tailLimit=" + metrics.get("tiervec.tailLimit")
+                    + " perSegment(rows/hidden/mapped/sq8)=" + t.segmentLayouts().stream().map(l -> l.rows() + "/" + l.hidden() + "/" + (l.mapped() ? 1 : 0) + "/" + (l.sq8() ? 1 : 0)).collect(java.util.stream.Collectors.joining(",")));
             if (gates.containsKey(HELD + dim)) {
                 double expected = g(HELD + dim) * 1e9 * n / g("memory.heldRows");
                 say("HELD bytesHeld=" + t.bytesHeld() + " expectedBytes=" + num(expected));
@@ -879,13 +881,13 @@ public final class ScaleGate {
             evict(files);
             long[] cold = residency(files);
             long[] lat = new long[qs.length];
-            long read = storageBytesRead(), faults = majorFaults();
+            long read = storageBytesRead(), faults = majorFaults(), rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
             for (int q = 0; q < qs.length; q++) {
                 long a = System.nanoTime();
                 t.search(qs[q], k, null);
                 lat[q] = System.nanoTime() - a;
             }
-            reads("cold", qs.length, read, faults);
+            reads("cold", qs.length, read, faults, t.metrics().get("tiervec.fp32RowsRead") - rowsBefore);
             Arrays.sort(lat);
             say("LATENCY kind=cold cachedShareBefore=" + share(cold) + " samples=" + lat.length + " p50Ms=" + num(Bench.pct(lat, .5) / 1e6) + " p99Ms="
                     + num(Bench.pct(lat, .99) / 1e6));

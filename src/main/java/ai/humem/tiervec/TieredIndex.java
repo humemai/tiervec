@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
@@ -809,6 +810,10 @@ public final class TieredIndex implements VecIndex {
     private final AtomicLong seals = new AtomicLong(), merges = new AtomicLong(), sealNanos = new AtomicLong(), mergeNanos = new AtomicLong();
     private final AtomicLong failures = new AtomicLong(), backpressure = new AtomicLong(), sealedVectors = new AtomicLong(), mergedVectors = new AtomicLong();
     private final AtomicLong maxSealNanos = new AtomicLong(), maxMergeNanos = new AtomicLong();
+    /** the fp32 rows that searches read from the segments (issue #329, #326); a LongAdder, because searches run on many threads */
+    private final LongAdder fp32Rows = new LongAdder();
+    /** screen switch of issue #326, on by default: {@code -Dai.humem.tiervec.sharedRescore=false} gives the rescoring of every segment's own candidates */
+    private static final boolean SHARED_RESCORE = !"false".equals(System.getProperty("ai.humem.tiervec.sharedRescore"));
     private final AtomicLong bigMerges = new AtomicLong(), bigMergedVectors = new AtomicLong(); // merges that rewrote the largest segment, and the rows they built
     private volatile long addsCount; // add() calls; incremented under mu
     private final Thread worker;
@@ -990,6 +995,7 @@ public final class TieredIndex implements VecIndex {
         g.put("tiervec.segmentsSq8", () -> Arrays.stream(view.segs).filter(s -> s.g.codes != null).count());
         g.put("tiervec.segmentRowLimit", this::segmentRowCap);
         g.put("tiervec.tailLimit", this::effectiveTailLimit);
+        g.put("tiervec.fp32RowsRead", fp32Rows::sum);
         return g;
     }
 
@@ -1746,18 +1752,70 @@ public final class TieredIndex implements VecIndex {
         if (cfg.splitBeam() && segs.length > 1) {
             for (Segment t : segs) if (t.n > 0 && !t.goneAt(vw.at)) sizeSum += t.n;
         }
+        // issue #326: the segments that walk on SQ8 codes hand over their candidates by code distance, and the tier rescores the best ef of all of
+        // them in fp32, once, instead of every segment rescoring its own ef. A list slot is kept for such a segment so that the order of the lists
+        // (newest first) does not change.
+        SealedGraph.Found[] pending = null;
+        int[] pendingSlot = null;
+        int np = 0, reads = 0;
+        boolean codesScanned = false;
         for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
             Segment s = segs[i];
             if (s.n == 0 || s.goneAt(vw.at)) continue;
             IntPredicate rows = s.rowsAt(vw.at);
             int efS = sizeSum > 0 ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum)) : ef; // ceil(ef * rows(s) / sizeSum), at least k
             if (poll != null) poll.now();
-            Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
-            if (h.length > 0) lists[li++] = h;
+            if (SHARED_RESCORE && s.g.walksOnCodes()) {
+                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, efS, scanBelow, poll);
+                reads += (int) s.g.lastFp32Rows();
+                codesScanned |= small && SealedGraph.SCAN_ON_CODES;
+                if (f.exact != null) {
+                    if (f.exact.length > 0) lists[li++] = f.exact;
+                } else {
+                    if (pending == null) { pending = new SealedGraph.Found[segs.length]; pendingSlot = new int[segs.length]; }
+                    pending[np] = f; pendingSlot[np++] = li; lists[li++] = NONE;
+                }
+            } else {
+                Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
+                reads += (int) s.g.lastFp32Rows();
+                codesScanned |= small && SealedGraph.SCAN_ON_CODES && s.g.walksOnCodes() && h.length > 0;
+                if (h.length > 0) lists[li++] = h;
+            }
             if (poll != null) poll.done = li;
             searched++;
         }
-        boolean exact = (searched == 0 || small) && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
+        if (np > 0) {
+            int total = 0;
+            for (int j = 0; j < np; j++) total += pending[j].rows.length;
+            int keep = Math.min(total, ef);
+            long[] keys = new long[total];
+            int c = 0;
+            for (int j = 0; j < np; j++) {
+                float[] d = pending[j].d;
+                for (int x = 0; x < d.length; x++) {
+                    int b = Float.floatToIntBits(d[x]);
+                    b ^= (b >> 31) & 0x7fffffff; // an order of the bits that follows the order of the floats
+                    keys[c++] = ((long) b << 32) | ((long) j << 20 | x) & 0xffffffffL;
+                }
+            }
+            Arrays.sort(keys);
+            int[][] pick = new int[np][];
+            int[] cnt = new int[np];
+            for (int j = 0; j < np; j++) pick[j] = new int[pending[j].rows.length];
+            for (int x = 0; x < keep; x++) {
+                int code = (int) keys[x];
+                int j = code >>> 20, at = code & 0xfffff;
+                pick[j][cnt[j]++] = pending[j].rows[at];
+            }
+            for (int j = 0; j < np; j++) {
+                if (cnt[j] == 0) continue;
+                Hit[] h = pending[j].g.rescore(q, pick[j], cnt[j]);
+                reads += (int) pending[j].g.lastFp32Rows();
+                lists[pendingSlot[j]] = h;
+            }
+        }
+        fp32Rows.add(reads);
+        boolean exact = (searched == 0 || small) && !codesScanned && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
         return new SearchResult(mergeTopK(lists, li, k), exact, tailScanned, searched);
     }
 
@@ -3541,6 +3599,17 @@ public final class TieredIndex implements VecIndex {
                 mergedVectors.get(), sizesOf(v), a, a > 0 ? (double) mv / a : 0.0, a > 0 ? (double) (sv + mv) / a : 0.0,
                 maxSealNanos.get() / 1_000_000L, maxMergeNanos.get() / 1_000_000L, Arrays.copyOf(taskKind, tc), Arrays.copyOf(taskStart, tc),
                 Arrays.copyOf(taskEnd, tc), Arrays.copyOf(taskRows, tc), taskDropped.get(), bigMerges.get(), bigMergedVectors.get());
+    }
+
+    /** The layout of one segment: its rows, the rows hidden by deletes, whether its fp32 vectors are mapped from a file, and whether it has SQ8 codes. */
+    public record SegmentLayout(int rows, int hidden, boolean mapped, boolean sq8) {}
+
+    /** the layout of each segment of the current view, oldest first (issue #329: a gate run records which storage and codes the automatic choice made) */
+    public List<SegmentLayout> segmentLayouts() {
+        Segment[] segs = view.segs;
+        List<SegmentLayout> out = new ArrayList<>(segs.length);
+        for (Segment s : segs) out.add(new SegmentLayout(s.n, s.dead, s.mapped(), s.g.codes != null));
+        return Collections.unmodifiableList(out);
     }
 
     /** rows of each segment of the current view, oldest first (a fresh array; the segments are immutable) */

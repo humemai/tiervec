@@ -467,8 +467,7 @@ The input files are read with direct I/O, so they take no heap and no page cache
 
 What the program does not measure:
 
-- The fp32 rows that a search reads. `READS` lines give the 4 KiB pages fetched from storage and the major page faults per search; a row that was already cached is not counted, and the library has no counter of the rows it rescores.
-- The storage and the codes of each segment one by one: the `LAYOUT` line counts the mapped segments and the segments with codes.
+- Which rows of fp32 a search reads from storage and which from the heap: `READS` lines give the fp32 rows that a search reads from any segment (`fp32RowsPerSearch`, the library's counter `tiervec.fp32RowsRead`), the 4 KiB pages fetched from storage, and the major page faults per search; a row that was already cached still counts as an fp32 row and not as a page. The `LAYOUT` line lists the rows, hidden rows, mapping, and codes of each segment.
 - A peak of anonymous memory that lasts less than the sampling interval, and the memory of a writer that is killed.
 - A kill is placed by the writer's own report of `activity()`, polled every 0.2 ms, so a phase that ended just before the kill can still be counted.
 - The page cache after `open`: what `open` read, and pages that a mapping still holds, may stay cached in the cold-cache series. Its line states the share before it.

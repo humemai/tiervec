@@ -101,7 +101,7 @@ jobs:
             **/pom.xml
             .github/workflows/screen.yml
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       # the libraries of the other arms (profile bench of the pom), for the benchmark class path only
@@ -181,7 +181,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
@@ -242,7 +242,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
@@ -344,7 +344,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Compile the benchmark with the library as it is
@@ -415,7 +415,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
@@ -484,7 +484,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
@@ -547,7 +547,7 @@ jobs:
           distribution: temurin
           java-version: "25"
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       - name: Get the pool

@@ -482,13 +482,13 @@ Recall counts a hit when its score is no worse than the score of the last exact 
 ```
 javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')
 java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate \
-  --dim 768 --scale 1 --dir /path/to/empty --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'"
+  --dim 768 --scale 10 --dir /path/to/empty --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'"
 ```
 
 | Option | Meaning |
 |---|---|
 | `--dim` | 768 or 1,536 (any dimension works) |
-| `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4 of 2,000, and 1 of 20,000. `1` is the 1,000-collection rehearsal, `10` the 10,000 of the gate |
+| `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4 of 2,000, and 1 of 20,000. `10` is the 1,000-collection rehearsal, `100` the 10,000 of the gate |
 | `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program |
 | `--dir` | An empty directory for the collections and the results |
 | `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |

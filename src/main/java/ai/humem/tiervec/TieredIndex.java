@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.WeakReference;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -1042,6 +1043,25 @@ public final class TieredIndex implements VecIndex {
         if (due()) submit();
     }
 
+    /**
+     * What the host's timer keeps for this tier until it runs. It holds the tier weakly: a task that held it strongly kept a closed tier, and
+     * its tail, alive until the timer ran the task, up to {@code tailAgeMs} (a minute by default) later, so that thousands of closed small
+     * tiers stayed on the heap (issue #331, gate 1). The host cannot cancel a task ({@link HostEnv#schedule}), so the task must not pin the tier.
+     */
+    private static final class MaintainTask implements Runnable {
+        private final WeakReference<TieredIndex> tier;
+
+        MaintainTask(TieredIndex t) {
+            tier = new WeakReference<>(t);
+        }
+
+        @Override
+        public void run() {
+            TieredIndex t = tier.get();
+            if (t != null) t.maintain();
+        }
+    }
+
     /** asks the host's timer, once per tail, to look again when the active tail is older than {@code tailAgeMs} */
     private void askForAgeSeal() {
         long age = cfg.tailAgeMs();
@@ -1051,7 +1071,7 @@ public final class TieredIndex implements VecIndex {
         if (first == ageAskedFor) return;
         ageAskedFor = first; // the value, not the tail: a sealed tail must not stay reachable
         long left = age * 1_000_000L - (System.nanoTime() - first);
-        if (left > 0) env.schedule(this::maintain, left + 1_000_000L); // a tail that is old already is due now
+        if (left > 0) env.schedule(new MaintainTask(this), left + 1_000_000L); // a tail that is old already is due now
     }
 
     private boolean due() {
@@ -1151,7 +1171,7 @@ public final class TieredIndex implements VecIndex {
         long wait = Math.min(MAX_BACKOFF, Math.max(FIRST_BACKOFF, backoff[k] * 2));
         backoff[k] = wait;
         retryAt.set(k, System.nanoTime() + wait);
-        env.schedule(this::maintain, wait); // a host without a timer returns false: the next write or maintain() tries again
+        env.schedule(new MaintainTask(this), wait); // a host without a timer returns false: the next write or maintain() tries again
     }
 
     /** the permit for a build of {@code rows} rows, or null when the host refused it, and then a background build waits before its next try */
@@ -1278,7 +1298,7 @@ public final class TieredIndex implements VecIndex {
     private void relayoutLater() {
         relayoutBackoff = Math.min(MAX_BACKOFF, Math.max(FIRST_BACKOFF, relayoutBackoff * 2));
         relayoutAt = System.nanoTime() + relayoutBackoff;
-        env.schedule(this::maintain, relayoutBackoff);
+        env.schedule(new MaintainTask(this), relayoutBackoff);
     }
 
     /** under the work lock: changes the layout of one segment and swaps it in, without a graph build; false when none is due or the host refuses */

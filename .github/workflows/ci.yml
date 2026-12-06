@@ -309,7 +309,7 @@ jobs:
           # on the 3,000 rows of one collection, flushes and merges built graphs
           test "$(grep -c '^COUNTERS shape=smoke .* flushes=[1-9][0-9]* merges=[1-9][0-9]* graphs=[1-9][0-9]*$' "$r")" -eq 2
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       # issue #159: the screen preset (screen.yml runs it by hand), on the copy of the library that counts distance computations. Two runs of one

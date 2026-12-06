@@ -249,8 +249,8 @@ public final class SegmentReader {
         long[] vers = info.section(S_VERS) != null ? src.longs(info.section(S_VERS)) : null;
         int[] byId = src.ints(info.section(S_BYID));
         final SegmentInfo.Section vecSection = info.section(S_VEC);
-        float[] vec = null; // stays null for a mapped section, which is checksummed here and mapped at the end
-        if (storage == TieredIndex.VectorStorage.HEAP) vec = src.floats(vecSection);
+        SealedVectors.OnHeap vec = null; // stays null for a mapped section, which is checksummed here and mapped at the end
+        if (storage == TieredIndex.VectorStorage.HEAP) vec = src.vectors(vecSection, n, info.dim());
         else src.checkOnly(vecSection);
         byte[] level = src.bytes(info.section(S_LEVEL));
         int[] off0 = src.ints(info.section(S_L0_OFF));
@@ -275,7 +275,7 @@ public final class SegmentReader {
             if (i > 0 && ids[r] <= ids[byId[i - 1]]) throw new CorruptException("rows are not in strictly increasing id order", "BYID");
         }
         // the mapping comes last: a file that fails a check above is never mapped
-        final SealedVectors vectors = vec != null ? new SealedVectors.OnHeap(vec, info.dim())
+        final SealedVectors vectors = vec != null ? vec
                 : SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
         SealedGraph g = new SealedGraph(info.dim(), info.metric(), info.params(), n, vectors, codes, qbase, qdelta,
                 qnorm, ids, level, off0, edges0, upIdx, upOff, upEdges, info.entryRow(), info.maxLevel(), byId);
@@ -373,6 +373,26 @@ public final class SegmentReader {
             }
             check(s);
             return a;
+        }
+
+        /** the vector section, read into the arrays of {@link SealedVectors.OnHeap} (none of them humongous, #367), checksummed as one section */
+        SealedVectors.OnHeap vectors(SegmentInfo.Section s, int n, int dim) throws IOException {
+            final SealedVectors.OnHeap v = SealedVectors.OnHeap.allocate(n, dim);
+            crc.reset();
+            final int per = buf.capacity() / 4;
+            long pos = s.offset();
+            for (int i = 0; i < v.chunks(); i++) {
+                final float[] a = v.chunk(i);
+                for (int at = 0; at < a.length; ) {
+                    int c = Math.min(per, a.length - at);
+                    fill(pos, c * 4);
+                    buf.asFloatBuffer().get(a, at, c);
+                    pos += (long) c * 4;
+                    at += c;
+                }
+            }
+            check(s);
+            return v;
         }
 
         byte[] bytes(SegmentInfo.Section s) throws IOException {

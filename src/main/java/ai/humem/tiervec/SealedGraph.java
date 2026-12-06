@@ -69,11 +69,15 @@ public final class SealedGraph implements VecIndex {
                 maxLevel, sortedRows);
     }
 
-    /** the vectors in one new heap array, row after row */
+    /** the vectors in new heap arrays ({@link SealedVectors.OnHeap}), row after row */
     SealedVectors heapCopy() {
-        float[] a = new float[n * dim];
-        for (int r = 0; r < n; r++) vectors.copy(r, a, r * dim);
-        return new SealedVectors.OnHeap(a, dim);
+        SealedVectors.OnHeap v = SealedVectors.OnHeap.allocate(n, dim);
+        float[] row = new float[dim];
+        for (int r = 0; r < n; r++) {
+            vectors.copy(r, row, 0);
+            v.set(r, row, 0);
+        }
+        return v;
     }
 
     private static int[] sortRows(long[] ids, int n) {

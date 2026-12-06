@@ -115,7 +115,7 @@ public final class MappedRows {
         distanceCase("distance-random", heap, inFile, queries[0], random, n);
         distanceCase("distance-in-order", heap, inFile, queries[0], inOrder, n);
 
-        SealedVectors onHeap = new SealedVectors.OnHeap(heap, dim);
+        SealedVectors onHeap = SealedVectors.OnHeap.of(heap, dim);
         searchCase("walk-fp32", view(loaded, onHeap, false), view(loaded, inFile, false), queries, null, QUERIES);
         searchCase("walk-sq8", view(loaded, onHeap, true), view(loaded, inFile, true), queries, null, QUERIES);
         searchCase("exact-scan", view(loaded, onHeap, false), view(loaded, inFile, false), queries, id -> true, SCANS);

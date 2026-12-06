@@ -41,25 +41,78 @@ interface SealedVectors {
     /** heap bytes that the vectors hold (the scratch arrays of the threads are not counted) */
     long heapBytes();
 
-    /** one heap array, row after row: what {@link GraphIndex#seal} builds and what {@link SegmentReader} loads by default */
+    /**
+     * The default: the rows in several heap arrays, each of {@link #rowsPerChunk} rows (a power of two), the last one shorter. What
+     * {@link GraphIndex#seal} builds and what {@link SegmentReader} loads by default. A row never crosses an array.
+     *
+     * <p>Why not one array: G1 puts an object of half a region or more in whole regions of its own ("humongous"), and the rest of the last
+     * region stays unused. A sealed segment of 2,000 rows at 768 dimensions is one array of 6,144,000 bytes, which takes one 8 MiB region
+     * (8,388,608 bytes) on a host that picks 8 MiB regions, and at 1,536 dimensions 12,288,000 bytes take two (16,777,216 bytes), so
+     * the collection holds 1.4 times what {@code bytesHeld()} says (#367). The JVM picks regions of 1 to 32 MiB from the heap size, and a
+     * region of 1 MiB is the smallest it may pick, so an array below 512 KiB is never humongous. {@link #CHUNK_BYTES} is the target, 256 KiB:
+     * the arrays are well below that limit, and large enough that a distance still reads one array in one piece and a large segment has few of them
+     * (a segment of 1 GiB has about 5,000). The cost per distance is one shift, one mask, and one more array load.
+     */
     final class OnHeap implements SealedVectors {
-        private final float[] a;
-        private final int dim;
+        /** the most bytes of one array that this class aims for (a row of more than this has an array of its own); below half of the smallest G1 region */
+        static final int CHUNK_BYTES = 256 << 10;
 
-        /** takes the array without a copy; the caller does not write to it again */
-        OnHeap(float[] a, int dim) {
-            this.a = a;
+        private final float[][] chunks;
+        private final int dim, shift, mask, length;
+
+        private OnHeap(int rows, int dim) {
             this.dim = dim;
+            this.shift = Integer.numberOfTrailingZeros(rowsPerChunk(dim));
+            this.mask = (1 << shift) - 1;
+            this.length = rows * dim;
+            this.chunks = new float[(int) (((long) rows + mask) >>> shift)][];
+            for (int i = 0; i < chunks.length; i++) chunks[i] = new float[Math.min(mask + 1, rows - (i << shift)) * dim];
+        }
+
+        /** the rows of one array: the largest power of two of rows that fit {@link #CHUNK_BYTES}, and one row at least */
+        static int rowsPerChunk(int dim) {
+            return Integer.highestOneBit(Math.max(1, CHUNK_BYTES / (4 * dim)));
+        }
+
+        /** {@code rows} rows of zeros; the builder fills them with {@link #set} before it shares the object, and nothing writes after that */
+        static OnHeap allocate(int rows, int dim) {
+            return new OnHeap(rows, dim);
+        }
+
+        /** the rows of {@code a}, which is copied (the caller may keep it) */
+        static OnHeap of(float[] a, int dim) {
+            OnHeap v = new OnHeap(a.length / dim, dim);
+            for (int r = 0; r * dim < a.length; r++) v.set(r, a, r * dim);
+            return v;
+        }
+
+        /** writes a row from {@code src} at index {@code srcOff}; only while the builder owns this object */
+        void set(int row, float[] src, int srcOff) {
+            System.arraycopy(src, srcOff, chunks[row >>> shift], (row & mask) * dim, dim);
+        }
+
+        /** the array that holds the rows from {@code i << shift} on, for the reader that fills them from a file */
+        float[] chunk(int i) {
+            return chunks[i];
+        }
+
+        int chunks() {
+            return chunks.length;
+        }
+
+        /** the bytes of the largest array (without its header), which {@link #CHUNK_BYTES} bounds unless one row is larger */
+        int maxChunkBytes() {
+            return 4 * Math.min(mask + 1, Math.max(1, length / dim)) * dim;
         }
 
         @Override
         public float l2(float[] q, int row, float[] scratch) {
-            return Kern.l2(q, 0, a, row * dim, dim);
+            return Kern.l2(q, 0, chunks[row >>> shift], (row & mask) * dim, dim);
         }
 
         @Override
         public float dot(float[] q, int row, float[] scratch) {
-            return Kern.dot(q, 0, a, row * dim, dim);
+            return Kern.dot(q, 0, chunks[row >>> shift], (row & mask) * dim, dim);
         }
 
         @Override
@@ -69,27 +122,34 @@ interface SealedVectors {
 
         @Override
         public void copy(int row, float[] dst, int dstOff) {
-            System.arraycopy(a, row * dim, dst, dstOff, dim);
+            System.arraycopy(chunks[row >>> shift], (row & mask) * dim, dst, dstOff, dim);
         }
 
         @Override
         public float[] row(int row) {
-            return Arrays.copyOfRange(a, row * dim, (row + 1) * dim);
+            final int at = (row & mask) * dim;
+            return Arrays.copyOfRange(chunks[row >>> shift], at, at + dim);
         }
 
         @Override
         public int length() {
-            return a.length;
+            return length;
         }
 
         @Override
         public void put(FloatBuffer dst, int from, int count) {
-            dst.put(a, from, count);
+            final int perChunk = (mask + 1) * dim;
+            for (int at = from, end = from + count; at < end; ) {
+                final int in = at % perChunk;
+                final int k = Math.min(end - at, perChunk - in);
+                dst.put(chunks[at / perChunk], in, k);
+                at += k;
+            }
         }
 
         @Override
         public long heapBytes() {
-            return 4L * a.length;
+            return 4L * length;
         }
     }
 

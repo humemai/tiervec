@@ -804,7 +804,7 @@ public final class GraphIndex implements VecIndex {
         int hi = nextOrd.get();
         int[] map = new int[hi]; int m = 0;
         for (int o = 0; o < hi; o++) { if (stateOf(o) == LIVE) map[o] = m++; else map[o] = -1; }
-        float[] vec = view ? null : new float[m * dim];
+        SealedVectors.OnHeap vec = view ? null : SealedVectors.OnHeap.allocate(m, dim);
         int[] ords = view ? new int[m] : null;
         byte[] codes = p.sq8() ? new byte[m * dim] : null;
         float[] qb = p.sq8() ? new float[m] : null, qd = p.sq8() ? new float[m] : null, qn = p.sq8() ? new float[m] : null;
@@ -816,7 +816,7 @@ public final class GraphIndex implements VecIndex {
             int r = map[o]; if (r < 0) continue;
             Chunk c = chunk(o); int off = o & MASK;
             if (view) ords[r] = o;
-            else System.arraycopy(c.vec, off * dim, vec, r * dim, dim);
+            else vec.set(r, c.vec, off * dim);
             if (codes != null) { System.arraycopy(c.codes, off * dim, codes, r * dim, dim); qb[r] = c.qbase[off]; qd[r] = c.qdelta[off]; qn[r] = c.qnorm[off]; }
             ids[r] = c.ids[off];
             int lv = levelOf(o); level[r] = (byte) lv;
@@ -842,7 +842,7 @@ public final class GraphIndex implements VecIndex {
             for (int i = 0; i < blocks.length; i++) blocks[i] = chunk(i << CHUNK_SHIFT).vec;
             vectors = new SealedVectors.Blocks(blocks, ords, dim, CHUNK_SHIFT);
         } else {
-            vectors = new SealedVectors.OnHeap(vec, dim);
+            vectors = vec;
         }
         return new SealedGraph(dim, metric, p, m, vectors, codes, qb, qd, qn, ids, level, off0, Arrays.copyOf(edges0, ne), upIdx,
                 Arrays.copyOf(upOff, nuo), Arrays.copyOf(upEdges, nue), er, ml);

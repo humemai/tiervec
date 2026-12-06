@@ -106,6 +106,8 @@ The one setting that a host needs is the memory budget, `HostEnv.memoryBudgetByt
 
 With `vectorStorage` `AUTO`, the default, the library chooses the storage and the codes ([#325](https://github.com/humemai/tiervec/issues/325)). A segment is held in one of two layouts: fp32 on the heap, or compact, that is SQ8 codes on the heap and fp32 in the mapped segment file. With `graph.sq8=true` the first one has codes too. The figures below are arithmetic over rows, the dimension, and `M`; no study measured which rule is best.
 
+**Vectors on the heap are several small arrays.** A segment in the fp32 heap layout holds its vectors in arrays of at most 256 KiB each (a power of two of whole rows: 64 rows at 768 dimensions, 32 at 1,536), and a row never crosses two arrays. One array of all rows would be a humongous object for G1, which places it in whole regions of its own and leaves the rest of the last region unused: a segment of 2,000 rows at 768 dimensions (6,144,000 bytes) took one 8 MiB region, and at 1,536 dimensions (12,288,000 bytes) two, so the collection held 1.4 times its raw vectors on a JVM that picks 8 MiB regions ([#367](https://github.com/humemai/tiervec/issues/367)). The JVM picks regions of 1 to 32 MiB from its heap size, so the arrays stay below half of the smallest one (512 KiB), and the heap of a collection follows `bytesHeld()` under every region size and under the serial collector. A distance costs one shift, one mask, and one more array load. The file holds the vectors as one section, as before.
+
 | Rule | Detail |
 |---|---|
 | Choice | Compact when the rows of the tier at `4 * dim + 12 * M + 100` bytes each (plus `dim + 12` with `graph.sq8`), plus 7/4 of the build estimate of one segment of at most 100,000 of them, do not fit in the budget. One choice for the whole tier. |
@@ -122,7 +124,7 @@ With `vectorStorage` `AUTO`, the default, the library chooses the storage and th
 
 #### Segment size
 
-A segment keeps its fp32 vectors in one `float[]`, so it holds at most about 2^31 floats, and the file format has the same bound:
+The file format keeps the fp32 vectors of a segment as one section of at most about 2^31 floats, and the heap layout has the same bound (it holds them in several arrays, but the lists of the graph are single arrays):
 
 | Dimensions | 384 | 768 | 1024 | 1536 |
 |---|---:|---:|---:|---:|

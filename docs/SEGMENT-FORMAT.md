@@ -300,7 +300,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 | | `HEAP` | `MAPPED` |
 |---|---|---|
-| fp32 vectors of a segment | a heap array of `4 * n * dim` bytes | the mapped file |
+| fp32 vectors of a segment | heap arrays of at most 256 KiB each, `4 * n * dim` bytes in all (never one array that G1 treats as humongous, [#367](https://github.com/humemai/tiervec/issues/367)); the file is one section | the mapped file |
 | Ids, versions, graph, SQ8 codes and parameters | heap | heap |
 | Checks at `open` | every section CRC32C | the same, `VEC` included |
 | Hits and scores | | the same |

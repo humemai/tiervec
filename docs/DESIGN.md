@@ -25,7 +25,7 @@ Every index implements `VecIndex`, over `float[]` vectors with a `long` id and o
 
 ### Flat index
 
-Vectors live in chunks (the first chunks grow from 64 to 4096 slots, then 4096 per chunk), each with a float array, an id array, a live bitmap, and optional quantized codes. A slot is written once and never reused, so a reader never sees a half-written slot. Appends never copy old data.
+Vectors live in chunks (the first chunks grow from 8 to 4096 slots, then 4096 per chunk, so 20 vectors own 24 slots and 200 own 248), each with a float array, an id array, a live bitmap, and optional quantized codes. A slot is written once and never reused, so a reader never sees a half-written slot. Appends never copy old data.
 
 The read path takes no lock. A writer fills a slot and then sets its live bit with release semantics, which publishes it. Delete clears the bit. Replace writes a new slot, sets it live, and clears the old bit, so a search can briefly see both copies and the result is de-duplicated by id. Writers take one of 64 stripe monitors by id hash. `compact()` takes an exclusive lock that pauses writers, never searches.
 
@@ -62,7 +62,7 @@ IVF has no serialization yet, and it is not used by `TieredIndex`.
 
 ### Exact tail
 
-`add` puts the vector into the active tail, a `FlatIndex` (fp32 or SQ8), and a raw copy next to it. The raw copy is what a seal and a rebuild read. The vector is visible to the next search in any thread before `add` returns. `delete` removes it from the tails and hides every segment copy at once. `apply` does both for a whole batch (see Batches).
+`add` puts the vector into the active tail, a `FlatIndex` (fp32 or SQ8), and nowhere else: the tail holds each vector once. A seal and a checkpoint read the rows back from the slots of that index, which hold the vector as the index uses it (normalized under `COSINE`). The vector is visible to the next search in any thread before `add` returns. `delete` removes it from the tails and hides every segment copy at once. `apply` does both for a whole batch (see Batches).
 
 ### Sealed HNSW segments
 

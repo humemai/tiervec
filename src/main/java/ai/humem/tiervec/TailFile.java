@@ -16,7 +16,8 @@ import java.util.zip.CRC32C;
 /**
  * The tail file of a generation, {@code tail-<generation>.tvt}: the rows that the tier held outside its segments when {@code checkpoint} ran
  * (see docs/SEGMENT-FORMAT.md, "Tail file"). All values are little-endian. The file is a header, then the id of every row, then the version of
- * every row, then the vector of every row, as the host passed it. The rows are in the order of their versions, which is the order in which
+ * every row, then the vector of every row, as the tail held it (a tail holds each vector once, in its flat index, so under COSINE the vector is
+ * the normalized one; a file of minor 0 holds the vector as the host passed it). The rows are in the order of their versions, which is the order in which
  * they arrived. A generation with an empty tail has no tail file.
  *
  * <p>Every byte is covered by a CRC32C: the header by the one in its last four bytes, the rows by the one that the manifest holds. The file
@@ -28,7 +29,9 @@ final class TailFile {
 
     static final byte[] MAGIC = {'T', 'V', 'T', 'A', 'I', 'L', '0', '1'};
     /** a reader refuses a larger major and opens a larger minor, like the segment format */
-    static final int MAJOR = 1, MINOR = 0;
+    static final int MAJOR = 1, MINOR = 1;
+    /** the minor version from which the vectors are the ones that the tail held (normalized under COSINE), not the ones that the host passed */
+    static final int HELD_FROM_MINOR = 1;
     /** bytes of the header in this version; the last 4 are its CRC32C. A newer minor may make it longer, up to {@link #MAX_HEADER} */
     static final int HEADER_LEN = 40;
     static final int MAX_HEADER = 4096;
@@ -37,8 +40,13 @@ final class TailFile {
     private static final int BUFFER = 1 << 16;
 
     /** the rows of a tail: row {@code i} has {@code ids[i]}, {@code vers[i]} and {@code vecs[i]}; versions increase strictly with the row */
-    record Rows(long[] ids, long[] vers, float[][] vecs) {
+    record Rows(long[] ids, long[] vers, float[][] vecs, boolean held) {
         static final Rows NONE = new Rows(new long[0], new long[0], new float[0][]);
+
+        /** rows whose vectors are as the tail holds them */
+        Rows(long[] ids, long[] vers, float[][] vecs) {
+            this(ids, vers, vecs, true);
+        }
 
         int size() {
             return ids.length;
@@ -125,6 +133,9 @@ final class TailFile {
         final int dim = m.fingerprint().dim();
         try (FileChannel ch = open(file)) {
             final int headerLen = header(ch, file, m);
+            ByteBuffer mn = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN);
+            readFully(ch, mn, H_MINOR);
+            final int minor = mn.getShort(0) & 0xFFFF;
             final int n = Math.toIntExact(m.tailRows());
             final long[] ids = new long[n];
             final long[] vers = new long[n];
@@ -143,7 +154,7 @@ final class TailFile {
                 }
                 last = ver;
             }
-            return new Rows(ids, vers, vecs);
+            return new Rows(ids, vers, vecs, minor >= HELD_FROM_MINOR);
         }
     }
 

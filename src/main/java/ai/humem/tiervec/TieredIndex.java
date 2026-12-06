@@ -23,7 +23,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -41,7 +40,6 @@ import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.stream.LongStream;
 
 /**
  * Tiered vector index for agent memory: a bounded exact TAIL in front of immutable graph SEGMENTS (an LSM-style layout: writes go to
@@ -54,8 +52,8 @@ import java.util.stream.LongStream;
  * engine's delta list (its exact scan stays), a segment is one sealed graph file written beside the records, the hidden rows follow
  * from the record versions, and the seal/merge worker is the engine's background rebuild with a bounded queue.
  *
- * <p>Writes. {@link #add} puts the vector into the active tail (a {@link FlatIndex}, exact fp32 or SQ8) and a raw copy next to it
- * (the raw copy is what a seal and a rebuild read). It is visible to the next search by any thread before add returns.
+ * <p>Writes. {@link #add} puts the vector into the active tail (a {@link FlatIndex}, exact fp32 or SQ8), which holds it once: a search
+ * scans it there, and a seal and a checkpoint read it back from its slot (as the index holds it, so normalized under COSINE). It is visible to the next search by any thread before add returns.
  * {@link #delete} removes it from the tails and hides every segment copy at once.
  *
  * <p>Search = exact scan of the tail(s) merged with the approximate search of every segment, minus hidden ids, best score first,
@@ -463,26 +461,16 @@ public final class TieredIndex implements VecIndex {
 
     // ---- state ----
 
-    private static final class Rec {
-        final float[] v;
-        final long ver;
-
-        Rec(float[] v, long ver) {
-            this.v = v;
-            this.ver = ver;
-        }
-    }
-
     /** an id whose copies below the version {@code ver} are hidden */
     private record Mark(long id, long ver) {}
 
     /**
-     * a bounded tail: the flat index scanned by searches and the raw copies a seal reads. Mutated only under mu, and every change carries its
-     * version, so that the flat index can be searched as of an earlier one ({@link FlatIndex#searchAt}).
+     * a bounded tail: one flat index, which a search scans and a seal, a checkpoint, and a rebuild read back, so a vector is held once. Mutated
+     * only under mu, and every change carries its version, so that the flat index can be searched as of an earlier one
+     * ({@link FlatIndex#searchAt}).
      */
     private static final class Tail {
         final FlatIndex flat;
-        final ConcurrentHashMap<Long, Rec> raw = new ConcurrentHashMap<>();
         volatile long firstNs;
         /** the rows that were hidden while this tail was frozen, which a seal marks on the segment it built from the tail; guarded by mu */
         final List<Mark> late = new ArrayList<>();
@@ -491,14 +479,27 @@ public final class TieredIndex implements VecIndex {
             flat = new FlatIndex(dim, metric, q);
         }
 
-        void put(long id, Rec r) {
-            if (raw.isEmpty()) firstNs = System.nanoTime();
-            flat.add(id, r.v, r.ver);
-            raw.put(id, r);
+        void put(long id, float[] v, long ver) {
+            if (flat.size() == 0) firstNs = System.nanoTime();
+            flat.add(id, v, ver);
+        }
+
+        /** {@link #put} of a vector that this tail held before (as {@link TailFile.Rows#vecs} of a tail file of this version has it), so it is not normalized again */
+        void putHeld(long id, float[] held, long ver) {
+            if (flat.size() == 0) firstNs = System.nanoTime();
+            flat.addHeld(id, held, ver);
+        }
+
+        /** the live rows */
+        int size() {
+            return flat.size();
+        }
+
+        boolean contains(long id) {
+            return flat.contains(id);
         }
 
         void remove(long id, long ver) {
-            raw.remove(id);
             flat.delete(id, ver);
         }
 
@@ -704,9 +705,9 @@ public final class TieredIndex implements VecIndex {
             this.active = active;
             this.at = at;
             this.activeSlots = active.flat.slotsUsed();
-            this.activeRows = active.raw.size();
+            this.activeRows = active.size();
             this.frozenSlots = frozen == null ? 0 : frozen.flat.slotsUsed();
-            this.frozenRows = frozen == null ? 0 : frozen.raw.size();
+            this.frozenRows = frozen == null ? 0 : frozen.size();
         }
     }
 
@@ -1066,7 +1067,7 @@ public final class TieredIndex implements VecIndex {
     private void askForAgeSeal() {
         long age = cfg.tailAgeMs();
         Tail t = view.active;
-        if (age <= 0 || t.raw.isEmpty()) return;
+        if (age <= 0 || t.size() == 0) return;
         long first = t.firstNs;
         if (first == ageAskedFor) return;
         ageAskedFor = first; // the value, not the tail: a sealed tail must not stay reachable
@@ -1257,7 +1258,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private static long rowsOf(View v) {
-        long rows = v.active.raw.size() + (v.frozen == null ? 0 : v.frozen.raw.size());
+        long rows = v.active.size() + (v.frozen == null ? 0 : v.frozen.size());
         for (Segment s : v.segs) rows += s.n;
         return rows;
     }
@@ -1363,11 +1364,11 @@ public final class TieredIndex implements VecIndex {
 
     /**
      * the heap that the rows need in the smallest layout there is (compact, or without a directory fp32 on the heap), and one build of at
-     * most {@code part} rows beside them; {@code tailRows} are in the tail, which holds each vector twice
+     * most {@code part} rows beside them; {@code tailRows} are in the tail, which holds each vector once
      */
     private long smallestBytes(long segmentRows, long tailRows, long part) {
         Layout small = spillDir != null ? Layout.COMPACT : onHeap();
-        return segmentRows * small.rowBytes(dim, cfg.graph().M()) + tailRows * (8L * dim + 128L) + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
+        return segmentRows * small.rowBytes(dim, cfg.graph().M()) + tailRows * tailRowBytes() + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
     }
 
     private BuildRefusedException tooSmall(String build, long needed, long room) {
@@ -1382,7 +1383,7 @@ public final class TieredIndex implements VecIndex {
         if (!hosted) return limit;
         long budget = env.memoryBudgetBytes();
         if (budget == Long.MAX_VALUE) return limit;
-        long perRow = 8L * dim + 128L; // the flat copy and the raw copy of a tail vector, and the maps around them
+        long perRow = tailRowBytes();
         return (int) Math.max(Math.min(MIN_TAIL, limit), Math.min(limit, budget / 8 / perRow));
     }
 
@@ -1418,10 +1419,15 @@ public final class TieredIndex implements VecIndex {
     }
 
     /** what the segments and the tail rows hold on the heap, by arithmetic and without a lock (a pick of a merge asks often) */
+    /** the heap of one tail row: its vector, and the id, the version, the live bit and the id map around it (slots that are not yet written are not counted) */
+    private long tailRowBytes() {
+        return 4L * dim + 64L;
+    }
+
     private long heldBytesForLimit() {
         View v = view;
-        long tailRows = v.active.raw.size() + (v.frozen == null ? 0 : v.frozen.raw.size());
-        long b = tailRows * (8L * dim + 128L); // the two copies of a tail vector and the maps around them, as in effectiveTailLimit
+        long tailRows = v.active.size() + (v.frozen == null ? 0 : v.frozen.size());
+        long b = tailRows * tailRowBytes();
         for (Segment s : v.segs) b += s.bytes();
         return b;
     }
@@ -1435,7 +1441,7 @@ public final class TieredIndex implements VecIndex {
     /** vectors in the tails (active plus frozen): what a SEALED_ONLY search does not see */
     public int pendingTail() {
         View v = view;
-        return v.active.raw.size() + (v.frozen != null ? v.frozen.raw.size() : 0);
+        return v.active.size() + (v.frozen != null ? v.frozen.size() : 0);
     }
 
     /** test hooks: run on the sealing thread after the segment is built and before it is published, and right after the swap */
@@ -1554,13 +1560,13 @@ public final class TieredIndex implements VecIndex {
     private boolean addLocked(View vw, long id, float[] copy) {
         long ver = ++counter;
         addsCount++;
-        boolean inActive = vw.active.raw.containsKey(id);
-        boolean inFrozen = vw.frozen != null && vw.frozen.raw.containsKey(id);
-        vw.active.put(id, new Rec(copy, ver));            // 1. the new version of the id, in a new slot of the active tail
+        boolean inActive = vw.active.contains(id);
+        boolean inFrozen = vw.frozen != null && vw.frozen.contains(id);
+        vw.active.put(id, copy, ver);                     // 1. the new version of the id, in a new slot of the active tail
         boolean inSegment = hideInSegments(vw, id, ver);  // 2. an add hides every older copy in the segments
         if (inFrozen) vw.frozen.hide(id, ver);            // 3. the old frozen copy goes
         if (!(inActive || inFrozen || inSegment)) live.incrementAndGet();
-        return vw.active.raw.size() >= effectiveTailLimit();
+        return vw.active.size() >= effectiveTailLimit();
     }
 
     @Override
@@ -1581,8 +1587,8 @@ public final class TieredIndex implements VecIndex {
 
     /** under mu: the body of delete on the parts of {@code vw}; no search sees it before the caller publishes. True when the id was live. */
     private boolean deleteLocked(View vw, long id) {
-        boolean inActive = vw.active.raw.containsKey(id);
-        boolean inFrozen = vw.frozen != null && vw.frozen.raw.containsKey(id);
+        boolean inActive = vw.active.contains(id);
+        boolean inFrozen = vw.frozen != null && vw.frozen.contains(id);
         if (!(inActive || inFrozen || visibleInSegments(vw, id))) return false;
         long ver = ++counter;
         if (inActive) vw.active.remove(id, ver);
@@ -1635,7 +1641,7 @@ public final class TieredIndex implements VecIndex {
             } finally {
                 publish(); // one write after every change of the batch: from here on a search sees all of it
             }
-            wakeUp = view.active.raw.size() >= effectiveTailLimit();
+            wakeUp = view.active.size() >= effectiveTailLimit();
         } finally {
             mu.unlock();
         }
@@ -1649,7 +1655,7 @@ public final class TieredIndex implements VecIndex {
      * {@code true} as soon as a seal or a delete makes room. {@link #apply} never calls it; {@link #add} calls it with a deadline 10 s away and adds anyway.
      */
     public boolean awaitCapacity(long deadlineNanos) {
-        while (view.active.raw.size() >= hardTail()) {
+        while (view.active.size() >= hardTail()) {
             if (closed || (!hosted && !worker.isAlive()) || deadlineNanos - System.nanoTime() <= 0L) return false;
             count(backpressure, C_BACKPRESSURE, 1);
             afterWrite(true);
@@ -1907,7 +1913,7 @@ public final class TieredIndex implements VecIndex {
     private boolean sealDue() {
         View vw = view;
         if (vw.frozen != null) return true; // a failed seal is retried
-        int n = vw.active.raw.size();
+        int n = vw.active.size();
         if (n == 0 || live.get() < cfg.smallLimit()) return false;
         if (n >= effectiveTailLimit()) return true;
         long age = cfg.tailAgeMs();
@@ -2027,9 +2033,9 @@ public final class TieredIndex implements VecIndex {
     private boolean doSeal(boolean ignoreSmall, boolean besideMerge) {
         View v = view;
         Tail tail = v.frozen != null ? v.frozen : v.active;
-        if (v.frozen == null && (tail.raw.isEmpty() || (!ignoreSmall && live.get() < cfg.smallLimit()))) return false;
+        if (v.frozen == null && (tail.size() == 0 || (!ignoreSmall && live.get() < cfg.smallLimit()))) return false;
         Layout how = layout();
-        HostEnv.Permit granted = permit(HostEnv.BuildKind.SEAL, tail.raw.size(), how);
+        HostEnv.Permit granted = permit(HostEnv.BuildKind.SEAL, tail.size(), how);
         if (granted == null) {
             if (ignoreSmall) throw new BuildRefusedException("the host refused the build of a seal");
             return false;
@@ -2045,30 +2051,23 @@ public final class TieredIndex implements VecIndex {
         try {
             Tail frozen;
             long[] ids;
-            Rec[] recs;
+            FlatIndex.Rows rows;
             int n;
             mu.lock();
             try {
                 View v = view;
                 if (v.frozen == null) {
-                    if (v.active.raw.isEmpty()) return false;
+                    if (v.active.size() == 0) return false;
                     if (!ignoreSmall && live.get() < cfg.smallLimit()) return false;
                     publish(v.segs, v.active, new Tail(dim, metric, cfg.tailQuant()));
                     frozen = v.active;
                 } else {
                     frozen = v.frozen;
                 }
-                n = frozen.raw.size();
-                ids = new long[n];
-                recs = new Rec[n];
-                int i = 0;
-                for (Map.Entry<Long, Rec> e : frozen.raw.entrySet()) {
-                    if (i == n) break;
-                    ids[i] = e.getKey();
-                    recs[i] = e.getValue();
-                    i++;
-                }
-                if (i != n) throw new IllegalStateException("frozen tail changed under the lock");
+                n = frozen.size();
+                rows = frozen.flat.rows(); // the rows as they are now, read back from the slots; the vectors are copied one at a time by the build
+                if (rows.size() != n) throw new IllegalStateException("frozen tail changed under the lock");
+                ids = rows.ids;
             } finally {
                 mu.unlock();
             }
@@ -2082,19 +2081,12 @@ public final class TieredIndex implements VecIndex {
                 }
                 return true;
             }
-            long[] vers0 = new long[n];
-            for (int i = 0; i < n; i++) vers0[i] = recs[i].ver;
-            int[] ord = orderByVersion(vers0, n);
-            final Rec[] fr = new Rec[n];
-            long[] vers = new long[n];
+            final int[] ord = orderByVersion(rows.vers, n);
+            final long[] vers = permute(rows.vers, ord);
             ids = permute(ids, ord);
-            for (int i = 0; i < n; i++) {
-                fr[i] = recs[ord[i]];
-                vers[i] = vers0[ord[i]];
-            }
             // beside a merge the seal runs on the thread that the merge lends it, and takes no other. A tail that holds more rows than a
             // segment may becomes several segments, which one swap publishes
-            List<Segment> sealedSegs = buildSegments(ids, vers, n, segmentRowCap(how, 0L), how, j -> fr[j].v, false, besideMerge ? 1 : cfg.buildThreads(), null);
+            List<Segment> sealedSegs = buildSegments(ids, vers, n, segmentRowCap(how, 0L), how, j -> rows.vector(ord[j]), false, besideMerge ? 1 : cfg.buildThreads(), null);
             boolean swapped = false;
             try {
                 for (Segment seg : sealedSegs) seg.sealedBeside = besideMerge;
@@ -2144,7 +2136,7 @@ public final class TieredIndex implements VecIndex {
         for (Segment s : due) rows += s.n;
         if (automatic()) {
             View v = view;
-            long tail = v.active.raw.size() + (v.frozen == null ? 0 : v.frozen.raw.size());
+            long tail = v.active.size() + (v.frozen == null ? 0 : v.frozen.size());
             long needed = smallestBytes(rowsOf(v) - tail, tail, rows), room = memoryRoom();
             if (needed > room) {
                 BuildRefusedException refused = tooSmall("a merge of " + rows + " rows", needed, room);
@@ -2366,7 +2358,7 @@ public final class TieredIndex implements VecIndex {
         }
 
         private boolean tailHalfFull() {
-            return view.active.raw.size() >= hardTail() / 2;
+            return view.active.size() >= hardTail() / 2;
         }
 
         /** the memory budget of a host covers what is held, the merge that runs, and the seal beside it */
@@ -2376,7 +2368,7 @@ public final class TieredIndex implements VecIndex {
             if (budget == Long.MAX_VALUE) return true;
             View v = view;
             Tail next = v.frozen != null ? v.frozen : v.active;
-            return bytesHeld() + permitBytes(mergeRows) + estimatedBuildBytes(next.raw.size()) <= budget;
+            return bytesHeld() + permitBytes(mergeRows) + estimatedBuildBytes(next.size()) <= budget;
         }
 
         /** waits for a seal that runs beside the merge and lets no other start */
@@ -2753,7 +2745,7 @@ public final class TieredIndex implements VecIndex {
         } finally {
             work.unlock();
         }
-        afterWrite(view.active.raw.size() >= effectiveTailLimit());
+        afterWrite(view.active.size() >= effectiveTailLimit());
     }
 
     /** {@link #rebuildFrom(Supplier, long)} for a host that hands over its records and the snapshot position, and that holds back its own writes from the moment it took the position until this call has started */
@@ -2933,7 +2925,7 @@ public final class TieredIndex implements VecIndex {
         int n = 0;
         if (segs.length == 0) {
             n = b.ids() == null ? 0 : b.ids().length;
-            for (int j = 0; j < n; j++) nt.put(b.ids()[j], new Rec(b.vecs()[j].clone(), ++counter));
+            for (int j = 0; j < n; j++) nt.put(b.ids()[j], b.vecs()[j], ++counter);
         } else {
             for (int i = 0; i < segs.length; i++) {
                 if (!b.versioned()) { // the parts cover the rows in order; each row takes the next version
@@ -3384,31 +3376,38 @@ public final class TieredIndex implements VecIndex {
 
     /** the ids that the tails of a view hold, the frozen one included */
     private static long[] tailIds(View v) {
-        LongStream ids = v.active.raw.keySet().stream().mapToLong(Long::longValue);
-        if (v.frozen != null) ids = LongStream.concat(ids, v.frozen.raw.keySet().stream().mapToLong(Long::longValue));
-        return ids.toArray();
+        long[] a = v.active.flat.liveIds();
+        if (v.frozen == null) return a;
+        long[] f = v.frozen.flat.liveIds();
+        long[] all = Arrays.copyOf(a, a.length + f.length);
+        System.arraycopy(f, 0, all, a.length, f.length);
+        return all;
     }
 
     /**
      * under mu: the rows of the tails of a view, the active one and a frozen one that a failed seal left behind (an id is in one of them at
-     * most), in the order of their versions, which is the order in which they arrived. The vectors are the tier's own arrays, which nothing
-     * changes.
+     * most), in the order of their versions, which is the order in which they arrived. The vectors are copies read back from the slots.
      */
     private static TailFile.Rows tailRows(View v) {
-        long[] ids = tailIds(v);
-        int n = ids.length;
+        FlatIndex.Rows a = v.active.flat.rows();
+        FlatIndex.Rows f = v.frozen == null ? null : v.frozen.flat.rows();
+        int na = a.size();
+        int n = na + (f == null ? 0 : f.size());
         if (n == 0) return TailFile.Rows.NONE;
-        Rec[] recs = new Rec[n];
+        long[] ids = new long[n];
         long[] vers = new long[n];
+        float[][] vecs = new float[n][];
         for (int i = 0; i < n; i++) {
-            Rec r = v.active.raw.get(ids[i]);
-            recs[i] = r != null ? r : v.frozen.raw.get(ids[i]);
-            vers[i] = recs[i].ver;
+            FlatIndex.Rows r = i < na ? a : f;
+            int k = i < na ? i : i - na;
+            ids[i] = r.ids[k];
+            vers[i] = r.vers[k];
+            vecs[i] = r.vector(k);
         }
         int[] ord = orderByVersion(vers, n);
-        float[][] vecs = new float[n][];
-        for (int i = 0; i < n; i++) vecs[i] = recs[ord[i]].v;
-        return new TailFile.Rows(permute(ids, ord), permute(vers, ord), vecs);
+        float[][] sorted = new float[n][];
+        for (int i = 0; i < n; i++) sorted[i] = vecs[ord[i]];
+        return new TailFile.Rows(permute(ids, ord), permute(vers, ord), sorted);
     }
 
     /** steps 5 to 7 of the replay protocol on a tier that {@link #restore} just made and that no other thread holds: see {@link #open(Path, int, Metric, Config, RecordSource)} */
@@ -3521,7 +3520,10 @@ public final class TieredIndex implements VecIndex {
         t.mu.lock();
         try {
             // the rows of the tail go back into the tail, in the order in which they arrived and with their versions
-            for (int i = 0; i < tail.size(); i++) t.view.active.put(tail.ids()[i], new Rec(tail.vecs()[i], tail.vers()[i]));
+            for (int i = 0; i < tail.size(); i++) {
+                if (tail.held()) t.view.active.putHeld(tail.ids()[i], tail.vecs()[i], tail.vers()[i]);
+                else t.view.active.put(tail.ids()[i], tail.vecs()[i], tail.vers()[i]);
+            }
             t.counter = m.versionCounter();
             t.publish(segs.toArray(new Segment[0]), null, t.view.active);
             t.epoch = m.epoch();
@@ -3607,7 +3609,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private long tailBytes(Tail t) {
-        return t.flat.bytesHeld() + (long) t.raw.size() * ((long) dim * 4 + 16 + 24 + 64);
+        return t.flat.bytesHeld();
     }
 
     public Stats stats() {

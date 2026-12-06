@@ -410,8 +410,9 @@ class TierTailTest {
         assertEquals(2, b.getLong(p + 24));
         assertEquals(3, b.getLong(p + 32));
         assertEquals(4, b.getLong(p + 40));
-        // the vectors are the ones that were passed in, not the normalized copies that a cosine scan reads
-        for (int j = 0; j < DIM; j++) assertEquals(Float.floatToRawIntBits(DATA[1][j]), b.getInt(p + 48 + 4 * j));
+        // the tail holds each vector once, so the file holds the vector as the tail holds it: the normalized one that a cosine scan reads
+        float[] held = Kernels.normalized(DATA[1]);
+        for (int j = 0; j < DIM; j++) assertEquals(Float.floatToRawIntBits(held[j]), b.getInt(p + 48 + 4 * j));
     }
 
     @Test

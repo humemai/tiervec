@@ -252,7 +252,7 @@ class HostEnvTest {
     @Test
     void aSmallMemoryBudgetShrinksTheTailDefersMergesAndKeepsTheBytesBelowIt() throws Exception {
         final int n = 3000;
-        final long budget = 2L << 20; // the 3000 vectors fit in it; a merge of all of them, by the estimate, does not
+        final long budget = 1L << 20; // the 3000 vectors fit in it (a tail row holds its vector once); a merge of all of them, by the estimate, does not
         float[][] data = vectors(n, DIM, 14);
         Host host = new Host(Runnable::run);
         TieredIndex t = tier(cfg(2000, 1, 1), host);

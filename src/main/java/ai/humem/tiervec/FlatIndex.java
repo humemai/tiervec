@@ -25,7 +25,7 @@ import java.util.function.LongPredicate;
 /**
  * Flat tier: exact or quantized scan over every live vector, no graph.
  *
- * <p>Layout. Vectors live in chunks (the first chunks double from 64 to 4096 slots so a tiny index costs little, then 4096 per chunk).
+ * <p>Layout. Vectors live in chunks (the first chunks double from 8 to 4096 slots so a tiny index costs little: 20 vectors own 24 slots, 200 own 248; then 4096 per chunk).
  * A chunk holds a flat float[] (cap * dim fp32, normalized when the metric is COSINE), a long[] of ids, a live bitmap, and the optional
  * codes (SQ8: byte[] codes plus a float scale per vector, plus the squared norm for L2; BINARY: long[] sign bits). A slot is written once
  * and never reused, so a reader never sees a half-rewritten slot. Appends never copy old data; the only copy is the small array of chunk
@@ -60,8 +60,9 @@ public final class FlatIndex implements VecIndex {
     static final int STRIPES = 64;
     /** live vectors needed before the binary thresholds are fixed */
     static final int CALIB = 512;
-    private static final int GEO_CHUNKS = 7; // chunks 0..6 hold 64..4096 slots
-    private static final int GEO_TOTAL = 64 * ((1 << GEO_CHUNKS) - 1); // 8128
+    private static final int FIRST_SHIFT = 3; // the first chunk holds 1 << FIRST_SHIFT = 8 slots
+    private static final int GEO_CHUNKS = 10; // chunks 0..9 hold 8..4096 slots
+    private static final int GEO_TOTAL = 8 * ((1 << GEO_CHUNKS) - 1); // 8184
     private static final int BIG = 4096;
 
     private final int dim;
@@ -118,6 +119,8 @@ public final class FlatIndex implements VecIndex {
     private static final class Chunk {
         final int start, cap;
         final long[] ids;
+        /** vers[off]: the version the row was added at (0 when it was added without one) */
+        final long[] vers;
         final float[] f;
         final byte[] q;
         final float[] sc;
@@ -133,8 +136,10 @@ public final class FlatIndex implements VecIndex {
             this.start = start;
             this.cap = cap;
             ids = new long[cap];
+            vers = new long[cap];
             f = new float[cap * dim];
-            q = quant == Quant.SQ8 ? new byte[cap * dim] : null;
+            // the BLOCK layout holds 16 slots in a block, so a chunk of fewer than 16 slots still owns one whole block
+            q = quant == Quant.SQ8 ? new byte[((cap + 15) & ~15) * dim] : null;
             sc = quant == Quant.SQ8 ? new float[cap] : null;
             nn = quant == Quant.SQ8 && metric == Metric.L2 ? new float[cap] : null;
             bits = quant == Quant.BINARY ? new long[cap * words] : null;
@@ -143,7 +148,7 @@ public final class FlatIndex implements VecIndex {
 
         long bytes() {
             long b = 64;
-            b += 16 + ids.length * 8L + 16 + f.length * 4L + 16 + liveBits.length * 8L;
+            b += 16 + ids.length * 8L + 16 + vers.length * 8L + 16 + f.length * 4L + 16 + liveBits.length * 8L;
             if (q != null) b += 16 + q.length + 16 + sc.length * 4L;
             if (nn != null) b += 16 + nn.length * 4L;
             if (bits != null) b += 16 + bits.length * 8L;
@@ -158,16 +163,16 @@ public final class FlatIndex implements VecIndex {
     }
 
     static int chunkOf(int s) {
-        if (s < GEO_TOTAL) return 31 - Integer.numberOfLeadingZeros((s >>> 6) + 1);
+        if (s < GEO_TOTAL) return 31 - Integer.numberOfLeadingZeros((s >>> FIRST_SHIFT) + 1);
         return GEO_CHUNKS + ((s - GEO_TOTAL) >>> 12);
     }
 
     static int startOf(int ci) {
-        return ci < GEO_CHUNKS ? 64 * ((1 << ci) - 1) : GEO_TOTAL + (ci - GEO_CHUNKS) * BIG;
+        return ci < GEO_CHUNKS ? 8 * ((1 << ci) - 1) : GEO_TOTAL + (ci - GEO_CHUNKS) * BIG;
     }
 
     static int capOf(int ci) {
-        return ci < GEO_CHUNKS ? 64 << ci : BIG;
+        return ci < GEO_CHUNKS ? 8 << ci : BIG;
     }
 
     private Chunk ensureChunk(Store st, int ci) {
@@ -206,8 +211,9 @@ public final class FlatIndex implements VecIndex {
     }
 
     /** writes data of one slot (not yet live) from stored (already normalized for COSINE) values */
-    private void writeSlot(Chunk c, int off, long id, float[] src, int so) {
+    private void writeSlot(Chunk c, int off, long id, float[] src, int so, long ver) {
         c.ids[off] = id;
+        c.vers[off] = ver;
         System.arraycopy(src, so, c.f, off * dim, dim);
         if (quant == Quant.SQ8) {
             if (sq8 == Sq8Kernel.BLOCK) encodeSq8(src, so, c.q, (off >>> 4) * 16 * dim + (off & 15), 16, c.sc, off);
@@ -276,6 +282,12 @@ public final class FlatIndex implements VecIndex {
         addStored(id, metric == Metric.COSINE ? Kernels.normalized(v) : v, ver);
     }
 
+    /** {@link #add(long, float[], long)} for a vector that is already in stored form (normalized for COSINE), as {@link Rows#vector} returns it */
+    void addHeld(long id, float[] stored, long ver) {
+        if (stored.length != dim) throw new IllegalArgumentException("dim " + stored.length + " != " + dim);
+        addStored(id, stored, ver);
+    }
+
     /** v is already in stored form (normalized for COSINE) */
     private void addStored(long id, float[] sv, long ver) {
         int stripe = (Long.hashCode(id) * 0x9E3779B1) >>> 26; // top 6 bits: 64 stripes
@@ -288,7 +300,7 @@ public final class FlatIndex implements VecIndex {
                 int slot = st.next.getAndIncrement();
                 Chunk c = ensureChunk(st, chunkOf(slot));
                 int off = slot - c.start;
-                writeSlot(c, off, id, sv, 0);
+                writeSlot(c, off, id, sv, 0, ver);
                 setLive(c, off); // publish
                 m.put(id, slot);
                 if (old >= 0) {
@@ -394,6 +406,91 @@ public final class FlatIndex implements VecIndex {
         }
     }
 
+    /** whether {@code id} is live */
+    boolean contains(long id) {
+        LongIntMap m = maps[(Long.hashCode(id) * 0x9E3779B1) >>> 26];
+        synchronized (m) {
+            return m.get(id) >= 0;
+        }
+    }
+
+    /** the slots of the live rows, in slot order, which is the order in which they were written; for a caller that writes nothing meanwhile */
+    private int[] liveSlots(Store st) {
+        int cnt = st.next.get();
+        int[] out = new int[live.get()];
+        int n = 0;
+        Chunk[] cs = st.chunks;
+        for (int ci = 0; ci < cs.length; ci++) {
+            Chunk c = cs[ci];
+            if (c == null || c.start >= cnt) break;
+            int lim = Math.min(c.cap, cnt - c.start);
+            for (int w = 0; w < (lim + 63) >>> 6; w++) {
+                long bits = word(c, w, NOW);
+                int rem = lim - (w << 6);
+                if (rem < 64) bits &= (1L << rem) - 1;
+                for (; bits != 0; bits &= bits - 1) {
+                    if (n == out.length) throw new IllegalStateException("more live slots than the live count " + out.length);
+                    out[n++] = c.start + (w << 6) + Long.numberOfTrailingZeros(bits);
+                }
+            }
+        }
+        if (n != out.length) throw new IllegalStateException("live count " + out.length + " but " + n + " live slots");
+        return out;
+    }
+
+    /** the ids of the live rows, in the order in which they were written; for a caller that writes nothing meanwhile */
+    long[] liveIds() {
+        Store st = store;
+        int[] slots = liveSlots(st);
+        long[] ids = new long[slots.length];
+        for (int i = 0; i < ids.length; i++) {
+            int slot = slots[i];
+            Chunk c = st.chunks[chunkOf(slot)];
+            ids[i] = c.ids[slot - c.start];
+        }
+        return ids;
+    }
+
+    /**
+     * The live rows at the time of the call, in the order in which they were written: ids, versions, and the vector of row i as the index
+     * holds it (normalized for COSINE) by {@link #vector(int)}. A slot is never rewritten, so the rows stay readable, and the same, while the
+     * index goes on changing. For a caller that writes nothing meanwhile.
+     */
+    final class Rows {
+        final long[] ids;
+        final long[] vers;
+        private final Store st;
+        private final int[] slots;
+
+        private Rows() {
+            st = store;
+            slots = liveSlots(st);
+            ids = new long[slots.length];
+            vers = new long[slots.length];
+            for (int i = 0; i < slots.length; i++) {
+                Chunk c = st.chunks[chunkOf(slots[i])];
+                int off = slots[i] - c.start;
+                ids[i] = c.ids[off];
+                vers[i] = c.vers[off];
+            }
+        }
+
+        int size() {
+            return slots.length;
+        }
+
+        /** a copy of the vector of row {@code i} */
+        float[] vector(int i) {
+            Chunk c = st.chunks[chunkOf(slots[i])];
+            int off = slots[i] - c.start;
+            return Arrays.copyOfRange(c.f, off * dim, off * dim + dim);
+        }
+    }
+
+    Rows rows() {
+        return new Rows();
+    }
+
     /** number of slots ever written in the current store (live plus dead) */
     public int slotsUsed() {
         return store.next.get();
@@ -425,7 +522,7 @@ public final class FlatIndex implements VecIndex {
                     int slot = ns.next.getAndIncrement();
                     Chunk nc = ensureChunk(ns, chunkOf(slot));
                     int noff = slot - nc.start;
-                    writeSlot(nc, noff, c.ids[off], c.f, off * dim);
+                    writeSlot(nc, noff, c.ids[off], c.f, off * dim, c.vers[off]);
                     setLive(nc, noff);
                     long id = c.ids[off];
                     maps[(Long.hashCode(id) * 0x9E3779B1) >>> 26].put(id, slot);

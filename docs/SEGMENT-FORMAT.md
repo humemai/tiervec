@@ -185,7 +185,9 @@ Version 0.1.0 and 0.1.1 write only zero bits.
 | 36 | 4 | CRC32C of the header bytes before it (in the last 4 bytes of the header) |
 | 40 | `8 * n` | id of each row (i64) |
 | | `8 * n` | version of each row (i64), strictly increasing: the rows are in the order in which they arrived |
-| | `4 * n * dim` | the vector of each row (f32), as the host passed it, not normalized |
+| | `4 * n * dim` | the vector of each row (f32), as the tail held it: the tail holds each vector once, so under `COSINE` it is the normalized vector. A file of minor 0 holds the vector as the host passed it, and `open` normalizes it |
+
+The minor version is 1 since the tail holds each vector once. A file of minor 0 is read as before: its vectors are as the host passed them, and `open` normalizes them under `COSINE`.
 
 The file ends with the last vector, so its length is `40 + n * (16 + 4 * dim)`. It has no checksum of its own after the rows: the manifest holds the CRC32C of every byte after the header. (A CRC32C over bytes followed by their own CRC32C is the same constant for any bytes, so a manifest checksum over such a file would not tie the manifest to its content.)
 

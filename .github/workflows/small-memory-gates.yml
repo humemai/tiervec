@@ -24,6 +24,9 @@ on:
       dims:
         description: "dimensions, as a JSON list"
         default: "[768, 1536]"
+      host-timer:
+        description: "true (the default of the program): the host has a timer for the library's delayed tasks; false: it has none"
+        default: "true"
 
 permissions:
   contents: read
@@ -135,7 +138,7 @@ jobs:
           set -uo pipefail
           code=0
           timeout 8400 java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate \
-            --dim "${{ matrix.dim }}" --scale "${{ inputs.scale }}" --dir target/smallgate/run --report-only \
+            --dim "${{ matrix.dim }}" --scale "${{ inputs.scale }}" --host-timer "${{ inputs.host-timer }}" --dir target/smallgate/run --report-only \
             --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'" --host-label github-runner | tee target/smallgate/run.log || code=${PIPESTATUS[0]}
           echo "exit code $code"
           test "$code" -eq 0

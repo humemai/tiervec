@@ -4,9 +4,11 @@ import static ai.humem.tiervec.SegmentTestSupport.vectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -225,6 +227,26 @@ class HostEnvTest {
         Thread.sleep(delay / 1_000_000L + 50);
         host.timers.get(0).run();
         assertEquals(1, t.segmentCount(), "the timer task seals the old tail");
+    }
+
+    /** issue #331, gate 1: the timer of the host keeps the task of a tier until it runs, a minute by default, and the task must not keep the closed tier */
+    @Test
+    void aClosedTierIsNotKeptAliveByTheTaskItAskedTheTimerFor() throws Exception {
+        float[][] data = vectors(100, DIM, 23);
+        Host host = new Host(Runnable::run);
+        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
+        TieredIndex t = new TieredIndex(DIM, Metric.L2, c, host); // not through tier(): its list would keep the tier
+        fill(t, data, 0, 100);
+        assertEquals(1, host.timers.size(), "the timer holds one task for the tail");
+        t.close();
+        WeakReference<TieredIndex> ref = new WeakReference<>(t);
+        t = null;
+        for (int i = 0; i < 40 && ref.get() != null; i++) {
+            System.gc();
+            Thread.sleep(50);
+        }
+        assertNull(ref.get(), "the task in the timer keeps the closed tier on the heap");
+        host.timers.get(0).run(); // the task of a tier that is gone does nothing
     }
 
     @Test

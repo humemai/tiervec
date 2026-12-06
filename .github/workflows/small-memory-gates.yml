@@ -19,8 +19,8 @@ on:
   workflow_dispatch:
     inputs:
       scale:
-        description: "collections in steps of 100 (1 = the 1,000-collection rehearsal, 10 = the 10,000 of the gate)"
-        default: "1"
+        description: "collections in steps of 100 (10 = the 1,000-collection rehearsal, 100 = the 10,000 of the gate)"
+        default: "10"
       dims:
         description: "dimensions, as a JSON list"
         default: "[768, 1536]"

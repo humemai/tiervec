@@ -1,0 +1,157 @@
+# The program of the small-memory gates (src/bench/java/ai/humem/tiervec/SmallMemoryGate.java; docs/BENCHMARKS.md, "The small-memory gates"; issue #331).
+# On a pull request or a push to main that changes the program, its bars, or this file, the smoke runs: the self-check, a run on 11 generated
+# collections whose bars are loosened so that every gate prints its check, and a control that fails a bar. It measures nothing: no figure of
+# the smoke says anything about the library. The rehearsal (1,000 collections at 768 and at 1,536 dimensions, on the posted bars, with the file
+# cache dropped before the cold opens) starts by hand only (workflow_dispatch), because it takes longer than the 15 minutes of a pull request
+# check; a run that misses a bar still ends green, since its figures are the result (report-only), and they are the artifact of the run.
+name: Small-memory gates
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - src/bench/java/ai/humem/tiervec/SmallMemoryGate.java
+      - results/331/bars.properties
+      - .github/workflows/small-memory-gates.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "collections in steps of 100 (1 = the 1,000-collection rehearsal, 10 = the 10,000 of the gate)"
+        default: "1"
+      dims:
+        description: "dimensions, as a JSON list"
+        default: "[768, 1536]"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one (issue #205).
+concurrency:
+  group: small-memory-gates-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: small-memory gates smoke (JDK 21)
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Compile the library and the harness
+        run: |
+          mkdir -p target/bench/classes target/smallgate
+          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
+      - name: The self-check of the program
+        run: java --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate self-check
+      # Bars that a smoke on a runner cannot miss: every posted key is replaced, and the replacement is asserted to exist.
+      - name: A bars file for the smoke, from the posted one
+        run: |
+          set -euo pipefail
+          out=target/smallgate/smoke.properties
+          cp results/331/bars.properties "$out"
+          for kv in closed.maxHeapBytesPerCollection=100000000 empty.maxHeapBytes=100000000 idle.heapFactor=20 idle.slackBytes=100000000 \
+              active.heapFactor=20 active.slackBytes=100000000 memory.heldFactor=20 memory.slackBytesPerCollection=100000000 open.small.p50MaxMs=100000 \
+              open.small.p99MaxMs=100000 open.large.p50MaxMs=100000 open.large.p99MaxMs=100000 unload.p50MaxMs=100000 unload.p99MaxMs=100000 \
+              threads.maxAdded=10 recall.min=0.5; do
+            key=${kv%%=*}
+            grep -q "^${key//./\\.}=" "$out"
+            sed -i "s/^${key//./\\.}=.*/$kv/" "$out"
+          done
+          diff results/331/bars.properties "$out" || true
+      - name: The gates on 11 generated collections
+        run: |
+          set -uo pipefail
+          java_=(java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate)
+          code=0
+          timeout 600 "${java_[@]}" gate --smoke --dim 128 --dir target/smallgate/run --bars target/smallgate/smoke.properties \
+            --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'" --host-label github-runner > target/smallgate/run.log || code=$?
+          cat target/smallgate/run.log
+          echo "exit code $code"
+          # gates 8 and 11 are not in the program yet, so a run that passes everything else ends with 3
+          test "$code" -eq 3
+          r=target/smallgate/run/result.txt
+          grep -q '^SMALLGATE-SUMMARY checks=[0-9]* failed=0 notMeasuredOrNotRun=2 verdict=INCOMPLETE data=generated$' "$r"
+          for g in 1 2 3 4 5 6 7 9 10; do grep -q "^CHECK gate=$g .* status=PASS$" target/smallgate/run.log; done
+          grep -q '^CHECK gate=8 .* status=NOT-RUN$' target/smallgate/run.log
+          grep -q '^CHECK gate=11 .* status=NOT-RUN$' target/smallgate/run.log
+          test -s target/smallgate/run/gates.tsv
+      - name: Control, the program fails a bar that is not met
+        run: |
+          set -uo pipefail
+          sed 's/^empty\.maxHeapBytes=.*/empty.maxHeapBytes=1/' results/331/bars.properties > target/smallgate/control.properties
+          code=0
+          timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate --smoke --dim 128 \
+            --dir target/smallgate/control --bars target/smallgate/control.properties > target/smallgate/control.log || code=$?
+          echo "control exit code: $code"
+          test "$code" -eq 1
+          grep -q '^CHECK gate=2 name=emptyHeapBytesPerCollection .* status=FAIL$' target/smallgate/control.log
+          code=0
+          java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate --smoke --dim 128 \
+            --dir target/smallgate/wrong --bars target/smallgate/control.properties --nonsense > /dev/null 2>&1 || code=$?
+          echo "wrong option exit code: $code"
+          test "$code" -eq 2
+
+  rehearsal:
+    name: small-memory gates, ${{ matrix.dim }} dimensions
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        dim: ${{ fromJSON(inputs.dims) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Compile the library and the harness
+        run: |
+          mkdir -p target/bench/classes target/smallgate
+          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
+      - name: Toolchain
+        run: |
+          java -version
+          nproc
+          free -g
+      # The posted bars. The program ends green when every gate was measured, whether or not a bar was met (--report-only): the figures are the result.
+      - name: The gates
+        run: |
+          set -uo pipefail
+          code=0
+          timeout 8400 java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate \
+            --dim "${{ matrix.dim }}" --scale "${{ inputs.scale }}" --dir target/smallgate/run --report-only \
+            --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'" --host-label github-runner | tee target/smallgate/run.log || code=${PIPESTATUS[0]}
+          echo "exit code $code"
+          test "$code" -eq 0
+          {
+            echo "### Small-memory gates, ${{ matrix.dim }} dimensions, scale ${{ inputs.scale }}"
+            echo
+            echo '```'
+            grep -E '^(SMALLGATE-START|SMALLGATE-SUMMARY|CHECK)' target/smallgate/run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: small-memory-gates-${{ matrix.dim }}
+          path: |
+            target/smallgate/run/result.txt
+            target/smallgate/run/gates.tsv
+            target/smallgate/run.log
+          if-no-files-found: warn

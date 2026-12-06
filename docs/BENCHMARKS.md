@@ -475,6 +475,51 @@ What the program does not measure:
 
 Recall counts a hit when its score is no worse than the score of the last exact answer (within `1e-4 * (1 + abs(score))`, the tolerance of the check of the scores), not when its id is in the list: the published 768 answers swap near-tied neighbours between sizes, and a vector that comes back under another id ties with its old row. The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions (and once at 768 with no row after the loaded ones) with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
 
+## The small-memory gates
+
+`SmallMemoryGate` runs the gates of [issue #331](https://github.com/humemai/tiervec/issues/331): thousands of small collections on one machine, one `TieredIndex` per collection, one `HostEnv` for all, the library's defaults, and no call of `sealNow`. The pass values are in [`results/331/bars.properties`](https://github.com/humemai/tiervec/blob/main/results/331/bars.properties), the bars of the issue as confirmed on 2026-12-02. A change to a bar is posted on the issue before the run it applies to, and is made in that file with it.
+
+```
+javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')
+java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate \
+  --dim 768 --scale 1 --dir /path/to/empty --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'"
+```
+
+| Option | Meaning |
+|---|---|
+| `--dim` | 768 or 1,536 (any dimension works) |
+| `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4 of 2,000, and 1 of 20,000. `1` is the 1,000-collection rehearsal, `10` the 10,000 of the gate |
+| `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program |
+| `--dir` | An empty directory for the collections and the results |
+| `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |
+| `--host-timer` | `true` (default): the host has a timer. `false`: it has none, and the library asks for `maintain()` calls instead |
+| `--report-only` | The exit code is 0 when every measured gate ran, whether or not a bar was met, so that a run that is expected to miss a bar is a result and not a failure |
+| `--bars`, `--threads`, `--memory-budget-gb`, `--host-label` | The bars file (default: the posted one), the threads of the host's executor (4), the memory budget given to the library in GiB (48), and a label for the result |
+
+What each gate measures here:
+
+| Gate | Measured as |
+|---|---|
+| 1 closed | The heap that one more closed collection leaves (the slope over the second half of the build, after a full collection), and the open file descriptors below the directory |
+| 2 empty | The heap of 1,000 open empty collections, divided by 1,000 |
+| 3 idle | Per size, the heap that the collections of that size add when they are opened from their directories, divided by their number, against 1.25 x raw + 64 KiB (raw is rows x dimensions x 4 bytes) |
+| 4 active | The idle heap of the size plus what up to 5 collections of it add when they take writes (5 percent more rows and 3 searches), against 3 x raw + 256 KiB |
+| 5 memory | The heap of all collections open against 1.1 x the sum of `bytesHeld()` + 16 KiB per collection, and the peak of `RssAnon`, sampled every 200 ms, against 48 GiB |
+| 6 cold open | One cache drop, then in a seeded order `open` and the first search of every collection, p50 and p99 by size |
+| 7 unload | `checkpoint` and `close` of a collection that was not changed since it was opened, and of one that got one more vector, p50 and p99 by size |
+| 9 recall | Mean recall@10 at the default `ef` against the exact answers, over up to 20 unwritten collections of each size, and the hits that belong to another collection |
+| 10 threads, files | The threads that opening all collections adds with the host's `HostEnv` (baseline taken after the host's own threads exist), and the descriptors per open collection |
+
+Gate 8 (one hour of mixed load) and gate 11 (SIGKILLs across many collections) are not in the program yet. They print `NOT-RUN`, and the exit code is 3 when nothing else failed (1 when a bar was missed, 2 for a wrong option). The result is `result.txt` and `gates.tsv` (`gate`, `check`, `value`, `op`, `bar`, `status`) in `--dir`.
+
+What the program does not do yet, and what to read with its figures:
+
+- The vectors are generated (clustered unit vectors, seeded), not real embeddings. The result lines say `data=generated`. Memory and latency depend on the rows and the dimension, not on the values; recall on clusters is easier than on real data.
+- Each run is one run in one JVM, not three runs in fresh JVMs on the benchmark host's performance cores. A runner is a shared machine: its figures are a rehearsal.
+- Heap is read after four calls of `System.gc()`; it is the live heap, not the footprint of the process.
+
+The workflow `small-memory-gates.yml` runs the self-check and a smoke on every pull request that changes the program, its bars, or the workflow (about 3 minutes), and the rehearsal at 768 and 1,536 dimensions when it is started by hand (`workflow_dispatch`, inputs `scale` and `dims`). The rehearsal ends green when every gate was measured; its figures are the artifact and the job summary.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. On an ordinary pull request only the JDK 21 job runs, and a push to `main` runs both ([issue #285](https://github.com/humemai/tiervec/issues/285)). It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.

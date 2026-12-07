@@ -14,6 +14,7 @@
 # `key=value` separated by commas or `-` for none; they are the `--set` options of EfSweep (a build parameter of the library, or `maxSegmentRows`, which
 # makes the load end as one segment, as on the mini at the budget of 48 GiB). The heap of a job is the budget. The jobs are long (a load of 1,000,000 rows).
 #   gh workflow run ef-sweep.yml -f size=1m -f efs=100,120,150,200 -f 'variants=onegraph:12:maxSegmentRows=1400000;runner:10:-'
+# `-f dim=1536` takes the Caselaw data (l2) of the 1,536-dimension gate instead of the Cohere Wikipedia data (dot); at a budget of 4.8 GiB the library chooses the compact layout there, 6 segments on SQ8 codes.
 name: Recall sweep over ef
 
 on:
@@ -30,6 +31,11 @@ on:
         type: choice
         options: ["100k", "1m"]
         default: "100k"
+      dim:
+        description: "size 1m only: dimensions of the data, 768 (Cohere Wikipedia, dot) or 1536 (Caselaw, l2)"
+        type: choice
+        options: ["768", "1536"]
+        default: "768"
       variants:
         description: "size 1m only: name:budgetGiB:key=value,key=value (or -), separated by semicolons"
         default: "onegraph:12:maxSegmentRows=1400000"
@@ -51,6 +57,7 @@ jobs:
           SEEDS: ${{ inputs.seeds }}
           SIZE: ${{ inputs.size || '100k' }}
           VARIANTS: ${{ inputs.variants }}
+          DIM: ${{ inputs.dim || '768' }}
         run: |
           set -euo pipefail
           [[ "$EFS" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "efs is numbers separated by commas" >&2; exit 1; }
@@ -58,14 +65,19 @@ jobs:
           case "$SIZE" in 100k | 1m) ;; *) echo "size is 100k or 1m" >&2; exit 1 ;; esac
           if [ "$SIZE" = 100k ]; then
             matrix="$(jq -cn --argjson seeds "$SEEDS" '{include: [range(42; 42 + $seeds) as $s
-              | {name: "seed-\($s)", seed: $s, n: 100000, budget: "10", sets: "", truth: "wiki-cohere-768/wikipedia-100K", "abort-hours": "0.5", "timeout-min": 60}]}')"
+              | {name: "seed-\($s)", seed: $s, n: 100000, budget: "10", sets: "", base: "wiki-cohere-768/wikipedia_base_prefix1M.bin", queries: "wiki-cohere-768/wikipedia_query.bin", metric: "dot", truth: "wiki-cohere-768/wikipedia-100K", "abort-hours": "0.5", "timeout-min": 60}]}')"
+            [ "$DIM" = 768 ] || { echo "size 100k is 768 dimensions" >&2; exit 1; }
             echo "Recall sweep, 100,000 rows: ef $EFS, seeds $(echo "$matrix" | jq -r '[.include[].seed] | map(tostring) | join(", ")')." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             # one variant is name:budgetGiB:settings; the name and the settings are checked here, so that nothing else reaches a command line
-            [[ "$VARIANTS" =~ ^[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*)(;[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*))*$ ]] \
+            [[ "$VARIANTS" =~ ^[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?:(-|[A-Za-z0-9.]+=[A-Za-z0-9.]+(,[A-Za-z0-9.]+=[A-Za-z0-9.]+)*)(;[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?:(-|[A-Za-z0-9.]+=[A-Za-z0-9.]+(,[A-Za-z0-9.]+=[A-Za-z0-9.]+)*))*$ ]] \
               || { echo "variants is name:budgetGiB:key=value,key=value (or -), separated by semicolons" >&2; exit 1; }
-            matrix="$(jq -cn --arg v "$VARIANTS" '{include: [$v | split(";")[] | split(":") as $f
-              | {name: $f[0], seed: 42, n: 1000000, budget: $f[1], sets: (if $f[2] == "-" then "" else $f[2] end), truth: "wiki-cohere-768/wikipedia-1M",
+            matrix="$(jq -cn --arg v "$VARIANTS" --arg dim "$DIM" '{include: [$v | split(";")[] | split(":") as $f
+              | {name: $f[0], seed: 42, n: 1000000, budget: $f[1], sets: (if $f[2] == "-" then "" else $f[2] end),
+                 base: (if $dim == "768" then "wiki-cohere-768/wikipedia_base_prefix1M.bin" else "caselaw-1536/caselaw_base_prefix1M.bin" end),
+                 queries: (if $dim == "768" then "wiki-cohere-768/wikipedia_query.bin" else "caselaw-1536/caselaw_query_embeddings.bin" end),
+                 metric: (if $dim == "768" then "dot" else "l2" end),
+                 truth: (if $dim == "768" then "wiki-cohere-768/wikipedia-1M" else "caselaw-1536/caselaw_gt_1M.bin" end),
                  "abort-hours": "4.5", "timeout-min": 355}]}')"
             [ "$(echo "$matrix" | jq '[.include[].name] | unique | length')" = "$(echo "$matrix" | jq '.include | length')" ] || { echo "the names of the variants differ" >&2; exit 1; }
             echo "Recall sweep, 1,000,000 rows: ef $EFS, variants:" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -84,8 +96,8 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       DATA_DIR: ${{ github.workspace }}/target/gate-data
-      BASE: wiki-cohere-768/wikipedia_base_prefix1M.bin
-      QUERIES: wiki-cohere-768/wikipedia_query.bin
+      BASE: ${{ matrix.base }}
+      QUERIES: ${{ matrix.queries }}
       TRUTH: ${{ matrix.truth }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,6 +144,7 @@ jobs:
           EFS: ${{ inputs.efs }}
           SEED: ${{ matrix.seed }}
           N: ${{ matrix.n }}
+          METRIC: ${{ matrix.metric }}
           BUDGET: ${{ matrix.budget }}
           SETS: ${{ matrix.sets }}
         run: |
@@ -144,7 +157,7 @@ jobs:
           fi
           xmx=$(awk -v b="$BUDGET" 'BEGIN { printf "%d", b * 1024 }')
           java "-Xmx${xmx}m" --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.EfSweep \
-            --data "$DATA_DIR/$BASE" --queries "$DATA_DIR/$QUERIES" --truth "$DATA_DIR/$TRUTH" --metric dot --n "$N" \
+            --data "$DATA_DIR/$BASE" --queries "$DATA_DIR/$QUERIES" --truth "$DATA_DIR/$TRUTH" --metric "$METRIC" --n "$N" \
             --memory-budget-gb "$BUDGET" --gates target/sweep/sweep.properties --dir target/sweep/run --host-label github-runner \
             --efs "$EFS" --seed "$SEED" "${set_args[@]}" | tee target/sweep/run.log
           echo "the sweep: $(( $(date +%s) - start )) s"
@@ -185,12 +198,14 @@ jobs:
           : > target/ef-sweep-table.md
           if [ "$SIZE" = 100k ]; then
             mkdir target/sweep-seeds
-            cp target/sweep-in/*/seed-*.txt target/sweep-seeds/
+            find target/sweep-in -name 'seed-*.txt' -exec cp {} target/sweep-seeds/ \;
             "${summary[@]}" target/sweep-seeds --expect "$SEEDS" | tee -a target/ef-sweep-table.md
           else
-            for dir in target/sweep-in/ef-sweep-*; do
-              { echo "### ${dir##*/ef-sweep-}"; echo; grep -h '^SWEEP ' "$dir"/seed-*.txt | sed 's/^/    /'; echo; "${summary[@]}" "$dir" --expect 1; echo; } | tee -a target/ef-sweep-table.md
-            done
+            # one artifact is unpacked into the folder itself, several into one folder each
+            while read -r dir; do
+              label="${dir##*/}"; label="${label#ef-sweep-}"
+              { echo "### $label"; echo; grep -h '^SWEEP ' "$dir"/seed-*.txt | sed 's/^/    /'; echo; "${summary[@]}" "$dir" --expect 1; echo; } | tee -a target/ef-sweep-table.md
+            done < <(find target/sweep-in -name 'seed-*.txt' -printf '%h\n' | sort -u)
           fi
           cat target/ef-sweep-table.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the table

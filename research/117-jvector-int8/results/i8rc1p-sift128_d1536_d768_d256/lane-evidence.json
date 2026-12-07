@@ -1,0 +1,58 @@
+{
+ "cpus_allowed": "0,2",
+ "cpuset": "0,2",
+ "foreign_cpu_max": 0.039,
+ "foreign_trees": 0,
+ "freq_khz_end": {
+  "0": 400000,
+  "2": 400000
+ },
+ "freq_khz_start": {
+  "0": 400000,
+  "2": 400000
+ },
+ "gate_max_c": 70.0,
+ "gate_ok": true,
+ "gate_temp_c": 59.0,
+ "gate_wait_s": 0.0,
+ "governor": "powersave",
+ "governor_ok": true,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125c@smoke-c-doc",
+   "locks": [],
+   "overlap_s": 60.549
+  },
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125c@smoke-c-lsqb",
+   "locks": [],
+   "overlap_s": 120.554
+  },
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125c@smoke-c-sql",
+   "locks": [],
+   "overlap_s": 60.246
+  }
+ ],
+ "host_lane": "compare1",
+ "host_lane_class": "compare",
+ "host_lane_mode": "beside",
+ "idle": "1,3",
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "8fd9c1242f5fec19875460234a70084423481f554f43e84393d7ecf36065ff0f",
+ "locks": [],
+ "mem_avail_gb_start": 59.25,
+ "no_turbo": 1,
+ "pkg_c_end": 63.0,
+ "pkg_c_start": 59.0,
+ "qualification": "mini-2026-11-19-1b62305a8e21",
+ "sampled_s": 6695.666,
+ "throttle_max_ms": 66957,
+ "throttle_ms": 0,
+ "turbo_ok": true
+}

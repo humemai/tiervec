@@ -1,0 +1,28 @@
+# command: uv run --no-project python -I evidence.py results i8rc1p-sift128_d1536_d768_d256 --link 16:05:00,16:16:00 --window 16:59:16,17:00:16 --window 17:02:18,17:03:18 --window 17:21:54,17:22:33 --window 17:35:37,17:39:40
+# windows (UTC, 2026-11-24) are from the Worker journal on the mini (read only): compare2 comparator-smoke-20261125b smoke-pgage 16:59:16-17:00:16 and smoke-surrealdb 17:02:18-17:03:18 (not in host_co_runners of lane-evidence.json; the sampler has no samples before 17:22:33), Tower restart 17:21:54-17:21:55 and Worker restart 17:22:31, compare2 comparator-smoke-20261125c 17:35:37-17:39:40 (sql, doc, lsqb in sequence; these three are the host_co_runners of lane-evidence.json). --link is the tailnet-down window of the n set (16:05 to 16:16), which this claim's first minutes touched.
+lane evidence: {'cpus_allowed': '0,2', 'cpuset': '0,2', 'host_lane': 'compare1', 'host_lane_mode': 'beside', 'governor': 'powersave', 'no_turbo': 1, 'gate_temp_c': 59.0, 'gate_ok': True, 'halted_by': None, 'foreign_cpu_max': 0.039, 'foreign_trees': 0, 'pkg_c_start': 59.0, 'pkg_c_end': 63.0, 'throttle_ms': 0, 'throttle_max_ms': 66957, 'sampled_s': 6695.666, 'qualification': 'mini-2026-11-19-1b62305a8e21'}
+co-runners (job, lane, overlap_s): [('comparator-smoke-20261125c@smoke-c-doc', 'compare2', 60.549), ('comparator-smoke-20261125c@smoke-c-lsqb', 'compare2', 120.554), ('comparator-smoke-20261125c@smoke-c-sql', 'compare2', 60.246)] total overlap_s 241.3
+sample count 1121 from 16:13:02 to 19:14:08 ; gaps over 60 s (start, end, s): [('16:13:02', '17:22:33', 4171)]
+foreign-load windows in the samples (UTC): [] max foreign_cpu 0.039
+sample pkg_c range 59.0 75.0 ; throttle_ms in samples, max 0
+
+dbpedia-openai3-1536-100000: 117 runs, rounds 0..12, first start 16:56:57, last end 17:43:41 UTC; pkg_c at run start 61..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 18 in rounds [0, 10, 11]; runs overlapping 16:05:00,16:16:00 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds [0, 10, 11]: 0.955 [0.947, 0.961], 10 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds [0, 10, 11]: 0.997 [0.992, 1.013], 10 clean pairs
+
+dbpedia-openai3-256-100000: 117 runs, rounds 0..12, first start 18:32:44, last end 19:13:24 UTC; pkg_c at run start 62..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 0 in rounds []; runs overlapping 16:05:00,16:16:00 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds []: 0.897 [0.892, 0.903], 12 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds []: 1.000 [0.996, 1.006], 12 clean pairs
+
+dbpedia-openai3-768-100000: 117 runs, rounds 0..12, first start 17:47:10, last end 18:30:47 UTC; pkg_c at run start 59..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 0 in rounds []; runs overlapping 16:05:00,16:16:00 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds []: 0.911 [0.901, 0.913], 12 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds []: 1.005 [0.993, 1.012], 12 clean pairs
+
+sift128-100000: 117 runs, rounds 0..12, first start 16:14:00, last end 16:51:09 UTC; pkg_c at run start 61..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 0 in rounds []; runs overlapping 16:05:00,16:16:00 UTC (tailnet down): 7
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds []: 0.762 [0.760, 0.771], 12 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds []: 0.998 [0.991, 1.004], 12 clean pairs
+# exit 0

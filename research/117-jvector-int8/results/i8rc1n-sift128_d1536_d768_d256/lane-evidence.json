@@ -1,0 +1,76 @@
+{
+ "cpus_allowed": "0,2",
+ "cpuset": "0,2",
+ "foreign_cpu_max": 0.463,
+ "foreign_trees": 2,
+ "freq_khz_end": {
+  "0": 441901,
+  "2": 400000
+ },
+ "freq_khz_start": {
+  "0": 1168835,
+  "2": 400000
+ },
+ "gate_max_c": 70.0,
+ "gate_ok": true,
+ "gate_temp_c": 57.0,
+ "gate_wait_s": 0.0,
+ "governor": "powersave",
+ "governor_ok": true,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125@smoke-doc",
+   "locks": [],
+   "overlap_s": 120.754
+  },
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125@smoke-embedded",
+   "locks": [],
+   "overlap_s": 60.27
+  },
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125@smoke-graph",
+   "locks": [],
+   "overlap_s": 120.503
+  },
+  {
+   "host_lane": "compare2",
+   "job": "comparator-smoke-20261125@smoke-sql",
+   "locks": [],
+   "overlap_s": 60.244
+  },
+  {
+   "host_lane": "compare2",
+   "job": "pg14-20261127-head3@pg14-ref",
+   "locks": [],
+   "overlap_s": 60.254
+  },
+  {
+   "host_lane": "compare2",
+   "job": "pg14-20261127-head3@pg14-smoke",
+   "locks": [],
+   "overlap_s": 60.987
+  }
+ ],
+ "host_lane": "compare1",
+ "host_lane_class": "compare",
+ "host_lane_mode": "beside",
+ "idle": "1,3",
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "8fd9c1242f5fec19875460234a70084423481f554f43e84393d7ecf36065ff0f",
+ "locks": [],
+ "mem_avail_gb_start": 59.35,
+ "no_turbo": 1,
+ "pkg_c_end": 59.0,
+ "pkg_c_start": 57.0,
+ "qualification": "mini-2026-11-19-1b62305a8e21",
+ "sampled_s": 4888.036,
+ "throttle_max_ms": 48880,
+ "throttle_ms": 0,
+ "turbo_ok": true
+}

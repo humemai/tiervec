@@ -52,6 +52,7 @@ jobs:
         run: uv run --no-project --python 3.12 --with pytest --with numpy python -m pytest -q -p no:cacheprovider bench/vectors
 
       - name: The hosts against the manifest, and the published answers against an exact search
+        if: ${{ !cancelled() }}
         run: uv run --no-project --python 3.12 --with numpy python bench/vectors/verify_remote.py
 
   # A failed run on main or on the schedule opens one issue (or comments on the open one), so a failure nobody was watching for is seen. The job

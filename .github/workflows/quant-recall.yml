@@ -1,0 +1,179 @@
+# Recall studies of the quantized codes, on a shared runner (issues #73 and #72). Recall and bytes do not depend on timing, so a runner gives the figures
+# of the library; no latency is measured or shown, and nothing here decides a default or a bar. The program is
+# src/bench/java/ai/humem/tiervec/QuantRecall.java; the table is printed from its result lines by .github/scripts/quant-recall-summary.py.
+#
+# study binary (#73): FlatIndex with Quant.BINARY against an exact scan, recall@10 at rerankFactor 1 to 1,000, on sift128 (10,000, 100,000, and 1,000,000
+#   rows), dbpedia768 and dbpedia1536 (10,000 and 100,000 rows). One job per data set, about 10 to 25 minutes.
+# study sq8 (#72): one sealed GraphIndex of 100,000 rows, fp32 and with SQ8 codes, each in its own JVM: recall@10 at ef 20 to 400 and the heap after the build,
+#   on sift128, dbpedia768 and dbpedia1536. One job per data set and seed (both arms in a job); the time depends on the dimension, see the run page.
+#
+# By hand only (workflow_dispatch), at most 3 jobs at once (the job slots of the organization are shared):
+#   gh workflow run quant-recall.yml -f study=binary
+#   gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3
+# The data is downloaded and prepared in the job, as in screen.yml (the DBpedia shards are pinned to one revision of the data set).
+name: Quantization recall
+
+on:
+  workflow_dispatch:
+    inputs:
+      study:
+        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72)"
+        required: true
+        default: binary
+        type: choice
+        options:
+          - binary
+          - sq8
+      seeds:
+        description: "study sq8 only: seeds of the graph build, separated by commas, each 1 to 9"
+        required: false
+        default: "1,2,3"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      expect: ${{ steps.plan.outputs.expect }}
+    steps:
+      - id: plan
+        env:
+          STUDY: ${{ inputs.study }}
+          SEEDS: ${{ inputs.seeds }}
+        run: |
+          set -euo pipefail
+          [[ "$SEEDS" =~ ^[1-9](,[1-9])*$ ]] || { echo "seeds is digits from 1 to 9 separated by commas" >&2; exit 1; }
+          if [ "$STUDY" = binary ]; then
+            matrix='{"include":[
+              {"data":"sift128","rows":"10000,100000,1000000","seed":"1"},
+              {"data":"dbpedia768","rows":"10000,100000","seed":"1"},
+              {"data":"dbpedia1536","rows":"10000,100000","seed":"1"}]}'
+          else
+            matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("sift128", "dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
+          fi
+          matrix="$(echo "$matrix" | jq -c .)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "expect=$(echo "$matrix" | jq '.include | length')" >> "$GITHUB_OUTPUT"
+          echo "Quantization recall, study $STUDY: $(echo "$matrix" | jq -r '.include | length') jobs." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  run:
+    name: ${{ inputs.study }}, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Compile the library and the harness
+        run: |
+          set -euo pipefail
+          java -version
+          nproc
+          free -m
+          mkdir -p target/quant/classes target/quant/out
+          find src/main/java src/bench/java -name '*.java' > target/quant/sources.txt
+          javac -d target/quant/classes --add-modules jdk.incubator.vector @target/quant/sources.txt
+      - name: Get and prepare the data
+        env:
+          DATA: ${{ matrix.data }}
+          REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
+        run: |
+          set -euo pipefail
+          mkdir -p target/quant/dl
+          if [ "$DATA" = sift128 ]; then
+            curl -sSfL --retry 3 -o target/quant/dl/sift.hdf5 https://ann-benchmarks.com/sift-128-euclidean.hdf5
+            uv run --python 3.12 scripts/prep_ann_hdf5.py target/quant/dl/sift.hdf5 target/quant/data
+          else
+            base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
+            for shard in 00000 00001 00002; do
+              curl -sSfL --retry 3 -o "target/quant/dl/train-$shard.parquet" "$base/$REVISION/data/train-$shard-of-00026.parquet"
+            done
+            uv run --python 3.12 scripts/prep_real_dataset.py target/quant/dl target/quant/data --limit 101000
+          fi
+          sha256sum target/quant/data/vectors.f32 target/quant/data/queries.f32 | tee target/quant/out/data.sha256
+          df -h .
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: The study
+        env:
+          STUDY: ${{ inputs.study }}
+          DATA: ${{ matrix.data }}
+          ROWS: ${{ matrix.rows }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -euo pipefail
+          case "$DATA" in
+            dbpedia768) dim=768 ;;
+            *) dim=0 ;;
+          esac
+          run=(java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantRecall --data target/quant/data --dim "$dim" --name "$DATA" --rows "$ROWS")
+          if [ "$STUDY" = binary ]; then
+            "${run[@]}" --study binary --out target/quant/out/binary
+          else
+            # one JVM per arm, so that the heap of one arm is not in the other
+            for arm in fp32 sq8; do
+              "${run[@]}" --study sq8 --arm "$arm" --seed "$SEED" --out "target/quant/out/$arm"
+            done
+          fi
+      - name: Upload the result files
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quant-${{ inputs.study }}-${{ matrix.data }}-seed-${{ matrix.seed }}
+          path: target/quant/out
+          retention-days: 90
+          if-no-files-found: ignore
+
+  summary:
+    name: the tables
+    needs: [plan, run]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quant-${{ inputs.study }}-*
+          path: target/quant-in
+      - name: The tables, from the result lines
+        env:
+          EXPECT: ${{ needs.plan.outputs.expect }}
+          STUDY: ${{ inputs.study }}
+        run: |
+          set -euo pipefail
+          # the sq8 study writes two result files per job (one per arm)
+          if [ "$STUDY" = sq8 ]; then EXPECT=$(( EXPECT * 2 )); fi
+          uv run --no-project --python 3.12 python .github/scripts/quant-recall-summary.py target/quant-in --expect "$EXPECT" | tee target/quant-tables.md
+          cat target/quant-tables.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the tables
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quant-${{ inputs.study }}-tables
+          path: target/quant-tables.md
+          retention-days: 90
+          if-no-files-found: ignore

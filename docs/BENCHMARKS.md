@@ -556,6 +556,17 @@ The two budgets of the AUTO openings are computed from `Layout.tierBytes`, the a
 
 When `CHUNK_SHIFT` in `GraphIndex.java` changes, the bars file changes in the same pull request. What the job does not say: how long a write or a search takes with chunks of 64 slots (the timed half of [issue #181](https://github.com/humemai/tiervec/issues/181) stays open), the first read of a file from disk, and resident memory (`VmRSS`), which the program does not read.
 
+## Recall of the quantized codes
+
+The program `QuantRecall` (`src/bench/java/ai/humem/tiervec/QuantRecall.java`) measures recall and bytes of the codes on real embedding sets that `scripts/prep_real_dataset.py` or `scripts/prep_ann_hdf5.py` wrote ([issue #73](https://github.com/humemai/tiervec/issues/73) and [issue #72](https://github.com/humemai/tiervec/issues/72)). It reads no clock, so a shared runner changes none of its figures. A hit counts when its id is among the exact top 10 or when its exact score is at least the 10th exact score minus a rounding tolerance (relative 1e-6).
+
+| Study | What it does | What fails it |
+| --- | --- | --- |
+| `--study binary` | a `FlatIndex` with `Quant.BINARY` at each `--rows` and each `--rerank` factor (the default calibration, the first 512 rows) against an exact scan of the same rows; the mean and the lowest recall over the queries, and the bytes held with and without the codes | the exact index (`Quant.NONE`) differing from the scan of the program, or a cell where `rerankFactor * k` reaches the rows and is not exact |
+| `--study sq8` | one sealed `GraphIndex` of `--rows` rows, built in one thread with `--seed`, `--arm fp32` or `--arm sq8`: recall at each `--efs` beam width, `bytesHeld` and the heap that stays used after full collections, with the builder and with the sealed graph only. Each arm runs in its own JVM | a hit twice in an answer |
+
+The workflow `quant-recall.yml` starts by hand only (`workflow_dispatch`, inputs `study` and `seeds`), runs at most 3 jobs at once, and prints the tables from the result lines with `.github/scripts/quant-recall-summary.py`. It changes no default and no bar. What it does not say: time of any kind (`sq8` against fp32 at matched recall is a timed question and stays with a quiet host), the native image, and rows that drift after the calibration of the binary codes.
+
 ## Graph rows built by the seal by age
 
 `AgeSealCheck work` (`src/bench/java/ai/humem/tiervec/AgeSealCheck.java`) counts the graph rows that a tier builds per row written, for a slow writer, on the library's own clock ([issue #297](https://github.com/humemai/tiervec/issues/297)). Counts only. A tier with `smallLimit` 100, `tailLimit` 200, and `tailAgeMs` 20 gets 100 rows at once and then 500 rows one at a time, each followed by a pause longer than `tailAgeMs` and a call of `maintain()`, as a host's timer makes. A second tier gets the same rows with `tailAgeMs` 0 (no seal by age) and no pause. The program prints one `AGE-WORK` line for each, with `sealedVectors`, `mergedVectors`, and `rowsBuiltPerRowWritten` (their sum over the rows written), and checks them against `results/297/bars.properties`.

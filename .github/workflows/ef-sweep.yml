@@ -70,7 +70,7 @@ jobs:
             echo "Recall sweep, 100,000 rows: ef $EFS, seeds $(echo "$matrix" | jq -r '[.include[].seed] | map(tostring) | join(", ")')." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             # one variant is name:budgetGiB:settings; the name and the settings are checked here, so that nothing else reaches a command line
-            [[ "$VARIANTS" =~ ^[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*)(;[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*))*$ ]] \
+            [[ "$VARIANTS" =~ ^[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?:(-|[A-Za-z0-9.]+=[A-Za-z0-9.]+(,[A-Za-z0-9.]+=[A-Za-z0-9.]+)*)(;[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?:(-|[A-Za-z0-9.]+=[A-Za-z0-9.]+(,[A-Za-z0-9.]+=[A-Za-z0-9.]+)*))*$ ]] \
               || { echo "variants is name:budgetGiB:key=value,key=value (or -), separated by semicolons" >&2; exit 1; }
             matrix="$(jq -cn --arg v "$VARIANTS" --arg dim "$DIM" '{include: [$v | split(";")[] | split(":") as $f
               | {name: $f[0], seed: 42, n: 1000000, budget: $f[1], sets: (if $f[2] == "-" then "" else $f[2] end),

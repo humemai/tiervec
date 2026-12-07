@@ -8,6 +8,12 @@
 #
 # By hand only (workflow_dispatch): 10 jobs of 2 to 4 minutes each (measured in the first run), in parallel, so that the whole run takes about as long as one job.
 #   gh workflow run ef-sweep.yml -f efs=100,120,150,200 -f seeds=10
+#
+# Size 1m (issue #321, the recall of the 1,000,000-row gate at 768 dimensions): one job per variant instead of one per seed, seed 42, at most two at a time
+# (the 1,000,000-row jobs of the organization are limited to three at once). A variant is `name:budgetGiB:settings`, variants separated by `;`, settings
+# `key=value` separated by commas or `-` for none; they are the `--set` options of EfSweep (a build parameter of the library, or `maxSegmentRows`, which
+# makes the load end as one segment, as on the mini at the budget of 48 GiB). The heap of a job is the budget. The jobs are long (a load of 1,000,000 rows).
+#   gh workflow run ef-sweep.yml -f size=1m -f efs=100,120,150,200 -f 'variants=onegraph:12:maxSegmentRows=1400000;runner:10:-'
 name: Recall sweep over ef
 
 on:
@@ -17,8 +23,16 @@ on:
         description: "values of graph.efSearch, separated by commas"
         default: "100,120,150,200"
       seeds:
-        description: "seeds (1 to 10), one job each, 42 and up (42 is the seed of the gates)"
+        description: "seeds (1 to 10), one job each, 42 and up (42 is the seed of the gates); size 100k only"
         default: "10"
+      size:
+        description: "rows: 100k (100,000) or 1m (1,000,000)"
+        type: choice
+        options: ["100k", "1m"]
+        default: "100k"
+      variants:
+        description: "size 1m only: name:budgetGiB:key=value,key=value (or -), separated by semicolons"
+        default: "onegraph:12:maxSegmentRows=1400000"
 
 permissions:
   contents: read
@@ -35,28 +49,44 @@ jobs:
         env:
           EFS: ${{ inputs.efs }}
           SEEDS: ${{ inputs.seeds }}
+          SIZE: ${{ inputs.size || '100k' }}
+          VARIANTS: ${{ inputs.variants }}
         run: |
           set -euo pipefail
           [[ "$EFS" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "efs is numbers separated by commas" >&2; exit 1; }
           case "$SEEDS" in 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) ;; *) echo "seeds is 1 to 10" >&2; exit 1 ;; esac
-          matrix="$(jq -cn --argjson seeds "$SEEDS" '{seed: [range(42; 42 + $seeds)]}')"
+          case "$SIZE" in 100k | 1m) ;; *) echo "size is 100k or 1m" >&2; exit 1 ;; esac
+          if [ "$SIZE" = 100k ]; then
+            matrix="$(jq -cn --argjson seeds "$SEEDS" '{include: [range(42; 42 + $seeds) as $s
+              | {name: "seed-\($s)", seed: $s, n: 100000, budget: "10", sets: "", truth: "wiki-cohere-768/wikipedia-100K", "abort-hours": "0.5", "timeout-min": 60}]}')"
+            echo "Recall sweep, 100,000 rows: ef $EFS, seeds $(echo "$matrix" | jq -r '[.include[].seed] | map(tostring) | join(", ")')." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            # one variant is name:budgetGiB:settings; the name and the settings are checked here, so that nothing else reaches a command line
+            [[ "$VARIANTS" =~ ^[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*)(;[A-Za-z0-9_-]+:[0-9]+:(-|[A-Za-z.]+=[A-Za-z0-9.]+(,[A-Za-z.]+=[A-Za-z0-9.]+)*))*$ ]] \
+              || { echo "variants is name:budgetGiB:key=value,key=value (or -), separated by semicolons" >&2; exit 1; }
+            matrix="$(jq -cn --arg v "$VARIANTS" '{include: [$v | split(";")[] | split(":") as $f
+              | {name: $f[0], seed: 42, n: 1000000, budget: $f[1], sets: (if $f[2] == "-" then "" else $f[2] end), truth: "wiki-cohere-768/wikipedia-1M",
+                 "abort-hours": "4.5", "timeout-min": 355}]}')"
+            [ "$(echo "$matrix" | jq '[.include[].name] | unique | length')" = "$(echo "$matrix" | jq '.include | length')" ] || { echo "the names of the variants differ" >&2; exit 1; }
+            echo "Recall sweep, 1,000,000 rows: ef $EFS, variants:" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "$matrix" | jq -r '.include[] | "- \(.name): heap \(.budget) GiB, settings \(if .sets == "" then "none" else .sets end)"' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "Recall sweep: ef $EFS, seeds $(echo "$matrix" | jq -r '.seed | map(tostring) | join(", ")')." | tee -a "$GITHUB_STEP_SUMMARY"
 
   sweep:
-    name: seed ${{ matrix.seed }}
+    name: ${{ matrix.name }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.timeout-min }}
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: ${{ inputs.size == '1m' && 2 || 10 }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       DATA_DIR: ${{ github.workspace }}/target/gate-data
       BASE: wiki-cohere-768/wikipedia_base_prefix1M.bin
       QUERIES: wiki-cohere-768/wikipedia_query.bin
-      TRUTH: wiki-cohere-768/wikipedia-100K
+      TRUTH: ${{ matrix.truth }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,36 +113,48 @@ jobs:
       # The posted gates file, with the keys that only the other gates read set so that the program starts: a short write phase (its adds are counted
       # in the new vectors that the churn needs), one pass of searches. Recall.min, the churn shares, k, and the number of queries stay the posted ones.
       - name: A gates file, from the posted one
+        env:
+          ABORT_HOURS: ${{ matrix['abort-hours'] }}
         run: |
           set -euo pipefail
           out=target/sweep/sweep.properties
           cp results/321/gates.properties "$out"
-          for kv in writes.seconds=10 ingest.abortHours=0.5 latency.passes=1; do
+          for kv in writes.seconds=10 ingest.abortHours="$ABORT_HOURS" latency.passes=1; do
             key=${kv%%=*}
             grep -q "^${key//./\\.}=" "$out"
             sed -i "s/^${key//./\\.}=.*/$kv/" "$out"
           done
           diff results/321/gates.properties "$out" || true
-      # The heap is the budget of the gates on a runner at 768 dimensions (10 GiB, as in release-gates-runner.yml).
+      # The heap is the budget: 10 GiB at 100,000 rows, as the gates on a runner at 768 dimensions (release-gates-runner.yml), and the one of the variant at
+      # 1,000,000 rows. The settings of the variant are the --set options (the program then runs as a study and says tuning=... in its first line).
       - name: The sweep
         env:
           EFS: ${{ inputs.efs }}
           SEED: ${{ matrix.seed }}
+          N: ${{ matrix.n }}
+          BUDGET: ${{ matrix.budget }}
+          SETS: ${{ matrix.sets }}
         run: |
           set -euo pipefail
           start=$(date +%s)
-          java -Xmx10240m --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.EfSweep \
-            --data "$DATA_DIR/$BASE" --queries "$DATA_DIR/$QUERIES" --truth "$DATA_DIR/$TRUTH" --metric dot --n 100000 \
-            --memory-budget-gb 10 --gates target/sweep/sweep.properties --dir target/sweep/run --host-label github-runner \
-            --efs "$EFS" --seed "$SEED" | tee target/sweep/run.log
+          set_args=()
+          if [ -n "$SETS" ]; then
+            IFS=, read -r -a kvs <<< "$SETS"
+            for kv in "${kvs[@]}"; do set_args+=(--set "$kv"); done
+          fi
+          xmx=$(awk -v b="$BUDGET" 'BEGIN { printf "%d", b * 1024 }')
+          java "-Xmx${xmx}m" --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.EfSweep \
+            --data "$DATA_DIR/$BASE" --queries "$DATA_DIR/$QUERIES" --truth "$DATA_DIR/$TRUTH" --metric dot --n "$N" \
+            --memory-budget-gb "$BUDGET" --gates target/sweep/sweep.properties --dir target/sweep/run --host-label github-runner \
+            --efs "$EFS" --seed "$SEED" "${set_args[@]}" | tee target/sweep/run.log
           echo "the sweep: $(( $(date +%s) - start )) s"
-          grep -E '^(SWEEP|EFSWEEP|EFSWEEP-DONE) ' target/sweep/run.log > "target/sweep/seed-$SEED.txt"
+          grep -E '^(SWEEP|EFSWEEP|EFSWEEP-DONE|LAYOUT|LOADED|CHURNED|TRUTH-CHECK) ' target/sweep/run.log > "target/sweep/seed-$SEED.txt"
           grep -q '^EFSWEEP-DONE ' "target/sweep/seed-$SEED.txt"
       - name: Upload the lines of the seed
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ef-sweep-seed-${{ matrix.seed }}
+          name: ef-sweep-${{ matrix.name }}
           path: target/sweep/seed-${{ matrix.seed }}.txt
           retention-days: 30
           if-no-files-found: ignore
@@ -130,16 +172,26 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ef-sweep-seed-*
+          pattern: ef-sweep-*
           path: target/sweep-in
-          merge-multiple: true
       - name: The table, from the lines of the seeds
         env:
           SEEDS: ${{ inputs.seeds }}
+          SIZE: ${{ inputs.size || '100k' }}
         run: |
           set -euo pipefail
-          ls target/sweep-in
-          uv run --no-project --python 3.12 python .github/scripts/ef-sweep-summary.py target/sweep-in --expect "$SEEDS" | tee target/ef-sweep-table.md
+          find target/sweep-in -type f | sort
+          summary=(uv run --no-project --python 3.12 python .github/scripts/ef-sweep-summary.py)
+          : > target/ef-sweep-table.md
+          if [ "$SIZE" = 100k ]; then
+            mkdir target/sweep-seeds
+            cp target/sweep-in/*/seed-*.txt target/sweep-seeds/
+            "${summary[@]}" target/sweep-seeds --expect "$SEEDS" | tee -a target/ef-sweep-table.md
+          else
+            for dir in target/sweep-in/ef-sweep-*; do
+              { echo "### ${dir##*/ef-sweep-}"; echo; grep -h '^SWEEP ' "$dir"/seed-*.txt | sed 's/^/    /'; echo; "${summary[@]}" "$dir" --expect 1; echo; } | tee -a target/ef-sweep-table.md
+            done
+          fi
           cat target/ef-sweep-table.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the table
         if: ${{ always() }}

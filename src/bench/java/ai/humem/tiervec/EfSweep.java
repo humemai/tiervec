@@ -18,7 +18,10 @@ import java.util.SplittableRandom;
  * churn and a different merge order leave behind. Recall is counted by score, as the gates count it.
  *
  * <p>Usage: the options of {@link ScaleGate} that a gate takes ({@code --data --queries --truth --metric --n --dir --memory-budget-gb --gates
- * --threads}), and {@code --efs 100,120,150,200} and {@code --seed 42}. It runs on the library's defaults and takes no {@code --set}.
+ * --threads}), and {@code --efs 100,120,150,200} and {@code --seed 42}. It runs on the library's defaults unless {@code --set key=value} is given
+ * (as in {@code ScaleGate study}: a build parameter such as {@code graph.M}, {@code graph.efConstruction}, {@code graph.alpha}, or {@code maxSegmentRows}),
+ * and the {@code SWEEP} line then says {@code tuning=...}. The {@code EFSWEEP} line also carries the p50 and p99 of the searches of its pass. On a
+ * shared runner those are not timing figures of the library: read them only as a ratio between two ef of the same job.
  */
 public final class EfSweep {
     private EfSweep() {}
@@ -27,19 +30,29 @@ public final class EfSweep {
         Map<String, String> o = ScaleGate.defaults();
         o.put("efs", "100,120,150,200");
         o.put("seed", "42");
+        Map<String, String> sets = new LinkedHashMap<>();
         for (int i = 0; i < args.length; i += 2) {
-            if (i + 1 >= args.length || !args[i].startsWith("--") || !o.containsKey(args[i].substring(2))) {
-                System.err.println("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ")");
+            if (i + 1 >= args.length || !args[i].startsWith("--") || !(args[i].equals("--set") || o.containsKey(args[i].substring(2)))) {
+                System.err.println("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ", and --set key=value)");
                 System.exit(2);
             }
-            o.put(args[i].substring(2), args[i + 1]);
+            if (args[i].equals("--set")) {
+                int eq = args[i + 1].indexOf('=');
+                if (eq < 1) {
+                    System.err.println("--set takes key=value, not " + args[i + 1]);
+                    System.exit(2);
+                }
+                sets.put(args[i + 1].substring(0, eq), args[i + 1].substring(eq + 1));
+            } else {
+                o.put(args[i].substring(2), args[i + 1]);
+            }
         }
-        System.exit(run(o));
+        System.exit(run(o, sets));
     }
 
-    static int run(Map<String, String> o) throws Exception {
-        o.put("mode", "gate");
-        ScaleGate.Setup s = new ScaleGate.Setup(o, new LinkedHashMap<>());
+    static int run(Map<String, String> o, Map<String, String> sets) throws Exception {
+        o.put("mode", sets.isEmpty() ? "gate" : "study");
+        ScaleGate.Setup s = new ScaleGate.Setup(o, sets);
         long seed = Long.parseLong(o.get("seed"));
         int[] efs = Arrays.stream(o.get("efs").split(",")).mapToInt(e -> Integer.parseInt(e.trim())).toArray();
         long abortMs = (long) (s.g("ingest.abortHours") * 3_600_000);
@@ -62,7 +75,7 @@ public final class EfSweep {
         t.checkpoint(java.nio.file.Path.of(o.get("dir")).resolve("index"));
         int defaultEf = t.config().graph().efSearch();
         ScaleGate.say("SWEEP seed=" + seed + " rows=" + n + " dim=" + s.dim + " defaultEf=" + defaultEf + " efs=" + o.get("efs") + " recallMin=" + ScaleGate.num(s.g("recall.min"))
-                + " queries=" + s.qs.length + " k=" + s.k);
+                + " queries=" + s.qs.length + " k=" + s.k + " tuning=" + (sets.isEmpty() ? "none" : String.join(",", sets.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList())));
 
         float[] buf = new float[s.dim];
         long t0 = System.nanoTime(), line = t0;
@@ -107,7 +120,8 @@ public final class EfSweep {
         for (int ef : efs) {
             t.reconfigure(Map.of("graph.efSearch", Integer.toString(ef)));
             ScaleGate.Cell c = s.cell(phase + "-ef" + ef, t, state, truth, null);
-            ScaleGate.say(ScaleGate.f("EFSWEEP seed=%d phase=%s ef=%d recall=%.6f wrongHits=%d", seed, phase, ef, c.recall(), c.wrong()));
+            ScaleGate.say(ScaleGate.f("EFSWEEP seed=%d phase=%s ef=%d recall=%.6f wrongHits=%d p50Ms=%.3f p99Ms=%.3f", seed, phase, ef, c.recall(), c.wrong(),
+                    Bench.pct(c.lat(), .5) / 1e6, Bench.pct(c.lat(), .99) / 1e6));
         }
     }
 

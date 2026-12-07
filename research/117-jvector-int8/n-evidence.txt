@@ -1,0 +1,25 @@
+lane evidence: {'cpus_allowed': '0,2', 'cpuset': '0,2', 'host_lane': 'compare1', 'host_lane_mode': 'beside', 'governor': 'powersave', 'no_turbo': 1, 'gate_temp_c': 57.0, 'gate_ok': True, 'halted_by': None, 'foreign_cpu_max': 0.463, 'foreign_trees': 2, 'pkg_c_start': 57.0, 'pkg_c_end': 59.0, 'throttle_ms': 0, 'throttle_max_ms': 48880, 'sampled_s': 4888.036, 'qualification': 'mini-2026-11-19-1b62305a8e21'}
+co-runners (job, lane, overlap_s): [('comparator-smoke-20261125@smoke-doc', 'compare2', 120.754), ('comparator-smoke-20261125@smoke-embedded', 'compare2', 60.27), ('comparator-smoke-20261125@smoke-graph', 'compare2', 120.503), ('comparator-smoke-20261125@smoke-sql', 'compare2', 60.244), ('pg14-20261127-head3@pg14-ref', 'compare2', 60.254), ('pg14-20261127-head3@pg14-smoke', 'compare2', 60.987)] total overlap_s 483.0
+sample count 798 from 12:54:14 to 16:13:01 ; gaps over 60 s (start, end, s): [('12:54:14', '14:51:33', 7040)]
+foreign-load windows in the samples (UTC): [('15:54:06', '15:54:45'), ('15:56:01', '15:56:45'), ('16:02:04', '16:02:04'), ('16:02:41', '16:03:05')] max foreign_cpu 0.463
+sample pkg_c range 58.0 75.0 ; throttle_ms in samples, max 0
+
+dbpedia-openai3-1536-100000: 117 runs, rounds 0..12, first start 13:43:48, last end 14:32:03 UTC; pkg_c at run start 59..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 8 in rounds [7, 8]; runs overlapping 16:05 to 16:16 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds [7, 8]: 0.602 [0.594, 0.618], 10 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds [7, 8]: 0.993 [0.974, 1.008], 10 clean pairs
+
+dbpedia-openai3-256-100000: 117 runs, rounds 0..12, first start 15:25:22, last end 16:12:16 UTC; pkg_c at run start 60..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 6 in rounds [8, 9]; runs overlapping 16:05 to 16:16 UTC (tailnet down): 24
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds [8, 9]: 0.560 [0.552, 0.583], 10 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds [8, 9]: 0.995 [0.987, 1.003], 10 clean pairs
+
+dbpedia-openai3-768-100000: 117 runs, rounds 0..12, first start 14:35:13, last end 15:23:22 UTC; pkg_c at run start 58..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 7 in rounds [5, 6]; runs overlapping 16:05 to 16:16 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds [5, 6]: 0.607 [0.601, 0.610], 10 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds [5, 6]: 1.004 [0.987, 1.006], 10 clean pairs
+
+sift128-100000: 117 runs, rounds 0..12, first start 12:55:18, last end 13:38:46 UTC; pkg_c at run start 56..70; throttle_ms total 0, max 0
+  runs overlapping a co-runner or foreign-load window: 0 in rounds []; runs overlapping 16:05 to 16:16 UTC (tailnet down): 0
+  SENSITIVITY lat50-jv-FP32-vs-jv-INT8 without rounds []: 0.533 [0.526, 0.544], 12 clean pairs
+  SENSITIVITY lat50-jv-FP32-vs-jv-FP32-aa without rounds []: 0.999 [0.987, 1.007], 12 clean pairs

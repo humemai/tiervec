@@ -10,7 +10,8 @@
 #
 # Slow tier, never on the pull request check list. It runs:
 #   - by hand (workflow_dispatch), at 100,000 or 1,000,000 rows or both, with 1 to 3 runs of the gates file at each dimension;
-#   - every day at 04:31 UTC at 100,000 rows;
+#   - every day at 04:31 UTC at 100,000 rows, and every Sunday at 05:17 UTC at 1,000,000 rows (issue #373: the first run took 46 minutes at 768
+#     dimensions and 62 minutes at 1,536, in jobs of one run each);
 #   - on a push to main that changes the library, the harness, the posted bars, the data manifest, or this workflow, at 100,000 rows;
 #   - on a pull request with the label `ci:slow`, when the label is added, at 100,000 rows.
 # A failed run on main or on the schedule opens one issue per size, "Release gates on runners failed (100k)", or comments on it when it is open;
@@ -20,6 +21,7 @@ name: Release gates on runners
 on:
   schedule:
     - cron: "31 4 * * *"
+    - cron: "17 5 * * 0"
   push:
     branches:
       - main
@@ -83,7 +85,7 @@ jobs:
     steps:
       - id: plan
         env:
-          SIZE: ${{ inputs.size || '100k' }}
+          SIZE: ${{ inputs.size || (github.event.schedule == '17 5 * * 0' && '1m') || '100k' }}
           DIM: ${{ inputs.dim || 'both' }}
           RUNS: ${{ inputs.runs || '1' }}
           WRITE_SECONDS: ${{ inputs.write-seconds || '600' }}

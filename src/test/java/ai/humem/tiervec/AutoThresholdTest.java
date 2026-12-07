@@ -12,10 +12,10 @@ class AutoThresholdTest {
     void autoGoesCompactAboveHalfOfTheRoomAtThePublishedSizes() {
         TieredIndex.Config cfg = TieredIndex.Config.defaults();
         long room = 51_539_607_552L;
-        assertTrue(TieredIndex.wantsCompact(cfg, 1536, 7_414_023L, room, false), "7.4M x 1,536 takes 50 GB in fp32");
-        assertTrue(TieredIndex.wantsCompact(cfg, 768, 10_000_000L, room, false), "10M x 768 takes 34 GB in fp32, more than half of the room");
-        assertFalse(TieredIndex.wantsCompact(cfg, 768, 1_000_000L, room, false), "1M x 768 is 3.4 GB");
-        assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, room, false), "1M x 1,536 is 6.4 GB");
+        assertTrue(TieredIndex.wantsCompact(cfg, 1536, 7_414_023L, room, false), "7.4M x 1,536 takes 50 GB in fp32 with one build");
+        assertTrue(TieredIndex.wantsCompact(cfg, 768, 10_000_000L, room, false), "10M x 768 takes 34.8 GB in fp32 with one build, more than half of the room");
+        assertFalse(TieredIndex.wantsCompact(cfg, 768, 1_000_000L, room, false), "1M x 768 is 4.5 GB with one build");
+        assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, room, false), "1M x 1,536 is 8.7 GB with one build");
         // the two sides of the line, and the way back: a compact tier returns to the heap only at three quarters of the half
         long need = new Layout(false, false).tierBytes(1_000_000L, 100_000L, 1536, TieredIndex.Config.defaults().graph().M());
         assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need, false));

@@ -1,6 +1,6 @@
 # Builds the documentation site with `mkdocs build --strict`, so a link that points nowhere (a renamed page, a missing heading, a
 # file that moved) fails the pull request that did it. It also checks the vendored design system copy in docs/brand, the index of
-# the cited runs in results/screen, and that the experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from main. Actions are
+# the cited runs in results/screen, that the tables of docs/EVIDENCE.md and the scale row of the README are what the result files say (issue #67), and that the experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from main. Actions are
 # pinned to full commit SHAs (see lint-workflows.yml).
 name: Build docs
 
@@ -43,6 +43,12 @@ jobs:
       # date (results/screen/README.md). It reads the checkout only; --fetch, which asks GitHub, is not run here.
       - name: Check the index of the cited runs
         run: uv run --no-project --python 3.12 results/screen/index.py --check
+
+      # The tables of docs/EVIDENCE.md and the scale row of the README are printed from the result files under results/ by
+      # scripts/evidence_tables.py, and none of their numbers is typed. The check fails on any difference: after a change of a result file, a table,
+      # or the row, run `uv run scripts/evidence_tables.py --write` and commit the page and the README. It reads the checkout only (under a second).
+      - name: Check the tables of the evidence page and the scale row of the README
+        run: uv run --no-project --python 3.12 scripts/evidence_tables.py --check
 
       - name: Build docs
         run: uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict

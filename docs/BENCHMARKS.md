@@ -556,6 +556,19 @@ The two budgets of the AUTO openings are computed from `Layout.tierBytes`, the a
 
 When `CHUNK_SHIFT` in `GraphIndex.java` changes, the bars file changes in the same pull request. What the job does not say: how long a write or a search takes with chunks of 64 slots (the timed half of [issue #181](https://github.com/humemai/tiervec/issues/181) stays open), the first read of a file from disk, and resident memory (`VmRSS`), which the program does not read.
 
+## Graph rows built by the seal by age
+
+`AgeSealCheck work` (`src/bench/java/ai/humem/tiervec/AgeSealCheck.java`) counts the graph rows that a tier builds per row written, for a slow writer, on the library's own clock ([issue #297](https://github.com/humemai/tiervec/issues/297)). Counts only. A tier with `smallLimit` 100, `tailLimit` 200, and `tailAgeMs` 20 gets 100 rows at once and then 500 rows one at a time, each followed by a pause longer than `tailAgeMs` and a call of `maintain()`, as a host's timer makes. A second tier gets the same rows with `tailAgeMs` 0 (no seal by age) and no pause. The program prints one `AGE-WORK` line for each, with `sealedVectors`, `mergedVectors`, and `rowsBuiltPerRowWritten` (their sum over the rows written), and checks them against `results/297/bars.properties`.
+
+| Check | Fails the job when |
+| --- | --- |
+| `rows-kept`, `none-lost` | a tier does not hold the 600 rows, or one of every 7th row is not its own first answer |
+| `age-sealed` | the seal by age made fewer seals than the bars name, or the control made more than they allow (the check would mean nothing) |
+| `ratio-not-worse` | the rows built per row written of the first tier, over those of the control, are above `regression.maxRatio`, the ratio of today's code with room for a change of the merge policy |
+| `ratio-target` | the same ratio is above `target.maxRatio` (2, the first bar of the screens S27 and S28 of `docs/SCREEN-IDEAS.md`) and `target.enforced` is true |
+
+Today the target is not met (the ratio is a count and does not move between runs), so `target.enforced` is false and the job prints the bar and its status `NOT-MET` as a notice. The pull request that fixes #297 sets `target.enforced` to true, and the job then fails on any change that builds more graph rows for a slow writer than the bar allows. Whichever fix is chosen (the options are in the issue), this is its acceptance test. The same script runs by hand: `.github/scripts/age-seal-work.sh` (about 20 seconds), and it also checks that each bar fails when it is not met. The workflow is `age-seal-work.yml`. The screens S26 to S28 measure the same quantity at 2,000 and 10,000 rows on a clock of their own; this check is small so that it runs on every change of the library.
+
 ## The CI smoke
 
 The job `bench smoke (JDK 21)` and `(JDK 25)` compiles the harness with the library and runs it at n = 10,000 and dimension 768, with 100 queries, one extra beam width (32), shares 0.1 and 0.01, and 15 seconds of the concurrent phase. It is not a required check, and it runs beside the fast tests. On an ordinary pull request only the JDK 21 job runs, and a push to `main` runs both ([issue #285](https://github.com/humemai/tiervec/issues/285)). It proves that the harness runs, that its answers agree with its own exact scan, and that the checks above hold on a small tier. It prints timings and has no speed bar: the runner is shared, so a timing is only a ratio inside one run.

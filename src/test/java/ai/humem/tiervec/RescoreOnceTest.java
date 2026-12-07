@@ -86,6 +86,25 @@ class RescoreOnceTest {
     }
 
     @Test
+    void segmentsOnCodesWalkWithTheWholeBeamWhateverSplitBeamSays() {
+        float[][] v = vectors();
+        // ef 30 over 3 segments of a third of the rows each: a split beam would give each segment 10, the whole beam is 30. One index, the knob
+        // changed between the two passes, so that the graphs are the same
+        try (TieredIndex t = build(v)) {
+            assertEquals(3, t.metrics().get("tiervec.segmentsSq8"));
+            Random r = new Random(13);
+            float[][] qs = new float[100][DIM];
+            for (float[] q : qs) for (int j = 0; j < DIM; j++) q[j] = (float) r.nextGaussian();
+            t.reconfigure(java.util.Map.of("splitBeam", "false"));
+            String[] whole = new String[qs.length];
+            for (int i = 0; i < qs.length; i++) whole[i] = Arrays.toString(t.search(qs[i], K, null, 30));
+            t.reconfigure(java.util.Map.of("splitBeam", "true"));
+            assertTrue(t.config().splitBeam());
+            for (int i = 0; i < qs.length; i++) assertEquals(whole[i], Arrays.toString(t.search(qs[i], K, null, 30)), "query " + i);
+        }
+    }
+
+    @Test
     void theScanOfAFilteredSearchReadsAShortListInFp32() {
         float[][] v = vectors();
         try (TieredIndex t = build(v)) {

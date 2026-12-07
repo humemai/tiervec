@@ -1,0 +1,9 @@
+Release gates of tiervec (humemai/tiervec#321), kit tiervec-gates-20261203. Harness commit cb7f0dfc21a8b0f85f7e2dbd95ea60513e500f55 (humemai/tiervec main, PR #358: shared rescoring and scan on codes, #326; it contains PR #355, ScaleGate --only-run N). src/ and results/321/gates.properties are `git archive` of that commit; run_ab.sh, check_data.py and config.env are the kit's.
+Claims (OUT): build, check, then one claim per run of a gate: d<dim>-<size>-<budget>-r<N>, N = 1 to 3 (the posted gates file has runs=3; a release needs all three with the posted bars).
+  dim d768 or d1536; size 1m, 3m (our own derivation: the first 3,000,000 rows, answers computed by the harness), 10m (768 only), 7m (1536 only: all 7,414,023 Caselaw vectors);
+  budget bd = default 48 GiB, bs = scaled budget of #321 for 1536 only (4.8 GiB at 1m, 14.4 GiB at 3m, 32 GiB at 7m). The JVM maximum heap equals the budget.
+At 1m the base file is the 10M prefix (768) and the whole Caselaw file (1536), with --n 1000000, because at least 310,000 rows must follow the loaded ones (ScaleGate refuses a run of 410,000 new vectors for the churn and the writes with fewer); the published 1M answers apply to the first 1,000,000 rows of those files.
+Data: ~/build-scratch/mmdb-data/vectors (config.env GATE_DATA). 10m and 7m, and 3m, need the files of the kit tiervec-download-large-20261203 (claims answers, wiki, caselaw). `check` verifies the sizes of every file.
+Index files go to GATE_WORK (~/build-scratch/tiervec-gates-work-20261203): removed after a passed claim, kept after a failed one. The result files (result.txt, gates.tsv, run-N logs) are copied to <OUT>/gate/.
+Results with bars=posted and the same GATES sha256 line in all three runs of a dimension and size are one gate result; any other label (custom bars, a single run) is not.
+The solo lane (cpus 0-11) is the lane of these claims; nothing else may run beside them. All of them are timed claims (latency, ingest, memory).

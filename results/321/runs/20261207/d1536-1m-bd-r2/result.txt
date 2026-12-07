@@ -1,0 +1,410 @@
+SCALEGATE-RESULT format=1 harness=ai.humem.tiervec.ScaleGate mode=gate bars=posted
+RUN started=2026-12-07T00:59:35.986809323Z host=mini
+COMMIT sha=unknown
+CPU model="12th Gen Intel(R) Core(TM) i9-12900HK" cpusAllowedList=0-17 availableProcessors=18
+CPUFREQ governor=powersave noTurbo=1
+RAM totalKiB=64267564 availableKiB=61773728
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS
+JVM maxHeapMiB=49152 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xmx49152m, --add-modules=jdk.incubator.vector]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS attempt=0 data=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_base_embeddings.bin dim=0 dir=~/build-scratch/tiervec-gates-work-20261207/d1536-1m-bd-r2/gate gates= host-label=mini in-flight=false memory-budget-gb=48 metric=l2 mode=gate n=1000000 only-run=2 out= queries=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_query_embeddings.bin query-rows=100 repo=. rows=0 run-dir= threads=0 truth=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_gt_1M.bin truth-rows=0
+DATA files=~/build-scratch/mmdb-data/vectors/caselaw-1536/caselaw_base_embeddings.bin rows=7414023 loaded=1000000 dim=1536 metric=L2 queries=1000 warmUpQueries=1000 published=true directIo=true
+GATES file=./results/321/gates.properties sha256=a7fbddcbacef2189cf6f1fca7802f4bafb06ac62db6527a4f16678c4c40908b0 churn.deleteShare=0.05 churn.replaceShare=0.05 crash.batchRows=2000 crash.changeRows=100 crash.maxAttempts=80 crash.minKills=20 crash.minPerPhase=1 crash.phaseWaitSeconds=7200 filtered.p99MaxMs=100 filtered.recallMin=0.95 filtered.shares=0.5,0.1,0.01,0.001 ingest.abortHours=48 ingest.maxHours=12 k=10 latency.p50MaxMs=25 latency.p99MaxMs=50 latency.passes=1 memory.heldGB.1536=19.5 memory.heldGB.768=32.2 memory.heldMaxFactor=1.1 memory.heldRows=10000000 memory.maxInputCachedShare=0.01 memory.peakAnonMaxGiB=48 queries=1000 recall.min=0.95 restart.maxResidentShare=0.01 restart.maxSeconds=120 runs=3 writes.addMaxMs=1000 writes.addsPerSecond=100 writes.deletesPerSecond=20 writes.idleSeconds=600 writes.minPaceShare=0.99 writes.p99MaxRatio=2 writes.searchesPerSecond=100 writes.seconds=3600
+TUNING none
+RUN-BEGIN run=2
+WARNING: Using incubator modules: jdk.incubator.vector
+INPUT files=1 rows=7414023 directIo=true
+PHASE truth
+TRUTH rows=1000000 queries=1000 computeSeconds=110.3
+TRUTH-CHECK publishedVsExactScanOverlap=1.0000
+HOST memoryBudgetBytes=51539607552 threads=4 executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers
+CONFIG tailLimit=2000 tailAgeMs=60000 smallLimit=1000 maxSegments=2 mergeFan=2 deadFraction=0.3 mergeRatePerSec=50000 hardTailFactor=4 tailQuant=NONE graph.M=16 graph.efConstruction=200 graph.efSearch=100 graph.alpha=1.0 graph.sq8=false graph.seed=42 buildThreads=4 splitBeam=true mergeTriggerRatio=0.1 mergeMode=REBUILD vectorStorage=AUTO maxSegmentRows=0
+EFFECTIVE filterScanBelow=0.02 walkFirst=true tailLimit=2000 segmentRowCap=1398101 sealRatePerSec=0 maxHeapBytes=51539607552 cgroupMemoryMax=max jvmArgs=[-Xmx49152m, --add-modules=jdk.incubator.vector]
+PHASE load
+LOAD added=306177 seconds=60 seals=38 merges=0 tail=8131 segments=38 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000] bytesHeldMB=1918.4 sealMs=60207 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=229824 failures=0 live=306177 floorEntries=0 totalWriteAmp=0.97
+LOAD added=610305 seconds=121 seals=76 merges=0 tail=8259 segments=76 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000] bytesHeldMB=3823.5 sealMs=121227 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=462719 failures=0 live=610305 floorEntries=0 totalWriteAmp=0.99
+LOAD added=914433 seconds=182 seals=114 merges=0 tail=8387 segments=114 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000] bytesHeldMB=5727.0 sealMs=182196 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=694168 failures=0 live=914433 floorEntries=0 totalWriteAmp=0.99
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+WAIT seals=126 merges=0 tail=0 segments=126 segmentSizes=[2046, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 5954] bytesHeldMB=6261.5 sealMs=201167 mergeMs=0 maxSealMs=1845 maxMergeMs=0 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=1.00
+LOADED rows=1000000 addSeconds=198.6 settledSeconds=969.1 seals=126 merges=1 tail=0 segments=1 segmentSizes=[1000000] bytesHeldMB=6265.4 sealMs=201167 mergeMs=767909 maxSealMs=1845 maxMergeMs=767909 backpressureWaits=755810 failures=0 live=1000000 floorEntries=0 totalWriteAmp=2.00
+GATE gate=ingest check=settleHours value=0.269199 op=<= bar=12 status=PASS
+LAYOUT segments=1 segmentsMapped=0 segmentsSq8=0 segmentRowLimit=1398101 tailLimit=2000 perSegment(rows/hidden/mapped/sq8)=1000000/0/0/0
+HELD bytesHeld=6265412624 expectedBytes=1950000000
+GATE gate=memory check=bytesHeldOverExpected value=3.213032 op=<= bar=1.100000 status=FAIL
+PHASE search
+VECTORFILES files=0 bytes=0 residentBytes=0 cachedShare=unknown
+READS kind=idle searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=1698.80
+RECALL ef=100 queries=1000 warmUpQueries=1000
+GATE gate=recall check=afterLoad value=0.965500 op=>= bar=0.950000 status=PASS
+GATE gate=recall check=afterLoadWrongHits value=0 op=<= bar=0 status=PASS
+LATENCY kind=idle searchThreads=1 samples=1000 p999Ms=1.931065
+GATE gate=latency check=p50Ms value=1.271002 op=<= bar=25 status=PASS
+GATE gate=latency check=p99Ms value=1.783395 op=<= bar=50 status=PASS
+READS kind=filtered-0.5 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=2942.45
+FILTERED share=0.5 filter=predicate minTruthSize=10 p50Ms=2.157152
+GATE gate=filtered check=recall@0.5 value=0.982100 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.5 value=3.189710 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.5 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.1 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=10702.79
+FILTERED share=0.1 filter=predicate minTruthSize=10 p50Ms=8.015278
+GATE gate=filtered check=recall@0.1 value=0.993100 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.1 value=12.691523 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.1 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.01 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=10796.63
+FILTERED share=0.01 filter=predicate minTruthSize=10 p50Ms=12.400142
+GATE gate=filtered check=recall@0.01 value=1 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.01 value=12.647479 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.01 value=0 op=<= bar=0 status=PASS
+READS kind=filtered-0.001 searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=1635.63
+FILTERED share=0.001 filter=predicate minTruthSize=10 p50Ms=5.266435
+GATE gate=filtered check=recall@0.001 value=1 op=>= bar=0.950000 status=PASS
+GATE gate=filtered check=p99Ms@0.001 value=5.644909 op=<= bar=100 status=PASS
+GATE gate=filtered check=wrongHits@0.001 value=0 op=<= bar=0 status=PASS
+PHASE churn
+CHURNED replaced=50000 deleted=50000 seals=133 merges=2 tail=0 segments=2 segmentSizes=[1000000, 50000] bytesHeldMB=6587.2 sealMs=211609 mergeMs=790003 maxSealMs=1845 maxMergeMs=767909 backpressureWaits=782187 failures=0 live=950000 floorEntries=100000 totalWriteAmp=2.00
+READS kind=afterChurn searches=1000 storagePagesPerSearch=0.00 majorFaultsPerSearch=0.000 fp32RowsPerSearch=2110.38
+GATE gate=recall check=afterChurn value=0.965900 op=>= bar=0.950000 status=PASS
+GATE gate=recall check=afterChurnWrongHits value=0 op=<= bar=0 status=PASS
+PHASE writes
+PACED phase=idle searches=60000 seconds=600.0 p50Ms=3.014 p99Ms=4.402 maxMs=5.839
+PACED phase=writes searches=360000 seconds=3620.4 p50Ms=6.365 p99Ms=22.331 maxMs=494.109
+WRITES adds=360000 deletes=72000 addSeconds=3600.0 deleteSeconds=3600.0 seals=226 merges=22 tail=0 segments=5 segmentSizes=[1148308, 4006, 4006, 100125, 3963] bytesHeldMB=7905.9 sealMs=488559 mergeMs=4375164 maxSealMs=24452 maxMergeMs=1017139 backpressureWaits=782187 failures=0 live=1238000 floorEntries=22408 totalWriteAmp=4.92
+GATE gate=writes check=p99OverIdleP99 value=5.073071 op=<= bar=2 status=FAIL
+GATE gate=writes check=maxAddMs value=138.948182 op=<= bar=1000 status=PASS
+GATE gate=writes check=wrongAnswers value=0 op=<= bar=0 status=PASS
+GATE gate=writes check=addPaceShare value=1 op=>= bar=0.990000 status=PASS
+GATE gate=writes check=deletePaceShare value=1 op=>= bar=0.990000 status=PASS
+GATE gate=writes check=searchPaceShare value=0.994352 op=>= bar=0.990000 status=PASS
+PHASE checkpoint
+CHECKPOINT seconds=5.78 live=1238000 seals=226 merges=23 tail=0 segments=2 segmentSizes=[1148308, 112100] bytesHeldMB=7906.0 sealMs=488559 mergeMs=4437164 maxSealMs=24452 maxMergeMs=1017139 backpressureWaits=782187 failures=0 live=1238000 floorEntries=22408 totalWriteAmp=5.00
+GATE gate=writes check=failedSealsOrMerges value=0 op=<= bar=0 status=PASS
+GATE gate=memory check=outOfMemory value=0 op=<= bar=0 status=PASS
+GATE gate=memory check=peakAnonGiB value=29.100086 op=<= bar=48 status=PASS
+INPUT-CACHE bytes=45551757320 residentBytes=0
+GATE gate=memory check=inputCachedShare value=0 op=<= bar=0.010000 status=PASS
+WARNING: Using incubator modules: jdk.incubator.vector
+HOST memoryBudgetBytes=51539607552 threads=4 executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers
+CONFIG tailLimit=2000 tailAgeMs=60000 smallLimit=1000 maxSegments=2 mergeFan=2 deadFraction=0.3 mergeRatePerSec=50000 hardTailFactor=4 tailQuant=NONE graph.M=16 graph.efConstruction=200 graph.efSearch=100 graph.alpha=1.0 graph.sq8=false graph.seed=42 buildThreads=4 splitBeam=true mergeTriggerRatio=0.1 mergeMode=REBUILD vectorStorage=AUTO maxSegmentRows=0
+EFFECTIVE filterScanBelow=0.02 walkFirst=true tailLimit=2000 segmentRowCap=1398101 sealRatePerSec=0 maxHeapBytes=51539607552 cgroupMemoryMax=max jvmArgs=[-Xmx49152m, --add-modules=jdk.incubator.vector]
+RESTART files=5 bytes=7876582520 residentBytesBeforeOpen=0 openSeconds=6.660 firstSearchSeconds=0.104 seals=0 merges=0 tail=0 segments=2 segmentSizes=[1148308, 112100] bytesHeldMB=7906.0 sealMs=0 mergeMs=0 maxSealMs=0 maxMergeMs=0 backpressureWaits=0 failures=0 live=1238000 floorEntries=22408 totalWriteAmp=0.00
+GATE gate=restart check=openPlusFirstSearchSeconds value=6.764390 op=<= bar=120 status=PASS
+GATE gate=restart check=residentShareBeforeOpen value=0 op=<= bar=0.010000 status=PASS
+GATE gate=restart check=rebuilt value=0 op=<= bar=0 status=PASS
+GATE gate=restart check=changedAnswers value=0 op=<= bar=0 status=PASS
+READS kind=cold searches=1000 storagePagesPerSearch=0.01 majorFaultsPerSearch=0.000 fp32RowsPerSearch=1964.83
+LATENCY kind=cold cachedShareBefore=0.0000 samples=1000 p50Ms=1.470807 p99Ms=2.099810
+GATE gate=memory check=peakAnonReopenGiB value=10.547932 op=<= bar=48 status=PASS
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILL attempt=1 target=merge landed=merge exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.399 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=2 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.259 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=3 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.358 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILL attempt=4 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.262 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=5 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.313 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=6 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.213 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILL attempt=7 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.219 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=8 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.235 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=9 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1238000 openSeconds=5.204 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILLER checkpoint=end cycle=1
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=2
+KILLER activity=0
+KILLER checkpoint=end cycle=2
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=3
+KILLER activity=0
+KILLER checkpoint=end cycle=3
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=4
+KILLER activity=0
+KILLER checkpoint=end cycle=4
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=5
+KILLER activity=0
+KILLER checkpoint=end cycle=5
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=6
+KILLER activity=0
+KILLER checkpoint=end cycle=6
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=7
+KILLER activity=0
+KILLER checkpoint=end cycle=7
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=8
+KILLER activity=0
+KILLER checkpoint=end cycle=8
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=9
+KILLER activity=0
+KILLER checkpoint=end cycle=9
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=10
+KILLER activity=0
+KILLER checkpoint=end cycle=10
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=11
+KILLER activity=0
+KILLER checkpoint=end cycle=11
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=12
+KILLER activity=0
+KILLER checkpoint=end cycle=12
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=13
+KILLER activity=0
+KILLER checkpoint=end cycle=13
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=14
+KILL attempt=10 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.229 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=11 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.233 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=12 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.338 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILL attempt=13 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.290 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=14 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.400 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=15 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.365 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILL attempt=16 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.358 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=17 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.243 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILL attempt=18 target=seal landed=seal exit=137 checkpointInFlight=false
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.171 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILL attempt=19 target=merge landed=merge exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.322 rebuilt=false failures=0
+WARNING: Using incubator modules: jdk.incubator.vector
+KILLER ready
+KILLER activity=1
+KILLER activity=0
+KILLER activity=1
+KILLER activity=0
+KILLER activity=2
+KILLER checkpoint=begin cycle=1
+KILLER activity=0
+KILL attempt=20 target=checkpoint landed=checkpoint exit=137 checkpointInFlight=true
+WARNING: Using incubator modules: jdk.incubator.vector
+VERIFY matched=state lost=0 resurrected=0 wrongVector=0 sizeDelta=0 live=1262821 openSeconds=5.199 rebuilt=false failures=0
+GATE gate=crash check=killsInAPhase value=20 op=>= bar=20 status=PASS
+GATE gate=crash check=killsDuring-seal value=6 op=>= bar=1 status=PASS
+GATE gate=crash check=killsDuring-merge value=7 op=>= bar=1 status=PASS
+GATE gate=crash check=killsDuring-checkpoint value=7 op=>= bar=1 status=PASS
+GATE gate=crash check=lost value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=resurrected value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=wrongVector value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=sizeDelta value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=openFailures value=0 op=<= bar=0 status=PASS
+GATE gate=crash check=writerFailures value=0 op=<= bar=0 status=PASS
+CRASH kills=20
+GATE-SUMMARY gate=ingest runs=1 status=PASS
+GATE-SUMMARY gate=memory runs=1 status=FAIL
+GATE-SUMMARY gate=recall runs=1 status=PASS
+GATE-SUMMARY gate=filtered runs=1 status=PASS
+GATE-SUMMARY gate=latency runs=1 status=PASS
+GATE-SUMMARY gate=writes runs=1 status=FAIL
+GATE-SUMMARY gate=restart runs=1 status=PASS
+GATE-SUMMARY gate=crash runs=1 status=PASS
+SCALEGATE-SUMMARY mode=gate bars=posted rows=1000000 dim=1536 of=3 first=2 runs=1 verdict=FAIL wallSeconds=11642

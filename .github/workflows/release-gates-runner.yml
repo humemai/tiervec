@@ -23,7 +23,6 @@ on:
   push:
     branches:
       - main
-      - ci/gates-on-runner-369
     paths:
       - src/main/**
       - src/bench/java/ai/humem/tiervec/ScaleGate.java

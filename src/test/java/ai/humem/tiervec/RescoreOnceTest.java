@@ -19,8 +19,12 @@ class RescoreOnceTest {
     private static final int DIM = 16, N = 6000, SEGMENT = 2000, K = 10, EF = 100;
 
     private static TieredIndex build(float[][] v) {
+        return build(v, true);
+    }
+
+    private static TieredIndex build(float[][] v, boolean sq8) {
         TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(SEGMENT, 100).withMaxSegments(100).withMergeTriggerRatio(0.0).withSplitBeam(false)
-                .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, true, 42L));
+                .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg);
         for (int i = 0; i < N; i++) {
             t.add(i, v[i]);
@@ -101,6 +105,43 @@ class RescoreOnceTest {
             t.reconfigure(java.util.Map.of("splitBeam", "true"));
             assertTrue(t.config().splitBeam());
             for (int i = 0; i < qs.length; i++) assertEquals(whole[i], Arrays.toString(t.search(qs[i], K, null, 30)), "query " + i);
+        }
+    }
+
+    @Test
+    void aSegmentOnCodesWalksAndRescoresWithCompactEfSearchAndAnExplicitEfWinsEverywhere() {
+        float[][] v = vectors();
+        try (TieredIndex t = build(v)) {
+            assertEquals(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, t.config().compactEfSearch());
+            assertTrue(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH < EF, "the default of the compact beam is below the default of the heap beam in this test");
+            Random r = new Random(17);
+            float[] q = new float[DIM];
+            for (int j = 0; j < DIM; j++) q[j] = (float) r.nextGaussian();
+            long before = reads(t);
+            t.search(q, K, null);
+            assertEquals(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, reads(t) - before, "fp32 rows of a search that names no ef: the compact beam, not efSearch");
+            t.reconfigure(java.util.Map.of("compactEfSearch", "25"));
+            before = reads(t);
+            t.search(q, K, null);
+            assertEquals(25, reads(t) - before);
+            before = reads(t);
+            t.search(q, K, null, 40);
+            assertEquals(40, reads(t) - before, "an explicit ef is the beam of every segment");
+        }
+    }
+
+    @Test
+    void aSegmentOnTheHeapIgnoresCompactEfSearch() {
+        float[][] v = vectors();
+        try (TieredIndex t = build(v, false)) {
+            assertEquals(0, t.metrics().get("tiervec.segmentsSq8"));
+            Random r = new Random(19);
+            float[][] qs = new float[50][DIM];
+            for (float[] q : qs) for (int j = 0; j < DIM; j++) q[j] = (float) r.nextGaussian();
+            String[] same = new String[qs.length];
+            for (int i = 0; i < qs.length; i++) same[i] = Arrays.toString(t.search(qs[i], K, null));
+            t.reconfigure(java.util.Map.of("compactEfSearch", "1"));
+            for (int i = 0; i < qs.length; i++) assertEquals(same[i], Arrays.toString(t.search(qs[i], K, null)), "query " + i);
         }
     }
 

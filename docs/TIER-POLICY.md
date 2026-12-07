@@ -223,7 +223,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |
 | `graph.bits` (new) | Sealed, merged | 0: no 1-bit codes | Only when not 0 | 7, 10 |
 | `graph.rescore` (new) | Sealed, merged | `ALL`: every `ef` result in fp32 | No, search time | 7 |
-| `graph.efSearch`, `splitBeam` (exist) | Search | 200, true | No | 9 |
+| `graph.efSearch`, `compactEfSearch`, `splitBeam` (exist) | Search | 200, 60, true | No | 9 |
 | `mergeMode` (exists) | Merged | `REBUILD` | No | 4, 5 |
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
 | `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 2, 2, 0.10, 0.3, 50000 | No | 9 |

@@ -25,7 +25,7 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 
 - **Writes, builds, merges, deletes, and `checkpoint`.** They wait until the design has settled.
 - **The tail.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
-- **The directory lock.** Nothing is written or deleted, and `LOCK` is not taken. Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both needs the lock first ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
+- **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` does not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
 - Mapped vectors (everything is read into memory), `splitBeam`, `SearchContext`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface.
 
 It refuses a few damaged files that the Java reader accepts at load: a row number or an offset in a graph section that is out of range is an error at `open` here, so that a search cannot panic.
@@ -67,6 +67,18 @@ cd rust && TIERVEC_INTEROP_DIR="$PWD/../target/rust-interop/files" cargo test --
 ```
 
 CI runs it on x86-64 and arm64 Linux (`.github/workflows/rust.yml`) when the crate or the Java library changes.
+
+### The directory lock
+
+`DirectoryLock::try_acquire(dir)` takes the lock that the Java library takes on the file `LOCK` of an index directory: `fcntl(F_SETLK)` on Linux and macOS, `LockFileEx` on Windows ([the lock call](../docs/SEGMENT-FORMAT.md#the-lock-call)). It is not `std::fs::File::try_lock`, which is `flock` on Unix, and a Java holder does not stop that one. The tests in `src/lock.rs` need no Java. `tests/lock_interop.rs` starts Java as a child process that holds the lock, and Rust must be refused; then Rust holds it, and a second Java process must be refused. It needs only the Java source of the lock:
+
+```sh
+mkdir -p target/lock-interop/classes
+javac -sourcepath src/main/java -d target/lock-interop/classes rust/interop/java/ai/humem/tiervec/RustLockInterop.java
+cd rust && TIERVEC_LOCK_CLASSES="$PWD/../target/lock-interop/classes" cargo test --release --test lock_interop -- --ignored --nocapture
+```
+
+CI runs it on Linux, macOS, and Windows (the job `directory lock` of `rust.yml`).
 
 ## Speed
 

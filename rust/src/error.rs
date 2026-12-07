@@ -15,6 +15,8 @@ pub enum Error {
     NoManifest(PathBuf),
     /// An argument of a search does not fit the index.
     Argument(String),
+    /// Another process holds the lock of the index directory, or this process already does (`DirectoryLock`).
+    Locked(PathBuf),
 }
 
 impl Error {
@@ -41,6 +43,11 @@ impl fmt::Display for Error {
             Error::Unsupported(message) => write!(f, "{message}"),
             Error::NoManifest(dir) => write!(f, "no manifest in the directory {}", dir.display()),
             Error::Argument(message) => write!(f, "{message}"),
+            Error::Locked(dir) => write!(
+                f,
+                "the index directory {} is in use: its LOCK file is locked",
+                dir.display()
+            ),
         }
     }
 }

@@ -4,8 +4,9 @@
 //! the rows that its tombstone file hides. It searches them the way the Java library does, and its distance kernels add in the same
 //! order as the Java kernels, so that ids and scores are equal bit for bit.
 //!
-//! It does not write, build, merge, or delete anything, it does not read a tail, and it takes no directory lock: see `rust/README.md`
-//! before you point it at a directory that a running process may change.
+//! It does not write, build, merge, or delete anything, it does not read a tail, and it takes no directory lock itself: see `rust/README.md`
+//! before you point it at a directory that a running process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
+//! caller that needs it.
 //!
 //! ```no_run
 //! use tiervec::{Scratch, SealedIndex, SearchParams};
@@ -26,6 +27,7 @@ mod error;
 mod graph;
 mod index;
 mod kernel;
+mod lock;
 mod manifest;
 mod segment;
 
@@ -33,4 +35,5 @@ pub use error::Error;
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
 pub use index::SealedIndex;
 pub use kernel::SumOrder;
+pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};

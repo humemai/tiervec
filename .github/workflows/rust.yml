@@ -2,6 +2,9 @@
 # directories and segment files, records what its searches return, and Rust must return the same ids and score bits from the same files.
 # It runs when the crate changes or the Java library that writes the files changes. x86-64 has 8 float lanes on most runners and 16 on
 # some; arm64 has 4. Each runner also covers the scalar twins of the JVM, and x86-64 a JVM held to 4 lanes.
+# The job "lock" is the cross-language test of the directory lock (issue #254) on Linux, macOS, and Windows: a Java process holds the lock of an
+# index directory and a Rust process must be refused, and the other way round. It needs only the Java sources of the lock, which it compiles
+# itself, and the toolchain of the job above.
 # Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
 name: Rust
 
@@ -109,3 +112,57 @@ jobs:
           run default yes
           run scalar no -Dai.humem.tiervec.scalar=true
           if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
+
+  # Issue #254. Java takes the lock of a directory with FileChannel.tryLock (fcntl F_SETLK on Linux and macOS, LockFileEx on Windows); the lock of
+  # std::fs::File::try_lock is flock on Unix, and the two do not see each other. DirectoryLock (rust/src/lock.rs) takes the call of Java, and the
+  # test starts Java as a child process that holds the lock, and the other way round. A Rust test of the crate needs no Java and runs in "test".
+  lock:
+    name: directory lock (${{ matrix.os_name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_name: Linux
+            os: ubuntu-latest
+          - os_name: macOS
+            os: macos-latest
+          - os_name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      TIERVEC_LOCK_CLASSES: ${{ github.workspace }}/target/lock-interop/classes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Toolchain
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo --version
+          java -version
+      # the lock code has one branch for Unix and one for Windows, so each system checks its own
+      - name: Format and lints
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests of the lock that need no Java
+        working-directory: rust
+        run: cargo test --release --locked --lib lock
+      # no Maven: DirectoryLock and the exception that it throws need no other class of the library
+      - name: Compile the Java half
+        run: |
+          mkdir -p "$TIERVEC_LOCK_CLASSES"
+          javac -sourcepath src/main/java -d "$TIERVEC_LOCK_CLASSES" rust/interop/java/ai/humem/tiervec/RustLockInterop.java
+      - name: Java holds, Rust is refused; Rust holds, Java is refused
+        working-directory: rust
+        run: cargo test --release --locked --test lock_interop -- --ignored --nocapture

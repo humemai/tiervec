@@ -146,5 +146,45 @@
     "note": "bytes exactly as served; the header still holds the row count of the whole file, so a reader takes the count from the file size"
    }
   }
+ ],
+ "checks": [
+  {
+   "id": "wiki-cohere-768",
+   "base": "wiki-cohere-768/wikipedia_base_prefix1M.bin",
+   "query": "wiki-cohere-768/wikipedia_query.bin",
+   "truth": "wiki-cohere-768/wikipedia-100K",
+   "metric": "negative_inner_product",
+   "rows": 100000,
+   "query_count": 100,
+   "k": 10,
+   "tolerance": 0.001,
+   "pins": {
+    "wiki-cohere-768/wikipedia_base_prefix1M.bin": {
+     "bytes": 307200008,
+     "sha256": "5948f2e9ba8b703730b9e1761b4c5c043e6aeaf3a1653ddfca13db740366c008"
+    }
+   }
+  },
+  {
+   "id": "caselaw-1536",
+   "base": "caselaw-1536/caselaw_base_prefix1M.bin",
+   "query": "caselaw-1536/caselaw_query_embeddings.bin",
+   "truth": "caselaw-1536/caselaw_gt_100K.bin",
+   "metric": "squared_l2",
+   "rows": 100000,
+   "query_count": 100,
+   "k": 10,
+   "tolerance": 0.001,
+   "pins": {
+    "caselaw-1536/caselaw_base_prefix1M.bin": {
+     "bytes": 614400008,
+     "sha256": "0fc35ed9e883c8afba3b5e0c52c7745a60995d0a9354e1ab55295c34931e0b24"
+    },
+    "caselaw-1536/caselaw_query_embeddings.bin": {
+     "bytes": 614408,
+     "sha256": "af88a71e694ab0c3f43bf7c6bbea74ba891dfe79e658c2bdba67cec7af19daed"
+    }
+   }
+  }
  ]
 }

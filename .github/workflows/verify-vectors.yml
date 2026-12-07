@@ -1,0 +1,84 @@
+# Checks the vector manifest of the release gates (bench/vectors/manifest.json, issue #338; the benchmark humemai/mmdbbench#342 reads the same
+# files) against the hosts, and the published answers against an exact search, with bench/vectors/verify_remote.py. `vectors.py verify` needs the
+# files on disk; the 3 GB and 6 GB base files are not in CI, so until now nothing noticed a file replaced at its host, a link that rotted, or a
+# published answer that is wrong, and every gate figure rests on these files.
+#
+# What it reads (about 0.9 GB, no key, every host is public): for all 8 files the size the host announces, the 8-byte header and the Content-MD5
+# the host sends; the first 100,000 rows of both base files by byte range (307 and 614 MB) and the first 100 caselaw queries, hashed against the
+# `checks` section of the manifest; the small files hashed in full; then the exact top 10 of 100 queries over the 100,000 rows by brute force,
+# against the published ground truth of the first 100,000 rows (wikipedia-100K, negated inner product; caselaw_gt_100K, squared L2).
+# Nothing is uploaded and no file is changed.
+#
+# When it runs: on a pull request that changes the manifest, the script or this file; on a push to main with those paths; every Tuesday at 05:43 UTC
+# (minute 43, away from the top of the hour); by hand (gh workflow run verify-vectors.yml). A red run on main or on the schedule opens one issue,
+# "Verify Vector Manifest failed", or comments on it when it is open. Actions are pinned to full commit SHAs (see lint-workflows.yml).
+name: Verify Vector Manifest
+
+on:
+  schedule:
+    - cron: '43 5 * * 2'
+  pull_request:
+    paths:
+      - 'bench/vectors/**'
+      - '.github/workflows/verify-vectors.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'bench/vectors/**'
+      - '.github/workflows/verify-vectors.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-vectors-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: manifest against the hosts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # The tests of vectors.py and of verify_remote.py, on forged files and a local server: they were not run by any workflow before.
+      - name: Tests of the two scripts
+        run: uv run --no-project --python 3.12 --with pytest --with numpy python -m pytest -q -p no:cacheprovider bench/vectors
+
+      - name: The hosts against the manifest, and the published answers against an exact search
+        if: ${{ !cancelled() }}
+        run: uv run --no-project --python 3.12 --with numpy python bench/vectors/verify_remote.py
+
+  # A failed run on main or on the schedule opens one issue (or comments on the open one), so a failure nobody was watching for is seen. The job
+  # has its own permissions, so that issues: write is not granted to the job that runs the code; it uses the token of the run and no key.
+  report:
+    name: open or comment on the failure issue
+    needs: [verify]
+    if: ${{ failure() && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or comment on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "Verify Vector Manifest failed"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WHAT: ${{ github.event_name }} on ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --limit 100 --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Failed again ($WHAT): $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --label bug --label area:ci --body "The workflow failed ($WHAT): $RUN_URL. The job log names the file. This issue is opened by the workflow itself and stays the one issue for it while it is open."
+          fi

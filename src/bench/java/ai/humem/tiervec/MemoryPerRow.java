@@ -230,7 +230,7 @@ public final class MemoryPerRow {
         GraphIndex.Params p = c.graph();
         return new TieredIndex.Config(c.tailLimit(), c.tailAgeMs(), c.smallLimit(), c.maxSegments(), c.mergeFan(), c.deadFraction(), c.mergeRatePerSec(),
                 c.hardTailFactor(), c.tailQuant(), new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed()), c.buildThreads(),
-                c.splitBeam(), c.mergeTriggerRatio(), c.mergeMode(), storage, c.maxSegmentRows());
+                c.splitBeam(), c.mergeTriggerRatio(), c.mergeMode(), storage, c.maxSegmentRows(), c.compactEfSearch());
     }
 
     // ---------------------------------------------------------------- the bars

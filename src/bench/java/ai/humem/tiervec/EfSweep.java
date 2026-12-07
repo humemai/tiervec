@@ -73,8 +73,8 @@ public final class EfSweep {
         ScaleGate.Host host = new ScaleGate.Host(s.budget, s.threads);
         TieredIndex t = new TieredIndex(s.dim, s.metric, s.config, host);
         t.checkpoint(java.nio.file.Path.of(o.get("dir")).resolve("index"));
-        int defaultEf = t.config().graph().efSearch();
-        ScaleGate.say("SWEEP seed=" + seed + " rows=" + n + " dim=" + s.dim + " defaultEf=" + defaultEf + " efs=" + o.get("efs") + " recallMin=" + ScaleGate.num(s.g("recall.min"))
+        int defaultEf = t.config().graph().efSearch(), defaultCompactEf = t.config().compactEfSearch();
+        ScaleGate.say("SWEEP seed=" + seed + " rows=" + n + " dim=" + s.dim + " defaultEf=" + defaultEf + " defaultCompactEf=" + defaultCompactEf + " efs=" + o.get("efs") + " recallMin=" + ScaleGate.num(s.g("recall.min"))
                 + " queries=" + s.qs.length + " k=" + s.k + " tuning=" + (sets.isEmpty() ? "none" : String.join(",", sets.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList())));
 
         float[] buf = new float[s.dim];
@@ -94,7 +94,7 @@ public final class EfSweep {
         settle(t, abortMs, "after the load");
         ScaleGate.say(ScaleGate.f("LOADED rows=%d seconds=%.1f", n, (System.nanoTime() - t0) / 1e9));
         sweep(t, s, state, truth, seed, "afterLoad", efs);
-        t.reconfigure(Map.of("graph.efSearch", Integer.toString(defaultEf)));
+        t.reconfigure(Map.of("graph.efSearch", Integer.toString(defaultEf), "compactEfSearch", Integer.toString(defaultCompactEf)));
 
         int[] order = order(n, seed);
         for (int i = 0; i < s.replaced; i++) {
@@ -118,7 +118,7 @@ public final class EfSweep {
         Map<String, Long> m = t.metrics();
         ScaleGate.say("LAYOUT phase=" + phase + " segments=" + m.get("tiervec.segments") + " tailLimit=" + m.get("tiervec.tailLimit"));
         for (int ef : efs) {
-            t.reconfigure(Map.of("graph.efSearch", Integer.toString(ef)));
+            t.reconfigure(Map.of("graph.efSearch", Integer.toString(ef), "compactEfSearch", Integer.toString(ef))); // the same beam in a heap and in a compact segment
             ScaleGate.Cell c = s.cell(phase + "-ef" + ef, t, state, truth, null);
             ScaleGate.say(ScaleGate.f("EFSWEEP seed=%d phase=%s ef=%d recall=%.6f wrongHits=%d p50Ms=%.3f p99Ms=%.3f", seed, phase, ef, c.recall(), c.wrong(),
                     Bench.pct(c.lat(), .5) / 1e6, Bench.pct(c.lat(), .99) / 1e6));

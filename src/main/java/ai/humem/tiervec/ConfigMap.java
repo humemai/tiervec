@@ -18,7 +18,7 @@ import java.util.function.Consumer;
  */
 final class ConfigMap {
     /** the keys that an open index accepts a new value for: the search-time knobs */
-    static final String EF_SEARCH = "graph.efSearch", SPLIT_BEAM = "splitBeam";
+    static final String EF_SEARCH = "graph.efSearch", SPLIT_BEAM = "splitBeam", COMPACT_EF = "compactEfSearch";
 
     private ConfigMap() {}
 
@@ -46,6 +46,7 @@ final class ConfigMap {
         m.put("mergeMode", c.mergeMode().name());
         m.put("vectorStorage", c.vectorStorage().name());
         m.put("maxSegmentRows", Integer.toString(c.maxSegmentRows()));
+        m.put(COMPACT_EF, Integer.toString(c.compactEfSearch()));
         return Collections.unmodifiableMap(m);
     }
 
@@ -78,13 +79,14 @@ final class ConfigMap {
                 (int) whole(m, "hardTailFactor", 2, Integer.MAX_VALUE), tailQuant, graph,
                 (int) whole(m, "buildThreads", 1, Integer.MAX_VALUE), flag(m, SPLIT_BEAM), ratio(m, "mergeTriggerRatio"),
                 constant(m, "mergeMode", TieredIndex.MergeMode.class), constant(m, "vectorStorage", TieredIndex.VectorStorage.class),
-                (int) whole(m, "maxSegmentRows", 0, Integer.MAX_VALUE));
+                (int) whole(m, "maxSegmentRows", 0, Integer.MAX_VALUE), (int) whole(m, COMPACT_EF, 0, Integer.MAX_VALUE));
     }
 
     /** {@code c} with a new value for a search-time knob; every other key is refused */
     static TieredIndex.Config reconfigured(TieredIndex.Config c, String key, String value) {
         Map<String, String> one = Collections.singletonMap(key, String.valueOf(value));
         if (key.equals(SPLIT_BEAM)) return c.withSplitBeam(flag(one, key));
+        if (key.equals(COMPACT_EF)) return c.withCompactEfSearch((int) whole(one, key, 0, Integer.MAX_VALUE));
         if (key.equals(EF_SEARCH)) {
             GraphIndex.Params g = c.graph();
             int ef = (int) whole(one, key, 0, Integer.MAX_VALUE);

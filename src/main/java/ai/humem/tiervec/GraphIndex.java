@@ -43,7 +43,7 @@ import java.util.function.LongPredicate;
 public final class GraphIndex implements VecIndex {
 
     public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed) {
-        public static Params defaults() { return new Params(16, 200, 100, 1.0f, false, 42L); }
+        public static Params defaults() { return new Params(16, 200, 200, 1.0f, false, 42L); }
         public Params withSq8(boolean b) { return new Params(M, efConstruction, efSearch, alpha, b, seed); }
         public Params withEfConstruction(int e) { return new Params(M, e, efSearch, alpha, sq8, seed); }
         public Params withM(int m) { return new Params(m, efConstruction, efSearch, alpha, sq8, seed); }

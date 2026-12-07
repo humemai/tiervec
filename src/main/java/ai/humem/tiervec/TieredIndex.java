@@ -285,7 +285,17 @@ public final class TieredIndex implements VecIndex {
      */
     public record Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
                          int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,
-                         MergeMode mergeMode, VectorStorage vectorStorage, int maxSegmentRows) {
+                         MergeMode mergeMode, VectorStorage vectorStorage, int maxSegmentRows, int compactEfSearch) {
+        /** the beam of a segment that walks on SQ8 codes when a search names none: see {@link #compactEfSearch} */
+        public static final int DEFAULT_COMPACT_EF_SEARCH = 60;
+
+        /** the 16-component form without compactEfSearch: it is {@link #DEFAULT_COMPACT_EF_SEARCH} */
+        public Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
+                      int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,
+                      MergeMode mergeMode, VectorStorage vectorStorage, int maxSegmentRows) {
+            this(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, DEFAULT_COMPACT_EF_SEARCH);
+        }
+
         /** the 15-component form without maxSegmentRows: it is 0 (automatic) */
         public Config(int tailLimit, long tailAgeMs, int smallLimit, int maxSegments, int mergeFan, double deadFraction,
                       int mergeRatePerSec, int hardTailFactor, Quant tailQuant, GraphIndex.Params graph, int buildThreads, boolean splitBeam, double mergeTriggerRatio,
@@ -321,7 +331,7 @@ public final class TieredIndex implements VecIndex {
         public Config {
             Objects.requireNonNull(mergeMode, "mergeMode");
             Objects.requireNonNull(vectorStorage, "vectorStorage");
-            if (tailLimit < 1 || smallLimit < 0 || maxSegments < 1 || mergeFan < 2 || hardTailFactor < 2 || buildThreads < 1 || !(mergeTriggerRatio >= 0.0) || Double.isInfinite(mergeTriggerRatio) || maxSegmentRows < 0)
+            if (tailLimit < 1 || smallLimit < 0 || maxSegments < 1 || mergeFan < 2 || hardTailFactor < 2 || buildThreads < 1 || !(mergeTriggerRatio >= 0.0) || Double.isInfinite(mergeTriggerRatio) || maxSegmentRows < 0 || compactEfSearch < 0)
                 throw new IllegalArgumentException("bad config");
             if (tailQuant == Quant.BINARY) throw new IllegalArgumentException("tail quant must be NONE or SQ8");
         }
@@ -336,54 +346,62 @@ public final class TieredIndex implements VecIndex {
         }
 
         public Config withTail(int tailLimit, int smallLimit) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withMaxSegments(int m) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, m, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, m, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withTailQuant(Quant q) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, q, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, q, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withGraph(GraphIndex.Params p) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, p, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, p, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withBuildThreads(int t) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, t, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, t, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withMergeRate(int perSec) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, perSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, perSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withMergeFan(int f) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, f, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, f, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withSplitBeam(boolean sb) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, sb, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, sb, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         public Config withMergeTriggerRatio(double r) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, r, mergeMode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, r, mergeMode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         /** this configuration with another way to build a merge that takes the largest segment (see {@link MergeMode}) */
         public Config withMergeMode(MergeMode mode) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mode, vectorStorage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mode, vectorStorage, maxSegmentRows, compactEfSearch);
         }
 
         /** this configuration with another place for the vectors of the segments that {@code open} reads (see {@link VectorStorage}) */
         public Config withVectorStorage(VectorStorage storage) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, storage, maxSegmentRows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, storage, maxSegmentRows, compactEfSearch);
+        }
+
+        /**
+         * this configuration with another beam for the segments that walk on SQ8 codes (the compact layout) when a search names none. A heap segment
+         * walks with {@code graph.efSearch}. The tier rescores the best {@code compactEfSearch} candidates of all compact segments in fp32.
+         */
+        public Config withCompactEfSearch(int ef) {
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, maxSegmentRows, ef);
         }
 
         /** this configuration with another size limit of a segment in rows, 0 for the automatic one (see {@link TieredIndex}, "Segment size") */
         public Config withMaxSegmentRows(int rows) {
-            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, rows);
+            return new Config(tailLimit, tailAgeMs, smallLimit, maxSegments, mergeFan, deadFraction, mergeRatePerSec, hardTailFactor, tailQuant, graph, buildThreads, splitBeam, mergeTriggerRatio, mergeMode, vectorStorage, rows, compactEfSearch);
         }
 
         /**
@@ -905,7 +923,7 @@ public final class TieredIndex implements VecIndex {
     public Config config() { return cfg; }
 
     /**
-     * Changes search-time knobs of this index while it runs: {@code graph.efSearch}, the beam of a search that names none, and {@code splitBeam}.
+     * Changes search-time knobs of this index while it runs: {@code graph.efSearch}, the beam of a search that names none, {@code compactEfSearch}, the same for the segments that walk on SQ8 codes, and {@code splitBeam}.
      * They take effect for the searches that start after the call, and {@link #config} shows them. Every other key is refused: a data-affecting
      * key describes graphs that exist already, and the settings of the tail and of the maintenance are fixed for the life of the object.
      * Either all changes are made or none. {@link #filterScanBelow(double)} is the other knob that changes at run time.
@@ -1696,7 +1714,8 @@ public final class TieredIndex implements VecIndex {
     }
 
     public SearchResult search(float[] q, int k, LongPredicate allow, Freshness freshness) {
-        return searchImpl(q, k, allow, freshness, cfg.graph().efSearch(), null);
+        Config c = cfg;
+        return searchImpl(q, k, allow, freshness, c.graph().efSearch(), c.compactEfSearch(), null);
     }
 
     /**
@@ -1711,12 +1730,13 @@ public final class TieredIndex implements VecIndex {
      * @throws SearchCancelledException when the context expired before the search was done
      */
     public SearchResult search(float[] q, int k, LongPredicate allow, Freshness freshness, SearchContext context) {
-        return searchImpl(q, k, allow, freshness, cfg.graph().efSearch(), context);
+        Config c = cfg;
+        return searchImpl(q, k, allow, freshness, c.graph().efSearch(), c.compactEfSearch(), context);
     }
 
     /** FRESH search with an explicit beam width for the segments (the harness sweeps ef through this overload) */
     public Hit[] search(float[] q, int k, LongPredicate allow, int ef) {
-        return searchImpl(q, k, allow, Freshness.FRESH, ef, null).hits();
+        return searchImpl(q, k, allow, Freshness.FRESH, ef, ef, null).hits();
     }
 
     /**
@@ -1731,10 +1751,10 @@ public final class TieredIndex implements VecIndex {
      * @throws SearchCancelledException when the context expired before the search was done
      */
     public Hit[] search(float[] q, int k, LongPredicate allow, int ef, SearchContext context) {
-        return searchImpl(q, k, allow, Freshness.FRESH, ef, context).hits();
+        return searchImpl(q, k, allow, Freshness.FRESH, ef, ef, context).hits();
     }
 
-    private SearchResult searchImpl(float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, SearchContext context) {
+    private SearchResult searchImpl(float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, int efCompact, SearchContext context) {
         checkOpen();
         if (q.length != dim) throw new IllegalArgumentException("dim " + q.length + " != " + dim);
         if (k <= 0) return new SearchResult(NONE, true, 0, 0);
@@ -1742,7 +1762,7 @@ public final class TieredIndex implements VecIndex {
         if (poll != null) poll.now();
         View vw = view; // the version that this search answers from, whatever is written while it scans
         try {
-            return searchView(vw, q, k, allow, freshness, efSearch, poll);
+            return searchView(vw, q, k, allow, freshness, efSearch, efCompact, poll);
         } catch (SearchCancelledException stopped) {
             // a context that throws an exception of its own gets it back unchanged: only the one of the poll can carry hits
             if (poll != null && stopped == poll.thrown && context.partialWanted()) stopped.keep(mergeTopK(poll.lists, poll.done, k));
@@ -1750,7 +1770,7 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
-    private SearchResult searchView(View vw, float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, Poll poll) {
+    private SearchResult searchView(View vw, float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, int efCompact, Poll poll) {
         Segment[] segs = vw.segs;
         Hit[][] lists = new Hit[2 + segs.length][];
         int li = 0;
@@ -1779,6 +1799,7 @@ public final class TieredIndex implements VecIndex {
         int searched = 0;
         double scanBelow = filterScanBelow;
         int ef = Math.max(k, efSearch);
+        int efC = Math.max(k, efCompact); // the beam of a segment that walks on codes, and the fp32 rows that the tier rescores for them
         boolean small = FilterPlan.smallByHint(allow, ef);
         long sizeSum = 0; // splitBeam only: rows of the segments that will be searched; 0 (the default) keeps the full beam ef in every segment
         if (cfg.splitBeam() && segs.length > 1) {
@@ -1801,7 +1822,7 @@ public final class TieredIndex implements VecIndex {
                 // issue #321: a segment that walks on codes walks with the whole ef, whatever splitBeam says. The fp32 rows read are the best ef of all the
                 // segments (above), whatever the beams are, so a split beam saves only code distances, and costs recall: at 1,536 dimensions and 1,000,000
                 // rows in 6 segments, ef 20 in each segment gave recall 0.92 where ef 100 in each gives 0.98 or more
-                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, ef, scanBelow, poll);
+                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, efC, scanBelow, poll);
                 reads += (int) s.g.lastFp32Rows();
                 codesScanned |= small && SealedGraph.SCAN_ON_CODES;
                 if (f.exact != null) {
@@ -1822,7 +1843,7 @@ public final class TieredIndex implements VecIndex {
         if (np > 0) {
             int total = 0;
             for (int j = 0; j < np; j++) total += pending[j].rows.length;
-            int keep = Math.min(total, ef);
+            int keep = Math.min(total, efC);
             long[] keys = new long[total];
             int c = 0;
             for (int j = 0; j < np; j++) {

@@ -215,7 +215,8 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `mergeRatePerSec` | 50000 | Insert rate cap of the merge builder. 0 means unlimited. |
 | `hardTailFactor` | 4 | Back pressure: writers wait when the active tail holds this factor times `max(tailLimit, smallLimit)` vectors. |
 | `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
-| `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 100 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
+| `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 200 (the search beam of a segment that keeps fp32 on the heap), `alpha` 1.0, `sq8` false, `seed` 42. |
+| `compactEfSearch` | 60 | The search beam of a segment that walks on SQ8 codes (the compact layout), and the number of candidates that the tier rescores for them in fp32. A compact segment needs a shorter beam than a heap segment: the tier walks every compact segment with the whole beam and rescores the best of all of them once, so the beam of 100 that a heap segment needs cost 5.8 ms where 1.97 ms was before and failed the pace of the writes at 1,000,000 rows and 1,536 dimensions (issue #321). A search that names its `ef` uses it in every segment. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
 | `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
 | `splitBeam` | true | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. A segment that walks on SQ8 codes always gets the full `ef`: its candidates go to one shared rescoring list of `ef` in fp32, so the beam costs code distances only, and a split beam lost recall (1,536 dimensions, 1,000,000 rows in 6 segments: 0.92 with the split, [#321](https://github.com/humemai/tiervec/issues/321)). |
@@ -228,7 +229,7 @@ Other controls on the tier: `filterScanBelow(fraction)` (default 0.02; 0 is off)
 
 ### Configuration as a map
 
-`Config.toMap()` writes every setting as text, and `Config.fromMap` reads it back to an equal configuration. The keys are the component names of the table above, with the graph parameters one by one: `graph.M`, `graph.efConstruction`, `graph.efSearch`, `graph.alpha`, `graph.sq8`, and `graph.seed`, plus `mergeMode`. A key that a map does not have takes the default of the library that reads it, so a host stores the whole result of `toMap()`. The dimension and the metric belong to the index definition and are not keys.
+`Config.toMap()` writes every setting as text, and `Config.fromMap` reads it back to an equal configuration. The keys are the component names of the table above, with the graph parameters one by one: `graph.M`, `graph.efConstruction`, `graph.efSearch`, `graph.alpha`, `graph.sq8`, and `graph.seed`, plus `mergeMode` and `compactEfSearch`. A key that a map does not have takes the default of the library that reads it, so a host stores the whole result of `toMap()`. The dimension and the metric belong to the index definition and are not keys.
 
 | Moment | Method | Unknown key | Value that cannot be used |
 |---|---|---|---|
@@ -236,7 +237,7 @@ Other controls on the tier: `filterScanBelow(fraction)` (default 0.02; 0 is off)
 | A stored definition is loaded | `Config.fromStoredMap(map, warning)` | reported to `warning` and ignored, so a downgrade opens | refused |
 | An open index changes | `reconfigure(changes)` | refused | refused |
 
-`reconfigure` changes `graph.efSearch` and `splitBeam`, the search-time knobs. It refuses every other key whose value would change, and makes all changes of a call or none.
+`reconfigure` changes `graph.efSearch`, `compactEfSearch`, and `splitBeam`, the search-time knobs. It refuses every other key whose value would change, and makes all changes of a call or none.
 
 `Config.fingerprint(dim, metric)` returns a canonical text and its SHA-256 over what decides the data of the graphs and their files: the dimension, the metric, the id width, `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8`, and the layer 0 layout. The search-time knobs, the tail settings (the tail is not persisted), the seal and merge policy, `vectorStorage`, and `graph.seed` are not in it. The manifest records the same settings except `alpha`. `open` compares the dimension and the metric, and `M` and `efConstruction` only when the configuration holds another value than the library's default, so a changed default does not refuse an existing directory. It does not compare `sq8`: each segment file records whether it has codes, and a segment is searched as it was built. A host that wants a change of `alpha`, of `sq8`, or back to a default value to discard the persisted state compares fingerprints itself. A merge with `mergeMode` `INSERT` rebuilds when the graph it would copy was built with other graph parameters.
 

@@ -104,7 +104,8 @@ mod os {
     pub(super) fn lock(file: &File) -> io::Result<bool> {
         let fl = whole_file(libc::F_WRLCK as libc::c_int);
         // SAFETY: the descriptor is open for as long as `file` is, and `fl` is a valid flock that outlives the call
-        let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &fl) };
+        let _ = &fl;
+        let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if r != -1 {
             return Ok(true);
         }

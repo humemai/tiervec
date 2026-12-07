@@ -272,7 +272,7 @@ public final class TieredIndex implements VecIndex {
      * hardTailFactor: back pressure threshold. tailQuant: NONE (exact fp32) or SQ8. graph: segment graph parameters (efSearch is the
      * search beam). buildThreads: threads of one seal or merge build. splitBeam (default true; false = the
      * full beam in every segment): when true and more than one segment is searched, segment s gets the beam max(k, ceil(ef * rows(s) / rows of
-     * all searched segments)) instead of ef. tailQuant is the tail kernel: NONE scans fp32, SQ8 scans int8 codes (FlatIndex default kernel
+     * all searched segments)) instead of ef, except for a segment that walks on SQ8 codes: it takes the full ef (issue #321). tailQuant is the tail kernel: NONE scans fp32, SQ8 scans int8 codes (FlatIndex default kernel
      * F8X4) and reranks the best 5 * k candidates in fp32. mergeTriggerRatio (default 0.10; 0 = off): the size-ratio merge trigger. When it is above 0 and
      * the live rows of all segments except the largest exceed mergeTriggerRatio times the live rows of the largest, the worker merges ALL segments into one (the small ones go into the big one); otherwise
      * the count rule (maxSegments, mergeFan) applies to the small segments only (the largest is not a candidate) when maxSegments is at least 2, and to all segments when it is 1 (merge at every seal).
@@ -1792,7 +1792,10 @@ public final class TieredIndex implements VecIndex {
             int efS = sizeSum > 0 ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum)) : ef; // ceil(ef * rows(s) / sizeSum), at least k
             if (poll != null) poll.now();
             if (SHARED_RESCORE && s.g.walksOnCodes()) {
-                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, efS, scanBelow, poll);
+                // issue #321: a segment that walks on codes walks with the whole ef, whatever splitBeam says. The fp32 rows read are the best ef of all the
+                // segments (above), whatever the beams are, so a split beam saves only code distances, and costs recall: at 1,536 dimensions and 1,000,000
+                // rows in 6 segments, ef 20 in each segment gave recall 0.92 where ef 100 in each gives 0.98 or more
+                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, ef, scanBelow, poll);
                 reads += (int) s.g.lastFp32Rows();
                 codesScanned |= small && SealedGraph.SCAN_ON_CODES;
                 if (f.exact != null) {

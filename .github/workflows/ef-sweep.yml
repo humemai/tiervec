@@ -6,7 +6,7 @@
 # Recall does not depend on timing, so a shared runner gives the recall of the library. No latency is measured or shown. The program is
 # src/bench/java/ai/humem/tiervec/EfSweep.java (the load, the churn, and the way of counting recall are those of ScaleGate).
 #
-# By hand only (workflow_dispatch): 10 jobs of about 15 minutes each, in parallel, so that the whole run takes about as long as one job.
+# By hand only (workflow_dispatch): 10 jobs of 2 to 4 minutes each (measured in the first run), in parallel, so that the whole run takes about as long as one job.
 #   gh workflow run ef-sweep.yml -f efs=100,120,150,200 -f seeds=10
 name: Recall sweep over ef
 

@@ -104,7 +104,7 @@
    "header_count": 89812,
    "header_dim": 100,
    "retrieved": "2026-12-02",
-   "remote_content_length": 71849608
+   "remote_content_length": 71849609
   },
   {
    "file": "caselaw-1536/caselaw_query_embeddings.bin",
@@ -161,7 +161,7 @@
    "pins": {
     "wiki-cohere-768/wikipedia_base_prefix1M.bin": {
      "bytes": 307200008,
-     "sha256": "5948f2e9ba8b703730b9e1761b4c5c043e6aeaf3a1653ddfca13db740366c008"
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
    }
   },

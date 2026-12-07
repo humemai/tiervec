@@ -95,7 +95,7 @@ final class JVectorMemoryArm implements MemoryArm {
             if (!SETTINGS.contains(key)) throw new IllegalArgumentException("the arm jvector has no setting '" + key + "' (" + SETTINGS + ")");
         }
         // the build and search settings of the graphs of tiervec where they mean the same (M 16: 32 links on the base layer and 16 above,
-        // efConstruction 200, efSearch 100), and the values of JVector's tuning page for the two settings of its pruning
+        // efConstruction 200; the efSearch of tiervec was 100 until #321 and the arm keeps 100), and the values of JVector's tuning page for the two settings of its pruning
         degree = Integer.parseInt(settings.getOrDefault("degree", "32"));
         upperDegree = Integer.parseInt(settings.getOrDefault("upperDegree", "16"));
         efConstruction = Integer.parseInt(settings.getOrDefault("efConstruction", "200"));

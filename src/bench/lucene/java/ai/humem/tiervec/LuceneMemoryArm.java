@@ -111,7 +111,7 @@ final class LuceneMemoryArm implements MemoryArm {
         for (String key : settings.keySet()) {
             if (!SETTINGS.contains(key)) throw new IllegalArgumentException("the arm lucene has no setting '" + key + "' (" + SETTINGS + ")");
         }
-        // maxConn is Lucene's default and the M of the graphs of tiervec; efConstruction 200 and efSearch 100 are those of tiervec
+        // maxConn is Lucene's default and the M of the graphs of tiervec; efConstruction 200 is that of tiervec; the efSearch of tiervec was 100 until #321 and the arm keeps 100
         maxConn = Integer.parseInt(settings.getOrDefault("maxConn", "16"));
         beamWidth = Integer.parseInt(settings.getOrDefault("beamWidth", "200"));
         efSearch = Integer.parseInt(settings.getOrDefault("efSearch", "100"));

@@ -215,7 +215,7 @@ A scalar result and a vector result of the same float kernel can differ by round
 | `mergeRatePerSec` | 50000 | Insert rate cap of the merge builder. 0 means unlimited. |
 | `hardTailFactor` | 4 | Back pressure: writers wait when the active tail holds this factor times `max(tailLimit, smallLimit)` vectors. |
 | `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
-| `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 100 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
+| `graph` | `GraphIndex.Params.defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 200 (the search beam), `alpha` 1.0, `sq8` false, `seed` 42. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
 | `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
 | `splitBeam` | true | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. A segment that walks on SQ8 codes always gets the full `ef`: its candidates go to one shared rescoring list of `ef` in fp32, so the beam costs code distances only, and a split beam lost recall (1,536 dimensions, 1,000,000 rows in 6 segments: 0.92 with the split, [#321](https://github.com/humemai/tiervec/issues/321)). |

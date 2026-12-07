@@ -17,6 +17,8 @@ To print the tables of #106 from the published result files, run this from the r
 uv run --no-project python -I research/106-real-embeddings/read_results.py --results results/106/real
 ```
 
+`uv run --no-project python -I research/check.py` checks that the scripts here parse, that the JSON files parse, that the tables of #106 are the ones published, and that every gate run folder is complete. The workflow `research-check.yml` runs it on a pull request that changes these files ([#390](https://github.com/humemai/tiervec/issues/390)).
+
 ## Edits
 
 I replaced host names and local paths with neutral ones. In the result files of #117, `<study-dir>` stands for the study folder and `benchmark-host` for the machine, and the host environment file is called `env_host.sh`. Both plans are edited copies. Where a comment in a script or a source file points to a README, it means the notes of the study folder as it ran, which are not published here. The checksums that `env.txt` lists as kit sums are those of the files as they ran, so they do not match the files that I edited.

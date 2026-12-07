@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The release gates of issue #321 on a GitHub runner (workflow release-gates-runner.yml, issue #369): correctness only, no timing claims.
 #
-#   runner-gates.sh bars POSTED OUT WRITE_SECONDS
+#   runner-gates.sh bars POSTED OUT WRITE_SECONDS ABORT_HOURS
 #       OUT is the posted gates file with every key that a timing check reads loosened, so that no timing check can fail, and the write
-#       phase shortened to WRITE_SECONDS. Every correctness bar stays the posted one.
+#       phase shortened to WRITE_SECONDS, and a load that does not settle in ABORT_HOURS ends the run. Every correctness bar stays the posted one.
 #   runner-gates.sh verdict DIR
 #       reads DIR/gates.tsv and DIR/result.txt of one run (ScaleGate gate --only-run N) and prints, as Markdown, the correctness checks only.
 #       A timing check is never printed, and no value of one leaves this script. Exit 0 only when every correctness check of the list below
@@ -33,16 +33,17 @@ is_correctness() { # gate check
 CORRECTNESS_CHECKS=32
 
 bars() {
-  local posted=$1 out=$2 seconds=$3
+  local posted=$1 out=$2 seconds=$3 abort=$4
   case "$seconds" in '' | *[!0-9]*) echo "WRITE_SECONDS must be a number" >&2; return 2 ;; esac
   cp "$posted" "$out"
   # Every key here is read by a timing check or sets how long a timed phase lasts. The adds and deletes of the write phase are slower than the
   # posted pace (50 adds a second: 600 seconds of them are 30,000, below the 50,000 new vectors that a data file of exactly 1,000,000 rows holds
   # after the churn). memory.peakAnonMaxGiB is the memory of the runner (15,982 MB), not a bar of the plan: a larger peak cannot happen.
   # ingest.abortHours stops a load that does not settle, so that a job ends with its result and not at the limit of the job.
+  case "$abort" in '' | *[!0-9.]*) echo "ABORT_HOURS must be a number" >&2; return 2 ;; esac
   local kv key
   for kv in filtered.p99MaxMs=1000000 latency.p50MaxMs=1000000 latency.p99MaxMs=1000000 writes.p99MaxRatio=1000000 writes.addMaxMs=3600000 \
-      writes.minPaceShare=0 ingest.maxHours=24 ingest.abortHours=4.5 restart.maxSeconds=1000000 memory.peakAnonMaxGiB=15 \
+      writes.minPaceShare=0 ingest.maxHours=24 ingest.abortHours="$abort" restart.maxSeconds=1000000 memory.peakAnonMaxGiB=15 \
       writes.seconds="$seconds" writes.idleSeconds=60 writes.addsPerSecond=50 writes.deletesPerSecond=10 writes.searchesPerSecond=50; do
     key=${kv%%=*}
     grep -q "^${key//./\\.}=" "$out" || { echo "the posted gates file has no key $key" >&2; return 1; }
@@ -86,7 +87,7 @@ verdict() {
 }
 
 case "${1:-}" in
-  bars) shift; [ $# -eq 3 ] || { echo "usage: $0 bars POSTED OUT WRITE_SECONDS" >&2; exit 2; }; bars "$@" ;;
+  bars) shift; [ $# -eq 4 ] || { echo "usage: $0 bars POSTED OUT WRITE_SECONDS ABORT_HOURS" >&2; exit 2; }; bars "$@" ;;
   verdict) shift; [ $# -eq 1 ] || { echo "usage: $0 verdict DIR" >&2; exit 2; }; verdict "$@" ;;
-  *) echo "usage: $0 bars POSTED OUT WRITE_SECONDS | verdict DIR" >&2; exit 2 ;;
+  *) echo "usage: $0 bars POSTED OUT WRITE_SECONDS ABORT_HOURS | verdict DIR" >&2; exit 2 ;;
 esac

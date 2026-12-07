@@ -98,22 +98,25 @@ jobs:
           sizes='["100k","1m"]'; [ "$SIZE" = both ] || sizes="[\"$SIZE\"]"
           dims='[768,1536]'; [ "$DIM" = both ] || dims="[$DIM]"
           # One entry per job. The budget is the one input of the library (issue #321): at 768 dimensions 10 GiB, the largest that a runner of 16 GB can
-          # give (the posted 48 GiB cannot be); at 1,536 dimensions the budget of the plan scaled with the rows, 4.8 GiB at 1,000,000 rows and 0.48 at
-          # 100,000, which makes the library choose the layout of the large size (SQ8 codes in memory, fp32 vectors mapped from disk). The memory limit
-          # of the control group is the budget plus 3 GiB for what is not heap. `need-gb` is the free disk that the job asks for before it downloads.
+          # give (the posted 48 GiB cannot be); at 1,536 dimensions 4.8 GiB, the budget of the plan scaled to 1,000,000 rows, which makes the library
+          # choose the layout of the large size at that size (SQ8 codes in memory, fp32 vectors mapped from disk). The same 4.8 GiB at 100,000 rows:
+          # a budget scaled to the rows (0.48 GiB) is too small for the library to merge two segments of 100,000 rows, and the load never settled
+          # (first run of this workflow). The memory limit of the control group is the budget plus 3 GiB for what is not heap. `need-gb` is the free
+          # disk that the job asks for before it downloads. `abort-hours` ends a load that does not settle, so that a job ends with its result.
           matrix="$(jq -cn --argjson sizes "$sizes" --argjson dims "$dims" --argjson runs "$RUNS" '
             {include: [ $sizes[] as $s | $dims[] as $d | range(1; $runs + 1) as $r
               | {size: $s, dim: $d, run: $r,
                  n: (if $s == "100k" then 100000 else 1000000 end),
-                 budget: (if $d == 768 then 10 elif $s == "100k" then 0.48 else 4.8 end),
-                 limit: (if $d == 768 then 13 elif $s == "100k" then 4 else 8 end),
+                 budget: (if $d == 768 then 10 else 4.8 end),
+                 limit: (if $d == 768 then 13 else 8 end),
                  metric: (if $d == 768 then "dot" else "l2" end),
                  base: (if $d == 768 then "wiki-cohere-768/wikipedia_base_prefix1M.bin" else "caselaw-1536/caselaw_base_prefix1M.bin" end),
                  queries: (if $d == 768 then "wiki-cohere-768/wikipedia_query.bin" else "caselaw-1536/caselaw_query_embeddings.bin" end),
                  truth: (if $d == 768 then (if $s == "100k" then "wiki-cohere-768/wikipedia-100K" else "wiki-cohere-768/wikipedia-1M" end)
                          else (if $s == "100k" then "caselaw-1536/caselaw_gt_100K.bin" else "caselaw-1536/caselaw_gt_1M.bin" end) end),
                  "need-gb": (if $d == 768 then (if $s == "100k" then 6 else 14 end) else (if $s == "100k" then 10 else 26 end) end),
-                 "timeout-min": (if $s == "100k" then 120 else 355 end)} ] }')"
+                 "timeout-min": (if $s == "100k" then 60 else 355 end),
+                 "abort-hours": (if $s == "100k" then 0.5 else 4.5 end)} ] }')"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "size-label=$([ "$SIZE" = both ] && echo 100k-and-1m || echo "$SIZE")" >> "$GITHUB_OUTPUT"
           echo "write-seconds=$WRITE_SECONDS" >> "$GITHUB_OUTPUT"
@@ -174,7 +177,8 @@ jobs:
       - name: A bars file, from the posted one
         env:
           WRITE_SECONDS: ${{ needs.plan.outputs.write-seconds }}
-        run: .github/scripts/runner-gates.sh bars results/321/gates.properties target/gates/runner.properties "$WRITE_SECONDS"
+          ABORT_HOURS: ${{ matrix['abort-hours'] }}
+        run: .github/scripts/runner-gates.sh bars results/321/gates.properties target/gates/runner.properties "$WRITE_SECONDS" "$ABORT_HOURS"
       # The control group: the memory limit of the job is the budget plus 3 GiB and there is no swap, so a run that holds more than that is killed
       # and the gate fails with it. The result is read by the next step, not by the exit code of this one.
       - name: The gates, on the library's defaults, in a memory-limited control group

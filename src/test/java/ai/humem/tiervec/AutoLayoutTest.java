@@ -68,9 +68,9 @@ class AutoLayoutTest {
         }
     }
 
-    /** a budget just below what {@code rows} rows need to stay in fp32 on the heap */
+    /** a budget just below what {@code rows} rows need to stay in fp32 on the heap: AUTO goes compact above half of the room, so twice their bytes */
     private static long below(long rows) {
-        return new Layout(false, false).tierBytes(rows, CAP, DIM, M) - 1;
+        return 2 * new Layout(false, false).tierBytes(rows, CAP, DIM, M) - 1;
     }
 
     /** seals by sealNow (or by a tail that a budget shrinks), no merge by the dead rule, one build thread so that two tiers build the same graphs */
@@ -249,7 +249,7 @@ class AutoLayoutTest {
         add(t, 0, 800);
         t.sealNow();
         assertLayout(t, 2, 0, 2);
-        host.budget = new Layout(true, false).tierBytes(800, CAP, DIM, M) - 1;
+        host.budget = 2 * new Layout(true, false).tierBytes(800, CAP, DIM, M) - 1;
         t.maintain();
         assertLayout(t, 2, 2, 2);
         assertHolds(t, 800, List.of());

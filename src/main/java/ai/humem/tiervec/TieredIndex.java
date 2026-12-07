@@ -1251,10 +1251,16 @@ public final class TieredIndex implements VecIndex {
         return new Layout(cfg.graph().sq8(), false);
     }
 
-    /** whether a tier of {@code rows} rows is too large for fp32 on the heap in {@code room}; one that is compact now comes back only with a quarter of it free */
-    private static boolean wantsCompact(Config cfg, int dim, long rows, long room, boolean compactNow) {
+    /**
+     * whether a tier of {@code rows} rows takes more than half of {@code room} in fp32 on the heap (rows, and one more build with its free heap), which is
+     * when AUTO goes compact; one that is compact now comes back only when it takes three quarters of that half or less. Half, not all of it: the heap
+     * that the release gates hold at the published sizes is the compact layout's, and a tier that fills the room with fp32 has no heap left for its
+     * searches and its page cache (issue #321: 7,414,023 rows at 1,536 dimensions fill 97 per cent of 48 GiB in fp32 and held 47.7 GB against 21.5)
+     */
+    static boolean wantsCompact(Config cfg, int dim, long rows, long room, boolean compactNow) {
         int part = cfg.maxSegmentRows() == 0 ? LEAST_AUTOMATIC_ROWS : Math.min(cfg.maxSegmentRows(), LEAST_AUTOMATIC_ROWS);
-        return onHeap(cfg).tierBytes(rows, part, dim, cfg.graph().M()) > (compactNow ? room / 4 * 3 : room);
+        long half = room / 2;
+        return onHeap(cfg).tierBytes(rows, part, dim, cfg.graph().M()) > (compactNow ? half / 4 * 3 : half);
     }
 
     private static long rowsOf(View v) {

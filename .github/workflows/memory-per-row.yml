@@ -1,0 +1,135 @@
+# The memory that the live graph and the tier hold per row (src/bench/java/ai/humem/tiervec/MemoryPerRow.java; docs/BENCHMARKS.md, "Memory per row";
+# issues #181 and #164). Counts and bytes only: nothing in it reads a clock, so a shared runner does not change a figure. Run it by hand with
+# .github/scripts/memory-per-row.sh.
+#
+# Job "bytes": on a pull request or a push to main that changes the library, the program, its bars, or this file. The live graph (GraphIndex) and
+# the tier at 20, 200, and 2,000 rows at 768 dimensions, in fresh JVMs, with CHUNK_SHIFT of the library (10, chunks of 1,024 slots) and with
+# CHUNK_SHIFT 6 in a copy of it; the bars are in results/memory-per-row/bars.properties. It fails when the graph or the tier holds more bytes per
+# row than today, or when chunks of 64 slots stop holding the share of the bytes that they hold today. About 3 minutes.
+# Job "layout": by hand only (workflow_dispatch). One rebuild at 100,000 rows with the library's defaults, a checkpoint, and four openings of it:
+# the heap that stays used after a full GC with vectorStorage AUTO (a budget that the rows fit in, and one that they do not), HEAP, and MAPPED.
+name: Memory per row
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - src/main/**
+      - src/bench/java/ai/humem/tiervec/MemoryPerRow.java
+      - results/memory-per-row/bars.properties
+      - .github/scripts/memory-per-row.sh
+      - .github/workflows/memory-per-row.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: "rows of the layout job"
+        default: "100000"
+      dims:
+        description: "dimensions of the layout job, as a JSON list"
+        default: "[768, 1536]"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one (issue #205).
+concurrency:
+  group: memory-per-row-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bytes:
+    name: bytes per row (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # JDK 21 on a pull request and a push; both JDKs by hand
+        java: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["21", "25"]' || '["21"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: The bytes per row, with 1,024 and with 64 slots in a chunk
+        run: |
+          start=$(date +%s)
+          .github/scripts/memory-per-row.sh bytes
+          echo "bytes per row: $(( $(date +%s) - start )) s"
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Bytes per row, JDK ${{ matrix.java }}"
+            echo
+            echo '```'
+            cat target/memory-per-row/shipped.txt target/memory-per-row/changed.txt target/memory-per-row/check.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: memory-per-row-bytes-jdk${{ matrix.java }}
+          path: |
+            target/memory-per-row/shipped.txt
+            target/memory-per-row/changed.txt
+            target/memory-per-row/check.txt
+          if-no-files-found: warn
+
+  layout:
+    name: heap at ${{ inputs.rows }} rows, ${{ matrix.dim }} dimensions
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dim: ${{ fromJSON(inputs.dims) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Toolchain
+        run: |
+          java -version
+          nproc
+          free -g
+      - name: One rebuild, one checkpoint, four openings
+        env:
+          DIM: ${{ matrix.dim }}
+          ROWS: ${{ inputs.rows }}
+        run: |
+          start=$(date +%s)
+          .github/scripts/memory-per-row.sh layout "$DIM" "$ROWS"
+          echo "layout: $(( $(date +%s) - start )) s"
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          DIM: ${{ matrix.dim }}
+          ROWS: ${{ inputs.rows }}
+        run: |
+          {
+            echo "### Heap after a full GC, $ROWS rows, $DIM dimensions"
+            echo
+            echo '```'
+            cat "target/memory-per-row/layout-$DIM.txt" "target/memory-per-row/layout-check-$DIM.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: memory-per-row-layout-${{ matrix.dim }}
+          path: |
+            target/memory-per-row/layout-${{ matrix.dim }}.txt
+            target/memory-per-row/layout-check-${{ matrix.dim }}.txt
+          if-no-files-found: warn

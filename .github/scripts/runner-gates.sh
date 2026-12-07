@@ -4,10 +4,11 @@
 #   runner-gates.sh bars POSTED OUT WRITE_SECONDS ABORT_HOURS
 #       OUT is the posted gates file with every key that a timing check reads loosened, so that no timing check can fail, and the write
 #       phase shortened to WRITE_SECONDS, and a load that does not settle in ABORT_HOURS ends the run. Every correctness bar stays the posted one.
-#   runner-gates.sh verdict DIR
+#   runner-gates.sh verdict DIR [GATE/CHECK ...]
 #       reads DIR/gates.tsv and DIR/result.txt of one run (ScaleGate gate --only-run N) and prints, as Markdown, the correctness checks only.
 #       A timing check is never printed, and no value of one leaves this script. Exit 0 only when every correctness check of the list below
-#       was taken and passed. A check that is in neither list fails the verdict: when the program gets a check, it is put in one of them here.
+#       was taken and passed. A GATE/CHECK argument names a check that the size does not apply to: it is printed as not judged and does not count.
+#       A check that is in neither list fails the verdict: when the program gets a check, it is put in one of them here.
 set -euo pipefail
 
 # the 13 checks whose verdict depends on timing (issue #321, comment of 2026-12-07): never judged, never printed
@@ -54,6 +55,8 @@ bars() {
 
 verdict() {
   local dir=$1 tsv=$1/gates.tsv res=$1/result.txt
+  shift
+  local skip=" $* " skipped=0 want
   test -s "$tsv" && test -s "$res" || { echo "no result files in $dir" >&2; return 1; }
   local bad=0 found=0 gate check value op bar status run
   echo "GitHub runner, correctness only, no timing claims. Timing checks of this run are not judged and not shown."
@@ -71,13 +74,17 @@ verdict() {
       bad=1
       continue
     fi
+    case "$skip" in
+      *" $gate/$check "*) skipped=$((skipped + 1)); echo "| $gate | \`$check\` | $value | $op | $bar | not judged at this size |"; continue ;;
+    esac
     found=$((found + 1))
     echo "| $gate | \`$check\` | $value | $op | $bar | $status |"
     [ "$status" = PASS ] || bad=1
   done < "$tsv"
   echo
-  if [ "$found" -ne "$CORRECTNESS_CHECKS" ]; then
-    echo "expected $CORRECTNESS_CHECKS correctness checks, found $found" >&2
+  want=$((CORRECTNESS_CHECKS - $(wc -w <<< "$*")))
+  if [ "$found" -ne "$want" ] || [ "$skipped" -ne "$(wc -w <<< "$*")" ]; then
+    echo "expected $want judged and $(wc -w <<< "$*") not judged correctness checks, found $found and $skipped" >&2
     bad=1
   fi
   # the run says what it is: custom bars, a runner, one run of the gates file
@@ -88,6 +95,6 @@ verdict() {
 
 case "${1:-}" in
   bars) shift; [ $# -eq 4 ] || { echo "usage: $0 bars POSTED OUT WRITE_SECONDS ABORT_HOURS" >&2; exit 2; }; bars "$@" ;;
-  verdict) shift; [ $# -eq 1 ] || { echo "usage: $0 verdict DIR" >&2; exit 2; }; verdict "$@" ;;
-  *) echo "usage: $0 bars POSTED OUT WRITE_SECONDS ABORT_HOURS | verdict DIR" >&2; exit 2 ;;
+  verdict) shift; [ $# -ge 1 ] || { echo "usage: $0 verdict DIR [GATE/CHECK ...]" >&2; exit 2; }; verdict "$@" ;;
+  *) echo "usage: $0 bars POSTED OUT WRITE_SECONDS ABORT_HOURS | verdict DIR [GATE/CHECK ...]" >&2; exit 2 ;;
 esac

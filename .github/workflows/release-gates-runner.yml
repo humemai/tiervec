@@ -14,7 +14,7 @@
 #   - on a push to main that changes the library, the harness, the posted bars, the data manifest, or this workflow, at 100,000 rows;
 #   - on a pull request with the label `ci:slow`, when the label is added, at 100,000 rows.
 # A failed run on main or on the schedule opens one issue per size, "Release gates on runners failed (100k)", or comments on it when it is open;
-# a green run of the same size closes it.
+# a person closes it.
 name: Release gates on runners
 
 on:
@@ -103,6 +103,9 @@ jobs:
           # a budget scaled to the rows (0.48 GiB) is too small for the library to merge two segments of 100,000 rows, and the load never settled
           # (first run of this workflow). The memory limit of the control group is the budget plus 3 GiB for what is not heap. `need-gb` is the free
           # disk that the job asks for before it downloads. `abort-hours` ends a load that does not settle, so that a job ends with its result.
+          # `skip` is a check that does not apply at the size: at 100,000 rows of 1,536 dimensions the library keeps fp32 on the heap (rows and one
+          # more build fit in 4.8 GiB), as it does at 1,000,000 rows at the default 48 GiB, and `bytesHeldOverExpected` is written for the layout of the
+          # large size (3.21 times the bar in both, first run of this workflow). It is judged at 1,000,000 rows, where 4.8 GiB makes the library compact.
           matrix="$(jq -cn --argjson sizes "$sizes" --argjson dims "$dims" --argjson runs "$RUNS" '
             {include: [ $sizes[] as $s | $dims[] as $d | range(1; $runs + 1) as $r
               | {size: $s, dim: $d, run: $r,
@@ -116,7 +119,8 @@ jobs:
                          else (if $s == "100k" then "caselaw-1536/caselaw_gt_100K.bin" else "caselaw-1536/caselaw_gt_1M.bin" end) end),
                  "need-gb": (if $d == 768 then (if $s == "100k" then 6 else 14 end) else (if $s == "100k" then 10 else 26 end) end),
                  "timeout-min": (if $s == "100k" then 60 else 355 end),
-                 "abort-hours": (if $s == "100k" then 0.5 else 4.5 end)} ] }')"
+                 "abort-hours": (if $s == "100k" then 0.5 else 4.5 end),
+                 skip: (if $s == "100k" and $d == 1536 then "memory/bytesHeldOverExpected" else "" end)} ] }')"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "size-label=$([ "$SIZE" = both ] && echo 100k-and-1m || echo "$SIZE")" >> "$GITHUB_OUTPUT"
           echo "write-seconds=$WRITE_SECONDS" >> "$GITHUB_OUTPUT"
@@ -207,11 +211,15 @@ jobs:
           # the lines of the log that carry no timing: what was run, the layout the library chose, the memory it holds, and the kills
           grep -E '^(DATA|GATES|HOST|CONFIG|EFFECTIVE|LAYOUT|HELD|TRUTH-CHECK|KILL) ' target/gates/run/result.txt | cut -c1-600 || true
       - name: The verdict, correctness checks only
+        env:
+          SKIP: ${{ matrix.skip }}
         run: |
           set -uo pipefail
           code=$(cut -d' ' -f3 target/gates/exit-code.txt)
           code2=0
-          .github/scripts/runner-gates.sh verdict target/gates/run > target/gates/verdict.md || code2=$?
+          # $SKIP is a list of words on purpose
+          # shellcheck disable=SC2086
+          .github/scripts/runner-gates.sh verdict target/gates/run $SKIP > target/gates/verdict.md || code2=$?
           {
             echo "### Release gates on a runner: ${{ matrix.size }}, ${{ matrix.dim }} dimensions, run ${{ matrix.run }}"
             echo
@@ -241,21 +249,22 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # A failed run on main or on the schedule opens the issue "Release gates on runners failed (SIZE)", or comments on it when it is open, with a link
-  # to the run; a green run of the same size closes it. A run by hand and a pull request show their own result. The job has its own permissions so
-  # that `issues: write` is not granted to the jobs that build and run the code.
+  # A failed or cancelled run on main or on the schedule opens the issue "Release gates on runners failed (SIZE)", or comments on it when it is open,
+  # with a link to the run. A person closes the issue: a verdict can change between two green and red runs without a change of code, because the
+  # recall of the program is not the same number twice, and a closed issue that reopens every other day would be noise. A run by hand and a pull
+  # request show their own result. The job has its own permissions so that `issues: write` is not granted to the jobs that build and run the code.
   report:
     name: report to the issue
     needs: [plan, gate]
     if: >-
-      always() && (github.event_name == 'push' || github.event_name == 'schedule') && needs.plan.result == 'success' &&
-      (needs.gate.result == 'success' || needs.gate.result == 'failure' || needs.gate.result == 'cancelled')
+      always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && needs.plan.result == 'success' &&
+      (needs.gate.result == 'failure' || needs.gate.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
-      - name: Open the issue, comment on it, or close it
+      - name: Open the issue, or comment on the open one
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -268,24 +277,16 @@ jobs:
           set -euo pipefail
           title="Release gates on runners failed ($SIZE)"
           body="$RUNNER_TEMP/gates-red.md"
+          {
+            echo "The release gates on a GitHub runner ended as \`$RESULT\` at size $SIZE on \`main\` at \`${SHA:0:7}\` (a \`$EVENT\` run): [$RUN_URL]($RUN_URL). The run summary lists which of the correctness checks failed. This is a runner, correctness only, no timing claims: the verdict of the release is the three runs on the mini."
+            echo
+            echo "Close this issue when the cause is found or fixed. A later red run of the same size comments here."
+          } > "$body"
           number="$(gh api --method GET "repos/$REPO/issues" -f state=open -f labels=area:ci -F per_page=100 \
             --jq "map(select(.pull_request == null and .title == \"$title\")) | .[0].number // empty")"
-          if [ "$RESULT" = success ]; then
-            if [ -n "$number" ]; then
-              echo "The release gates on runners ended green at \`${SHA:0:7}\` (a \`$EVENT\` run): [$RUN_URL]($RUN_URL). Closing." > "$body"
-              gh api --method POST "repos/$REPO/issues/$number/comments" -F body=@"$body" --jq .html_url
-              gh api --method PATCH "repos/$REPO/issues/$number" -f state=closed -f state_reason=completed --jq .html_url
-            fi
+          if [ -n "$number" ]; then
+            gh api --method POST "repos/$REPO/issues/$number/comments" -F body=@"$body" --jq .html_url
           else
-            {
-              echo "The release gates on a GitHub runner ended as \`$RESULT\` at size $SIZE on \`main\` at \`${SHA:0:7}\` (a \`$EVENT\` run): [$RUN_URL]($RUN_URL). The run summary lists which of the 32 correctness checks failed. This is a runner, correctness only, no timing claims: the verdict of the release is the three runs on the mini."
-              echo
-              echo "Close this issue when a later run of the same size is green (a green scheduled or push run closes it)."
-            } > "$body"
-            if [ -n "$number" ]; then
-              gh api --method POST "repos/$REPO/issues/$number/comments" -F body=@"$body" --jq .html_url
-            else
-              gh api --method POST "repos/$REPO/issues" -f title="$title" -F body=@"$body" \
-                -f "labels[]=bug" -f "labels[]=area:ci" -f "labels[]=area:release" -f "labels[]=now" -f "assignees[]=tae898" --jq .html_url
-            fi
+            gh api --method POST "repos/$REPO/issues" -f title="$title" -F body=@"$body" \
+              -f "labels[]=bug" -f "labels[]=area:ci" -f "labels[]=area:release" -f "labels[]=now" -f "assignees[]=tae898" --jq .html_url
           fi

@@ -266,9 +266,11 @@ public final class MemoryPerRow {
     }
 
     private static int failures;
+    /** the self-check runs the checks on made-up lines and prints no CHECK line of them */
+    private static boolean quiet;
 
     private static void check(String name, boolean ok, String detail) {
-        System.out.println("CHECK " + name + " " + detail + " status=" + (ok ? "PASS" : "FAIL"));
+        if (!quiet) System.out.println("CHECK " + name + " " + detail + " status=" + (ok ? "PASS" : "FAIL"));
         if (!ok) failures++;
     }
 
@@ -313,7 +315,7 @@ public final class MemoryPerRow {
             double ratio = (double) b / a, max = bar(p, "changed.graph.maxOverShipped." + n);
             check("changed-over-shipped-" + n, ratio <= max, "bytesHeld=" + b + "/" + a + "=" + String.format(Locale.ROOT, "%.4f", ratio) + " bar<=" + max);
         }
-        System.out.println("MEMROW-SUMMARY failed=" + failures);
+        if (!quiet) System.out.println("MEMROW-SUMMARY failed=" + failures);
         return failures == 0 ? 0 : 1;
     }
 
@@ -350,6 +352,7 @@ public final class MemoryPerRow {
 
     private static int selfCheck() throws IOException {
         int bad = 0;
+        quiet = true;
         // the vectors are the same in every run and have unit length
         float[] a = vector(8, 5), b = vector(8, 5), c = vector(8, 6);
         double n = 0;
@@ -389,6 +392,7 @@ public final class MemoryPerRow {
                 walk.sorted(Comparator.reverseOrder()).forEach(q -> q.toFile().delete());
             }
         }
+        quiet = false;
         System.out.println("SELF-CHECK " + (bad == 0 ? "OK" : "FAILED"));
         return bad == 0 ? 0 : 1;
     }

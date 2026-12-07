@@ -1,0 +1,50 @@
+# Checks the published research records without running a study (issue #390): the shell scripts under research/ parse, the Python files compile
+# and pass pyflakes, the JSON of the studies and of the gate runs parses, the tables that research/106-real-embeddings/read_results.py prints
+# are the ones published in results/106/real, and research/321-release-gates/summarize.py reads every gate run folder. It reads the checkout
+# only and ends in well under a minute, so it runs on a pull request that changes one of those files. Actions are pinned to full commit SHAs
+# (see lint-workflows.yml). By hand: `uv run --no-project python -I research/check.py`.
+name: Research check
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "research/**"
+      - "results/106/**"
+      - "results/321/**"
+      - "results/331/**"
+      - ".github/workflows/research-check.yml"
+  pull_request:
+    paths:
+      - "research/**"
+      - "results/106/**"
+      - "results/321/**"
+      - "results/331/**"
+      - ".github/workflows/research-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  research-check:
+    name: research records
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Scripts parse, JSON parses, published tables are what the files say
+        run: uv run --no-project --python 3.12 research/check.py
+      - name: Pyflakes on the Python files of research/
+        run: git ls-files 'research/*.py' | xargs uvx pyflakes==4.1.0

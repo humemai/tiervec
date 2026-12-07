@@ -1,0 +1,292 @@
+# The release gates of issue #321 (src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates on GitHub runners") on a GitHub
+# runner, on the published data of the manifest of issue #338, at 100,000 rows or at 1,000,000 rows, at 768 and at 1,536 dimensions. Issue #369.
+#
+# GITHUB RUNNER, CORRECTNESS ONLY, NO TIMING CLAIMS. Of the 45 checks that a run prints, 32 do not depend on timing (the answers, the recall, the
+# restart, the kills, the memory of the layout) and 13 do (latency, the p99 of filtered search, the writes ratio and pace, the hours of the load,
+# the time to open). The bars of the 13 are loosened so that they cannot fail, the job shows only the 32 and no value of the 13, and no figure of a
+# run is a timing figure of the library: the runner is a shared machine. The posted-bars verdict of the release is the three runs on the mini.
+# What a run shows is a wrong answer, a lost or a resurrected row, a rebuild after a restart, a recall below its bar, an out-of-memory kill, or a
+# layout that holds more memory than the rule says, so that the mini is not needed to find them.
+#
+# Slow tier, never on the pull request check list. It runs:
+#   - by hand (workflow_dispatch), at 100,000 or 1,000,000 rows or both, with 1 to 3 runs of the gates file at each dimension;
+#   - every day at 04:31 UTC at 100,000 rows;
+#   - on a push to main that changes the library, the harness, the posted bars, the data manifest, or this workflow, at 100,000 rows;
+#   - on a pull request with the label `ci:slow`, when the label is added, at 100,000 rows.
+# A failed run on main or on the schedule opens one issue per size, "Release gates on runners failed (100k)", or comments on it when it is open;
+# a person closes it.
+name: Release gates on runners
+
+on:
+  schedule:
+    - cron: "31 4 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - src/main/**
+      - src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - src/bench/java/ai/humem/tiervec/InputVectors.java
+      - src/bench/java/ai/humem/tiervec/Bench.java
+      - src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - src/bench/java/ai/humem/tiervec/RealData.java
+      - results/321/gates.properties
+      - bench/vectors/**
+      - .github/scripts/runner-gates.sh
+      - .github/workflows/release-gates-runner.yml
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      size:
+        description: "rows: 100k (100,000), 1m (1,000,000), or both"
+        type: choice
+        options: ["100k", "1m", "both"]
+        default: "100k"
+      dim:
+        description: "dimensions: 768, 1536, or both"
+        type: choice
+        options: ["both", "768", "1536"]
+        default: "both"
+      runs:
+        description: "runs of the gates file at each dimension and size (1 to 3), one job each"
+        default: "1"
+      write-seconds:
+        description: "seconds of the write phase (50 adds a second; at most 600 at 1,000,000 rows)"
+        default: "600"
+
+permissions:
+  contents: read
+
+# One run at a time for the whole workflow, so that it holds at most 6 of the 60 job slots of the organization (issue #277). A run in progress is
+# never cancelled; a newer one waits and replaces an older one that was still waiting.
+# Adding a label other than `ci:slow` to a pull request starts a run that skips every job; it gets a group of its own, so that it cannot take the
+# place of a run that waits.
+concurrency:
+  group: release-gates-runner${{ github.event_name == 'pull_request' && github.event.label.name != 'ci:slow' && format('-other-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+env:
+    DATA_DIR: ${{ github.workspace }}/target/gate-data
+
+jobs:
+  plan:
+    name: plan
+    if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'ci:slow' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      size-label: ${{ steps.plan.outputs.size-label }}
+      write-seconds: ${{ steps.plan.outputs.write-seconds }}
+    steps:
+      - id: plan
+        env:
+          SIZE: ${{ inputs.size || '100k' }}
+          DIM: ${{ inputs.dim || 'both' }}
+          RUNS: ${{ inputs.runs || '1' }}
+          WRITE_SECONDS: ${{ inputs.write-seconds || '600' }}
+        run: |
+          set -euo pipefail
+          case "$SIZE" in 100k | 1m | both) ;; *) echo "size is 100k, 1m, or both" >&2; exit 1 ;; esac
+          case "$DIM" in 768 | 1536 | both) ;; *) echo "dim is 768, 1536, or both" >&2; exit 1 ;; esac
+          case "$RUNS" in 1 | 2 | 3) ;; *) echo "runs is 1, 2, or 3" >&2; exit 1 ;; esac
+          case "$WRITE_SECONDS" in '' | *[!0-9]*) echo "write-seconds is a number" >&2; exit 1 ;; esac
+          [ "$WRITE_SECONDS" -ge 10 ] && [ "$WRITE_SECONDS" -le 600 ] || { echo "write-seconds is 10 to 600" >&2; exit 1; }
+          sizes='["100k","1m"]'; [ "$SIZE" = both ] || sizes="[\"$SIZE\"]"
+          dims='[768,1536]'; [ "$DIM" = both ] || dims="[$DIM]"
+          # One entry per job. The budget is the one input of the library (issue #321): at 768 dimensions 10 GiB, the largest that a runner of 16 GB can
+          # give (the posted 48 GiB cannot be); at 1,536 dimensions 4.8 GiB, the budget of the plan scaled to 1,000,000 rows, which makes the library
+          # choose the layout of the large size at that size (SQ8 codes in memory, fp32 vectors mapped from disk). The same 4.8 GiB at 100,000 rows:
+          # a budget scaled to the rows (0.48 GiB) is too small for the library to merge two segments of 100,000 rows, and the load never settled
+          # (first run of this workflow). The memory limit of the control group is the budget plus 3 GiB for what is not heap. `need-gb` is the free
+          # disk that the job asks for before it downloads. `abort-hours` ends a load that does not settle, so that a job ends with its result.
+          # `skip` is a check that does not apply at the size: at 100,000 rows of 1,536 dimensions the library keeps fp32 on the heap (rows and one
+          # more build fit in 4.8 GiB), as it does at 1,000,000 rows at the default 48 GiB, and `bytesHeldOverExpected` is written for the layout of the
+          # large size (3.21 times the bar in both, first run of this workflow). It is judged at 1,000,000 rows, where 4.8 GiB makes the library compact.
+          matrix="$(jq -cn --argjson sizes "$sizes" --argjson dims "$dims" --argjson runs "$RUNS" '
+            {include: [ $sizes[] as $s | $dims[] as $d | range(1; $runs + 1) as $r
+              | {size: $s, dim: $d, run: $r,
+                 n: (if $s == "100k" then 100000 else 1000000 end),
+                 budget: (if $d == 768 then 10 else 4.8 end),
+                 limit: (if $d == 768 then 13 else 8 end),
+                 metric: (if $d == 768 then "dot" else "l2" end),
+                 base: (if $d == 768 then "wiki-cohere-768/wikipedia_base_prefix1M.bin" else "caselaw-1536/caselaw_base_prefix1M.bin" end),
+                 queries: (if $d == 768 then "wiki-cohere-768/wikipedia_query.bin" else "caselaw-1536/caselaw_query_embeddings.bin" end),
+                 truth: (if $d == 768 then (if $s == "100k" then "wiki-cohere-768/wikipedia-100K" else "wiki-cohere-768/wikipedia-1M" end)
+                         else (if $s == "100k" then "caselaw-1536/caselaw_gt_100K.bin" else "caselaw-1536/caselaw_gt_1M.bin" end) end),
+                 "need-gb": (if $d == 768 then (if $s == "100k" then 6 else 14 end) else (if $s == "100k" then 10 else 26 end) end),
+                 "timeout-min": (if $s == "100k" then 60 else 355 end),
+                 "abort-hours": (if $s == "100k" then 0.5 else 4.5 end),
+                 skip: (if $s == "100k" and $d == 1536 then "memory/bytesHeldOverExpected" else "" end)} ] }')"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "size-label=$([ "$SIZE" = both ] && echo 100k-and-1m || echo "$SIZE")" >> "$GITHUB_OUTPUT"
+          echo "write-seconds=$WRITE_SECONDS" >> "$GITHUB_OUTPUT"
+          {
+            echo "Release gates on runners, correctness only, no timing claims: size $SIZE, dimensions $DIM, $RUNS run(s), $WRITE_SECONDS s of writes."
+            echo
+            echo "$matrix" | jq -r '.include[] | "- \(.size), \(.dim) dimensions, run \(.run), budget \(.budget) GiB, memory limit \(.limit) GiB"'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  gate:
+    name: gates ${{ matrix.size }}, ${{ matrix.dim }} dimensions, run ${{ matrix.run }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout-min }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: The machine, and the disk that this job needs
+        env:
+          NEED_GB: ${{ matrix['need-gb'] }}
+        run: |
+          set -euo pipefail
+          java -version
+          nproc
+          free -m
+          df -h .
+          avail=$(df --output=avail -BG . | tail -n 1 | tr -d 'G ')
+          echo "free disk: $avail GB, needed: $NEED_GB GB"
+          if [ "$avail" -lt "$NEED_GB" ]; then echo "this runner has $avail GB free and the job needs $NEED_GB GB: the gates do not fit it" >&2; exit 1; fi
+      - name: Compile the library and the harness
+        run: |
+          set -euo pipefail
+          mkdir -p target/bench/classes target/gates
+          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
+      # The files of the manifest, each checked (size, sha256, and the md5 of the host) before it is moved into place.
+      - name: The data, from the manifest of issue #338
+        env:
+          BASE: ${{ matrix.base }}
+          QUERIES: ${{ matrix.queries }}
+          TRUTH: ${{ matrix.truth }}
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          uv run --no-project --python 3.12 bench/vectors/vectors.py download "$DATA_DIR" "$BASE" "$QUERIES" "$TRUTH"
+          echo "the data: $(( $(date +%s) - start )) s"
+          df -h .
+      - name: A bars file, from the posted one
+        env:
+          WRITE_SECONDS: ${{ needs.plan.outputs.write-seconds }}
+          ABORT_HOURS: ${{ matrix['abort-hours'] }}
+        run: .github/scripts/runner-gates.sh bars results/321/gates.properties target/gates/runner.properties "$WRITE_SECONDS" "$ABORT_HOURS"
+      # The control group: the memory limit of the job is the budget plus 3 GiB and there is no swap, so a run that holds more than that is killed
+      # and the gate fails with it. The result is read by the next step, not by the exit code of this one.
+      - name: The gates, on the library's defaults, in a memory-limited control group
+        env:
+          BASE: ${{ matrix.base }}
+          QUERIES: ${{ matrix.queries }}
+          TRUTH: ${{ matrix.truth }}
+          N: ${{ matrix.n }}
+          METRIC: ${{ matrix.metric }}
+          BUDGET: ${{ matrix.budget }}
+          LIMIT: ${{ matrix.limit }}
+          RUN: ${{ matrix.run }}
+          TIMEOUT_MIN: ${{ matrix.timeout-min }}
+        run: |
+          set -uo pipefail
+          # the maximum heap of the JVM is the budget, as in the runs on the mini
+          xmx=$(awk -v b="$BUDGET" 'BEGIN { printf "%d", b * 1024 }')
+          code=0
+          sudo systemd-run --scope --quiet --collect -p "MemoryMax=${LIMIT}G" -p MemorySwapMax=0 -- \
+            sudo -u "$USER" env "PATH=$PATH" timeout "$(( TIMEOUT_MIN * 60 - 600 ))" \
+            "$JAVA_HOME/bin/java" "-Xmx${xmx}m" --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.ScaleGate gate \
+            --data "$DATA_DIR/$BASE" --queries "$DATA_DIR/$QUERIES" --truth "$DATA_DIR/$TRUTH" --metric "$METRIC" --n "$N" \
+            --memory-budget-gb "$BUDGET" --gates target/gates/runner.properties --only-run "$RUN" --dir target/gates/run --host-label github-runner \
+            > target/gates/run.log 2>&1 || code=$?
+          echo "exit code $code" | tee target/gates/exit-code.txt
+          # the lines of the log that carry no timing: what was run, the layout the library chose, the memory it holds, and the kills
+          grep -E '^(DATA|GATES|HOST|CONFIG|EFFECTIVE|LAYOUT|HELD|TRUTH-CHECK|KILL) ' target/gates/run/result.txt | cut -c1-600 || true
+      - name: The verdict, correctness checks only
+        env:
+          SKIP: ${{ matrix.skip }}
+        run: |
+          set -uo pipefail
+          code=$(cut -d' ' -f3 target/gates/exit-code.txt)
+          code2=0
+          # $SKIP is a list of words on purpose
+          # shellcheck disable=SC2086
+          .github/scripts/runner-gates.sh verdict target/gates/run $SKIP > target/gates/verdict.md || code2=$?
+          {
+            echo "### Release gates on a runner: ${{ matrix.size }}, ${{ matrix.dim }} dimensions, run ${{ matrix.run }}"
+            echo
+            cat target/gates/verdict.md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "gate program exit code $code, verdict exit code $code2"
+          # The program ends with 1 when a check that the size does not apply to (SKIP) missed its bar; the verdict has read every other line.
+          test "$code2" -eq 0 && { test "$code" -eq 0 || { test "$code" -eq 1 && test -n "$SKIP"; }; }
+      - name: Upload the verdict
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-${{ matrix.size }}-${{ matrix.dim }}-r${{ matrix.run }}
+          path: target/gates/verdict.md
+          retention-days: 30
+          if-no-files-found: ignore
+      # The files of the program hold timing figures of a shared runner, which nobody may quote: they are kept for a failed run only, to read what
+      # failed, for 7 days.
+      - name: Upload the files of the program of a failed run, for debugging only
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-do-not-quote-${{ matrix.size }}-${{ matrix.dim }}-r${{ matrix.run }}
+          path: |
+            target/gates/run/result.txt
+            target/gates/run/gates.tsv
+            target/gates/run.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # A failed or cancelled run on main or on the schedule opens the issue "Release gates on runners failed (SIZE)", or comments on it when it is open,
+  # with a link to the run. A person closes the issue: a verdict can change between two green and red runs without a change of code, because the
+  # recall of the program is not the same number twice, and a closed issue that reopens every other day would be noise. A run by hand and a pull
+  # request show their own result. The job has its own permissions so that `issues: write` is not granted to the jobs that build and run the code.
+  report:
+    name: report to the issue
+    needs: [plan, gate]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && needs.plan.result == 'success' &&
+      (needs.gate.result == 'failure' || needs.gate.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open the issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.gate.result }}
+          SIZE: ${{ needs.plan.outputs.size-label }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Release gates on runners failed ($SIZE)"
+          body="$RUNNER_TEMP/gates-red.md"
+          {
+            echo "The release gates on a GitHub runner ended as \`$RESULT\` at size $SIZE on \`main\` at \`${SHA:0:7}\` (a \`$EVENT\` run): [$RUN_URL]($RUN_URL). The run summary lists which of the correctness checks failed. This is a runner, correctness only, no timing claims: the verdict of the release is the three runs on the mini."
+            echo
+            echo "Close this issue when the cause is found or fixed. A later red run of the same size comments here."
+          } > "$body"
+          number="$(gh api --method GET "repos/$REPO/issues" -f state=open -f labels=area:ci -F per_page=100 \
+            --jq "map(select(.pull_request == null and .title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh api --method POST "repos/$REPO/issues/$number/comments" -F body=@"$body" --jq .html_url
+          else
+            gh api --method POST "repos/$REPO/issues" -f title="$title" -F body=@"$body" \
+              -f "labels[]=bug" -f "labels[]=area:ci" -f "labels[]=area:release" -f "labels[]=now" -f "assignees[]=tae898" --jq .html_url
+          fi

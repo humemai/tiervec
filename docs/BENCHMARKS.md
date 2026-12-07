@@ -475,6 +475,27 @@ What the program does not measure:
 
 Recall counts a hit when its score is no worse than the score of the last exact answer (within `1e-4 * (1 + abs(score))`, the tolerance of the check of the scores), not when its id is in the list: the published 768 answers swap near-tied neighbours between sizes, and a vector that comes back under another id ties with its old row. The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions (and once at 768 with no row after the loaded ones) with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
 
+### The release gates on GitHub runners
+
+The workflow `release-gates-runner.yml` (issue [#369](https://github.com/humemai/tiervec/issues/369), plan in [#321](https://github.com/humemai/tiervec/issues/321#issuecomment-7469220744)) runs the gates on a GitHub runner, on the published files of the manifest, at 100,000 rows or at 1,000,000 rows, at 768 and at 1,536 dimensions. **GitHub runner, correctness only, no timing claims.** Of the 45 checks that a run prints, 32 do not depend on timing and are judged; 13 do and are not judged and not shown. A run is one job per dimension and run (`--only-run N`), at most 6 at once, and the workflow takes one slot group for itself.
+
+| Gate | Judged on the runner (32 checks) | Not judged (13 checks) |
+|---|---|---|
+| ingest | | `settleHours` |
+| recall | `afterLoad`, `afterChurn`, and their wrong hits | |
+| filtered | `recall@share`, `wrongHits@share` at 4 shares | `p99Ms@share` |
+| latency | | `p50Ms`, `p99Ms` |
+| writes | `wrongAnswers`, `failedSealsOrMerges` | `p99OverIdleP99`, `maxAddMs`, the three pace shares |
+| restart | `rebuilt`, `changedAnswers`, `residentShareBeforeOpen` | `openPlusFirstSearchSeconds` |
+| crash | all 10 checks | |
+| memory | `bytesHeldOverExpected`, `outOfMemory`, `peakAnonGiB`, `peakAnonReopenGiB`, `inputCachedShare` | |
+
+`.github/scripts/runner-gates.sh` holds the two lists. `bars` writes the gates file of the run from the posted one: it loosens only the keys that a timing check reads, shortens the write phase (600 seconds at 50 adds a second by default; the data file of exactly 1,000,000 rows has 50,000 new vectors after the churn) and sets the largest peak to the memory of the runner, and it fails when the posted file lacks a key. Every correctness bar stays the posted one. `verdict` reads `gates.tsv` and `result.txt`, prints the correctness checks only, and fails when one is not `PASS`, when the count is not 32, when a check is in neither list (a new check of the program must be put in one), when a timing check failed although its bar was loosened, or when the result does not say `host=github-runner` and `bars=custom`. The log of a job shows no line with a timing figure, and the files of the program are kept only for a failed run, for 7 days, under the name `raw-do-not-quote`.
+
+The runner is a shared machine of 4 vCPU and 16 GB, so the budget that a run gives the library is not the posted one: 10 GiB at 768 dimensions (the posted 48 GiB cannot be given), and at 1,536 dimensions 4.8 GiB, the budget of the plan scaled to 1,000,000 rows, so that the library takes the layout of the large size at that size (SQ8 codes in memory, fp32 vectors mapped from disk). The same 4.8 GiB is given at 100,000 rows: a budget scaled to the rows (0.48 GiB) is too small for the library to merge two segments of 100,000 rows, and the load never settled in the first run of the workflow (the `LAYOUT` line of a job says which layout the library chose). At 100,000 rows and 1,536 dimensions the library then keeps fp32 on the heap (as it does at 1,000,000 rows with the default 48 GiB), and the check `bytesHeldOverExpected`, which is written for the layout of the large size, is shown there as not judged (31 checks judged); it is judged at 1,000,000 rows. The JVM maximum heap is the budget, and the whole job runs in a control group with a memory limit of the budget plus 3 GiB and no swap. The data is downloaded from the host of the manifest and checked (size, sha256, md5) before the run; the same base prefix of 1,000,000 rows serves both sizes, with the published answers of the size. A run that finds less free disk than it needs stops with a message before it downloads.
+
+What a run shows: a wrong answer, a lost or resurrected row, a rebuild or changed answers after a restart, a recall below its bar, a memory limit that the layout does not keep, a kill that the library does not survive. The recall is not the same number twice (merges run in the background and the segment layout varies), so a runner verdict is one pass or fail, not a figure to compare to the mini's. The verdict of the release is still the three runs on the mini with the posted bars, and the sizes of 3,000,000 rows and above stay there.
+
 ## The small-memory gates
 
 `SmallMemoryGate` runs the gates of [issue #331](https://github.com/humemai/tiervec/issues/331): thousands of small collections on one machine, one `TieredIndex` per collection, one `HostEnv` for all, the library's defaults, and no call of `sealNow`. The pass values are in [`results/331/bars.properties`](https://github.com/humemai/tiervec/blob/main/results/331/bars.properties), the bars of the issue as confirmed on 2026-12-02. A change to a bar is posted on the issue before the run it applies to, and is made in that file with it.

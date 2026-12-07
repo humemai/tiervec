@@ -118,6 +118,11 @@ BELONGS = {
     "46578539373": "S31, the smoke of the patch repair of INSERT merges at 3,000 rows, which decides nothing (#318, results/283)",
     "46578747271": "S31, the patch repair of INSERT merges, the DBpedia pool (#318, results/283)",
     "46581050812": "S31, the patch repair of INSERT merges, 1,000,000 generated rows (#318, results/283)",
+    "42391333521": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",
+    "42391577161": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",
+    "42423445625": "A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen",
+    "42424437602": "A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen",
+    "42425287804": "A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen",
 }
 
 # artifacts that carry input data between the jobs of a run, not results: not kept here
@@ -135,10 +140,17 @@ NO_FILES = {
     "46125748729": "no artifact; cited for tests that passed",
     "46320423442": "no artifact; the smoke check failed before the screen started",
     "46372427911": "the smoke of S25, which decides nothing; its lines are in its job log on GitHub only",
+    "42391333521": "no artifact; a CI run of the import branch, cited by the first experiment; its lines are in its job log on GitHub only",
+    "42391577161": "no artifact; a CI run of the import branch, cited by the first experiment; its lines are in its job log on GitHub only",
+    "42423445625": "no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only",
+    "42424437602": "no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only",
+    "42425287804": "no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only",
 }
 
 # commits that neither main nor a pull request holds
-PATCHES = {"570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61d0c85c259cd14c0f6cc083ec78309a45c08e": "s5-bd61d0c.patch",
+PATCHES = {"d1675fcd3cba4e47a8c05cb4e91aa43f92072af6": "ryw-d1675fc.patch", "fa11ee4b32de8cfbfd73d8911ef20f72711bf458": "ryw-fa11ee4.patch",
+           "8ff6dd58f35c81f993f1ccc145468abe4766fc40": "ryw-8ff6dd5.patch",
+           "570cfcc3e692c22ce1d376dc2217d9e580f933aa": "s3-570cfcc.patch", "bd61d0c85c259cd14c0f6cc083ec78309a45c08e": "s5-bd61d0c.patch",
            "345286c2417f1a564cd546a570368a92bdea765d": "lost-ways-345286c.patch",
            "bd163b6fc0b9744f1eded9da3c71623ec768fcdb": "s18-bd163b6.patch",
            "8c0eee602c9506d3081f1e06bf9423dd7a9c486b": "s18-8c0eee6.patch",

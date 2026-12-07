@@ -1,0 +1,174 @@
+From fa11ee4b32de8cfbfd73d8911ef20f72711bf458 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Sun, 8 Nov 2026 08:15:45 +0900
+Subject: [PATCH] Experiment: add mode 5, the program of GraphConcurrencyTest
+ with the miss diagnostics, in 7 cold JVMs per job
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .github/workflows/ryw-experiment.yml          |  8 +-
+ .../vec/GraphReadYourWritesExperiment.java    | 78 +++++++++++++++++--
+ 2 files changed, 78 insertions(+), 8 deletions(-)
+
+diff --git a/.github/workflows/ryw-experiment.yml b/.github/workflows/ryw-experiment.yml
+index 9e62bd25..9f9d9ba2 100644
+--- a/.github/workflows/ryw-experiment.yml
++++ b/.github/workflows/ryw-experiment.yml
+@@ -19,7 +19,7 @@ jobs:
+       fail-fast: false
+       matrix:
+         java: ["21", "25"]
+-        seed: ["31", "101", "202", "303"]
++        seed: ["a", "b", "c", "d"]
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+@@ -36,7 +36,11 @@ jobs:
+       - name: Run the experiment
+         shell: bash
+         run: |
+-          mvn -B -ntp test -Dtest=GraphReadYourWritesExperiment -Dtest.scalar.skip=true -Dsurefire.failIfNoSpecifiedTests=false -Dryw.seed=${{ matrix.seed }} 2>&1 | tee ryw.log
++          : > ryw.log
++          for i in 1 2 3 4 5 6 7; do
++            echo "RYW ROUND $i" | tee -a ryw.log
++            mvn -B -ntp test -Dtest=GraphReadYourWritesExperiment -Dtest.scalar.skip=true -Dsurefire.failIfNoSpecifiedTests=false -Dryw.modes=5 -Dryw.reps=1 -Dryw.seed=31 2>&1 | tee -a ryw.log || true
++          done
+       - name: Results
+         if: always()
+         shell: bash
+diff --git a/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java b/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
+index d8b89223..d9c9da55 100644
+--- a/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
++++ b/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
+@@ -29,6 +29,8 @@
+  *  2  as 1, with a consolidation thread (first after ryw.consFirstMs, then ryw.consEveryMs after each one ended)
+  *  3  one thread, insert, probe, same delete churn, no consolidation (nothing runs beside the probe)
+  *  4  as 3 without deletes (the graph as insert built it)
++ *  5  the program of GraphConcurrencyTest as it is (insert rate cap, a probe after every 20th insert, consolidation at 8 s and then every
++ *     7 s, at most 10000 inserts per writer, ryw.realSeconds seconds), repeated ryw.reps times, each with a fresh index
+  *
+  * The diagnostics read the private state of the index through reflection and VarHandles; nothing here writes to the index.
+  * Properties: ryw.probes (200000), ryw.seed (31), ryw.every (1 = probe after every insert), ryw.maxSeconds (300 per mode), ryw.modes.
+@@ -43,6 +45,7 @@ class GraphReadYourWritesExperiment {
+     static final int MAX_LOGGED = Integer.getInteger("ryw.maxLogged", 40);
+     static final int DIAG_CAP = Integer.getInteger("ryw.diagCap", 100);
+     static final String MODES = System.getProperty("ryw.modes", "1,2,3,4");
++    static final int REPS = Math.max(1, Integer.getInteger("ryw.reps", 1)), REAL_SECONDS = Integer.getInteger("ryw.realSeconds", 60);
+     static final long CONS_FIRST_MS = Long.getLong("ryw.consFirstMs", 2000L), CONS_EVERY_MS = Long.getLong("ryw.consEveryMs", 3000L);
+ 
+     private static final VarHandle VH_INT = MethodHandles.arrayElementVarHandle(int[].class);
+@@ -185,7 +188,8 @@ static void addAndProbe(Run r, long id, boolean probe) {
+         if (large) r.largeFound.incrementAndGet();
+         Integer oi = r.peek.ordinalOf(id);
+         StringBuilder sb = new StringBuilder();
+-        sb.append(String.format("RYW MISS mode=%s jdk=%s seed=%d probe=%d (miss %d) id=%d", r.name, jdk(), SEED, pn, mn, id));
++        sb.append(String.format("RYW MISS mode=%s jdk=%s seed=%d probe=%d (miss %d) t=%.2fs thread=%s id=%d", r.name, jdk(), SEED, pn, mn,
++                (System.nanoTime() - r.start) / 1e9, Thread.currentThread().getName(), id));
+         if (oi == null) {
+             sb.append(" ord=none");
+         } else {
+@@ -285,6 +289,64 @@ static void runConcurrent(Run r, boolean consolidate, boolean churn) throws Exce
+         for (Thread t : others) if (t.isAlive()) r.errors.add(new IllegalStateException("thread did not finish: " + t.getName()));
+     }
+ 
++    /** the threaded program of GraphConcurrencyTest: same rate cap, probe rate, churn, readers and consolidation schedule */
++    static void runReal(Run r) throws Exception {
++        final int maxPerWriter = 10000;
++        List<Thread> writers = new ArrayList<>(), others = new ArrayList<>();
++        r.start = System.nanoTime(); final long end = r.start + REAL_SECONDS * 1_000_000_000L; r.deadline = end;
++        for (int w = 0; w < WRITERS; w++) {
++            final long base = (long) w * 1_000_000L;
++            writers.add(new Thread(() -> {
++                try {
++                    int seq = 0;
++                    while (!r.stop && System.nanoTime() < end && seq < maxPerWriter) {
++                        double t = (System.nanoTime() - r.start) / 1e9;
++                        if (seq > 3000 + 90 * t) { LockSupport.parkNanos(1_000_000L); continue; }
++                        addAndProbe(r, base + seq, (seq + 1) % 20 == 0);
++                        seq++;
++                        churn(r, base, seq);
++                    }
++                } catch (Throwable e) { r.errors.add(e); }
++            }, "writer-" + w));
++        }
++        for (int i = 0; i < READERS; i++) {
++            final int ri = i;
++            others.add(new Thread(() -> {
++                try {
++                    SplittableRandom rnd = new SplittableRandom(1000 + ri);
++                    long n = 0;
++                    while (!r.stop && System.nanoTime() < end + 2_000_000_000L && n < 3_000_000) {
++                        n++;
++                        float[] q = r.gen.vec(5_000_000L + rnd.nextInt(100000));
++                        if (n % 10 == 0) r.idx.search(q, K, id -> id % 7 == 0, EF); else r.idx.search(q, K, null, EF);
++                    }
++                } catch (Throwable e) { r.errors.add(e); }
++            }, "reader-" + i));
++        }
++        others.add(new Thread(() -> {
++            try {
++                long next = r.start + 8_000_000_000L;
++                for (int round = 0; round < 12 && !r.stop; round++) {
++                    while (System.nanoTime() < next && !r.stop && System.nanoTime() < end) LockSupport.parkNanos(20_000_000L);
++                    if (r.stop || System.nanoTime() >= end) break;
++                    r.consStarted.incrementAndGet(); r.consRunning = true; long a = System.nanoTime();
++                    int rec = r.idx.consolidate();
++                    r.consRunning = false; r.lastConsEndNanos = System.nanoTime(); r.consFinished.incrementAndGet();
++                    r.consLog.add(String.format("t=%.2fs recycled=%d took=%.0f ms tombstonesLeft=%d size=%d", (a - r.start) / 1e9, rec,
++                            (r.lastConsEndNanos - a) / 1e6, r.idx.tombstoneCount(), r.idx.size()));
++                    next = System.nanoTime() + 7_000_000_000L;
++                }
++            } catch (Throwable e) { r.errors.add(e); }
++        }, "consolidator"));
++        for (Thread t : others) t.start();
++        for (Thread t : writers) t.start();
++        for (Thread t : writers) t.join((REAL_SECONDS + 60) * 1000L);
++        for (Thread t : others) t.join((REAL_SECONDS + 60) * 1000L);
++        r.writersDone = true; r.stop = true;
++        for (Thread t : writers) if (t.isAlive()) r.errors.add(new IllegalStateException("thread did not finish: " + t.getName()));
++        for (Thread t : others) if (t.isAlive()) r.errors.add(new IllegalStateException("thread did not finish: " + t.getName()));
++    }
++
+     static void runSingle(Run r, boolean churn) {
+         r.start = System.nanoTime(); r.deadline = r.start + MAX_SECONDS * 1_000_000_000L;
+         int total = PROBES * EVERY;
+@@ -299,8 +361,9 @@ static void runSingle(Run r, boolean churn) {
+         r.writersDone = true;
+     }
+ 
+-    static String modeName(int m) {
++    static String modeName(int m, int rep) {
+         switch (m) {
++            case 5: return "5-real-pattern-rep" + rep;
+             case 1: return "1-concurrent-no-consolidation";
+             case 2: return "2-concurrent-with-consolidation";
+             case 3: return "3-single-thread-churn";
+@@ -308,12 +371,13 @@ static String modeName(int m) {
+         }
+     }
+ 
+-    static void runMode(int m) throws Exception {
+-        Run r = new Run(modeName(m));
++    static void runMode(int m, int rep) throws Exception {
++        Run r = new Run(modeName(m, rep));
+         System.out.println("RYW START mode=" + r.name + " jdk=" + jdk() + " seed=" + SEED + " probesTarget=" + PROBES + " every=" + EVERY + " cpus="
+                 + Runtime.getRuntime().availableProcessors());
+         if (m == 1) runConcurrent(r, false, true);
+         else if (m == 2) runConcurrent(r, true, true);
++        else if (m == 5) runReal(r);
+         else runSingle(r, m == 3);
+         double elapsed = (System.nanoTime() - r.start) / 1e9;
+         for (String c : r.consLog) System.out.println("RYW   consolidate " + c);
+@@ -343,8 +407,10 @@ void readYourWrites() throws Exception {
+         AssertionError first = null;
+         for (String tok : MODES.split(",")) {
+             int m = Integer.parseInt(tok.trim());
+-            try { runMode(m); } catch (AssertionError e) { if (first == null) first = e; }
+-            System.gc();
++            for (int rep = 1; rep <= (m == 5 ? REPS : 1); rep++) {
++                try { runMode(m, rep); } catch (AssertionError e) { if (first == null) first = e; }
++                System.gc();
++            }
+         }
+         if (first != null) throw first;
+     }

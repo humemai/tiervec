@@ -1,0 +1,31 @@
+# ladder_rs: a Rust port of src/ladder/native/ladder.c with the same C ABI (README, "Rust smoke: rule T22").
+# ZERO dependencies: nothing is fetched from crates.io, `cargo build --offline` is enough.
+# Two flavors from one source, as the C build does: the default build is the "vec" library (AVX2 + FMA kernels chosen by runtime detection),
+# `--features scalar` is the scalar twin (no intrinsics compiled in, lad_flavor_code() is always 0). build-rust.sh builds both.
+# target-cpu=native is NOT used (build-rust.sh unsets RUSTFLAGS and refuses a cargo config that sets it): the AVX2 code sits behind
+# #[target_feature] and the rest of the library is baseline x86-64, as in the C build where only the kernels are vectorized by hand.
+
+[package]
+name = "ladder_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the own-vector ladder native search (ladder.c), C ABI, for a Rust versus C versus Java smoke test"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "ladder_rs"
+crate-type = ["cdylib"]
+
+[features]
+scalar = []
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = false
+panic = "abort"
+debug = false
+
+# keeps cargo from looking for a parent workspace
+[workspace]

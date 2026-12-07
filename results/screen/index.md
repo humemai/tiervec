@@ -96,12 +96,17 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [46578747271](https://github.com/humemai/tiervec/actions/runs/46578747271) | S31, the patch repair of INSERT merges, the DBpedia pool (#318, results/283) | [folder](46578747271/) | `229e9ce32e` | [patch](s31-229e9ce.patch) | 2026-12-01 | - | - | - |
 | [46581050812](https://github.com/humemai/tiervec/actions/runs/46581050812) | S31, the patch repair of INSERT merges, 1,000,000 generated rows (#318, results/283) | [folder](46581050812/) | `229e9ce32e` | [patch](s31-229e9ce.patch) | 2026-12-01 | - | - | - |
 
-## Runs without result files (8)
+## Runs without result files (13)
 
 | Run | Belongs to | Workflow | Commit | Held by | Why there is no file |
 |---|---|---|---|---|---|
+| [42391333521](https://github.com/humemai/tiervec/actions/runs/42391333521) | A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen | `ci.yml` | `dd4d56452c` | #2 | no artifact; a CI run of the import branch, cited by the first experiment; its lines are in its job log on GitHub only |
+| [42391577161](https://github.com/humemai/tiervec/actions/runs/42391577161) | A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen | `ci.yml` | `c28da57367` | #2 | no artifact; a CI run of the import branch, cited by the first experiment; its lines are in its job log on GitHub only |
 | [42411834063](https://github.com/humemai/tiervec/actions/runs/42411834063) | Run time quoted in `.github/workflows/native-image.yml` | `native-image.yml` | `c3962ac9e4` | #33 | no artifact; the time quoted from it is in its job log on GitHub only |
 | [42412345737](https://github.com/humemai/tiervec/actions/runs/42412345737) | Run time quoted in `.github/workflows/slow-tests.yml` | `ci.yml` | `51ec93ddab` | #34 | no artifact; cited for a cancelled job |
+| [42423445625](https://github.com/humemai/tiervec/actions/runs/42423445625) | A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen | `ryw-experiment.yml` | `d1675fcd3c` | [patch](ryw-d1675fc.patch) | no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only |
+| [42424437602](https://github.com/humemai/tiervec/actions/runs/42424437602) | A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen | `ryw-experiment.yml` | `fa11ee4b32` | [patch](ryw-fa11ee4.patch) | no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only |
+| [42425287804](https://github.com/humemai/tiervec/actions/runs/42425287804) | A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen | `ryw-experiment.yml` | `8ff6dd58f3` | [patch](ryw-8ff6dd5.patch) | no artifact; a run of the read-your-writes probe, whose figures are in its job log on GitHub only |
 | [43133522549](https://github.com/humemai/tiervec/actions/runs/43133522549) | First runs of the benchmark smoke (BENCHMARKS.md) | `ci.yml` | `ca5c092b6e` | #90 | no artifact; the figures quoted from it are in its job log on GitHub only |
 | [43165203453](https://github.com/humemai/tiervec/actions/runs/43165203453) | A failure described in `VKernFixedOrderTest` | `ci.yml` | `d7a790ab9c` | main | no artifact; cited for a test failure |
 | [46125658829](https://github.com/humemai/tiervec/actions/runs/46125658829) | A CI smoke quoted in AGENT-MEMORY-BENCHMARK.md | `ci.yml` | `0d0309679f` | #183 | no artifact; the lines quoted from it are in its job log on GitHub only |

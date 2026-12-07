@@ -1,0 +1,293 @@
+From 8ff6dd58f35c81f993f1ccc145468abe4766fc40 Mon Sep 17 00:00:00 2001
+From: Taewoon Kim <taewoon@humem.ai>
+Date: Sun, 8 Nov 2026 08:26:52 +0900
+Subject: [PATCH] Experiment: run a verbatim copy of the real program in 7 cold
+ JVMs per job, with CPU and vector-width variants
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .github/workflows/ryw-experiment.yml          |  13 +-
+ .../humemai/vec/GraphConcurrencyRealCopy.java | 157 ++++++++++++++++++
+ .../vec/GraphReadYourWritesExperiment.java    |  34 ++++
+ .../humemai/vec/GraphReadYourWritesReal.java  |  29 ++++
+ 4 files changed, 230 insertions(+), 3 deletions(-)
+ create mode 100644 src/test/java/com/humemai/vec/GraphConcurrencyRealCopy.java
+ create mode 100644 src/test/java/com/humemai/vec/GraphReadYourWritesReal.java
+
+diff --git a/.github/workflows/ryw-experiment.yml b/.github/workflows/ryw-experiment.yml
+index 9f9d9ba2..a296e08e 100644
+--- a/.github/workflows/ryw-experiment.yml
++++ b/.github/workflows/ryw-experiment.yml
+@@ -19,7 +19,7 @@ jobs:
+       fail-fast: false
+       matrix:
+         java: ["21", "25"]
+-        seed: ["a", "b", "c", "d"]
++        seed: ["default", "mvs16", "mvs32", "scalar"]
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+@@ -35,11 +35,18 @@ jobs:
+           mvn -B -ntp -version
+       - name: Run the experiment
+         shell: bash
++        env:
++          CFG: ${{ matrix.seed }}
+         run: |
++          case "$CFG" in
++            mvs16) export JAVA_TOOL_OPTIONS="-XX:MaxVectorSize=16" ;;
++            mvs32) export JAVA_TOOL_OPTIONS="-XX:MaxVectorSize=32" ;;
++            scalar) export JAVA_TOOL_OPTIONS="-Dhumemai.vec.scalar=true" ;;
++          esac
+           : > ryw.log
+           for i in 1 2 3 4 5 6 7; do
+-            echo "RYW ROUND $i" | tee -a ryw.log
+-            mvn -B -ntp test -Dtest=GraphReadYourWritesExperiment -Dtest.scalar.skip=true -Dsurefire.failIfNoSpecifiedTests=false -Dryw.modes=5 -Dryw.reps=1 -Dryw.seed=31 2>&1 | tee -a ryw.log || true
++            echo "RYW ROUND $i cfg=$CFG" | tee -a ryw.log
++            mvn -B -ntp test -Dtest=GraphReadYourWritesReal -Dtest.scalar.skip=true -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee -a ryw.log || true
+           done
+       - name: Results
+         if: always()
+diff --git a/src/test/java/com/humemai/vec/GraphConcurrencyRealCopy.java b/src/test/java/com/humemai/vec/GraphConcurrencyRealCopy.java
+new file mode 100644
+index 00000000..fd447425
+--- /dev/null
++++ b/src/test/java/com/humemai/vec/GraphConcurrencyRealCopy.java
+@@ -0,0 +1,157 @@
++// Verbatim copy of GraphConcurrencyTest for the read-your-writes experiment; the only change is the call to reportMiss at the miss.
++package com.humemai.vec;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.SplittableRandom;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.ConcurrentLinkedQueue;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.concurrent.atomic.AtomicLong;
++import java.util.concurrent.locks.LockSupport;
++
++/**
++ * Rule G2: 8 writer threads plus 8 reader threads for DURATION seconds (default 60), with consolidate() running in a background thread
++ * every few seconds. Pass criteria: zero exceptions; read-your-writes checks pass; deleted ids never returned by a search that started
++ * after the delete returned; every writer finds its own last 100 inserts at the end; size() equals inserts minus deletes (no lost or
++ * phantom vectors). Reports reader p50/p99/p999 with and without a consolidation running.
++ * Bounded by time AND by op counts (at most 10000 inserts per writer, so at most 80000 vectors).
++ */
++final class GraphConcurrencyRealCopy {
++    static final int DIM = 128, WRITERS = 8, READERS = 8, MAX_PER_WRITER = 10000, LAT_CAP = 400_000;
++    static final ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
++    static final ConcurrentHashMap<Long, Long> deletedAt = new ConcurrentHashMap<>();
++    static final AtomicLong inserts = new AtomicLong(), deletes = new AtomicLong(), rywChecks = new AtomicLong(), rywMiss = new AtomicLong(),
++            phantoms = new AtomicLong(), queries = new AtomicLong(), orderViol = new AtomicLong(), dupViol = new AtomicLong(), filterViol = new AtomicLong();
++    static volatile boolean stop;
++    static volatile int phase; // 0 idle, 1 consolidating
++    static final long[][] lat = new long[2][];
++    static final AtomicInteger[] latN = { new AtomicInteger(), new AtomicInteger() };
++
++    public static void main(String[] args) throws Exception {
++        int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 60;
++        boolean sq8 = args.length > 1 && args[1].equals("sq8");
++        System.out.println("jdk " + System.getProperty("java.version") + " seconds=" + seconds + " sq8=" + sq8);
++        GraphT.Gen gen = new GraphT.Gen(DIM, 31, 60, 0.4f);
++        GraphIndex idx = new GraphIndex(DIM, Metric.COSINE, GraphIndex.Params.defaults().withSq8(sq8));
++        lat[0] = new long[LAT_CAP]; lat[1] = new long[LAT_CAP];
++        long start = System.nanoTime(), end = start + seconds * 1_000_000_000L;
++        List<Thread> threads = new ArrayList<>();
++        long[][] lastIds = new long[WRITERS][100];
++        int[] wInserted = new int[WRITERS];
++        for (int w = 0; w < WRITERS; w++) {
++            final int wi = w;
++            threads.add(new Thread(() -> {
++                try {
++                    long base = (long) wi * 1_000_000L; int seq = 0;
++                    while (!stop && System.nanoTime() < end && seq < MAX_PER_WRITER) {
++                        double t = (System.nanoTime() - start) / 1e9;
++                        if (seq > 3000 + 90 * t) { LockSupport.parkNanos(1_000_000L); continue; }
++                        long id = base + seq; float[] v = gen.vec(id);
++                        idx.add(id, v); inserts.incrementAndGet();
++                        lastIds[wi][seq % 100] = id; seq++; wInserted[wi] = seq;
++                        if (seq % 20 == 0) {
++                            rywChecks.incrementAndGet();
++                            Hit[] h = idx.search(v, 10, null, 100); boolean f = false; for (Hit x : h) if (x.id() == id) f = true;
++                            if (!f) { rywMiss.incrementAndGet(); GraphReadYourWritesExperiment.reportMiss(idx, id, v, h, start, phase); }
++                        }
++                        if (seq % 5 == 0 && seq > 400) { // churn: delete an id older than the last 300
++                            long victim = base + (seq - 300 - (seq / 5) % 50);
++                            if (idx.delete(victim)) { deletes.incrementAndGet(); deletedAt.put(victim, System.nanoTime()); }
++                        }
++                    }
++                } catch (Throwable e) { errors.add(e); }
++            }, "writer-" + w));
++        }
++        for (int r = 0; r < READERS; r++) {
++            final int ri = r;
++            threads.add(new Thread(() -> {
++                try {
++                    SplittableRandom rnd = new SplittableRandom(1000 + ri);
++                    long n = 0;
++                    while (!stop && System.nanoTime() < end + 2_000_000_000L && n < 3_000_000) {
++                        n++;
++                        float[] q = gen.vec(5_000_000L + rnd.nextInt(100000));
++                        boolean filtered = n % 10 == 0;
++                        long t0 = System.nanoTime(); int ph = phase;
++                        Hit[] h = filtered ? idx.search(q, 10, id -> id % 7 == 0, 100) : idx.search(q, 10, null, 100);
++                        long dt = System.nanoTime() - t0;
++                        if (ph == phase) { int slot = latN[ph].getAndIncrement(); if (slot < LAT_CAP) lat[ph][slot] = dt; }
++                        queries.incrementAndGet();
++                        for (int i = 0; i < h.length; i++) {
++                            Long da = deletedAt.get(h[i].id());
++                            if (da != null && da < t0) phantoms.incrementAndGet();
++                            if (i > 0 && h[i].score() > h[i - 1].score() + 1e-6f) orderViol.incrementAndGet();
++                            for (int j = 0; j < i; j++) if (h[j].id() == h[i].id()) dupViol.incrementAndGet();
++                            if (filtered && h[i].id() % 7 != 0) filterViol.incrementAndGet();
++                        }
++                    }
++                } catch (Throwable e) { errors.add(e); }
++            }, "reader-" + r));
++        }
++        final List<String> consolidations = new ArrayList<>();
++        Thread cons = new Thread(() -> {
++            try {
++                long next = start + 8_000_000_000L;
++                for (int round = 0; round < 12 && !stop; round++) {
++                    while (System.nanoTime() < next && !stop && System.nanoTime() < end) LockSupport.parkNanos(20_000_000L);
++                    if (stop || System.nanoTime() >= end) break;
++                    phase = 1; long a = System.nanoTime();
++                    int rec = idx.consolidate();
++                    double ms = (System.nanoTime() - a) / 1e6; phase = 0;
++                    consolidations.add(String.format("t=%.1fs recycled=%d took=%.0f ms tombstonesLeft=%d size=%d", (a - start) / 1e9, rec, ms, idx.tombstoneCount(), idx.size()));
++                    next = System.nanoTime() + 7_000_000_000L;
++                }
++            } catch (Throwable e) { errors.add(e); }
++        }, "consolidator");
++        threads.add(cons);
++        for (Thread t : threads) t.start();
++        for (Thread t : threads) t.join((seconds + 60) * 1000L);
++        stop = true;
++        for (Thread t : threads) if (t.isAlive()) { errors.add(new IllegalStateException("thread did not finish: " + t.getName())); }
++        double elapsed = (System.nanoTime() - start) / 1e9;
++
++        System.out.printf("elapsed %.1fs inserts=%d deletes=%d queries=%d (%.0f q/s) size=%d tombstones=%d ordinals=%d%n", elapsed, inserts.get(), deletes.get(),
++                queries.get(), queries.get() / elapsed, idx.size(), idx.tombstoneCount(), idx.ordinalsAllocated());
++        for (String c : consolidations) System.out.println("  consolidate " + c);
++        GraphT.check(errors.isEmpty(), "zero exceptions, got " + errors.size());
++        for (Throwable e : errors) { System.out.println("  " + e); e.printStackTrace(System.out); }
++        GraphT.check(rywMiss.get() == 0, "read-your-writes: " + rywMiss.get() + " misses of " + rywChecks.get());
++        GraphT.check(phantoms.get() == 0, "deleted ids returned after delete: " + phantoms.get());
++        GraphT.check(orderViol.get() == 0 && dupViol.get() == 0 && filterViol.get() == 0, "order/dup/filter violations " + orderViol + "/" + dupViol + "/" + filterViol);
++        GraphT.check(idx.size() == inserts.get() - deletes.get(), "size " + idx.size() + " == inserts - deletes " + (inserts.get() - deletes.get()));
++        GraphT.check(consolidations.size() >= 1 || seconds < 10, "at least one consolidation ran: " + consolidations.size());
++
++        verify(idx, gen, lastIds, "final (before extra consolidate)");
++        int rec = idx.consolidate();
++        System.out.println("  final consolidate recycled=" + rec + " tombstones=" + idx.tombstoneCount());
++        verify(idx, gen, lastIds, "after final consolidate");
++        GraphT.check(idx.size() == inserts.get() - deletes.get(), "size after final consolidate");
++
++        for (int ph = 0; ph < 2; ph++) {
++            int n = Math.min(latN[ph].get(), LAT_CAP); long[] s = GraphT.sorted(lat[ph], n);
++            System.out.printf("  reader latency %-14s n=%d p50=%d us p99=%d us p99.9=%d us max=%d us%n", ph == 0 ? "no-consolidate" : "consolidating", n,
++                    GraphT.pct(s, .5) / 1000, GraphT.pct(s, .99) / 1000, GraphT.pct(s, .999) / 1000, n == 0 ? 0 : s[n - 1] / 1000);
++        }
++        System.out.printf("RESULT checks=%d failures=%d%n", GraphT.checks, GraphT.failures);
++        if (GraphT.exitOnFailure) System.exit(GraphT.failures == 0 ? 0 : 1);
++    }
++
++    static void verify(GraphIndex idx, GraphT.Gen gen, long[][] lastIds, String label) {
++        int miss = 0, total = 0;
++        for (long[] ids : lastIds) for (long id : ids) {
++            if (id == 0 && ids[0] == 0 && false) continue;
++            if (deletedAt.containsKey(id)) continue;
++            total++;
++            Hit[] h = idx.search(gen.vec(id), 10, null, 200); boolean f = false; for (Hit x : h) if (x.id() == id) f = true;
++            if (!f) miss++;
++        }
++        GraphT.check(miss == 0, label + ": writers find their last inserts, missing " + miss + " of " + total);
++        int ph = 0, checked = 0;
++        for (var e : deletedAt.entrySet()) {
++            if (checked++ >= 3000) break;
++            for (Hit x : idx.search(gen.vec(e.getKey()), 10, null, 100)) if (x.id() == e.getKey()) ph++;
++        }
++        GraphT.check(ph == 0, label + ": deleted ids returned " + ph + " (checked " + Math.min(checked, 3000) + ")");
++    }
++}
+diff --git a/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java b/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
+index d9c9da55..2a50865a 100644
+--- a/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
++++ b/src/test/java/com/humemai/vec/GraphReadYourWritesExperiment.java
+@@ -224,6 +224,40 @@ static void addAndProbe(Run r, long id, boolean probe) {
+         if (mn <= MAX_LOGGED) System.out.println(sb);
+     }
+ 
++    /** diagnostics for a miss of the copy of the real program (no consolidation counters, only the phase flag of that program) */
++    static void reportMiss(GraphIndex idx, long id, float[] v, Hit[] h, long startNanos, int phase) {
++        try {
++            boolean retry = has(idx.search(v, K, null, EF), id);
++            boolean large = has(idx.search(v, K, null, EF * 10), id);
++            Peek peek = new Peek(idx);
++            StringBuilder sb = new StringBuilder();
++            sb.append(String.format("RYW REALMISS jdk=%s t=%.2fs thread=%s id=%d phaseConsolidating=%d", jdk(), (System.nanoTime() - startNanos) / 1e9,
++                    Thread.currentThread().getName(), id, phase));
++            Integer oi = peek.ordinalOf(id);
++            if (oi == null) { sb.append(" ord=none"); }
++            else {
++                int o = oi, hi = idx.ordinalsAllocated();
++                int fromLive = 0, fromDeleted = 0, fromOther = 0; StringBuilder srcs = new StringBuilder();
++                for (int u = 0; u < hi; u++) {
++                    if (u == o) continue;
++                    boolean in = false; for (int x : peek.list0(u)) if (x == o) { in = true; break; }
++                    if (!in) continue;
++                    int su = peek.state(u);
++                    if (su == GraphIndex.LIVE) fromLive++; else if (su == GraphIndex.DELETED) fromDeleted++; else fromOther++;
++                    if (srcs.length() < 120) srcs.append(' ').append(u).append(':').append(Peek.stateName(su));
++                }
++                int[] b = peek.bfs(o);
++                GraphIndex.Entry en = peek.entry();
++                sb.append(String.format(" ord=%d size=%d ordsAllocated=%d level=%d state=%s indegCounter=%d outdeg=%d inEdgesFromLive=%d fromDeleted=%d fromOther=%d bfsReached=%b bfsVisited=%d entry=%d entryLevel=%d inSources[%s]",
++                        o, idx.size(), hi, peek.level(o), Peek.stateName(peek.state(o)), peek.indegCounter(o), peek.list0(o).length, fromLive, fromDeleted, fromOther,
++                        b[0] == 1, b[1], en == null ? -1 : en.node(), en == null ? -1 : en.level(), srcs.toString().trim()));
++            }
++            sb.append(String.format(" retrySameEfFound=%b largeEfFound=%b top1=%s tenth=%s", retry, large,
++                    h.length == 0 ? "none" : h[0].id() + "@" + h[0].score(), h.length == 0 ? "none" : "" + h[h.length - 1].score()));
++            System.out.println(sb);
++        } catch (Throwable t) { System.out.println("RYW REALMISS diagnostics failed: " + t); }
++    }
++
+     static void churn(Run r, long base, int seq) {
+         if (seq % 5 == 0 && seq > 400) { // as GraphConcurrencyTest: delete an id older than the last 300
+             long victim = base + (seq - 300 - (seq / 5) % 50);
+diff --git a/src/test/java/com/humemai/vec/GraphReadYourWritesReal.java b/src/test/java/com/humemai/vec/GraphReadYourWritesReal.java
+new file mode 100644
+index 00000000..66b6c9a5
+--- /dev/null
++++ b/src/test/java/com/humemai/vec/GraphReadYourWritesReal.java
+@@ -0,0 +1,29 @@
++package com.humemai.vec;
++
++import java.nio.file.Files;
++import java.nio.file.Path;
++import org.junit.jupiter.api.Tag;
++import org.junit.jupiter.api.Test;
++
++/** Runs the copy of the real program once per JVM and prints the environment; never fails on a miss. */
++@Tag("experiment")
++class GraphReadYourWritesReal {
++    @Test
++    void sixtySeconds() throws Exception {
++        Checks.embedded();
++        String model = "?", flags = "";
++        try {
++            for (String line : Files.readAllLines(Path.of("/proc/cpuinfo"))) {
++                if (line.startsWith("model name") && model.equals("?")) model = line.substring(line.indexOf(':') + 1).trim();
++                if (line.startsWith("flags") && flags.isEmpty()) flags = line;
++            }
++        } catch (Exception e) { /* not Linux */ }
++        System.out.println("RYW ENV jdk=" + System.getProperty("java.version") + " cpu=" + model + " avx2=" + flags.contains(" avx2")
++                + " avx512f=" + flags.contains(" avx512f") + " cpus=" + Runtime.getRuntime().availableProcessors() + " vectorLanes=" + Kern.lanes()
++                + " scalarProp=" + System.getProperty("humemai.vec.scalar") + " javaToolOptions=" + System.getenv("JAVA_TOOL_OPTIONS"));
++        int c0 = GraphT.checks, f0 = GraphT.failures;
++        GraphConcurrencyRealCopy.main(new String[] {"60"});
++        System.out.println("RYW REAL RESULT checks=" + (GraphT.checks - c0) + " failures=" + (GraphT.failures - f0) + " rywMisses=" + GraphConcurrencyRealCopy.rywMiss.get()
++                + " rywChecks=" + GraphConcurrencyRealCopy.rywChecks.get());
++    }
++}

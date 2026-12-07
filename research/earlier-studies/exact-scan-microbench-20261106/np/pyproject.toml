@@ -1,0 +1,6 @@
+# REMOVE WHEN: the exact-scan-microbench-20261106 study is reported or dropped. Environment of the numpy arm (src/numpy_scan.py): exact pins; env.sh np_python syncs it (frozen, offline) into $BASE/np-venv and runs that venv's python directly, so the sidecar and taskset see the python process and not a uv wrapper (uv run --with builds a temporary environment and deletes it on exit).
+[project]
+name = "exact-scan-np"
+version = "0"
+requires-python = "==3.14.5"
+dependencies = ["numpy==2.5.4", "threadpoolctl==3.6.0"]

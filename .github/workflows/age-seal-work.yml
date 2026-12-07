@@ -1,0 +1,67 @@
+# The graph rows that the tier builds per row written, for a slow writer, on the library's own clock (AgeSealCheck work, src/bench/java/ai/humem/tiervec/AgeSealCheck.java;
+# docs/BENCHMARKS.md, "Graph rows built by the seal by age"; issue #297). Counts only: nothing in it reads a clock beyond the pause of the writer,
+# and the numbers it prints are counts of rows. Run it by hand with .github/scripts/age-seal-work.sh.
+#
+# On a pull request or a push to main that changes the library, the program, its bars, or this file: one tier gets 600 rows from a slow writer
+# (a pause longer than tailAgeMs after each row, then maintain()), and a tier gets the same rows with the seal by age off. The job fails when a
+# row is lost, when the seal by age did not run, or when the rows built per row written, over those of the control, are more than today's
+# (regression.maxRatio). The bar that a fix of #297 is to meet (target.maxRatio) is printed and does not fail the job until the fix sets
+# target.enforced in results/297/bars.properties. About 1 minute.
+name: Age seal work
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - src/main/**
+      - src/bench/java/ai/humem/tiervec/AgeSealCheck.java
+      - results/297/bars.properties
+      - .github/scripts/age-seal-work.sh
+      - .github/workflows/age-seal-work.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one (issue #205).
+concurrency:
+  group: age-seal-work-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  work:
+    name: age seal work (JDK 21)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: The rows built per row written, with and without the seal by age
+        run: .github/scripts/age-seal-work.sh
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Graph rows built per row written, slow writer"
+            echo
+            echo '```'
+            cat target/age-seal/work.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'status=NOT-MET$' target/age-seal/work.txt; then
+            echo "::notice title=Issue 297::the target bar is not met yet and is not enforced: $(grep 'CHECK ratio-target' target/age-seal/work.txt)"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: age-seal-work
+          path: target/age-seal/work.txt
+          if-no-files-found: warn

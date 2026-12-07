@@ -198,12 +198,14 @@ jobs:
           : > target/ef-sweep-table.md
           if [ "$SIZE" = 100k ]; then
             mkdir target/sweep-seeds
-            cp target/sweep-in/*/seed-*.txt target/sweep-seeds/
+            find target/sweep-in -name 'seed-*.txt' -exec cp {} target/sweep-seeds/ \;
             "${summary[@]}" target/sweep-seeds --expect "$SEEDS" | tee -a target/ef-sweep-table.md
           else
-            for dir in target/sweep-in/ef-sweep-*; do
-              { echo "### ${dir##*/ef-sweep-}"; echo; grep -h '^SWEEP ' "$dir"/seed-*.txt | sed 's/^/    /'; echo; "${summary[@]}" "$dir" --expect 1; echo; } | tee -a target/ef-sweep-table.md
-            done
+            # one artifact is unpacked into the folder itself, several into one folder each
+            while read -r dir; do
+              label="${dir##*/}"; label="${label#ef-sweep-}"
+              { echo "### $label"; echo; grep -h '^SWEEP ' "$dir"/seed-*.txt | sed 's/^/    /'; echo; "${summary[@]}" "$dir" --expect 1; echo; } | tee -a target/ef-sweep-table.md
+            done < <(find target/sweep-in -name 'seed-*.txt' -printf '%h\n' | sort -u)
           fi
           cat target/ef-sweep-table.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the table

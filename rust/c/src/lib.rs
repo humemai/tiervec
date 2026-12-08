@@ -689,13 +689,14 @@ pub unsafe extern "C" fn tv_tier_checkpoint(h: *mut TvTier, dir: *const c_char) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_tier_len(h: *const TvTier) -> usize {
     // SAFETY: a handle from this library
-    catch_unwind(|| {
+    // the tier holds the host's `dyn HostEnv`, which is not `RefUnwindSafe`; a getter only reads, so a panic leaves nothing half-done
+    catch_unwind(AssertUnwindSafe(|| {
         if h.is_null() {
             0
         } else {
             unsafe { (*h).0.len() }
         }
-    })
+    }))
     .unwrap_or(0)
 }
 
@@ -703,12 +704,13 @@ pub unsafe extern "C" fn tv_tier_len(h: *const TvTier) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_tier_segment_count(h: *const TvTier) -> usize {
     // SAFETY: a handle from this library
-    catch_unwind(|| {
+    // the tier holds the host's `dyn HostEnv`, which is not `RefUnwindSafe`; a getter only reads, so a panic leaves nothing half-done
+    catch_unwind(AssertUnwindSafe(|| {
         if h.is_null() {
             0
         } else {
             unsafe { (*h).0.segment_count() }
         }
-    })
+    }))
     .unwrap_or(0)
 }

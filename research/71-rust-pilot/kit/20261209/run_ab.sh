@@ -24,8 +24,11 @@ if ! flock -n 9; then
 fi
 : > "$PILOT_WORK/.kit.lock"; echo "$KIT $$" > "$PILOT_WORK/.kit.lock"
 # every attempt writes into its own folder $OUT/attempt-<UTC time> (made under the lock, never reused): a rerun (PLAN.md rule 6) keeps the first attempt
-RES="$HERE/$OUT/attempt-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$HERE/$OUT" && mkdir "$RES"
+mkdir -p "$HERE/$OUT"
+RES="$(mktemp -d "$HERE/$OUT/attempt-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"  # unique even for two starts in one second
+# the pinned GraalVM tarball must be there and match the sha256 of the release (graal-25.6.5.1), and the extracted folder must hold native-image
+[ -f "$GRAALVM_TARBALL" ] || { echo "the GraalVM tarball $GRAALVM_TARBALL is missing" >&2; exit 2; }
+[ "$(sha256sum "$GRAALVM_TARBALL" | cut -d' ' -f1)" = "$GRAALVM_SHA256" ] || { echo "the GraalVM tarball differs from the pinned sha256" >&2; exit 2; }
 [ -x "$GRAALVM_HOME/bin/native-image" ] || { echo "GRAALVM_HOME has no native-image: $GRAALVM_HOME" >&2; exit 2; }
 WORK="$PILOT_WORK/$OUT"
 if [ -e "$WORK" ]; then mv "$WORK" "$WORK.prev-$(date -u +%Y%m%dT%H%M%SZ)"; fi
@@ -37,7 +40,7 @@ git -C "$WORK/src" checkout --quiet --detach "$PILOT_COMMIT"
   echo "kit $KIT claim $OUT commit $PILOT_COMMIT"
   echo "lane ${HUMEM_HOST_LANE:-?} cpus ${HUMEM_HOST_CPUS:-?} allowed $(grep Cpus_allowed_list /proc/self/status | cut -f2)"
   echo "started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  [ -f "$GRAALVM_TARBALL" ] && echo "graalvm tarball sha256 $(sha256sum "$GRAALVM_TARBALL" | cut -d' ' -f1)"
+  echo "graalvm tarball sha256 $GRAALVM_SHA256 (checked)"
   [ "$OUT" != timed ] || sha256sum "$SIFT_DIR"/vectors.f32 "$SIFT_DIR"/queries.f32 "$SIFT_DIR"/truth.i32 "$DBPEDIA_DIR"/vectors.f32 "$DBPEDIA_DIR"/queries.f32 "$DBPEDIA_DIR"/truth.i32
 } > "$RES/kit-env.txt"
 CHAIN="$WORK/src/research/71-rust-pilot/harness/chain.sh"

@@ -101,6 +101,17 @@ jobs:
           for python in 3.11 3.14; do
             uv run --no-project --python "$python" --with "$wheel" --with pytest pytest rust/py/tests -q
           done
+      # Phase 7 (#418). The Node binding (napi-rs): built with the pinned @napi-rs/cli, tested with node:test, including directories that the Java build wrote.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Node binding
+        working-directory: rust/node
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run build
+          npm test
       # Phase 7 (#418). The C interface: the generated header is checked in (the test `header_is_current` ran above), and a C program compiled
       # against it with -Werror links the library and runs every family of functions, the error codes and a filter.
       - name: C interface

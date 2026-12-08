@@ -32,6 +32,17 @@ updates:
       cargo:
         patterns:
           - "*"
+  # The Node binding of the Rust build (rust/node/package.json): the pinned napi-rs command line tool.
+  - package-ecosystem: npm
+    directory: /rust/node
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      npm:
+        patterns:
+          - "*"
   # The pinned toolchain of the Rust build (rust/rust-toolchain.toml).
   - package-ecosystem: rust-toolchain
     directory: /rust

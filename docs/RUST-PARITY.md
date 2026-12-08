@@ -64,7 +64,7 @@ Count of 55 capabilities: 36 done, 7 partial, 12 missing. Conformance cases: 36,
 | Metrics | `metrics` | `metrics()`, `bindMetrics(MetricSink)`, `Stats` (26 fields), `segmentLayouts` | MetricSink.java, TieredIndex.java | missing | None |
 | Metrics | `heap-accounting` | Heap accounting (`bytesHeld`, `HeapShare`) | HeapShare.java, TieredIndex.java | missing | None |
 
-Not counted: bindings for other languages, which the Java build does not have either. They sit on top of the Rust core ([design](RUST-WRITE-PATH-DESIGN.md#bindings-and-layout)). Built: the C interface, `rust/c` (`tiervec-c`, [README](../rust/README.md#the-c-interface)). The Python binding, `rust/py` ([README](../rust/README.md#the-python-binding)). Not built yet: Node.
+Not counted: bindings for other languages, which the Java build does not have either. They sit on top of the Rust core ([design](RUST-WRITE-PATH-DESIGN.md#bindings-and-layout)). Built: the C interface, `rust/c` (`tiervec-c`, [README](../rust/README.md#the-c-interface)). The Python binding, `rust/py` ([README](../rust/README.md#the-python-binding)). The Node binding, `rust/node` ([README](../rust/README.md#the-node-binding)).
 
 ## Conformance cases
 

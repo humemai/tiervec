@@ -1,0 +1,21 @@
+[package]
+name = "tiervec-node"
+version = "0.0.0"
+description = "The Node.js binding of the tiervec Rust build (napi-rs)"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/humemai/tiervec"
+# Nothing is published until the owner says so (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout").
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tiervec = { path = ".." }
+napi = { version = "3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "3.8.0"
+
+[build-dependencies]
+napi-build = "2.7.0"

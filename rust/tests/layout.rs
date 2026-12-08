@@ -134,7 +134,17 @@ fn a_segment_changes_its_layout_without_a_graph_build_and_keeps_its_hidden_rows(
     assert_eq!(reopened.bytes_held(), held_back, "no codes are held");
     assert_eq!(reopened.len(), 3 * 800 - 2);
     assert_eq!(top(&reopened, 20_500)[0], 20_500);
+    // a checkpoint of that tier into a new directory writes segments whose files are as long as their manifest says
+    let elsewhere = temp("relayout-elsewhere");
+    reopened.checkpoint(&elsewhere).unwrap(); // the tier moves to the new directory
+    let held = reopened.len();
     reopened.close();
+    let again =
+        TieredIndex::open_with(&elsewhere, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(again.len(), held);
+    assert_eq!(top(&again, 20_500)[0], 20_500);
+    again.close();
+    let _ = std::fs::remove_dir_all(&elsewhere);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

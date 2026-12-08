@@ -210,7 +210,10 @@ class AutoLayoutTest {
         for (long id : deleted) again.delete(id);
         again.checkpoint(dir);
         again.close();
-        assertHolds(track(TieredIndex.open(dir, auto(), rich)), ROWS, deleted);
+        TieredIndex last = track(TieredIndex.open(dir, auto(), rich));
+        assertHolds(last, ROWS, deleted);
+        // graph.sq8 is false: the heap segments that came back from the compact layout wrote their own files, so no codes are read on the reopen (#461)
+        assertLayout(last, 3, 0, 0);
     }
 
     @ParameterizedTest

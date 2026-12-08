@@ -264,8 +264,17 @@ impl TieredIndex {
             });
         }
         let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
-        let Generation { manifest: m, parts } =
-            index::read_generation(dir, order, cfg.vector_storage == VectorStorage::Mapped)?;
+        let Generation {
+            manifest: m,
+            mut parts,
+        } = index::read_generation(dir, order, cfg.vector_storage == VectorStorage::Mapped)?;
+        if Self::automatic(&cfg) && !cfg.graph.sq8 {
+            // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they are
+            // dropped, as the open of Java does (`g.as(g.vectors, compact || gp.sq8())`), and a later relayout makes them again
+            for p in &mut parts {
+                p.segment.sq8 = None;
+            }
+        }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction

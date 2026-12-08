@@ -126,9 +126,12 @@ fn a_segment_changes_its_layout_without_a_graph_build_and_keeps_its_hidden_rows(
     assert_eq!(top(&t, 3)[0], 3);
     assert!(!top(&t, 5).contains(&5));
     t.checkpoint(&dir).unwrap();
+    let held_back = t.bytes_held();
     t.close();
     let reopened =
         TieredIndex::open_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    // graph.sq8 is false: the files of the segments that came back from the compact layout still hold codes, and the open drops them (#461)
+    assert_eq!(reopened.bytes_held(), held_back, "no codes are held");
     assert_eq!(reopened.len(), 3 * 800 - 2);
     assert_eq!(top(&reopened, 20_500)[0], 20_500);
     reopened.close();

@@ -55,6 +55,18 @@ The 1-bit codes of `BINARY` lose more of the order between neighbours when the v
 
 The default `rerankFactor` is 10. `BINARY` suits embeddings of 768 or more dimensions. On 128 dimensions, 100,000 rows need a `rerankFactor` of about 500 for recall 0.98, and at 1,000,000 rows no `rerankFactor` up to 1,000 reached 0.95 (0.9491 at 1,000). The fp32 vectors stay for the rerank, so the codes add 16 to 236 bytes per row. Not measured: rows that drift after the calibration, and the DBpedia sets at 1,000,000 rows.
 
+#### SQ8 codes on the sealed graph: recall and memory
+
+`graph.sq8` walks the graph on int8 codes and rescores its `ef` candidates in fp32. The recall and memory screen of [#72](https://github.com/humemai/tiervec/issues/72) (`quant-recall.yml`, `gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3`; one sealed graph of 100,000 rows, `M` 16, `efConstruction` 200, seeds 1 to 3, 1,000 queries, `k` 10; nothing timed) found the median recall@10 of the `sq8` graph within 0.0007 of the fp32 graph at every beam width from 20 to 400, seed, and data set. With heap vectors the codes add to the fp32 vectors instead of replacing them, so the graph holds more:
+
+| Data | Dimensions | Sealed graph `bytesHeld` per row, fp32 / sq8 | Heap per row, fp32 / sq8 | sq8 over fp32 (heap) |
+|---|---:|---|---|---:|
+| sift128 | 128 | 632 / 772 | 734 / 910 | 1.239 |
+| dbpedia768 | 768 | 3,208 / 3,988 | 3,357 / 4,200 | 1.251 |
+| dbpedia1536 | 1536 | 6,280 / 7,828 | 6,530 / 8,119 | 1.243 |
+
+Turn `graph.sq8` on for the memory saving only together with `vectorStorage` `MAPPED` (or `AUTO`, which chooses it when the rows do not fit the memory budget), where the fp32 vectors leave the heap. With heap vectors, `sq8` costs memory. Not measured here: speed, 1,000,000 rows, the native image, and the Vector API against the scalar path.
+
 ### Graph index
 
 A multi-layer HNSW graph, with the alpha robust prune of DiskANN (Vamana) as a parameter (`alpha = 1` is the HNSW neighbor heuristic). Nodes live in fixed-size chunks and never move. Neighbor lists are copy-on-write arrays published with release and acquire `VarHandle` stores, so readers take no lock and always see a complete list. Writers take a striped monitor of the owning node, one at a time. With `alpha` above 1 the neighbor selection runs in two passes, as `occlude_list` of [DiskANN's code](https://github.com/microsoft/DiskANN/blob/cpp_main/src/index.cpp) does: the first keeps what the rule keeps at `alpha` 1, and only the room that is left goes to candidates that pass at the configured `alpha` ([why](SCREEN-IDEAS.md#why-alpha-12-failed), [results](SCREEN-IDEAS.md#s4-results)).

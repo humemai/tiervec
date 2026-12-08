@@ -97,7 +97,7 @@ fn sq8_of(s: &str) -> PyResult<Sq8Kernel> {
 }
 
 /// a vector from a buffer of float32, or from a sequence of floats
-fn vector(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+fn to_f32(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
     if let Ok(buf) = PyBuffer::<f32>::get(obj) {
         return buf.to_vec(obj.py());
     }
@@ -149,6 +149,44 @@ impl IdFilter for PyFilter {
     }
 }
 
+thread_local! {
+    /// The indexes (by address) whose filter callback runs on this thread. A call into the same index from there would wait for a lock that the
+    /// search holds, so it is refused.
+    static IN_FILTER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks an index as inside a filter callback on this thread until it is dropped.
+struct FilterScope(usize);
+
+impl FilterScope {
+    fn enter(addr: usize) -> FilterScope {
+        IN_FILTER.with(|v| v.borrow_mut().push(addr));
+        FilterScope(addr)
+    }
+}
+
+impl Drop for FilterScope {
+    fn drop(&mut self) {
+        IN_FILTER.with(|v| {
+            let mut v = v.borrow_mut();
+            if let Some(i) = v.iter().rposition(|a| *a == self.0) {
+                v.remove(i);
+            }
+        });
+    }
+}
+
+/// Raises a `TiervecError` when this thread is inside a filter callback of the index at `addr`.
+fn not_in_filter<T>(addr: *const T) -> PyResult<()> {
+    let a = addr as usize;
+    if IN_FILTER.with(|v| v.borrow().contains(&a)) {
+        return Err(TiervecError::new_err(
+            "an index cannot be used from inside its own filter callback",
+        ));
+    }
+    Ok(())
+}
+
 type Hits = Vec<(i64, f32)>;
 
 fn pairs(hits: Vec<tiervec::Hit>) -> Hits {
@@ -194,14 +232,16 @@ impl FlatIndex_ {
     }
 
     /// Adds a vector; the second add of an id replaces its vector.
-    fn add(&self, py: Python<'_>, id: i64, vector_: &Bound<'_, PyAny>) -> PyResult<()> {
-        let v = vector(vector_)?;
+    fn add(&self, py: Python<'_>, id: i64, vector: &Bound<'_, PyAny>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        let v = to_f32(vector)?;
         py.detach(|| self.0.add(id, &v)).map_err(err)
     }
 
     /// Takes an id out; True when it was live.
-    fn delete(&self, py: Python<'_>, id: i64) -> bool {
-        py.detach(|| self.0.delete(id))
+    fn delete(&self, py: Python<'_>, id: i64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.delete(id)))
     }
 
     /// The top `k`, best first, as `(id, score)`. `filter` is a callable `id -> bool`.
@@ -213,10 +253,12 @@ impl FlatIndex_ {
         k: usize,
         filter: Option<Py<PyAny>>,
     ) -> PyResult<Hits> {
-        let q = vector(query)?;
+        not_in_filter(&self.0)?;
+        let q = to_f32(query)?;
         let pf = filter.map(PyFilter::new);
         let hits = py
             .detach(|| {
+                let _scope = FilterScope::enter(&self.0 as *const _ as usize);
                 self.0
                     .search(&q, k, pf.as_ref().map(|f| f as &dyn IdFilter))
             })
@@ -228,12 +270,15 @@ impl FlatIndex_ {
     }
 
     /// Repacks the live vectors.
-    fn compact(&self, py: Python<'_>) {
+    fn compact(&self, py: Python<'_>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.compact());
+        Ok(())
     }
 
     /// Writes the index in the file format of `FlatIndex.serialize` of the Java build.
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         py.detach(|| {
             let file = std::fs::File::create(&path).map_err(|source| Error::Io {
                 path: path.clone(),
@@ -258,8 +303,9 @@ impl FlatIndex_ {
         .map_err(err)
     }
 
-    fn __len__(&self) -> usize {
-        self.0.size()
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.size()))
     }
 }
 
@@ -310,17 +356,20 @@ impl IvfIndex_ {
 
     /// The number of lists (0 until the index is trained).
     #[getter]
-    fn nlist(&self) -> usize {
-        self.0.nlist()
+    fn nlist(&self, py: Python<'_>) -> PyResult<usize> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.nlist()))
     }
 
-    fn add(&self, py: Python<'_>, id: i64, vector_: &Bound<'_, PyAny>) -> PyResult<()> {
-        let v = vector(vector_)?;
+    fn add(&self, py: Python<'_>, id: i64, vector: &Bound<'_, PyAny>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        let v = to_f32(vector)?;
         py.detach(|| self.0.add(id, &v)).map_err(err)
     }
 
-    fn delete(&self, py: Python<'_>, id: i64) -> bool {
-        py.detach(|| self.0.delete(id))
+    fn delete(&self, py: Python<'_>, id: i64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.delete(id)))
     }
 
     /// The top `k`, best first; `nprobe` 0 is the configured default.
@@ -333,10 +382,12 @@ impl IvfIndex_ {
         filter: Option<Py<PyAny>>,
         nprobe: usize,
     ) -> PyResult<Hits> {
-        let q = vector(query)?;
+        not_in_filter(&self.0)?;
+        let q = to_f32(query)?;
         let pf = filter.map(PyFilter::new);
         let hits = py
             .detach(|| {
+                let _scope = FilterScope::enter(&self.0 as *const _ as usize);
                 self.0
                     .search(&q, k, pf.as_ref().map(|f| f as &dyn IdFilter), nprobe)
             })
@@ -348,16 +399,21 @@ impl IvfIndex_ {
     }
 
     /// Runs k-means again on the current vectors and publishes new lists.
-    fn retrain(&self, py: Python<'_>) {
+    fn retrain(&self, py: Python<'_>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.retrain());
+        Ok(())
     }
 
-    fn compact(&self, py: Python<'_>) {
+    fn compact(&self, py: Python<'_>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.compact());
+        Ok(())
     }
 
-    fn __len__(&self) -> usize {
-        self.0.size()
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.size()))
     }
 }
 
@@ -405,16 +461,19 @@ impl TieredIndex_ {
     }
 
     #[getter]
-    fn segment_count(&self) -> usize {
-        self.0.segment_count()
+    fn segment_count(&self, py: Python<'_>) -> PyResult<usize> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.segment_count()))
     }
 
-    fn add(&self, py: Python<'_>, id: i64, vector_: &Bound<'_, PyAny>) -> PyResult<()> {
-        let v = vector(vector_)?;
+    fn add(&self, py: Python<'_>, id: i64, vector: &Bound<'_, PyAny>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        let v = to_f32(vector)?;
         py.detach(|| self.0.add(id, &v)).map_err(err)
     }
 
     fn delete(&self, py: Python<'_>, id: i64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.delete(id)).map_err(err)
     }
 
@@ -428,10 +487,12 @@ impl TieredIndex_ {
         ef: usize,
         filter: Option<Py<PyAny>>,
     ) -> PyResult<Hits> {
-        let q = vector(query)?;
+        not_in_filter(&self.0)?;
+        let q = to_f32(query)?;
         let pf = filter.map(PyFilter::new);
         let hits = py
             .detach(|| {
+                let _scope = FilterScope::enter(&self.0 as *const _ as usize);
                 let mut params = if ef == 0 {
                     self.0.default_params(k)
                 } else {
@@ -451,26 +512,32 @@ impl TieredIndex_ {
 
     /// Seals the active tail into a graph segment now; True when there was a tail to seal.
     fn seal_now(&self, py: Python<'_>) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.seal_now()).map_err(err)
     }
 
     /// Merges segments now; True when a merge ran.
     fn merge_now(&self, py: Python<'_>) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.merge_now()).map_err(err)
     }
 
     /// Writes a generation to `path` that the Java build can open.
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         py.detach(|| self.0.checkpoint(path)).map_err(err)
     }
 
     /// Closes the tier and releases the lock of its directory; later calls raise `ClosedError`.
-    fn close(&self) {
+    fn close(&self) -> PyResult<()> {
+        not_in_filter(&self.0)?;
         self.0.close();
+        Ok(())
     }
 
-    fn __len__(&self) -> usize {
-        self.0.len()
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        not_in_filter(&self.0)?;
+        Ok(py.detach(|| self.0.len()))
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {

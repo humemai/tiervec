@@ -4,6 +4,8 @@ import array
 import math
 import shutil
 import struct
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -167,3 +169,77 @@ def test_the_golden_directories_of_java(tmp_path, name):
 
 def test_version():
     assert tiervec.__version__
+
+
+def run_with_timeout(fn, seconds=20):
+    """Runs fn on a daemon thread; a hang fails the test instead of blocking the run."""
+    box = {}
+
+    def target():
+        try:
+            box["result"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            box["error"] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    assert not t.is_alive(), "deadlock: the call did not return"
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+def make_indexes():
+    flat = FlatIndex(2)
+    ivf = IvfIndex(2, train_at=1000000)
+    tier = TieredIndex.create(2)
+    for idx in (flat, ivf, tier):
+        idx.add(1, [0.0, 1.0])
+        idx.add(2, [1.0, 0.0])
+    return flat, ivf, tier
+
+
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_a_filter_that_calls_its_own_index_raises_instead_of_hanging(which):
+    idx = make_indexes()[which]
+
+    def search_with(call):
+        def f(ident):
+            call(ident)
+            return True
+
+        return lambda: idx.search([0.0, 0.0], 1, filter=f)
+
+    for call in (idx.delete, lambda i: idx.add(9, [0.0, 0.0]), lambda i: len(idx), lambda i: idx.search([0.0, 0.0], 1)):
+        with pytest.raises(TiervecError, match="own filter callback"):
+            run_with_timeout(search_with(call))
+    # the index is usable afterwards, and another index may be used from the filter
+    assert len(idx) == 2
+    other = FlatIndex(2)
+    assert run_with_timeout(lambda: idx.search([0.0, 0.0], 1, filter=lambda i: other.add(i, [0.0, 0.0]) is None))
+
+
+def test_len_does_not_deadlock_with_a_filtered_search_and_a_writer():
+    flat = FlatIndex(2)
+    for i in range(50):
+        flat.add(i, [float(i), 0.0])
+    started = threading.Event()
+
+    def slow(ident):
+        started.set()
+        time.sleep(0.01)
+        return True
+
+    searcher = threading.Thread(target=lambda: flat.search([0.0, 0.0], 5, filter=slow), daemon=True)
+    searcher.start()
+    assert started.wait(10)
+    writer = threading.Thread(target=lambda: flat.add(1000, [0.0, 0.0]), daemon=True)
+    writer.start()
+    time.sleep(0.05)
+    n = run_with_timeout(lambda: len(flat))
+    assert n >= 50
+    for t in (searcher, writer):
+        t.join(20)
+        assert not t.is_alive()
+    assert len(flat) == 51

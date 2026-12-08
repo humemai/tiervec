@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from os import PathLike
 from typing import Self
 
@@ -51,9 +51,9 @@ class IvfIndex:
 
 class TieredIndex:
     @staticmethod
-    def create(dim: int, metric: str = "l2", config: Mapping[str, str] | None = None) -> TieredIndex: ...
+    def create(dim: int, metric: str = "l2", config: dict[str, str] | None = None) -> TieredIndex: ...
     @staticmethod
-    def open(path: str | PathLike[str], config: Mapping[str, str] | None = None) -> TieredIndex: ...
+    def open(path: str | PathLike[str], config: dict[str, str] | None = None) -> TieredIndex: ...
     dim: int
     segment_count: int
     def add(self, id: int, vector: Vector) -> None: ...

@@ -94,6 +94,9 @@ pub(super) struct Maint {
     /// newest is the one that counts)
     #[cfg(not(any(loom, shuttle)))]
     worker_token: AtomicU64,
+    /// test hook: a worker that ends has reached the lock of the registration
+    #[cfg(all(test, not(any(loom, shuttle))))]
+    pub(super) at_registration_lock: AtomicBool,
     /// wakes the standalone worker, when there is one
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     fails: [AtomicU32; 3],
@@ -139,6 +142,8 @@ impl Maint {
             worker_alive: AtomicBool::new(false),
             #[cfg(not(any(loom, shuttle)))]
             worker_token: AtomicU64::new(0),
+            #[cfg(all(test, not(any(loom, shuttle))))]
+            at_registration_lock: AtomicBool::new(false),
             waker: SyncMutex::new(None),
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
@@ -164,6 +169,8 @@ impl Maint {
     /// the thread of worker `token` ended by itself: a newer worker is not touched
     #[cfg(not(any(loom, shuttle)))]
     pub(super) fn worker_ended(&self, token: u64) {
+        #[cfg(test)]
+        self.at_registration_lock.store(true, Ordering::Release); // a test waits for this before it lets the registration go
         // under the lock that registration holds, so that a worker that registers between the check and the store is not marked dead
         let _registration = lock(&self.waker);
         if self.worker_token.load(Ordering::Acquire) == token {
@@ -333,7 +340,7 @@ impl TieredIndex {
         }
         let n = v.tail.rows();
         let cfg = self.cfg_now();
-        let age_ns = cfg.tail_age_ms.max(0) as u64 * 1_000_000;
+        let age = Duration::from_millis(cfg.tail_age_ms.max(0) as u64);
         if n == 0 || v.live < cfg.small_limit as usize {
             return false;
         }
@@ -341,9 +348,11 @@ impl TieredIndex {
             return true;
         }
         let first = self.maint.tail_first.load(Ordering::Acquire);
-        age_ns > 0
+        !age.is_zero()
             && first != u64::MAX
-            && (self.maint.base.elapsed().as_nanos() as u64).saturating_sub(first) > age_ns
+            && Duration::from_nanos(
+                (self.maint.base.elapsed().as_nanos() as u64).saturating_sub(first),
+            ) > age
     }
 
     /// whether a failed seal left a frozen tail
@@ -387,18 +396,20 @@ impl TieredIndex {
 
     /// asks the host's timer, once per tail, to look again when the active tail is older than `tail_age_ms`
     fn ask_for_age_seal(&self) {
-        let age = self.cfg_now().tail_age_ms.max(0) as u64;
+        let age = Duration::from_millis(self.cfg_now().tail_age_ms.max(0) as u64);
         let first = self.maint.tail_first.load(Ordering::Acquire);
-        if age == 0
+        if age.is_zero()
             || self.maint.me.get().is_none() // not shared yet: the timer cannot be asked, so the tail is not marked as asked for
             || first == u64::MAX
             || self.maint.age_asked.swap(first, Ordering::AcqRel) == first
         {
             return;
         }
-        let waited = (self.maint.base.elapsed().as_nanos() as u64).saturating_sub(first);
-        let left = (age * 1_000_000).saturating_sub(waited);
-        self.ask_timer(Duration::from_nanos(left + 1_000_000)); // a tail that is old already is due now
+        let waited = Duration::from_nanos(
+            (self.maint.base.elapsed().as_nanos() as u64).saturating_sub(first),
+        );
+        let left = age.saturating_sub(waited);
+        self.ask_timer(left.saturating_add(Duration::from_millis(1))); // a tail that is old already is due now
     }
 
     fn submit(&self) {
@@ -417,10 +428,11 @@ impl TieredIndex {
         match self.env.try_spawn(task) {
             Ok(()) => self.maint.rejected.store(false, Ordering::Release),
             Err(_refused) => {
-                self.maint.queued.store(false, Ordering::Release);
+                // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores `rejected = false` last
                 self.maint.rejected.store(true, Ordering::Release);
                 self.executor_refused();
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
+                self.maint.queued.store(false, Ordering::Release);
             }
         }
     }
@@ -617,6 +629,12 @@ impl TieredIndex {
         {
             wake();
         }
+    }
+
+    /// `after_write` for a call that must not wait for maintenance (`apply`): a task that the host runs on this thread starts no step
+    pub(super) fn after_write_off_the_commit_path(&self) {
+        let _limit = InlineLimit::set(Instant::now(), false);
+        self.after_write(false);
     }
 
     /// the work of a seal, counted at its swap
@@ -962,7 +980,9 @@ mod tests {
             let t = t.clone();
             std::thread::spawn(move || t.maint.worker_ended(first))
         };
-        std::thread::sleep(Duration::from_millis(100));
+        while !t.maint.at_registration_lock.load(Ordering::Acquire) {
+            std::thread::yield_now(); // A is at the lock: it cannot go on while B registers
+        }
         assert!(
             !ender.is_finished(),
             "the end of A checks the token only under the registration lock"
@@ -1086,5 +1106,127 @@ mod tests {
             env.queued.lock().unwrap().is_empty(),
             "an empty tier submits no build"
         );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn apply_does_not_wait_for_the_maintenance_of_an_inline_host() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.max_segments = 1;
+        cfg.merge_rate_per_sec = 1; // a merge of 8 rows takes about 8 s
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for round in 0..2 {
+            for id in 0..4 {
+                t.add(round * 10 + id, &[id as f32, 1.0]).unwrap();
+            }
+            t.seal_now().unwrap();
+        }
+        assert_eq!(t.segment_count(), 2, "a merge is due");
+        env.queued.lock().unwrap().clear();
+        t.maint.queued.store(false, Ordering::Release);
+        env.inline.store(true, Ordering::Release);
+        let started = Instant::now();
+        t.apply(&crate::Batch::new(
+            vec![crate::IdVector {
+                id: 100,
+                v: vec![1.0, 1.0],
+            }],
+            vec![],
+        ))
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "apply returned after the commit: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            t.segment_count(),
+            2,
+            "the merge did not run on the commit path"
+        );
+        assert_eq!(t.len(), 9);
+    }
+
+    #[test]
+    fn the_largest_tail_age_does_not_overflow() {
+        let mut cfg = quick();
+        cfg.tail_age_ms = i64::MAX;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, Switch::new())
+            .unwrap()
+            .shared();
+        t.add(1, &[1.0, 1.0]).unwrap();
+        assert!(!t.seal_due(), "about 292 million years");
+        t.maintain();
+        let standalone = TieredIndex::create_with(
+            2,
+            Metric::L2,
+            {
+                let mut c = quick();
+                c.tail_age_ms = i64::MAX;
+                c
+            },
+            SumOrder::Scalar,
+        )
+        .unwrap();
+        standalone.add(1, &[1.0, 1.0]).unwrap();
+        assert!(!standalone.seal_due());
+    }
+
+    #[test]
+    fn a_refused_task_is_recorded_before_the_next_submission_can_start() {
+        struct Refuses(crate::sync::AtomicBool);
+        impl crate::HostEnv for Refuses {
+            fn spawn(&self, _: crate::Task) {}
+            fn try_spawn(&self, task: crate::Task) -> Result<(), crate::Task> {
+                if self.0.load(Ordering::Acquire) {
+                    Err(task)
+                } else {
+                    Ok(())
+                }
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                Some(crate::Permit::granted())
+            }
+        }
+        let env = Arc::new(Refuses(true.into()));
+        let t = TieredIndex::create_in_with(2, Metric::L2, quick(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        t.add(1, &[1.0, 1.0]).unwrap();
+        t.seal_now().unwrap();
+        t.maint.queued.store(false, Ordering::Release);
+        t.submit();
+        assert!(t.maint.rejected.load(Ordering::Acquire));
+        assert!(
+            !t.maint.queued.load(Ordering::Acquire),
+            "the place is free for the next try"
+        );
+        assert_eq!(t.health(), Health::Failed);
+        env.0.store(false, Ordering::Release);
+        t.submit();
+        assert!(
+            !t.maint.rejected.load(Ordering::Acquire),
+            "an accepted task clears it"
+        );
+        assert_eq!(t.health(), Health::Ok);
+    }
+
+    #[test]
+    fn a_worker_thread_that_cannot_start_leaves_no_registration() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let failed = t.spawn_worker_with(Duration::from_millis(50), |_, _task| {
+            Err(std::io::Error::other("no thread"))
+        });
+        assert!(failed.is_err());
+        assert!(!t.worker_alive(), "no worker is claimed");
     }
 }

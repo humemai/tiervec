@@ -836,7 +836,9 @@ impl TieredIndex {
             .fetch_add(batch.adds.len() as u64, Ordering::AcqRel);
         self.publish(&w); // one write after every change of the batch: from here on a search sees all of it
         drop(w);
-        self.after_write(false);
+        // a commit does not wait for maintenance (docs/PROVIDER-CONTRACT.md): a host that runs its tasks inline gets its work from `maintain`, its
+        // timer and the other writes
+        self.after_write_off_the_commit_path();
         Ok(())
     }
 

@@ -38,6 +38,18 @@ pub struct MergeWorker {
 impl TieredIndex {
     /// Starts the thread that merges when a merge is due (see the module `worker`). The tier is not kept alive by it.
     pub fn spawn_merge_worker(self: &Arc<Self>, period: Duration) -> MergeWorker {
+        self.spawn_worker_with(period, |name, task| {
+            thread::Builder::new().name(name.into()).spawn(task)
+        })
+        .expect("a thread for the merge worker")
+    }
+
+    /// `spawn_merge_worker` with the way to start the thread given: the registration is undone when it cannot be started
+    pub(super) fn spawn_worker_with(
+        self: &Arc<Self>,
+        period: Duration,
+        start: impl FnOnce(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> std::io::Result<MergeWorker> {
         let shared = Arc::new(Shared {
             state: Mutex::new((false, false)),
             signal: Condvar::new(),
@@ -52,20 +64,21 @@ impl TieredIndex {
             *waker = Some(Box::new(move || wake(&waking)));
             self.maint.worker_begin()
         };
-        let alive = Arc::downgrade(self);
-        let handle = thread::Builder::new()
-            .name("tiervec-merge".into())
-            .spawn(move || {
-                let _guard = Alive(alive.clone(), token);
+        // the guard exists before the thread: a thread that cannot be started drops it with the task, and the tier does not claim a worker
+        let guard = Alive(Arc::downgrade(self), token);
+        let handle = start(
+            "tiervec-merge",
+            Box::new(move || {
+                let _guard = guard;
                 run(tier, mine, period)
-            })
-            .expect("a thread for the merge worker");
-        MergeWorker {
+            }),
+        )?;
+        Ok(MergeWorker {
             tier: Arc::downgrade(self),
             token,
             shared,
             handle: Some(handle),
-        }
+        })
     }
 }
 

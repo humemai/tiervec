@@ -19,6 +19,9 @@ pub enum Error {
     Locked(PathBuf),
     /// The tier is closed (`ClosedException` of Java).
     Closed,
+    /// The files belong to another index definition than the one asked for (`MismatchException` of Java): another dimension, metric, `M` or
+    /// `efConstruction`.
+    Mismatch(String),
 }
 
 impl Error {
@@ -46,6 +49,7 @@ impl fmt::Display for Error {
             Error::NoManifest(dir) => write!(f, "no manifest in the directory {}", dir.display()),
             Error::Argument(message) => write!(f, "{message}"),
             Error::Closed => write!(f, "the index is closed"),
+            Error::Mismatch(message) => write!(f, "{message}"),
             Error::Locked(dir) => write!(
                 f,
                 "the index directory {} is in use: its LOCK file is locked",

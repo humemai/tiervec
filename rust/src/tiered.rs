@@ -8,17 +8,24 @@
 //! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
 //! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
 //!
+//! `checkpoint` writes the tier to a directory as a generation (docs/SEGMENT-FORMAT.md, "Publish"), `open` reads one back, with its tail, and a
+//! tier that has a directory holds its lock until it is closed or dropped (see `persist.rs`).
+//!
 //! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
-//! `pending_tail` and calls `seal_now`), back pressure, checkpoint, merge.
+//! `pending_tail` and calls `seal_now`), back pressure, merge.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::build::GraphBuilder;
 use crate::config::{Config, Quant, VectorStorage};
 use crate::error::Error;
+use crate::fs::StdFs;
 use crate::graph::{Hit, Scratch, SearchParams};
-use crate::index::SealedIndex;
+use crate::index::{self, Generation, Part};
 use crate::kernel::{Kernel, SumOrder};
+use crate::lock::DirectoryLock;
+use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicBool, Cell, Mutex, Ordering, lock};
 use crate::tail::TailWriter;
@@ -46,6 +53,56 @@ impl Batch {
     }
 }
 
+/// What `start` takes over: the sealed parts and the tail of a generation that was read, and the directory that holds them.
+#[derive(Default)]
+struct Start {
+    parts: Vec<SealedPart>,
+    tail: TailRows,
+    live: usize,
+    counter: u64,
+    epoch: i64,
+    persist: Option<persist::Persist>,
+}
+
+/// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
+/// marked in the tombstone file, and inside an epoch no id is above the high-water id. A tail that says otherwise was not written by a tier and
+/// is refused (`checkTail` of Java).
+fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error> {
+    let mut seen = HashSet::with_capacity(tail.len());
+    for (r, &id) in tail.ids.iter().enumerate() {
+        if !seen.insert(id) {
+            return Err(Error::corrupt(
+                "TAIL",
+                format!("the tail holds id {id} twice"),
+            ));
+        }
+        if m.epoch != NONE && id > m.hwm {
+            return Err(Error::corrupt(
+                "TAIL",
+                format!("the tail holds id {id} above the high-water id {}", m.hwm),
+            ));
+        }
+        for p in parts {
+            let Some(row) = p.segment.row_of(id) else {
+                continue;
+            };
+            let hidden = p.hidden[row >> 6] >> (row & 63) & 1 != 0;
+            let ver = p.segment.versions.as_ref().map_or(0, |v| v[row]);
+            if !hidden || ver >= tail.vers[r] {
+                return Err(Error::corrupt(
+                    "TAIL",
+                    format!(
+                        "a segment holds a visible or a newer copy of id {id}, which the tail holds"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+mod persist;
+
 /// a row of a tail that a seal reads: id, version, vector in stored form
 type Row = (i64, u64, Vec<f32>);
 type Rows = Vec<Row>;
@@ -61,6 +118,10 @@ struct Writer {
     late: Vec<(i64, u64)>,
     live: usize,
     cfg: Config,
+    /// the epoch of the host that a manifest holds (`Manifest.NONE` for a tier that never had one); kept as read, written as it was
+    epoch: i64,
+    /// the directory of the tier: its lock and the generation that it last wrote or read (see `persist.rs`)
+    persist: Option<persist::Persist>,
 }
 
 impl Writer {
@@ -144,11 +205,26 @@ impl TieredIndex {
         if dim == 0 {
             return Err(Error::Argument("the dimension must be at least 1".into()));
         }
-        TieredIndex::start(dim, metric, cfg, order, Vec::new(), 0, 0)
+        TieredIndex::start(
+            dim,
+            metric,
+            cfg,
+            order,
+            Start {
+                epoch: NONE,
+                ..Start::default()
+            },
+        )
     }
 
-    /// Opens the newest valid generation of a directory, and goes on from it in memory: the writes are not saved (there is no `checkpoint` yet).
-    /// The settings of the tail are the ones of `cfg`. A directory whose generation has a tail is refused, as by `SealedIndex::open`.
+    /// Opens the newest valid generation of a directory (`TieredIndex.open`): it takes the lock of the directory first and keeps it until the
+    /// tier is closed or dropped, so a second `open` or `checkpoint` of the directory, in this process or another, fails with
+    /// [`Error::Locked`] and changes nothing. It reads every segment with every section checksummed, the tombstone file and the tail file,
+    /// deletes the files that the manifest does not name (the leftovers of a crashed publish), and goes on from the version counter, the
+    /// hidden rows and the rows of the tail of the generation. A damaged generation is skipped for the next older one only when its manifest
+    /// is damaged; a damaged segment or tail is [`Error::Corrupt`], a newer format [`Error::Unsupported`], another index definition
+    /// [`Error::Mismatch`], a directory without a manifest [`Error::NoManifest`]. The dimension and the metric come from the manifest; the
+    /// settings of the tail are the ones of `cfg`.
     pub fn open(dir: impl AsRef<Path>, cfg: Config) -> Result<TieredIndex, Error> {
         TieredIndex::open_with(dir, cfg, SumOrder::jvm_default())
     }
@@ -159,17 +235,65 @@ impl TieredIndex {
         cfg: Config,
         order: SumOrder,
     ) -> Result<TieredIndex, Error> {
-        let sealed = SealedIndex::open_with(dir, order)?;
-        let (dim, metric) = (sealed.dim(), sealed.metric());
-        let live = sealed.len();
-        let counter = u64::try_from(sealed.version_counter())
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::Io {
+                path: dir.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such index directory",
+                ),
+            });
+        }
+        let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
+        let Generation { manifest: m, parts } = index::read_generation(dir, order)?;
+        let standard = crate::config::GraphParams::defaults();
+        if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
+            || (m.ef_construction != cfg.graph.ef_construction
+                && cfg.graph.ef_construction != standard.ef_construction)
+        {
+            return Err(Error::Mismatch(format!(
+                "the persisted segments were built with M {} and efConstruction {}, not with M {} and efConstruction {}",
+                m.graph_m, m.ef_construction, cfg.graph.m, cfg.graph.ef_construction
+            )));
+        }
+        let tail = if m.tail_rows == 0 {
+            TailRows::default()
+        } else {
+            manifest::read_tail(dir, &m)?
+        };
+        check_tail(&parts, &tail, &m)?;
+        manifest::gc(&StdFs, dir, &m, false)?; // orphans: files of a crashed publish, older generations
+        let counter = u64::try_from(m.version_counter)
             .map_err(|_| Error::corrupt("MANIFEST", "a negative version counter"))?;
-        let parts = sealed
-            .into_parts()
-            .into_iter()
-            .map(SealedPart::restored)
-            .collect();
-        TieredIndex::start(dim, metric, cfg, order, parts, live, counter)
+        let live: usize = parts
+            .iter()
+            .map(|p| {
+                p.segment.info().n
+                    - p.hidden
+                        .iter()
+                        .map(|w| w.count_ones() as usize)
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+            + tail.len();
+        let (dim, metric) = (m.dim as usize, m.metric);
+        let epoch = m.epoch;
+        let persist = persist::Persist::opened(lock, m);
+        TieredIndex::start(
+            dim,
+            metric,
+            cfg,
+            order,
+            Start {
+                parts: parts.into_iter().map(SealedPart::restored).collect(),
+                tail,
+                live,
+                counter,
+                epoch,
+                persist: Some(persist),
+            },
+        )
     }
 
     fn start(
@@ -177,24 +301,44 @@ impl TieredIndex {
         metric: Metric,
         cfg: Config,
         order: SumOrder,
-        parts: Vec<SealedPart>,
-        live: usize,
-        counter: u64,
+        from: Start,
     ) -> Result<TieredIndex, Error> {
+        let Start {
+            parts,
+            tail: rows,
+            live,
+            counter,
+            epoch,
+            persist,
+        } = from;
         cfg.validate()?;
         if cfg.tail_quant != Quant::None {
             return Err(Error::Unsupported(
                 "a tail with SQ8 codes is not written yet (docs/RUST-PARITY.md, row `sq8-build`): use tail_quant NONE".into(),
             ));
         }
+        let kernel = Kernel::of(order);
+        let mut tail = TailWriter::new(dim);
+        for (r, (&id, &ver)) in rows.ids.iter().zip(&rows.vers).enumerate() {
+            let v = &rows.vecs[r * dim..(r + 1) * dim];
+            // a file of minor 0 holds the vector as the host passed it, and `open` normalizes it
+            let stored = if rows.held {
+                v.to_vec()
+            } else {
+                stored_form(&kernel, metric, v)
+            };
+            tail.put(id, &stored, ver as u64);
+        }
         let writer = Writer {
             counter,
-            tail: TailWriter::new(dim),
+            tail,
             segs: Arc::new(parts.into_iter().map(Arc::new).collect()),
             frozen: None,
             late: Vec::new(),
             live,
             cfg,
+            epoch,
+            persist,
         };
         let index = TieredIndex {
             dim,
@@ -204,7 +348,7 @@ impl TieredIndex {
             view: Cell::new(Arc::new(View {
                 at: counter,
                 segs: Arc::clone(&writer.segs),
-                tail: crate::tail::TailRef::empty(),
+                tail: writer.tail.snapshot(),
                 frozen: crate::tail::TailRef::empty(),
                 live,
                 dim,
@@ -456,9 +600,11 @@ impl TieredIndex {
     }
 
     /// Closes the tier: later calls return [`Error::Closed`]. A view that was taken before still answers.
+    /// The lock of the directory is released.
     pub fn close(&self) {
-        let _w = lock(&self.write);
+        let mut w = lock(&self.write);
         self.closed.store(true, Ordering::Release);
+        w.persist = None;
     }
 }
 

@@ -1,0 +1,444 @@
+//! `checkpoint`: a tier written to a directory as a generation, and the lock that the tier keeps on the directory.
+//!
+//! The steps are the eight of `docs/SEGMENT-FORMAT.md`, "Publish", in the order of `Manifest.publish` and `TieredIndex.publishGeneration` of the
+//! Java build, and the call does nothing where Java does nothing ("A checkpoint with nothing to record", #226): a checkpoint of a tier that has
+//! not changed since its last one writes no generation, flushes only what an `open` has not flushed yet, and runs the cleanup. Every
+//! change of a directory goes through [`Fs`], and a hook is called after each step of a publish, so that a test can cut a publish short at any
+//! step or record the order of the flushes.
+//!
+//! One difference from Java, on purpose: the tiers of one process do not share a directory. The lock is taken by `open` and by the first
+//! `checkpoint` into a directory and kept until `close` or the drop of the tier, and a second tier of the same process that opens or
+//! checkpoints into that directory gets [`Error::Locked`], as a second process does. Java lets the tiers of one process share the lock, and
+//! orders their checkpoints with a process-wide guard; the rule here needs no guard, and no reader of a directory depends on the other.
+//! `PendingSegments` of Java belongs to mapped vectors, which phase 5 brings.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::fs::{Fs, Step};
+use crate::manifest::{self, Entry, TailRows};
+
+/// the directory of a tier: its lock, and the generation that it last wrote or read
+pub(super) struct Persist {
+    dir: PathBuf,
+    /// held for as long as the tier uses the directory
+    #[allow(dead_code)]
+    lock: DirectoryLock,
+    manifest: Manifest,
+    /// whether the manifest, the tombstone file, the tail file and the directory of `manifest` are known to be flushed: true after our own
+    /// publish, false for a generation that `open` read (its writer may have been killed before its last flush)
+    flushed: bool,
+}
+
+impl Persist {
+    pub(super) fn opened(lock: DirectoryLock, manifest: Manifest) -> Persist {
+        Persist {
+            dir: lock.dir().to_path_buf(),
+            lock,
+            manifest,
+            flushed: false,
+        }
+    }
+}
+
+/// what a checkpoint did
+enum Outcome {
+    /// a new generation, and the file id of each segment in it
+    Published(Manifest, Vec<i64>),
+    /// the live generation was the state of the tier; whether its files are flushed now
+    Unchanged(bool),
+}
+
+fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
+    move |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+impl Writer {
+    /// the rows of the tails (the frozen one that a failed seal left behind, and the active one) in the order of their versions
+    fn tail_rows(&self) -> TailRows {
+        let mut rows = self
+            .frozen
+            .as_ref()
+            .map_or_else(Vec::new, TailWriter::live_rows);
+        rows.extend(self.tail.live_rows());
+        rows.sort_by_key(|r| r.1);
+        let mut out = TailRows {
+            held: true,
+            ..TailRows::default()
+        };
+        for (id, ver, v) in rows {
+            out.ids.push(id);
+            out.vers.push(ver as i64);
+            out.vecs.extend(v);
+        }
+        out
+    }
+
+    /// the largest id that a segment (hidden copies included) or a tail holds; `NONE` when there is none, and always `NONE` outside an epoch
+    fn high_water(&self, tail: &TailRows) -> i64 {
+        if self.epoch == NONE {
+            return NONE;
+        }
+        let in_segments = self
+            .segs
+            .iter()
+            .filter_map(|s| s.segment.ids.iter().copied().max())
+            .max();
+        in_segments
+            .into_iter()
+            .chain(tail.ids.iter().copied().max())
+            .max()
+            .unwrap_or(NONE)
+    }
+}
+
+/// Makes the directory and the parents that it lacks, one level at a time, and flushes each new name into its parent. The name of the deepest
+/// directory that was there already is flushed too, because a killed checkpoint may have made it (`SegmentFormat.createDirectoriesDurably`).
+fn create_dirs_durably(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
+    let parent_of = |p: &Path| match p.parent() {
+        Some(q) if q.as_os_str().is_empty() => Some(PathBuf::from(".")),
+        Some(q) => Some(q.to_path_buf()),
+        None => None,
+    };
+    let mut missing = Vec::new();
+    let mut deepest = dir.to_path_buf();
+    while !deepest.is_dir() {
+        missing.push(deepest.clone());
+        match parent_of(&deepest) {
+            Some(q) => deepest = q,
+            None => break,
+        }
+    }
+    for p in missing.iter().rev() {
+        fs.create_dir(p).map_err(io_error(p))?;
+        if let Some(q) = parent_of(p) {
+            fs.sync_dir(&q).map_err(io_error(&q))?;
+        }
+    }
+    if let Some(q) = parent_of(&deepest) {
+        let _ = fs.sync_dir(&q); // a parent that may not be read: the name is left to whoever made the directory
+    }
+    Ok(())
+}
+
+impl TieredIndex {
+    /// Writes the tier to a directory as a generation (`TieredIndex.checkpoint`): one file per segment (a segment that the last checkpoint or
+    /// `open` of this tier put in the directory is named again, not written again), a tombstone file with the rows that deletes and replaces
+    /// hid, the tail file, and the manifest, in the order of `docs/SEGMENT-FORMAT.md` ("Publish"). A process killed at any point leaves the
+    /// generation before this call or the new one, and the next `open` removes the files that the new one does not name.
+    ///
+    /// The directory is made when it is missing, with its parents. The tier takes the lock of the directory (`Error::Locked`, nothing
+    /// changed, when another process or tier holds it) and keeps it until `close`, or until a checkpoint into another directory succeeds.
+    /// Writers wait while a checkpoint runs, and searches do not. When the directory is the one of the last checkpoint or `open` and the tier has
+    /// not changed since, no generation is written ("A checkpoint with nothing to record").
+    pub fn checkpoint(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
+        self.checkpoint_with(dir, &StdFs, &|_| Ok(()))
+    }
+
+    /// `checkpoint` through a given file system, with `hook` called after each step of a publish (`FaultHook` of the Java build): a hook that
+    /// returns an error ends the publish there, as a kill would, and the error is the result of the call. For tests of crash safety.
+    pub fn checkpoint_with(
+        &self,
+        dir: impl AsRef<Path>,
+        fs: &dyn Fs,
+        hook: &dyn Fn(Step) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let dir = dir.as_ref();
+        let _turn = lock(&self.work);
+        let mut w = lock(&self.write);
+        self.check_open()?;
+        if !manifest::has_manifest(dir) {
+            create_dirs_durably(fs, dir)?; // a first generation is not lost with its directory
+        }
+        let real = dir.canonicalize().map_err(io_error(dir))?;
+        let mut old = w.persist.take();
+        let (claim, cur, flushed, other) = match old.take() {
+            Some(p) if p.dir == real => (p.lock, Some(p.manifest), p.flushed, None),
+            kept => match DirectoryLock::try_acquire(&real) {
+                Ok(claim) => (claim, None, false, kept),
+                Err(e) => {
+                    w.persist = kept;
+                    return Err(e);
+                }
+            },
+        };
+        let shape = (self.dim, self.metric);
+        let result = publish_generation(&w, shape, &real, cur.as_ref(), flushed, fs, hook);
+        let (manifest, flushed, written) = match result {
+            Ok(Outcome::Published(done, ids)) => (done, true, Some(ids)),
+            Ok(Outcome::Unchanged(flushed)) => {
+                (cur.expect("unchanged has a generation"), flushed, None)
+            }
+            Err(e) => {
+                // the tier keeps what it knew: the old directory, or this one as it was
+                w.persist = match cur {
+                    Some(manifest) => Some(Persist {
+                        dir: real,
+                        lock: claim,
+                        manifest,
+                        flushed,
+                    }),
+                    None => other,
+                };
+                return Err(e);
+            }
+        };
+        let published = written.is_some();
+        if let Some(ids) = written {
+            for (part, id) in w.segs.iter().zip(ids) {
+                part.set_file_id(id);
+            }
+        }
+        w.persist = Some(Persist {
+            dir: real.clone(),
+            lock: claim,
+            manifest,
+            flushed,
+        });
+        drop(other); // the lock of the directory that the tier leaves
+        let live = &w.persist.as_ref().expect("set above").manifest;
+        manifest::gc(fs, &real, live, published)?;
+        Ok(())
+    }
+
+    /// the generation that the tier last wrote or read in its directory, `None` before a checkpoint or an `open` and after `close`
+    pub fn persisted_generation(&self) -> Option<i64> {
+        lock(&self.write)
+            .persist
+            .as_ref()
+            .map(|p| p.manifest.generation)
+    }
+}
+
+/// under the work lock and the write lock: records the tier in the directory unless the directory already holds exactly that
+fn publish_generation(
+    w: &Writer,
+    shape: (usize, Metric),
+    dir: &Path,
+    cur: Option<&Manifest>,
+    flushed: bool,
+    fs: &dyn Fs,
+    hook: &dyn Fn(Step) -> io::Result<()>,
+) -> Result<Outcome, Error> {
+    let hidden: Vec<Vec<u64>> = w.segs.iter().map(|s| s.hidden_bits()).collect();
+    let tail = w.tail_rows();
+    let hwm = w.high_water(&tail);
+    // the files of the last generation are the tier's own only while the newest manifest of the directory is byte for byte the one that it
+    // wrote or read
+    let cur = cur.filter(|c| manifest::is_newest(dir, &c.raw));
+    if let Some(c) = cur
+        && records(c, w, shape, hwm)
+        && holds(dir, c, &hidden, &tail)
+    {
+        // nothing to record (#226): the live generation of the directory is the state of the tier
+        if !flushed {
+            manifest::flush(fs, dir, c)?; // an open read it: the process that wrote it may have been killed before its last flush
+        }
+        return Ok(Outcome::Unchanged(true));
+    }
+    if cur.is_none() {
+        // a directory in a format that this version does not understand is not overwritten; damaged files are replaced by the new
+        // generation and deleted by the cleanup after it
+        if let Err(e @ (Error::Unsupported(_) | Error::Io { .. })) = manifest::read_latest(dir) {
+            return Err(e);
+        }
+    }
+    let (high_gen, high_seg) = manifest::highest_on_disk(dir)?;
+    let generation = high_gen.max(cur.map_or(0, |c| c.generation)) + 1;
+    let mut next_seg = (high_seg + 1).max(cur.map_or(1, |c| c.next_seg));
+    let mut entries: Vec<Entry> = Vec::with_capacity(w.segs.len());
+    let mut ids = Vec::with_capacity(w.segs.len());
+    for part in w.segs.iter() {
+        let reuse = cur.and_then(|c| {
+            let id = part.file_id();
+            (id >= 0)
+                .then(|| c.entries.iter().find(|e| e.segment_id == id).cloned())
+                .flatten()
+        });
+        let entry = match reuse {
+            Some(e) => e,
+            None => {
+                let id = next_seg;
+                let path = dir.join(manifest::segment_name(id));
+                fs.write_file(&path, &part.segment.to_image(), true)
+                    .map_err(io_error(&path))?;
+                fs.sync_file(&path).map_err(io_error(&path))?;
+                let info = part.segment.info();
+                Entry {
+                    segment_id: id,
+                    n: info.n as u64,
+                    file_length: info.file_length,
+                    header_crc: info.header_crc,
+                    ver_min: info.ver_min,
+                    ver_max: info.ver_max,
+                }
+            }
+        };
+        next_seg = next_seg.max(entry.segment_id + 1);
+        ids.push(entry.segment_id);
+        entries.push(entry);
+    }
+    let g = &w.cfg.graph;
+    let m = Manifest {
+        major: 2,
+        generation,
+        epoch: w.epoch,
+        hwm,
+        version_counter: w.counter as i64,
+        next_seg,
+        dim: shape.0 as u32,
+        metric: shape.1,
+        graph_m: g.m,
+        ef_construction: g.ef_construction,
+        sq8: g.sq8,
+        tomb_generation: 0,
+        tomb_length: 0,
+        tomb_crc: 0,
+        tail_rows: 0,
+        tail_length: 0,
+        tail_crc: 0,
+        entries,
+        raw: Vec::new(),
+    };
+    match publish(fs, dir, m, &hidden, &tail, hook) {
+        Ok(done) => {
+            manifest::clear_failed(dir); // every file of the new generation was written anew and flushed, segments that it reuses aside
+            Ok(Outcome::Published(done, ids))
+        }
+        Err(e) => {
+            manifest::mark_failed(dir);
+            Err(e)
+        }
+    }
+}
+
+/// the steps of `Manifest.publish`; the segment files are written already
+fn publish(
+    fs: &dyn Fs,
+    dir: &Path,
+    m: Manifest,
+    hidden: &[Vec<u64>],
+    tail: &TailRows,
+    hook: &dyn Fn(Step) -> io::Result<()>,
+) -> Result<Manifest, Error> {
+    let at = |step: Step| hook(step).map_err(io_error(dir));
+    let g = m.generation;
+    let fin = dir.join(manifest::manifest_name(g));
+    if fin.exists() {
+        return Err(Error::Io {
+            path: fin,
+            source: io::Error::new(io::ErrorKind::AlreadyExists, "the manifest exists"),
+        });
+    }
+    at(Step::SegmentsWritten)?;
+    for e in &m.entries {
+        let path = dir.join(manifest::segment_name(e.segment_id));
+        let len = std::fs::metadata(&path).map_err(io_error(&path))?.len();
+        if len != e.file_length {
+            return Err(Error::corrupt(
+                "MANIFEST",
+                format!(
+                    "segment file {} has {len} bytes, the manifest says {}",
+                    path.display(),
+                    e.file_length
+                ),
+            ));
+        }
+    }
+    let tomb = manifest::encode_tombstones(g, &m.entries, hidden);
+    let tomb_path = dir.join(manifest::tomb_name(g));
+    fs.write_file(&tomb_path, &tomb, false)
+        .map_err(io_error(&tomb_path))?;
+    fs.sync_file(&tomb_path).map_err(io_error(&tomb_path))?;
+    let (tail_length, tail_crc) = if tail.len() == 0 {
+        (0, 0)
+    } else {
+        let (bytes, crc) = manifest::encode_tail(g, m.dim as usize, tail);
+        let path = dir.join(manifest::tail_name(g));
+        fs.write_file(&path, &bytes, false)
+            .map_err(io_error(&path))?;
+        fs.sync_file(&path).map_err(io_error(&path))?;
+        (bytes.len() as u64, crc)
+    };
+    at(Step::TailWritten)?;
+    let mut done = Manifest {
+        tomb_generation: g,
+        tomb_length: tomb.len() as u64,
+        tomb_crc: manifest::tomb_checksum(&tomb),
+        tail_rows: tail.len() as u64,
+        tail_length,
+        tail_crc,
+        ..m
+    };
+    fs.sync_dir(dir).map_err(io_error(dir))?;
+    at(Step::DirSyncedAfterSegments)?;
+    let body = done.encode();
+    let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
+    fs.write_file(&tmp, &body, false).map_err(io_error(&tmp))?;
+    at(Step::ManifestTmpWritten)?;
+    fs.sync_file(&tmp).map_err(io_error(&tmp))?;
+    at(Step::ManifestTmpSynced)?;
+    fs.rename(&tmp, &fin).map_err(io_error(&fin))?;
+    at(Step::ManifestRenamed)?;
+    fs.sync_dir(dir).map_err(io_error(dir))?;
+    at(Step::DirSyncedAfterRename)?;
+    done.raw = body;
+    Ok(done)
+}
+
+/// whether everything that a manifest of this tier would say, generation numbers aside, is what `m` says: the version counter, the epoch, the
+/// same segment files in the same order, the fingerprint and the high-water id (`TieredIndex.records`)
+fn records(m: &Manifest, w: &Writer, shape: (usize, Metric), hwm: i64) -> bool {
+    let g = &w.cfg.graph;
+    m.version_counter == w.counter as i64
+        && m.epoch == w.epoch
+        && m.entries.len() == w.segs.len()
+        && w.segs
+            .iter()
+            .zip(&m.entries)
+            .all(|(part, e)| part.file_id() == e.segment_id)
+        && m.dim as usize == shape.0
+        && m.metric == shape.1
+        && (m.graph_m, m.ef_construction, m.sq8) == (g.m, g.ef_construction, g.sq8)
+        && m.hwm == hwm
+}
+
+/// Whether the newest generation of the directory is `m`, its manifest is byte for byte what this version writes for it, every file it names
+/// is there as it describes it, its tombstone file holds exactly the bytes for `hidden` and its tail file exactly the rows of `tail`: writing
+/// them again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
+/// flush has failed (`Manifest.holds`). Nothing is written.
+fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool {
+    let g = m.generation;
+    if m.tomb_generation != g || m.tail_rows != tail.len() as u64 || manifest::has_failed(dir) {
+        return false;
+    }
+    let same = || -> Result<bool, Error> {
+        if manifest::highest_on_disk(dir)?.0 != g {
+            return Ok(false); // another tier has published here, or a publish was cut off
+        }
+        let path = dir.join(manifest::manifest_name(g));
+        if std::fs::read(&path).map_err(io_error(&path))? != m.encode() {
+            return Ok(false);
+        }
+        manifest::load(dir, g)?;
+        let path = dir.join(manifest::tomb_name(g));
+        let want = manifest::encode_tombstones(g, &m.entries, hidden);
+        if std::fs::read(&path).map_err(io_error(&path))? != want {
+            return Ok(false);
+        }
+        if tail.len() == 0 {
+            return Ok(true);
+        }
+        let rows = manifest::read_tail(dir, m)?;
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        Ok(rows.held
+            && rows.ids == tail.ids
+            && rows.vers == tail.vers
+            && bits(&rows.vecs) == bits(&tail.vecs))
+    };
+    same().unwrap_or(false)
+}

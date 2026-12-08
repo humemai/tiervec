@@ -42,7 +42,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) max_level: usize,
 }
 
-fn metric_code(m: Metric) -> u8 {
+pub(crate) fn metric_code(m: Metric) -> u8 {
     match m {
         Metric::Cosine => 0,
         Metric::Dot => 1,

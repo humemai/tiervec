@@ -53,6 +53,7 @@ mod build;
 mod config;
 mod crc32c;
 mod error;
+mod fs;
 mod graph;
 mod index;
 mod kernel;
@@ -67,6 +68,7 @@ mod writer;
 
 pub use config::{Config, DEFAULT_COMPACT_EF_SEARCH, GraphParams, MergeMode, Quant, VectorStorage};
 pub use error::Error;
+pub use fs::{Fs, StdFs, Step};
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
 pub use index::SealedIndex;
 pub use kernel::SumOrder;

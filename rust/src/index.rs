@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::error::Error;
 use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
-use crate::manifest::{self, segment_name};
+use crate::manifest::{self, Manifest, segment_name};
 use crate::segment::{Metric, Segment};
 
 pub(crate) struct Part {
@@ -15,6 +15,58 @@ pub(crate) struct Part {
     /// one bit per row, set for a hidden row
     pub(crate) hidden: Vec<u64>,
     hidden_rows: usize,
+    /// the id of the segment file that holds it, from the manifest
+    pub(crate) file_id: i64,
+}
+
+/// One generation of a directory as `open` reads it: the manifest, and its segments with the rows that its tombstone file hides.
+pub(crate) struct Generation {
+    pub(crate) manifest: Manifest,
+    pub(crate) parts: Vec<Part>,
+}
+
+/// Reads the newest valid generation of a directory with every section of every segment checksummed (the steps 1 and 3 of "Open" in
+/// `docs/SEGMENT-FORMAT.md`; the tail file is read by the caller). Nothing is deleted.
+pub(crate) fn read_generation(dir: &Path, order: SumOrder) -> Result<Generation, Error> {
+    let (m, bitmaps) = manifest::read_latest(dir)?;
+    let mut parts = Vec::with_capacity(m.entries.len());
+    for (e, hidden) in m.entries.iter().zip(bitmaps) {
+        let segment = Segment::load_with(dir.join(segment_name(e.segment_id)), order)?;
+        let info = segment.info();
+        if segment.versions.is_none() {
+            return Err(Error::corrupt(
+                "VERS",
+                format!("segment {} has no version section", e.segment_id),
+            ));
+        }
+        if info.n as u64 != e.n
+            || info.file_length != e.file_length
+            || info.header_crc != e.header_crc
+        {
+            return Err(Error::corrupt(
+                "MANIFEST",
+                format!(
+                    "segment {} changed since the manifest was read",
+                    e.segment_id
+                ),
+            ));
+        }
+        if info.ver_max > m.version_counter {
+            return Err(Error::corrupt(
+                "MANIFEST",
+                "a segment holds a version above the counter of the manifest",
+            ));
+        }
+        let hidden_rows = hidden.iter().map(|w| w.count_ones() as usize).sum();
+        parts.push(Part {
+            segment,
+            hidden,
+            hidden_rows,
+            file_id: e.segment_id,
+        });
+    }
+    check_hidden(&parts)?;
+    Ok(Generation { manifest: m, parts })
 }
 
 fn is_set(bits: &[u64], row: usize) -> bool {
@@ -42,50 +94,13 @@ impl SealedIndex {
     /// Nothing in the directory is changed or deleted, and no lock is taken. A directory whose generation has a tail is refused
     /// ([`Error::Unsupported`]): the rows of a tail are the newest copies of their ids, and this reader does not read them.
     pub fn open_with(dir: impl AsRef<Path>, order: SumOrder) -> Result<SealedIndex, Error> {
-        let dir = dir.as_ref();
-        let (m, bitmaps) = manifest::read_latest(dir)?;
+        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order)?;
         if m.tail_rows > 0 {
             return Err(Error::Unsupported(format!(
-                "generation {} has a tail of {} rows, and this reader reads sealed segments only: seal the tail before the checkpoint",
+                "generation {} has a tail of {} rows, and this reader reads sealed segments only: open it with `TieredIndex::open`",
                 m.generation, m.tail_rows
             )));
         }
-        let mut parts = Vec::with_capacity(m.entries.len());
-        for (e, hidden) in m.entries.iter().zip(bitmaps) {
-            let segment = Segment::load_with(dir.join(segment_name(e.segment_id)), order)?;
-            let info = segment.info();
-            if segment.versions.is_none() {
-                return Err(Error::corrupt(
-                    "VERS",
-                    format!("segment {} has no version section", e.segment_id),
-                ));
-            }
-            if info.n as u64 != e.n
-                || info.file_length != e.file_length
-                || info.header_crc != e.header_crc
-            {
-                return Err(Error::corrupt(
-                    "MANIFEST",
-                    format!(
-                        "segment {} changed since the manifest was read",
-                        e.segment_id
-                    ),
-                ));
-            }
-            if info.ver_max > m.version_counter {
-                return Err(Error::corrupt(
-                    "MANIFEST",
-                    "a segment holds a version above the counter of the manifest",
-                ));
-            }
-            let hidden_rows = hidden.iter().map(|w| w.count_ones() as usize).sum();
-            parts.push(Part {
-                segment,
-                hidden,
-                hidden_rows,
-            });
-        }
-        check_hidden(&parts)?;
         Ok(SealedIndex {
             dim: m.dim as usize,
             metric: m.metric,
@@ -111,11 +126,6 @@ impl SealedIndex {
     /// the version counter of the manifest that was opened: the version of the last write that the generation holds
     pub fn version_counter(&self) -> i64 {
         self.version_counter
-    }
-
-    /// what a tier that goes on from this generation takes over: the sealed parts, oldest first, and the sum order of their kernels
-    pub(crate) fn into_parts(self) -> Vec<Part> {
-        self.parts
     }
 
     pub fn segment_count(&self) -> usize {

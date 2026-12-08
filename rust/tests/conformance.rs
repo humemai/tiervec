@@ -333,7 +333,8 @@ fn adds(w: &[&str], dim: usize) -> Result<Vec<IdVector>, String> {
         .collect())
 }
 
-/// The operations that Rust can run: the in-memory writes and the seal. Checkpoint, reopen and merge wait for phases 4 and 5.
+/// The operations that Rust can run on a tier: the in-memory writes and the seal. `checkpoint` and `reopen` need a directory (`Rig`), and
+/// `merge` waits for phase 5.
 fn run_op(tier: &TieredIndex, op: &str, dim: usize) -> Outcome {
     let w: Vec<&str> = op.split(' ').collect();
     match w[0] {
@@ -369,6 +370,39 @@ fn run_op(tier: &TieredIndex, op: &str, dim: usize) -> Outcome {
         }
         "seal" => tier.seal_now().map(|_| ()).map_err(|e| e.to_string()),
         other => Err(format!("no `{other}` yet (operation `{op}`)")),
+    }
+}
+
+/// A tier with the directory that its checkpoints write to: the operations `checkpoint` and `reopen` of a case.
+struct Rig {
+    tier: TieredIndex,
+    dir: PathBuf,
+    cfg: Config,
+}
+
+impl Rig {
+    fn new(case: &Case, dir: PathBuf) -> Result<Rig, String> {
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = tier_config(case);
+        let tier = TieredIndex::create_with(case.dim, case.metric, cfg.clone(), SumOrder::Scalar)
+            .map_err(|e| format!("create: {e}"))?;
+        Ok(Rig { tier, dir, cfg })
+    }
+
+    fn op(&mut self, op: &str, dim: usize) -> Outcome {
+        match op {
+            "checkpoint" => self
+                .tier
+                .checkpoint(&self.dir)
+                .map_err(|e| format!("checkpoint: {e}")),
+            "reopen" => {
+                self.tier.close(); // the lock of the directory
+                self.tier = TieredIndex::open_with(&self.dir, self.cfg.clone(), SumOrder::Scalar)
+                    .map_err(|e| format!("reopen: {e}"))?;
+                Ok(())
+            }
+            other => run_op(&self.tier, other, dim),
+        }
     }
 }
 
@@ -438,30 +472,79 @@ fn replay_check(case: &Case) -> Outcome {
         ),
         other => panic!("{}: unknown replay kind {other}", case.name),
     }
-    let tier = replayed(case)?;
-    if case.replay == "exact" {
-        return check_exact(&tier, case);
+    let rig = replayed(case)?;
+    if rig.tier.len() != case.rows {
+        return Err(format!(
+            "{} live rows, Java has {}",
+            rig.tier.len(),
+            case.rows
+        ));
     }
-    check_bound(&tier, case)
+    if case.replay == "exact" {
+        return check_exact(&rig.tier, case);
+    }
+    check_bound(&rig.tier, case)
 }
 
-/// The operation list run from scratch. A `checkpoint` that ends the list writes files and changes no answer, so the replay leaves it out; the
-/// files that it writes are compared by phase 4. One that is followed by a `reopen` or a `merge` is an operation that Rust cannot run yet.
-fn replayed(case: &Case) -> Result<TieredIndex, String> {
-    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(case), SumOrder::Scalar)
-        .map_err(|e| format!("create: {e}"))?;
-    let mut ops: &[String] = &case.ops;
-    if ops.last().is_some_and(|op| op == "checkpoint") {
-        ops = &ops[..ops.len() - 1];
+/// The operation list run from scratch, `checkpoint` and `reopen` included (a `merge` waits for phase 5), in a directory of its own.
+fn replayed(case: &Case) -> Result<Rig, String> {
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("replay")
+        .join(&case.name);
+    let mut rig = Rig::new(case, work)?;
+    for op in &case.ops {
+        rig.op(op, case.dim)?;
     }
-    for op in ops {
-        run_op(&tier, op, case.dim)?;
-    }
-    if tier.len() != case.rows {
-        return Err(format!("{} live rows, Java has {}", tier.len(), case.rows));
-    }
-    Ok(tier)
+    Ok(rig)
 }
+
+/// The files that the checkpoints of the replay left are the files of Java, byte for byte: the manifest, the tombstone file, the tail file and
+/// the segment files (the lock file is not one of them).
+fn files_check(case: &Case, rig: &Rig) -> Outcome {
+    let mut on_disk: Vec<String> = fs::read_dir(&rig.dir)
+        .map_err(|e| e.to_string())?
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "LOCK")
+        .collect();
+    on_disk.sort();
+    let recorded: Vec<String> = case.files.iter().map(|f| f.0.clone()).collect();
+    if on_disk != recorded {
+        return Err(format!("files {on_disk:?}, Java has {recorded:?}"));
+    }
+    for (name, size, hash) in &case.files {
+        let bytes = fs::read(rig.dir.join(name)).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 != *size || &sha256(&bytes) != hash {
+            return Err(format!(
+                "{name} differs from the file of Java: {} bytes, Java has {size}",
+                bytes.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Files: a case whose operations Rust can run, and that ends in a checkpoint, writes the directory of Java byte for byte.
+fn replay_files_check(case: &Case) -> Outcome {
+    let runs = |op: &String| {
+        matches!(
+            op.split(' ').next(),
+            Some("add" | "delete" | "apply" | "seal" | "checkpoint" | "reopen")
+        )
+    };
+    if case.kind != "tier"
+        || case.files.is_empty()
+        || !case.ops.iter().all(runs)
+        || case.ops.last().is_none_or(|op| op != "checkpoint")
+    {
+        return Ok(());
+    }
+    let rig = replayed(case)?;
+    files_check(case, &rig)?;
+    FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A graph that was built here need not equal the graph of Java, so its answer is checked by recall against the exact top k that Java recorded.
 fn check_bound(tier: &TieredIndex, case: &Case) -> Outcome {
@@ -559,6 +642,7 @@ fn run_case(case: &Case, work: &Path) -> Outcome {
     verify_files(case)?;
     read_check(case, work, SumOrder::Scalar)?;
     build_check(case)?;
+    replay_files_check(case)?;
     replay_check(case)
 }
 
@@ -643,29 +727,15 @@ fn conformance_cases_pass_or_are_listed() {
         .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-results.tsv"));
     fs::write(&out, &results).expect("write the results");
     let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
+    let files = FILES.load(std::sync::atomic::Ordering::Relaxed);
     println!(
-        "conformance: {} cases, {pass} pass, {xfail} expected to fail, {built} rebuilt by the tier from their operations (same answers, same segment files); results in {}",
+        "conformance: {} cases, {pass} pass, {xfail} expected to fail, {built} rebuilt by the tier from their operations (same answers, same segment files), {files} written by its checkpoints (same files as Java); results in {}",
         dirs.len(),
         out.display()
     );
+    assert!(files >= 6, "only {files} cases were written by checkpoints");
     assert!(built >= 15, "only {built} cases were rebuilt");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
-/// The case `replay-flat-tail` waits for `checkpoint` (phase 4), but its writes and its answers are in memory: with the checkpoint left out,
-/// Rust must give the ids and the score bits of Java. This is the check of the tail scan against Java that the case will make whole later.
-#[test]
-fn the_flat_tail_scan_equals_java_before_the_checkpoint() {
-    let case = read_case(&conformance_dir().join("cases/replay-flat-tail"));
-    let tier =
-        TieredIndex::create_with(case.dim, case.metric, tier_config(&case), SumOrder::Scalar)
-            .expect("create");
-    for op in case.ops.iter().filter(|op| *op != "checkpoint") {
-        run_op(&tier, op, case.dim).expect("a write");
-    }
-    assert_eq!(tier.len(), case.rows);
-    assert!(!case.exact.is_empty());
-    check_exact(&tier, &case).expect("the answers of Java");
 }
 
 /// The graph build gives the graph of Java where Java is deterministic (one build thread, which is every build below 256 rows): the tier
@@ -673,8 +743,8 @@ fn the_flat_tail_scan_equals_java_before_the_checkpoint() {
 #[test]
 fn the_segments_of_a_replayed_seal_are_the_files_of_java() {
     let case = read_case(&conformance_dir().join("cases/replay-seal"));
-    let tier = replayed(&case).expect("the replay");
-    let view = tier.view().expect("a view");
+    let rig = replayed(&case).expect("the replay");
+    let view = rig.tier.view().expect("a view");
     let segments = view.segments();
     assert_eq!(Some(segments.len()), case.segments);
     let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-seal");

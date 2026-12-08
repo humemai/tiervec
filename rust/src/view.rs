@@ -17,7 +17,7 @@ use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{self, Part, Source};
 use crate::kernel::Kernel;
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicU64, AtomicUsize, Ordering};
+use crate::sync::{Arc, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use crate::tail::{Scan, TailRef};
 
 /// the mark of a row that `open` reads as hidden: below every version that a write takes, so hidden at all of them
@@ -32,12 +32,16 @@ pub(crate) struct SealedPart {
     /// the smallest and the largest mark
     first_hidden: AtomicU64,
     last_hidden: AtomicU64,
+    /// the id of the segment file that holds it in the directory of the tier, or -1 while it has no file there (`Segment.fileId` of Java);
+    /// written under the work lock
+    file_id: AtomicI64,
 }
 
 impl SealedPart {
     /// a part as `open` read it: the rows of its tombstone bits are hidden at every version
     pub(crate) fn restored(part: Part) -> SealedPart {
         let n = part.segment.info().n;
+        let file_id = part.file_id;
         let mut dead = 0;
         let marks: Vec<AtomicU64> = (0..n)
             .map(|row| {
@@ -52,6 +56,7 @@ impl SealedPart {
             dead: AtomicUsize::new(dead),
             first_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { u64::MAX }),
             last_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { 0 }),
+            file_id: AtomicI64::new(file_id),
         }
     }
 
@@ -64,7 +69,27 @@ impl SealedPart {
             dead: AtomicUsize::new(0),
             first_hidden: AtomicU64::new(u64::MAX),
             last_hidden: AtomicU64::new(0),
+            file_id: AtomicI64::new(-1),
         }
+    }
+
+    pub(crate) fn file_id(&self) -> i64 {
+        self.file_id.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_file_id(&self, id: i64) {
+        self.file_id.store(id, Ordering::Release);
+    }
+
+    /// The rows that are hidden now, one bit per row, in the layout of a tombstone file. Under the write lock, so no mark changes meanwhile.
+    pub(crate) fn hidden_bits(&self) -> Vec<u64> {
+        let mut bits = vec![0u64; self.n().div_ceil(64)];
+        for (row, mark) in self.marks.iter().enumerate() {
+            if mark.load(Ordering::Acquire) != 0 {
+                bits[row >> 6] |= 1 << (row & 63);
+            }
+        }
+        bits
     }
 
     fn n(&self) -> usize {

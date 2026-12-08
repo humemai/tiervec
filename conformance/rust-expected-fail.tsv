@@ -1,10 +1,4 @@
 # Cases that the Rust build does not pass yet (one name per line, sorted). A case that passes must be removed: the test fails on an unexpected pass.
 flat-binary
 flat-fp32
-replay-checkpoint-reopen
-replay-flat-tail
 replay-merge
-tail-deleted
-tail-only
-tail-reopen
-tail-sq8

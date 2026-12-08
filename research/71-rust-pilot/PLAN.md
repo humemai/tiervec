@@ -52,7 +52,7 @@ A cell that fails one of these is not timed. The cause is fixed first, and the f
 
 ## Rules
 
-1. **Host and cores.** One benchmark machine, nothing else beside the job, cores of one kind, pinned by the job runner and recorded (`cpusAllowedList`). Never a shared CI runner or a laptop for a figure that is reported.
+1. **Host and cores.** The laptop `bulk` lane, cores 12-15: four E cores of one kind, pinned by the job runner and recorded (`cpusAllowedList`). Turbo is off for good there (`expect_turbo=false`), so the clock is the fixed one of those cores. The job runs beside the other lanes, because noise is measured, not avoided (owner rule of 2026-12-04): the other jobs that run at the start and at the end are recorded in the run files, none refuses the run, and rule 5 (the `Z / R` check) is the noise check. The figures are laptop E-core figures and say nothing about other hosts. The mini is not used: it runs the gates of 0.2.0 (#321). Never a shared CI runner for a figure that is reported. Changed on 2026-12-08, before any timed run; the first version asked for one benchmark machine with nothing beside the job.
 2. **Order.** Fresh process per run. Rounds of `N`, `R`, `Z` (and `O`, `J` where built) in an order that rotates by round. Round 0 is dropped. Rounds continue until every gating figure of every pair has 10 clean pairs, with a cap of 20 rounds. No round is added because a result looks close.
 3. **Interval.** The median of the per-round ratios `R / N`, with a bootstrap 95 percent interval. A single percentage is never reported without it.
 4. **Verdict per cell and figure.** RUST-LOWER if the upper end of the interval is at most 0.95, RUST-HIGHER if the lower end is at least 1.05, NO DIFFERENCE if the whole interval lies in [0.95, 1.05], otherwise NOT RESOLVED. All three gating figures are better when lower.
@@ -90,7 +90,7 @@ Settings:
 - A round is clean when every run of it exited normally, returned the answers of the check, and the thermal throttle counters of the allowed cores did not change (where the kernel has them). A run that fails or gives other answers stops the job. Rounds continue until 10 rounds after round 0 are clean, with at most 20 rounds after round 0.
 - The bootstrap draws 10,000 resamples with a fixed seed, and the interval is the 2.5 and 97.5 percentiles of their medians.
 
-The timed run needs the benchmark host and nothing beside it, with the cores of one kind pinned by the job runner. From the root of the repository, with a Temurin 25 JDK, the newest GraalVM Community release, rustup, and uv:
+The timed run needs the laptop `bulk` lane (rule 1), with its cores pinned by the job runner. Other lanes may run beside it, and the run files record them. From the root of the repository, with a Temurin 25 JDK, the newest GraalVM Community release, rustup, and uv:
 
 ```
 TEMURIN_HOME=... GRAALVM_HOME=... research/71-rust-pilot/harness/chain.sh timed WORK SIFT_DIR DBPEDIA_DIR results/71/RUN

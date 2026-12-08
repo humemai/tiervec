@@ -285,7 +285,9 @@ fn publish_generation(
                 fs.write_file(&path, &part.segment.to_image(), true)
                     .map_err(io_error(&path))?;
                 fs.sync_file(&path).map_err(io_error(&path))?;
-                let info = part.segment.info();
+                // the header of the file that was written: a segment whose codes were made in memory at open has an image that differs from the
+                // file it was read from, and the manifest must name the length and the checksum of this one
+                let info = crate::segment::SegmentInfo::inspect(&path)?;
                 Entry {
                     segment_id: id,
                     n: info.n as u64,

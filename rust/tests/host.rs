@@ -1,0 +1,323 @@
+//! The host contract, first part (phase 6 of docs/RUST-PARITY.md, issues #418 and #449): `HostEnv` gives the budget and the build permits, `open`
+//! chooses the layout of a directory by the budget, and the segment limit follows the budget when `maxSegmentRows` is not set.
+
+#![cfg(not(any(loom, shuttle)))]
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tiervec::{
+    BuildKind, Config, Error, HostEnv, Metric, Permit, Scratch, SearchParams, SumOrder, Task,
+    TieredIndex, VectorStorage, standalone,
+};
+
+const DIM: usize = 12;
+
+fn vector(id: i64) -> Vec<f32> {
+    fn mix(z: u64) -> u64 {
+        let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let mut state = (7u64 << 32).wrapping_add(id as u64);
+    (0..DIM)
+        .map(|_| {
+            state = mix(state);
+            ((state >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+        })
+        .collect()
+}
+
+fn config(storage: VectorStorage) -> Config {
+    let mut c = Config::defaults();
+    c.graph.m = 8;
+    c.graph.ef_construction = 48;
+    c.build_threads = 1;
+    c.small_limit = 0;
+    c.max_segments = 2;
+    c.merge_fan = 2;
+    c.vector_storage = storage;
+    c
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("tiervec-host-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A host that records what it is asked, and refuses while `refuse` is set.
+struct Host {
+    asked: Mutex<Vec<(BuildKind, u64)>>,
+    refuse: AtomicBool,
+    budget: AtomicU64,
+    open_permits: Arc<AtomicU64>,
+}
+
+impl Host {
+    fn new(budget: u64) -> Arc<Host> {
+        Arc::new(Host {
+            asked: Mutex::new(Vec::new()),
+            refuse: AtomicBool::new(false),
+            budget: AtomicU64::new(budget),
+            open_permits: Arc::new(AtomicU64::new(0)),
+        })
+    }
+}
+
+impl HostEnv for Host {
+    fn spawn(&self, task: Task) {
+        task();
+    }
+
+    fn acquire_build(&self, kind: BuildKind, estimated_peak_bytes: u64) -> Option<Permit> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((kind, estimated_peak_bytes));
+        if self.refuse.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.open_permits.fetch_add(1, Ordering::SeqCst);
+        let n = Arc::clone(&self.open_permits);
+        Some(Permit::with_release(move || {
+            n.fetch_sub(1, Ordering::SeqCst);
+        }))
+    }
+
+    fn memory_budget_bytes(&self) -> u64 {
+        self.budget.load(Ordering::SeqCst)
+    }
+
+    fn schedule(&self, _task: Task, _delay: Duration) -> bool {
+        false
+    }
+}
+
+fn fill(t: &TieredIndex, from: i64, n: i64) {
+    for id in from..from + n {
+        t.add(id, &vector(id)).unwrap();
+    }
+}
+
+#[test]
+fn a_seal_and_a_merge_ask_the_host_and_give_the_permit_back() {
+    let host = Host::new(u64::MAX);
+    let t =
+        TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Heap), host.clone()).unwrap();
+    fill(&t, 0, 200);
+    assert!(t.seal_now().unwrap());
+    fill(&t, 1000, 200);
+    assert!(t.seal_now().unwrap());
+    assert!(t.merge_now().unwrap());
+    let asked = host.asked.lock().unwrap().clone();
+    let kinds: Vec<BuildKind> = asked.iter().map(|a| a.0).collect();
+    assert_eq!(kinds, [BuildKind::Seal, BuildKind::Seal, BuildKind::Merge]);
+    assert!(asked.iter().all(|a| a.1 > 0));
+    assert_eq!(
+        host.open_permits.load(Ordering::SeqCst),
+        0,
+        "every permit is closed when its build has ended"
+    );
+}
+
+#[test]
+fn a_refused_seal_is_reported_and_leaves_the_rows_for_the_next_try() {
+    let host = Host::new(u64::MAX);
+    let t =
+        TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Heap), host.clone()).unwrap();
+    fill(&t, 0, 300);
+    host.refuse.store(true, Ordering::SeqCst);
+    assert!(matches!(t.seal_now(), Err(Error::BuildRefused { .. })));
+    assert_eq!(t.segment_count(), 0);
+    assert_eq!(t.len(), 300);
+    host.refuse.store(false, Ordering::SeqCst);
+    assert!(t.seal_now().unwrap());
+    assert_eq!(t.segment_count(), 1);
+    assert_eq!(t.len(), 300);
+}
+
+#[test]
+fn a_due_merge_waits_for_a_refused_permit_and_a_forced_one_reports_it() {
+    let host = Host::new(u64::MAX);
+    let mut cfg = config(VectorStorage::Heap);
+    cfg.max_segments = 2;
+    let t = TieredIndex::create_in(DIM, Metric::L2, cfg, host.clone()).unwrap();
+    for round in 0..3 {
+        fill(&t, round * 1000, 100);
+        t.seal_now().unwrap();
+    }
+    host.refuse.store(true, Ordering::SeqCst);
+    assert!(!t.merge_if_due().unwrap(), "a due merge waits");
+    assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
+    assert_eq!(t.segment_count(), 3);
+    host.refuse.store(false, Ordering::SeqCst);
+    assert!(t.merge_if_due().unwrap());
+    assert!(t.segment_count() < 3);
+}
+
+#[test]
+fn the_budget_in_force_is_the_smaller_of_the_host_and_the_caller() {
+    let host = Host::new(5_000_000);
+    let t =
+        TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Auto), host.clone()).unwrap();
+    assert_eq!(t.memory_budget(), 5_000_000);
+    t.set_memory_budget(1_000_000);
+    assert_eq!(t.memory_budget(), 1_000_000);
+    t.set_memory_budget(u64::MAX);
+    host.budget.store(2_000_000, Ordering::SeqCst);
+    assert_eq!(
+        t.memory_budget(),
+        2_000_000,
+        "the host is read at each decision"
+    );
+    let on_its_own = TieredIndex::create(DIM, Metric::L2, config(VectorStorage::Auto)).unwrap();
+    assert_eq!(on_its_own.memory_budget(), u64::MAX);
+}
+
+#[test]
+fn a_standalone_environment_is_the_tier_that_create_makes() {
+    let t =
+        TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Heap), standalone()).unwrap();
+    fill(&t, 0, 50);
+    assert!(t.seal_now().unwrap());
+    assert_eq!(
+        t.effective_tail_limit(),
+        2000,
+        "a standalone tier keeps tailLimit"
+    );
+}
+
+#[test]
+fn a_hosted_tail_limit_shrinks_with_the_budget_down_to_64() {
+    let per_row = 4 * DIM as u64 + 64;
+    let cases = [
+        (u64::MAX, 2000usize),
+        (per_row * 8 * 10_000, 2000),
+        (per_row * 8 * 500, 500),
+        (per_row * 8 * 10, 64),
+        (1, 64),
+    ];
+    for (budget, want) in cases {
+        let host = Host::new(budget);
+        let t = TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Heap), host).unwrap();
+        assert_eq!(t.effective_tail_limit(), want, "budget {budget}");
+    }
+}
+
+#[test]
+fn the_segment_limit_follows_the_budget_and_a_set_limit_wins() {
+    // no setting, no budget: a segment holds what an array can hold
+    let t = TieredIndex::create(DIM, Metric::L2, config(VectorStorage::Heap)).unwrap();
+    assert!(t.segment_row_cap() > 10_000_000);
+    // a budget: the build estimate of the limit is at most four sevenths of the room, but never below 100,000 rows
+    let host = Host::new(2_000_000_000);
+    let t =
+        TieredIndex::create_in(DIM, Metric::L2, config(VectorStorage::Heap), host.clone()).unwrap();
+    let big = t.segment_row_cap();
+    assert!(big > 100_000 && big < 10_000_000, "{big}");
+    host.budget.store(10_000_000, Ordering::SeqCst);
+    assert_eq!(t.segment_row_cap(), 100_000, "the least automatic limit");
+    // maxSegmentRows set: it wins over any budget
+    let mut cfg = config(VectorStorage::Heap);
+    cfg.max_segment_rows = 250;
+    let t = TieredIndex::create_in(DIM, Metric::L2, cfg, host).unwrap();
+    assert_eq!(t.segment_row_cap(), 250);
+}
+
+#[test]
+fn a_seal_is_cut_into_segments_of_the_automatic_limit() {
+    // a budget that leaves the least limit, 100,000 rows, would need a large tail; the limit is checked by arithmetic above, here the cut
+    // of a set limit is seen on the segments
+    let mut cfg = config(VectorStorage::Heap);
+    cfg.max_segment_rows = 100;
+    let t = TieredIndex::create_in(DIM, Metric::L2, cfg, Host::new(u64::MAX)).unwrap();
+    fill(&t, 0, 250);
+    assert!(t.seal_now().unwrap());
+    assert_eq!(t.segment_count(), 3);
+}
+
+/// a directory of `rows` rows in two segments and a tail, written by a tier on its own
+fn directory(name: &str, rows: i64, sq8: bool) -> std::path::PathBuf {
+    let dir = temp(name);
+    let mut cfg = config(VectorStorage::Auto);
+    cfg.graph.sq8 = sq8;
+    let t = TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap();
+    t.checkpoint(&dir).unwrap();
+    fill(&t, 0, rows / 2);
+    t.seal_now().unwrap();
+    fill(&t, 10_000, rows / 2);
+    t.seal_now().unwrap();
+    fill(&t, 20_000, 10);
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    dir
+}
+
+fn top(t: &TieredIndex, id: i64) -> Vec<i64> {
+    let mut s = Scratch::new();
+    t.search(&vector(id), &SearchParams::new(5, 100), &mut s)
+        .unwrap()
+        .iter()
+        .map(|h| h.id)
+        .collect()
+}
+
+#[test]
+fn open_chooses_the_layout_of_a_directory_by_the_budget() {
+    // 3,000 rows in fp32 plus one build take about 3.4 MB: half of 20 MB holds them, half of 6 MB does not
+    for (budget, compact) in [(20_000_000u64, false), (6_000_000, true), (u64::MAX, false)] {
+        let dir = directory(&format!("open-{budget}"), 3000, false);
+        let host = Host::new(budget);
+        let t =
+            TieredIndex::open_in_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar, host)
+                .unwrap();
+        assert_eq!(t.segments_mapped(), [compact, compact], "budget {budget}");
+        assert_eq!(t.is_compact(), compact, "budget {budget}");
+        assert_eq!(top(&t, 17)[0], 17);
+        assert_eq!(top(&t, 10_900)[0], 10_900);
+        assert_eq!(t.len(), 3010);
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_compact_open_makes_the_codes_that_the_file_lacks_and_a_heap_open_drops_them() {
+    let dir = directory("open-codes", 3000, false);
+    let host = Host::new(6_000_000);
+    let t = TieredIndex::open_in_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar, host)
+        .unwrap();
+    // the segments walk on codes now: the bytes that they hold on the heap include the codes of 3,000 rows
+    let compact_held = t.bytes_held();
+    assert!(compact_held >= 3000 * (DIM as u64 + 12));
+    t.close();
+    let heap = TieredIndex::open_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(heap.segments_mapped(), [false, false]);
+    assert!(
+        heap.bytes_held() > compact_held,
+        "fp32 on the heap holds more than the codes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_compact_open_can_be_checkpointed_into_another_directory() {
+    // the segments got their codes at open: the manifest of the new directory names the files that are written there, not the old lengths
+    let dir = directory("open-codes-copy", 3000, false);
+    let other = temp("open-codes-copy-target");
+    let host = Host::new(6_000_000);
+    let t = TieredIndex::open_in_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar, host)
+        .unwrap();
+    assert_eq!(t.segments_mapped(), [true, true]);
+    t.checkpoint(&other).unwrap();
+    t.close();
+    let again =
+        TieredIndex::open_with(&other, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(again.len(), 3010);
+    assert_eq!(top(&again, 17)[0], 17);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}

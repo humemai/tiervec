@@ -127,7 +127,7 @@ impl TieredIndex {
     fn merge(&self, force: bool) -> Result<bool, Error> {
         let _turn = lock(&self.work);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
-        let (picked, seen, cfg, how, visible, insert) = {
+        let (picked, seen, cfg, how, visible, insert, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;
             let shapes: Vec<Shape> = w
@@ -138,7 +138,8 @@ impl TieredIndex {
                     dead: s.dead(),
                 })
                 .collect();
-            let cap = self.row_cap(&w.cfg);
+            let how = self.layout_of(&w);
+            let cap = self.row_cap(&w.cfg, how);
             let Some(idx) = pick(&shapes, force, cap, &w.cfg) else {
                 return Ok(false);
             };
@@ -155,7 +156,6 @@ impl TieredIndex {
                     p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
                 })
                 .sum();
-            let how = self.layout_of(&w);
             // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless the merge does not take the largest
             // segment or takes it alone, too much of it is hidden, the result may not fit in one segment, or its graph has other settings
             let big = (0..shapes.len()).fold(0, |b, i| {
@@ -187,9 +187,12 @@ impl TieredIndex {
                     .map(|b| b.count_ones() as usize)
                     .sum::<usize>()
             });
+            // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
+            let pinned = self.pinned(&w.cfg, how);
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
+                &pinned,
                 how,
                 "a merge",
                 Build::Merge {
@@ -201,6 +204,7 @@ impl TieredIndex {
                 checked = self.check_budget(
                     &w,
                     visible,
+                    &pinned,
                     how,
                     "a merge",
                     Build::Merge {
@@ -212,11 +216,16 @@ impl TieredIndex {
                     insert = None;
                 }
             }
-            match checked {
+            let extra = match checked {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(false),
                 checked => checked?,
-            }
-            (picked, seen, w.cfg.clone(), how, visible, insert)
+            };
+            // the permit of the host: a due merge waits when it is refused, a forced one reports it
+            let permit = match self.permit(BuildKind::Merge, extra, "a merge", visible) {
+                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+                permit => permit?,
+            };
+            (picked, seen, pinned, how, visible, insert, permit)
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)

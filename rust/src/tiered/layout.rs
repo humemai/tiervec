@@ -13,6 +13,8 @@ use crate::config::GraphParams;
 const CHUNK: u64 = 1024;
 /// a memory budget does not shrink the automatic segment limit below this many rows (`LEAST_AUTOMATIC_ROWS`)
 const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
+/// a memory budget does not shrink the seal threshold below this (`MIN_TAIL`)
+const MIN_TAIL: usize = 64;
 
 /// How a segment is held: SQ8 codes on the heap (`sq8`), fp32 vectors in the mapped file (`mapped`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,7 +140,7 @@ impl TieredIndex {
         let (dim, m) = (self.dim as u64, u64::from(w.cfg.graph.m));
         let tails = (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64;
         let segs: u64 = w.segs.iter().map(|p| p.rows() as u64).sum();
-        let cap = self.row_cap(&w.cfg) as u64;
+        let cap = self.row_cap(&w.cfg, small) as u64;
         segs * small.row_bytes(dim, m)
             + tails * (4 * dim + 64)
             + small.build_bytes(if whole { part } else { part.min(cap) }, dim, m)
@@ -150,7 +152,7 @@ impl TieredIndex {
     /// one. True when a segment was changed.
     pub fn relayout_now(&self) -> Result<bool, Error> {
         let _turn = lock(&self.work);
-        let (part, compact, spill, cfg) = {
+        let (part, compact, spill, cfg, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;
             if !Self::automatic(&w.cfg) {
@@ -169,7 +171,22 @@ impl TieredIndex {
             let Some(part) = next else {
                 return Ok(false);
             };
-            (part, compact, persist.spill(), w.cfg.clone())
+            // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap: a change of layout builds no
+            // graph, and asks the host for a MERGE permit with their bytes
+            let n = part.rows() as u64;
+            // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
+            // besides the new codes (or the vectors) that the conversion makes
+            let image = part.segment.info().file_length;
+            let bytes = image
+                + n * if compact {
+                    self.dim as u64 + 12
+                } else {
+                    Layout::on_heap(&w.cfg).graph_vector_bytes(self.dim as u64)
+                };
+            let Some(permit) = self.env.acquire_build(BuildKind::Merge, bytes) else {
+                return Ok(false); // the host refuses for now: the next round asks again
+            };
+            (part, compact, persist.spill(), w.cfg.clone(), permit)
         };
         // off the lock: the new segment from the graph that exists
         let seg = &part.segment;
@@ -228,11 +245,160 @@ impl TieredIndex {
         Ok(true)
     }
 
+    /// `automaticRowCap`: the largest number of rows whose build estimate is at most four sevenths (1 / 1.75) of what `held` leaves of `budget`,
+    /// or at most an eighth of the budget when that is more; at least `LEAST_AUTOMATIC_ROWS`, and never more than a segment can hold
+    pub(super) fn automatic_row_cap(
+        &self,
+        budget: u64,
+        held: u64,
+        how: Layout,
+        cfg: &Config,
+    ) -> usize {
+        let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
+        let for_build = (budget / 8).max(budget.saturating_sub(held) / 7 * 4);
+        let rows = for_build.saturating_sub(CHUNK * (how.graph_vector_bytes(dim) + 20))
+            / how.build_bytes_per_row(dim, m);
+        rows.max(LEAST_AUTOMATIC_ROWS)
+            .min(self.most_rows(cfg) as u64) as usize
+    }
+
+    /// The most rows of a segment that a build which starts now may have: `max_segment_rows`, or under no setting the automatic limit of the
+    /// memory budget (`segmentRowCap()` of Java, "Segment size" in `docs/DESIGN.md`).
+    pub fn segment_row_cap(&self) -> usize {
+        let w = lock(&self.write);
+        let how = self.layout_of(&w);
+        self.row_cap(&w.cfg, how)
+    }
+
+    /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
+    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes
+    pub(super) fn limit_held_by(w: &Writer, dim: usize) -> u64 {
+        let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
+        tails as u64 * (4 * dim as u64 + 64)
+            + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    }
+
+    /// The seal threshold in force: `tail_limit`, or less when the budget of the host is small, about an eighth of it for the tail
+    /// (`effectiveTailLimit`). A tier that runs on its own keeps `tail_limit`.
+    pub fn effective_tail_limit(&self) -> usize {
+        let limit = lock(&self.write).cfg.tail_limit as usize;
+        if !self.hosted {
+            return limit;
+        }
+        let budget = self.memory_budget();
+        if budget == u64::MAX {
+            return limit;
+        }
+        let per_row = 4 * self.dim as u64 + 64;
+        let by_budget = (budget / 8 / per_row).min(limit as u64) as usize;
+        by_budget.max(MIN_TAIL.min(limit))
+    }
+
     /// the graph parameters of a build in `how`
     pub(crate) fn graph_of(cfg: &Config, how: Layout) -> GraphParams {
         GraphParams {
             sq8: how.sq8,
             ..cfg.graph
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{BuildKind, HostEnv, Permit, Task};
+
+    struct Budget(u64);
+
+    impl HostEnv for Budget {
+        fn spawn(&self, task: Task) {
+            task();
+        }
+        fn acquire_build(&self, _: BuildKind, _: u64) -> Option<Permit> {
+            Some(Permit::granted())
+        }
+        fn memory_budget_bytes(&self) -> u64 {
+            self.0
+        }
+    }
+
+    fn cfg_of(m: u32, sq8: bool, max_rows: u32) -> Config {
+        let mut c = Config::defaults();
+        c.graph.m = m;
+        c.graph.sq8 = sq8;
+        c.max_segment_rows = max_rows;
+        c
+    }
+
+    /// `HostProbe.java` (rust/interop) writes the automatic segment limit, the layout choice, the tail limit of a hosted tier, the contract version
+    /// and the capabilities of the Java build; this crate must give the same numbers. Run by CI with `TIERVEC_HOST_PROBE` set to the file.
+    #[test]
+    fn java_budget_arithmetic_is_equal() {
+        let Ok(path) = std::env::var("TIERVEC_HOST_PROBE") else {
+            return;
+        };
+        let text = std::fs::read_to_string(&path).expect("the probe file of the JVM");
+        let (mut caps, mut compacts, mut tails, mut names) = (0, 0, 0, Vec::new());
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f[0] {
+                "contract" => assert_eq!(f[1], crate::host::CONTRACT_VERSION.to_string()),
+                "capability" => names.push(f[1].to_string()),
+                "cap" => {
+                    let (dim, m): (usize, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+                    let how = Layout {
+                        sq8: f[3] == "true",
+                        mapped: f[4] == "true",
+                    };
+                    let (budget, held): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
+                    let want: usize = f[7].parse().unwrap();
+                    let cfg = cfg_of(m, how.sq8, 0);
+                    let t = TieredIndex::create(dim, Metric::L2, cfg.clone()).unwrap();
+                    assert_eq!(t.automatic_row_cap(budget, held, how, &cfg), want, "{line}");
+                    caps += 1;
+                }
+                "compact" => {
+                    let (dim, m): (usize, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+                    let cfg = cfg_of(m, f[3] == "true", f[4].parse().unwrap());
+                    let (rows, room): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
+                    let now = f[7] == "true";
+                    assert_eq!(
+                        wants_compact(&cfg, dim, rows, room, now),
+                        f[8] == "true",
+                        "{line}"
+                    );
+                    compacts += 1;
+                }
+                "tail" => {
+                    let dim: usize = f[1].parse().unwrap();
+                    let mut cfg = Config::defaults();
+                    cfg.tail_limit = f[2].parse().unwrap();
+                    cfg.small_limit = 0;
+                    let budget: u64 = f[3].parse().unwrap();
+                    let t = TieredIndex::create_in(
+                        dim,
+                        Metric::L2,
+                        cfg,
+                        std::sync::Arc::new(Budget(budget)),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        t.effective_tail_limit(),
+                        f[4].parse::<usize>().unwrap(),
+                        "{line}"
+                    );
+                    tails += 1;
+                }
+                other => panic!("unknown line {other}"),
+            }
+        }
+        assert!(
+            caps > 100 && compacts > 100 && tails > 10,
+            "{caps} {compacts} {tails}"
+        );
+        // every capability of this crate exists in Java, and the missing ones are rows of docs/RUST-PARITY.md
+        for c in crate::host::capabilities() {
+            assert!(names.iter().any(|n| n == c.java_name()), "{c:?}");
         }
     }
 }

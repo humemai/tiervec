@@ -105,6 +105,12 @@ fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usi
     best.map(|i| vec![i])
 }
 
+/// whether the graph of a segment can be copied and grown for `now`: the same shape (the codes can be remade)
+fn same_graph(built: &Segment, now: &GraphParams) -> bool {
+    let i = built.info();
+    i.m == now.m && i.ef_construction == now.ef_construction && i.alpha == now.alpha
+}
+
 impl TieredIndex {
     /// Merges the segments that the rules of the settings pick now (`mergeNow` of Java, which forces the rules: every segment that has hidden
     /// rows or room is taken, when that drops a row or leaves fewer segments). Returns whether a merge ran. Takes the work lock, so it waits for a
@@ -121,15 +127,9 @@ impl TieredIndex {
     fn merge(&self, force: bool) -> Result<bool, Error> {
         let _turn = lock(&self.work);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
-        let (picked, seen, cfg, how, visible) = {
+        let (picked, seen, cfg, how, visible, insert) = {
             let w = lock(&self.write);
             self.check_open()?;
-            if w.cfg.merge_mode == MergeMode::Insert {
-                return Err(Error::Unsupported(
-                    "mergeMode INSERT is not built yet (docs/RUST-PARITY.md, row `merge-policy`)"
-                        .into(),
-                ));
-            }
             let shapes: Vec<Shape> = w
                 .segs
                 .iter()
@@ -160,11 +160,36 @@ impl TieredIndex {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(false),
                 checked => checked?,
             }
-            (picked, seen, w.cfg.clone(), how, visible)
+            // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless the merge does not take the largest
+            // segment or takes it alone, too much of it is hidden, the result may not fit in one segment, or its graph has other settings
+            let big = (0..shapes.len()).fold(0, |b, i| {
+                if shapes[i].live() > shapes[b].live() {
+                    i
+                } else {
+                    b
+                }
+            });
+            let at = idx.iter().position(|&i| i == big);
+            let insert = match at {
+                Some(at)
+                    if w.cfg.merge_mode == MergeMode::Insert
+                        && picked.len() > 1
+                        && same_graph(&picked[at].segment, &w.cfg.graph)
+                        && visible <= cap =>
+                {
+                    let hidden: usize = seen[at].iter().map(|b| b.count_ones() as usize).sum();
+                    (hidden as f64 <= w.cfg.dead_fraction * shapes[big].n as f64).then_some(at)
+                }
+                _ => None,
+            };
+            (picked, seen, w.cfg.clone(), how, visible, insert)
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
         let mut rows: Rows = Vec::with_capacity(visible);
-        for (part, bits) in picked.iter().zip(&seen) {
+        for (at, (part, bits)) in picked.iter().zip(&seen).enumerate() {
+            if insert == Some(at) {
+                continue; // its graph is copied, not read row by row
+            }
             let seg = &part.segment;
             for row in 0..part.rows() {
                 if bits[row >> 6] >> (row & 63) & 1 != 0 {
@@ -175,7 +200,23 @@ impl TieredIndex {
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs
-        let merged = self.build_segments(&rows, &cfg, how, cfg.merge_rate_per_sec.max(0) as u32)?;
+        let rate = cfg.merge_rate_per_sec.max(0) as u32;
+        let merged = match insert {
+            Some(at) => {
+                let info = picked[at].segment.info();
+                let params = GraphParams {
+                    m: info.m,
+                    ef_construction: info.ef_construction,
+                    ef_search: info.ef_search,
+                    alpha: info.alpha,
+                    sq8: how.sq8,
+                    seed: info.seed,
+                    outside_draws: cfg.graph.outside_draws,
+                };
+                vec![self.build_inserted(&picked[at], &seen[at], &rows, params, how, rate)?]
+            }
+            None => self.build_segments(&rows, &cfg, how, rate)?,
+        };
         // under the write lock: the swap
         let mut w = lock(&self.write);
         self.check_open()?;
@@ -300,13 +341,57 @@ mod tests {
     }
 
     #[test]
-    fn a_tier_that_is_closed_or_asks_for_insert_mode_does_not_merge() {
-        let mut c = Config::defaults();
-        c.merge_mode = MergeMode::Insert;
-        let t = TieredIndex::create(4, Metric::L2, c).unwrap();
-        assert!(matches!(t.merge_now(), Err(Error::Unsupported(_))));
+    fn a_closed_tier_does_not_merge() {
         let t = TieredIndex::create(4, Metric::L2, Config::defaults()).unwrap();
         t.close();
         assert!(matches!(t.merge_now(), Err(Error::Closed)));
+    }
+
+    #[test]
+    fn insert_mode_merges_by_insertion_and_gives_the_answers_of_the_rows() {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = MergeMode::Insert;
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        let vec = |id: i64| vec![id as f32, 1.0, 0.0, (id % 3) as f32];
+        for id in 0..40 {
+            t.add(id, &vec(id)).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in 40..60 {
+            t.add(id, &vec(id)).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in [2, 9, 30, 33, 45] {
+            t.delete(id).unwrap();
+        }
+        t.add(5, &vec(500)).unwrap(); // a replace of a row of the largest segment
+        t.add(50, &vec(501)).unwrap(); // a replace of a row of the other one
+        t.seal_now().unwrap();
+        assert_eq!(t.segment_count(), 3);
+        let live = t.len();
+        assert!(t.merge_now().unwrap());
+        assert_eq!(t.segment_count(), 1);
+        assert_eq!(t.len(), live);
+        let mut s = Scratch::new();
+        let p = SearchParams::new(1, 200);
+        for id in 0..60 {
+            let (want, v) = match id {
+                5 => (5, vec(500)),
+                50 => (50, vec(501)),
+                _ => (id, vec(id)),
+            };
+            let hits = t.search(&v, &p, &mut s).unwrap();
+            if [2, 9, 30, 33, 45].contains(&id) {
+                assert!(hits.iter().all(|h| h.id != id), "deleted id {id} is a hit");
+            } else {
+                assert_eq!(hits.first().map(|h| h.id), Some(want), "id {id}");
+            }
+        }
+        assert_eq!(
+            t.view().unwrap().segments()[0].info().n,
+            live,
+            "no hidden row is left in the merged segment"
+        );
     }
 }

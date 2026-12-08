@@ -19,7 +19,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tiervec::{Config, Metric, Scratch, SearchParams, SumOrder, TieredIndex, VectorStorage};
+use tiervec::{
+    Config, MergeMode, Metric, Scratch, SearchParams, SumOrder, TieredIndex, VectorStorage,
+};
 
 fn root() -> PathBuf {
     PathBuf::from(
@@ -63,7 +65,8 @@ fn unhex(s: &str) -> Vec<f32> {
 /// so that its tier has a directory and writes the files of its seals and merges when it builds them, and reads the other's directory mapped.
 /// A case whose name ends in `-compact` is the compact layout (#449): `MAPPED` and `graph.sq8`, SQ8 codes on the heap and fp32 mapped. Its files
 /// are compared byte for byte besides its answers: Rust and Java run the same operations with one build thread.
-const CASES: [(&str, Metric, usize, i64); 8] = [
+/// A case whose name has `-insert` in it runs with `mergeMode INSERT` on both sides (#446); its segment files are compared byte for byte too.
+const CASES: [(&str, Metric, usize, i64); 12] = [
     ("l2", Metric::L2, 13, 701),
     ("cosine", Metric::Cosine, 13, 702),
     ("dot", Metric::Dot, 13, 703),
@@ -72,10 +75,29 @@ const CASES: [(&str, Metric, usize, i64); 8] = [
     ("l2-compact", Metric::L2, 13, 706),
     ("cosine-compact", Metric::Cosine, 13, 707),
     ("dot-compact", Metric::Dot, 13, 708),
+    ("l2-insert", Metric::L2, 13, 709),
+    ("cosine-insert", Metric::Cosine, 13, 710),
+    ("dot-insert", Metric::Dot, 13, 711),
+    ("l2-compact-insert", Metric::L2, 13, 712),
 ];
 
+fn is_compact(name: &str) -> bool {
+    name.contains("-compact")
+}
+
+fn config_of(name: &str) -> Config {
+    let mut cfg = Config::defaults();
+    cfg.build_threads = 1;
+    cfg.vector_storage = storage(name);
+    cfg.graph.sq8 = is_compact(name);
+    if name.contains("-insert") {
+        cfg.merge_mode = MergeMode::Insert;
+    }
+    cfg
+}
+
 fn storage(name: &str) -> VectorStorage {
-    if name.ends_with("-mapped") || name.ends_with("-compact") {
+    if name.ends_with("-mapped") || is_compact(name) {
         VectorStorage::Mapped
     } else {
         VectorStorage::Auto
@@ -294,10 +316,7 @@ fn t1_rust_writes() {
         // the ids of Java's directory and of Rust's do not overlap in the files, so the two directions have their own rows
         fs::write(case.join("ops-a.tsv"), ops(seed, dim, 0, false, mapped)).unwrap();
         fs::write(case.join("ops-b.tsv"), ops(seed, dim, 0, true, mapped)).unwrap();
-        let mut cfg = Config::defaults();
-        cfg.build_threads = 1;
-        cfg.vector_storage = storage(name);
-        cfg.graph.sq8 = name.ends_with("-compact");
+        let cfg = config_of(name);
         let t = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
         let dir = case.join("rust-first");
         apply(
@@ -323,13 +342,7 @@ fn t2_rust_reads_and_goes_on() {
     for (name, metric, _, _) in CASES {
         let case = root.join(name);
         let ulps = tolerance(order, metric);
-        let cfg = || {
-            let mut c = Config::defaults();
-            c.build_threads = 1;
-            c.vector_storage = storage(name);
-            c.graph.sq8 = name.ends_with("-compact");
-            c
-        };
+        let cfg = || config_of(name);
         let mut check = |what: &str, got: String, want: &str| match same(what, &got, want, ulps) {
             Ok(n) => {
                 searches += got.lines().count();
@@ -339,7 +352,7 @@ fn t2_rust_reads_and_goes_on() {
         };
         // the same operations, one build thread: the compact segment files of the two builds are the same bytes (#449)
         // (only in a JVM with the scalar twins: the graph is built in the summation order of the JVM, and the tier here builds in the scalar one)
-        if name.ends_with("-compact") && order == SumOrder::Scalar {
+        if (is_compact(name) || name.contains("-insert")) && order == SumOrder::Scalar {
             let files = |d: &str| -> Vec<Vec<u8>> {
                 let mut v: Vec<Vec<u8>> = fs::read_dir(case.join(d))
                     .unwrap()

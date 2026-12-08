@@ -864,11 +864,14 @@ fn expected(rounds: i64) -> BTreeSet<i64> {
 
 fn kill_rounds(n: usize, worker: bool) {
     use std::io::BufRead;
-    let dir = work(if worker {
-        "kill-loop-worker"
-    } else {
-        "kill-loop"
-    });
+    // one directory for each call: the fast test and the slow loop may run together
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let dir = work(&format!(
+        "kill-loop{}-{}-{}",
+        if worker { "-worker" } else { "" },
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut durable = 0i64; // rounds that were reported durable, across the children
     let began = std::time::Instant::now();
     // a wall-clock bound, so that a fast disk (more rounds per kill) cannot run the job into its limit: the kills so far were all checked
@@ -949,6 +952,7 @@ fn kill_rounds(n: usize, worker: bool) {
             began.elapsed().as_millis()
         );
     }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -988,8 +992,10 @@ fn a_cut_after_each_step_with_the_merge_worker_running_leaves_one_generation() {
             .checkpoint_with(&dir, &StdFs, &cut_at(step))
             .unwrap_err();
         assert!(err.to_string().contains("cut after"), "{err}");
+        // a killed process runs nothing more: close first, so that a merge of the worker that waited for the lock cannot swap in a segment
+        // and drop the file that the cut manifest names (under TIERVEC_CRASH_STORAGE=mapped), then join the worker
+        tier.close();
         w.stop();
-        tier.close(); // a killed process holds no lock
         let got = which(&dir, &[&m1, &after]).unwrap_or_else(|e| panic!("{step:?}: {e}"));
         assert_eq!(got, usize::from(step >= Step::ManifestRenamed), "{step:?}");
     }

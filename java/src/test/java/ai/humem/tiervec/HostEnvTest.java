@@ -108,6 +108,16 @@ class HostEnvTest {
         }
     }
 
+    /** the host's timer: a wait runs no maintenance on a same-thread host (issue #486), so the test calls maintain() until the back-off has passed and the work ran */
+    private static void driveUntil(TieredIndex t, java.util.function.BooleanSupplier done, String what) throws InterruptedException {
+        long end = System.nanoTime() + 60_000_000_000L;
+        while (!done.getAsBoolean() && System.nanoTime() < end) {
+            t.maintain();
+            Thread.sleep(10);
+        }
+        assertTrue(done.getAsBoolean(), what);
+    }
+
     private static TieredIndex.Config cfg(int tailLimit, int maxSegments, int buildThreads) {
         return new TieredIndex.Config(tailLimit, 0L, 50, maxSegments, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64),
                 buildThreads);
@@ -263,8 +273,8 @@ class HostEnvTest {
         assertEquals(TieredIndex.Health.OK, t.health(), "a refusal is not a failure");
         assertFindsItself(t, data, 300);
         host.refuse = false;
-        t.maintain(); // the host's timer: a wait runs no maintenance on a same-thread host (issue #486)
-        assertTrue(t.awaitIdle(60_000), "the next try gets its permit");
+        driveUntil(t, () -> t.segmentCount() >= 1, "the next try gets its permit");
+        assertTrue(t.awaitIdle(60_000));
         assertTrue(t.segmentCount() >= 1);
         assertFindsItself(t, data, 300);
     }
@@ -330,8 +340,8 @@ class HostEnvTest {
         assertTrue(t.bytesHeld() < budget);
         assertFindsItself(t, data, n);
         host.budget = Long.MAX_VALUE;
-        t.maintain(); // the host's timer: a wait runs no maintenance on a same-thread host (issue #486)
-        assertTrue(t.awaitIdle(60_000), "the merge runs when the budget allows it");
+        driveUntil(t, () -> t.segmentCount() == 1, "the merge runs when the budget allows it");
+        assertTrue(t.awaitIdle(60_000));
         assertEquals(1, t.segmentCount());
     }
 

@@ -1133,6 +1133,16 @@ public final class TieredIndex implements VecIndex {
         return until != null && System.nanoTime() - until >= 0L;
     }
 
+    /** takes {@code work} for a thread that waits with a deadline: false when the deadline passes first (or the thread is interrupted, which it keeps set) */
+    private boolean lockUntil(long until) {
+        try {
+            return work.tryLock(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     private void maintenanceTask() {
         boolean cut = false;
         try {
@@ -1142,8 +1152,18 @@ public final class TieredIndex implements VecIndex {
                     break;
                 }
                 boolean did;
-                work.lock();
+                Long until = INLINE_UNTIL.get();
+                if (until == null) {
+                    work.lock();
+                } else if (!lockUntil(until)) { // another thread holds work past the deadline of this waiter
+                    cut = true;
+                    break;
+                }
                 try {
+                    if (until != null && inlineLimitPassed()) { // the lock came after the deadline: no step starts
+                        cut = true;
+                        break;
+                    }
                     did = !closed && runOne();
                 } finally {
                     work.unlock();

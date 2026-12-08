@@ -20,6 +20,12 @@ import java.util.concurrent.Executor;
  * not block and must not call into the index. An executor may run a task on the calling thread. The parallel part of a build never waits for
  * a task that has not started, so an executor with one thread is enough. A writer that waits for room in the tail ({@code add} at the hard
  * tail limit, {@code awaitCapacity}) needs the executor to run the seal, so a host does not call these from the only thread of the executor.
+ *
+ * <p>Exact scans of a search (issue #321). When a search without a {@link SearchContext} has the exact scan to run in two or more segments (a filter
+ * that allows a small share, see {@code filterScanBelow}, or a filter with a small count), the calling thread and tasks of this executor run the scans
+ * together, one segment per claim. The caller waits only for scans that a task has claimed, so an executor with one thread, one that is busy, or one
+ * that refuses the task gives the scans of the calling thread alone. The answer is the same whatever the number of threads. The allowed-id predicate is
+ * then called from more than one thread at the same time, so it must be safe for that.
  */
 public interface HostEnv {
 

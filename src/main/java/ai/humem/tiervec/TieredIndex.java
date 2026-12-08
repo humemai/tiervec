@@ -832,6 +832,8 @@ public final class TieredIndex implements VecIndex {
     private final AtomicLong maxSealNanos = new AtomicLong(), maxMergeNanos = new AtomicLong();
     /** the fp32 rows that searches read from the segments (issue #329, #326); a LongAdder, because searches run on many threads */
     private final LongAdder fp32Rows = new LongAdder();
+    private final LongAdder scanJobsOnHelpers = new LongAdder(); // exact scans of a search that a task of the host's executor ran (issue #321)
+    private final LongAdder searchesWithParallelScan = new LongAdder(); // searches that had two or more exact scans to run together (issue #321)
     /** screen switch of issue #326, on by default: {@code -Dai.humem.tiervec.sharedRescore=false} gives the rescoring of every segment's own candidates */
     private static final boolean SHARED_RESCORE = !"false".equals(System.getProperty("ai.humem.tiervec.sharedRescore"));
     private final AtomicLong bigMerges = new AtomicLong(), bigMergedVectors = new AtomicLong(); // merges that rewrote the largest segment, and the rows they built
@@ -1016,6 +1018,8 @@ public final class TieredIndex implements VecIndex {
         g.put("tiervec.segmentRowLimit", this::segmentRowCap);
         g.put("tiervec.tailLimit", this::effectiveTailLimit);
         g.put("tiervec.fp32RowsRead", fp32Rows::sum);
+        g.put("tiervec.scanJobsOnHelpers", scanJobsOnHelpers::sum);
+        g.put("tiervec.searchesWithParallelScan", searchesWithParallelScan::sum);
         return g;
     }
 
@@ -1812,6 +1816,13 @@ public final class TieredIndex implements VecIndex {
         int[] pendingSlot = null;
         int np = 0, reads = 0;
         boolean codesScanned = false;
+        // issue #321, option A: a hosted tier without a context runs the exact scans that the plans of its segments chose together, as tasks of the
+        // host's executor, and the calling thread takes scans too. The walks and the plans stay on the calling thread, in the order below, and every
+        // scan fills the list slot (and the place among the candidates to rescore) that the same scan would have filled on the calling thread, so the
+        // answer is the one of a search that scans the segments one after the other. A context makes the search sequential: its poll is one thread's.
+        final boolean later = hosted && poll == null && segs.length > 1;
+        ScanJob[] jobs = null;
+        int nj = 0;
         for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
             Segment s = segs[i];
             if (s.n == 0 || s.goneAt(vw.at)) continue;
@@ -1822,14 +1833,30 @@ public final class TieredIndex implements VecIndex {
                 // issue #321: a segment that walks on codes walks with the whole ef, whatever splitBeam says. The fp32 rows read are the best ef of all the
                 // segments (above), whatever the beams are, so a split beam saves only code distances, and costs recall: at 1,536 dimensions and 1,000,000
                 // rows in 6 segments, ef 20 in each segment gave recall 0.92 where ef 100 in each gives 0.98 or more
-                SealedGraph.Found f = small ? s.g.scanFound(q, k, allow, rows, poll) : s.g.searchFound(q, k, allow, rows, efC, scanBelow, poll);
-                reads += (int) s.g.lastFp32Rows();
+                SealedGraph.Found f = small ? (later ? SealedGraph.Found.pending(s.g) : s.g.scanFound(q, k, allow, rows, poll))
+                        : later ? s.g.searchFoundLater(q, k, allow, rows, efC, scanBelow, true) : s.g.searchFound(q, k, allow, rows, efC, scanBelow, poll);
+                if (!(small && f.scanPending)) reads += (int) s.g.lastFp32Rows(); // a scan that is still to run counts its own rows; a walk before it counts here
                 codesScanned |= small && SealedGraph.SCAN_ON_CODES;
-                if (f.exact != null) {
+                if (f.scanPending) {
+                    if (jobs == null) jobs = new ScanJob[segs.length];
+                    if (pending == null) { pending = new SealedGraph.Found[segs.length]; pendingSlot = new int[segs.length]; }
+                    jobs[nj++] = new ScanJob(s, rows, true, li, np);
+                    pending[np] = f; pendingSlot[np++] = li; lists[li++] = NONE;
+                } else if (f.exact != null) {
                     if (f.exact.length > 0) lists[li++] = f.exact;
                 } else {
                     if (pending == null) { pending = new SealedGraph.Found[segs.length]; pendingSlot = new int[segs.length]; }
                     pending[np] = f; pendingSlot[np++] = li; lists[li++] = NONE;
+                }
+            } else if (later) {
+                SealedGraph.Found f = small ? SealedGraph.Found.pending(s.g) : s.g.searchFoundLater(q, k, allow, rows, efS, scanBelow, false);
+                if (!small) reads += (int) s.g.lastFp32Rows();
+                if (f.scanPending) {
+                    if (jobs == null) jobs = new ScanJob[segs.length];
+                    jobs[nj++] = new ScanJob(s, rows, false, li, -1);
+                    lists[li++] = NONE;
+                } else {
+                    if (f.exact.length > 0) lists[li++] = f.exact;
                 }
             } else {
                 Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
@@ -1839,6 +1866,42 @@ public final class TieredIndex implements VecIndex {
             }
             if (poll != null) poll.done = li;
             searched++;
+        }
+        if (nj > 0) {
+            runScans(jobs, nj, q, k, allow);
+            boolean dropped = false;
+            for (int j = 0; j < nj; j++) {
+                ScanJob job = jobs[j];
+                reads += (int) job.fp32;
+                if (job.shared) {
+                    if (job.result.exact != null) { // the scan answered in fp32 (a graph without codes), so nothing is left to rescore for it
+                        lists[job.slot] = job.result.exact.length > 0 ? job.result.exact : null;
+                        pending[job.pend] = null;
+                    } else pending[job.pend] = job.result;
+                } else {
+                    codesScanned |= small && SealedGraph.SCAN_ON_CODES && job.seg.g.walksOnCodes() && job.hits.length > 0;
+                    lists[job.slot] = job.hits.length > 0 ? job.hits : null;
+                }
+                dropped |= lists[job.slot] == null;
+            }
+            // the slots of scans that found nothing are taken out, and the candidates of the others stay in the order of the segments
+            if (dropped) {
+                int w = 0;
+                int[] moved = new int[li];
+                for (int r = 0; r < li; r++) {
+                    moved[r] = w;
+                    if (lists[r] != null) lists[w++] = lists[r];
+                }
+                for (int r = w; r < li; r++) lists[r] = null;
+                li = w;
+                for (int j = 0; j < np; j++) if (pending[j] != null) pendingSlot[j] = moved[pendingSlot[j]];
+            }
+            int w = 0;
+            for (int j = 0; j < np; j++) {
+                if (pending[j] == null) continue;
+                pending[w] = pending[j]; pendingSlot[w++] = pendingSlot[j];
+            }
+            np = w;
         }
         if (np > 0) {
             int total = 0;
@@ -1873,6 +1936,69 @@ public final class TieredIndex implements VecIndex {
         fp32Rows.add(reads);
         boolean exact = (searched == 0 || small) && !codesScanned && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
         return new SearchResult(mergeTopK(lists, li, k), exact, tailScanned, searched);
+    }
+
+    /** one exact scan of a segment that a search has left for {@link #runScans}; the result fields are written by the thread that runs it */
+    private static final class ScanJob {
+        final Segment seg; final IntPredicate rows; final boolean shared; final int slot, pend;
+        SealedGraph.Found result; Hit[] hits; long fp32;
+        ScanJob(Segment seg, IntPredicate rows, boolean shared, int slot, int pend) {
+            this.seg = seg; this.rows = rows; this.shared = shared; this.slot = slot; this.pend = pend;
+        }
+        void run(float[] q, int k, LongPredicate allow) {
+            if (shared) result = seg.g.scanFound(q, k, allow, rows, null); else hits = seg.g.scan(q, k, allow, rows, null);
+            fp32 = seg.g.lastFp32Rows();
+        }
+    }
+
+    /**
+     * Runs the scans of one search (issue #321, option A). The largest segments are claimed first. The calling thread claims scans too, and a task of
+     * the host's executor claims one after the other; the caller waits only for scans that a task has claimed, so an executor with one thread, or
+     * with no free thread, gives the sequential search. The answer of a scan does not depend on the thread that runs it.
+     */
+    private void runScans(ScanJob[] jobs, int nj, float[] q, int k, LongPredicate allow) {
+        if (nj == 1) { jobs[0].run(q, k, allow); return; }
+        searchesWithParallelScan.increment();
+        final ScanJob[] order = Arrays.copyOf(jobs, nj);
+        Arrays.sort(order, (a, b) -> Integer.compare(b.seg.n, a.seg.n));
+        final AtomicInteger next = new AtomicInteger();
+        final CountDownLatch done = new CountDownLatch(nj);
+        final AtomicReference<Throwable> err = new AtomicReference<>();
+        final Thread caller = Thread.currentThread();
+        Runnable claim = () -> {
+            for (int j = next.getAndIncrement(); j < nj; j = next.getAndIncrement()) {
+                try {
+                    if (err.get() == null) order[j].run(q, k, allow);
+                    if (Thread.currentThread() != caller) scanJobsOnHelpers.increment();
+                } catch (Throwable e) {
+                    err.compareAndSet(null, e);
+                } finally {
+                    done.countDown();
+                }
+            }
+        };
+        for (int t = 1; t < nj; t++) {
+            try {
+                env.executor().execute(claim);
+            } catch (RuntimeException refused) {
+                break; // the calling thread claims what no helper takes
+            }
+        }
+        claim.run();
+        boolean interrupted = false;
+        while (true) {
+            try {
+                done.await();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true; // the scans in other threads read this search's arguments: wait for them
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+        Throwable t = err.get();
+        if (t instanceof RuntimeException e) throw e;
+        if (t instanceof Error e) throw e;
+        if (t != null) throw new IllegalStateException(t);
     }
 
     private static final Comparator<Hit> BEST_FIRST = (a, b) -> {

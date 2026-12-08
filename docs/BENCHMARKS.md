@@ -154,6 +154,7 @@ One run writes one file, `results/<date>-<host-label>.txt`, in lines of `key=val
 | `BUILD`, `BUILD-STATS`, `BUILD-T` | Seconds to add and until the tier was settled, inserts per second, the tier statistics (seals, merges, segment sizes, write amplification, back pressure), and a progress line each minute |
 | `MEMORY` | Heap in use and resident memory after a garbage collection, and the peak resident memory (also before the build, in a run that uses one of the options of issues #108 and #118) |
 | `MEMORY-INDEX` | In the same runs: the bytes the index needs to search. The tier: `bytesHeld`. JVector: its estimate of the graph and the size of the vectors of the arm |
+| `FILTERED-THREADS` | Gate only: the threads that the exact scans of a filtered series used (issue 321): `searchThreads=1` (one caller), `hostThreads`, `scanThreadsMax` (the caller and the host's threads), `segments`, and the searches that ran two or more scans together and the scans that a host task ran, during the series |
 | `SEARCH` | One cell: kind, share, `filterScanBelow`, recall, latency percentiles, operations per second, malformed answers, garbage collections during the cell (`mode=` for the int8 arm) |
 | `MATCH-SWEEP`, `MATCH-TIMED`, `MATCHED` | With `--targets`: recall per beam width, the timed widths, and the latency at each target, per search mode |
 | `DISK`, `PROPS` | With `--disk`: the files and their bytes. With `--props`: the counts of the checks of the writes |

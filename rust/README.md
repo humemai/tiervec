@@ -105,12 +105,16 @@ uv run --no-project --with target/wheels/tiervec-*.whl --with pytest pytest rust
 
 The type stubs are `rust/py/python/tiervec/_tiervec.pyi`.
 
+## The Node binding
+
+`rust/node` is the crate `tiervec-node` and the npm package `tiervec` (napi-rs, Node-API 8; `private`, nothing is published). It binds the Rust core directly. Classes `FlatIndex`, `IvfIndex` and `TieredIndex` take a vector as a `Float32Array` or an array of numbers, return hits as `{ id, score }`, best first, and take a filter as a function `(id) => boolean`. An id is a JavaScript number and must be a safe integer. Errors are exceptions. `npm run build` (the pinned `@napi-rs/cli`) writes `index.js`, `index.d.ts` and the `.node` file, which are not checked in; `npm test` runs `node:test` against them, including directories that the Java build wrote (`rust/node/test`). See [rust/node/README.md](node/README.md).
+
 ## What it leaves out (so far)
 
 - **Merge and compaction** (phase 5), and **the seal by itself**. `seal_now` is the only way to seal: there is no `tailLimit`, no worker, no `hardTailFactor` back pressure, and `tail_quant` must be `None`. The graph build uses one thread whatever `build_threads` says, and refuses `outside_draws` above 0. A sealed segment is in memory unless `vectorStorage` is `MAPPED` (below).
 - **The directory, as built in phase 4** ([#434](https://github.com/humemai/tiervec/issues/434)). `TieredIndex::open` reads the newest valid generation with its tail and hidden rows, takes the `LOCK` of the directory and deletes the files of older generations; `checkpoint` writes segments, the tombstone file, the tail file and the manifest in the eight steps of [SEGMENT-FORMAT.md](../docs/SEGMENT-FORMAT.md) and writes no new generation when nothing changed. Every filesystem call goes through the `Fs` trait, so the crash tests cut the power at each step (`tests/crash.rs`). A second `open` of a directory in the same process is refused (Java allows it). Left out: `tailQuant`, and the epoch and replay (phase 6).
 - **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` and `TieredIndex::open` do not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
-- `SearchContext`, freshness, `Config::fingerprint`, the id epoch and the replay from a record source, and a Node binding. `SealedIndex::search` does not split the beam between segments; `TieredIndex::search` does, as `splitBeam` says.
+- `SearchContext`, freshness, `Config::fingerprint`, the id epoch and the replay from a record source. `SealedIndex::search` does not split the beam between segments; `TieredIndex::search` does, as `splitBeam` says.
 
 It refuses a few damaged files that the Java reader accepts at load: a row number or an offset in a graph section that is out of range is an error at `open` here, so that a search cannot panic.
 

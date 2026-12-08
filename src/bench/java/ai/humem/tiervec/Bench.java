@@ -882,6 +882,7 @@ public final class Bench {
             }
             memory(out, "afterBuild");
             if (extended(o)) out.line("MEMORY-INDEX searchBytes=" + tier.stats().bytesHeld());
+            if (extended(o)) out.line("LAYOUT segments=" + tier.segmentLayouts()); // rows, hidden, mapped (fp32 in the segment file) and sq8 (codes) per segment, as AUTO chose them
         }
 
         // ---- SEARCH

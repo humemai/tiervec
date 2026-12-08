@@ -66,7 +66,8 @@ jobs:
           for kv in closed.maxHeapBytesPerCollection=100000000 empty.maxHeapBytes=100000000 idle.heapFactor=20 idle.slackBytes=100000000 \
               active.heapFactor=20 active.slackBytes=100000000 memory.heldFactor=20 memory.slackBytesPerCollection=100000000 open.small.p50MaxMs=100000 \
               open.small.p99MaxMs=100000 open.large.p50MaxMs=100000 open.large.p99MaxMs=100000 unload.p50MaxMs=100000 unload.p99MaxMs=100000 \
-              threads.maxAdded=10 recall.min=0.5; do
+              threads.maxAdded=10 recall.min=0.5 mixed.searchP50MaxMs=100000 mixed.searchP99MaxMs=100000 mixed.openExtraMs=100000 \
+              mixed.addP99MaxMs=100000 mixed.addMaxMs=100000 mixed.operationsDoneMin=0.5; do
             key=${kv%%=*}
             grep -q "^${key//./\\.}=" "$out"
             sed -i "s/^${key//./\\.}=.*/$kv/" "$out"
@@ -81,13 +82,14 @@ jobs:
             --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'" --host-label github-runner > target/smallgate/run.log || code=$?
           cat target/smallgate/run.log
           echo "exit code $code"
-          # gates 8 and 11 are not in the program yet, so a run that passes everything else ends with 3
-          test "$code" -eq 3
+          # the smoke runs gate 8 for 8 seconds and gate 11 with 3 kills; every gate is measured, so the run ends with 0
+          test "$code" -eq 0
           r=target/smallgate/run/result.txt
-          grep -q '^SMALLGATE-SUMMARY checks=[0-9]* failed=0 notMeasuredOrNotRun=2 verdict=INCOMPLETE data=generated$' "$r"
-          for g in 1 2 3 4 5 6 7 9 10; do grep -q "^CHECK gate=$g .* status=PASS$" target/smallgate/run.log; done
-          grep -q '^CHECK gate=8 .* status=NOT-RUN$' target/smallgate/run.log
-          grep -q '^CHECK gate=11 .* status=NOT-RUN$' target/smallgate/run.log
+          grep -q '^SMALLGATE-SUMMARY checks=[0-9]* failed=0 notMeasuredOrNotRun=0 verdict=PASS data=generated$' "$r"
+          for g in 1 2 3 4 5 6 7 8 9 10 11; do grep -q "^CHECK gate=$g .* status=PASS$" target/smallgate/run.log; done
+          for n in mixedSearchOpenP99Ms mixedAddP99Ms mixedFailedSealsOrMerges mixedAddsDoneOfOffered crashKills crashCheckpointedRowsLost crashDeletedIdsReturned; do
+            grep -q "^CHECK gate=[0-9]* name=$n .* status=PASS$" target/smallgate/run.log
+          done
           test -s target/smallgate/run/gates.tsv
       - name: Control, the program fails a bar that is not met
         run: |
@@ -95,7 +97,7 @@ jobs:
           sed 's/^empty\.maxHeapBytes=.*/empty.maxHeapBytes=1/' results/331/bars.properties > target/smallgate/control.properties
           code=0
           timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate --smoke --dim 128 \
-            --dir target/smallgate/control --bars target/smallgate/control.properties > target/smallgate/control.log || code=$?
+            --dir target/smallgate/control --bars target/smallgate/control.properties --no-mixed --no-crash > target/smallgate/control.log || code=$?
           echo "control exit code: $code"
           test "$code" -eq 1
           grep -q '^CHECK gate=2 name=emptyHeapBytesPerCollection .* status=FAIL$' target/smallgate/control.log
@@ -138,7 +140,7 @@ jobs:
           set -uo pipefail
           code=0
           timeout 8400 java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate gate \
-            --dim "${{ matrix.dim }}" --scale "${{ inputs.scale }}" --host-timer "${{ inputs.host-timer }}" --dir target/smallgate/run --report-only \
+            --dim "${{ matrix.dim }}" --scale "${{ inputs.scale }}" --host-timer "${{ inputs.host-timer }}" --dir target/smallgate/run --report-only --mixed-seconds 120 --kills 5 \
             --drop-cache "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'" --host-label github-runner | tee target/smallgate/run.log || code=${PIPESTATUS[0]}
           echo "exit code $code"
           test "$code" -eq 0

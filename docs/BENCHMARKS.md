@@ -521,6 +521,9 @@ java -Xmx11g --add-modules jdk.incubator.vector -cp target/bench/classes ai.hume
 | `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |
 | `--host-timer` | `true` (default): the host has a timer. `false`: it has none, and the library asks for `maintain()` calls instead |
 | `--report-only` | The exit code is 0 when every measured gate ran, whether or not a bar was met, so that a run that is expected to miss a bar is a result and not a failure |
+| `--mixed-seconds` | Length of gate 8 in seconds (3,600 by default, 8 with `--smoke`) |
+| `--kills`, `--crash-collections` | Gate 11: the number of SIGKILLs (20 by default, 3 with `--smoke`) and the collections they run over (100, 10 with `--smoke`) |
+| `--no-mixed`, `--no-crash` | Skip gate 8 or gate 11. They print `NOT-RUN` |
 | `--bars`, `--threads`, `--memory-budget-gb`, `--host-label` | The bars file (default: the posted one), the threads of the host's executor (4), the memory budget given to the library in GiB (48), and a label for the result |
 
 What each gate measures here:
@@ -534,10 +537,12 @@ What each gate measures here:
 | 5 memory | The heap of all collections open against 1.1 x the sum of `bytesHeld()` + 16 KiB per collection, and the peak of `RssAnon`, sampled every 200 ms, against 48 GiB |
 | 6 cold open | One cache drop, then in a seeded order `open` and the first search of every collection, p50 and p99 by size |
 | 7 unload | `checkpoint` and `close` of a collection that was not changed since it was opened, and of one that got one more vector, p50 and p99 by size |
+| 8 mixed load | After gate 7, for `--mixed-seconds`: one thread searches at 100 per second, one thread adds 100 and deletes 20 per second, latency counted from the scheduled start. 90 percent of the operations go to the 1/10 of the collections that are the active set, 10 percent to a collection drawn uniformly from the others. A thread of the program keeps at most as many collections open as the active set has and unloads the least recently used one (`checkpoint` if it took a write, then `close`). Search p50 and p99 on an open collection, p99 of a search that had to open one (the bar of gate 6 plus 50 ms, by size), add p99 and the slowest add, and the collections whose `health()` was not OK when they were unloaded |
 | 9 recall | Mean recall@10 at the default `ef` against the exact answers, over up to 20 unwritten collections of each size, and the hits that belong to another collection |
 | 10 threads, files | The threads that opening all collections adds with the host's `HostEnv` (baseline taken after the host's own threads exist), and the descriptors per open collection |
+| 11 crash safety | `--crash-collections` collections (every fifth of 1,500 rows, the others of 50) are built and checkpointed, then `--kills` times: a child JVM runs random writes (10 adds and the deletes of the ids i with i % 5 == 2, as one batch), checkpoints, `sealNow` on the large ones, unloads, and opens across them, and appends `collection high delHigh` to a ledger after each batch checkpoint that returned (the checkpoints of unloads do not advance it, so the check is against the last state that the ledger acknowledges). After the parent kills it with SIGKILL after 0.3 to 2.5 s, every collection is opened with no rebuild source and no manual step, and a sample of the ledger's live ids has to be found and a sample of its deleted ids must not be returned. Power loss is not covered |
 
-Gate 8 (one hour of mixed load) and gate 11 (SIGKILLs across many collections) are not in the program yet. They print `NOT-RUN`, and the exit code is 3 when nothing else failed (1 when a bar was missed, 2 for a wrong option). The result is `result.txt` and `gates.tsv` (`gate`, `check`, `value`, `op`, `bar`, `status`) in `--dir`.
+The exit code is 3 when nothing failed but a gate was not run (`--no-mixed`, `--no-crash`), 1 when a bar was missed, 2 for a wrong option. The result is `result.txt` and `gates.tsv` (`gate`, `check`, `value`, `op`, `bar`, `status`) in `--dir`.
 
 What the program does not do yet, and what to read with its figures:
 

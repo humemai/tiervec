@@ -8,6 +8,7 @@
 //! calls [`TieredIndex::maintain`]. The tier must be shared for that (`TieredIndex::shared`), because a task holds the tier. A standalone tier is
 //! kept up by the thread of [`TieredIndex::spawn_merge_worker`], which runs the same steps.
 
+use std::cell::Cell as LocalCell;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,31 @@ pub enum Work {
     Merge,
 }
 
+thread_local! {
+    /// While a thread waits with a deadline (`await_idle`, `await_capacity`), a task that the host runs on that thread (`HostEnv::spawn` may run
+    /// it inline) starts no step after this moment, so that the wait is not stretched by the work it asked for.
+    static INLINE_UNTIL: LocalCell<Option<Instant>> = const { LocalCell::new(None) };
+}
+
+/// sets `INLINE_UNTIL` for the thread until it is dropped
+struct InlineLimit(Option<Instant>);
+
+impl InlineLimit {
+    fn set(until: Instant) -> InlineLimit {
+        InlineLimit(INLINE_UNTIL.with(|c| c.replace(Some(until))))
+    }
+}
+
+impl Drop for InlineLimit {
+    fn drop(&mut self) {
+        INLINE_UNTIL.with(|c| c.set(self.0));
+    }
+}
+
+fn inline_limit_passed() -> bool {
+    INLINE_UNTIL.with(|c| c.get().is_some_and(|until| Instant::now() >= until))
+}
+
 /// the kinds that wait before a retry
 const SEAL: usize = 0;
 const MERGE: usize = 1;
@@ -58,6 +84,10 @@ pub(super) struct Maint {
     rejected: AtomicBool,
     worker_started: AtomicBool,
     worker_alive: AtomicBool,
+    /// the number of the worker that registered last: only that worker may clear its registration (two workers on one tier are a mistake, the
+    /// newest is the one that counts)
+    #[cfg(not(any(loom, shuttle)))]
+    worker_token: AtomicU64,
     /// wakes the standalone worker, when there is one
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     fails: [AtomicU32; 3],
@@ -99,6 +129,8 @@ impl Maint {
             rejected: AtomicBool::new(false),
             worker_started: AtomicBool::new(false),
             worker_alive: AtomicBool::new(false),
+            #[cfg(not(any(loom, shuttle)))]
+            worker_token: AtomicU64::new(0),
             waker: SyncMutex::new(None),
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
@@ -111,17 +143,33 @@ impl Maint {
         }
     }
 
+    /// a worker starts (call it with the lock of `waker` held, and set the waker under it): its number
     #[cfg(not(any(loom, shuttle)))]
-    pub(super) fn worker_running(&self, on: bool) {
+    pub(super) fn worker_begin(&self) -> u64 {
+        let token = self.worker_token.fetch_add(1, Ordering::AcqRel) + 1;
         self.worker_started.store(true, Ordering::Release);
-        self.worker_alive.store(on, Ordering::Release);
+        self.worker_alive.store(true, Ordering::Release);
+        token
     }
 
-    /// the worker was stopped on purpose: the tier has none, which is not a failure
+    /// the thread of worker `token` ended by itself: a newer worker is not touched
     #[cfg(not(any(loom, shuttle)))]
-    pub(super) fn worker_stopped(&self) {
+    pub(super) fn worker_ended(&self, token: u64) {
+        if self.worker_token.load(Ordering::Acquire) == token {
+            self.worker_alive.store(false, Ordering::Release);
+        }
+    }
+
+    /// worker `token` was stopped on purpose: the tier has none, which is not a failure. False, and nothing changed, when a newer worker has
+    /// registered since (call it with the lock of `waker` held).
+    #[cfg(not(any(loom, shuttle)))]
+    pub(super) fn worker_stopped(&self, token: u64) -> bool {
+        if self.worker_token.load(Ordering::Acquire) != token {
+            return false;
+        }
         self.worker_started.store(false, Ordering::Release);
         self.worker_alive.store(false, Ordering::Release);
+        true
     }
 
     /// the active tail got its first row (`true`) or was emptied
@@ -344,14 +392,19 @@ impl TieredIndex {
     }
 
     fn maintenance_task(&self) {
+        let mut cut = false;
         while !self.closed.load(Ordering::Acquire) {
+            if inline_limit_passed() {
+                cut = true; // run inline by a thread that waits with a deadline: the next write or the host's timer takes it up
+                break;
+            }
             match self.maintain_step() {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
         }
         self.maint.queued.store(false, Ordering::Release);
-        if !self.closed.load(Ordering::Acquire) && self.due() {
+        if !cut && !self.closed.load(Ordering::Acquire) && self.due() {
             self.submit(); // what became due after the last look, while the task still held its place
         }
     }
@@ -364,36 +417,43 @@ impl TieredIndex {
             return Ok(None);
         }
         if self.ready(SEAL) && self.seal_due() {
-            return self.step(SEAL, Work::Seal, || self.seal_now());
+            return self.step(SEAL, Work::Seal, || Ok((self.seal_now()?, false)));
         }
         if self.ready(RELAYOUT) && self.relayout_due() {
-            return self.step(RELAYOUT, Work::Relayout, || self.relayout_now());
+            return self.step(RELAYOUT, Work::Relayout, || {
+                let did = self.relayout_now()?;
+                // still due after a call that did nothing: the host refused the permit, so it waits
+                Ok((did, !did && self.relayout_due()))
+            });
         }
         if self.ready(MERGE) && self.merge_is_due() {
-            let before = self.maint.counters.merges.load(Ordering::Acquire);
-            let out = self.step(MERGE, Work::Merge, || {
-                Ok(self.merge(false)? == MergeOutcome::Ran)
+            return self.step(MERGE, Work::Merge, || {
+                Ok(match self.merge(false)? {
+                    MergeOutcome::Ran => (true, false),
+                    // due, and the budget or the host would not let it run: it waits
+                    MergeOutcome::Waited => (false, true),
+                    MergeOutcome::Idle => (false, false),
+                })
             });
-            if matches!(out, Ok(None))
-                && self.maint.counters.merges.load(Ordering::Acquire) == before
-            {
-                // due, and the budget or the host would not let it run: it waits
-                self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
-                self.retry_later(MERGE);
-            }
-            return out;
         }
         Ok(None)
     }
 
+    /// `run` says whether it did the work and whether the work was deferred (due, and refused by the budget or the host without an error). A
+    /// deferral waits with a longer backoff each time and does not count as a success, which would start the backoff over.
     fn step(
         &self,
         kind: usize,
         step: Work,
-        run: impl FnOnce() -> Result<bool, Error>,
+        run: impl FnOnce() -> Result<(bool, bool), Error>,
     ) -> Result<Option<Work>, Error> {
         match run() {
-            Ok(did) => {
+            Ok((_, true)) => {
+                self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
+                self.retry_later(kind);
+                Ok(None)
+            }
+            Ok((did, false)) => {
                 self.note_success(kind);
                 Ok(did.then_some(step))
             }
@@ -414,13 +474,18 @@ impl TieredIndex {
     }
 
     /// Waits until nothing is due (no seal, no change of layout, no merge) or the timeout ends (`awaitIdle`); true when the tier is idle. A
-    /// tier that is closed, or a standalone tier whose worker has ended, is not idle.
+    /// tier that is closed, or a standalone tier whose worker has ended, is not idle. The wait runs no maintenance on its own thread, even for a
+    /// host that runs its tasks inline: the work comes from the writes, the host's timer or the worker, and the deadline stands.
     pub fn await_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         while Instant::now() < end {
             if !self.seal_due() && !self.relayout_due() && !self.merge_is_due() {
-                let _turn = lock(&self.work);
-                if !self.seal_due() && !self.relayout_due() && !self.merge_is_due() {
+                // a build that runs holds `work` (a forced merge too, which can be slow): then the tier is not idle yet, and the deadline stands
+                if let Some(_turn) = try_lock(&self.work)
+                    && !self.seal_due()
+                    && !self.relayout_due()
+                    && !self.merge_is_due()
+                {
                     return true;
                 }
             }
@@ -432,7 +497,11 @@ impl TieredIndex {
             if down {
                 return false;
             }
-            self.maintain(); // a standalone tier ignores it
+            {
+                // a host may run the task on this thread: not past the deadline, and not at all here, so a wait is for the work of others
+                let _limit = InlineLimit::set(Instant::now());
+                self.maintain(); // a standalone tier ignores it
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
         false
@@ -446,7 +515,8 @@ impl TieredIndex {
     }
 
     /// Waits until the active tail has room, or the deadline passes (`awaitCapacity`). A writer that waits needs the seal to run, so a host does
-    /// not call this from the only thread of its executor. False when the tier is closed, has no maintenance, or the deadline passed.
+    /// not call this from the only thread of its executor. False when the tier is closed, has no maintenance, or the deadline passed. A host
+    /// that runs its tasks inline makes the room on this thread: no step starts after the deadline, but one that started finishes.
     pub fn await_capacity(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         while self.view.load().tail.rows() >= self.hard_tail() {
@@ -460,7 +530,11 @@ impl TieredIndex {
                 .counters
                 .backpressure
                 .fetch_add(1, Ordering::AcqRel);
-            self.after_write(true);
+            {
+                // a host may run the seal on this thread, and then nobody else makes the room: it runs, but no step starts after the deadline
+                let _limit = InlineLimit::set(end);
+                self.after_write(true);
+            }
             std::thread::sleep(Duration::from_micros(200));
         }
         true
@@ -559,5 +633,144 @@ mod tests {
         assert_eq!(waits[2], Duration::from_millis(200));
         assert_eq!(*waits.last().unwrap(), MAX_BACKOFF);
         assert!(!t.ready(SEAL));
+    }
+
+    /// an env that grants every permit, runs its tasks on the calling thread, and has no timer
+    struct Inline;
+
+    impl crate::HostEnv for Inline {
+        fn spawn(&self, task: crate::Task) {
+            task();
+        }
+        fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+            Some(crate::Permit::granted())
+        }
+    }
+
+    fn quick() -> Config {
+        let mut c = Config::defaults();
+        c.small_limit = 0;
+        c.tail_limit = 100_000;
+        c.build_threads = 1;
+        c
+    }
+
+    #[test]
+    fn a_restored_tail_is_sealed_by_age() {
+        let dir = std::env::temp_dir().join(format!("tiervec-age-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = TieredIndex::create_with(2, Metric::L2, quick(), SumOrder::Scalar).unwrap();
+        for id in 0..5 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        drop(t);
+        let mut cfg = quick();
+        cfg.tail_age_ms = 20;
+        let t = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).unwrap();
+        assert_eq!(t.pending_tail(), 5);
+        assert!(!t.seal_due(), "the tail is young");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(t.seal_due(), "the restored tail got its age at open");
+        t.close();
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deferral_waits_longer_each_time_and_is_not_a_success() {
+        let t =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            lock(&t.maint.backoff)[MERGE].retry_at = None; // the retry time has come
+            assert_eq!(
+                t.step(MERGE, Work::Merge, || Ok((false, true))).unwrap(),
+                None
+            );
+            waits.push(lock(&t.maint.backoff)[MERGE].wait);
+        }
+        assert_eq!(
+            waits,
+            [50, 100, 200].map(Duration::from_millis),
+            "a refused merge backs off, it does not start over"
+        );
+        assert_eq!(t.maint.counters.deferrals.load(Ordering::Acquire), 3);
+        lock(&t.maint.backoff)[MERGE].retry_at = None;
+        assert_eq!(
+            t.step(MERGE, Work::Merge, || Ok((true, false))).unwrap(),
+            Some(Work::Merge)
+        );
+        assert_eq!(
+            lock(&t.maint.backoff)[MERGE].wait,
+            Duration::ZERO,
+            "work done starts it over"
+        );
+    }
+
+    #[test]
+    fn await_idle_ends_at_its_deadline_while_a_build_holds_the_work_lock() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let held = t.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _turn = lock(&held.work); // a forced merge that is slow
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        rx.recv().unwrap();
+        let started = Instant::now();
+        assert!(!t.await_idle(Duration::from_millis(20)));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
+        holder.join().unwrap();
+        assert!(
+            t.await_idle(Duration::from_millis(500)),
+            "idle once the build is over"
+        );
+    }
+
+    #[test]
+    fn a_timed_wait_does_not_run_the_maintenance_of_an_inline_host() {
+        let mut cfg = quick();
+        cfg.tail_age_ms = 10;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, Arc::new(Inline))
+            .unwrap()
+            .shared();
+        for id in 0..5 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(t.seal_due());
+        assert!(!t.await_idle(Duration::from_millis(10)));
+        assert_eq!(t.segment_count(), 0, "the wait ran no seal on this thread");
+        t.maintain(); // outside a timed wait the host's task does run
+        assert_eq!(t.segment_count(), 1);
+    }
+
+    #[test]
+    fn stopping_one_worker_leaves_the_registration_of_a_newer_one() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let a = t.spawn_merge_worker(Duration::from_millis(50));
+        let b = t.spawn_merge_worker(Duration::from_millis(50));
+        a.stop();
+        assert!(
+            lock(&t.maint.waker).is_some(),
+            "the wake-up of the newer worker stays"
+        );
+        assert!(t.worker_alive());
+        assert_eq!(t.health(), Health::Ok);
+        b.stop();
+        assert!(lock(&t.maint.waker).is_none());
+        assert!(!t.worker_alive());
     }
 }

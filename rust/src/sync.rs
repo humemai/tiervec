@@ -58,6 +58,20 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Locks a mutex if nobody holds it (`None` when another thread does); a poisoned mutex is taken, as in [`lock`].
+pub(crate) fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    // loom reports with the error type of std
+    #[cfg(shuttle)]
+    use shuttle::sync::TryLockError;
+    #[cfg(not(shuttle))]
+    use std::sync::TryLockError;
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The place where the current value is published: a writer stores a new `Arc`, a reader takes the one that is there. A value that no
 /// cell and no reader holds any more is dropped by the last `Arc`.
 pub(crate) struct Cell<T> {

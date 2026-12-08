@@ -30,6 +30,8 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MergeWorker {
     shared: Arc<Shared>,
     tier: Weak<TieredIndex>,
+    /// the number of this worker in its tier (`Maint::worker_begin`)
+    token: u64,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -45,18 +47,22 @@ impl TieredIndex {
         let (tier, mine) = (Arc::downgrade(self), Arc::clone(&shared));
         // the tier wakes the worker when its tail is full or a seal is due, and says whether it lives
         let waking = Arc::clone(&shared);
-        *locked(&self.maint.waker) = Some(Box::new(move || wake(&waking)));
-        self.maint.worker_running(true);
+        let token = {
+            let mut waker = locked(&self.maint.waker);
+            *waker = Some(Box::new(move || wake(&waking)));
+            self.maint.worker_begin()
+        };
         let alive = Arc::downgrade(self);
         let handle = thread::Builder::new()
             .name("tiervec-merge".into())
             .spawn(move || {
-                let _guard = Alive(alive.clone());
+                let _guard = Alive(alive.clone(), token);
                 run(tier, mine, period)
             })
             .expect("a thread for the merge worker");
         MergeWorker {
             tier: Arc::downgrade(self),
+            token,
             shared,
             handle: Some(handle),
         }
@@ -64,12 +70,12 @@ impl TieredIndex {
 }
 
 /// tells the tier, when its worker thread ends, that the worker is gone (`health` is then FAILED unless the tier was closed)
-struct Alive(Weak<TieredIndex>);
+struct Alive(Weak<TieredIndex>, u64);
 
 impl Drop for Alive {
     fn drop(&mut self) {
         if let Some(t) = self.0.upgrade() {
-            t.maint.worker_running(false);
+            t.maint.worker_ended(self.1);
         }
     }
 }
@@ -156,8 +162,10 @@ impl MergeWorker {
         }
         // a worker that was stopped on purpose is not a failure of the tier: `health` looks at a worker that ended by itself
         if let Some(t) = self.tier.upgrade() {
-            *locked(&t.maint.waker) = None;
-            t.maint.worker_stopped();
+            let mut waker = locked(&t.maint.waker);
+            if t.maint.worker_stopped(self.token) {
+                *waker = None; // only the worker that registered the wake-up clears it
+            }
         }
     }
 }

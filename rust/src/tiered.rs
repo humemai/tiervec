@@ -29,7 +29,7 @@ use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, Ordering, lock};
+use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, Ordering, lock, try_lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
@@ -511,6 +511,8 @@ impl TieredIndex {
             Self::limit_held_by(&lock(&index.write), dim),
             Ordering::Release,
         );
+        // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
+        index.maint.note_tail(index.view.load().tail.rows() == 0);
         Ok(index)
     }
 

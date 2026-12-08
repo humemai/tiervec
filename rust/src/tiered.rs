@@ -22,6 +22,7 @@ use crate::config::{Config, GraphParams, Quant, VectorStorage};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
+use crate::host::{BuildKind, HostEnv, Permit};
 use crate::index::{self, Generation, Part};
 use crate::kernel::{Kernel, SumOrder};
 use crate::lock::DirectoryLock;
@@ -64,6 +65,8 @@ struct Start {
     counter: u64,
     epoch: i64,
     persist: Option<persist::Persist>,
+    /// the host, or `None` for a tier that runs on its own
+    env: Option<std::sync::Arc<dyn HostEnv>>,
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
@@ -213,8 +216,15 @@ pub struct TieredIndex {
     /// held by a seal from its freeze to its swap: one seal at a time, so there is one frozen tail at most (the work lock of Java)
     work: Mutex<()>,
     closed: AtomicBool,
-    /// the most bytes that the tier should own, `u64::MAX` for no limit (`HostEnv.memoryBudgetBytes` until the host contract is built)
+    /// a budget that the caller set on the tier (`set_memory_budget`); the budget in force is the smaller of it and the budget of the host
     budget: AtomicU64,
+    /// the host of the tier (`HostEnv`); the standalone environment for a tier that runs on its own
+    env: std::sync::Arc<dyn HostEnv>,
+    /// whether a host runs the tier (it creates no thread of its own); false for the standalone environment
+    hosted: bool,
+    /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
+    /// reader of the limit takes no lock
+    limit_held: AtomicU64,
 }
 
 impl TieredIndex {
@@ -230,6 +240,38 @@ impl TieredIndex {
         cfg: Config,
         order: SumOrder,
     ) -> Result<TieredIndex, Error> {
+        TieredIndex::create_env(dim, metric, cfg, order, None)
+    }
+
+    /// An empty tier that runs on a host (`new TieredIndex(dim, metric, cfg, env)`): the host's budget, its permits, and (with the host's
+    /// executor) its threads. With [`crate::standalone`] it is the tier that `create` makes.
+    pub fn create_in(
+        dim: usize,
+        metric: Metric,
+        cfg: Config,
+        env: std::sync::Arc<dyn HostEnv>,
+    ) -> Result<TieredIndex, Error> {
+        TieredIndex::create_env(dim, metric, cfg, SumOrder::jvm_default(), Some(env))
+    }
+
+    /// `create_in` with the summation order named.
+    pub fn create_in_with(
+        dim: usize,
+        metric: Metric,
+        cfg: Config,
+        order: SumOrder,
+        env: std::sync::Arc<dyn HostEnv>,
+    ) -> Result<TieredIndex, Error> {
+        TieredIndex::create_env(dim, metric, cfg, order, Some(env))
+    }
+
+    fn create_env(
+        dim: usize,
+        metric: Metric,
+        cfg: Config,
+        order: SumOrder,
+        env: Option<std::sync::Arc<dyn HostEnv>>,
+    ) -> Result<TieredIndex, Error> {
         if dim == 0 {
             return Err(Error::Argument("the dimension must be at least 1".into()));
         }
@@ -240,6 +282,7 @@ impl TieredIndex {
             order,
             Start {
                 epoch: NONE,
+                env,
                 ..Start::default()
             },
         )
@@ -263,7 +306,35 @@ impl TieredIndex {
         cfg: Config,
         order: SumOrder,
     ) -> Result<TieredIndex, Error> {
-        let dir = dir.as_ref();
+        TieredIndex::open_env(dir.as_ref(), cfg, order, None)
+    }
+
+    /// `open` on a host (`TieredIndex.open(dir, cfg, env)`): under `vectorStorage AUTO` the layout of the segments is chosen by the budget
+    /// of the host (see `docs/DESIGN.md`, "Memory budget and layout").
+    pub fn open_in(
+        dir: impl AsRef<Path>,
+        cfg: Config,
+        env: std::sync::Arc<dyn HostEnv>,
+    ) -> Result<TieredIndex, Error> {
+        TieredIndex::open_env(dir.as_ref(), cfg, SumOrder::jvm_default(), Some(env))
+    }
+
+    /// `open_in` with the summation order named.
+    pub fn open_in_with(
+        dir: impl AsRef<Path>,
+        cfg: Config,
+        order: SumOrder,
+        env: std::sync::Arc<dyn HostEnv>,
+    ) -> Result<TieredIndex, Error> {
+        TieredIndex::open_env(dir.as_ref(), cfg, order, Some(env))
+    }
+
+    fn open_env(
+        dir: &Path,
+        cfg: Config,
+        order: SumOrder,
+        env: Option<std::sync::Arc<dyn HostEnv>>,
+    ) -> Result<TieredIndex, Error> {
         if !dir.is_dir() {
             return Err(Error::Io {
                 path: dir.to_path_buf(),
@@ -274,16 +345,35 @@ impl TieredIndex {
             });
         }
         let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
+        let dim_of = |m: &Manifest| m.dim as usize;
+        let automatic = Self::automatic(&cfg);
+        let budget = env.as_ref().map_or(u64::MAX, |e| e.memory_budget_bytes());
+        // AUTO: the layout that the rows of the directory need in the room that is free now (`restore` of Java): compact when they do not fit
+        // in fp32 on the heap, which reads every segment mapped
+        let compact = std::cell::Cell::new(false);
         let Generation {
             manifest: m,
             mut parts,
-        } = index::read_generation(dir, order, cfg.vector_storage == VectorStorage::Mapped)?;
-        if Self::automatic(&cfg) && !cfg.graph.sq8 {
-            // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they are
-            // dropped, as the open of Java does (`g.as(g.vectors, compact || gp.sq8())`), and a later relayout makes them again
+        } = index::read_generation(dir, order, &|m| {
+            if automatic {
+                let rows: u64 = m.tail_rows + m.entries.iter().map(|e| e.n).sum::<u64>();
+                compact.set(layout::wants_compact(&cfg, dim_of(m), rows, budget, false));
+                compact.get()
+            } else {
+                cfg.vector_storage == VectorStorage::Mapped
+            }
+        })?;
+        let compact = compact.get();
+        if automatic {
+            let codes = compact || cfg.graph.sq8;
             for p in &mut parts {
-                if p.segment.sq8.is_some() {
-                    // an image of the segment without them, so that its length and checksum are those of what it holds now
+                if codes && p.segment.sq8.is_none() {
+                    // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
+                    p.segment.sq8 = Some(p.segment.quantized());
+                } else if !codes && p.segment.sq8.is_some() {
+                    // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
+                    // are dropped, as the open of Java does (`g.as(g.vectors, compact || gp.sq8())`), and a later relayout makes them again.
+                    // An image of the segment without them, so that its length and checksum are those of what it holds now
                     let bytes = p.segment.to_image_with(None, false);
                     p.segment = Segment::from_image(bytes, Path::new("<open>"), order)?;
                 }
@@ -334,6 +424,7 @@ impl TieredIndex {
                 counter,
                 epoch,
                 persist: Some(persist),
+                env,
             },
         )
     }
@@ -352,7 +443,9 @@ impl TieredIndex {
             counter,
             epoch,
             persist,
+            env,
         } = from;
+        let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
         if cfg.tail_quant != Quant::None {
             return Err(Error::Unsupported(
@@ -402,7 +495,14 @@ impl TieredIndex {
             work: Mutex::new(()),
             closed: AtomicBool::new(false),
             budget: AtomicU64::new(u64::MAX),
+            hosted: !env.is_standalone(),
+            env,
+            limit_held: AtomicU64::new(0),
         };
+        index.limit_held.store(
+            Self::limit_held_by(&lock(&index.write), dim),
+            Ordering::Release,
+        );
         Ok(index)
     }
 
@@ -441,7 +541,9 @@ impl TieredIndex {
 
     /// the memory budget in force
     pub fn memory_budget(&self) -> u64 {
-        self.budget.load(Ordering::Acquire)
+        self.budget
+            .load(Ordering::Acquire)
+            .min(self.env.memory_budget_bytes())
     }
 
     /// The bytes that the tier owns now: the arrays of its segments (the fp32 vectors of a mapped segment are not counted), the marks of their
@@ -477,7 +579,7 @@ impl TieredIndex {
         let parts = if rows == 0 {
             0
         } else {
-            rows.div_ceil(self.row_cap(cfg)) as u64
+            rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
         let file = Self::file_image_bytes(n, dim, arrays, parts);
         n * (4 * dim + 16) + n * 4 * dim + arrays + file
@@ -497,7 +599,7 @@ impl TieredIndex {
         let parts = if rows == 0 {
             0
         } else {
-            rows.div_ceil(self.row_cap(cfg)) as u64
+            rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
         Self::file_image_bytes(n, dim, arrays, parts)
     }
@@ -516,37 +618,19 @@ impl TieredIndex {
         how: Layout,
         what: &str,
         kind: Build,
-    ) -> Result<(), Error> {
-        let budget = self.budget.load(Ordering::Acquire);
-        if budget == u64::MAX {
-            return Ok(());
-        }
-        let refuse = |needed: u64| Error::BuildRefused {
-            what: format!("{what} of {rows} rows"),
-            needed,
-            room: budget,
-        };
-        let held = Self::held_by(w);
+    ) -> Result<u64, Error> {
         let cfg = &w.cfg;
-        let needed = if Self::automatic(cfg) {
-            let Build::Merge { force, whole } = kind else {
-                return Ok(());
-            };
-            let smallest = self.smallest_bytes(w, rows as u64, whole);
-            if smallest > budget {
-                return Err(refuse(smallest));
-            }
-            if force {
-                return Ok(());
-            }
+        // the bytes that the build adds to what the tier holds: what the host is asked for (`permitBytes`)
+        let extra = if Self::automatic(cfg) {
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
             let n = rows as u64;
+            let whole = matches!(kind, Build::Merge { whole: true, .. });
             let part = if whole {
                 n
             } else {
-                n.min(self.row_cap(cfg) as u64)
+                n.min(self.row_cap(cfg, how) as u64)
             };
-            held + if how.mapped && n > 0 {
+            if how.mapped && n > 0 {
                 how.build_bytes(part, dim, m)
                     + self.image_bytes(part as usize, cfg, how)
                     + (n - part) * how.row_bytes(dim, m)
@@ -554,12 +638,52 @@ impl TieredIndex {
                 how.build_bytes(n, dim, m)
             }
         } else {
-            held + self.estimate_in(rows, cfg, how)
+            self.estimate_in(rows, cfg, how)
         };
+        let budget = self.memory_budget();
+        if budget == u64::MAX {
+            return Ok(extra);
+        }
+        let refuse = |needed: u64| Error::BuildRefused {
+            what: format!("{what} of {rows} rows"),
+            needed,
+            room: budget,
+        };
+        if Self::automatic(cfg) {
+            let Build::Merge { force, whole } = kind else {
+                return Ok(extra); // a seal frees memory: it is never refused
+            };
+            let smallest = self.smallest_bytes(w, rows as u64, whole);
+            if smallest > budget {
+                return Err(refuse(smallest));
+            }
+            if force {
+                return Ok(extra);
+            }
+        }
+        let needed = Self::held_by(w) + extra;
         if needed > budget {
             return Err(refuse(needed));
         }
-        Ok(())
+        Ok(extra)
+    }
+
+    /// The permit of the host for a build that adds `extra` bytes (`permit` of Java). `Error::BuildRefused` when the host refuses it; the caller
+    /// of a due merge treats that as "wait".
+    fn permit(
+        &self,
+        kind: BuildKind,
+        extra: u64,
+        what: &str,
+        rows: usize,
+    ) -> Result<Permit, Error> {
+        self.env
+            .acquire_build(kind, extra)
+            .ok_or_else(|| Error::BuildRefused {
+                what: format!("{what} of {rows} rows (the host refused the permit)"),
+                needed: extra,
+                room: self.memory_budget(),
+            })
     }
 
     /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
@@ -623,6 +747,8 @@ impl TieredIndex {
     /// under the write lock: the one place the current view is replaced. The new view holds every write up to the version counter, so the
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
+        self.limit_held
+            .store(Self::limit_held_by(w, self.dim), Ordering::Release);
         self.view.store(Arc::new(View {
             at: w.counter,
             segs: Arc::clone(&w.segs),
@@ -713,7 +839,7 @@ impl TieredIndex {
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
         let _turn = lock(&self.work);
-        let Some((rows, cfg, how)) = self.freeze()? else {
+        let Some((rows, cfg, how, _permit)) = self.freeze()? else {
             return Ok(false);
         };
         let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
@@ -722,7 +848,7 @@ impl TieredIndex {
     }
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
-    fn freeze(&self) -> Result<Option<(Rows, Config, Layout)>, Error> {
+    fn freeze(&self) -> Result<Option<(Rows, Config, Layout, Permit)>, Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
         if w.frozen.is_none() {
@@ -736,8 +862,9 @@ impl TieredIndex {
         let frozen = w.frozen.as_ref().expect("frozen above");
         // the budget before the copy; a refusal leaves the frozen tail in place for the next call
         let how = self.layout_of(&w);
-        self.check_budget(&w, frozen.live(), how, "a seal", Build::Seal)?;
-        Ok(Some((frozen.live_rows(), w.cfg.clone(), how)))
+        let extra = self.check_budget(&w, frozen.live(), how, "a seal", Build::Seal)?;
+        let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
+        Ok(Some((frozen.live_rows(), w.cfg.clone(), how, permit)))
     }
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
@@ -762,12 +889,21 @@ impl TieredIndex {
 
     /// the size limit of a segment: `max_segment_rows`, or what an array of the build can hold (`segmentRowCap` of Java; the memory budget of
     /// the host is a later row of the parity table)
-    fn row_cap(&self, cfg: &Config) -> usize {
-        let most = (i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize);
+    fn row_cap(&self, cfg: &Config, how: Layout) -> usize {
         match cfg.max_segment_rows {
-            0 => most.max(1),
-            r => (r as usize).min(most).max(1),
+            0 => self.automatic_row_cap(
+                self.memory_budget(),
+                self.limit_held.load(Ordering::Acquire),
+                how,
+                cfg,
+            ),
+            r => (r as usize).min(self.most_rows(cfg)).max(1),
         }
+    }
+
+    /// the most rows that a sealed graph of this dimension and `M` can hold (`GraphIndex.maxSealedRows`)
+    fn most_rows(&self, cfg: &Config) -> usize {
+        ((i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize)).max(1)
     }
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
@@ -789,7 +925,7 @@ impl TieredIndex {
         } else {
             None
         };
-        let cap = self.row_cap(cfg);
+        let cap = self.row_cap(cfg, how);
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
@@ -1152,7 +1288,7 @@ mod tests {
             t.add(id, &[id as f32, 0.0]).unwrap();
         }
         let _turn = lock(&t.work);
-        let (rows, cfg, _) = t.freeze().unwrap().expect("a tail to seal");
+        let (rows, cfg, _, _) = t.freeze().unwrap().expect("a tail to seal");
         assert_eq!(
             (rows.len(), t.pending_tail(), t.segment_count()),
             (10, 10, 0)

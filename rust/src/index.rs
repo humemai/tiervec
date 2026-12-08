@@ -30,9 +30,10 @@ pub(crate) struct Generation {
 pub(crate) fn read_generation(
     dir: &Path,
     order: SumOrder,
-    mapped: bool,
+    mapped: &dyn Fn(&manifest::Manifest) -> bool,
 ) -> Result<Generation, Error> {
     let (m, bitmaps) = manifest::read_latest(dir)?;
+    let mapped = mapped(&m);
     let mut parts = Vec::with_capacity(m.entries.len());
     for (e, hidden) in m.entries.iter().zip(bitmaps) {
         let path = dir.join(segment_name(e.segment_id));
@@ -103,7 +104,7 @@ impl SealedIndex {
     /// Nothing in the directory is changed or deleted, and no lock is taken. A directory whose generation has a tail is refused
     /// ([`Error::Unsupported`]): the rows of a tail are the newest copies of their ids, and this reader does not read them.
     pub fn open_with(dir: impl AsRef<Path>, order: SumOrder) -> Result<SealedIndex, Error> {
-        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order, false)?;
+        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order, &|_| false)?;
         if m.tail_rows > 0 {
             return Err(Error::Unsupported(format!(
                 "generation {} has a tail of {} rows, and this reader reads sealed segments only: open it with `TieredIndex::open`",

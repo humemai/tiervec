@@ -56,6 +56,7 @@ mod error;
 mod flat;
 mod fs;
 mod graph;
+mod host;
 mod index;
 mod ivf;
 mod kernel;
@@ -75,6 +76,10 @@ pub use error::Error;
 pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
+pub use host::{
+    BuildKind, CONTRACT_VERSION, Capability, ContractVersion, HostEnv, MetricSink, Permit, Task,
+    capabilities, standalone,
+};
 pub use index::SealedIndex;
 pub use ivf::{IvfIndex, IvfParams};
 pub use kernel::SumOrder;

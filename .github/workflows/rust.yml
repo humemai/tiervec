@@ -107,7 +107,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java rust/interop/java/ai/humem/tiervec/HostProbe.java
       # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
       # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
       # the bits of the kernels of this crate.
@@ -133,6 +133,15 @@ jobs:
           probe warm warm
           probe scalar warm -Dai.humem.tiervec.scalar=true
           if [ "$(uname -m)" = x86_64 ]; then probe 4-lanes warm -XX:MaxVectorSize=16; fi
+      # Issue #418, phase 6. The arithmetic of the memory budget (the automatic segment limit, the choice of the compact layout, the seal threshold of a
+      # hosted tier), the contract version and the capabilities of the Java build, written by Java and compared by this crate.
+      - name: Host probe
+        run: |
+          set -euo pipefail
+          file="$PWD/target/host-probe.tsv"
+          java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.HostProbe > "$file"
+          echo "== $(wc -l < "$file") lines"
+          (cd rust && TIERVEC_HOST_PROBE="$file" cargo test --release --locked --lib java_budget_arithmetic_is_equal -- --nocapture)
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads
         env:

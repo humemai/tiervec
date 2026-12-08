@@ -191,6 +191,61 @@ class HostEnvTest {
         assertEquals(2, t.segmentCount());
     }
 
+    /** an executor that refuses every task until {@code inline} is set, then runs each one on the calling thread after {@code delayMs} */
+    private static final class Switch implements Executor {
+        volatile boolean inline;
+        volatile long delayMs;
+
+        @Override
+        public void execute(Runnable r) {
+            if (!inline) throw new RejectedExecutionException("held by the test");
+            if (delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            r.run();
+        }
+    }
+
+    /** issue #486: a wait with a deadline runs no maintenance on its own thread, also when the host runs its tasks on the calling thread */
+    @Test
+    void awaitIdleRunsNoMaintenanceOnAHostThatRunsTasksOnTheCallingThread() {
+        float[][] data = vectors(150, DIM, 21);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        fill(t, data, 0, 150); // a seal is due, and the host has refused every task so far
+        assertEquals(0, t.stats().seals());
+        exec.inline = true;
+        long t0 = System.nanoTime();
+        assertFalse(t.awaitIdle(20), "a seal is due and nothing else runs it");
+        long ms = (System.nanoTime() - t0) / 1_000_000L;
+        assertTrue(ms < 1_000, "awaitIdle(20 ms) took " + ms + " ms");
+        assertEquals(0, t.stats().seals(), "the wait ran a build on its own thread");
+        t.maintain(); // the host's own call, outside a wait, runs the work inline as before
+        assertTrue(t.stats().seals() > 0);
+        assertTrue(t.awaitIdle(60_000));
+    }
+
+    /** issue #486: awaitCapacity may run the seal on the calling thread, but starts no step after its deadline */
+    @Test
+    void awaitCapacityStartsNoStepAfterItsDeadlineOnAHostThatRunsTasksOnTheCallingThread() {
+        float[][] data = vectors(400, DIM, 22);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec)); // hard tail limit: 4 * max(20, 50) = 200
+        fill(t, data, 0, 200);
+        exec.inline = true;
+        exec.delayMs = 100; // the task reaches its first step 100 ms after the call asked for it
+        long t0 = System.nanoTime();
+        assertFalse(t.awaitCapacity(t0 + 20_000_000L), "the deadline passes before the task starts its step");
+        assertEquals(0, t.stats().seals(), "a step started after the deadline");
+        exec.delayMs = 0;
+        assertTrue(t.awaitCapacity(System.nanoTime() + 60_000_000_000L), "the seal runs on this thread and makes room");
+        assertTrue(t.stats().seals() > 0);
+    }
+
     @Test
     void aRefusedBackgroundBuildIsDeferredAndTriedAgainAfterABackOff() throws Exception {
         float[][] data = vectors(600, DIM, 13);
@@ -208,6 +263,7 @@ class HostEnvTest {
         assertEquals(TieredIndex.Health.OK, t.health(), "a refusal is not a failure");
         assertFindsItself(t, data, 300);
         host.refuse = false;
+        t.maintain(); // the host's timer: a wait runs no maintenance on a same-thread host (issue #486)
         assertTrue(t.awaitIdle(60_000), "the next try gets its permit");
         assertTrue(t.segmentCount() >= 1);
         assertFindsItself(t, data, 300);
@@ -274,6 +330,7 @@ class HostEnvTest {
         assertTrue(t.bytesHeld() < budget);
         assertFindsItself(t, data, n);
         host.budget = Long.MAX_VALUE;
+        t.maintain(); // the host's timer: a wait runs no maintenance on a same-thread host (issue #486)
         assertTrue(t.awaitIdle(60_000), "the merge runs when the budget allows it");
         assertEquals(1, t.segmentCount());
     }

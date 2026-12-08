@@ -1122,9 +1122,25 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
+    /**
+     * While a thread waits with a deadline ({@link #awaitIdle}, {@link #awaitCapacity}), a task that the host's executor runs on that thread starts no
+     * step after this moment (on the {@link System#nanoTime()} clock), so that the wait is not stretched by the work it asked for. Null: no limit.
+     */
+    private static final ThreadLocal<Long> INLINE_UNTIL = new ThreadLocal<>();
+
+    private static boolean inlineLimitPassed() {
+        Long until = INLINE_UNTIL.get();
+        return until != null && System.nanoTime() - until >= 0L;
+    }
+
     private void maintenanceTask() {
+        boolean cut = false;
         try {
             while (!closed) {
+                if (inlineLimitPassed()) {
+                    cut = true; // run inline by a thread that waits with a deadline: the next write or the host's timer takes it up
+                    break;
+                }
                 boolean did;
                 work.lock();
                 try {
@@ -1142,7 +1158,7 @@ public final class TieredIndex implements VecIndex {
         } finally {
             queued.set(false);
         }
-        if (!closed && due()) submit(); // what became due after the last look, while the task still held its place
+        if (!cut && !closed && due()) submit(); // what became due after the last look, while the task still held its place
     }
 
     /** under the work lock: one background seal, change of layout, or merge, when one is due and not waiting for a retry; true when it ran */
@@ -1686,13 +1702,21 @@ public final class TieredIndex implements VecIndex {
      * Back pressure as a pre-check for {@link #apply}. When the active tail holds {@code hardTailFactor * max(tailLimit, smallLimit)} vectors or more, waits
      * (it wakes the worker and parks) until the tail has room, and returns {@code false} when the deadline passes first, when the tier is closed, or when the
      * worker is dead. Returns {@code true} at once when there is room. The deadline is on the {@link System#nanoTime()} clock. A call that is waiting returns
-     * {@code true} as soon as a seal or a delete makes room. {@link #apply} never calls it; {@link #add} calls it with a deadline 10 s away and adds anyway.
+     * {@code true} as soon as a seal or a delete makes room. A host whose executor runs tasks on the calling thread makes the room on this thread (nobody
+     * else does): no step starts after the deadline, but a step that started finishes, so the call can return later than the deadline by that step. {@link #apply} never calls it; {@link #add} calls it with a deadline 10 s away and adds anyway.
      */
     public boolean awaitCapacity(long deadlineNanos) {
         while (view.active.size() >= hardTail()) {
             if (closed || (!hosted && !worker.isAlive()) || deadlineNanos - System.nanoTime() <= 0L) return false;
             count(backpressure, C_BACKPRESSURE, 1);
-            afterWrite(true);
+            Long outer = INLINE_UNTIL.get();
+            INLINE_UNTIL.set(deadlineNanos); // a host may run the seal on this thread, and then nobody else makes the room: no step starts after the deadline
+            try {
+                afterWrite(true);
+            } finally {
+                if (outer == null) INLINE_UNTIL.remove();
+                else INLINE_UNTIL.set(outer);
+            }
             LockSupport.parkNanos(200_000L);
         }
         return true;
@@ -2797,7 +2821,11 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
-    /** waits until no seal, change of layout, or merge is due or running (for a quiet writer); false on timeout. Searches that are running do not delay it. */
+    /**
+     * waits until no seal, change of layout, or merge is due or running (for a quiet writer); false on timeout. Searches that are running do not delay it.
+     * The wait runs no maintenance on its own thread, even for a host whose executor runs tasks on the calling thread: the work comes from the writes,
+     * the host's timer or the worker, and the deadline stands.
+     */
     public boolean awaitIdle(long timeoutMs) {
         long end = System.nanoTime() + timeoutMs * 1_000_000L;
         while (System.nanoTime() < end) {
@@ -2806,7 +2834,14 @@ public final class TieredIndex implements VecIndex {
                 if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null) return true;
             }
             if (hosted ? closed : !worker.isAlive()) return false;
-            maintain(); // a standalone tier ignores it
+            Long outer = INLINE_UNTIL.get();
+            INLINE_UNTIL.set(System.nanoTime()); // a host may run the task on this thread: not at all here
+            try {
+                maintain(); // a standalone tier ignores it
+            } finally {
+                if (outer == null) INLINE_UNTIL.remove();
+                else INLINE_UNTIL.set(outer);
+            }
             LockSupport.parkNanos(2_000_000L);
         }
         return false;

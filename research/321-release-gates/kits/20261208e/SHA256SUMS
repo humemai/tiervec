@@ -1,6 +1,6 @@
 31ab50a7bea8c4d80839670ffe74c3d3f7a961d76ffb6b754921b6d05e5f853f  ./check_data.py
 b38f31129f82907105beea7fe6ab6b686d18581479b7381f83d79e163bc5f4ae  ./config.env
-afa0e79397a0d92da7639189958a9b137a8b59ffb3913869eb93b726a630121f  ./README.txt
+b0967d16af4d7bdd3981db39ab13ac566c091acb251d30dc1e1eb9105dfce092  ./README.txt
 a7fbddcbacef2189cf6f1fca7802f4bafb06ac62db6527a4f16678c4c40908b0  ./results/321/gates.properties
 81ec7e94bcd5965b864b3258d245fc06d116389e4c758c9bee5f9dade27d2df8  ./run_ab.sh
 851276a9c163427d1bf39e19a56764e3ece15e349976d03d4436870838600894  ./src/bench/agent-memory-screen.variants
@@ -37,7 +37,7 @@ d97180c2d682ba9284fb867c16b6369c2e49106ed415f40455183845006429ea  ./src/bench/ja
 645a80253ee137a0c555c1a1a243cbd64b88f5c42f5c0959348ef98529a69f23  ./src/bench/java/ai/humem/tiervec/RealPool.java
 919406c0e0c6c249493846f21b1f29cc2221a6ca820310b5301468c4869c6619  ./src/bench/java/ai/humem/tiervec/RowFilter.java
 793087d95a4cd6c2e91863f0d97dae0eef2a8cac5caee08ccedfc1dd829e43e0  ./src/bench/java/ai/humem/tiervec/Runbook.java
-085ba6cc9b7fdc03f38e225f4f89c9af12db62fbec38f94d6a662808b6498d21  ./src/bench/java/ai/humem/tiervec/ScaleGate.java
+d18ecd0c58af0cffa45e39b58a1634e40c9a0425b4346638fab4cc86756d612a  ./src/bench/java/ai/humem/tiervec/ScaleGate.java
 44e8c1ecda07c65b18e6ea0ad8e8260a6810747a308a337f17ee456d94c4ca8a  ./src/bench/java/ai/humem/tiervec/ScanBelow.java
 31613625fcad6223b096e6118d0d3c252e8be0cba8283b4af4b08dea510f464f  ./src/bench/java/ai/humem/tiervec/SmallMemoryGate.java
 6b961c1f59ba5f92489cd80f2af430425aeffdb976dd6200512ed42a51263478  ./src/bench/java/ai/humem/tiervec/Violations.java
@@ -64,7 +64,7 @@ f83ee5d2a6c5cce53372ed20168d637d540909d3d4a40d24cde9ccb5f5ea3a60  ./src/main/jav
 7a2557fe82433358ff99a431272d15bfaa00db3a5ca47ab70de91852979a6bb8  ./src/main/java/ai/humem/tiervec/Heap.java
 79696d28c75ee64338fb69f648de5c5e69d249da8c49adf738e710f9d49c75b4  ./src/main/java/ai/humem/tiervec/HeapShare.java
 f6a08532240290a75ca97b19e309cfaaa1e90e05a04cedf032d4de4cfe238069  ./src/main/java/ai/humem/tiervec/Hit.java
-7660fa5277ce494f1c7e7a93d199c94d8bd58bcb848754ba919dbc35dc3e5b1f  ./src/main/java/ai/humem/tiervec/HostEnv.java
+77cb168a3ea96d596a0bc9770e7a3417437c0f312604a6810f8a0484d2aa7414  ./src/main/java/ai/humem/tiervec/HostEnv.java
 1ced7677c519765a473fbf4f1b07f1caebd42e1adc6641fe64432fdbbd8f354e  ./src/main/java/ai/humem/tiervec/Internal.java
 be9785decfbf0c39a1f19a11dd0f15e0a2c6cc467e4767698bc9dbd7c63393b3  ./src/main/java/ai/humem/tiervec/IvfIndex.java
 55ba6422c302e4aa731e33af22e16d4bee76a327e3105dbe7ff2259c38097b85  ./src/main/java/ai/humem/tiervec/Kernels.java
@@ -79,7 +79,7 @@ b9ab00677105faf202905529788fee57acf1c061ed5b8b4330174faa18d887a7  ./src/main/jav
 56a1fef4f77b75be2c21898d45592a35e90462d9a73e6ed56815b3080eb32540  ./src/main/java/ai/humem/tiervec/Poll.java
 464d3a387aa52a853b0e792924a3f30e1d520f15718aa14de1e11c718e6cb327  ./src/main/java/ai/humem/tiervec/Quant.java
 e17a8b495de92563b8fe223565457ff32a3e5d0bcfc1d9be52849c17bcc9eef7  ./src/main/java/ai/humem/tiervec/RecordSource.java
-3fe8e020909d899bd2f21abfcaba827a5cf70062a077cbd146246c6500580641  ./src/main/java/ai/humem/tiervec/SealedGraph.java
+5cd9cfbfac64a4a767e0fc47d03731fe5a1ea2374c020b5d0fc479992ed5d35b  ./src/main/java/ai/humem/tiervec/SealedGraph.java
 bc73d588b33eb0e561fecd636b3c4d5044780f64049eb498ac122f7b33e548a0  ./src/main/java/ai/humem/tiervec/SealedVectors.java
 ec36028fd8221ae7bf911bb00453fba567db85cfd3a100399cf6d38ae02b86aa  ./src/main/java/ai/humem/tiervec/SearchCancelledException.java
 34b22b1c5bb62cb96cf186d8c9ec69ba6921aae66fd816b3f895c17145c340b3  ./src/main/java/ai/humem/tiervec/SearchContext.java
@@ -91,7 +91,7 @@ abdc4bd23104cbc9d3c9b5322bb261339d30b5bc1487019de272253f0c614580  ./src/main/jav
 703a81ebb00978c9fe795834f2c516fb57f7fe696359c0188ad748e8222c31e4  ./src/main/java/ai/humem/tiervec/Sq8Kernel.java
 a4372f937f89baca68af4cb2dfbd0928a3b7e1eac107260a7bdc4a0a9787af68  ./src/main/java/ai/humem/tiervec/StandaloneEnv.java
 f92b7b7bbfd346925e75df797412a9c092df1ebb03f0084b22525534ccd8bf7e  ./src/main/java/ai/humem/tiervec/TailFile.java
-1344c02822864fbd545b11c780e076741e0c0db823f0741aac8f393881531637  ./src/main/java/ai/humem/tiervec/TieredIndex.java
+0d460192cf59d6432372faf70eb66bb00d74e2340970248908f98b80327332d3  ./src/main/java/ai/humem/tiervec/TieredIndex.java
 b9644ba3b0796bdca726e65ff7ec96ee24ed1a1ae63e748f412ad6a8eef585fd  ./src/main/java/ai/humem/tiervec/TiervecException.java
 fa89d4aa94c633299d402148fe7686b80ce1f01660c8deb862ca8bb9dc1cc31e  ./src/main/java/ai/humem/tiervec/TopK.java
 455716e42e7a8b7657b443581e114c4a035962f9f2947e41059adbfdb1fe224d  ./src/main/java/ai/humem/tiervec/VecIndex.java

@@ -159,7 +159,7 @@ pub(crate) fn stored_form(kernel: &Kernel, metric: Metric, v: &[f32]) -> Vec<f32
     if metric != Metric::Cosine {
         return v.to_vec();
     }
-    let nn = (kernel.dot)(v, v);
+    let nn = (kernel.flat_dot)(v, v);
     if nn > 0.0 {
         let inverse = (1.0 / f64::from(nn).sqrt()) as f32;
         v.iter().map(|x| x * inverse).collect()

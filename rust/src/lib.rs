@@ -4,8 +4,10 @@
 //! the rows that its tombstone file hides. It searches them the way the Java library does, and its distance kernels add in the same
 //! order as the Java kernels, so that ids and scores are equal bit for bit.
 //!
-//! It does not write, build, merge, or delete anything, it does not read a tail, and it takes no directory lock itself: see `rust/README.md`
-//! before you point it at a directory that a running process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
+//! [`SealedIndex`] reads a directory and does not change it. [`TieredIndex`] is the in-memory write path on top of it (phase 2 of
+//! `docs/RUST-PARITY.md`): `add`, `delete` and `apply` into a flat tail, and a search of the view as of a version. Nothing is sealed, written,
+//! merged or checkpointed yet, and no directory lock is taken: see `rust/README.md` before you point the crate at a directory that a running
+//! process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
 //! caller that needs it.
 //!
 //! ```no_run
@@ -21,7 +23,32 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! The write path, in memory (the names are those of the Java `TieredIndex`):
+//!
+//! ```
+//! use tiervec::{Batch, Config, IdVector, Metric, Scratch, SearchParams, TieredIndex};
+//!
+//! # fn main() -> Result<(), tiervec::Error> {
+//! let tier = TieredIndex::create(3, Metric::L2, Config::defaults())?;
+//! tier.add(7, &[1.0, 0.0, 0.0])?;
+//! assert!(tier.delete(7)?);
+//! tier.apply(&Batch::new(
+//!     vec![IdVector { id: 8, v: vec![0.0, 1.0, 0.0] }],
+//!     vec![7],
+//! ))?;
+//! let mut scratch = Scratch::new();
+//! let hits = tier.search(&[0.0, 1.0, 0.0], &SearchParams::new(10, 200), &mut scratch)?;
+//! assert_eq!(hits.len(), 1);
+//! assert_eq!(hits[0].id, 8);
+//! let view = tier.view()?; // answers as of its version, whatever is written after
+//! tier.add(9, &[0.0, 1.0, 0.0])?;
+//! assert_eq!(view.search(&[0.0, 1.0, 0.0], &SearchParams::new(10, 200), &mut scratch)?.len(), 1);
+//! # Ok(())
+//! # }
+//! ```
 
+mod config;
 mod crc32c;
 mod error;
 mod graph;
@@ -30,10 +57,17 @@ mod kernel;
 mod lock;
 mod manifest;
 mod segment;
+mod sync;
+mod tail;
+mod tiered;
+mod view;
 
+pub use config::{Config, DEFAULT_COMPACT_EF_SEARCH, GraphParams, MergeMode, Quant, VectorStorage};
 pub use error::Error;
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
 pub use index::SealedIndex;
 pub use kernel::SumOrder;
 pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
+pub use tiered::{Batch, IdVector, TieredIndex};
+pub use view::View;

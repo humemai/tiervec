@@ -4,6 +4,8 @@
 //!
 //! The Java half is `rust/interop/java/ai/humem/tiervec/RustLockInterop.java`, which takes the lock with the library's own `DirectoryLock`.
 
+#![cfg(not(any(loom, shuttle)))]
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

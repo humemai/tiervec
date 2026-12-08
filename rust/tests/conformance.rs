@@ -10,11 +10,15 @@
 //! every case is written to `target/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`), which `scripts/parity.py` reads.
 //! `conformance/README.md` gives the format of the files.
 
+#![cfg(not(any(loom, shuttle)))]
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tiervec::{Hit, IdFilter, Scratch, SealedIndex, SearchParams, SumOrder};
+use tiervec::{
+    Batch, Config, Hit, IdFilter, IdVector, Metric, Scratch, SearchParams, SumOrder, TieredIndex,
+};
 
 // ---------------------------------------------------------------------------------------------------------------- SHA-256 (FIPS 180-4)
 
@@ -104,6 +108,8 @@ struct Case {
     kind: String,
     replay: String,
     segments: Option<usize>,
+    rows: usize,
+    metric: Metric,
     ops: Vec<String>,
     after: Vec<String>,
     files: Vec<(String, u64, String)>,
@@ -133,6 +139,8 @@ fn read_case(dir: &Path) -> Case {
         kind: String::new(),
         replay: String::new(),
         segments: None,
+        rows: 0,
+        metric: Metric::L2,
         ops: vec![],
         after: vec![],
         files: vec![],
@@ -153,6 +161,15 @@ fn read_case(dir: &Path) -> Case {
             ["replay", v] => case.replay = v.to_string(),
             ["lanes", v] => lanes = v.to_string(),
             ["segments", v] => case.segments = Some(v.parse().expect("segments")),
+            ["rows", v] => case.rows = v.parse().expect("rows"),
+            ["metric", v] => {
+                case.metric = match *v {
+                    "L2" => Metric::L2,
+                    "COSINE" => Metric::Cosine,
+                    "DOT" => Metric::Dot,
+                    other => panic!("unknown metric {other}"),
+                }
+            }
             ["qseed", v] => case.qseed = v.parse().expect("qseed"),
             ["dim", v] => case.dim = v.parse().expect("dim"),
             ["op", v] => case.ops.push(v.to_string()),
@@ -276,27 +293,78 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The operations that Rust can run. None yet: each of them waits for the write path (phase 2 and later of docs/RUST-PARITY.md).
-fn run_op(op: &str) -> Outcome {
-    let word = op.split(' ').next().unwrap_or("");
-    Err(format!("no `{word}` yet (operation `{op}`)"))
+/// The settings of `Conformance.config` of the Java build that matter in memory: the beam is not split between segments, and the tail has
+/// no codes. The limits that decide a seal are far away, and nothing seals yet.
+fn tier_config() -> Config {
+    let mut cfg = Config::defaults();
+    cfg.split_beam = false;
+    cfg
 }
 
-/// Read: open the files of Java, apply what comes after, and answer as Java did.
-fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
-    if case.kind == "flat" {
-        return Err("no flat index yet".into());
+fn number(word: Option<&&str>, what: &str) -> Result<i64, String> {
+    word.ok_or_else(|| format!("no {what}"))?
+        .parse::<i64>()
+        .map_err(|e| format!("{what}: {e}"))
+}
+
+fn adds(w: &[&str], dim: usize) -> Result<Vec<IdVector>, String> {
+    let (first, count, stride, seed) = (
+        number(w.get(1), "first")?,
+        number(w.get(2), "count")?,
+        number(w.get(3), "stride")?,
+        number(w.get(4), "seed")?,
+    );
+    Ok((0..count)
+        .map(|i| {
+            let id = first + i * stride;
+            IdVector {
+                id,
+                v: vec(seed, id, dim),
+            }
+        })
+        .collect())
+}
+
+/// The operations that Rust can run: the in-memory writes. Seal, checkpoint, reopen and merge wait for phases 3 to 5.
+fn run_op(tier: &TieredIndex, op: &str, dim: usize) -> Outcome {
+    let w: Vec<&str> = op.split(' ').collect();
+    match w[0] {
+        "add" => {
+            for a in adds(&w, dim)? {
+                tier.add(a.id, &a.v).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        "delete" => {
+            let (first, count, stride) = (
+                number(w.get(1), "first")?,
+                number(w.get(2), "count")?,
+                number(w.get(3), "stride")?,
+            );
+            for i in 0..count {
+                tier.delete(first + i * stride).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        "apply" => {
+            // apply <first> <count> <stride> <seed> | <first> <count> <stride>
+            let (first, count, stride) = (
+                number(w.get(6), "delete first")?,
+                number(w.get(7), "delete count")?,
+                number(w.get(8), "delete stride")?,
+            );
+            let batch = Batch::new(
+                adds(&w, dim)?,
+                (0..count).map(|i| first + i * stride).collect(),
+            );
+            tier.apply(&batch).map_err(|e| e.to_string())
+        }
+        other => Err(format!("no `{other}` yet (operation `{op}`)")),
     }
-    copy_dir(&case.dir.join("index"), work);
-    let index = SealedIndex::open_with(work, order).map_err(|e| format!("open: {e}"))?;
-    if let Some(n) = case.segments
-        && index.segment_count() != n
-    {
-        return Err(format!("{} segments, Java has {n}", index.segment_count()));
-    }
-    for op in &case.after {
-        run_op(op)?;
-    }
+}
+
+/// Searches as Java did and compares every recorded answer with the ids and score bits.
+fn check_exact(tier: &TieredIndex, case: &Case) -> Outcome {
     let (seed, dim) = (case.qseed, case.dim);
     let mut scratch = Scratch::new();
     for s in &case.exact {
@@ -306,7 +374,7 @@ fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
         if let Some(a) = &allow {
             params = params.filter(a.as_ref());
         }
-        let found = index
+        let found = tier
             .search(&q, &params, &mut scratch)
             .map_err(|e| format!("search: {e}"))?;
         if shown(&found) != s.answer {
@@ -319,8 +387,30 @@ fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
     Ok(())
 }
 
-/// Replay: run the operation list from scratch. Rust has no write path yet, so the first operation ends it; when it can run them all, the
-/// answers are compared here (the same bits for a replay marked `exact`, the recall bound for `bound`).
+/// Read: open the files of Java, apply what comes after, and answer as Java did.
+fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
+    if case.kind == "flat" {
+        return Err("no flat index yet".into());
+    }
+    copy_dir(&case.dir.join("index"), work);
+    let tier =
+        TieredIndex::open_with(work, tier_config(), order).map_err(|e| format!("open: {e}"))?;
+    if let Some(n) = case.segments
+        && tier.segment_count() != n
+    {
+        return Err(format!("{} segments, Java has {n}", tier.segment_count()));
+    }
+    for op in &case.after {
+        run_op(&tier, op, case.dim)?;
+    }
+    if tier.len() != case.rows {
+        return Err(format!("{} live rows, Java has {}", tier.len(), case.rows));
+    }
+    check_exact(&tier, case)
+}
+
+/// Replay: run the operation list from scratch. It ends at the first operation that Rust cannot run yet (seal, checkpoint, reopen, merge);
+/// when it can run them all, the answers are compared here (the same bits for a replay marked `exact`, the recall bound for `bound`).
 fn replay_check(case: &Case) -> Outcome {
     if case.replay == "none" {
         return Ok(());
@@ -339,10 +429,15 @@ fn replay_check(case: &Case) -> Outcome {
         ),
         other => panic!("{}: unknown replay kind {other}", case.name),
     }
+    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(), SumOrder::Scalar)
+        .map_err(|e| format!("create: {e}"))?;
     for op in &case.ops {
-        run_op(op)?;
+        run_op(&tier, op, case.dim)?;
     }
-    Err("the replay has no way to search yet".into())
+    if case.replay == "exact" {
+        return check_exact(&tier, case);
+    }
+    Err("a replay by recall is not checked here yet".into())
 }
 
 fn run_case(case: &Case, work: &Path) -> Outcome {
@@ -437,4 +532,19 @@ fn conformance_cases_pass_or_are_listed() {
         out.display()
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The case `replay-flat-tail` waits for `checkpoint` (phase 4), but its writes and its answers are in memory: with the checkpoint left out,
+/// Rust must give the ids and the score bits of Java. This is the check of the tail scan against Java that the case will make whole later.
+#[test]
+fn the_flat_tail_scan_equals_java_before_the_checkpoint() {
+    let case = read_case(&conformance_dir().join("cases/replay-flat-tail"));
+    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(), SumOrder::Scalar)
+        .expect("create");
+    for op in case.ops.iter().filter(|op| *op != "checkpoint") {
+        run_op(&tier, op, case.dim).expect("a write");
+    }
+    assert_eq!(tier.len(), case.rows);
+    assert!(!case.exact.is_empty());
+    check_exact(&tier, &case).expect("the answers of Java");
 }

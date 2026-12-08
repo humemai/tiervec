@@ -2,6 +2,8 @@
 //! returned; this reads the same files and must return the same ids with the same score bits. It also damages copies of the files and
 //! expects them to be refused. `rust/README.md` says how to write the files.
 
+#![cfg(not(any(loom, shuttle)))]
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,0 +1,212 @@
+//! The view: what one search reads (`TieredIndex.View` of the Java build).
+//!
+//! A view is an immutable value. It holds the sealed segments (shared by `Arc` with the views before and after it), the tail as far as it was
+//! written, and the version: every write up to that version is in the view and no later one. A writer builds the next view and publishes it with
+//! one swap; a search takes the view that is there and answers from it, whatever is written meanwhile. A view, and a segment that no view holds
+//! any more, is dropped by the last `Arc`: there is no other reclamation.
+//!
+//! What a search sees of the changes that are shared between views:
+//!
+//! - the marks of a segment (one `AtomicU64` per row: the version at which a delete or a replace hid the row, 0 while it is visible). A mark is
+//!   set once and never cleared, with a `Release` store under the write lock; a row is hidden at version `at` when its mark is not 0 and at
+//!   most `at`. A mark that a later write set has a version above `at`, so a search of an older view ignores it, whether or not it sees it.
+//! - the slots of the tail, below the count that the view holds (see `tail.rs`).
+
+use crate::error::Error;
+use crate::graph::{Hidden, Hit, Scratch, SearchParams};
+use crate::index::{self, Part, Source};
+use crate::kernel::Kernel;
+use crate::segment::{Metric, Segment};
+use crate::sync::{Arc, AtomicU64, AtomicUsize, Ordering};
+use crate::tail::{Scan, TailRef};
+
+/// the mark of a row that `open` reads as hidden: below every version that a write takes, so hidden at all of them
+pub(crate) const RESTORED: u64 = 1;
+
+/// A sealed segment with the marks of its rows.
+pub(crate) struct SealedPart {
+    pub(crate) segment: Segment,
+    marks: Vec<AtomicU64>,
+    /// the rows that are hidden; written after the mark of the row
+    dead: AtomicUsize,
+    /// the smallest and the largest mark
+    first_hidden: AtomicU64,
+    last_hidden: AtomicU64,
+}
+
+impl SealedPart {
+    /// a part as `open` read it: the rows of its tombstone bits are hidden at every version
+    pub(crate) fn restored(part: Part) -> SealedPart {
+        let n = part.segment.info().n;
+        let mut dead = 0;
+        let marks: Vec<AtomicU64> = (0..n)
+            .map(|row| {
+                let hidden = part.hidden[row >> 6] >> (row & 63) & 1 != 0;
+                dead += usize::from(hidden);
+                AtomicU64::new(if hidden { RESTORED } else { 0 })
+            })
+            .collect();
+        SealedPart {
+            segment: part.segment,
+            marks,
+            dead: AtomicUsize::new(dead),
+            first_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { u64::MAX }),
+            last_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { 0 }),
+        }
+    }
+
+    fn n(&self) -> usize {
+        self.marks.len()
+    }
+
+    /// whether a visible copy of the id is here
+    pub(crate) fn has_visible(&self, id: i64) -> bool {
+        self.segment
+            .row_of(id)
+            .is_some_and(|row| self.marks[row].load(Ordering::Acquire) == 0)
+    }
+
+    /// Under the write lock: hides the copy of the id, when this segment holds a visible one, at version `ver`.
+    pub(crate) fn hide_id(&self, id: i64, ver: u64) -> bool {
+        let Some(row) = self.segment.row_of(id) else {
+            return false;
+        };
+        if self.marks[row].load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        self.marks[row].store(ver, Ordering::Release);
+        self.first_hidden.fetch_min(ver, Ordering::AcqRel);
+        self.last_hidden.fetch_max(ver, Ordering::AcqRel);
+        self.dead.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// The rows that a search as of version `at` must not return, or `None` when it may return every row.
+    fn hidden_at(&self, at: u64) -> Option<Hidden<'_>> {
+        if self.dead.load(Ordering::Acquire) == 0 || self.first_hidden.load(Ordering::Acquire) > at
+        {
+            return None;
+        }
+        Some(Hidden::Marks {
+            marks: &self.marks,
+            at,
+        })
+    }
+
+    /// whether every row was hidden at version `at`
+    fn gone_at(&self, at: u64) -> bool {
+        self.dead.load(Ordering::Acquire) >= self.n()
+            && self.last_hidden.load(Ordering::Acquire) <= at
+    }
+}
+
+/// What a search reads: an immutable value, shared by `Arc`. `TieredIndex::view` returns the current one; a search on it answers as of its
+/// version, however much is written afterwards.
+pub struct View {
+    pub(crate) at: u64,
+    /// oldest first
+    pub(crate) segs: Arc<Vec<Arc<SealedPart>>>,
+    pub(crate) tail: TailRef,
+    /// the live ids at this version
+    pub(crate) live: usize,
+    pub(crate) dim: usize,
+    pub(crate) metric: Metric,
+    pub(crate) kernel: Kernel,
+    pub(crate) split_beam: bool,
+}
+
+/// the vector in stored form: normalized for cosine (`Kernels.normalized` of Java), as it is
+pub(crate) fn stored_form(kernel: &Kernel, metric: Metric, v: &[f32]) -> Vec<f32> {
+    if metric != Metric::Cosine {
+        return v.to_vec();
+    }
+    let nn = (kernel.dot)(v, v);
+    if nn > 0.0 {
+        let inverse = (1.0 / f64::from(nn).sqrt()) as f32;
+        v.iter().map(|x| x * inverse).collect()
+    } else {
+        vec![0.0; v.len()]
+    }
+}
+
+impl View {
+    /// The version of this view: every write up to it is in the view and no later one.
+    pub fn version(&self) -> u64 {
+        self.at
+    }
+
+    /// the ids that are live at this version
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    pub fn segment_count(&self) -> usize {
+        self.segs.len()
+    }
+
+    /// the live rows of the tail at this version
+    pub fn tail_rows(&self) -> usize {
+        self.tail.rows()
+    }
+
+    /// The hits of the tail and of all segments, merged: at most `k`, best first, one hit per id, as of the version of this view.
+    pub fn search(
+        &self,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Vec<Hit>, Error> {
+        params.check(query, self.dim)?;
+        let k = params.k;
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let mut lists: Vec<Vec<Hit>> = Vec::with_capacity(1 + self.segs.len());
+        if self.tail.rows() > 0 {
+            let q = stored_form(&self.kernel, self.metric, query);
+            let scan = Scan {
+                dim: self.dim,
+                metric: self.metric,
+                kernel: &self.kernel,
+                filter: params.filter,
+                at: self.at,
+            };
+            let hits = self.tail.search(&scan, &q, k);
+            if !hits.is_empty() {
+                lists.push(hits);
+            }
+        }
+        let ef = params.ef.max(k);
+        // newest segment first; a segment that holds no row, or whose rows were all hidden at this version, is not searched
+        let searched: Vec<&Arc<SealedPart>> = self
+            .segs
+            .iter()
+            .rev()
+            .filter(|s| s.segment.info().n > 0 && !s.gone_at(self.at))
+            .collect();
+        // splitBeam: a segment gets the beam max(k, ceil(ef * rows / rows of all searched segments)) instead of ef
+        let size_sum: u64 = if self.split_beam && self.segs.len() > 1 {
+            searched.iter().map(|s| s.segment.info().n as u64).sum()
+        } else {
+            0
+        };
+        let sources: Vec<Source<'_>> = searched
+            .iter()
+            .map(|s| Source {
+                segment: &s.segment,
+                hidden: s.hidden_at(self.at),
+                ef: if size_sum > 0 {
+                    k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)
+                } else {
+                    ef
+                },
+            })
+            .collect();
+        index::search_sources(&sources, query, params, ef, scratch, &mut lists);
+        Ok(index::merge(lists, k))
+    }
+}

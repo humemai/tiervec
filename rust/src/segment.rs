@@ -402,7 +402,8 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
 /// Reads a section a chunk at a time and compares its CRC32C, keeping nothing (the vectors of a mapped segment).
 fn check_section<R: Read + Seek>(file: &mut R, path: &Path, s: &Section) -> Result<(), Error> {
     let mut crc = Crc32c::new();
-    let mut chunk = vec![0u8; 1 << 20];
+    // a chunk is never larger than the section, so that a build of a few rows does not hold a megabyte that its estimate does not count
+    let mut chunk = vec![0u8; (s.length as usize).min(1 << 20)];
     let mut left = s.length as usize;
     file.seek(SeekFrom::Start(s.offset))
         .map_err(Error::io(path))?;
@@ -428,7 +429,8 @@ fn read_array<R: Read + Seek, T, const W: usize>(
 ) -> Result<Vec<T>, Error> {
     let mut out = Vec::with_capacity(s.count as usize);
     let mut crc = Crc32c::new();
-    let mut chunk = vec![0u8; 1 << 20];
+    // a chunk is never larger than the section, so that a build of a few rows does not hold a megabyte that its estimate does not count
+    let mut chunk = vec![0u8; (s.length as usize).min(1 << 20)];
     let mut left = s.length as usize;
     file.seek(SeekFrom::Start(s.offset))
         .map_err(Error::io(path))?;

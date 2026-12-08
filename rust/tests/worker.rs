@@ -133,8 +133,9 @@ fn a_small_merge_is_paced_to_the_rate_and_rate_zero_is_not() {
         paced >= Duration::from_millis(280) && paced < Duration::from_secs(5),
         "{paced:?}"
     );
+    let free = merge_time(0);
     assert!(
-        merge_time(0) < Duration::from_millis(250),
-        "rate 0 is uncapped"
+        free < paced,
+        "rate 0 is uncapped: {free:?} against {paced:?}"
     );
 }

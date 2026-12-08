@@ -316,3 +316,18 @@ fn a_refused_seal_or_merge_copies_no_rows_and_a_refused_seal_keeps_its_tail() {
     );
     assert_eq!(t.segment_count(), 3);
 }
+
+#[test]
+fn a_tiny_seal_holds_no_reader_buffer_beyond_its_estimate() {
+    // the reader of a segment read a megabyte for every section; a one-row build is estimated at a few tens of kilobytes
+    let t = tier(config(false));
+    t.add(1, &vector(9, 1)).unwrap();
+    let est = t.estimate_build_bytes(1, &t.config());
+    let before = allocated();
+    assert!(t.seal_now().unwrap());
+    let spent = allocated() - before;
+    assert!(
+        spent < 1 << 20,
+        "a one-row seal allocated {spent} bytes (estimate {est})"
+    );
+}

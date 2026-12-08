@@ -146,3 +146,60 @@ for (const name of ['sealed-fp32-l2', 'sealed-fp32-cosine', 'sealed-sq8-dot', 'm
     tier.close();
   });
 }
+
+test('ids must be whole safe numbers', () => {
+  const flat = new FlatIndex(2);
+  flat.add(1, [1, 0]);
+  for (const bad of [1.5, NaN, Infinity, -Infinity, 2 ** 53, -(2 ** 60)]) {
+    assert.throws(() => flat.add(bad, [0, 1]), /safe integer/, `add ${bad}`);
+    assert.throws(() => flat.delete(bad), /safe integer/, `delete ${bad}`);
+  }
+  assert.equal(flat.size, 1);
+  assert.equal(flat.delete(1.0), true);
+  const ivf = new IvfIndex(2);
+  assert.throws(() => ivf.add(0.5, [1, 0]), /safe integer/);
+  const tier = TieredIndex.create(2);
+  assert.throws(() => tier.add(NaN, [1, 0]), /safe integer/);
+  assert.throws(() => tier.delete(2.5), /safe integer/);
+  tier.close();
+});
+
+test('a file with an id beyond 2^53 is refused at load', () => {
+  const dir = tmp();
+  try {
+    const file = path.join(dir, 'big.flat');
+    const flat = new FlatIndex(2);
+    flat.add(5, [1, 0]);
+    flat.save(file);
+    const bytes = fs.readFileSync(file);
+    bytes.writeBigInt64BE((1n << 53n) + 1n, 37); // the first id follows the 37-byte header
+    fs.writeFileSync(file, bytes);
+    assert.throws(() => FlatIndex.load(file), /not a safe integer/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A hang would block this process, so each case runs in a child with a timeout.
+test('a filter cannot call into its own index', () => {
+  const { spawnSync } = require('node:child_process');
+  const script = `
+    const { FlatIndex, IvfIndex, TieredIndex } = require(${JSON.stringify(path.resolve(__dirname, '..'))});
+    const made = [new FlatIndex(2), new IvfIndex(2, 'l2', { trainAt: 1000000 }), TieredIndex.create(2)];
+    for (const idx of made) {
+      idx.add(1, [0, 1]);
+      idx.add(2, [1, 0]);
+      const calls = [(id) => idx.delete(id), (id) => idx.add(9, [0, 0]), () => idx.size, () => idx.search([0, 0], 1), ...(idx.compact ? [() => idx.compact()] : []), ...(idx.close ? [() => idx.close()] : [])];
+      for (const call of calls) {
+        let msg = '';
+        const f = (id) => { call(id); return true; }; try { if (idx.sealNow) idx.search([0, 0], 1, 0, f); else idx.search([0, 0], 1, f); } catch (e) { msg = String(e.message); }
+        if (!/own filter callback/.test(msg)) { console.log('FAIL ' + msg); process.exit(1); }
+      }
+      if (idx.size !== 2) { console.log('FAIL size'); process.exit(1); }
+    }
+    console.log('ok');
+  `;
+  const r = spawnSync(process.execPath, ['-e', script], { timeout: 20000, encoding: 'utf8' });
+  assert.equal(r.error, undefined, 'the child did not finish: ' + (r.error && r.error.message));
+  assert.equal(r.stdout.trim(), 'ok', r.stdout + r.stderr);
+});

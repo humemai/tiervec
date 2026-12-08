@@ -69,11 +69,80 @@ fn vector(v: Either<Float32Array, Vec<f64>>) -> Vec<f32> {
 
 const MAX_SAFE: i64 = (1 << 53) - 1;
 
-fn safe(id: i64) -> Result<i64> {
-    if id.abs() > MAX_SAFE {
-        return Err(bad(format!("id {id} is not a safe integer")));
+/// An id from a JavaScript number: finite, whole and a safe integer. (napi would cut `1.5` to 1 and read `NaN` as 0 if the argument were an
+/// `i64`, so the argument is taken as `f64`.)
+fn id_of(x: f64) -> Result<i64> {
+    if !x.is_finite() || x.fract() != 0.0 || x.abs() > MAX_SAFE as f64 {
+        return Err(bad(format!("id {x} is not a safe integer")));
     }
-    Ok(id)
+    Ok(x as i64)
+}
+
+thread_local! {
+    /// The indexes (by address) whose filter callback runs on this thread. A call into the same index from there would wait for a lock that the
+    /// search holds, so it is refused.
+    static IN_FILTER: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Marks an index as inside a filter callback on this thread until it is dropped.
+struct FilterScope(usize);
+
+impl FilterScope {
+    fn enter<T>(addr: *const T) -> FilterScope {
+        let a = addr as usize;
+        IN_FILTER.with(|v| v.borrow_mut().push(a));
+        FilterScope(a)
+    }
+}
+
+impl Drop for FilterScope {
+    fn drop(&mut self) {
+        IN_FILTER.with(|v| {
+            let mut v = v.borrow_mut();
+            if let Some(i) = v.iter().rposition(|a| *a == self.0) {
+                v.remove(i);
+            }
+        });
+    }
+}
+
+/// Throws when this thread is inside a filter callback of the index at `addr`.
+fn not_in_filter<T>(addr: *const T) -> Result<()> {
+    let a = addr as usize;
+    if IN_FILTER.with(|v| v.borrow().contains(&a)) {
+        return Err(bad(
+            "an index cannot be used from inside its own filter callback".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Throws when a file holds an id that a JavaScript number cannot carry exactly. The layout is the one of `HMFLAT01` (see `FlatIndex.serialize`).
+fn check_flat_ids(b: &[u8]) -> Result<()> {
+    if b.len() < 37 || b[0..8] != *b"HMFLAT01" {
+        return Ok(()); // the loader names the problem
+    }
+    let dim = i32::from_be_bytes([b[12], b[13], b[14], b[15]]);
+    let n = i32::from_be_bytes([b[33], b[34], b[35], b[36]]);
+    if dim < 0 || n < 0 {
+        return Ok(());
+    }
+    let (dim, n) = (dim as usize, n as usize);
+    let mut at = 37 + if b[32] != 0 { 4 * dim } else { 0 };
+    let rec = 8 + 4 * dim;
+    for _ in 0..n {
+        if at + 8 > b.len() {
+            break;
+        }
+        let id = i64::from_be_bytes(b[at..at + 8].try_into().expect("8 bytes"));
+        if id.abs() > MAX_SAFE {
+            return Err(bad(format!(
+                "the file holds the id {id}, which is not a safe integer: this binding takes ids up to 2^53 - 1"
+            )));
+        }
+        at += rec;
+    }
+    Ok(())
 }
 
 /// One answer of a search.
@@ -83,11 +152,16 @@ pub struct Hit {
     pub score: f64,
 }
 
-fn hits(h: Vec<tiervec::Hit>) -> Vec<Hit> {
+fn hits(h: Vec<tiervec::Hit>) -> Result<Vec<Hit>> {
     h.into_iter()
-        .map(|h| Hit {
-            id: h.id,
-            score: f64::from(h.score),
+        .map(|h| {
+            if h.id.abs() > MAX_SAFE {
+                return Err(bad(format!("the answer id {} is not a safe integer", h.id)));
+            }
+            Ok(Hit {
+                id: h.id,
+                score: f64::from(h.score),
+            })
         })
         .collect()
 }
@@ -118,6 +192,10 @@ impl<'a> JsFilter<'a> {
 impl IdFilter for JsFilter<'_> {
     fn allows(&self, id: i64) -> bool {
         if self.error.borrow().is_some() {
+            return false;
+        }
+        if id.abs() > MAX_SAFE {
+            *self.error.borrow_mut() = Some(bad(format!("the id {id} is not a safe integer")));
             return false;
         }
         match self.f.call(id) {
@@ -166,20 +244,23 @@ impl FlatIndex {
     }
 
     #[napi(getter)]
-    pub fn size(&self) -> u32 {
-        self.inner.size() as u32
+    pub fn size(&self) -> Result<u32> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.size() as u32)
     }
 
     /// Adds a vector; the second add of an id replaces its vector.
     #[napi]
-    pub fn add(&self, id: i64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
-        self.inner.add(safe(id)?, &vector(vector_)).map_err(err)
+    pub fn add(&self, id: f64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
+        not_in_filter(&self.inner)?;
+        self.inner.add(id_of(id)?, &vector(vector_)).map_err(err)
     }
 
     /// Takes an id out; true when it was live.
     #[napi]
-    pub fn delete(&self, id: i64) -> bool {
-        self.inner.delete(id)
+    pub fn delete(&self, id: f64) -> Result<bool> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.delete(id_of(id)?))
     }
 
     /// The top `k`, best first. `filter` is a function `(id) => boolean`.
@@ -190,8 +271,10 @@ impl FlatIndex {
         k: u32,
         filter: Option<Function<'a, i64, bool>>,
     ) -> Result<Vec<Hit>> {
+        not_in_filter(&self.inner)?;
         let q = vector(query);
         let jf = filter.map(JsFilter::new);
+        let _scope = FilterScope::enter(&self.inner);
         let found = self
             .inner
             .search(&q, k as usize, jf.as_ref().map(|f| f as &dyn IdFilter))
@@ -199,18 +282,21 @@ impl FlatIndex {
         if let Some(f) = &jf {
             f.finish()?;
         }
-        Ok(hits(found))
+        hits(found)
     }
 
     /// Repacks the live vectors.
     #[napi]
-    pub fn compact(&self) {
+    pub fn compact(&self) -> Result<()> {
+        not_in_filter(&self.inner)?;
         self.inner.compact();
+        Ok(())
     }
 
     /// Writes the index in the file format of `FlatIndex.serialize` of the Java build.
     #[napi]
     pub fn save(&self, path: String) -> Result<()> {
+        not_in_filter(&self.inner)?;
         let file = std::fs::File::create(&path)
             .map_err(|e| napi::Error::new(Status::GenericFailure, format!("{path}: {e}")))?;
         self.inner
@@ -223,7 +309,11 @@ impl FlatIndex {
     pub fn load(path: String) -> Result<Self> {
         let file = std::fs::File::open(&path)
             .map_err(|e| napi::Error::new(Status::GenericFailure, format!("{path}: {e}")))?;
-        let inner = CoreFlat::load(std::io::BufReader::new(file)).map_err(err)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::BufReader::new(file), &mut bytes)
+            .map_err(|e| napi::Error::new(Status::GenericFailure, format!("{path}: {e}")))?;
+        check_flat_ids(&bytes)?;
+        let inner = CoreFlat::load(&bytes[..]).map_err(err)?;
         Ok(FlatIndex { inner })
     }
 }
@@ -297,24 +387,28 @@ impl IvfIndex {
     }
 
     #[napi(getter)]
-    pub fn size(&self) -> u32 {
-        self.inner.size() as u32
+    pub fn size(&self) -> Result<u32> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.size() as u32)
     }
 
     /// The number of lists (0 until the index is trained).
     #[napi(getter)]
-    pub fn nlist(&self) -> u32 {
-        self.inner.nlist() as u32
+    pub fn nlist(&self) -> Result<u32> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.nlist() as u32)
     }
 
     #[napi]
-    pub fn add(&self, id: i64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
-        self.inner.add(safe(id)?, &vector(vector_)).map_err(err)
+    pub fn add(&self, id: f64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
+        not_in_filter(&self.inner)?;
+        self.inner.add(id_of(id)?, &vector(vector_)).map_err(err)
     }
 
     #[napi]
-    pub fn delete(&self, id: i64) -> bool {
-        self.inner.delete(id)
+    pub fn delete(&self, id: f64) -> Result<bool> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.delete(id_of(id)?))
     }
 
     /// The top `k`, best first; `nprobe` 0 or missing is the configured default.
@@ -326,8 +420,10 @@ impl IvfIndex {
         filter: Option<Function<'a, i64, bool>>,
         nprobe: Option<u32>,
     ) -> Result<Vec<Hit>> {
+        not_in_filter(&self.inner)?;
         let q = vector(query);
         let jf = filter.map(JsFilter::new);
+        let _scope = FilterScope::enter(&self.inner);
         let found = self
             .inner
             .search(
@@ -340,18 +436,22 @@ impl IvfIndex {
         if let Some(f) = &jf {
             f.finish()?;
         }
-        Ok(hits(found))
+        hits(found)
     }
 
     /// Runs k-means again on the current vectors and publishes new lists.
     #[napi]
-    pub fn retrain(&self) {
+    pub fn retrain(&self) -> Result<()> {
+        not_in_filter(&self.inner)?;
         self.inner.retrain();
+        Ok(())
     }
 
     #[napi]
-    pub fn compact(&self) {
+    pub fn compact(&self) -> Result<()> {
+        not_in_filter(&self.inner)?;
         self.inner.compact();
+        Ok(())
     }
 }
 
@@ -399,23 +499,27 @@ impl TieredIndex {
     }
 
     #[napi(getter)]
-    pub fn size(&self) -> u32 {
-        self.inner.len() as u32
+    pub fn size(&self) -> Result<u32> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.len() as u32)
     }
 
     #[napi(getter)]
-    pub fn segment_count(&self) -> u32 {
-        self.inner.segment_count() as u32
+    pub fn segment_count(&self) -> Result<u32> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.segment_count() as u32)
     }
 
     #[napi]
-    pub fn add(&self, id: i64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
-        self.inner.add(safe(id)?, &vector(vector_)).map_err(err)
+    pub fn add(&self, id: f64, vector_: Either<Float32Array, Vec<f64>>) -> Result<()> {
+        not_in_filter(&self.inner)?;
+        self.inner.add(id_of(id)?, &vector(vector_)).map_err(err)
     }
 
     #[napi]
-    pub fn delete(&self, id: i64) -> Result<bool> {
-        self.inner.delete(id).map_err(err)
+    pub fn delete(&self, id: f64) -> Result<bool> {
+        not_in_filter(&self.inner)?;
+        self.inner.delete(id_of(id)?).map_err(err)
     }
 
     /// The top `k` with a beam of `ef` (0 or missing: the beam of the configuration), best first.
@@ -427,6 +531,7 @@ impl TieredIndex {
         ef: Option<u32>,
         filter: Option<Function<'a, i64, bool>>,
     ) -> Result<Vec<Hit>> {
+        not_in_filter(&self.inner)?;
         let q = vector(query);
         let jf = filter.map(JsFilter::new);
         let ef = ef.unwrap_or(0) as usize;
@@ -438,6 +543,7 @@ impl TieredIndex {
         if let Some(f) = jf.as_ref() {
             params = params.filter(f as &dyn IdFilter);
         }
+        let _scope = FilterScope::enter(&self.inner);
         let found = self
             .inner
             .search(&q, &params, &mut Scratch::new())
@@ -445,30 +551,35 @@ impl TieredIndex {
         if let Some(f) = &jf {
             f.finish()?;
         }
-        Ok(hits(found))
+        hits(found)
     }
 
     /// Seals the active tail into a graph segment now; true when there was a tail to seal.
     #[napi]
     pub fn seal_now(&self) -> Result<bool> {
+        not_in_filter(&self.inner)?;
         self.inner.seal_now().map_err(err)
     }
 
     /// Merges segments now; true when a merge ran.
     #[napi]
     pub fn merge_now(&self) -> Result<bool> {
+        not_in_filter(&self.inner)?;
         self.inner.merge_now().map_err(err)
     }
 
     /// Writes a generation to `path` that the Java build can open.
     #[napi]
     pub fn checkpoint(&self, path: String) -> Result<()> {
+        not_in_filter(&self.inner)?;
         self.inner.checkpoint(path).map_err(err)
     }
 
     /// Closes the tier and releases the lock of its directory; later calls throw.
     #[napi]
-    pub fn close(&self) {
+    pub fn close(&self) -> Result<()> {
+        not_in_filter(&self.inner)?;
         self.inner.close();
+        Ok(())
     }
 }

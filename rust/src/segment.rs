@@ -667,11 +667,17 @@ impl Segment {
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
         params.check(query, self.info.dim)?;
+        // a segment that walks on codes takes the compact beam when the call names one
+        let ef = if graph::walks_on_codes(self) {
+            params.ef_compact.unwrap_or(params.ef)
+        } else {
+            params.ef
+        };
         Ok(graph::search(
             self,
             query,
             params,
-            params.ef.max(params.k),
+            ef.max(params.k),
             None,
             scratch,
         ))

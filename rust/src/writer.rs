@@ -325,6 +325,32 @@ mod tests {
         out
     }
 
+    /// the bytes that a segment reports as its own are the sum of the lengths of the sections of its file (the format says so, "Sections"),
+    /// less the vectors when they are mapped
+    #[test]
+    fn the_held_bytes_of_a_segment_are_the_lengths_of_its_sections() {
+        let files = golden();
+        assert!(files.len() >= 5);
+        for f in files {
+            let sum: u64 = SegmentInfo::inspect(&f)
+                .unwrap()
+                .sections
+                .iter()
+                .filter(|s| s.id != crate::segment::VEC)
+                .map(|s| s.length)
+                .sum();
+            let vec: u64 = SegmentInfo::inspect(&f)
+                .unwrap()
+                .section(crate::segment::VEC)
+                .unwrap()
+                .length;
+            let heap = Segment::load_with(&f, SumOrder::Scalar).unwrap();
+            assert_eq!(heap.heap_bytes() as u64, sum + vec, "{}", f.display());
+            let mapped = Segment::load_mapped(&f, SumOrder::Scalar).unwrap();
+            assert_eq!(mapped.heap_bytes() as u64, sum, "{}", f.display());
+        }
+    }
+
     #[test]
     fn a_loaded_segment_writes_the_bytes_that_it_was_read_from() {
         let files = golden();

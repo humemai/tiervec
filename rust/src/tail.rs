@@ -93,6 +93,15 @@ impl TailWriter {
         rows
     }
 
+    /// the bytes that this tail owns: its chunks (an id, a retire mark and `dim` floats per slot) and the version of each slot
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.chunks
+            .iter()
+            .map(|c| c.cap * (16 + 4 * self.dim))
+            .sum::<usize>()
+            + 8 * self.used
+    }
+
     /// the live rows
     pub(crate) fn live(&self) -> usize {
         self.slot_of.len()

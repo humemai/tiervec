@@ -29,8 +29,9 @@ import java.util.stream.Stream;
 /**
  * The small-memory gates of issue #331 (docs/BENCHMARKS.md, "The small-memory gates"): thousands of small collections on one machine, one
  * {@link TieredIndex} per collection, one {@link HostEnv} for all, the library's defaults, and no call of {@code sealNow}. The program prints
- * one line per check (gates 1 to 7, 9 and 10 of the issue) against the pass values of {@value #POSTED}. Gate 8 (one hour of mixed load) and
- * gate 11 (SIGKILLs across many collections) are not in this program yet: they print {@code NOT-RUN}, and the exit code says so.
+ * one line per check (all eleven gates of the issue) against the pass values of {@value #POSTED}. Gate 8 is the mixed load ({@code --mixed-seconds},
+ * 3,600 by default) and gate 11 the SIGKILLs across many collections ({@code --kills}, 20 by default, of child JVMs that run the command
+ * {@code crash-child}); {@code --no-mixed} and {@code --no-crash} skip them and print {@code NOT-RUN}.
  *
  * <p>Commands: {@code gate} (the default) and {@code self-check}. Exit code 0: every gate was measured and passed; 1: a check failed; 2: a wrong
  * option; 3: nothing failed but a gate was not measured or not run (with {@code --report-only}: 0 when every check of the measured gates ran,
@@ -335,7 +336,7 @@ public final class SmallMemoryGate {
     }
 
     static final java.util.Set<String> OPTIONS = java.util.Set.of("dim", "scale", "threads", "memory-budget-gb", "drop-cache", "dir", "bars", "host-label",
-            "report-only", "smoke", "host-timer");
+            "report-only", "smoke", "host-timer", "mixed-seconds", "kills", "crash-collections", "no-mixed", "no-crash", "seed", "collections");
 
     static Options parse(String[] args, int from) {
         Options o = new Options();
@@ -343,7 +344,7 @@ public final class SmallMemoryGate {
             if (!args[i].startsWith("--")) throw new IllegalArgumentException("not an option: " + args[i]);
             String k = args[i].substring(2);
             if (!OPTIONS.contains(k)) throw new IllegalArgumentException("unknown option --" + k);
-            if (k.equals("report-only") || k.equals("smoke")) o.m.put(k, "true");
+            if (k.equals("report-only") || k.equals("smoke") || k.equals("no-mixed") || k.equals("no-crash")) o.m.put(k, "true");
             else if (i + 1 < args.length) o.m.put(k, args[++i]);
             else throw new IllegalArgumentException("option " + args[i] + " needs a value");
         }
@@ -581,11 +582,439 @@ public final class SmallMemoryGate {
                 le("7", "unloadChangedP99Ms" + sz, percentile(ch, 0.99) / 1000.0, bars.d("unload.p99MaxMs"));
             }
         }
+        if (o.flag("no-mixed")) note("8", "mixedLoadOneHour", "skipped by --no-mixed", NOT_RUN);
+        else mixedLoad(bars, data, rows, dim, cfg, env, Integer.parseInt(o.get("mixed-seconds", smoke ? "8" : "3600")));
         sampler.interrupt();
         le("5", "peakAnonymousGiB", peakAnonKb.get() / 1048576.0, bars.d("memory.peakAnonMaxGiB"));
-        note("8", "mixedLoadOneHour", "not in this program yet (issue #331)", NOT_RUN);
-        note("11", "crashSafetyManyCollections", "not in this program yet (issue #331)", NOT_RUN);
         env.close();
+        if (o.flag("no-crash")) note("11", "crashSafetyManyCollections", "skipped by --no-crash", NOT_RUN);
+        else {
+            int kills = Integer.parseInt(o.get("kills", smoke ? "3" : "20"));
+            int ncol = Integer.parseInt(o.get("crash-collections", smoke ? "10" : "100"));
+            crashGate(bars, root, dim, ncol, kills, smoke ? 400 : 300, smoke ? 900 : 2500);
+        }
+    }
+
+    // ---------------------------------------------------------------- gate 8: one hour of mixed load
+
+    /** latencies in microseconds, appended by several threads */
+    static final class Lat {
+        private long[] a = new long[1024];
+        private int n;
+
+        synchronized void add(long us) {
+            if (n == a.length) a = Arrays.copyOf(a, n * 2);
+            a[n++] = us;
+        }
+
+        synchronized long[] sorted() {
+            long[] c = Arrays.copyOf(a, n);
+            Arrays.sort(c);
+            return c;
+        }
+    }
+
+    static final class Slot {
+        final java.util.concurrent.locks.ReentrantReadWriteLock lock = new java.util.concurrent.locks.ReentrantReadWriteLock();
+        volatile TieredIndex t;
+        volatile long lastUse;
+        volatile boolean dirty;
+        int extra; // written by the one writing thread only
+    }
+
+    static final class Mixed {
+        final Path data;
+        final int[] rows;
+        final int dim;
+        final TieredIndex.Config cfg;
+        final Env env;
+        final Slot[] slots;
+        final int[] act, rest;
+        final AtomicLong open = new AtomicLong(), errors = new AtomicLong(), failedMaintenance = new AtomicLong();
+        final Lat searchWarm = new Lat(), searchOpenSmall = new Lat(), searchOpenLarge = new Lat(), add = new Lat(), del = new Lat(), unload = new Lat();
+        final AtomicLong searches = new AtomicLong(), adds = new AtomicLong(), dels = new AtomicLong(), opens = new AtomicLong();
+        volatile boolean stop;
+        volatile String firstError;
+
+        Mixed(Path data, int[] rows, int dim, TieredIndex.Config cfg, Env env, int active) {
+            this.data = data;
+            this.rows = rows;
+            this.dim = dim;
+            this.cfg = cfg;
+            this.env = env;
+            slots = new Slot[rows.length];
+            for (int c = 0; c < rows.length; c++) slots[c] = new Slot();
+            List<Integer> perm = new ArrayList<>();
+            for (int c = 0; c < rows.length; c++) perm.add(c);
+            Collections.shuffle(perm, new Random(SEED + 2));
+            act = perm.subList(0, active).stream().mapToInt(Integer::intValue).toArray();
+            rest = perm.subList(active, perm.size()).stream().mapToInt(Integer::intValue).toArray();
+        }
+
+        void fail(Throwable e) {
+            errors.incrementAndGet();
+            if (firstError == null) firstError = e.toString();
+        }
+
+        /** 90 percent of the operations go to the active set, 10 percent to a collection drawn uniformly from the others */
+        int pick(SplittableRandom r, double activeShare) {
+            if (rest.length == 0 || r.nextDouble() < activeShare) return act[r.nextInt(act.length)];
+            return rest[r.nextInt(rest.length)];
+        }
+
+        /** returns with the read lock of the slot held and the tier open; {@code opened[0]} tells whether this call had to open it */
+        TieredIndex acquire(int c, boolean[] opened) throws IOException {
+            Slot s = slots[c];
+            for (;;) {
+                s.lock.readLock().lock();
+                TieredIndex t = s.t;
+                if (t != null) return t;
+                s.lock.readLock().unlock();
+                s.lock.writeLock().lock();
+                try {
+                    if (s.t == null) {
+                        s.t = TieredIndex.open(tierDir(data, c), cfg, env);
+                        open.incrementAndGet();
+                        opens.incrementAndGet();
+                        opened[0] = true;
+                    }
+                } finally {
+                    s.lock.writeLock().unlock();
+                }
+            }
+        }
+
+        void release(int c) {
+            slots[c].lastUse = System.nanoTime();
+            slots[c].lock.readLock().unlock();
+        }
+
+        /** the unloader: keeps at most {@code limit} collections open and unloads the least recently used one, on its own thread */
+        void unloader(int limit) {
+            while (!stop) {
+                try {
+                    if (open.get() <= limit) {
+                        Thread.sleep(5);
+                        continue;
+                    }
+                    int victim = -1;
+                    long best = Long.MAX_VALUE;
+                    for (int c = 0; c < slots.length; c++) {
+                        Slot s = slots[c];
+                        if (s.t != null && s.lastUse < best) {
+                            best = s.lastUse;
+                            victim = c;
+                        }
+                    }
+                    if (victim < 0) continue;
+                    unloadOne(victim, false);
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Throwable e) {
+                    fail(e);
+                }
+            }
+        }
+
+        boolean unloadOne(int c, boolean wait) throws IOException {
+            Slot s = slots[c];
+            if (wait) s.lock.writeLock().lock();
+            else if (!s.lock.writeLock().tryLock()) return false;
+            try {
+                TieredIndex t = s.t;
+                if (t == null) return false;
+                if (t.health() != TieredIndex.Health.OK) failedMaintenance.incrementAndGet();
+                long a = System.nanoTime();
+                if (s.dirty) t.checkpoint(tierDir(data, c));
+                t.close();
+                unload.add((System.nanoTime() - a) / 1_000);
+                s.dirty = false;
+                s.t = null;
+                open.decrementAndGet();
+                return true;
+            } finally {
+                s.lock.writeLock().unlock();
+            }
+        }
+
+        void searcher(double perSec, double activeShare, long endNanos) {
+            SplittableRandom r = new SplittableRandom(SEED + 3);
+            long period = (long) (1e9 / perSec), start = System.nanoTime();
+            int c = pick(r, activeShare);
+            float[] q = query(c, rows[c], r.nextInt(1000), dim);
+            for (long i = 0; !stop; i++) {
+                long due = start + i * period;
+                if (due >= endNanos) break;
+                long now = System.nanoTime();
+                if (due > now) java.util.concurrent.locks.LockSupport.parkNanos(due - now);
+                try {
+                    boolean[] opened = {false};
+                    TieredIndex t = acquire(c, opened);
+                    try {
+                        t.search(q, K, null);
+                    } finally {
+                        release(c);
+                    }
+                    long us = (System.nanoTime() - due) / 1_000;
+                    if (!opened[0]) searchWarm.add(us);
+                    else (rows[c] >= SIZES[3] ? searchOpenLarge : searchOpenSmall).add(us);
+                    searches.incrementAndGet();
+                } catch (Throwable e) {
+                    fail(e);
+                }
+                c = pick(r, activeShare);
+                q = query(c, rows[c], r.nextInt(1000), dim);
+            }
+        }
+
+        void writer(double addsPerSec, double delsPerSec, double activeShare, long endNanos) {
+            SplittableRandom r = new SplittableRandom(SEED + 4);
+            long period = (long) (1e9 / (addsPerSec + delsPerSec)), start = System.nanoTime();
+            long every = Math.max(2, Math.round((addsPerSec + delsPerSec) / Math.max(delsPerSec, 1e-9)));
+            for (long i = 0; !stop; i++) {
+                long due = start + i * period;
+                if (due >= endNanos) break;
+                long now = System.nanoTime();
+                int c = pick(r, activeShare);
+                boolean isDel = i % every == every - 1;
+                Slot s = slots[c];
+                long id = isDel ? id(c, s.extra > 0 ? rows[c] + r.nextInt(s.extra) : r.nextInt(rows[c])) : id(c, rows[c] + s.extra);
+                float[] v = isDel ? null : vec(c, rows[c] + s.extra, dim);
+                if (due > now) java.util.concurrent.locks.LockSupport.parkNanos(due - now);
+                try {
+                    TieredIndex t = acquire(c, new boolean[1]);
+                    try {
+                        if (isDel) t.delete(id);
+                        else {
+                            t.add(id, v);
+                            s.extra++;
+                        }
+                        s.dirty = true;
+                    } finally {
+                        release(c);
+                    }
+                    long us = (System.nanoTime() - due) / 1_000;
+                    if (isDel) {
+                        del.add(us);
+                        dels.incrementAndGet();
+                    } else {
+                        add.add(us);
+                        adds.incrementAndGet();
+                    }
+                } catch (Throwable e) {
+                    fail(e);
+                }
+            }
+        }
+    }
+
+    static void mixedLoad(Bars bars, Path data, int[] rows, int dim, TieredIndex.Config cfg, Env env, int seconds) throws Exception {
+        int active = Math.max(1, rows.length / 10);
+        double sPerSec = bars.d("mixed.searchesPerSec"), aPerSec = bars.d("mixed.addsPerSec"), dPerSec = bars.d("mixed.deletesPerSec");
+        double share = bars.d("mixed.activeShare");
+        Mixed m = new Mixed(data, rows, dim, cfg, env, active);
+        long end = System.nanoTime() + seconds * 1_000_000_000L;
+        Thread un = new Thread(() -> m.unloader(active), "mixed-unloader");
+        Thread se = new Thread(() -> m.searcher(sPerSec, share, end), "mixed-search");
+        Thread wr = new Thread(() -> m.writer(aPerSec, dPerSec, share, end), "mixed-write");
+        un.start();
+        se.start();
+        wr.start();
+        se.join();
+        wr.join();
+        m.stop = true;
+        un.join();
+        for (int c = 0; c < rows.length; c++) m.unloadOne(c, true);
+        long[] w = m.searchWarm.sorted(), os = m.searchOpenSmall.sorted(), ol = m.searchOpenLarge.sorted(), ad = m.add.sorted(), dl = m.del.sorted(),
+                ul = m.unload.sorted();
+        System.out.printf("SMALLGATE-MIXED seconds=%d active=%d searches=%d adds=%d deletes=%d opens=%d unloads=%d errors=%d%n", seconds, active,
+                m.searches.get(), m.adds.get(), m.dels.get(), m.opens.get(), ul.length, m.errors.get());
+        if (m.firstError != null) System.out.println("SMALLGATE-MIXED-FIRST-ERROR " + m.firstError);
+        if (w.length > 0) {
+            le("8", "mixedSearchOpenP50Ms", percentile(w, 0.5) / 1000.0, bars.d("mixed.searchP50MaxMs"));
+            le("8", "mixedSearchOpenP99Ms", percentile(w, 0.99) / 1000.0, bars.d("mixed.searchP99MaxMs"));
+        }
+        if (os.length > 0) le("8", "mixedSearchThatOpensP99Ms.small", percentile(os, 0.99) / 1000.0, bars.d("open.small.p99MaxMs") + bars.d("mixed.openExtraMs"));
+        if (ol.length > 0) le("8", "mixedSearchThatOpensP99Ms.large", percentile(ol, 0.99) / 1000.0, bars.d("open.large.p99MaxMs") + bars.d("mixed.openExtraMs"));
+        if (ad.length > 0) {
+            le("8", "mixedAddP99Ms", percentile(ad, 0.99) / 1000.0, bars.d("mixed.addP99MaxMs"));
+            le("8", "mixedAddMaxMs", ad[ad.length - 1] / 1000.0, bars.d("mixed.addMaxMs"));
+        }
+        if (dl.length > 0) note("8", "mixedDeleteP99Ms", num(percentile(dl, 0.99) / 1000.0) + " (reported, no bar)", PASS);
+        if (ul.length > 0) note("8", "mixedUnloadP99Ms", num(percentile(ul, 0.99) / 1000.0) + " (reported, no bar)", PASS);
+        le("8", "mixedFailedSealsOrMerges", m.failedMaintenance.get(), bars.d("mixed.failedMaintenance"));
+        le("8", "mixedErrors", m.errors.get(), 0);
+        double offered = (sPerSec + aPerSec + dPerSec) * seconds;
+        ge("8", "mixedOperationsDoneOfOffered", (m.searches.get() + m.adds.get() + m.dels.get()) / offered, bars.d("mixed.operationsDoneMin"));
+    }
+
+    // ---------------------------------------------------------------- gate 11: SIGKILLs across many collections
+
+    /** ledger lines are {@code c high delHigh}: after a checkpoint of collection c returned, ids below high were added and the ids i below delHigh with i % 5 == 2 were deleted */
+    static int[][] parseLedger(List<String> lines, int ncol) {
+        int[][] st = new int[ncol][2];
+        for (String l : lines) {
+            String[] p = l.trim().split(" ");
+            if (p.length != 3) continue; // a line cut by the kill
+            try {
+                int c = Integer.parseInt(p[0]);
+                if (c >= 0 && c < ncol) st[c] = new int[] {Integer.parseInt(p[1]), Integer.parseInt(p[2])};
+            } catch (NumberFormatException cut) {
+                // a line cut by the kill
+            }
+        }
+        return st;
+    }
+
+    static boolean isDeletedKind(int i) {
+        return i % 5 == 2;
+    }
+
+    static int crashRows(int c) {
+        return c % 5 == 4 ? 1500 : 50;
+    }
+
+    static void crashChild(Options o) throws Exception {
+        int dim = Integer.parseInt(o.get("dim", "768"));
+        int ncol = Integer.parseInt(o.get("collections", "10"));
+        long seed = Long.parseLong(o.get("seed", "1"));
+        Path dir = Path.of(o.get("dir", "")).toAbsolutePath();
+        int[][] st = parseLedger(Files.readAllLines(dir.resolve("ledger.log")), ncol);
+        Random r = new Random(seed);
+        Env env = new Env(2, 8L << 30, true);
+        TieredIndex.Config cfg = TieredIndex.Config.defaults();
+        Map<Integer, TieredIndex> open = new LinkedHashMap<>();
+        try (java.io.FileOutputStream ledger = new java.io.FileOutputStream(dir.resolve("ledger.log").toFile(), true)) {
+            System.out.println("READY");
+            System.out.flush();
+            for (;;) {
+                int c = r.nextInt(ncol);
+                TieredIndex t = open.get(c);
+                if (t == null) {
+                    t = TieredIndex.open(tierDir(dir, c), cfg, env);
+                    open.put(c, t);
+                }
+                int action = r.nextInt(10);
+                int high = Math.max(st[c][0], crashRows(c)), delHigh = st[c][1];
+                if (action < 8) {
+                    int nh = high + 10;
+                    List<TieredIndex.IdVector> adds = new ArrayList<>();
+                    for (int i = high; i < nh; i++) adds.add(new TieredIndex.IdVector(id(c, i), vec(c, i, dim)));
+                    List<Long> dels = new ArrayList<>();
+                    for (int i = delHigh; i < nh; i++) if (isDeletedKind(i)) dels.add(id(c, i));
+                    t.apply(new TieredIndex.Batch(adds, dels));
+                    if (action < 6) {
+                        if (crashRows(c) >= 1000 && r.nextInt(4) == 0) t.sealNow();
+                        t.checkpoint(tierDir(dir, c));
+                        ledger.write((c + " " + nh + " " + nh + "\n").getBytes(StandardCharsets.UTF_8));
+                        st[c] = new int[] {nh, nh};
+                    }
+                } else {
+                    t.checkpoint(tierDir(dir, c));
+                    t.close();
+                    open.remove(c);
+                }
+                while (open.size() > 12) {
+                    int victim = open.keySet().iterator().next();
+                    TieredIndex v = open.remove(victim);
+                    v.checkpoint(tierDir(dir, victim));
+                    v.close();
+                }
+            }
+        }
+    }
+
+    /** returns {lost, deletedReturned, openFailures} for every collection against the ledger */
+    static long[] crashVerify(Path dir, int dim, int ncol, TieredIndex.Config cfg, Env env, List<String> notes) throws Exception {
+        int[][] st = parseLedger(Files.readAllLines(dir.resolve("ledger.log")), ncol);
+        long lost = 0, deleted = 0, openFail = 0;
+        for (int c = 0; c < ncol; c++) {
+            TieredIndex t;
+            try {
+                t = TieredIndex.open(tierDir(dir, c), cfg, env);
+            } catch (Throwable e) {
+                openFail++;
+                notes.add("open of " + c + " failed: " + e);
+                continue;
+            }
+            try {
+                int high = st[c][0], delHigh = st[c][1];
+                int base = crashRows(c);
+                // everything below the initial rows (never deleted before the first checkpoint) and below high is required, except the deleted kind
+                int stepReq = Math.max(1, Math.max(high, base) / 200);
+                for (int i = 0; i < Math.max(high, base); i += stepReq) {
+                    if (isDeletedKind(i)) continue;
+                    boolean found = false;
+                    for (Hit h : t.search(vec(c, i, dim), K, null, 200)) if (h.id() == id(c, i)) found = true;
+                    if (!found) lost++;
+                }
+                int stepDel = Math.max(1, delHigh / 100);
+                for (int i = 0; i < delHigh; i += stepDel) {
+                    int j = i - i % 5 + 2;
+                    if (j >= delHigh) continue;
+                    for (Hit h : t.search(vec(c, j, dim), K, null, 200)) if (h.id() == id(c, j)) deleted++;
+                }
+            } finally {
+                t.close();
+            }
+        }
+        return new long[] {lost, deleted, openFail};
+    }
+
+    static void crashGate(Bars bars, Path root, int dim, int ncol, int kills, int minDelayMs, int maxDelayMs) throws Exception {
+        Path dir = root.resolve("crash");
+        Files.createDirectories(dir);
+        Env env = new Env(2, 8L << 30, true);
+        TieredIndex.Config cfg = TieredIndex.Config.defaults();
+        try (java.io.FileWriter ledger = new java.io.FileWriter(dir.resolve("ledger.log").toFile(), StandardCharsets.UTF_8)) {
+            for (int c = 0; c < ncol; c++) {
+                TieredIndex t = new TieredIndex(dim, Metric.COSINE, cfg, env);
+                build(t, c, crashRows(c), dim);
+                t.checkpoint(tierDir(dir, c));
+                t.close();
+                ledger.write(c + " " + crashRows(c) + " 0\n");
+            }
+        }
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Random r = new Random(SEED + 5);
+        long done = 0, lost = 0, deleted = 0, openFail = 0, early = 0;
+        List<String> notes = new ArrayList<>();
+        for (int k = 0; k < kills; k++) {
+            Process p = new ProcessBuilder(java, "-Xmx1g", "--add-modules", "jdk.incubator.vector", "-cp", System.getProperty("java.class.path"),
+                    "ai.humem.tiervec.SmallMemoryGate", "crash-child", "--dir", dir.toString(), "--dim", Integer.toString(dim), "--collections",
+                    Integer.toString(ncol), "--seed", Long.toString(SEED + 100 + k)).redirectErrorStream(true).start();
+            java.io.BufferedReader out = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            String first = out.readLine();
+            while (first != null && !"READY".equals(first) && first.startsWith("WARNING")) first = out.readLine(); // the incubator module warning
+            if (!"READY".equals(first)) {
+                early++;
+                notes.add("child " + k + " did not start: " + first);
+                p.destroyForcibly().waitFor();
+                continue;
+            }
+            Thread.sleep(minDelayMs + r.nextInt(Math.max(1, maxDelayMs - minDelayMs)));
+            boolean alive = p.isAlive();
+            p.destroyForcibly().waitFor(); // SIGKILL
+            if (!alive) {
+                early++;
+                notes.add("child " + k + " had exited before the kill");
+                continue;
+            }
+            done++;
+            long[] v = crashVerify(dir, dim, ncol, cfg, env, notes);
+            lost += v[0];
+            deleted += v[1];
+            openFail += v[2];
+        }
+        env.close();
+        for (String s : notes) System.out.println("SMALLGATE-CRASH-NOTE " + s);
+        System.out.printf("SMALLGATE-CRASH kills=%d collections=%d lost=%d deletedReturned=%d openFailures=%d earlyExits=%d%n", done, ncol, lost, deleted,
+                openFail, early);
+        ge("11", "crashKills", done, Math.min(bars.d("crash.minKills"), kills)); // a run with fewer kills than the bar (the smoke) asks for all of its own
+        le("11", "crashOpenFailures", openFail, 0);
+        le("11", "crashCheckpointedRowsLost", lost, 0);
+        le("11", "crashDeletedIdsReturned", deleted, 0);
+        le("11", "crashChildEarlyExits", early, 0);
     }
 
     // ---------------------------------------------------------------- the result
@@ -623,6 +1052,12 @@ public final class SmallMemoryGate {
         check(shape(10, false).length == 1000, "shape at scale 10");
         check(shape(1, true).length == 11, "smoke shape");
         check(sizeClass(2000) == 2, "size class");
+        Lat lat = new Lat();
+        for (long x : new long[] {5, 1, 3}) lat.add(x);
+        check(Arrays.equals(lat.sorted(), new long[] {1, 3, 5}), "latency list");
+        int[][] led = parseLedger(List.of("0 70 70", "1 60 0", "0 80 80", "1 6"), 3);
+        check(led[0][0] == 80 && led[0][1] == 80 && led[1][0] == 60 && led[2][0] == 0, "ledger: the last whole line of a collection wins, a cut line is ignored");
+        check(isDeletedKind(7) && !isDeletedKind(8) && crashRows(4) == 1500 && crashRows(3) == 50, "crash shape");
         float[] v = vec(3, 4, 64);
         double n = 0;
         for (float x : v) n += (double) x * x;
@@ -665,6 +1100,10 @@ public final class SmallMemoryGate {
         try {
             if (cmd.equals("self-check")) {
                 selfCheck();
+                return;
+            }
+            if (cmd.equals("crash-child")) {
+                crashChild(parse(args, from));
                 return;
             }
             if (!cmd.equals("gate")) throw new IllegalArgumentException("unknown command " + cmd);

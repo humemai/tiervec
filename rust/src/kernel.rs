@@ -59,6 +59,10 @@ pub(crate) struct Kernel {
     pub(crate) l2: FloatKernel,
     /// the dot of a float query with signed int8 codes
     pub(crate) dot_q8: CodeKernel,
+    /// `dot` and `l2` in the order of `VKernels` (the flat tier, `Kernels.normalized`): the rest of the elements goes into the lanes of the
+    /// first accumulator, as a masked vector step, instead of one by one after the lane sum. For the scalar order it is the same as `dot`.
+    pub(crate) flat_dot: FloatKernel,
+    pub(crate) flat_l2: FloatKernel,
 }
 
 impl Kernel {
@@ -68,6 +72,8 @@ impl Kernel {
                 dot: scalar::dot,
                 l2: scalar::l2,
                 dot_q8: scalar::dot_q8,
+                flat_dot: scalar::dot,
+                flat_l2: scalar::l2,
             };
         }
         simd(order).unwrap_or_else(|| portable_kernel(order))
@@ -80,6 +86,8 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot: scalar::dot,
             l2: scalar::l2,
             dot_q8: scalar::dot_q8,
+            flat_dot: scalar::dot,
+            flat_l2: scalar::l2,
         },
         // below 8 lanes the JVM has no vector SQ8 dot of VKern: aarch64 takes the narrow form, any other JVM the scalar twin
         SumOrder::Lanes4 => Kernel {
@@ -90,16 +98,22 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             } else {
                 scalar::dot_q8
             },
+            flat_dot: portable::flat_dot::<4>,
+            flat_l2: portable::flat_l2::<4>,
         },
         SumOrder::Lanes8 => Kernel {
             dot: portable::dot::<8>,
             l2: portable::l2::<8>,
             dot_q8: portable::dot_q8::<8>,
+            flat_dot: portable::flat_dot::<8>,
+            flat_l2: portable::flat_l2::<8>,
         },
         SumOrder::Lanes16 => Kernel {
             dot: portable::dot::<16>,
             l2: portable::l2::<16>,
             dot_q8: portable::dot_q8::<16>,
+            flat_dot: portable::flat_dot::<16>,
+            flat_l2: portable::flat_l2::<16>,
         },
     }
 }
@@ -189,7 +203,7 @@ mod scalar {
 mod portable {
     use super::{dot_tail, l2_tail, q8_tail, reduce};
 
-    fn two_accumulators<const L: usize>(
+    fn two_accumulators<const L: usize, const FLAT: bool>(
         n: usize,
         term: impl Fn(usize, f32) -> f32,
     ) -> (f32, usize) {
@@ -209,25 +223,48 @@ mod portable {
             }
             i += L;
         }
+        if FLAT {
+            // VKernels: the rest is one masked step into the lanes of the first accumulator
+            for j in 0..n - i {
+                s0[j] = term(i + j, s0[j]);
+            }
+            i = n;
+        }
         for j in 0..L {
             s0[j] += s1[j];
         }
         (reduce(&mut s0), i)
     }
 
-    pub(super) fn dot<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+    fn dot_in<const L: usize, const FLAT: bool>(a: &[f32], b: &[f32]) -> f32 {
         let b = &b[..a.len()];
-        let (s, i) = two_accumulators::<L>(a.len(), |i, acc| a[i].mul_add(b[i], acc));
+        let (s, i) = two_accumulators::<L, FLAT>(a.len(), |i, acc| a[i].mul_add(b[i], acc));
         dot_tail(s, &a[i..], &b[i..])
     }
 
-    pub(super) fn l2<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+    fn l2_in<const L: usize, const FLAT: bool>(a: &[f32], b: &[f32]) -> f32 {
         let b = &b[..a.len()];
-        let (s, i) = two_accumulators::<L>(a.len(), |i, acc| {
+        let (s, i) = two_accumulators::<L, FLAT>(a.len(), |i, acc| {
             let d = a[i] - b[i];
             d.mul_add(d, acc)
         });
         l2_tail(s, &a[i..], &b[i..])
+    }
+
+    pub(super) fn dot<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+        dot_in::<L, false>(a, b)
+    }
+
+    pub(super) fn l2<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+        l2_in::<L, false>(a, b)
+    }
+
+    pub(super) fn flat_dot<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+        dot_in::<L, true>(a, b)
+    }
+
+    pub(super) fn flat_l2<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
+        l2_in::<L, true>(a, b)
     }
 
     /// VKern.dotQ8: one accumulator of L lanes.
@@ -287,7 +324,10 @@ mod registers {
     }
 
     #[inline(always)]
-    pub(super) unsafe fn dot<R: Reg, const N: usize>(a: &[f32], b: &[f32]) -> f32 {
+    pub(super) unsafe fn dot<R: Reg, const N: usize, const FLAT: bool>(
+        a: &[f32],
+        b: &[f32],
+    ) -> f32 {
         let n = a.len();
         let b = &b[..n];
         let l = R::W * N;
@@ -312,6 +352,21 @@ mod registers {
                 }
                 i += l;
             }
+            if FLAT && i < n {
+                // VKernels: the rest is one masked step into the first accumulator; the lanes past the end read 0 * 0
+                let (mut ta, mut tb) = ([0.0f32; 16], [0.0f32; 16]);
+                ta[..n - i].copy_from_slice(&a[i..]);
+                tb[..n - i].copy_from_slice(&b[i..]);
+                for j in 0..N {
+                    let at = j * R::W;
+                    s0[j] = R::fma(
+                        R::load(ta.as_ptr().add(at)),
+                        R::load(tb.as_ptr().add(at)),
+                        s0[j],
+                    );
+                }
+                i = n;
+            }
             for j in 0..N {
                 s0[j] = R::add(s0[j], s1[j]);
             }
@@ -320,7 +375,7 @@ mod registers {
     }
 
     #[inline(always)]
-    pub(super) unsafe fn l2<R: Reg, const N: usize>(a: &[f32], b: &[f32]) -> f32 {
+    pub(super) unsafe fn l2<R: Reg, const N: usize, const FLAT: bool>(a: &[f32], b: &[f32]) -> f32 {
         let n = a.len();
         let b = &b[..n];
         let l = R::W * N;
@@ -347,6 +402,17 @@ mod registers {
                     s0[j] = R::fma(d0, d0, s0[j]);
                 }
                 i += l;
+            }
+            if FLAT && i < n {
+                let (mut ta, mut tb) = ([0.0f32; 16], [0.0f32; 16]);
+                ta[..n - i].copy_from_slice(&a[i..]);
+                tb[..n - i].copy_from_slice(&b[i..]);
+                for j in 0..N {
+                    let at = j * R::W;
+                    let d0 = R::sub(R::load(ta.as_ptr().add(at)), R::load(tb.as_ptr().add(at)));
+                    s0[j] = R::fma(d0, d0, s0[j]);
+                }
+                i = n;
             }
             for j in 0..N {
                 s0[j] = R::add(s0[j], s1[j]);
@@ -387,12 +453,30 @@ macro_rules! wrap {
             #[target_feature(enable = $features)]
             fn dot_in(a: &[f32], b: &[f32]) -> f32 {
                 // SAFETY: this function has the features of the register
-                unsafe { registers::dot::<$reg, $n>(a, b) }
+                unsafe { registers::dot::<$reg, $n, false>(a, b) }
             }
             #[target_feature(enable = $features)]
             fn l2_in(a: &[f32], b: &[f32]) -> f32 {
                 // SAFETY: as above
-                unsafe { registers::l2::<$reg, $n>(a, b) }
+                unsafe { registers::l2::<$reg, $n, false>(a, b) }
+            }
+            #[target_feature(enable = $features)]
+            fn flat_dot_in(a: &[f32], b: &[f32]) -> f32 {
+                // SAFETY: as above
+                unsafe { registers::dot::<$reg, $n, true>(a, b) }
+            }
+            #[target_feature(enable = $features)]
+            fn flat_l2_in(a: &[f32], b: &[f32]) -> f32 {
+                // SAFETY: as above
+                unsafe { registers::l2::<$reg, $n, true>(a, b) }
+            }
+            pub(in super::super) fn flat_dot(a: &[f32], b: &[f32]) -> f32 {
+                // SAFETY: `simd` hands this function out only on a CPU with the features
+                unsafe { flat_dot_in(a, b) }
+            }
+            pub(in super::super) fn flat_l2(a: &[f32], b: &[f32]) -> f32 {
+                // SAFETY: as above
+                unsafe { flat_l2_in(a, b) }
             }
             #[target_feature(enable = $features)]
             fn q8_in(q: &[f32], c: &[i8]) -> f32 {
@@ -582,16 +666,22 @@ fn simd(order: SumOrder) -> Option<Kernel> {
         SumOrder::Lanes4 => Kernel {
             dot: x86::l4::dot,
             l2: x86::l4::l2,
+            flat_dot: x86::l4::flat_dot,
+            flat_l2: x86::l4::flat_l2,
             dot_q8: scalar::dot_q8,
         },
         SumOrder::Lanes8 => Kernel {
             dot: x86::l8::dot,
             l2: x86::l8::l2,
+            flat_dot: x86::l8::flat_dot,
+            flat_l2: x86::l8::flat_l2,
             dot_q8: x86::l8::dot_q8,
         },
         SumOrder::Lanes16 => Kernel {
             dot: x86::l16::dot,
             l2: x86::l16::l2,
+            flat_dot: x86::l16::flat_dot,
+            flat_l2: x86::l16::flat_l2,
             dot_q8: x86::l16::dot_q8,
         },
     })
@@ -607,16 +697,22 @@ fn simd(order: SumOrder) -> Option<Kernel> {
         SumOrder::Lanes4 => Kernel {
             dot: arm::l4::dot,
             l2: arm::l4::l2,
+            flat_dot: arm::l4::flat_dot,
+            flat_l2: arm::l4::flat_l2,
             dot_q8: arm::dot_q8_narrow,
         },
         SumOrder::Lanes8 => Kernel {
             dot: arm::l8::dot,
             l2: arm::l8::l2,
+            flat_dot: arm::l8::flat_dot,
+            flat_l2: arm::l8::flat_l2,
             dot_q8: arm::l8::dot_q8,
         },
         SumOrder::Lanes16 => Kernel {
             dot: arm::l16::dot,
             l2: arm::l16::l2,
+            flat_dot: arm::l16::flat_dot,
+            flat_l2: arm::l16::flat_l2,
             dot_q8: arm::l16::dot_q8,
         },
     })
@@ -672,9 +768,117 @@ mod tests {
                         (slow.dot_q8)(a, c).to_bits(),
                         "dot_q8 {order:?} n {n}"
                     );
+                    assert_eq!(
+                        (fast.flat_dot)(a, b).to_bits(),
+                        (slow.flat_dot)(a, b).to_bits(),
+                        "flat dot {order:?} n {n}"
+                    );
+                    assert_eq!(
+                        (fast.flat_l2)(a, b).to_bits(),
+                        (slow.flat_l2)(a, b).to_bits(),
+                        "flat l2 {order:?} n {n}"
+                    );
                 }
             }
         }
+    }
+
+    /// The data of `rust/interop/java/ai/humem/tiervec/KernelProbe.java`: the same generator on both sides, so the inputs are equal bits.
+    fn probe_data(seed: u64, n: usize) -> Vec<u64> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                x
+            })
+            .collect()
+    }
+
+    /// Every length from 1 to 140 (so every block boundary of 4, 8 and 16 lanes, minus 1, exact and plus 1) of the fp32 dot, the squared L2 and
+    /// the SQ8 dot of the JVM that wrote `TIERVEC_KERNEL_PROBE` (cold, interpreted, C1 or C2 compiled: the file says which, and the CI job runs
+    /// them all) must be equal to the bits of this crate, in the order of that JVM and in the scalar twins.
+    #[test]
+    fn java_kernels_give_equal_bits_at_every_block_boundary() {
+        let Ok(path) = std::env::var("TIERVEC_KERNEL_PROBE") else {
+            return;
+        };
+        let text = std::fs::read_to_string(&path).expect("the probe file of the JVM");
+        let mut lines = text.lines();
+        let lanes: usize = lines
+            .next()
+            .and_then(|l| l.strip_prefix("lanes\t"))
+            .and_then(|l| l.parse().ok())
+            .expect("the lanes line");
+        let order = match lanes {
+            0 => SumOrder::Scalar,
+            4 => SumOrder::Lanes4,
+            8 => SumOrder::Lanes8,
+            16 => SumOrder::Lanes16,
+            other => panic!("no summation order for {other} float lanes"),
+        };
+        let float = |v: &u64| {
+            let m = ((v >> 40) & 0xFF_FFFF) as f32;
+            (m / 16777216f32 - 0.5f32) * (1u32 << ((v >> 20) & 7)) as f32
+        };
+        let x: Vec<f32> = probe_data(1, 140).iter().map(float).collect();
+        let y: Vec<f32> = probe_data(2, 140).iter().map(float).collect();
+        let c: Vec<i8> = probe_data(3, 140)
+            .iter()
+            .map(|v| ((v >> 33) & 0xFF) as u8 as i8)
+            .collect();
+        let loose_q8 = std::env::var("TIERVEC_KERNEL_PROBE_LOOSE_Q8").is_ok_and(|v| v == "1");
+        let (vector, scalar) = (Kernel::of(order), Kernel::of(SumOrder::Scalar));
+        let mut rows = 0;
+        for line in lines {
+            let f: Vec<&str> = line.split('\t').collect();
+            let n: usize = f[0].parse().unwrap();
+            let want: Vec<u32> = f[1..]
+                .iter()
+                .map(|h| u32::from_str_radix(h, 16).unwrap())
+                .collect();
+            let got = [
+                (vector.dot)(&x[..n], &y[..n]).to_bits(),
+                (vector.l2)(&x[..n], &y[..n]).to_bits(),
+                (vector.dot_q8)(&x[..n], &c[..n]).to_bits(),
+                (scalar.dot)(&x[..n], &y[..n]).to_bits(),
+                (scalar.l2)(&x[..n], &y[..n]).to_bits(),
+                (scalar.dot_q8)(&x[..n], &c[..n]).to_bits(),
+                (vector.flat_dot)(&x[..n], &y[..n]).to_bits(),
+                (vector.flat_l2)(&x[..n], &y[..n]).to_bits(),
+            ];
+            let names = [
+                "dot",
+                "l2",
+                "dot_q8",
+                "scalar dot",
+                "scalar l2",
+                "scalar dot_q8",
+                "flat dot",
+                "flat l2",
+            ];
+            for k in 0..8 {
+                // The SQ8 dot of an aarch64 JVM (`NKernels.dotF8N`) sums its 4 lanes with `reduceLanes(ADD)`, whose order the interpreter, C1
+                // and C2 do not share (C2 adds in pairs, as this crate does); a probe of a JVM that was not C2-compiled names the rule loose.
+                if k == 2 && lanes == 4 && loose_q8 {
+                    let (a, b) = (f32::from_bits(got[k]), f32::from_bits(want[k]));
+                    assert!(
+                        (a - b).abs() <= 1e-6 * (1.0 + b.abs()),
+                        "{} at length {n}: {a} against {b}, {path}",
+                        names[k]
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    got[k], want[k],
+                    "{} at length {n}, {lanes} lanes, {path}",
+                    names[k]
+                );
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 140);
     }
 
     /// Small integers add without rounding, so every order must give the exact value: this catches an element that is skipped or read twice.

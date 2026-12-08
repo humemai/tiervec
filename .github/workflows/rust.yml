@@ -90,7 +90,32 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
+      # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
+      # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
+      # the bits of the kernels of this crate.
+      - name: Kernel probe
+        run: |
+          set -euo pipefail
+          probe() {
+            name="$1"
+            mode="$2"
+            shift 2
+            file="$PWD/target/kernel-probe-$name.tsv"
+            java --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.KernelProbe "$mode" > "$file"
+            echo "== $name: $(head -1 "$file")"
+            # an aarch64 JVM sums the lanes of its SQ8 dot with reduceLanes, whose order depends on the tier of the JIT (docs/CONFORMANCE.md):
+            # only a probe of a C2-compiled JVM is exact there
+            loose=0
+            if [ "$(uname -m)" = aarch64 ] && [ "$name" != warm ] && [ "$name" != scalar ]; then loose=1; fi
+            (cd rust && TIERVEC_KERNEL_PROBE_LOOSE_Q8="$loose" TIERVEC_KERNEL_PROBE="$file" cargo test --release --locked --lib java_kernels_give_equal_bits_at_every_block_boundary -- --nocapture)
+          }
+          probe cold cold
+          probe interpreted cold -Xint
+          probe c1 warm -XX:TieredStopAtLevel=1
+          probe warm warm
+          probe scalar warm -Dai.humem.tiervec.scalar=true
+          if [ "$(uname -m)" = x86_64 ]; then probe 4-lanes warm -XX:MaxVectorSize=16; fi
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads
         env:

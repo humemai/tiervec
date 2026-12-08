@@ -68,6 +68,23 @@ A case with `replay bound` is, besides that, checked by recall against the exact
 
 A build with several threads (`buildThreads` above 1, which Java uses from 256 rows on: `min(buildThreads, rows / 256 + 1)` threads) inserts the rows of ranges at the same time, and the links that a row finds depend on the schedule of the threads. Two runs of Java give two graphs. No other implementation can be required to equal one of them, and the golden files do not hold such a graph (the generator uses one thread). For such a build, and for a graph that the Rust build makes with its own order of inserts, the check is what a user sees: the recall of its answers against the exact top-k (the `bound` lines), the structure of the file (it passes every check of the reader of the other build, which checks every section and the CRC of each: `SealedGraph.load` for a file of Rust, `Segment::load` for a file of Java), and the same ids and score bits when both builds search the same file. The last one is the cross test of CI in both directions: `tests/seal_interop.rs` with `RustSealInterop.java` (Rust builds and writes 36 segment files of 700 rows, Java opens and searches them), and `tests/interop.rs` with `RustInterop.java` (Java writes, Rust reads). The Rust build uses one thread whatever `buildThreads` says; the parallel build is a row of [RUST-PARITY.md](RUST-PARITY.md) (`graph-build-parallel`).
 
+## Tolerance of the cross tests
+
+A float score depends on the order of the additions, and the Rust build adds in the order of the Java kernels: the graph and the SQ8 codes in the order of `VKern`, the flat tier and the normalization of a stored vector in the order of `VKernels` (the rest of the elements of a vector is one masked step into the first accumulator, not one by one after the lane sum), and the scalar twins of `Kernels` without the Vector API. The two vector orders differ at 91 of the lengths from 1 to 140 at 8 lanes.
+
+What is checked, in CI, on both architectures ([#437](https://github.com/humemai/tiervec/issues/437)): `KernelProbe` (Java) writes the score bits of every kernel at every length from 1 to 140, which covers every block boundary of 4, 8 and 16 lanes minus 1, exact and plus 1, and the Rust test `java_kernels_give_equal_bits_at_every_block_boundary` must give the same bits. It runs against the first calls of a JVM, against a JVM that called every kernel 300,000 times (C2), against C1 only, and against 4 lanes and the scalar twins. On an AVX2 host (8 lanes) every one of them is equal to the bit, so a block of lanes plus a remainder is not a cause of a difference, and cold and warm kernels give the same bits.
+
+On aarch64 one kernel is not a fixed order: the SQ8 dot of a JVM with 4 lanes (`NKernels.dotF8N`) ends in `reduceLanes(ADD)`, which the interpreter, C1 and C2 do not add in the same order (the first CI probe, from the first calls of the JVM, differed at length 80). The Rust kernel has the order of C2 (pairs: (l0 + l1) + (l2 + l3)), so on arm64 only the probe of a C2-compiled JVM is exact for that one kernel, and the others compare it within 1e-6 relative. No other kernel uses `reduceLanes`.
+
+The rule for the cross tests of whole directories:
+
+| Metric | Scalar twins | Vector code (4, 8 or 16 lanes) |
+| --- | --- | --- |
+| L2, dot | same ids, same score bits | same ids, same score bits |
+| cosine | same ids, same score bits | same ids; scores within 1e-6, relative to 1 plus the score; two ids that are that close may change places |
+
+The cosine rule is a measured fact about Java, not a Rust choice. The same directory searched in 8 fresh JVMs with `-Xbatch` gave one answer 7 times and another once; `-Xcomp` gives a third; the interpreter, C1 only, and C2 with `-XX:-EnableVectorSupport` give the bits of the Rust build every time. The kernels alone do not show it (the probe is equal under every one of those flags), so it is a property of the C2 compilation of the Vector API calls in the search of a cosine index, and no order of additions in Rust can match a result that changes from run to run. A test that wants exact bits for cosine runs the JVM with `-Xint`, `-XX:TieredStopAtLevel=1` or `-Dai.humem.tiervec.scalar=true`.
+
 ## Who reads it
 
 - `java/src/test/java/ai/humem/tiervec/ConformanceTest.java` checks the hashes, opens a copy of every directory, applies the `after` operations, compares every answer bit for bit, and replays the cases that have a replay from scratch. It runs in the scalar twin execution of Maven, in the fast shards of the main CI.

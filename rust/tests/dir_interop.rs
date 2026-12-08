@@ -160,12 +160,17 @@ fn order(root: &Path) -> SumOrder {
     order
 }
 
-/// The scalar twins of the JVM add in one fixed order and the scores are the same bit for bit. A JVM that runs vector code gives the last bits
-/// of a score that depend on the tier of the JIT that ran the kernel (a cold normalization of a query under COSINE differs from the model of
-/// this crate, and a compiled kernel can differ for a vector that is one block of lanes and a rest), so there the ids must be equal and the
-/// scores within 1e-6 of each other, relative to 1 plus the score (a score that is a sum of terms that cancel is far from the last bit of its terms).
-fn tolerance(order: SumOrder) -> u32 {
-    if order == SumOrder::Scalar { 0 } else { 4 }
+/// What may differ between the scores of Java and Rust for one id. Every kernel of the JVM gives the bits of this crate at every length and in
+/// every state of the JIT (issue #438, `KernelProbe` and the unit test of `kernel.rs`), and L2 and dot answers are equal bit for bit in every mode.
+/// Under COSINE a JVM that runs vector code gives last bits that depend on the tier that compiled the Vector API calls of the search (C2 with its
+/// vector intrinsics: the same answers from the interpreter, from C1 and from C2 with `-XX:-EnableVectorSupport` are the bits of this crate),
+/// so there the ids must be equal and the scores within 1e-6 of each other, relative to 1 plus the score (`docs/CONFORMANCE.md`, "Tolerance").
+fn tolerance(order: SumOrder, metric: Metric) -> u32 {
+    if order == SumOrder::Scalar || metric != Metric::Cosine {
+        0
+    } else {
+        4
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -281,11 +286,11 @@ fn t1_rust_writes() {
 fn t2_rust_reads_and_goes_on() {
     let root = root();
     let order = order(&root);
-    let ulps = tolerance(order);
     let (mut searches, mut hits) = (0, 0);
     let mut wrong = Vec::new();
-    for (name, _, _, _) in CASES {
+    for (name, metric, _, _) in CASES {
         let case = root.join(name);
+        let ulps = tolerance(order, metric);
         let cfg = || {
             let mut c = Config::defaults();
             c.build_threads = 1;
@@ -330,8 +335,18 @@ fn t2_rust_reads_and_goes_on() {
             &fs::read_to_string(case.join("ops-b.tsv")).unwrap(),
             &dir,
         );
-        fs::write(case.join("ans-rust-b.tsv"), answers(&t, &case)).unwrap();
+        let live = answers(&t, &case);
         t.close();
+        // what Rust answers from memory, after it sealed and checkpointed, is what it answers from the files
+        let t = TieredIndex::open_with(&dir, cfg(), order).unwrap();
+        let reopened = answers(&t, &case);
+        t.close();
+        check(
+            &format!("{name}: Rust reopens the generation that it wrote"),
+            reopened.clone(),
+            &live,
+        );
+        fs::write(case.join("ans-rust-b.tsv"), reopened).unwrap();
     }
     println!("dir_interop: {searches} searches, {hits} hits");
     assert!(
@@ -347,11 +362,12 @@ fn t2_rust_reads_and_goes_on() {
 #[ignore = "needs the Java half; see the header of this file"]
 fn t3_java_read_the_second_generation() {
     let root = root();
-    let ulps = tolerance(order(&root));
+    let order = order(&root);
     let mut wrong = Vec::new();
     let mut hits = 0;
-    for (name, _, _, _) in CASES {
+    for (name, metric, _, _) in CASES {
         let case = root.join(name);
+        let ulps = tolerance(order, metric);
         let rust = fs::read_to_string(case.join("ans-rust-b.tsv")).unwrap();
         let java = fs::read_to_string(case.join("ans-java-after-rust.tsv")).unwrap();
         match same(

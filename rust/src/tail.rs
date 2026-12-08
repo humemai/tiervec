@@ -218,8 +218,8 @@ impl TailRef {
                     *x = f32::from_bits(chunk.vecs[off * dim + j].load(Ordering::Relaxed));
                 }
                 let score = match metric {
-                    Metric::L2 => -(kernel.l2)(query, &row),
-                    Metric::Cosine | Metric::Dot => (kernel.dot)(query, &row),
+                    Metric::L2 => -(kernel.flat_l2)(query, &row),
+                    Metric::Cosine | Metric::Dot => (kernel.flat_dot)(query, &row),
                 };
                 top.offer(score, id);
             }

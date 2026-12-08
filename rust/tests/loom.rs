@@ -361,7 +361,11 @@ fn a_mapped_segment_is_read_until_its_last_view_is_gone_in_every_interleaving() 
                 let v = t.view().unwrap();
                 let first = ids(&v, 1);
                 assert!(first == [1, 2, 3] || first == [1, 2, 3, 7], "{first:?}");
-                assert_eq!(ids(&v, 1), first, "a held view does not change, whatever the merge does to the files");
+                assert_eq!(
+                    ids(&v, 1),
+                    first,
+                    "a held view does not change, whatever the merge does to the files"
+                );
             })
         };
         let w = {
@@ -386,7 +390,10 @@ fn a_mapped_segment_is_read_until_its_last_view_is_gone_in_every_interleaving() 
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tvs"))
             .count();
-        assert!(named <= 2, "files of segments that no view holds stay: {named}");
+        assert!(
+            named <= 2,
+            "files of segments that no view holds stay: {named}"
+        );
         t.close();
         let again = TieredIndex::open_with(&dir, Config::defaults(), SumOrder::Scalar).unwrap();
         assert_eq!(ids(&again.view().unwrap(), 1), [1, 2, 3, 7]);

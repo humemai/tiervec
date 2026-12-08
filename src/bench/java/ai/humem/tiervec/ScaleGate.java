@@ -142,7 +142,11 @@ public final class ScaleGate {
     }
 
     /** a line that the starting JVM can read as soon as this returns: a kill takes what is still in the buffer of the stream */
+    /** the last phase that a PHASE line named, for the MEM lines of {@link Mem} */
+    static volatile String phase = "start";
+
     static synchronized void say(String line) {
+        if (line.startsWith("PHASE ")) phase = line.substring(6);
         System.out.println(line);
         System.out.flush();
     }
@@ -304,13 +308,33 @@ public final class ScaleGate {
 
         Mem() {
             Thread t = new Thread(() -> {
+                long lastLine = System.nanoTime();
                 while (true) {
                     sample();
                     LockSupport.parkNanos(100_000_000L);
+                    if (System.nanoTime() - lastLine >= 60_000_000_000L) {
+                        lastLine = System.nanoTime();
+                        say(line());
+                    }
                 }
             }, "gate-memory");
             t.setDaemon(true);
             t.start();
+        }
+
+        /**
+         * where the anonymous memory is (issue #321, the peak of 48.95 GiB at a heap of 48 GiB): the resident anonymous bytes and the swap of the
+         * process beside the heap that the JVM has used and committed, the non-heap pools, and the direct buffers; the difference between the
+         * resident anonymous bytes and the committed heap is what the JVM holds outside its heap
+         */
+        static String line() {
+            java.lang.management.MemoryMXBean mx = java.lang.management.ManagementFactory.getMemoryMXBean();
+            long direct = 0;
+            for (java.lang.management.BufferPoolMXBean b : java.lang.management.ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class)) direct += b.getMemoryUsed();
+            double gib = 1024.0 * 1024 * 1024;
+            return f("MEM phase=%s rssAnonGiB=%.2f swapGiB=%.2f heapUsedGiB=%.2f heapCommittedGiB=%.2f heapMaxGiB=%.2f nonHeapUsedGiB=%.2f directGiB=%.2f",
+                    phase, Bench.statusKb("RssAnon") / 1048576.0, Math.max(0, Bench.statusKb("VmSwap")) / 1048576.0, mx.getHeapMemoryUsage().getUsed() / gib,
+                    mx.getHeapMemoryUsage().getCommitted() / gib, mx.getHeapMemoryUsage().getMax() / gib, mx.getNonHeapMemoryUsage().getUsed() / gib, direct / gib);
         }
 
         private synchronized void sample() {

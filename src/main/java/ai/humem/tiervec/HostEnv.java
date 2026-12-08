@@ -52,7 +52,8 @@ public interface HostEnv {
     Permit acquireBuild(BuildKind kind, long estimatedPeakBytes);
 
     /**
-     * The resident bytes that this index should stay below, read at each decision. It is the one setting that a host needs: under
+     * The heap bytes that this index should stay below, read at each decision (heap only: the native memory of the JVM comes on top of the maximum
+     * heap, see "Memory budget and layout" in docs/DESIGN.md). It is the one setting that a host needs: under
      * {@link TieredIndex.VectorStorage#AUTO} the tier picks its layout and its segment size from it (see {@link TieredIndex}, "Memory budget").
      * It counts for this index alone; the tier also counts what the other tiers of the process leave of the maximum heap. A merge is deferred while {@code bytesHeld()} plus its
      * estimate is above it, a seal beside a running merge starts only when {@code bytesHeld()} plus both estimates fit, and a seal starts at a smaller tail so that the tail takes at most about an eighth of it. Without

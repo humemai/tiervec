@@ -408,8 +408,11 @@ public final class SealedGraph implements VecIndex {
             for (int from = 0; from < n; from += 64) { // counted by the block: a count per row costs more than a cheap predicate
                 int to = Math.min(n, from + 64);
                 if (poll != null) poll.before(to - from);
+                // one volatile read of the dead bits per block of 64 rows, not one per row: a delete that lands inside the block is caught by the
+                // re-check of collect and the repeat below (issue #230), as a delete between two blocks is
+                final long deadBits = dead.get(from >>> 6);
                 for (int r = from; r < to; r++) {
-                    if (isDead(r) || !passes(r, allow, rows)) continue;
+                    if ((deadBits >>> (r & 63) & 1L) != 0 || !passes(r, allow, rows)) continue;
                     float d = onCodes ? dist(s, r, true) : distFp(s, r);
                     if (h.n < keep) h.push(-d, r); else if (d < -h.topKey()) { h.pop(); h.push(-d, r); }
                 }

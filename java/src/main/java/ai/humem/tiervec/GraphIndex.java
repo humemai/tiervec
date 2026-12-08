@@ -771,8 +771,8 @@ public final class GraphIndex implements VecIndex {
             int[][] counted = new int[nd][];
             for (int i = 0; i < nd; i++) {
                 int o = deadList[i]; Chunk c = chunk(o);
-                if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) {
-                    tombstones.decrementAndGet();
+                if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet();
+                if (stateOf(c, o & MASK) == REMOVED) { // also a row that an earlier call marked removed and could not recycle
                     counted[i] = list(c, o & MASK, 0);
                     for (int v : counted[i]) addIndeg(v, -1);
                 }

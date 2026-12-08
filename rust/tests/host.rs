@@ -302,3 +302,22 @@ fn a_compact_open_makes_the_codes_that_the_file_lacks_and_a_heap_open_drops_them
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_compact_open_can_be_checkpointed_into_another_directory() {
+    // the segments got their codes at open: the manifest of the new directory names the files that are written there, not the old lengths
+    let dir = directory("open-codes-copy", 3000, false);
+    let other = temp("open-codes-copy-target");
+    let host = Host::new(6_000_000);
+    let t = TieredIndex::open_in_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar, host)
+        .unwrap();
+    assert_eq!(t.segments_mapped(), [true, true]);
+    t.checkpoint(&other).unwrap();
+    t.close();
+    let again =
+        TieredIndex::open_with(&other, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(again.len(), 3010);
+    assert_eq!(top(&again, 17)[0], 17);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}

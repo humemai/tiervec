@@ -370,6 +370,7 @@ impl TieredIndex {
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
                     p.segment.sq8 = Some(p.segment.quantized());
+                    p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
                     // are dropped, as the open of Java does (`g.as(g.vectors, compact || gp.sq8())`), and a later relayout makes them again.
@@ -864,7 +865,12 @@ impl TieredIndex {
         let how = self.layout_of(&w);
         let extra = self.check_budget(&w, frozen.live(), how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
-        Ok(Some((frozen.live_rows(), w.cfg.clone(), how, permit)))
+        Ok(Some((
+            frozen.live_rows(),
+            self.pinned(&w.cfg, how),
+            how,
+            permit,
+        )))
     }
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
@@ -899,6 +905,16 @@ impl TieredIndex {
             ),
             r => (r as usize).min(self.most_rows(cfg)).max(1),
         }
+    }
+
+    /// The configuration for a build whose permit is sized now: `max_segment_rows` is the cap of this moment, so that the build cuts its segments
+    /// where the estimate assumed, even if the budget of the host changes while it runs. Call it under the write lock, where the permit was asked.
+    fn pinned(&self, cfg: &Config, how: Layout) -> Config {
+        let mut pinned = cfg.clone();
+        if pinned.max_segment_rows == 0 {
+            pinned.max_segment_rows = self.row_cap(cfg, how).min(i32::MAX as usize) as _;
+        }
+        pinned
     }
 
     /// the most rows that a sealed graph of this dimension and `M` can hold (`GraphIndex.maxSealedRows`)

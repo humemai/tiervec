@@ -174,11 +174,15 @@ impl TieredIndex {
             // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap: a change of layout builds no
             // graph, and asks the host for a MERGE permit with their bytes
             let n = part.rows() as u64;
-            let bytes = n * if compact {
-                self.dim as u64 + 12
-            } else {
-                Layout::on_heap(&w.cfg).graph_vector_bytes(self.dim as u64)
-            };
+            // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
+            // besides the new codes (or the vectors) that the conversion makes
+            let image = part.segment.info().file_length;
+            let bytes = image
+                + n * if compact {
+                    self.dim as u64 + 12
+                } else {
+                    Layout::on_heap(&w.cfg).graph_vector_bytes(self.dim as u64)
+                };
             let Some(permit) = self.env.acquire_build(BuildKind::Merge, bytes) else {
                 return Ok(false); // the host refuses for now: the next round asks again
             };

@@ -111,7 +111,7 @@ nav:
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
-      - Rust build: parity with Java: RUST-PARITY.md
+      - Rust parity with Java: RUST-PARITY.md
       - Rust write path design: RUST-WRITE-PATH-DESIGN.md
   - Reference:
       - API and stability policy: API.md

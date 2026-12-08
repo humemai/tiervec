@@ -529,9 +529,9 @@ impl TieredIndex_ {
     }
 
     /// Closes the tier and releases the lock of its directory; later calls raise `ClosedError`.
-    fn close(&self) -> PyResult<()> {
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        self.0.close();
+        py.detach(|| self.0.close());
         Ok(())
     }
 
@@ -545,8 +545,10 @@ impl TieredIndex_ {
     }
 
     #[pyo3(signature = (*_exc))]
-    fn __exit__(&self, _exc: &Bound<'_, pyo3::types::PyTuple>) {
-        self.0.close();
+    fn __exit__(&self, py: Python<'_>, _exc: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        py.detach(|| self.0.close());
+        Ok(())
     }
 }
 

@@ -1,10 +1,12 @@
 from collections.abc import Callable, Sequence
+from typing_extensions import Buffer
 from os import PathLike
 from typing import Self
 
 __version__: str
 
-Vector = Sequence[float]
+# a sequence of floats, or any buffer of float32 (array.array('f'), a NumPy float32 row, memoryview)
+Vector = Sequence[float] | Buffer
 Filter = Callable[[int], bool]
 Hits = list[tuple[int, float]]
 
@@ -16,6 +18,7 @@ class CorruptError(TiervecError): ...
 class FlatIndex:
     def __init__(self, dim: int, metric: str = "l2", quant: str = "none", rerank: int = 0, sq8: str = "f8x4") -> None: ...
     dim: int
+    metric: str
     def add(self, id: int, vector: Vector) -> None: ...
     def delete(self, id: int) -> bool: ...
     def search(self, query: Vector, k: int, filter: Filter | None = None) -> Hits: ...
@@ -55,6 +58,7 @@ class TieredIndex:
     @staticmethod
     def open(path: str | PathLike[str], config: dict[str, str] | None = None) -> TieredIndex: ...
     dim: int
+    metric: str
     segment_count: int
     def add(self, id: int, vector: Vector) -> None: ...
     def delete(self, id: int) -> bool: ...

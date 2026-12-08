@@ -243,3 +243,18 @@ def test_len_does_not_deadlock_with_a_filtered_search_and_a_writer():
         t.join(20)
         assert not t.is_alive()
     assert len(flat) == 51
+
+
+def test_a_filter_cannot_close_its_tier():
+    tier = make_indexes()[2]
+
+    def f(ident):
+        tier.__exit__(None, None, None)
+        return True
+
+    with pytest.raises(TiervecError, match="own filter callback"):
+        run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=f))
+    with pytest.raises(TiervecError, match="own filter callback"):
+        run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=lambda i: tier.close()))
+    assert len(tier) == 2
+    tier.close()

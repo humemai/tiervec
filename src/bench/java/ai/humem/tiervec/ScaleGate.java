@@ -748,7 +748,13 @@ public final class ScaleGate {
             gate("latency", "p50Ms", Bench.pct(c.lat, .5) / 1e6, "<=", g("latency.p50MaxMs"));
             gate("latency", "p99Ms", Bench.pct(c.lat, .99) / 1e6, "<=", g("latency.p99MaxMs"));
             for (int i = 0; i < shares.length; i++) {
+                long helpedBefore = t.metrics().get("tiervec.scanJobsOnHelpers"), togetherBefore = t.metrics().get("tiervec.searchesWithParallelScan");
                 Cell fc = cell("filtered-" + shares[i], t, s, truth[1 + i], Bench.allow(shares[i], FILTER_SEED));
+                // issue #321, option A: the exact scans of one search run on the host's executor and on the calling thread. A search is one caller
+                // (searchThreads=1 of the idle series); the scans use up to hostThreads helpers beside it, so up to hostThreads + 1 threads
+                say("FILTERED-THREADS share=" + shares[i] + " searchThreads=1 hostThreads=" + threads + " scanThreadsMax=" + (threads + 1)
+                        + " segments=" + t.segmentCount() + " searchesWithParallelScan=" + (t.metrics().get("tiervec.searchesWithParallelScan") - togetherBefore)
+                        + " scanJobsOnHelpers=" + (t.metrics().get("tiervec.scanJobsOnHelpers") - helpedBefore));
                 int least = Integer.MAX_VALUE;
                 for (long[] x : truth[1 + i]) least = Math.min(least, x.length);
                 say("FILTERED share=" + shares[i] + " filter=predicate minTruthSize=" + least + " p50Ms=" + num(Bench.pct(fc.lat, .5) / 1e6));

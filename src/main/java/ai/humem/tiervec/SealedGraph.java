@@ -119,7 +119,28 @@ public final class SealedGraph implements VecIndex {
      */
     static final class Found {
         final SealedGraph g; final Hit[] exact; final int[] rows; final float[] d;
-        Found(SealedGraph g, Hit[] exact, int[] rows, float[] d) { this.g = g; this.exact = exact; this.rows = rows; this.d = d; }
+        /** true: the plan chose the exact scan and has not run it (see {@link #searchFoundLater}); nothing else of the object is set */
+        final boolean scanPending;
+        Found(SealedGraph g, Hit[] exact, int[] rows, float[] d) { this(g, exact, rows, d, false); }
+        private Found(SealedGraph g, Hit[] exact, int[] rows, float[] d, boolean scanPending) {
+            this.g = g; this.exact = exact; this.rows = rows; this.d = d; this.scanPending = scanPending;
+        }
+        /** the exact scan of {@code g} is still to run */
+        static Found pending(SealedGraph g) { return new Found(g, null, null, null, true); }
+    }
+
+    /**
+     * The plan of {@link #searchFound} (or of {@link #search} when {@code deferRescore} is false) without its exact scan (issue #321, option A): a
+     * search that would end in {@code scanExact} returns {@link Found#pending} at that point, with the walk that came before it done. The caller then runs
+     * {@link #scanFound} (deferRescore) or {@link #scan} on any thread, which gives the answer that the scan inside the search would have given. A search
+     * that does not end in a scan answers as {@code searchFound} or {@code search} does, in {@code exact} or in {@code rows}.
+     */
+    Found searchFoundLater(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, boolean deferRescore) {
+        Found[] out = new Found[1];
+        boolean[] later = new boolean[1];
+        Hit[] hits = searchImpl(q, k, allow, rows, ef, scanBelow, null, deferRescore ? out : null, later);
+        if (later[0]) return Found.pending(this);
+        return out[0] != null ? out[0] : new Found(this, hits, null, null);
     }
 
     /**
@@ -129,7 +150,7 @@ public final class SealedGraph implements VecIndex {
      */
     Found searchFound(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll) {
         Found[] out = new Found[1];
-        Hit[] hits = searchImpl(q, k, allow, rows, ef, scanBelow, poll, out);
+        Hit[] hits = searchImpl(q, k, allow, rows, ef, scanBelow, poll, out, null);
         return out[0] != null ? out[0] : new Found(this, hits, null, null);
     }
 
@@ -227,15 +248,15 @@ public final class SealedGraph implements VecIndex {
      * {@code rows} lets through only.
      */
     Hit[] search(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll) {
-        return searchImpl(q, k, allow, rows, ef, scanBelow, poll, null);
+        return searchImpl(q, k, allow, rows, ef, scanBelow, poll, null, null);
     }
 
     /** {@code defer} not null: a walk on codes does not rescore, it leaves its candidates in {@code defer[0]} and returns null */
-    private Hit[] searchImpl(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll, Found[] defer) {
+    private Hit[] searchImpl(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll, Found[] defer, boolean[] later) {
         FilterPlan.check(scanBelow);
         if (k <= 0 || n == 0) return new Hit[0];
         Sc s = prepare(q); ef = Math.max(ef, k);
-        if (FilterPlan.smallByHint(allow, ef)) return scanExact(s, k, allow, rows, poll, defer);
+        if (FilterPlan.smallByHint(allow, ef)) return scanOr(later, s, k, allow, rows, poll, defer);
         boolean filtered = allow != null || rows != null;
         boolean q8 = codes != null && params.sq8();
         if (poll != null) poll.before(1);
@@ -255,17 +276,17 @@ public final class SealedGraph implements VecIndex {
         boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, the default: the sample waits for the walk
         if (filtered && scanBelow > 0 && !walkFirst) {
             if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
-            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanExact(s, k, allow, rows, poll, defer);
+            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanOr(later, s, k, allow, rows, poll, defer);
         }
         int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
         if (walkFirst) {
-            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanExact(s, k, allow, rows, poll, defer);
+            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanOr(later, s, k, allow, rows, poll, defer);
         } else beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
         // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
-        if (filtered && s.exhausted) return scanExact(s, k, allow, rows, poll, defer);
+        if (filtered && s.exhausted) return scanOr(later, s, k, allow, rows, poll, defer);
         if (defer != null && q8) {
             // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not see every row: the scan answers
-            if (s.outCount < k && s.seen < n) return scanExact(s, k, allow, rows, poll, defer);
+            if (s.outCount < k && s.seen < n) return scanOr(later, s, k, allow, rows, poll, defer);
             defer[0] = new Found(this, null, Arrays.copyOf(s.outN, s.outCount), Arrays.copyOf(s.outD, s.outCount));
             return null;
         }
@@ -273,7 +294,7 @@ public final class SealedGraph implements VecIndex {
         // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have missed rows that pass
         // (issue #220). A delete may also have taken a row between the walk that picked it and the collection (issue #230).
         boolean lost = hits.length < Math.min(k, s.outCount);
-        return hits.length < k && (lost || s.seen < n) ? scanExact(s, k, allow, rows, poll, defer) : hits;
+        return hits.length < k && (lost || s.seen < n) ? scanOr(later, s, k, allow, rows, poll, defer) : hits;
     }
 
     /** the exact top {@code k} of the live rows that pass {@code allow} (not null), without a walk */
@@ -392,6 +413,12 @@ public final class SealedGraph implements VecIndex {
     static final int SCAN_RESCORE = 100;
     /** screen switch of issue #326, on by default: {@code -Dai.humem.tiervec.scanOnCodes=false} gives the scan that reads every passing row in fp32 */
     static final boolean SCAN_ON_CODES = !"false".equals(System.getProperty("ai.humem.tiervec.scanOnCodes"));
+
+    /** the exact scan, or when {@code later} is not null a note in {@code later[0]} that the caller runs it (null returned) */
+    private Hit[] scanOr(boolean[] later, Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll, Found[] defer) {
+        if (later != null) { later[0] = true; return null; }
+        return scanExact(s, k, allow, rows, poll, defer);
+    }
 
     private Hit[] scanExact(Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll) {
         return scanExact(s, k, allow, rows, poll, null);

@@ -50,6 +50,8 @@ pub const TV_ERR_NO_MANIFEST: i32 = 9;
 pub const TV_ERR_PANIC: i32 = 10;
 /// a pointer that must not be null was null
 pub const TV_ERR_NULL: i32 = 11;
+/// a search stopped because its context said so
+pub const TV_ERR_SEARCH_CANCELLED: i32 = 12;
 
 pub const TV_METRIC_COSINE: i32 = 0;
 pub const TV_METRIC_DOT: i32 = 1;
@@ -127,6 +129,7 @@ fn code(e: &Error) -> i32 {
         Error::Closed => TV_ERR_CLOSED,
         Error::Mismatch(_) => TV_ERR_MISMATCH,
         Error::BuildRefused { .. } => TV_ERR_BUILD_REFUSED,
+        Error::SearchCancelled { .. } => TV_ERR_SEARCH_CANCELLED,
     }
 }
 

@@ -12,6 +12,7 @@
 //!   most `at`. A mark that a later write set has a version above `at`, so a search of an older view ignores it, whether or not it sees it.
 //! - the slots of the tail, below the count that the view holds (see `tail.rs`).
 
+use crate::context::{Freshness, SearchResult};
 use crate::error::Error;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{self, Part, Source};
@@ -250,13 +251,37 @@ impl View {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
+        self.search_result(query, params, scratch).map(|r| r.hits)
+    }
+
+    /// `search` with what the search did (`TieredIndex.SearchResult`): whether the answer equals brute force, the tail vectors that were
+    /// scanned and the segments that were searched. `params.freshness(SealedOnly)` leaves the tails out. When the context of the search says
+    /// stop the result is `Error::SearchCancelled`, with the hits of the sources that were read to the end if the context wants them.
+    pub fn search_result(
+        &self,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<SearchResult, Error> {
         params.check(query, self.dim)?;
         let k = params.k;
         if k == 0 {
-            return Ok(Vec::new());
+            return Ok(SearchResult {
+                hits: Vec::new(),
+                exact: true,
+                tail_scanned: 0,
+                segments: 0,
+            });
+        }
+        scratch.poll_reset();
+        if scratch.poll_now(params.context) {
+            return Err(Error::SearchCancelled {
+                partial: Vec::new(),
+            });
         }
         let mut lists: Vec<Vec<Hit>> = Vec::with_capacity(1 + self.segs.len());
-        if self.tail.rows() + self.frozen.rows() > 0 {
+        let mut tail_scanned = 0;
+        if params.freshness == Freshness::Fresh && self.tail.rows() + self.frozen.rows() > 0 {
             let q = stored_form(&self.kernel, self.metric, query);
             let scan = Scan {
                 dim: self.dim,
@@ -264,11 +289,22 @@ impl View {
                 kernel: &self.kernel,
                 filter: params.filter,
                 at: self.at,
+                context: params.context,
             };
             // the active tail, then the frozen one: the rows that a seal holds are older than those of the active tail, and a row that was
             // replaced in either is retired in it at the version of the write
             for tail in [&self.tail, &self.frozen] {
-                let hits = tail.search(&scan, &q, k);
+                if tail.rows() == 0 {
+                    continue; // a tail that was empty at this version costs nothing: no poll, no scan, no list
+                }
+                if scratch.poll_now(params.context) {
+                    return Err(index::cancelled(lists, params));
+                }
+                tail_scanned += tail.rows();
+                let hits = tail.search(&scan, &q, k, scratch);
+                if scratch.poll_stopped() {
+                    return Err(index::cancelled(lists, params));
+                }
                 if !hits.is_empty() {
                     lists.push(hits);
                 }
@@ -300,7 +336,16 @@ impl View {
                 },
             })
             .collect();
-        index::search_sources(&sources, query, params, ef, scratch, &mut lists);
-        Ok(index::merge(lists, k))
+        let searched = index::search_sources(&sources, query, params, ef, scratch, &mut lists);
+        if scratch.poll_stopped() {
+            return Err(index::cancelled(lists, params));
+        }
+        let small = crate::graph::small_by_hint(params.filter, ef);
+        Ok(SearchResult {
+            hits: index::merge(lists, k),
+            exact: (searched.segments == 0 || small) && !searched.codes_scanned,
+            tail_scanned,
+            segments: searched.segments,
+        })
     }
 }

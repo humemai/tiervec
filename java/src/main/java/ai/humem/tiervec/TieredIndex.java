@@ -1934,7 +1934,7 @@ public final class TieredIndex implements VecIndex {
             }
             for (int j = 0; j < np; j++) {
                 if (cnt[j] == 0) continue;
-                Hit[] h = pending[j].g.rescore(q, pick[j], cnt[j]);
+                Hit[] h = pending[j].g.rescore(q, pick[j], cnt[j], poll);
                 reads += (int) pending[j].g.lastFp32Rows();
                 lists[pendingSlot[j]] = h;
             }

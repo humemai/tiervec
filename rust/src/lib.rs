@@ -51,6 +51,7 @@
 
 mod build;
 mod config;
+mod context;
 mod crc32c;
 mod error;
 mod flat;
@@ -72,6 +73,7 @@ mod view;
 mod writer;
 
 pub use config::{Config, DEFAULT_COMPACT_EF_SEARCH, GraphParams, MergeMode, Quant, VectorStorage};
+pub use context::{Freshness, POLL_INTERVAL, SearchContext, SearchResult};
 pub use error::Error;
 pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};

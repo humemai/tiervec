@@ -171,6 +171,7 @@ pub(crate) struct Scan<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) filter: Option<&'a dyn IdFilter>,
     pub(crate) at: u64,
+    pub(crate) context: Option<&'a dyn crate::context::SearchContext>,
 }
 
 /// The tail as a view sees it: the first `slots` slots of the chunks. Cheap to clone.
@@ -197,13 +198,20 @@ impl TailRef {
 
     /// The exact top `k` of the slots that were live at version `scan.at`, best first (`FlatIndex.searchAt` with no codes). `query` is in
     /// stored form (normalized for cosine).
-    pub(crate) fn search(&self, scan: &Scan<'_>, query: &[f32], k: usize) -> Vec<Hit> {
+    pub(crate) fn search(
+        &self,
+        scan: &Scan<'_>,
+        query: &[f32],
+        k: usize,
+        poll: &mut crate::graph::Scratch,
+    ) -> Vec<Hit> {
         let Scan {
             dim,
             metric,
             kernel,
             filter,
             at,
+            context,
         } = *scan;
         if self.slots == 0 || k == 0 {
             return Vec::new();
@@ -214,7 +222,20 @@ impl TailRef {
             if chunk.start >= self.slots {
                 break;
             }
-            for off in 0..chunk.cap.min(self.slots - chunk.start) {
+            let lim = chunk.cap.min(self.slots - chunk.start);
+            for off in 0..lim {
+                // counted by the word of 64 slots, as `FlatIndex.scan` of Java does: the slots of the word that this version can see
+                if off % 64 == 0 {
+                    let visible = (off..lim.min(off + 64))
+                        .filter(|&o| {
+                            let retired = chunk.retired[o].load(Ordering::Acquire);
+                            retired == 0 || retired > at
+                        })
+                        .count();
+                    if poll.poll_before(context, visible) {
+                        return Vec::new(); // the caller sees the stop in the scratch
+                    }
+                }
                 let retired = chunk.retired[off].load(Ordering::Acquire);
                 if retired != 0 && retired <= at {
                     continue;
@@ -365,8 +386,9 @@ mod tests {
                 kernel: &kernel,
                 filter: None,
                 at: n as u64 + 1,
+                context: None,
             };
-            let hits = snap.search(&scan, &[0.0, 0.0], 100);
+            let hits = snap.search(&scan, &[0.0, 0.0], 100, &mut crate::graph::Scratch::new());
             assert_eq!(hits.len(), n + 1);
             assert!(hits.iter().any(|h| h.id == 3 || n < 3));
             assert!(hits.iter().filter(|h| h.id == 5).all(|h| h.score == -25.0));
@@ -377,8 +399,11 @@ mod tests {
             kernel: &kernel,
             filter: None,
             at: 101,
+            context: None,
         };
-        let now = w.snapshot().search(&scan, &[0.0, 0.0], 100);
+        let now = w
+            .snapshot()
+            .search(&scan, &[0.0, 0.0], 100, &mut crate::graph::Scratch::new());
         assert_eq!(now.len(), 19, "20 rows, one deleted, one replaced");
         assert!(now.iter().all(|h| h.id != 3));
         assert_eq!(now.iter().find(|h| h.id == 5).unwrap().score, -2500.0);

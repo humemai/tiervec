@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::context::SearchContext;
 use crate::error::Error;
 use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
@@ -179,7 +180,16 @@ impl SealedIndex {
             })
             .collect();
         let mut lists = Vec::with_capacity(sources.len());
+        scratch.poll_reset();
+        if scratch.poll_now(params.context) {
+            return Err(Error::SearchCancelled {
+                partial: Vec::new(),
+            });
+        }
         search_sources(&sources, query, params, ef, scratch, &mut lists);
+        if scratch.poll_stopped() {
+            return Err(cancelled(lists, params));
+        }
         Ok(merge(lists, params.k))
     }
 }
@@ -192,8 +202,25 @@ pub(crate) struct Source<'a> {
     pub(crate) ef: usize,
 }
 
+/// The error of a search that its context stopped: the best hits of the lists that were read to the end when the context wants them.
+pub(crate) fn cancelled(lists: Vec<Vec<Hit>>, params: &SearchParams<'_>) -> Error {
+    let partial = match params.context {
+        Some(c) if c.partial_wanted() => merge(lists, params.k),
+        _ => Vec::new(),
+    };
+    Error::SearchCancelled { partial }
+}
+
+/// What `search_sources` did: the segments that it searched and whether a scan ran on SQ8 codes (so the answer is not exact).
+pub(crate) struct Searched {
+    pub(crate) segments: usize,
+    pub(crate) codes_scanned: bool,
+}
+
 /// The search of `TieredIndex.searchView` over its segments: `sources` are newest first. Each list that a segment gives is pushed on
-/// `lists`, after the lists that the caller has put there already (the tails, which come first). `ef` is at least `params.k`.
+/// `lists`, after the lists that the caller has put there already (the tails, which come first). `ef` is at least `params.k`. When the
+/// context of the search says stop (`scratch.poll_stopped()`) it returns at once: the source in progress is left out, and the lists hold the
+/// sources that were read to the end.
 pub(crate) fn search_sources<'a>(
     sources: &[Source<'a>],
     query: &[f32],
@@ -201,21 +228,33 @@ pub(crate) fn search_sources<'a>(
     ef: usize,
     scratch: &mut Scratch,
     lists: &mut Vec<Vec<Hit>>,
-) {
+) -> Searched {
     let small = graph::small_by_hint(params.filter, ef);
     // `compactEfSearch`: a segment that walks on codes walks with its own beam, and the tier rescores that many rows in fp32
     let efc = params.ef_compact.unwrap_or(params.ef).max(params.k);
     // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
     // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
     let mut pending: Vec<Pending<'_>> = Vec::new();
+    let mut out = Searched {
+        segments: 0,
+        codes_scanned: false,
+    };
     for source in sources {
+        if scratch.poll_now(params.context) {
+            return out;
+        }
         let (segment, hidden) = (source.segment, source.hidden);
+        out.segments += 1;
         if graph::walks_on_codes(segment) {
+            out.codes_scanned |= small;
             let found = if small {
                 graph::scan_found(segment, query, params, hidden, scratch, true)
             } else {
                 graph::search_found(segment, query, params, efc, hidden, scratch, true)
             };
+            if scratch.poll_stopped() {
+                return out;
+            }
             match found {
                 Found::Hits(hits) => {
                     if !hits.is_empty() {
@@ -240,11 +279,15 @@ pub(crate) fn search_sources<'a>(
         } else {
             graph::search(segment, query, params, source.ef, hidden, scratch)
         };
+        if scratch.poll_stopped() {
+            return out;
+        }
         if !hits.is_empty() {
             lists.push(hits);
         }
     }
-    rescore_once(&pending, query, efc, lists, scratch);
+    rescore_once(&pending, query, efc, params.context, lists, scratch);
+    out
 }
 
 /// the candidates of one segment that walks on codes: where its list goes, and its rows by code distance
@@ -272,6 +315,7 @@ fn rescore_once(
     pending: &[Pending<'_>],
     query: &[f32],
     ef: usize,
+    context: Option<&dyn SearchContext>,
     lists: &mut [Vec<Hit>],
     scratch: &mut Scratch,
 ) {
@@ -287,7 +331,11 @@ fn rescore_once(
     }
     for (p, rows) in pending.iter().zip(&picked) {
         if !rows.is_empty() {
-            lists[p.slot] = graph::rescore(p.segment, query, rows, p.hidden, scratch);
+            let hits = graph::rescore(p.segment, query, rows, p.hidden, context, scratch);
+            if scratch.poll_stopped() {
+                return; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result
+            }
+            lists[p.slot] = hits;
         }
     }
 }

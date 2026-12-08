@@ -29,6 +29,10 @@ pub enum Error {
         needed: u64,
         room: u64,
     },
+    /// A search stopped because its `SearchContext` said so (`SearchCancelledException`). The search has no result and changed nothing. A
+    /// context that asked for it (`partial_wanted`) finds in `partial` the best hits, at most `k`, of the sources that were read to the end
+    /// (empty otherwise); a vector of a source that was not read to the end can be better than every hit there.
+    SearchCancelled { partial: Vec<crate::graph::Hit> },
 }
 
 impl Error {
@@ -61,6 +65,7 @@ impl fmt::Display for Error {
                 f,
                 "the memory budget is too small for {what}: the tier holds some bytes already and the build needs about {needed} bytes in all, and the budget is {room} bytes. Raise the budget (set_memory_budget), or merge or delete first"
             ),
+            Error::SearchCancelled { .. } => write!(f, "the search context expired"),
             Error::Locked(dir) => write!(
                 f,
                 "the index directory {} is in use: its LOCK file is locked",

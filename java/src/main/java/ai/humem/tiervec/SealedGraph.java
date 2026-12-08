@@ -162,12 +162,17 @@ public final class SealedGraph implements VecIndex {
         return out[0] != null ? out[0] : new Found(this, hits, null, null);
     }
 
-    /** the fp32 answer for rows of this graph, as hits best first (rows deleted meanwhile are dropped); reads {@code m} fp32 vectors */
-    Hit[] rescore(float[] q, int[] rows, int m) {
+    /**
+     * the fp32 answer for rows of this graph, as hits best first (rows deleted meanwhile are dropped); reads {@code m} fp32 vectors. A search with a
+     * context ({@code poll} not null) polls before each row, so that at most {@link Poll#INTERVAL} rescores run between two polls; a stop throws, and
+     * the caller has not stored this answer.
+     */
+    Hit[] rescore(float[] q, int[] rows, int m, Poll poll) {
         Sc s = prepare(q);
         Hit[] out = new Hit[m]; int c = 0;
         float[] dd = new float[m]; int[] rr = new int[m];
         for (int i = 0; i < m; i++) {
+            if (poll != null) poll.before(1);
             int r = rows[i]; if (isDead(r)) continue;
             float d = distFp(s, r); int j = c++;
             while (j > 0 && dd[j - 1] > d) { dd[j] = dd[j - 1]; rr[j] = rr[j - 1]; j--; }

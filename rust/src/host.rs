@@ -198,6 +198,7 @@ pub fn capabilities() -> Vec<Capability> {
     vec![
         Capability::AtomicBatch,
         Capability::DeferredApply,
+        Capability::SearchContext,
         Capability::Persistence,
         Capability::HostEnvironment,
         Capability::SelectivePlan,

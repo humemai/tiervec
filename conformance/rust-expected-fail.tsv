@@ -1,0 +1,15 @@
+# Cases that the Rust build does not pass yet (one name per line, sorted). A case that passes must be removed: the test fails on an unexpected pass.
+add-after-open
+apply-after-open
+delete-after-open
+flat-binary
+flat-fp32
+replace-after-open
+replay-checkpoint-reopen
+replay-flat-tail
+replay-merge
+replay-seal
+tail-deleted
+tail-only
+tail-reopen
+tail-sq8

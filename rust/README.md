@@ -56,6 +56,15 @@ Limits of the claim:
 
 `cargo test` runs the tests that need no Java. Among them, every SIMD kernel is compared with its portable form, bit for bit.
 
+## Conformance set
+
+`tests/conformance.rs` reads the golden directories of [`conformance/`](../conformance/README.md) ([docs/CONFORMANCE.md](../docs/CONFORMANCE.md)), which the Java build wrote and keeps in git, so it needs no Java and runs with `cargo test`. It checks the hash of every file, opens a copy of the directory with `SumOrder::Scalar`, and compares every answer with the ids and score bits of Java. A case that Rust cannot pass yet is listed in `conformance/rust-expected-fail.tsv`; the test fails when a case that is not listed fails and when a listed case passes. After a change that makes a case pass, remove its name from the list and run `uv run scripts/parity.py --write` to update [docs/RUST-PARITY.md](../docs/RUST-PARITY.md). The test writes its results to `target/tmp/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`).
+
+```
+cargo test --release --test conformance -- --nocapture
+uv run ../scripts/parity.py
+```
+
 The cross-implementation test has two halves. A Java program (`interop/java`, not part of the library) writes index directories and segment files with deletes, replaced ids, filters, and SQ8, searches them with the library, and records the results. The Rust test reads the same files and must return the same. From the root of the repository, with JDK 25 or 21:
 
 ```sh

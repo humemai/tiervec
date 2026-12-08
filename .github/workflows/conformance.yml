@@ -1,0 +1,100 @@
+# The conformance set (issue #418, docs/CONFORMANCE.md): golden index directories that the Java build writes, with the answers it gave.
+# Job "conformance (java)": the generator writes the set again and the result must have the same bytes as the checked-in files (only the
+# line `javaCommit` of a case.tsv may differ), the set stays small, and ConformanceTest reads every case back. Job "conformance (rust)": the
+# Rust test passes every case that is not listed as expected to fail, fails on a listed case that passes, and scripts/parity.py checks that
+# docs/RUST-PARITY.md (counts and states of the rows) is what the results say.
+# Actions are pinned to full commit SHAs (see lint-workflows.yml).
+name: Conformance
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - "conformance/**"
+      - "java/src/main/**"
+      - "java/src/test/java/ai/humem/tiervec/Conformance*.java"
+      - "java/pom.xml"
+      - "rust/**"
+      - "scripts/parity.py"
+      - "docs/RUST-PARITY.md"
+      - "docs/CONFORMANCE.md"
+      - ".github/workflows/conformance.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one; a push to main and every run by hand have a group of their own and are never
+# cancelled (issue #277).
+concurrency:
+  group: conformance-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Maven Central answers bursts of downloads with 429 (issue #281): 6 more tries, 15 s, 30 s, ... 90 s apart.
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+
+jobs:
+  java:
+    name: conformance (java)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          # Its own cache key (issue #354): see rust.yml.
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/conformance.yml
+      # The same bytes: GNU diff -r, ignoring the lines of the commit that wrote them. A change of the library that changes a segment file
+      # fails here until the files are written again (conformance/generate.sh) in the same pull request.
+      - name: Write the set again and compare
+        run: |
+          set -euo pipefail
+          conformance/generate.sh "$RUNNER_TEMP/regenerated" "$(git rev-parse HEAD)"
+          diff -r -I '^javaCommit' conformance/cases "$RUNNER_TEMP/regenerated/cases"
+          echo "identical: $(ls conformance/cases | wc -l) cases"
+      - name: The set stays small
+        run: |
+          set -euo pipefail
+          bytes=$(du -sb conformance | cut -f1)
+          echo "conformance/ is $bytes bytes"
+          test "$bytes" -le 4000000
+      - name: Java reads every case back
+        run: mvn -B -ntp -f java/pom.xml test -Dtest=ConformanceTest -Dsurefire.failIfNoSpecifiedTests=false
+
+  rust:
+    name: conformance (rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: Rust runs every case
+        working-directory: rust
+        env:
+          TIERVEC_CONFORMANCE_RESULTS: ${{ github.workspace }}/target/conformance-results.tsv
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/target"
+          cargo test --release --locked --test conformance -- --nocapture
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: The parity table is what the results say
+        run: uv run --no-project --python 3.12 scripts/parity.py --results target/conformance-results.tsv

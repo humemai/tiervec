@@ -103,7 +103,7 @@ fn java_max(a: f32, b: f32) -> f32 {
 }
 
 /// the SQ8 codes of `src`: code `i` goes to `out[i * stride]`; the scale is returned
-fn encode_sq8(src: &[f32], out: &mut [i8], stride: usize) -> f32 {
+pub(crate) fn encode_sq8(src: &[f32], out: &mut [i8], stride: usize) -> f32 {
     let mut m = 0.0f32;
     for &x in src {
         m = java_max(m, x.abs());
@@ -136,7 +136,7 @@ fn encode_bin(src: &[f32], thr: &[f32], out: &mut [u64]) {
 }
 
 /// `Kernels.dotF8Scalar`: four accumulators, the rest into the first
-fn dot_f8_scalar(q: &[f32], c: &[i8]) -> f32 {
+pub(crate) fn dot_f8_scalar(q: &[f32], c: &[i8]) -> f32 {
     let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     let n = q.len();
     let mut i = 0;

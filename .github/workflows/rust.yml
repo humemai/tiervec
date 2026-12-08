@@ -97,7 +97,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
       # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
       # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
       # the bits of the kernels of this crate.
@@ -223,6 +223,32 @@ jobs:
               TIERVEC_FLAT_LANES="$lanes" TIERVEC_FLAT_INTEROP="$root" cargo test --release --locked --test flat_interop -- --ignored rust_writes
             )
             java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustFlatInterop check "$root"
+          }
+          run default yes
+          run scalar no -Dai.humem.tiervec.scalar=true
+          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
+
+      # Phase 7 (#418). The IVF index has no file in Java, so the test is a reproduction: Java builds 24 indexes from fixed operation lists and records the
+      # number of lists, the size of every list and its answers; Rust runs the same operations and must give the same lists (the same k-means) and answers
+      # (tests/ivf_interop.rs, RustIvfInterop.java).
+      - name: IVF index, Java and Rust
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          run() {
+            mode="$1"
+            default="$2"
+            shift 2
+            root="$PWD/target/ivf-interop/$mode"
+            rm -rf "$root"
+            echo "== JVM: $mode"
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustIvfInterop "$root"
+            (
+              cd rust
+              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
+              TIERVEC_IVF_INTEROP="$root" cargo test --release --locked --test ivf_interop -- --ignored --nocapture
+            )
           }
           run default yes
           run scalar no -Dai.humem.tiervec.scalar=true

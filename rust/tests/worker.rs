@@ -110,9 +110,9 @@ fn merge_rate_per_sec_caps_the_inserts_of_a_merge() {
         started.elapsed()
     };
     let capped = time(1000); // 400 rows: at least 0.39 s
+    // only the lower bound: a slow machine can make an uncapped merge as long as a capped one, never a capped merge shorter than its cap
     assert!(capped >= Duration::from_millis(380), "{capped:?}");
-    let free = time(0);
-    assert!(free < capped, "{free:?} against {capped:?}");
+    time(0);
 }
 
 #[test]

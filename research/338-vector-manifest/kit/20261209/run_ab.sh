@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Exact answers for the first 3,000,000 rows of the Cohere Wikipedia base file (humemai/tiervec#338), untimed, mini bulk lane. OUT=run:
+#   1. derive_truth.py over the first 300 queries and the first 1,000,000 rows, compared with the published wikipedia-1M answers (validity check)
+#   2. derive_truth.py over all 5,000 queries and the first 3,000,000 rows: wikipedia-3M-derived (k=100, negated inner product, lowest id on ties)
+# Result in $OUT/: check1m.txt, derive3m.txt, wikipedia-3M-derived, sha256.txt. Our own derivation, labelled so: not a published file.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
+OUT="${OUT:?OUT names the claim}"
+export PATH="$HOME/.local/bin:$PATH"
+sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS" >&2; exit 2; }
+set -a; . ./config.env; set +a
+[ "$OUT" = run ] || { echo "unknown claim OUT=$OUT (run)" >&2; exit 2; }
+mkdir -p "$OUT" "$DERIVE_WORK"
+exec 9>>"$DERIVE_WORK/.kit.lock"
+flock -n 9 || { echo "lock held: $(cat "$DERIVE_WORK/.kit.lock")" >&2; exit 2; }
+: > "$DERIVE_WORK/.kit.lock"; echo "$(basename "$HERE") $$" > "$DERIVE_WORK/.kit.lock"
+B="$VEC_DIR/wikipedia_base_prefix10M.bin"; Q="$VEC_DIR/wikipedia_query.bin"
+export OMP_NUM_THREADS=6 OPENBLAS_NUM_THREADS=6
+echo "lane ${HUMEM_HOST_LANE:-?} cpus ${HUMEM_HOST_CPUS:-?} allowed $(grep Cpus_allowed_list /proc/self/status | cut -f2)" > "$OUT/lane.txt"
+uv run --no-project --python 3.12 --with numpy python -I derive_truth.py "$B" "$Q" "$DERIVE_WORK/check1m.out" --rows 1000000 --queries-limit 300 --check "$VEC_DIR/wikipedia-1M" > "$OUT/check1m.txt" 2>&1
+uv run --no-project --python 3.12 --with numpy python -I derive_truth.py "$B" "$Q" "$OUT/wikipedia-3M-derived" --rows "$ROWS" > "$OUT/derive3m.txt" 2>&1
+sha256sum "$OUT/wikipedia-3M-derived" > "$OUT/sha256.txt"; stat -c '%s bytes' "$OUT/wikipedia-3M-derived" >> "$OUT/sha256.txt"
+rm -rf "$DERIVE_WORK"
+echo "claim $OUT finished rc=0"

@@ -172,8 +172,8 @@ impl TieredIndex {
             .filter(|s| !picked.iter().any(|p| Arc::ptr_eq(p, s)))
             .cloned()
             .collect();
-        for segment in merged {
-            let part = SealedPart::fresh(segment);
+        for (segment, file) in merged {
+            let part = SealedPart::fresh(segment, file);
             for (input, bits) in picked.iter().zip(&seen) {
                 for (row, mark) in input.hidden_marks() {
                     if bits[row >> 6] >> (row & 63) & 1 == 0 {

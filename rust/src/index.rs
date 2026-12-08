@@ -27,11 +27,20 @@ pub(crate) struct Generation {
 
 /// Reads the newest valid generation of a directory with every section of every segment checksummed (the steps 1 and 3 of "Open" in
 /// `docs/SEGMENT-FORMAT.md`; the tail file is read by the caller). Nothing is deleted.
-pub(crate) fn read_generation(dir: &Path, order: SumOrder) -> Result<Generation, Error> {
+pub(crate) fn read_generation(
+    dir: &Path,
+    order: SumOrder,
+    mapped: bool,
+) -> Result<Generation, Error> {
     let (m, bitmaps) = manifest::read_latest(dir)?;
     let mut parts = Vec::with_capacity(m.entries.len());
     for (e, hidden) in m.entries.iter().zip(bitmaps) {
-        let segment = Segment::load_with(dir.join(segment_name(e.segment_id)), order)?;
+        let path = dir.join(segment_name(e.segment_id));
+        let segment = if mapped {
+            Segment::load_mapped(path, order)?
+        } else {
+            Segment::load_with(path, order)?
+        };
         let info = segment.info();
         if segment.versions.is_none() {
             return Err(Error::corrupt(
@@ -94,7 +103,7 @@ impl SealedIndex {
     /// Nothing in the directory is changed or deleted, and no lock is taken. A directory whose generation has a tail is refused
     /// ([`Error::Unsupported`]): the rows of a tail are the newest copies of their ids, and this reader does not read them.
     pub fn open_with(dir: impl AsRef<Path>, order: SumOrder) -> Result<SealedIndex, Error> {
-        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order)?;
+        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order, false)?;
         if m.tail_rows > 0 {
             return Err(Error::Unsupported(format!(
                 "generation {} has a tail of {} rows, and this reader reads sealed segments only: open it with `TieredIndex::open`",

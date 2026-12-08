@@ -59,6 +59,8 @@ mod index;
 mod kernel;
 mod lock;
 mod manifest;
+mod mapped;
+mod pending;
 mod segment;
 mod sync;
 mod tail;

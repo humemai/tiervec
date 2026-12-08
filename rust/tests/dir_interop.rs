@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tiervec::{Config, Metric, Scratch, SearchParams, SumOrder, TieredIndex};
+use tiervec::{Config, Metric, Scratch, SearchParams, SumOrder, TieredIndex, VectorStorage};
 
 fn root() -> PathBuf {
     PathBuf::from(
@@ -58,14 +58,27 @@ fn unhex(s: &str) -> Vec<f32> {
 }
 
 /// the cases: name, metric, dimension, seed
-const CASES: [(&str, Metric, usize, i64); 3] = [
+///
+/// A case whose name ends in `-mapped` runs with `vectorStorage MAPPED` on both sides (phase 5b, #440): each side checkpoints after its first rows,
+/// so that its tier has a directory and writes the files of its seals and merges when it builds them, and reads the other's directory mapped.
+const CASES: [(&str, Metric, usize, i64); 5] = [
     ("l2", Metric::L2, 13, 701),
     ("cosine", Metric::Cosine, 13, 702),
     ("dot", Metric::Dot, 13, 703),
+    ("l2-mapped", Metric::L2, 13, 704),
+    ("cosine-mapped", Metric::Cosine, 13, 705),
 ];
 
+fn storage(name: &str) -> VectorStorage {
+    if name.ends_with("-mapped") {
+        VectorStorage::Mapped
+    } else {
+        VectorStorage::Auto
+    }
+}
+
 /// the operations of a writer: adds with explicit vectors, deletes, replaces, a seal, and a checkpoint at the end
-fn ops(seed: i64, dim: usize, first: i64, second: bool) -> String {
+fn ops(seed: i64, dim: usize, first: i64, second: bool, mapped: bool) -> String {
     let mut s = String::new();
     let add = |s: &mut String, id: i64, salt: i64| {
         writeln!(s, "add\t{id}\t{}", hex(&vector(seed + salt, id, dim))).unwrap();
@@ -73,6 +86,9 @@ fn ops(seed: i64, dim: usize, first: i64, second: bool) -> String {
     if !second {
         for id in first..first + 90 {
             add(&mut s, id, 0);
+        }
+        if mapped {
+            s.push_str("checkpoint\n"); // the tier has a directory now: what it builds is written and mapped
         }
         s.push_str("seal\n");
         for id in first + 90..first + 110 {
@@ -249,6 +265,7 @@ fn same(what: &str, rust: &str, java: &str, ulps: u32) -> Result<usize, String> 
 fn t1_rust_writes() {
     let root = root();
     for (name, metric, dim, seed) in CASES {
+        let mapped = storage(name) == VectorStorage::Mapped;
         let case = root.join(name);
         let _ = fs::remove_dir_all(&case);
         fs::create_dir_all(&case).unwrap();
@@ -270,10 +287,11 @@ fn t1_rust_writes() {
             .collect();
         fs::write(case.join("queries.tsv"), q).unwrap();
         // the ids of Java's directory and of Rust's do not overlap in the files, so the two directions have their own rows
-        fs::write(case.join("ops-a.tsv"), ops(seed, dim, 0, false)).unwrap();
-        fs::write(case.join("ops-b.tsv"), ops(seed, dim, 0, true)).unwrap();
+        fs::write(case.join("ops-a.tsv"), ops(seed, dim, 0, false, mapped)).unwrap();
+        fs::write(case.join("ops-b.tsv"), ops(seed, dim, 0, true, mapped)).unwrap();
         let mut cfg = Config::defaults();
         cfg.build_threads = 1;
+        cfg.vector_storage = storage(name);
         let t = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
         let dir = case.join("rust-first");
         apply(
@@ -282,6 +300,7 @@ fn t1_rust_writes() {
             &dir,
         );
         assert_eq!(t.segment_count(), 1);
+        assert_eq!(t.segments_mapped(), [mapped], "{name}");
         assert!(t.pending_tail() > 0, "the directory has a tail");
         t.close();
         copy_dir(&dir, &case.join("rust-first-copy"));
@@ -301,6 +320,7 @@ fn t2_rust_reads_and_goes_on() {
         let cfg = || {
             let mut c = Config::defaults();
             c.build_threads = 1;
+            c.vector_storage = storage(name);
             c
         };
         let mut check = |what: &str, got: String, want: &str| match same(what, &got, want, ulps) {

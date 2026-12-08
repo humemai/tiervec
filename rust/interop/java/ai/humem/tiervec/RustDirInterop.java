@@ -71,8 +71,11 @@ public final class RustDirInterop {
         }
         for (Path c : cases) {
             Path q = c.resolve("queries.tsv");
+            TieredIndex.Config cfg = TieredIndex.Config.defaults();
+            // a case whose name ends in -mapped runs with vectorStorage MAPPED (phase 5b, #440): see CASES in the Rust half
+            if (c.getFileName().toString().endsWith("-mapped")) cfg = cfg.withVectorStorage(TieredIndex.VectorStorage.MAPPED);
             if (last) {
-                try (TieredIndex t = TieredIndex.open(c.resolve("java-first"), TieredIndex.Config.defaults())) {
+                try (TieredIndex t = TieredIndex.open(c.resolve("java-first"), cfg)) {
                     answers(t, q, c.resolve("ans-java-after-rust.tsv"));
                 }
                 continue;
@@ -81,12 +84,12 @@ public final class RustDirInterop {
             int dim = Integer.parseInt(spec.get(0).split("\t")[1]);
             Metric metric = Metric.valueOf(spec.get(1).split("\t")[1]);
             Path first = c.resolve("java-first");
-            try (TieredIndex t = new TieredIndex(dim, metric, TieredIndex.Config.defaults())) {
+            try (TieredIndex t = new TieredIndex(dim, metric, cfg)) {
                 ops(t, first, c.resolve("ops-a.tsv"));
                 answers(t, q, c.resolve("ans-java-a.tsv"));
             }
             Path theirs = c.resolve("rust-first");
-            try (TieredIndex t = TieredIndex.open(theirs, TieredIndex.Config.defaults())) {
+            try (TieredIndex t = TieredIndex.open(theirs, cfg)) {
                 answers(t, q, c.resolve("ans-java-open.tsv"));
                 ops(t, theirs, c.resolve("ops-b.tsv"));
                 answers(t, q, c.resolve("ans-java-b.tsv"));

@@ -334,6 +334,74 @@ fn a_checkpoint_is_a_state_of_the_tier_in_every_interleaving() {
     });
 }
 
+#[test]
+fn a_mapped_segment_is_read_until_its_last_view_is_gone_in_every_interleaving() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    model(2, || {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "loom-mapped-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::defaults();
+        cfg.split_beam = false;
+        cfg.vector_storage = tiervec::VectorStorage::Mapped;
+        let t = Arc::new(TieredIndex::create_with(1, Metric::L2, cfg, SumOrder::Scalar).unwrap());
+        t.checkpoint(&dir).unwrap(); // the tier has a directory: what it builds is written and mapped
+        for id in 1..=3i64 {
+            t.add(id, &[id as f32]).unwrap();
+        }
+        t.seal_now().unwrap();
+        assert_eq!(t.segments_mapped(), [true]);
+        // a reader holds the view with the mapped segment while a writer seals another one and merges both, and a checkpoint names what is there
+        let r = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                let v = t.view().unwrap();
+                let first = ids(&v, 1);
+                assert!(first == [1, 2, 3] || first == [1, 2, 3, 7], "{first:?}");
+                assert_eq!(
+                    ids(&v, 1),
+                    first,
+                    "a held view does not change, whatever the merge does to the files"
+                );
+            })
+        };
+        let w = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                t.add(7, &[7.0]).unwrap();
+                t.seal_now().unwrap();
+                t.merge_now().unwrap();
+            })
+        };
+        let c = {
+            let t = Arc::clone(&t);
+            let dir = dir.clone();
+            thread::spawn(move || t.checkpoint(&dir).unwrap())
+        };
+        r.join().unwrap();
+        w.join().unwrap();
+        c.join().unwrap();
+        t.checkpoint(&dir).unwrap();
+        let named = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tvs"))
+            .count();
+        assert!(
+            named <= 2,
+            "files of segments that no view holds stay: {named}"
+        );
+        t.close();
+        let again = TieredIndex::open_with(&dir, Config::defaults(), SumOrder::Scalar).unwrap();
+        assert_eq!(ids(&again.view().unwrap(), 1), [1, 2, 3, 7]);
+        again.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    });
+}
+
 /// splitmix64, as in `Conformance.mix` of the Java build (the same function is in tests/conformance.rs)
 fn conformance_vec(seed: i64, id: i64, dim: usize) -> Vec<f32> {
     fn mix(z: u64) -> u64 {

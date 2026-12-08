@@ -11,6 +11,7 @@ use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
 use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
+use crate::mapped::{Map, Vectors};
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
@@ -398,6 +399,26 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     })
 }
 
+/// Reads a section a chunk at a time and compares its CRC32C, keeping nothing (the vectors of a mapped segment).
+fn check_section<R: Read + Seek>(file: &mut R, path: &Path, s: &Section) -> Result<(), Error> {
+    let mut crc = Crc32c::new();
+    let mut chunk = vec![0u8; 1 << 20];
+    let mut left = s.length as usize;
+    file.seek(SeekFrom::Start(s.offset))
+        .map_err(Error::io(path))?;
+    while left > 0 {
+        let len = left.min(chunk.len());
+        file.read_exact(&mut chunk[..len])
+            .map_err(Error::io(path))?;
+        crc.update(&chunk[..len]);
+        left -= len;
+    }
+    if crc.value() != s.crc {
+        return Err(Error::corrupt(&section_name(s.id), "CRC32C mismatch"));
+    }
+    Ok(())
+}
+
 /// Reads a section into a typed array, a chunk at a time, and compares its CRC32C.
 fn read_array<R: Read + Seek, T, const W: usize>(
     file: &mut R,
@@ -441,7 +462,7 @@ pub struct Segment {
     pub(crate) versions: Option<Vec<i64>>,
     /// the rows in increasing id order
     pub(crate) by_id: Vec<u32>,
-    pub(crate) vectors: Vec<f32>,
+    pub(crate) vectors: Vectors,
     /// the top layer of each row
     pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
@@ -473,7 +494,21 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order)
+        Segment::read_from(&mut file, path, order, false)
+    }
+
+    /// Loads a segment file with its fp32 vectors mapped from the file, not read into memory (`vectorStorage MAPPED`). Every section is
+    /// checked first, the vectors included (read once through the file), and the section is mapped only after every check has passed. Read
+    /// the module `mapped` for what the caller may not do to the file while the segment lives.
+    pub(crate) fn load_mapped(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
+        let path = path.as_ref();
+        let mut file = File::open(path).map_err(Error::io(path))?;
+        Segment::read_from(&mut file, path, order, true)
+    }
+
+    /// whether the fp32 vectors are read from a mapped file
+    pub fn is_mapped(&self) -> bool {
+        self.vectors.is_mapped()
     }
 
     /// Reads a segment from the bytes of a file, as `load_with` reads a file (`path` names it in an error).
@@ -482,13 +517,14 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order)
+        Segment::read_from(&mut Cursor::new(image), path, order, false)
     }
 
     fn read_from<R: Read + Seek>(
         file: &mut R,
         path: &Path,
         order: SumOrder,
+        mapped: bool,
     ) -> Result<Segment, Error> {
         let info = inspect(file, path)?;
         let (n, dim) = (info.n, info.dim);
@@ -505,7 +541,13 @@ impl Segment {
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
-        let vectors = read_array(f, path, need(VEC)?, f32::from_le_bytes)?;
+        let vec_section = *need(VEC)?;
+        let vectors = if mapped {
+            check_section(f, path, &vec_section)?;
+            Vec::new()
+        } else {
+            read_array(f, path, &vec_section, f32::from_le_bytes)?
+        };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
         let off0 = read_array(f, path, need(L0_OFF)?, u32::from_le_bytes)?;
         let edges0 = read_array(f, path, need(L0_EDGES)?, u32::from_le_bytes)?;
@@ -551,7 +593,20 @@ impl Segment {
         }
         let up_off = below(up_off, up_edges.len() + 1, "UP_OFF")?;
         let up_edges = below(up_edges, n, "UP_EDGES")?;
-        debug_assert_eq!(vectors.len(), n * dim);
+        let vectors = if mapped && n * dim > 0 {
+            // after every check: a segment that is refused is not mapped
+            let again = File::open(path).map_err(Error::io(path))?;
+            Vectors::Mapped(Map::new(
+                &again,
+                path,
+                vec_section.offset,
+                n * dim,
+                info.file_length,
+            )?)
+        } else {
+            Vectors::Heap(vectors)
+        };
+        debug_assert!(mapped || vectors.as_slice().len() == n * dim);
         Ok(Segment {
             info,
             kernel: Kernel::of(order),
@@ -574,7 +629,7 @@ impl Segment {
     }
 
     pub(crate) fn row_vector(&self, row: usize) -> &[f32] {
-        &self.vectors[row * self.info.dim..(row + 1) * self.info.dim]
+        &self.vectors.as_slice()[row * self.info.dim..(row + 1) * self.info.dim]
     }
 
     /// the row of an id

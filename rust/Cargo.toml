@@ -12,7 +12,7 @@ publish = false
 # The workspace: this crate (the core), and the layers over it (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout"). A bare `cargo test` in
 # this directory builds the members of `default-members`; the Python extension needs a Python to link against and is built by maturin.
 [workspace]
-members = [".", "c"]
+members = [".", "c", "py"]
 default-members = [".", "c"]
 resolver = "3"
 

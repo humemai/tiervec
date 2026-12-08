@@ -8,6 +8,7 @@ The kit of the timed half of #72 (speed at matched recall@10 of the `sq8` graph 
 | `config.env` | The pins: commit, JDK, checksum of the prep script, paths |
 | `prep_set.py` | Makes the four data sets: `sift`, `dbpedia`, and `subset` (from the script of study 106, with `sift` added) |
 | `run.sh` | `OUT=prep` (data, untimed), `OUT=smoke` (setup check), `OUT=main` (the study on the JVM), `OUT=main-native` (the native image, needs `KIT_GRAAL`) |
+| `lib.sh`, `selfcheck.sh` | The co-runner list and (study 72) the throttle read, sourced by `run.sh`. `bash selfcheck.sh` checks them on a 100,000-line `ps` listing and (72) with two reads of the counters in a row; `run.sh` runs it before any timed work |
 | `judge.py` | Judges each pair and prints the verdict tables: `uv run --no-project python -I -B judge.py report <out> main` |
 | `SHA256SUMS` | Sums of the files above; `run.sh` refuses a kit that differs |
 

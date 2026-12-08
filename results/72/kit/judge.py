@@ -59,6 +59,8 @@ def arm_why(arm, meta, r):
         why.append(f"{arm}: BENCH-SUMMARY is not OK")
     if meta["throttle_core_ms"] != 0 or meta["throttle_package_ms"] != 0:
         why.append(f"{arm}: throttle grew (core {meta['throttle_core_ms']} ms, package {meta['throttle_package_ms']} ms)")
+    if meta.get("cpus_end") != meta["cpus"]:
+        why.append(f"{arm}: the cpus of the launcher changed from {meta['cpus']} to {meta.get('cpus_end')}")
     if len(r["layout"]) != 1:
         why.append(f"{arm}: {len(r['layout'])} segments, one sealed graph expected")
     elif r["layout"][0][3] != ("true" if arm == "sq8" else "false"):

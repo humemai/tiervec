@@ -825,6 +825,15 @@ impl TieredIndex {
     }
 
     /// Searches the view that is current when the call starts.
+    pub fn search_result(
+        &self,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<crate::SearchResult, Error> {
+        self.view()?.search_result(query, params, scratch)
+    }
+
     pub fn search(
         &self,
         query: &[f32],

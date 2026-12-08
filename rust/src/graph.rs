@@ -1,7 +1,9 @@
 //! The search of one sealed graph, a port of `SealedGraph` (with `Heap` and `FilterPlan`). Every comparison and every tie follows the Java
 //! code, so that the two return the same rows. The Java parts that serve writes are left out: soft deletes of a graph (the tier does not
-//! use them), polls of a `SearchContext`, and the scratch state of a thread, which the caller of this crate owns ([`Scratch`]).
+//! use them), and the scratch state of a thread, which the caller of this crate owns ([`Scratch`]). A walk or a scan polls the `SearchContext`
+//! of the search before it looks at more than `POLL_INTERVAL` candidates (`Poll` of Java); the count is in the scratch.
 
+use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
 use crate::kernel;
 use crate::segment::{Metric, Segment};
@@ -71,6 +73,8 @@ pub struct SearchParams<'a> {
     pub(crate) scan_below: f64,
     pub(crate) walk_first: bool,
     pub(crate) filter: Option<&'a dyn IdFilter>,
+    pub(crate) context: Option<&'a dyn SearchContext>,
+    pub(crate) freshness: Freshness,
 }
 
 impl<'a> SearchParams<'a> {
@@ -83,7 +87,21 @@ impl<'a> SearchParams<'a> {
             scan_below: DEFAULT_BELOW,
             walk_first: true,
             filter: None,
+            context: None,
+            freshness: Freshness::Fresh,
         }
+    }
+
+    /// Stops the search when the context says so (`search(q, k, allow, context)` of Java): the search returns `Error::SearchCancelled`.
+    pub fn context(mut self, context: &'a dyn SearchContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    /// Whether the tails are searched; `Freshness::Fresh` is the default.
+    pub fn freshness(mut self, freshness: Freshness) -> Self {
+        self.freshness = freshness;
+        self
     }
 
     /// The beam of the segments that walk on SQ8 codes (the compact layout) and the number of rows that the tier rescores in fp32 for them
@@ -214,11 +232,51 @@ pub struct Scratch {
     query: Vec<f32>,
     /// the rows of the last walk or scan with their distances, nearest first
     out: Vec<(f32, u32)>,
+    /// the candidates that may be looked at before the context is asked again, and whether it said stop (`Poll`)
+    poll_left: usize,
+    poll_stopped: bool,
 }
 
 impl Scratch {
     pub fn new() -> Self {
         Scratch::default()
+    }
+
+    /// asks the context now and starts a new interval; true when it says stop
+    pub(crate) fn poll_now(&mut self, context: Option<&dyn SearchContext>) -> bool {
+        let Some(context) = context else {
+            return false;
+        };
+        if self.poll_stopped || context.expired() {
+            self.poll_stopped = true;
+            return true;
+        }
+        self.poll_left = POLL_INTERVAL;
+        false
+    }
+
+    /// called before the next `n` candidates are looked at; true when the search has to stop
+    pub(crate) fn poll_before(&mut self, context: Option<&dyn SearchContext>, n: usize) -> bool {
+        if context.is_none() {
+            return false;
+        }
+        let n = n.min(POLL_INTERVAL);
+        if (self.poll_stopped || n > self.poll_left) && self.poll_now(context) {
+            return true;
+        }
+        self.poll_left -= n;
+        false
+    }
+
+    /// whether the context of the search in progress said stop
+    pub(crate) fn poll_stopped(&self) -> bool {
+        self.poll_stopped
+    }
+
+    /// starts a search: no stop yet
+    pub(crate) fn poll_reset(&mut self) {
+        self.poll_stopped = false;
+        self.poll_left = 0;
     }
 
     fn start_walk(&mut self, n: usize) {
@@ -254,9 +312,15 @@ struct Search<'a> {
     query_sum: f32,
     query_norm: f32,
     q8: bool,
+    context: Option<&'a dyn SearchContext>,
 }
 
 impl Search<'_> {
+    /// before the next `n` candidates: true when the context says stop
+    fn stop(&self, s: &mut Scratch, n: usize) -> bool {
+        s.poll_before(self.context, n)
+    }
+
     fn passes(&self, row: usize) -> bool {
         self.hidden.is_none_or(|h| !h.is_hidden(row))
             && self.filter.is_none_or(|f| f.allows(self.seg.ids[row]))
@@ -304,6 +368,9 @@ impl Search<'_> {
         let mut visited = 0usize;
         s.stamp[entry] = s.walk;
         s.candidates.push(entry_distance, entry as u32);
+        if self.stop(s, 1) {
+            return (0, false);
+        }
         if self.passes(entry) {
             s.results.push(-entry_distance, entry as u32);
         }
@@ -326,6 +393,9 @@ impl Search<'_> {
                 let row = x as usize;
                 if s.stamp[row] == s.walk {
                     continue;
+                }
+                if self.stop(s, 1) {
+                    break;
                 }
                 s.stamp[row] = s.walk;
                 visited += 1;
@@ -364,6 +434,9 @@ impl Search<'_> {
         let (mut visited, mut asked) = (0usize, 1usize);
         s.stamp[entry] = s.walk;
         s.candidates.push(entry_distance, entry as u32);
+        if self.stop(s, 1) {
+            return None;
+        }
         if self.passes(entry) {
             s.results.push(-entry_distance, entry as u32);
         }
@@ -379,6 +452,9 @@ impl Search<'_> {
                 return None;
             }
             if calls > 0 && asked > calls {
+                if self.stop(s, SAMPLE) {
+                    return None;
+                }
                 if scan_first(below, self.seg.info.n, |row| self.passes(row)) {
                     return None;
                 }
@@ -392,6 +468,9 @@ impl Search<'_> {
                 let row = x as usize;
                 if s.stamp[row] == s.walk {
                     continue;
+                }
+                if self.stop(s, 1) {
+                    return None; // the caller sees the stop in the scratch
                 }
                 s.stamp[row] = s.walk;
                 visited += 1;
@@ -416,6 +495,9 @@ impl Search<'_> {
     fn collect(&self, s: &mut Scratch, k: usize, rescore: bool) -> Vec<Hit> {
         if rescore {
             for i in 0..s.out.len() {
+                if self.stop(s, 1) {
+                    break;
+                }
                 let row = s.out[i].1;
                 let d = self.exact(&s.query, row as usize);
                 let mut j = i;
@@ -449,6 +531,10 @@ impl Search<'_> {
         let keep = if on_codes { k.max(SCAN_RESCORE) } else { k };
         s.results.clear();
         for row in 0..self.seg.info.n {
+            // counted by the block of 64 rows, as `scanExact` of Java does
+            if row % 64 == 0 && self.stop(s, (self.seg.info.n - row).min(64)) {
+                break;
+            }
             if !self.passes(row) {
                 continue;
             }
@@ -520,6 +606,7 @@ fn prepare<'a>(
     seg: &'a Segment,
     query: &[f32],
     filter: Option<&'a dyn IdFilter>,
+    context: Option<&'a dyn SearchContext>,
     hidden: Option<Hidden<'a>>,
     s: &mut Scratch,
 ) -> Search<'a> {
@@ -544,6 +631,7 @@ fn prepare<'a>(
         query_sum: kernel::sum(&s.query),
         query_norm: (seg.kernel.dot)(&s.query, &s.query),
         q8: seg.sq8.is_some() && seg.info.sq8,
+        context,
     }
 }
 
@@ -574,7 +662,7 @@ pub(crate) fn scan_found(
     if params.k == 0 || seg.info.n == 0 {
         return Found::Hits(Vec::new());
     }
-    prepare(seg, query, params.filter, hidden, s).scan(s, params.k, defer)
+    prepare(seg, query, params.filter, params.context, hidden, s).scan(s, params.k, defer)
 }
 
 /// whether a walk of this segment runs on SQ8 codes and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)
@@ -590,7 +678,7 @@ pub(crate) fn rescore(
     hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
-    let search = prepare(seg, query, None, hidden, s);
+    let search = prepare(seg, query, None, None, hidden, s);
     s.out.clear();
     s.out.extend(rows.iter().map(|&row| (0.0, row)));
     search.collect(s, rows.len(), true)
@@ -627,11 +715,14 @@ pub(crate) fn search_found(
     if k == 0 || n == 0 {
         return Found::Hits(Vec::new());
     }
-    let search = prepare(seg, query, params.filter, hidden, s);
+    let search = prepare(seg, query, params.filter, params.context, hidden, s);
     if small_by_hint(params.filter, ef) {
         return search.scan(s, k, defer);
     }
     let filtered = params.filter.is_some() || hidden.is_some();
+    if search.stop(s, 1) {
+        return Found::Hits(Vec::new());
+    }
     let mut current = seg.info.entry_row;
     let mut current_distance = search.distance(&s.query, current);
     for level in (1..=seg.info.max_level).rev() {
@@ -651,6 +742,9 @@ pub(crate) fn search_found(
                 .get(from as usize..to as usize)
                 .unwrap_or_default()
             {
+                if search.stop(s, 1) {
+                    return Found::Hits(Vec::new());
+                }
                 let d = search.distance(&s.query, x as usize);
                 if d < current_distance {
                     current_distance = d;
@@ -666,6 +760,9 @@ pub(crate) fn search_found(
     s.start_walk(n);
     // walk first (issue #298, the default): the sample and the scan wait for a walk that has not ended
     let walk_first = filtered && params.walk_first && params.scan_below > 0.0;
+    if filtered && !walk_first && params.scan_below > 0.0 && search.stop(s, SAMPLE) {
+        return Found::Hits(Vec::new());
+    }
     if filtered && !walk_first && scan_first(params.scan_below, n, |row| search.passes(row)) {
         return search.scan(s, k, defer);
     }
@@ -677,11 +774,15 @@ pub(crate) fn search_found(
     let (seen, exhausted) = if walk_first {
         match search.walk_first(s, current, current_distance, ef, budget, params.scan_below) {
             Some(seen) => (seen, false),
+            None if s.poll_stopped() => return Found::Hits(Vec::new()),
             None => return search.scan(s, k, defer),
         }
     } else {
         search.beam(s, current, current_distance, ef, budget)
     };
+    if s.poll_stopped() {
+        return Found::Hits(Vec::new()); // the context said stop: the caller drops this source
+    }
     // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds
     if filtered && exhausted {
         return search.scan(s, k, defer);
@@ -694,6 +795,9 @@ pub(crate) fn search_found(
         return found_of(s);
     }
     let hits = search.collect(s, k, search.q8);
+    if s.poll_stopped() {
+        return Found::Hits(Vec::new());
+    }
     // the neighbor lists may not lead to every row: a walk with fewer than k hits that has not seen every row may have missed some
     if hits.len() < k && seen < n {
         search.scan(s, k, defer)

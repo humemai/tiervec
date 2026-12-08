@@ -54,6 +54,9 @@
 // a pointer that must not be null was null
 #define TV_ERR_NULL 11
 
+// a search stopped because its context said so
+#define TV_ERR_SEARCH_CANCELLED 12
+
 #define TV_METRIC_COSINE 0
 
 #define TV_METRIC_DOT 1

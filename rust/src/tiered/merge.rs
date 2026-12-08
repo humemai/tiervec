@@ -186,7 +186,8 @@ impl TieredIndex {
             (picked, seen, w.cfg.clone(), how, visible, insert)
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
-        let mut rows: Rows = Vec::with_capacity(visible);
+        // the vectors are read where they lie, one at a time by the build, as Java does (#458)
+        let mut rows: Vec<RowRef<'_>> = Vec::with_capacity(visible);
         for (at, (part, bits)) in picked.iter().zip(&seen).enumerate() {
             if insert == Some(at) {
                 continue; // its graph is copied, not read row by row
@@ -197,7 +198,7 @@ impl TieredIndex {
                     continue; // hidden copy: dropped here
                 }
                 let ver = seg.versions.as_ref().map_or(0, |v| v[row]) as u64;
-                rows.push((seg.ids[row], ver, seg.row_vector(row).to_vec()));
+                rows.push((seg.ids[row], ver, seg.row_vector(row)));
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs

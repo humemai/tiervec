@@ -114,6 +114,12 @@ pub use worker::MergeWorker;
 /// a row of a tail that a seal reads: id, version, vector in stored form
 type Row = (i64, u64, Vec<f32>);
 type Rows = Vec<Row>;
+/// a row that a build reads where it lies (the tail that a seal froze, or the segment that a merge takes): id, version, vector in stored form
+type RowRef<'a> = (i64, u64, &'a [f32]);
+
+fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
+    rows.iter().map(|r| (r.0, r.1, r.2.as_slice())).collect()
+}
 /// the kind of a build, for the budget
 #[derive(Clone, Copy)]
 enum Build {
@@ -668,7 +674,7 @@ impl TieredIndex {
         let Some((rows, cfg, how)) = self.freeze()? else {
             return Ok(false);
         };
-        let parts = self.build_segments(&rows, &cfg, how, 0)?; // off the lock
+        let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
         self.publish_sealed(parts)?;
         Ok(true)
     }
@@ -726,7 +732,7 @@ impl TieredIndex {
     /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
     fn build_segments(
         &self,
-        rows: &[Row],
+        rows: &[RowRef<'_>],
         cfg: &Config,
         how: Layout,
         rate: u32,
@@ -776,7 +782,7 @@ impl TieredIndex {
         &self,
         largest: &SealedPart,
         seen: &[u64],
-        others: &[Row],
+        others: &[RowRef<'_>],
         params: GraphParams,
         how: Layout,
         rate: u32,
@@ -1115,7 +1121,7 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&rows, &cfg, Layout::on_heap(&cfg), 0)
+            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0)
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

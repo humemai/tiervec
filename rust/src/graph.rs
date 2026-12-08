@@ -374,7 +374,7 @@ impl Search<'_> {
         if self.passes(entry) {
             s.results.push(-entry_distance, entry as u32);
         }
-        while let Some((candidate_distance, c)) = s.candidates.top() {
+        'walk: while let Some((candidate_distance, c)) = s.candidates.top() {
             s.candidates.pop();
             if s.results.len() >= ef
                 && s.results
@@ -395,7 +395,7 @@ impl Search<'_> {
                     continue;
                 }
                 if self.stop(s, 1) {
-                    break;
+                    break 'walk; // the search is cancelled: do not pop the rest of the candidates
                 }
                 s.stamp[row] = s.walk;
                 visited += 1;

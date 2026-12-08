@@ -77,6 +77,7 @@ public final class SearchProbe {
         Metric metric = Metric.valueOf(a[1]);
         boolean sq8 = a[2].equals("sq8");
         TieredIndex.Config cfg = TieredIndex.Config.defaults().withBuildThreads(1).withTail(100_000, 0).withMaxSegments(10)
+                .withMergeTriggerRatio(0) // no size-ratio merge: the worker must not change the segments between two searches
                 .withGraph(GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(sq8));
         StringBuilder sb = new StringBuilder();
         try (TieredIndex t = new TieredIndex(dim, metric, cfg)) {

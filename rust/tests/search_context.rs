@@ -97,6 +97,8 @@ fn tier(dim: usize, metric: Metric, sq8: bool) -> TieredIndex {
     cfg.tail_limit = 100_000;
     cfg.small_limit = 0;
     cfg.max_segments = 10;
+    cfg.merge_trigger_ratio = 0.0; // as in SearchProbe.java: no merge between two searches (and no seal by age: the tail age of the probe is 0)
+    cfg.tail_age_ms = 0;
     cfg.graph.m = 8;
     cfg.graph.ef_construction = 48;
     cfg.graph.sq8 = sq8;

@@ -51,7 +51,10 @@ else
     --mixed-seconds 3600 --kills 20 --crash-collections 100 \
     --report-only --drop-cache "$DROP" --host-label mini > "$OUT/run.log" 2>&1 || rc=$?
 fi
-cp "$WORK/run/result.txt" "$WORK/run/gates.tsv" "$OUT/" 2>/dev/null || true
+if ! cp "$WORK/run/result.txt" "$WORK/run/gates.tsv" "$OUT/"; then
+  echo "could not copy the result files to $OUT: the work folder $WORK stays" >&2
+  [ "$rc" -ne 0 ] || rc=4
+fi
 if [ "$rc" -eq 0 ]; then rm -rf "$WORK"; fi
 echo "claim $OUT finished rc=$rc"
 exit "$rc"

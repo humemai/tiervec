@@ -462,6 +462,8 @@ java -Xmx48g --add-modules jdk.incubator.vector -cp target/bench/classes ai.hume
 Each of the `runs` runs starts fresh JVMs with the flags of the first one:
 
 1. `run`: exact answers; load through `add` until idle (ingest, and `bytesHeld`); recall, latency, and filtered search; the churn and recall again; paced searches of the idle index, then the same pace beside paced adds and deletes (under writes); `checkpoint`; peak anonymous memory, sampled every 100 ms.
+
+    In the paced series beside the writes the run prints a `WINDOW` line every minute: the searches of that minute (count, p50, p99), the segments and the tail now, the seals, merges, collections (`gcCount`, `gcMs`) and major faults counted since the start of the process. Two lines give what changed over the minute between them, so a slow minute can be read against the segments the search walked, the collections, and the page faults ([issue #321](https://github.com/humemai/tiervec/issues/321)).
 2. `reopen`: the index files are synced and dropped from the page cache (`sync`, `dd iflag=nocache`, checked with `fincore`), then `open` without a rebuild source, the first search, and the same answers as before. A second drop and one pass of the queries give the cold-cache series, which is reported and not judged.
 3. `writer` and `verify`, in turn: the writer adds, replaces, deletes, seals, and checkpoints until it is killed inside a seal, a merge, or a checkpoint. `verify` opens the directory and compares every live id, and the score of its vector, with the last checkpoint that returned (or, for a kill during a checkpoint, that one or the new one), by exact searches over ranges of ids.
 

@@ -867,12 +867,19 @@ public final class ScaleGate {
             Bench.LongList lat = new Bench.LongList();
             int bad = 0;
             long t0 = System.nanoTime();
+            long lastWin = t0;
+            int winFrom = 0;
             for (int i = 0; i < planned || more.getAsBoolean(); i++) {
                 PacedWrites.parkUntil(t0 + (long) (i / rate * 1e9));
                 long a = System.nanoTime();
                 Hit[] h = t.search(qs[i % qs.length], k, null);
                 lat.add(System.nanoTime() - a);
                 if (Bench.malformed(h, k) != null) bad++;
+                if (System.nanoTime() - lastWin >= 60_000_000_000L) {
+                    say(window(t, lat, winFrom, System.nanoTime() - t0));
+                    winFrom = lat.n;
+                    lastWin = System.nanoTime();
+                }
             }
             long[] sorted = Arrays.copyOf(lat.a, lat.n);
             Arrays.sort(sorted);
@@ -1054,6 +1061,26 @@ public final class ScaleGate {
     }
 
     record Cell(double recall, int wrong, long[] lat) {}
+
+    /**
+     * the WINDOW line of a paced search series, once a minute (issue #321, the writes gate at 7,414,023 rows x 1,536 dimensions: p50 6.93 ms idle
+     * and 10.61 ms beside the writes, with no row in the log that says why): the searches of the last minute (count, p50, p99), the segments that
+     * the tier holds and the seals and merges that have ended, the collections of the JVM (count and milliseconds, all collectors), and the major
+     * faults of the process, cumulative (seals, merges, collections, faults) except the searches, p50 and p99 of the minute and the segments and tail now. Two lines give the change over a minute.
+     */
+    static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs) {
+        long[] w = Arrays.copyOfRange(lat.a, from, lat.n);
+        Arrays.sort(w);
+        long gcCount = 0, gcMs = 0;
+        for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            gcCount += Math.max(0, b.getCollectionCount());
+            gcMs += Math.max(0, b.getCollectionTime());
+        }
+        TieredIndex.Stats st = t.stats();
+        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d",
+                phase, sinceStartNs / 1e9, w.length, Bench.pct(w, .5) / 1e6, Bench.pct(w, .99) / 1e6, st.segments(), st.tailSize(), st.seals(), st.merges(),
+                gcCount, gcMs, majorFaults());
+    }
 
     record Paced(long[] lat, int bad, double seconds) {
         String describe() {

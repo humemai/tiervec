@@ -206,6 +206,8 @@ impl TieredIndex {
         let me = Arc::new(self);
         #[cfg(not(any(loom, shuttle)))]
         let _ = me.maint.me.set(Arc::downgrade(&me));
+        // rows that were restored at open may be due already, or need the timer for their age: nothing else looks until a write comes
+        me.maintain();
         me
     }
 
@@ -266,6 +268,13 @@ impl TieredIndex {
         let mut last = lock(&self.maint.last_error);
         *last = Some(e.to_string());
         self.maint.error_kind.store(kind as u32, Ordering::Release);
+    }
+
+    /// the executor of the host refused a task: the text and its kind (none) change together, under the lock that `set_error` and `note_success` take
+    fn executor_refused(&self) {
+        let mut last = lock(&self.maint.last_error);
+        *last = Some("the executor of the host refused a task".into());
+        self.maint.error_kind.store(NO_KIND, Ordering::Release);
     }
 
     fn note_success(&self, kind: usize) {
@@ -410,9 +419,7 @@ impl TieredIndex {
             Err(_refused) => {
                 self.maint.queued.store(false, Ordering::Release);
                 self.maint.rejected.store(true, Ordering::Release);
-                *lock(&self.maint.last_error) =
-                    Some("the executor of the host refused a task".into());
-                self.maint.error_kind.store(NO_KIND, Ordering::Release);
+                self.executor_refused();
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
             }
         }
@@ -1003,5 +1010,81 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(t.segment_count(), 2, "the seal ran, the merge did not");
+    }
+
+    #[test]
+    fn the_text_of_the_last_error_and_its_kind_change_together() {
+        let t = Arc::new(
+            TieredIndex::create_in_with(4, Metric::L2, quick(), SumOrder::Scalar, Switch::new())
+                .unwrap(),
+        );
+        for _ in 0..5000 {
+            *lock(&t.maint.last_error) = None;
+            t.maint.error_kind.store(NO_KIND, Ordering::Release);
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let a = {
+                let (t, start) = (t.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    t.set_error(SEAL, &Error::Closed)
+                })
+            };
+            let b = {
+                let (t, start) = (t.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    t.executor_refused()
+                })
+            };
+            a.join().unwrap();
+            b.join().unwrap();
+            let text = lock(&t.maint.last_error).clone().expect("an error");
+            let kind = t.maint.error_kind.load(Ordering::Acquire);
+            assert_eq!(
+                text.contains("executor"),
+                kind == NO_KIND,
+                "{text:?} with kind {kind}: a later success of the seal could not clear it"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "files: Miri's isolation refuses the file system; the age seal is not a memory-safety test"
+    )]
+    fn sharing_a_tier_with_a_restored_tail_asks_for_its_age_seal_and_an_empty_one_does_nothing() {
+        let dir = std::env::temp_dir().join(format!("tiervec-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = TieredIndex::create_with(2, Metric::L2, quick(), SumOrder::Scalar).unwrap();
+        for id in 0..5 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        drop(t);
+        let mut cfg = quick();
+        cfg.tail_age_ms = 60_000;
+        let env = Switch::new();
+        let t = TieredIndex::open_in_with(&dir, cfg.clone(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        assert_ne!(
+            t.maint.age_asked.load(Ordering::Acquire),
+            u64::MAX,
+            "the restored tail got its timer without a write"
+        );
+        t.close();
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+        let empty = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        assert_eq!(empty.maint.age_asked.load(Ordering::Acquire), u64::MAX);
+        assert!(
+            env.queued.lock().unwrap().is_empty(),
+            "an empty tier submits no build"
+        );
     }
 }

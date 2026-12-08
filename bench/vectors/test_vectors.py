@@ -77,3 +77,21 @@ def test_verify_exit_codes(tmp_path, capsys):
     p.unlink()
     assert vectors.main(["verify", str(tmp_path), "--manifest", str(manifest)]) == 1
     assert vectors.main(["verify", str(tmp_path), "--manifest", str(manifest), "--skip-missing"]) == 0
+
+
+def test_derive_truth_breaks_ties_by_lowest_id(tmp_path):
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    base = np.array([[1, 0], [0, 1], [1, 0], [2, 0], [1, 0]], dtype=np.float32)  # rows 0, 2, 4 tie
+    queries = np.array([[1, 0]], dtype=np.float32)
+    ids, scores, gap = derive_truth.derive(base, queries, 5, 3, "ip", 2)
+    assert ids.tolist() == [[3, 0, 2]]
+    assert scores.tolist() == [[-2.0, -1.0, -1.0]]
+    ids, _, _ = derive_truth.derive(base, queries, 3, 2, "ip", 1)  # a prefix of 3 rows never sees rows 3 and 4
+    assert ids.tolist() == [[0, 2]]
+    ids, scores, _ = derive_truth.derive(base, queries, 5, 2, "l2", 3)
+    assert ids.tolist() == [[0, 2]] and scores.tolist() == [[0.0, 0.0]]
+    out = tmp_path / "t"
+    derive_truth.write_truth(out, ids, scores)
+    t_ids, t_scores, nq, k = vectors.read_truth(out)
+    assert (nq, k, list(t_ids)) == (1, 2, [0, 2])

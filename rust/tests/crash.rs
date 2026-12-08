@@ -85,8 +85,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with(config())
+    }
+    fn with(cfg: Config) -> Rig {
         Rig {
-            tier: TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap(),
+            tier: TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap(),
             model: Model::default(),
             ever: Ever::default(),
         }
@@ -105,7 +108,11 @@ impl Rig {
 
 /// The generation before the cut (rows in two segments' worth: one sealed, a tail, deletes and a replace) and the writes after it.
 fn first_generation(dir: &Path) -> Rig {
-    let mut r = Rig::new();
+    first_generation_with(dir, config())
+}
+
+fn first_generation_with(dir: &Path, cfg: Config) -> Rig {
+    let mut r = Rig::with(cfg);
     for id in 0..50 {
         r.add(id, 11);
     }
@@ -788,7 +795,7 @@ fn a_process_that_aborts_at_each_step_leaves_a_generation() {
 }
 
 /// the rows that a round writes: ids `10 r .. 10 r + 10`, and a delete of an id of the round before; every third round seals, every fourth merges
-fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>) {
+fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>, worker: bool) {
     for id in 10 * r..10 * r + 10 {
         t.add(id, &vector(31, id)).unwrap();
         live.insert(id);
@@ -797,12 +804,22 @@ fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>) {
         t.delete(10 * r - 5).unwrap();
         live.remove(&(10 * r - 5));
     }
-    if r % 3 == 2 {
+    // with the background worker the merges are its: a seal every second round gives it segments to merge beside the checkpoints
+    if (worker && r % 2 == 1) || (!worker && r % 3 == 2) {
         t.seal_now().unwrap();
     }
-    if r % 4 == 3 {
+    if !worker && r % 4 == 3 {
         t.merge_now().unwrap(); // the segments that the seals made, without the rows that the deletes hid
     }
+}
+
+/// the settings of a tier whose worker merges as soon as there are two segments
+fn worker_config() -> Config {
+    let mut c = config();
+    c.max_segments = 1;
+    c.merge_fan = 2;
+    c.small_limit = 0;
+    c
 }
 
 /// the child of `kill_loop`: it goes on from the directory, which holds the rounds below `TIERVEC_CHILD_FIRST`, writes rounds with a checkpoint
@@ -815,13 +832,18 @@ fn child_loops() {
         .unwrap()
         .parse()
         .unwrap();
+    let worker = std::env::var("TIERVEC_CHILD_WORKER").is_ok();
+    let cfg = if worker { worker_config() } else { config() };
     let t = if first == 0 {
-        TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap()
+        TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap()
     } else {
-        TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap()
+        TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).unwrap()
     };
+    let t = std::sync::Arc::new(t);
+    // the worker runs beside the rounds and their checkpoints, and is killed with the process
+    let _worker = worker.then(|| t.spawn_merge_worker(std::time::Duration::from_millis(2)));
     for r in first..i64::MAX {
-        round(&t, r, &mut BTreeSet::new());
+        round(&t, r, &mut BTreeSet::new(), worker);
         t.checkpoint(&dir).unwrap();
         println!("durable {r}");
     }
@@ -840,9 +862,16 @@ fn expected(rounds: i64) -> BTreeSet<i64> {
     live
 }
 
-fn kill_rounds(n: usize) {
+fn kill_rounds(n: usize, worker: bool) {
     use std::io::BufRead;
-    let dir = work("kill-loop");
+    // one directory for each call: the fast test and the slow loop may run together
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let dir = work(&format!(
+        "kill-loop{}-{}-{}",
+        if worker { "-worker" } else { "" },
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut durable = 0i64; // rounds that were reported durable, across the children
     let began = std::time::Instant::now();
     // a wall-clock bound, so that a fast disk (more rounds per kill) cannot run the job into its limit: the kills so far were all checked
@@ -860,13 +889,14 @@ fn kill_rounds(n: usize) {
             );
             break;
         }
-        let mut child = run_child(
-            "child_loops",
-            &[
-                ("TIERVEC_CHILD_DIR", dir.display().to_string()),
-                ("TIERVEC_CHILD_FIRST", durable.to_string()),
-            ],
-        );
+        let mut vars = vec![
+            ("TIERVEC_CHILD_DIR", dir.display().to_string()),
+            ("TIERVEC_CHILD_FIRST", durable.to_string()),
+        ];
+        if worker {
+            vars.push(("TIERVEC_CHILD_WORKER", "1".into()));
+        }
+        let mut child = run_child("child_loops", &vars);
         let out = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -922,11 +952,53 @@ fn kill_rounds(n: usize) {
             began.elapsed().as_millis()
         );
     }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_process_killed_at_random_moments_while_it_publishes_loses_nothing_that_it_reported() {
-    kill_rounds(6);
+    kill_rounds(6, false);
+}
+
+/// the same with the background merge worker of the child running beside its rounds and checkpoints (#447): a kill may come while the worker
+/// builds a merge or swaps it in, while a checkpoint names the segments
+#[test]
+fn a_process_killed_while_its_merge_worker_runs_loses_nothing_that_it_reported() {
+    kill_rounds(6, true);
+}
+
+/// A cut after each step of a checkpoint while the merge worker runs: the worker merges the segments that the writes made, and its swap may come
+/// before, during or after the publish; the generation that the cut leaves is the one before or the one after, with the rows of the model.
+#[test]
+fn a_cut_after_each_step_with_the_merge_worker_running_leaves_one_generation() {
+    for step in Step::ALL {
+        let dir = work(&format!("worker-{step:?}"));
+        let mut r = first_generation_with(&dir, worker_config());
+        let m1 = Rig {
+            tier: Rig::new().tier,
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        second_writes(&mut r);
+        let after = Rig {
+            tier: Rig::new().tier,
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        let tier = std::sync::Arc::new(r.tier);
+        let w = tier.spawn_merge_worker(std::time::Duration::from_millis(1));
+        w.wake();
+        let err = tier
+            .checkpoint_with(&dir, &StdFs, &cut_at(step))
+            .unwrap_err();
+        assert!(err.to_string().contains("cut after"), "{err}");
+        // a killed process runs nothing more: close first, so that a merge of the worker that waited for the lock cannot swap in a segment
+        // and drop the file that the cut manifest names (under TIERVEC_CRASH_STORAGE=mapped), then join the worker
+        tier.close();
+        w.stop();
+        let got = which(&dir, &[&m1, &after]).unwrap_or_else(|e| panic!("{step:?}: {e}"));
+        assert_eq!(got, usize::from(step >= Step::ManifestRenamed), "{step:?}");
+    }
 }
 
 #[test]
@@ -936,7 +1008,17 @@ fn kill_loop() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(100);
-    kill_rounds(n);
+    kill_rounds(n, false);
+}
+
+#[test]
+#[ignore = "slow tier: many kills with the merge worker running; TIERVEC_KILL_ROUNDS sets how many"]
+fn kill_loop_worker() {
+    let n = std::env::var("TIERVEC_KILL_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    kill_rounds(n, true);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the directory lock

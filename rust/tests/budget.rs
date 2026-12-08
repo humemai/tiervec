@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use tiervec::{Config, Error, Metric, VectorStorage};
+use tiervec::{Config, Error, MergeMode, Metric, VectorStorage};
 use tiervec::{Scratch, SearchParams, SumOrder, TieredIndex};
 
 const DIM: usize = 12;
@@ -331,4 +331,55 @@ fn a_tiny_seal_holds_no_reader_buffer_beyond_its_estimate() {
         spent < 1 << 20,
         "a one-row seal allocated {spent} bytes (estimate {est})"
     );
+}
+
+#[test]
+fn an_insert_merge_is_charged_for_the_hidden_rows_it_copies_and_a_rebuild_runs_when_only_it_fits() {
+    // a base of 2,000 rows of which 1,970 are hidden, and a second input of one row: the merge keeps 31 rows
+    let mut cfg = config(false);
+    cfg.merge_mode = MergeMode::Insert;
+    cfg.dead_fraction = 0.99;
+    cfg.max_segments = 8;
+    cfg.merge_fan = 2;
+    cfg.merge_trigger_ratio = 0.0;
+    let make = || {
+        let t = tier(cfg.clone());
+        for id in 0..2000 {
+            t.add(id, &vector(4, id)).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in 0..1970 {
+            assert!(t.delete(id).unwrap());
+        }
+        t.add(5000, &vector(4, 5000)).unwrap();
+        t.seal_now().unwrap();
+        assert_eq!(t.segment_count(), 2);
+        t
+    };
+    // no budget: the merge inserts, and copies the 2,000 rows of its base
+    let t = make();
+    let before = allocated();
+    assert!(t.merge_now().unwrap());
+    let insert_bytes = allocated() - before;
+    assert_eq!(t.len(), 31);
+    // the estimate of the 31 visible rows fits, that of the 2,001 physical rows does not: the rebuild runs
+    let t = make();
+    let (visible, physical) = (
+        t.estimate_build_bytes(31, &cfg),
+        t.estimate_build_bytes(2001, &cfg),
+    );
+    t.set_memory_budget(t.bytes_held() + (visible + physical) / 2);
+    let before = allocated();
+    assert!(t.merge_now().unwrap());
+    let rebuild_bytes = allocated() - before;
+    assert_eq!(t.len(), 31);
+    assert!(
+        rebuild_bytes * 2 < insert_bytes,
+        "the rebuild of 31 rows allocated {rebuild_bytes}, the insert merge {insert_bytes}"
+    );
+    // too small for both: refused, and nothing changed
+    let t = make();
+    t.set_memory_budget(t.bytes_held() + visible / 2);
+    assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
+    assert_eq!(t.segment_count(), 2);
 }

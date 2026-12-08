@@ -129,7 +129,7 @@ impl TieredIndex {
 
     /// `smallestBytes`: the heap that the rows need in the smallest layout there is (compact, or fp32 on the heap without a directory), and one
     /// build of at most `part` rows beside them; the tail holds each vector once
-    pub(super) fn smallest_bytes(&self, w: &Writer, part: u64) -> u64 {
+    pub(super) fn smallest_bytes(&self, w: &Writer, part: u64, whole: bool) -> u64 {
         let small = if w.persist.is_some() {
             Layout::COMPACT
         } else {
@@ -141,7 +141,7 @@ impl TieredIndex {
         let cap = self.row_cap(&w.cfg) as u64;
         segs * small.row_bytes(dim, m)
             + tails * (4 * dim + 64)
-            + small.build_bytes(part.min(cap), dim, m)
+            + small.build_bytes(if whole { part } else { part.min(cap) }, dim, m)
     }
 
     /// Changes the layout of one segment without a graph build (`relayout` of Java): under `vectorStorage AUTO`, the smallest segment that is

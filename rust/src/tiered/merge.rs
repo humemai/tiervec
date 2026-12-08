@@ -156,10 +156,6 @@ impl TieredIndex {
                 })
                 .sum();
             let how = self.layout_of(&w);
-            match self.check_budget(&w, visible, how, "a merge", Build::Merge { force }) {
-                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
-                checked => checked?,
-            }
             // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless the merge does not take the largest
             // segment or takes it alone, too much of it is hidden, the result may not fit in one segment, or its graph has other settings
             let big = (0..shapes.len()).fold(0, |b, i| {
@@ -170,7 +166,7 @@ impl TieredIndex {
                 }
             });
             let at = idx.iter().position(|&i| i == big);
-            let insert = match at {
+            let mut insert = match at {
                 Some(at)
                     if w.cfg.merge_mode == MergeMode::Insert
                         && picked.len() > 1
@@ -183,6 +179,43 @@ impl TieredIndex {
                 }
                 _ => None,
             };
+            // an INSERT merge copies every physical row of its base before the hidden ones are dropped, so it is charged for them (#466); when
+            // only the rebuild fits, the rebuild runs
+            let hidden_base = insert.map_or(0, |at| {
+                seen[at]
+                    .iter()
+                    .map(|b| b.count_ones() as usize)
+                    .sum::<usize>()
+            });
+            let mut checked = self.check_budget(
+                &w,
+                visible + hidden_base,
+                how,
+                "a merge",
+                Build::Merge {
+                    force,
+                    whole: insert.is_some(),
+                },
+            );
+            if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
+                checked = self.check_budget(
+                    &w,
+                    visible,
+                    how,
+                    "a merge",
+                    Build::Merge {
+                        force,
+                        whole: false,
+                    },
+                );
+                if checked.is_ok() {
+                    insert = None;
+                }
+            }
+            match checked {
+                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+                checked => checked?,
+            }
             (picked, seen, w.cfg.clone(), how, visible, insert)
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions

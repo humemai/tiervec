@@ -89,5 +89,5 @@ pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;
-pub use tiered::{Batch, IdVector, TieredIndex};
+pub use tiered::{Batch, Health, IdVector, TieredIndex, Work};
 pub use view::View;

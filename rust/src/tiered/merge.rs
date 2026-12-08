@@ -116,18 +116,35 @@ impl TieredIndex {
     /// rows or room is taken, when that drops a row or leaves fewer segments). Returns whether a merge ran. Takes the work lock, so it waits for a
     /// seal that runs; writes and searches go on while it builds.
     pub fn merge_now(&self) -> Result<bool, Error> {
-        self.merge(true)
+        Ok(self.merge(true)? == MergeOutcome::Ran)
     }
 
     /// Merges when the rules of the settings say a merge is due (the check that the worker of Java makes after a seal); returns whether one ran.
     pub fn merge_if_due(&self) -> Result<bool, Error> {
-        self.merge(false)
+        Ok(self.merge(false)? == MergeOutcome::Ran)
     }
 
-    fn merge(&self, force: bool) -> Result<bool, Error> {
+    /// whether the rules of the settings say that a merge is due now (`pickMerge(segs, false, cap) != null`), without running it
+    pub(super) fn merge_is_due(&self) -> bool {
+        let w = lock(&self.write);
+        let shapes: Vec<Shape> = w
+            .segs
+            .iter()
+            .map(|s| Shape {
+                n: s.rows(),
+                dead: s.dead(),
+            })
+            .collect();
+        let cap = self.row_cap(&w.cfg, self.layout_of(&w));
+        pick(&shapes, false, cap, &w.cfg).is_some_and(|idx| !idx.is_empty())
+    }
+
+    pub(super) fn merge(&self, force: bool) -> Result<MergeOutcome, Error> {
         let _turn = lock(&self.work);
+        let started = std::time::Instant::now();
+        let _busy = self.busy(2);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
-        let (picked, seen, cfg, how, visible, insert, _permit) = {
+        let (picked, seen, cfg, how, visible, insert, big_merge, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;
             let shapes: Vec<Shape> = w
@@ -141,10 +158,10 @@ impl TieredIndex {
             let how = self.layout_of(&w);
             let cap = self.row_cap(&w.cfg, how);
             let Some(idx) = pick(&shapes, force, cap, &w.cfg) else {
-                return Ok(false);
+                return Ok(MergeOutcome::Idle);
             };
             if idx.is_empty() {
-                return Ok(false);
+                return Ok(MergeOutcome::Idle);
             }
             let picked: Vec<Arc<SealedPart>> = idx.iter().map(|&i| w.segs[i].clone()).collect();
             let seen: Vec<Vec<u64>> = picked.iter().map(|p| p.hidden_bits()).collect();
@@ -217,15 +234,24 @@ impl TieredIndex {
                 }
             }
             let extra = match checked {
-                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+                Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 checked => checked?,
             };
             // the permit of the host: a due merge waits when it is refused, a forced one reports it
             let permit = match self.permit(BuildKind::Merge, extra, "a merge", visible) {
-                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+                Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 permit => permit?,
             };
-            (picked, seen, pinned, how, visible, insert, permit)
+            (
+                picked,
+                seen,
+                pinned,
+                how,
+                visible,
+                insert,
+                at.is_some(),
+                permit,
+            )
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)
@@ -283,8 +309,20 @@ impl TieredIndex {
         }
         w.segs = Arc::new(keep);
         self.publish(&w); // the swap
-        Ok(true)
+        drop(w);
+        self.count_merge(visible as u64, big_merge, started.elapsed());
+        Ok(MergeOutcome::Ran)
     }
+}
+
+/// what a merge did
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MergeOutcome {
+    /// nothing was due
+    Idle,
+    /// a merge was due and the budget or the host did not let it run: it waits
+    Waited,
+    Ran,
 }
 
 #[cfg(test)]

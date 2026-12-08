@@ -8,6 +8,7 @@
 
 #[cfg(loom)]
 mod imp {
+    pub(crate) use super::NoWeak as Weak;
     pub(crate) use loom::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
@@ -16,6 +17,7 @@ mod imp {
 
 #[cfg(shuttle)]
 mod imp {
+    pub(crate) use super::NoWeak as Weak;
     pub(crate) use shuttle::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
@@ -27,7 +29,25 @@ mod imp {
     pub(crate) use std::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
-    pub(crate) use std::sync::{Arc, Mutex, MutexGuard};
+    pub(crate) use std::sync::{Arc, Mutex, MutexGuard, Weak};
+}
+
+/// `loom` and `shuttle` have no weak pointers: under them a tier is not hosted by an executor and this one never upgrades.
+#[cfg(any(loom, shuttle))]
+pub(crate) struct NoWeak<T>(std::marker::PhantomData<T>);
+
+#[cfg(any(loom, shuttle))]
+impl<T> Clone for NoWeak<T> {
+    fn clone(&self) -> Self {
+        NoWeak(std::marker::PhantomData)
+    }
+}
+
+#[cfg(any(loom, shuttle))]
+impl<T> NoWeak<T> {
+    pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
+        None
+    }
 }
 
 pub(crate) use imp::*;

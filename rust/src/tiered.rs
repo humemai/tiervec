@@ -34,6 +34,9 @@ use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
 use layout::Layout;
+use maintain::Maint;
+pub use maintain::{Health, Work};
+use merge::MergeOutcome;
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +110,7 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 }
 
 mod layout;
+mod maintain;
 mod merge;
 mod persist;
 #[cfg(not(any(loom, shuttle)))]
@@ -225,6 +229,8 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
+    /// the background maintenance: its state, counters and retries (see `maintain.rs`)
+    maint: Maint,
 }
 
 impl TieredIndex {
@@ -499,6 +505,7 @@ impl TieredIndex {
             hosted: !env.is_standalone(),
             env,
             limit_held: AtomicU64::new(0),
+            maint: Maint::new(),
         };
         index.limit_held.store(
             Self::limit_held_by(&lock(&index.write), dim),
@@ -751,6 +758,7 @@ impl TieredIndex {
     /// under the write lock: the one place the current view is replaced. The new view holds every write up to the version counter, so the
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
+        self.maint.note_tail(w.tail.live() == 0);
         self.limit_held
             .store(Self::limit_held_by(w, self.dim), Ordering::Release);
         self.view.store(Arc::new(View {
@@ -774,10 +782,14 @@ impl TieredIndex {
     pub fn add(&self, id: i64, v: &[f32]) -> Result<(), Error> {
         self.check_dim(v)?;
         let stored = stored_form(&self.kernel, self.metric, v);
+        self.await_backpressure(); // a writer waits, outside the lock, while the seal makes room
         let mut w = lock(&self.write);
         self.check_open()?;
         w.add(id, &stored);
+        self.maint.counters.adds.fetch_add(1, Ordering::AcqRel);
         self.publish(&w);
+        drop(w);
+        self.after_write(false);
         Ok(())
     }
 
@@ -789,6 +801,8 @@ impl TieredIndex {
         if was {
             self.publish(&w);
         }
+        drop(w);
+        self.after_write(false);
         Ok(was)
     }
 
@@ -814,7 +828,13 @@ impl TieredIndex {
         for &id in &batch.deletes {
             w.delete(id);
         }
+        self.maint
+            .counters
+            .adds
+            .fetch_add(batch.adds.len() as u64, Ordering::AcqRel);
         self.publish(&w); // one write after every change of the batch: from here on a search sees all of it
+        drop(w);
+        self.after_write(false);
         Ok(())
     }
 
@@ -852,11 +872,14 @@ impl TieredIndex {
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
         let _turn = lock(&self.work);
+        let started = std::time::Instant::now();
         let Some((rows, cfg, how, _permit)) = self.freeze()? else {
             return Ok(false);
         };
+        let _busy = self.busy(1);
         let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
         self.publish_sealed(parts)?;
+        self.count_seal(rows.len() as u64, started.elapsed());
         Ok(true)
     }
 

@@ -86,6 +86,13 @@ jobs:
         run: |
           cargo test --release --locked
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      # Issue #447. The crash tests again with vectorStorage MAPPED: the segments that a seal or a merge builds after the first checkpoint are written
+      # when they are built and named by the next checkpoint, and a cut at any step of it, a power cut, an abort and a kill leave one generation.
+      - name: Crash tests with mapped vectors
+        working-directory: rust
+        env:
+          TIERVEC_CRASH_STORAGE: mapped
+        run: cargo test --release --locked --test crash
       - name: Compile the library and the Java half of the test
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
@@ -293,6 +300,12 @@ jobs:
         working-directory: rust
         env:
           TIERVEC_KILL_ROUNDS: "60"
+        run: cargo test --release --locked --test crash -- --ignored kill_loop a_power_cut_in_every_order_of_the_names
+      - name: Slow crash tests with mapped vectors
+        working-directory: rust
+        env:
+          TIERVEC_KILL_ROUNDS: "60"
+          TIERVEC_CRASH_STORAGE: mapped
         run: cargo test --release --locked --test crash -- --ignored kill_loop a_power_cut_in_every_order_of_the_names
 
   # Issue #426. Miri runs the tests of the safe core with the checks of undefined behavior and of data races on, including one test with real

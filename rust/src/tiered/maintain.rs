@@ -43,15 +43,15 @@ pub enum Work {
 thread_local! {
     /// While a thread waits with a deadline (`await_idle`, `await_capacity`), a task that the host runs on that thread (`HostEnv::spawn` may run
     /// it inline) starts no step after this moment, so that the wait is not stretched by the work it asked for.
-    static INLINE_UNTIL: LocalCell<Option<Instant>> = const { LocalCell::new(None) };
+    static INLINE_UNTIL: LocalCell<Option<(Instant, bool)>> = const { LocalCell::new(None) };
 }
 
-/// sets `INLINE_UNTIL` for the thread until it is dropped
-struct InlineLimit(Option<Instant>);
+/// sets `INLINE_UNTIL` for the thread until it is dropped; `for_room`: the wait is for room in the tail, so a task stops as soon as it is there
+struct InlineLimit(Option<(Instant, bool)>);
 
 impl InlineLimit {
-    fn set(until: Instant) -> InlineLimit {
-        InlineLimit(INLINE_UNTIL.with(|c| c.replace(Some(until))))
+    fn set(until: Instant, for_room: bool) -> InlineLimit {
+        InlineLimit(INLINE_UNTIL.with(|c| c.replace(Some((until, for_room)))))
     }
 }
 
@@ -62,13 +62,19 @@ impl Drop for InlineLimit {
 }
 
 fn inline_limit_passed() -> bool {
-    INLINE_UNTIL.with(|c| c.get().is_some_and(|until| Instant::now() >= until))
+    INLINE_UNTIL.with(|c| c.get().is_some_and(|(until, _)| Instant::now() >= until))
+}
+
+/// whether this thread waits for room in the tail (`await_capacity`)
+fn inline_waits_for_room() -> bool {
+    INLINE_UNTIL.with(|c| c.get().is_some_and(|(_, room)| room))
 }
 
 /// the kinds that wait before a retry
 const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
+const NO_KIND: u32 = u32::MAX;
 
 #[derive(Default, Clone, Copy)]
 struct Backoff {
@@ -93,6 +99,8 @@ pub(super) struct Maint {
     fails: [AtomicU32; 3],
     backoff: SyncMutex<[Backoff; 3]>,
     pub(super) last_error: SyncMutex<Option<String>>,
+    /// the kind (`SEAL`, `MERGE`, `RELAYOUT`) whose failure `last_error` holds, `NO_KIND` for none or for another source
+    error_kind: AtomicU32,
     activity: AtomicU32,
     /// when the active tail got its first row, in nanoseconds after `base`; `u64::MAX` while it is empty
     tail_first: AtomicU64,
@@ -135,6 +143,7 @@ impl Maint {
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
             last_error: SyncMutex::new(None),
+            error_kind: AtomicU32::new(NO_KIND),
             activity: AtomicU32::new(0),
             tail_first: AtomicU64::new(u64::MAX),
             base: Instant::now(),
@@ -155,6 +164,8 @@ impl Maint {
     /// the thread of worker `token` ended by itself: a newer worker is not touched
     #[cfg(not(any(loom, shuttle)))]
     pub(super) fn worker_ended(&self, token: u64) {
+        // under the lock that registration holds, so that a worker that registers between the check and the store is not marked dead
+        let _registration = lock(&self.waker);
         if self.worker_token.load(Ordering::Acquire) == token {
             self.worker_alive.store(false, Ordering::Release);
         }
@@ -247,10 +258,24 @@ impl TieredIndex {
     fn note_failure(&self, kind: usize, e: &Error) {
         self.maint.fails[kind].fetch_add(1, Ordering::AcqRel);
         self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
-        *lock(&self.maint.last_error) = Some(e.to_string());
+        self.set_error(kind, e);
+    }
+
+    /// `last_error` is the failure of `kind` until a step of that kind works again
+    fn set_error(&self, kind: usize, e: &Error) {
+        let mut last = lock(&self.maint.last_error);
+        *last = Some(e.to_string());
+        self.maint.error_kind.store(kind as u32, Ordering::Release);
     }
 
     fn note_success(&self, kind: usize) {
+        {
+            let mut last = lock(&self.maint.last_error);
+            if self.maint.error_kind.load(Ordering::Acquire) == kind as u32 {
+                *last = None;
+                self.maint.error_kind.store(NO_KIND, Ordering::Release);
+            }
+        }
         self.maint.fails[kind].store(0, Ordering::Release);
         lock(&self.maint.backoff)[kind] = Backoff::default();
     }
@@ -356,6 +381,7 @@ impl TieredIndex {
         let age = self.cfg_now().tail_age_ms.max(0) as u64;
         let first = self.maint.tail_first.load(Ordering::Acquire);
         if age == 0
+            || self.maint.me.get().is_none() // not shared yet: the timer cannot be asked, so the tail is not marked as asked for
             || first == u64::MAX
             || self.maint.age_asked.swap(first, Ordering::AcqRel) == first
         {
@@ -386,6 +412,7 @@ impl TieredIndex {
                 self.maint.rejected.store(true, Ordering::Release);
                 *lock(&self.maint.last_error) =
                     Some("the executor of the host refused a task".into());
+                self.maint.error_kind.store(NO_KIND, Ordering::Release);
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
             }
         }
@@ -402,6 +429,10 @@ impl TieredIndex {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
+            if inline_waits_for_room() && self.view.load().tail.rows() < self.hard_tail() {
+                cut = true; // the writer that waits has its room: the rest of the work is not its to do
+                break;
+            }
         }
         self.maint.queued.store(false, Ordering::Release);
         if !cut && !self.closed.load(Ordering::Acquire) && self.due() {
@@ -416,27 +447,43 @@ impl TieredIndex {
         if self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
-        if self.ready(SEAL) && self.seal_due() {
-            return self.step(SEAL, Work::Seal, || Ok((self.seal_now()?, false)));
+        // a kind that was deferred or refused now waits for its retry: the kinds after it still get their turn in this call (a refused seal must
+        // not keep an affordable merge from running)
+        let mut refused: Option<Error> = None;
+        for kind in [SEAL, RELAYOUT, MERGE] {
+            if !self.ready(kind) {
+                continue;
+            }
+            let out = match kind {
+                SEAL if self.seal_due() => {
+                    self.step(SEAL, Work::Seal, || Ok((self.seal_now()?, false)))
+                }
+                RELAYOUT if self.relayout_due() => self.step(RELAYOUT, Work::Relayout, || {
+                    let did = self.relayout_now()?;
+                    // still due after a call that did nothing: the host refused the permit, so it waits
+                    Ok((did, !did && self.relayout_due()))
+                }),
+                MERGE if self.merge_is_due() => self.step(MERGE, Work::Merge, || {
+                    Ok(match self.merge(false)? {
+                        MergeOutcome::Ran => (true, false),
+                        // due, and the budget or the host would not let it run: it waits
+                        MergeOutcome::Waited => (false, true),
+                        MergeOutcome::Idle => (false, false),
+                    })
+                }),
+                _ => continue,
+            };
+            match out {
+                Ok(Some(work)) => return Ok(Some(work)),
+                Ok(None) if !self.ready(kind) => {} // deferred: the next kind
+                Ok(None) => return Ok(None),
+                Err(e @ Error::BuildRefused { .. }) => {
+                    refused.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if self.ready(RELAYOUT) && self.relayout_due() {
-            return self.step(RELAYOUT, Work::Relayout, || {
-                let did = self.relayout_now()?;
-                // still due after a call that did nothing: the host refused the permit, so it waits
-                Ok((did, !did && self.relayout_due()))
-            });
-        }
-        if self.ready(MERGE) && self.merge_is_due() {
-            return self.step(MERGE, Work::Merge, || {
-                Ok(match self.merge(false)? {
-                    MergeOutcome::Ran => (true, false),
-                    // due, and the budget or the host would not let it run: it waits
-                    MergeOutcome::Waited => (false, true),
-                    MergeOutcome::Idle => (false, false),
-                })
-            });
-        }
-        Ok(None)
+        refused.map_or(Ok(None), Err)
     }
 
     /// `run` says whether it did the work and whether the work was deferred (due, and refused by the budget or the host without an error). A
@@ -461,7 +508,7 @@ impl TieredIndex {
             Err(e @ Error::BuildRefused { .. }) => {
                 // the budget or the host said no: a deferral, retried later
                 self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
-                *lock(&self.maint.last_error) = Some(e.to_string());
+                self.set_error(kind, &e);
                 self.retry_later(kind);
                 Err(e)
             }
@@ -479,6 +526,9 @@ impl TieredIndex {
     pub fn await_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         while Instant::now() < end {
+            if self.closed.load(Ordering::Acquire) {
+                return false;
+            }
             if !self.seal_due() && !self.relayout_due() && !self.merge_is_due() {
                 // a build that runs holds `work` (a forced merge too, which can be slow): then the tier is not idle yet, and the deadline stands
                 if let Some(_turn) = try_lock(&self.work)
@@ -486,7 +536,8 @@ impl TieredIndex {
                     && !self.relayout_due()
                     && !self.merge_is_due()
                 {
-                    return true;
+                    // the checks above can wait for a writer that holds the write lock: the deadline stands after them
+                    return Instant::now() < end;
                 }
             }
             let down = if self.hosted {
@@ -499,7 +550,7 @@ impl TieredIndex {
             }
             {
                 // a host may run the task on this thread: not past the deadline, and not at all here, so a wait is for the work of others
-                let _limit = InlineLimit::set(Instant::now());
+                let _limit = InlineLimit::set(Instant::now(), false);
                 self.maintain(); // a standalone tier ignores it
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -519,6 +570,9 @@ impl TieredIndex {
     /// that runs its tasks inline makes the room on this thread: no step starts after the deadline, but one that started finishes.
     pub fn await_capacity(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
         while self.view.load().tail.rows() >= self.hard_tail() {
             if self.closed.load(Ordering::Acquire)
                 || !self.has_maintenance()
@@ -532,7 +586,7 @@ impl TieredIndex {
                 .fetch_add(1, Ordering::AcqRel);
             {
                 // a host may run the seal on this thread, and then nobody else makes the room: it runs, but no step starts after the deadline
-                let _limit = InlineLimit::set(end);
+                let _limit = InlineLimit::set(end, true);
                 self.after_write(true);
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -656,6 +710,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "files and sleeps: Miri's isolation refuses the file system; the age seal is not a memory-safety test"
+    )]
     fn a_restored_tail_is_sealed_by_age() {
         let dir = std::env::temp_dir().join(format!("tiervec-age-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -738,6 +796,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
     fn a_timed_wait_does_not_run_the_maintenance_of_an_inline_host() {
         let mut cfg = quick();
         cfg.tail_age_ms = 10;
@@ -772,5 +834,174 @@ mod tests {
         b.stop();
         assert!(lock(&t.maint.waker).is_none());
         assert!(!t.worker_alive());
+    }
+
+    /// grants every permit except a seal's when `refuse_seal` is set; runs tasks inline when `inline` is set, and keeps them for later otherwise
+    struct Switch {
+        refuse_seal: crate::sync::AtomicBool,
+        inline: crate::sync::AtomicBool,
+        queued: std::sync::Mutex<Vec<crate::Task>>,
+    }
+
+    impl Switch {
+        fn new() -> Arc<Switch> {
+            Arc::new(Switch {
+                refuse_seal: false.into(),
+                inline: false.into(),
+                queued: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+        fn run_queued(&self) {
+            let tasks: Vec<crate::Task> = std::mem::take(&mut *self.queued.lock().unwrap());
+            for task in tasks {
+                task();
+            }
+        }
+    }
+
+    impl crate::HostEnv for Switch {
+        fn spawn(&self, task: crate::Task) {
+            if self.inline.load(Ordering::Acquire) {
+                task();
+            } else {
+                self.queued.lock().unwrap().push(task);
+            }
+        }
+        fn acquire_build(&self, kind: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+            if kind == crate::BuildKind::Seal && self.refuse_seal.load(Ordering::Acquire) {
+                return None;
+            }
+            Some(crate::Permit::granted())
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_refused_seal_does_not_keep_an_affordable_merge_from_running() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.max_segments = 1;
+        let t =
+            TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone()).unwrap();
+        for round in 0..2 {
+            for id in 0..4 {
+                t.add(round * 10 + id, &[id as f32, 1.0]).unwrap();
+            }
+            t.seal_now().unwrap();
+        }
+        assert_eq!(
+            t.segment_count(),
+            2,
+            "two segments, one more than max_segments: a merge is due"
+        );
+        for id in 100..104 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        assert!(t.seal_due());
+        env.refuse_seal.store(true, Ordering::Release);
+        assert_eq!(t.maintain_step().unwrap(), Some(Work::Merge));
+        assert_eq!(t.segment_count(), 1);
+        assert!(t.seal_due(), "the refused seal still waits for its retry");
+    }
+
+    #[test]
+    fn the_error_of_a_refused_seal_is_cleared_when_the_seal_works() {
+        let t =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        t.set_error(SEAL, &Error::Closed);
+        t.note_success(MERGE);
+        assert!(
+            t.last_error().is_some(),
+            "a merge that works does not clear the error of a seal"
+        );
+        t.note_success(SEAL);
+        assert!(t.last_error().is_none());
+    }
+
+    #[test]
+    fn a_tier_that_is_not_shared_does_not_mark_its_tail_as_asked_for() {
+        let mut cfg = quick();
+        cfg.tail_age_ms = 60_000;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, Switch::new())
+            .unwrap();
+        t.add(1, &[1.0, 1.0]).unwrap();
+        t.maintain();
+        assert_eq!(t.maint.age_asked.load(Ordering::Acquire), u64::MAX);
+    }
+
+    #[test]
+    fn a_closed_tier_is_not_idle_and_has_no_capacity() {
+        let t =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        assert!(t.await_idle(Duration::from_millis(50)));
+        assert!(t.await_capacity(Duration::from_millis(50)));
+        t.close();
+        assert!(!t.await_idle(Duration::from_millis(50)));
+        assert!(!t.await_capacity(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_worker_that_ends_waits_for_a_registration_in_progress() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let first = t.maint.worker_begin();
+        let registering = lock(&t.maint.waker); // a worker B is registering
+        let ender = {
+            let t = t.clone();
+            std::thread::spawn(move || t.maint.worker_ended(first))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !ender.is_finished(),
+            "the end of A checks the token only under the registration lock"
+        );
+        t.maint.worker_begin(); // B registers, then lets go
+        drop(registering);
+        ender.join().unwrap();
+        assert!(
+            t.worker_alive(),
+            "B is alive: the end of A did not mark it dead"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_writer_that_waits_for_room_runs_no_work_after_the_room_is_there() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.hard_tail_factor = 2; // the hard limit is 8 rows
+        cfg.max_segments = 1;
+        cfg.merge_rate_per_sec = 1; // a merge of 12 rows takes about 12 s
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for id in 0..4 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        env.run_queued(); // the first seal
+        assert_eq!(t.segment_count(), 1);
+        for id in 10..18 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        env.queued.lock().unwrap().clear();
+        t.maint.queued.store(false, Ordering::Release);
+        env.inline.store(true, Ordering::Release);
+        let started = Instant::now();
+        assert!(t.await_capacity(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the wait ended with the room, not after the paced merge: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(t.segment_count(), 2, "the seal ran, the merge did not");
     }
 }

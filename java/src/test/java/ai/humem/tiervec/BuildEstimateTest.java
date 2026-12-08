@@ -96,7 +96,7 @@ class BuildEstimateTest {
 
     @Test
     void theLivePeaksMeasuredInResults13StayAtOrBelowTheEstimate() throws IOException {
-        Path runs = Path.of("results", "13", "runs");
+        Path runs = Path.of("..", "results", "13", "runs");
         Map<String, TieredIndex> tiers = new HashMap<>();
         int lines = 0;
         double highest = 0;

@@ -1,4 +1,4 @@
-# The program of the small-memory gates (src/bench/java/ai/humem/tiervec/SmallMemoryGate.java; docs/BENCHMARKS.md, "The small-memory gates"; issue #331).
+# The program of the small-memory gates (java/src/bench/java/ai/humem/tiervec/SmallMemoryGate.java; docs/BENCHMARKS.md, "The small-memory gates"; issue #331).
 # On a pull request or a push to main that changes the program, its bars, or this file, the smoke runs: the self-check, a run on 11 generated
 # collections whose bars are loosened so that every gate prints its check, and a control that fails a bar. It measures nothing: no figure of
 # the smoke says anything about the library. The rehearsal (1,000 collections at 768 and at 1,536 dimensions, on the posted bars, with the file
@@ -11,7 +11,7 @@ on:
     branches:
       - main
     paths: &paths
-      - src/bench/java/ai/humem/tiervec/SmallMemoryGate.java
+      - java/src/bench/java/ai/humem/tiervec/SmallMemoryGate.java
       - results/331/bars.properties
       - .github/workflows/small-memory-gates.yml
   pull_request:
@@ -53,7 +53,7 @@ jobs:
       - name: Compile the library and the harness
         run: |
           mkdir -p target/bench/classes target/smallgate
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       - name: The self-check of the program
         run: java --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.SmallMemoryGate self-check
@@ -125,7 +125,7 @@ jobs:
       - name: Compile the library and the harness
         run: |
           mkdir -p target/bench/classes target/smallgate
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       - name: Toolchain
         run: |

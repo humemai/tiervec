@@ -4,7 +4,7 @@
 # number of seeds under the bar. It decides nothing: the bar (results/321/gates.properties) and the default ef are not changed by this workflow.
 #
 # Recall does not depend on timing, so a shared runner gives the recall of the library. No latency is measured or shown. The program is
-# src/bench/java/ai/humem/tiervec/EfSweep.java (the load, the churn, and the way of counting recall are those of ScaleGate).
+# java/src/bench/java/ai/humem/tiervec/EfSweep.java (the load, the churn, and the way of counting recall are those of ScaleGate).
 #
 # By hand only (workflow_dispatch): 10 jobs of 2 to 4 minutes each (measured in the first run), in parallel, so that the whole run takes about as long as one job.
 #   gh workflow run ef-sweep.yml -f efs=100,120,150,200 -f seeds=10
@@ -114,7 +114,7 @@ jobs:
           nproc
           free -m
           mkdir -p target/bench/classes target/sweep
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       - name: The data, from the manifest of issue #338
         run: |

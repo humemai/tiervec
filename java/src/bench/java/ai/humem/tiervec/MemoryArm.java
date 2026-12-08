@@ -193,7 +193,7 @@ interface MemoryArm extends AutoCloseable {
                 if (e.getCause() instanceof RuntimeException r) throw r; // a wrong setting
                 throw new IllegalStateException("the arm " + arm + " did not open", e.getCause());
             } catch (ReflectiveOperationException | LinkageError e) {
-                throw new IllegalArgumentException("the arm " + arm + " needs the jars of the profile bench and src/bench/" + arm + " on the class path: " + e);
+                throw new IllegalArgumentException("the arm " + arm + " needs the jars of the profile bench and java/src/bench/" + arm + " on the class path: " + e);
             }
         }
 

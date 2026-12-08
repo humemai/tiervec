@@ -2,6 +2,8 @@
 
 These are records of studies I ran for tiervec: plans written before the runs, the scripts that ran them, and result files. They are not supported code. They are not part of the library, the build does not compile them, and some of them do not run as they stand.
 
+Paths in these records that name `src/`, `pom.xml` or `target/` were written before the Java build moved into `java/` (issue #420) and are relative to the repository root of that time; today they are under `java/`.
+
 | Folder | Issue | What is in it |
 |---|---|---|
 | [`71-rust-pilot/`](71-rust-pilot) | [#71](https://github.com/humemai/tiervec/issues/71) | The plan and the harness ([#259](https://github.com/humemai/tiervec/pull/259)) of the speed and memory comparison of the Rust read path with the native image, which has not had its timed run, and [a survey](71-rust-pilot/ECOSYSTEM.md) of what a Rust tiervec would compete with, reuse, or serve, with the scripts that make its tables. |

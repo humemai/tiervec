@@ -10,8 +10,8 @@ on:
     branches:
       - main
     paths:
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/PollCost.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/PollCost.java
       - .github/workflows/poll-cost.yml
   workflow_dispatch:
 
@@ -42,7 +42,7 @@ jobs:
       - name: Compile the library and the harness
         run: |
           mkdir -p target/bench/classes
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       - name: Run 10 fresh JVMs
         env:

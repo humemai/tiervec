@@ -1,4 +1,4 @@
-# The memory that the live graph and the tier hold per row (src/bench/java/ai/humem/tiervec/MemoryPerRow.java; docs/BENCHMARKS.md, "Memory per row";
+# The memory that the live graph and the tier hold per row (java/src/bench/java/ai/humem/tiervec/MemoryPerRow.java; docs/BENCHMARKS.md, "Memory per row";
 # issues #181 and #164). Counts and bytes only: nothing in it reads a clock, so a shared runner does not change a figure. Run it by hand with
 # .github/scripts/memory-per-row.sh.
 #
@@ -15,8 +15,8 @@ on:
     branches:
       - main
     paths: &paths
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/MemoryPerRow.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/MemoryPerRow.java
       - results/memory-per-row/bars.properties
       - .github/scripts/memory-per-row.sh
       - .github/workflows/memory-per-row.yml

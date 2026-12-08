@@ -3,15 +3,15 @@
 
 The agent-memory benchmark (docs/AGENT-MEMORY-BENCHMARK.md, issue #159) reports the distance computations per search. The library has no
 such counter, and adding one to its kernels would change the code that ships. So the benchmark compiles this copy: the sources of SRC with
-one line added at the top of each distance kernel of Kern.java and Kernels.java, which adds to ai.humem.tiervec.DistanceCount (src/bench).
+one line added at the top of each distance kernel of Kern.java and Kernels.java, which adds to ai.humem.tiervec.DistanceCount (java/src/bench).
 A dot product of a vector with itself is a norm and is not counted. The script fails when a kernel is not there exactly once, and when the
 library calls a kernel method that the script does not know, so that a count cannot go wrong without notice.
 
-It also makes the neighbor selection of GraphIndex.java count what it examines and keeps, into ai.humem.tiervec.PruneCount (src/bench): one
+It also makes the neighbor selection of GraphIndex.java count what it examines and keeps, into ai.humem.tiervec.PruneCount (java/src/bench): one
 call before the fill of select(), and the caller named at each of its three call sites. A line that is not there exactly once fails the script.
 
 usage: instrument_distances.py SRC OUT
-    SRC is src/main/java. OUT is a new directory, or one that an earlier run of this script made, which is replaced.
+    SRC is java/src/main/java. OUT is a new directory, or one that an earlier run of this script made, which is replaced.
 """
 
 import re
@@ -39,7 +39,7 @@ KERNELS = {
         "static int hamming(long[] a, int ao, long[] b, int bo, int words) {": "DistanceCount.quantized(1);",
     },
 }
-# The neighbor selection of GraphIndex.java, for ai.humem.tiervec.PruneCount (src/bench, issue #161): the line -> what replaces it.
+# The neighbor selection of GraphIndex.java, for ai.humem.tiervec.PruneCount (java/src/bench, issue #161): the line -> what replaces it.
 SELECTION = {
     "int k = select(s, s.cn, s.cd, m, M, false, s.sel);": "PruneCount.site(0); int k = select(s, s.cn, s.cd, m, M, false, s.sel);",
     "int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);": "PruneCount.site(1); int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);",

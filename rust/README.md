@@ -59,10 +59,10 @@ Limits of the claim:
 The cross-implementation test has two halves. A Java program (`interop/java`, not part of the library) writes index directories and segment files with deletes, replaced ids, filters, and SQ8, searches them with the library, and records the results. The Rust test reads the same files and must return the same. From the root of the repository, with JDK 25 or 21:
 
 ```sh
-mvn -B -ntp -q compile
+mvn -B -ntp -q -f java/pom.xml compile
 mkdir -p target/rust-interop/classes
-javac --add-modules jdk.incubator.vector -cp target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
-java -Xbatch --add-modules jdk.incubator.vector -cp target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop target/rust-interop/files
+javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
+java -Xbatch --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop target/rust-interop/files
 cd rust && TIERVEC_INTEROP_DIR="$PWD/../target/rust-interop/files" cargo test --release --test interop -- --ignored --nocapture
 ```
 
@@ -74,7 +74,7 @@ CI runs it on x86-64 and arm64 Linux (`.github/workflows/rust.yml`) when the cra
 
 ```sh
 mkdir -p target/lock-interop/classes
-javac -sourcepath src/main/java -d target/lock-interop/classes rust/interop/java/ai/humem/tiervec/RustLockInterop.java
+javac -sourcepath java/src/main/java -d target/lock-interop/classes rust/interop/java/ai/humem/tiervec/RustLockInterop.java
 cd rust && TIERVEC_LOCK_CLASSES="$PWD/../target/lock-interop/classes" cargo test --release --test lock_interop -- --ignored --nocapture
 ```
 

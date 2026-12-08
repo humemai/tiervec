@@ -20,7 +20,7 @@ vm=(--add-modules jdk.incubator.vector)
 
 compile() { # SRC_MAIN CLASSES
   mkdir -p "$2"
-  { find "$1" -name '*.java'; find src/bench/java -name '*.java'; } > "$2.sources"
+  { find "$1" -name '*.java'; find java/src/bench/java -name '*.java'; } > "$2.sources"
   javac -nowarn -d "$2" "${vm[@]}" @"$2.sources" 2>&1 | grep -v -E 'incubating|ExtendedOpenOption|^ *\^|^1 warning|^2 warnings|FileChannel.open' || true
 }
 prog=ai.humem.tiervec.MemoryPerRow
@@ -28,10 +28,10 @@ prog=ai.humem.tiervec.MemoryPerRow
 case "${1:-}" in
   bytes)
     rm -rf "$out/shipped" "$out/changed" "$out/changed-src"
-    compile src/main/java "$out/shipped"
+    compile java/src/main/java "$out/shipped"
     # the same library with one number changed: the anchor is asserted to exist once
     mkdir -p "$out/changed-src"
-    cp -r src/main/java/. "$out/changed-src/"
+    cp -r java/src/main/java/. "$out/changed-src/"
     f="$out/changed-src/ai/humem/tiervec/GraphIndex.java"
     test "$(grep -c 'static final int CHUNK_SHIFT = 10, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;' "$f")" -eq 1
     sed -i 's/static final int CHUNK_SHIFT = 10, CHUNK/static final int CHUNK_SHIFT = 6, CHUNK/' "$f"
@@ -65,7 +65,7 @@ case "${1:-}" in
   layout)
     dim=${2:?DIM} rows=${3:?ROWS}
     rm -rf "$out/dir-$dim"
-    compile src/main/java "$out/shipped"
+    compile java/src/main/java "$out/shipped"
     : > "$out/layout-$dim.txt"
     java -Xmx8g "${vm[@]}" -cp "$out/shipped" $prog build "$dim" "$rows" "$out/dir-$dim" | tee -a "$out/layout-$dim.txt"
     for mode in auto-room auto-tight heap mapped; do

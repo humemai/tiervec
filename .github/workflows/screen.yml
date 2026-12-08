@@ -14,7 +14,7 @@ on:
         default: ""
         type: string
       variants:
-        description: "Variants 'name arm key=value ...' separated by ';'. Empty: src/bench/agent-memory-screen.variants"
+        description: "Variants 'name arm key=value ...' separated by ';'. Empty: java/src/bench/agent-memory-screen.variants"
         required: false
         default: ""
         type: string
@@ -106,12 +106,12 @@ jobs:
           version: "0.13.4"
       # the libraries of the other arms (profile bench of the pom), for the benchmark class path only
       - name: Fetch the libraries of the other arms
-        run: mvn -B -ntp -Pbench dependency:copy-dependencies -DoutputDirectory=target/bench/lib -DincludeScope=runtime
+        run: mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$GITHUB_WORKSPACE/target/bench/lib" -DincludeScope=runtime
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/agent-memory/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/agent-memory/src
           mkdir -p target/agent-memory/classes
-          find target/agent-memory/src src/bench/java src/bench/jvector src/bench/lucene -name '*.java' > target/agent-memory/sources.txt
+          find target/agent-memory/src java/src/bench/java java/src/bench/jvector java/src/bench/lucene -name '*.java' > target/agent-memory/sources.txt
           javac -d target/agent-memory/classes --add-modules jdk.incubator.vector -cp 'target/bench/lib/*' @target/agent-memory/sources.txt
       # the inputs reach the shell as environment variables, never as part of the script
       - name: Run the screen
@@ -184,9 +184,9 @@ jobs:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filtered-walk/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/filtered-walk/src
           mkdir -p target/filtered-walk/classes
-          find target/filtered-walk/src src/bench/java -name '*.java' > target/filtered-walk/sources.txt
+          find target/filtered-walk/src java/src/bench/java -name '*.java' > target/filtered-walk/sources.txt
           javac -d target/filtered-walk/classes --add-modules jdk.incubator.vector @target/filtered-walk/sources.txt
       - name: Run the filter screen
         env:
@@ -243,9 +243,9 @@ jobs:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filtered-deleted/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/filtered-deleted/src
           mkdir -p target/filtered-deleted/classes
-          find target/filtered-deleted/src src/bench/java -name '*.java' > target/filtered-deleted/sources.txt
+          find target/filtered-deleted/src java/src/bench/java -name '*.java' > target/filtered-deleted/sources.txt
           javac -d target/filtered-deleted/classes --add-modules jdk.incubator.vector @target/filtered-deleted/sources.txt
       - name: Run the deleted filter screen
         env:
@@ -291,7 +291,7 @@ jobs:
       - name: Compile the benchmark with the library as it is
         run: |
           mkdir -p target/connectivity/classes
-          find src/main/java src/bench/java -name '*.java' > target/connectivity/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/connectivity/sources.txt
           javac -d target/connectivity/classes --add-modules jdk.incubator.vector @target/connectivity/sources.txt
       - name: Run the connectivity trace
         env:
@@ -342,7 +342,7 @@ jobs:
       - name: Compile the benchmark with the library as it is
         run: |
           mkdir -p target/one-bit/classes
-          find src/main/java src/bench/java -name '*.java' > target/one-bit/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/one-bit/sources.txt
           javac -d target/one-bit/classes --add-modules jdk.incubator.vector @target/one-bit/sources.txt
       - name: Get and prepare the data
         env:
@@ -410,9 +410,9 @@ jobs:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filter-range/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/filter-range/src
           mkdir -p target/filter-range/classes
-          find target/filter-range/src src/bench/java -name '*.java' > target/filter-range/sources.txt
+          find target/filter-range/src java/src/bench/java -name '*.java' > target/filter-range/sources.txt
           javac -d target/filter-range/classes --add-modules jdk.incubator.vector @target/filter-range/sources.txt
       - name: Get and prepare the data
         env:
@@ -458,7 +458,7 @@ jobs:
   # gh workflow run screen.yml --ref <branch> -f program=size-screen -f shapes=<part>
   # One job checks the seal by age of the library on its own clock (AgeSealCheck) and makes the pool of real vectors of S23 (DBpedia,
   # text-embedding-3-large, first 768 coordinates, 8 k-means clusters). Then one job per data and seed replays the shapes of the input (empty:
-  # p200,p2000,a10k) into the variants of src/bench/size-screen.variants. At most 4 of them run at once (the CI rule of the org: a screen
+  # p200,p2000,a10k) into the variants of java/src/bench/size-screen.variants. At most 4 of them run at once (the CI rule of the org: a screen
   # holds few of the shared runners, and a large one runs in parts). The result files are the artifacts "size-screen-<data>-seed-<seed>-<part>".
   size-pool:
     name: size screen, age-seal check and pool (JDK 25)
@@ -479,9 +479,9 @@ jobs:
           version: "0.13.4"
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/size/src
           mkdir -p target/size/classes
-          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
+          find target/size/src java/src/bench/java -name '*.java' > target/size/sources.txt
           javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
       - name: The seal by age of the library, on its own clock
         run: |
@@ -547,9 +547,9 @@ jobs:
           path: target/size/pool
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/size/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/size/src
           mkdir -p target/size/classes
-          find target/size/src src/bench/java -name '*.java' > target/size/sources.txt
+          find target/size/src java/src/bench/java -name '*.java' > target/size/sources.txt
           javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
       # the inputs reach the shell as environment variables, never as part of the script
       - name: Run the screen
@@ -562,7 +562,7 @@ jobs:
           shapes="${SHAPES:-p200,p2000,a10k}"
           case "$shapes" in *[!a-z0-9,]*) echo "shapes $shapes" >&2; exit 2 ;; esac
           echo "part=${shapes//,/-}" >> "$GITHUB_OUTPUT"
-          args=(--preset screen --seed "$SEED" --shapes "$shapes" --variants @src/bench/size-screen.variants --out target/size/out)
+          args=(--preset screen --seed "$SEED" --shapes "$shapes" --variants @java/src/bench/size-screen.variants --out target/size/out)
           if [ "$DATA" = real ]; then args+=(--pool target/size/pool); fi
           java -Xmx10g --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgentMemory "${args[@]}"
       - name: Summary

@@ -7,6 +7,6 @@ set -euo pipefail
 shard="$1"
 shards="$2"
 cd "$(dirname "$0")/../.."
-find src/test/java \( -name 'Test*.java' -o -name '*Test.java' -o -name '*Tests.java' -o -name '*TestCase.java' \) -print \
+find java/src/test/java \( -name 'Test*.java' -o -name '*Test.java' -o -name '*Tests.java' -o -name '*TestCase.java' \) -print \
   | sed -E 's#.*/##; s#\.java$##' | LC_ALL=C sort \
   | awk -v s="$shard" -v n="$shards" '(NR - 1) % n == s { printf "%s%s", sep, $0; sep = "," } END { printf "\n" }'

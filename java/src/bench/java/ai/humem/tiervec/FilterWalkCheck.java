@@ -8,7 +8,7 @@ import java.util.function.IntPredicate;
 import java.util.function.LongPredicate;
 
 /**
- * The tests of the filter-aware walks of the filter screen (issue #162). Maven does not compile src/bench, so the CI job "bench smoke"
+ * The tests of the filter-aware walks of the filter screen (issue #162). Maven does not compile java/src/bench, so the CI job "bench smoke"
  * compiles and runs this program. It prints each check that fails and exits with code 1 when one did.
  */
 public final class FilterWalkCheck {

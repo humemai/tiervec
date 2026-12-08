@@ -1,4 +1,4 @@
-# The release gates of issue #321 (src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates on GitHub runners") on a GitHub
+# The release gates of issue #321 (java/src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates on GitHub runners") on a GitHub
 # runner, on the published data of the manifest of issue #338, at 100,000 rows or at 1,000,000 rows, at 768 and at 1,536 dimensions. Issue #369.
 #
 # GITHUB RUNNER, CORRECTNESS ONLY, NO TIMING CLAIMS. Of the 45 checks that a run prints, 32 do not depend on timing (the answers, the recall, the
@@ -26,13 +26,13 @@ on:
     branches:
       - main
     paths:
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/ScaleGate.java
-      - src/bench/java/ai/humem/tiervec/InputVectors.java
-      - src/bench/java/ai/humem/tiervec/Bench.java
-      - src/bench/java/ai/humem/tiervec/PacedWrites.java
-      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
-      - src/bench/java/ai/humem/tiervec/RealData.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - java/src/bench/java/ai/humem/tiervec/InputVectors.java
+      - java/src/bench/java/ai/humem/tiervec/Bench.java
+      - java/src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - java/src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - java/src/bench/java/ai/humem/tiervec/RealData.java
       - results/321/gates.properties
       - bench/vectors/**
       - .github/scripts/runner-gates.sh
@@ -164,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/bench/classes target/gates
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       # The files of the manifest, each checked (size, sha256, and the md5 of the host) before it is moved into place.
       - name: The data, from the manifest of issue #338

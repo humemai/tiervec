@@ -13,7 +13,7 @@ The next release, `0.2.0`, is cut only when the release gates of [#321](https://
 - Between releases `main` carries a `-SNAPSHOT` version, as Maven expects. After `0.1.0`, `main` is `0.1.1-SNAPSHOT`. When the first breaking change lands, `main` moves to `0.2.0-SNAPSHOT`.
 - There is no `.devN`, `aN`, `bN` or `rcN` form. Maven does not order `0.1.0-dev1` before `0.1.0`: it sorts an unknown qualifier after the release. A pre-release is a `-SNAPSHOT`.
 - A tag is the bare version, for example `0.1.0`, with no `v`.
-- The version has one source: the `<version>` line in `pom.xml`.
+- The version has one source: the `<version>` line in `java/pom.xml`.
 
 ## What a release has
 
@@ -35,7 +35,7 @@ Only the maintainer tags and publishes a release.
 
 1. Check that the release gates of [#321](https://github.com/humemai/tiervec/issues/321) pass ([When a release is cut](#when-a-release-is-cut)). Then check that `main` is green. Do not release from a red or running `main`. A push starts `ci.yml` (with the arm64 fast tests), `slow-tests.yml` and `native-image.yml` only when it changes a file they read ([CONTRIBUTING.md](../CONTRIBUTING.md#what-ci-runs-and-when)), so the latest commit may not have them all. Check that the newest run on `main` of each of the three ended green (a skipped check is fine): `gh run list --workflow <file> --branch main --limit 1`. Every check of the latest commit must be `SUCCESS` or skipped too.
 2. Create the branch `release/<version>` from that commit.
-3. In `pom.xml`, change `<version>` to the release version (no `-SNAPSHOT`).
+3. In `java/pom.xml`, change `<version>` to the release version (no `-SNAPSHOT`).
 4. In `CHANGELOG.md`, rename `Unreleased` to `<version> - YYYY-MM-DD`, add an empty `Unreleased` above it, and read the entry once against `git log <previous tag>..HEAD`.
 5. Update `docs/STATUS.md` and the README status table where the release changes what they say (for example the line "A release: none").
 6. Run the Central dry run on the branch and read its result (see "Maven Central" below):
@@ -45,7 +45,7 @@ Only the maintainer tags and publishes a release.
    ```
 
 7. Open a pull request named `Release <version>` and add the label `ci:slow` to it, so that the slow tests run on it (a pull request without the label skips them). The arm64 fast tests run on it too, and every fast job runs all fast tests (the tests tagged `postmerge` included), because the branch name starts with `release/`. Wait for green, the two slow jobs and the three arm64 jobs included, and merge it.
-8. The merge is a push to `main` that changes `pom.xml`, so it starts the slow tests on the merge commit, which is the commit of the release. Keep `Release <version>` as the start of the commit message: such a run is not replaced by a later push. Wait for that run to end green (`gh run list --workflow slow-tests.yml --commit <merge-sha>`). Then tag the merge commit and push the tag. The tag is the bare version:
+8. The merge is a push to `main` that changes `java/pom.xml`, so it starts the slow tests on the merge commit, which is the commit of the release. Keep `Release <version>` as the start of the commit message: such a run is not replaced by a later push. Wait for that run to end green (`gh run list --workflow slow-tests.yml --commit <merge-sha>`). Then tag the merge commit and push the tag. The tag is the bare version:
 
    ```
    git tag <version> <merge-sha>
@@ -76,7 +76,7 @@ A tag is never moved or deleted. A mistake in a release is fixed by the next PAT
 
 ## Maven Central
 
-The artifact is `ai.humem:tiervec`. The namespace `ai.humem` is verified on the Central Portal (<https://central.sonatype.com>), account `taewoon@humem.ai`. Central accepts the artifact only with a complete `pom.xml` (name, description, url, license, developers, scm), a sources jar, a javadoc jar and a GnuPG signature on every file. The profile `release` in `pom.xml` builds and signs all of that, and the plugin `central-publishing-maven-plugin` uploads one bundle. The profile does not publish by default: the property `central.autoPublish` is `false` in `pom.xml`, so a local build and the dry run stop at `VALIDATED` or before. Only the publish run of the workflow passes `-Dcentral.autoPublish=true -Dcentral.waitUntil=published`, and then the Portal publishes the deployment as soon as it is valid. Creating the GitHub release is the deliberate act that starts it, and a published version cannot be taken back.
+The artifact is `ai.humem:tiervec`. The namespace `ai.humem` is verified on the Central Portal (<https://central.sonatype.com>), account `taewoon@humem.ai`. Central accepts the artifact only with a complete `java/pom.xml` (name, description, url, license, developers, scm), a sources jar, a javadoc jar and a GnuPG signature on every file. The profile `release` in `java/pom.xml` builds and signs all of that, and the plugin `central-publishing-maven-plugin` uploads one bundle. The profile does not publish by default: the property `central.autoPublish` is `false` in `java/pom.xml`, so a local build and the dry run stop at `VALIDATED` or before. Only the publish run of the workflow passes `-Dcentral.autoPublish=true -Dcentral.waitUntil=published`, and then the Portal publishes the deployment as soon as it is valid. Creating the GitHub release is the deliberate act that starts it, and a published version cannot be taken back.
 
 Only the workflow `release-central.yml` runs the profile with real credentials. Nobody runs it from a laptop.
 
@@ -131,7 +131,7 @@ gh run list --workflow release-central.yml --limit 1
 gh run view <run-id> --log-failed
 ```
 
-The dry run is the default of the manual trigger and runs on any branch (GitHub dispatches a workflow only when its file is on `main`). It also runs on every pull request that changes `pom.xml`, `src/main` or the workflow file, so a Javadoc error or a broken release profile shows up in the pull request and not at release time; that check is not required. It generates a throwaway signing key inside the job, so it needs no secret and has no Central credentials: it cannot publish. It exports that key and imports it into a second GnuPG home with the script `.github/scripts/import-signing-key.sh`, the same script the publish run uses, so the import from an environment variable and the signing with a passphrase are rehearsed. It builds with JDK 21 (`-Prelease -DskipTests`, with a `-SNAPSHOT` version written as its release form in the job's checkout, because the Central plugin writes a bundle only for a release version), signs, writes the Central bundle, and then checks the bundle: the jar, sources jar, javadoc jar and pom are all there with checksums and a valid signature, the sources jar and the javadoc jar have content, and the pom has the elements Central requires. It uploads the bundle as the run artifact `central-dry-run-bundle` (7 days).
+The dry run is the default of the manual trigger and runs on any branch (GitHub dispatches a workflow only when its file is on `main`). It also runs on every pull request that changes `java/pom.xml`, `java/src/main` or the workflow file, so a Javadoc error or a broken release profile shows up in the pull request and not at release time; that check is not required. It generates a throwaway signing key inside the job, so it needs no secret and has no Central credentials: it cannot publish. It exports that key and imports it into a second GnuPG home with the script `.github/scripts/import-signing-key.sh`, the same script the publish run uses, so the import from an environment variable and the signing with a passphrase are rehearsed. It builds with JDK 21 (`-Prelease -DskipTests`, with a `-SNAPSHOT` version written as its release form in the job's checkout, because the Central plugin writes a bundle only for a release version), signs, writes the Central bundle, and then checks the bundle: the jar, sources jar, javadoc jar and pom are all there with checksums and a valid signature, the sources jar and the javadoc jar have content, and the pom has the elements Central requires. It uploads the bundle as the run artifact `central-dry-run-bundle` (7 days).
 
 The dry run also checks and tests the scripts of the publish run: `bash -n` and `shellcheck` on every script in `.github/scripts`, and `.github/scripts/test-central-scripts.sh`. That test runs `verify-central-release.sh` and `check-central-absent.sh` against a local server that stands in for `repo1.maven.org` and the key server, throwaway signing keys and a Maven stub, so it needs nothing from the network. Each case spoils one thing (a flipped byte, a missing `.asc`, a wrong checksum, a bad signature, a signature of another key, a key that cannot be fetched, a jar that is not the built jar, a version that never appears) and the script must fail with the message of that thing; the good set must pass. To run it on a laptop: `PYTHON_BIN="$(uv run --no-project python -c 'import sys; print(sys.executable)')" bash .github/scripts/test-central-scripts.sh`.
 
@@ -141,7 +141,7 @@ The dry run covers what changes with the code, such as a Javadoc error. Run it o
 
 ### The publish run
 
-The run starts when a GitHub release is published, or by hand with `-f dry-run=false` on the tag. Creating the release is the deliberate act: nothing else starts a publish. It refuses to run unless the ref is a tag that equals the version in `pom.xml` (a bare version, no `-SNAPSHOT`), the tagged commit is on `main`, the version is not on Maven Central yet, and all four secrets are present. "Not on Central yet" means that `https://repo1.maven.org/maven2/ai/humem/tiervec/<version>/` answers 404, so a re-run cannot push a duplicate. An answer that is neither 404 nor 200 stops the run too, because "cannot tell" must not mean "go on".
+The run starts when a GitHub release is published, or by hand with `-f dry-run=false` on the tag. Creating the release is the deliberate act: nothing else starts a publish. It refuses to run unless the ref is a tag that equals the version in `java/pom.xml` (a bare version, no `-SNAPSHOT`), the tagged commit is on `main`, the version is not on Maven Central yet, and all four secrets are present. "Not on Central yet" means that `https://repo1.maven.org/maven2/ai/humem/tiervec/<version>/` answers 404, so a re-run cannot push a duplicate. An answer that is neither 404 nor 200 stops the run too, because "cannot tell" must not mean "go on".
 
 What the run does, in order:
 

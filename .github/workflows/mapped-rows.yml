@@ -11,8 +11,8 @@ on:
     branches:
       - main
     paths:
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/MappedRows.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/MappedRows.java
       - .github/workflows/mapped-rows.yml
   workflow_dispatch:
 
@@ -44,7 +44,7 @@ jobs:
       - name: Compile the library and the harness
         run: |
           mkdir -p target/bench/classes
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       - name: Build two segments, time them in 5 fresh JVMs each, and count the heap of each reader
         env:

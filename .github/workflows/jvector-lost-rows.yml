@@ -107,7 +107,7 @@ jobs:
           # of whichever job saves first (3 MB once), which sends every full build to Maven Central, which answers with 429.
           cache-dependency-path: |
             .github/workflows/jvector-lost-rows.yml
-      # 10.6.0 is the version of the Lucene arm of the agent-memory benchmark (the pom at the root, profile bench); it has no dependency
+      # 10.6.0 is the version of the Lucene arm of the agent-memory benchmark (java/pom.xml, profile bench); it has no dependency
       - name: Fetch Lucene
         working-directory: research/250-jvector-lost-rows
         run: mvn -B -ntp dependency:copy -Dartifact=org.apache.lucene:lucene-core:10.6.0 -DoutputDirectory=lucene-lib

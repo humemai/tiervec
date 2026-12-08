@@ -34,7 +34,7 @@ import java.util.stream.Stream;
  * Benchmark harness for {@link TieredIndex} (docs/BENCHMARKS.md, issue #12). It is plain Java, no JUnit, and it lives in the package of the
  * library like {@code NativeSmoke}, because it reads the kernel switch ({@code Kernels.VECTOR}), which is package-private. Maven does not
  * compile it: the CI job {@code bench smoke} and the run rules in docs/BENCHMARKS.md compile it with the library sources:
- * {@code javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')}.
+ * {@code javac -d target/bench/classes --add-modules jdk.incubator.vector $(find java/src/main/java java/src/bench/java -name '*.java')}.
  *
  * <p>One run writes one result file (and the same lines to standard output), in tagged lines of {@code key=value} pairs. The file starts with the
  * hardware, the JDK, the JVM flags, the Vector API state, the commit of the repository (from {@code git rev-parse HEAD} at run time) and the seed.
@@ -56,7 +56,7 @@ import java.util.stream.Stream;
  *
  * <p>Two options came with issue #108. {@code --data DIR} replaces the generated vectors, queries and exact answers by a real embedding set that
  * {@code scripts/prep_real_dataset.py} prepared (class {@link RealData}). {@code --engine jvector} builds and searches the same data with JVector
- * (class {@code JVectorArm} in {@code src/bench/jvector}, compiled apart because it needs the JVector jars) at the same {@code M} and
+ * (class {@code JVectorArm} in {@code java/src/bench/jvector}, compiled apart because it needs the JVector jars) at the same {@code M} and
  * {@code efConstruction}, and prints the same BUILD, MEMORY and SEARCH lines (filtered cells only when --shares is given). Neither option changes a run that does not use it.
  *
  * <p>Four options came with issue #118 and the comparison of issue #121. {@code --quant} builds the tier with SQ8 codes ({@code sq8}) or the JVector
@@ -116,7 +116,7 @@ public final class Bench {
         d.put("out", "");                   // result file; empty is standard output only
         // the options below came with the real data set and the JVector arm (issue #108); the PARAMS line leaves them out while they have their defaults
         d.put("data", "");                  // a prepared real data set (a directory, see docs/BENCHMARKS.md); empty is the generated data
-        d.put("engine", "tiervec");         // tiervec, or jvector (the comparison arm, src/bench/jvector)
+        d.put("engine", "tiervec");         // tiervec, or jvector (the comparison arm, java/src/bench/jvector)
         d.put("jvector-alpha", "1.2");      // JVector: pruning alpha (the value of its tutorial; the tier uses 1.0)
         d.put("jvector-overflow", "1.2");   // JVector: neighbor overflow while building (the value of its tutorial)
         // the options below came with the int8 arm and the matched recall (issues #118 and #121); the same rule for the PARAMS line
@@ -574,7 +574,7 @@ public final class Bench {
     // ------------------------------------------------------------------------------------------------ the engine under test, and the real data
 
     /**
-     * An index under test other than the tier. The one implementation is {@code JVectorArm} in {@code src/bench/jvector}, which is compiled
+     * An index under test other than the tier. The one implementation is {@code JVectorArm} in {@code java/src/bench/jvector}, which is compiled
      * apart (it needs the JVector jars) and is reached by reflection, so that the harness compiles and runs without JVector when
      * {@code --engine tiervec} is used.
      */

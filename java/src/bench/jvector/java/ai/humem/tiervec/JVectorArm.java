@@ -40,7 +40,7 @@ import java.util.function.LongPredicate;
  * graph over the same vectors as the tier, with the same {@code efConstruction} and the {@code M} of the run, and answers searches with the beam
  * width {@code ef}, so that {@link Bench} prints the same BUILD, MEMORY, SEARCH and matched-recall lines for both.
  *
- * <p>This file is not part of the library and not compiled by Maven. It lives in {@code src/bench/jvector}, apart from {@code src/bench/java},
+ * <p>This file is not part of the library and not compiled by Maven. It lives in {@code java/src/bench/jvector}, apart from {@code java/src/bench/java},
  * because it needs the JVector jars (profile {@code bench} of the pom). {@link Bench} reaches it by reflection and works without it. JVector is
  * used through its public builder, searcher and writer API, and no JVector code is copied.
  *

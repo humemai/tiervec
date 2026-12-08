@@ -86,6 +86,21 @@ jobs:
         run: |
           cargo test --release --locked
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      # Phase 7 (#418). The Python binding: a wheel with maturin (abi3, one wheel for every Python from 3.11), installed into a fresh environment on the
+      # oldest and the newest supported Python, and the tests of rust/py/tests, which include directories that the Java build wrote.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Python binding
+        run: |
+          set -euo pipefail
+          rm -rf target/wheels
+          uvx --from maturin==1.16.0 maturin build --release --locked -m rust/py/Cargo.toml -o target/wheels
+          wheel="$(ls target/wheels/*.whl)"
+          for python in 3.11 3.14; do
+            uv run --no-project --python "$python" --with "$wheel" --with pytest pytest rust/py/tests -q
+          done
       # Phase 7 (#418). The C interface: the generated header is checked in (the test `header_is_current` ran above), and a C program compiled
       # against it with -Werror links the library and runs every family of functions, the error codes and a filter.
       - name: C interface

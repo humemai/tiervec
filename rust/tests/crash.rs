@@ -50,6 +50,11 @@ fn config() -> Config {
     c.graph.ef_construction = 48;
     c.build_threads = 1;
     c.split_beam = false;
+    // TIERVEC_CRASH_STORAGE=mapped runs every test of this file with `vectorStorage MAPPED` (phase 5b): the segments that a seal or a merge builds
+    // after the first checkpoint are written at build time and named by the next one. CI runs both.
+    if std::env::var("TIERVEC_CRASH_STORAGE").is_ok_and(|v| v == "mapped") {
+        c.vector_storage = tiervec::VectorStorage::Mapped;
+    }
     c
 }
 
@@ -242,6 +247,10 @@ fn a_cut_after_each_step_of_a_checkpoint_that_follows_a_merge_leaves_one_generat
         second_writes(r);
         assert!(r.tier.merge_now().unwrap(), "the merge ran");
         assert_eq!(r.tier.segment_count(), 1);
+        // under TIERVEC_CRASH_STORAGE=mapped the merge result was written at build time and mapped (the tier has had a directory since the
+        // first generation), and the checkpoint that is cut names that file
+        let mapped = std::env::var("TIERVEC_CRASH_STORAGE").is_ok_and(|v| v == "mapped");
+        assert_eq!(r.tier.segments_mapped(), [mapped]);
     });
 }
 

@@ -3,7 +3,7 @@
 # The Worker starts it as `bash ./run_ab.sh` with OUT=<claim> on the laptop `bulk` lane (cores 12-15, pinned by the unit; PLAN.md rule 1):
 #   smoke   chain.sh smoke: the whole chain on small generated cells, 2 counted rounds. Tests the plumbing, reports no figure.
 #   timed   chain.sh timed: build the arms, write the four cells, check the same work, time in rounds, compute the verdicts (PLAN.md rules 2 to 8).
-# The sources are cloned at PILOT_COMMIT into the private work folder, so the arms are built from that commit alone. Result: $OUT/ (run files and
+# The sources are cloned at PILOT_COMMIT into the private work folder, so the arms are built from that commit alone. Result: $OUT/attempt-<UTC time>/ (run files and
 # verdicts of pilot71.py, build.tsv, kit-env.txt). Exit 0 when the chain finished; any other exit stops the job and its files stay.
 # Lock: flock on $PILOT_WORK/.kit.lock, which names "<kit name> <pid>"; a second start of this kit is refused while the first runs.
 set -euo pipefail
@@ -15,7 +15,7 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: reb
 set -a; . ./config.env; set +a
 [ "$OUT" = smoke ] || [ "$OUT" = timed ] || { echo "unknown claim OUT=$OUT (smoke or timed)" >&2; exit 2; }
 KIT="$(basename "$HERE")"
-mkdir -p "$OUT" "$PILOT_WORK"
+mkdir -p "$PILOT_WORK"
 exec 9>>"$PILOT_WORK/.kit.lock"
 if ! flock -n 9; then
   read -r held_name held_pid < "$PILOT_WORK/.kit.lock" || true
@@ -23,6 +23,9 @@ if ! flock -n 9; then
   exit 2
 fi
 : > "$PILOT_WORK/.kit.lock"; echo "$KIT $$" > "$PILOT_WORK/.kit.lock"
+# every attempt writes into its own folder $OUT/attempt-<UTC time> (made under the lock, never reused): a rerun (PLAN.md rule 6) keeps the first attempt
+RES="$HERE/$OUT/attempt-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$HERE/$OUT" && mkdir "$RES"
 [ -x "$GRAALVM_HOME/bin/native-image" ] || { echo "GRAALVM_HOME has no native-image: $GRAALVM_HOME" >&2; exit 2; }
 WORK="$PILOT_WORK/$OUT"
 if [ -e "$WORK" ]; then mv "$WORK" "$WORK.prev-$(date -u +%Y%m%dT%H%M%SZ)"; fi
@@ -36,15 +39,19 @@ git -C "$WORK/src" checkout --quiet --detach "$PILOT_COMMIT"
   echo "started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [ -f "$GRAALVM_TARBALL" ] && echo "graalvm tarball sha256 $(sha256sum "$GRAALVM_TARBALL" | cut -d' ' -f1)"
   [ "$OUT" != timed ] || sha256sum "$SIFT_DIR"/vectors.f32 "$SIFT_DIR"/queries.f32 "$SIFT_DIR"/truth.i32 "$DBPEDIA_DIR"/vectors.f32 "$DBPEDIA_DIR"/queries.f32 "$DBPEDIA_DIR"/truth.i32
-} > "$OUT/kit-env.txt"
+} > "$RES/kit-env.txt"
 CHAIN="$WORK/src/research/71-rust-pilot/harness/chain.sh"
 rc=0
 if [ "$OUT" = smoke ]; then
-  "$CHAIN" smoke "$WORK/w" > "$OUT/run.log" 2>&1 || rc=$?
+  "$CHAIN" smoke "$WORK/w" > "$RES/run.log" 2>&1 || rc=$?
 else
-  "$CHAIN" timed "$WORK/w" "$SIFT_DIR" "$DBPEDIA_DIR" "$HERE/$OUT/run" > "$OUT/run.log" 2>&1 || rc=$?
+  "$CHAIN" timed "$WORK/w" "$SIFT_DIR" "$DBPEDIA_DIR" "$RES/run" > "$RES/run.log" 2>&1 || rc=$?
 fi
-[ -d "$WORK/w/build" ] && cp "$WORK/w/build/build.tsv" "$OUT/" 2>/dev/null || true
+cp "$WORK/w/build/build.tsv" "$RES/" 2>/dev/null || true
+if [ "$OUT" = smoke ] && [ -d "$WORK/w/run" ] && ! cp -r "$WORK/w/run" "$RES/run"; then
+  echo "could not copy the smoke run files to $RES: the work folder $WORK stays" >&2
+  [ "$rc" -ne 0 ] || rc=4
+fi
 if [ "$rc" -eq 0 ]; then rm -rf "$WORK"; else echo "failed rc=$rc: the work folder $WORK stays" >&2; fi
 echo "claim $OUT finished rc=$rc"
 exit "$rc"

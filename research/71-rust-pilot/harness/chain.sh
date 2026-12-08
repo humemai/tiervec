@@ -3,7 +3,7 @@
 # time, and compute the verdicts.
 #
 #   chain.sh smoke WORK                          small generated cells, 2 counted rounds: tests the chain, reports no figure (CI runs this)
-#   chain.sh timed WORK SIFT_DIR DBPEDIA_DIR OUT  the four cells of the plan, with its rules; only on a quiet benchmark host, pinned
+#   chain.sh timed WORK SIFT_DIR DBPEDIA_DIR OUT  the four cells of the plan, with its rules; only on the laptop bulk lane, pinned (PLAN.md rule 1)
 #
 # SIFT_DIR and DBPEDIA_DIR hold the files of scripts/prep_ann_hdf5.py and scripts/prep_real_dataset.py (docs/BENCHMARKS.md). Both modes need
 # TEMURIN_HOME and GRAALVM_HOME (see build.sh) and uv on the path. Cells and the build go to WORK, the run files to WORK/run (smoke) or OUT.

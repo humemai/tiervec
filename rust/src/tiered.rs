@@ -20,17 +20,18 @@ use std::path::Path;
 use crate::build::GraphBuilder;
 use crate::config::{Config, Quant, VectorStorage};
 use crate::error::Error;
-use crate::fs::StdFs;
+use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
 use crate::index::{self, Generation, Part};
 use crate::kernel::{Kernel, SumOrder};
 use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
+use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicBool, Cell, Mutex, Ordering, lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
-use crate::writer::segment_of;
+use crate::writer::{built_image, segment_of};
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +108,8 @@ mod persist;
 /// a row of a tail that a seal reads: id, version, vector in stored form
 type Row = (i64, u64, Vec<f32>);
 type Rows = Vec<Row>;
+/// a segment that a build made, and the file that it wrote for it (a tier with a directory and mapped vectors)
+type Built = (Segment, Option<crate::pending::PendingFile>);
 
 /// what the write lock guards
 struct Writer {
@@ -247,7 +250,8 @@ impl TieredIndex {
             });
         }
         let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
-        let Generation { manifest: m, parts } = index::read_generation(dir, order)?;
+        let Generation { manifest: m, parts } =
+            index::read_generation(dir, order, cfg.vector_storage == VectorStorage::Mapped)?;
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction
@@ -388,6 +392,15 @@ impl TieredIndex {
 
     pub fn segment_count(&self) -> usize {
         self.view.load().segs.len()
+    }
+
+    /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
+    pub fn segments_mapped(&self) -> Vec<bool> {
+        lock(&self.write)
+            .segs
+            .iter()
+            .map(|p| p.segment.is_mapped())
+            .collect()
     }
 
     /// the live rows of the tail (`pendingTail` of Java)
@@ -550,12 +563,12 @@ impl TieredIndex {
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
     /// applied to them, and the frozen tail is dropped.
-    fn publish_sealed(&self, parts: Vec<Segment>) -> Result<(), Error> {
+    fn publish_sealed(&self, parts: Vec<Built>) -> Result<(), Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
         let mut segs: Vec<Arc<SealedPart>> = w.segs.iter().cloned().collect();
-        for segment in parts {
-            let part = SealedPart::fresh(segment);
+        for (segment, file) in parts {
+            let part = SealedPart::fresh(segment, file);
             for &(id, ver) in &w.late {
                 part.hide_id(id, ver); // the rows that were hidden while the build ran
             }
@@ -579,13 +592,13 @@ impl TieredIndex {
     }
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
-    fn build_segments(&self, rows: &[Row], cfg: &Config) -> Result<Vec<Segment>, Error> {
-        if cfg.vector_storage == VectorStorage::Mapped {
-            return Err(Error::Unsupported(
-                "vectorStorage MAPPED is not built yet (docs/RUST-PARITY.md, row `mapped-vectors`)"
-                    .into(),
-            ));
-        }
+    fn build_segments(&self, rows: &[Row], cfg: &Config) -> Result<Vec<Built>, Error> {
+        // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
+        // without a directory keeps the segment on the heap (nothing can be mapped without a file)
+        let spill = match cfg.vector_storage {
+            VectorStorage::Mapped => lock(&self.write).persist.as_ref().map(|p| p.spill()),
+            _ => None,
+        };
         let cap = self.row_cap(cfg);
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
@@ -594,14 +607,26 @@ impl TieredIndex {
                 builder.add(*id, v)?;
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
-            out.push(segment_of(
-                builder.finish(),
-                self.dim,
-                self.metric,
-                cfg.graph,
-                &vers,
-                self.order,
-            )?);
+            let built = builder.finish();
+            let Some((dir, floor)) = &spill else {
+                let segment =
+                    segment_of(built, self.dim, self.metric, cfg.graph, &vers, self.order)?;
+                out.push((segment, None));
+                continue;
+            };
+            let bytes = built_image(built, self.dim, self.metric, cfg.graph, &vers);
+            let id = pending::reserve(dir, *floor)?;
+            let path = dir.join(manifest::segment_name(id));
+            // the guard first: a file that fails below is removed and its id let go
+            let file = PendingFile::new(dir, path.clone(), id);
+            let io = |source| Error::Io {
+                path: path.clone(),
+                source,
+            };
+            StdFs.write_file(&path, &bytes, true).map_err(io)?;
+            StdFs.sync_file(&path).map_err(io)?;
+            let segment = Segment::load_mapped(&path, self.order)?;
+            out.push((segment, Some(file)));
         }
         Ok(out)
     }
@@ -869,7 +894,7 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t.build_segments(&rows, &cfg).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
-        assert_eq!(parts[0].info().n, 10);
+        assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();
         assert_eq!((t.segment_count(), t.pending_tail()), (1, 2));
         let all = [0, 1, 2, 4, 5, 6, 7, 8, 9, 20];

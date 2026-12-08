@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{self, Part, Source};
 use crate::kernel::Kernel;
+use crate::pending::PendingFile;
 use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use crate::tail::{Scan, TailRef};
@@ -35,6 +36,9 @@ pub(crate) struct SealedPart {
     /// the id of the segment file that holds it in the directory of the tier, or -1 while it has no file there (`Segment.fileId` of Java);
     /// written under the work lock
     file_id: AtomicI64,
+    /// the file that this tier wrote when it built the segment and that no manifest names yet; after `segment`, so the mapping is gone when
+    /// the file is removed
+    pending: Option<PendingFile>,
 }
 
 impl SealedPart {
@@ -57,19 +61,34 @@ impl SealedPart {
             first_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { u64::MAX }),
             last_hidden: AtomicU64::new(if dead > 0 { RESTORED } else { 0 }),
             file_id: AtomicI64::new(file_id),
+            pending: None,
         }
     }
 
     /// a segment that a seal made: no row is hidden
-    pub(crate) fn fresh(segment: Segment) -> SealedPart {
+    pub(crate) fn fresh(segment: Segment, pending: Option<PendingFile>) -> SealedPart {
         let n = segment.info().n;
+        let file_id = pending.as_ref().map_or(-1, PendingFile::id);
         SealedPart {
             segment,
             marks: (0..n).map(|_| AtomicU64::new(0)).collect(),
             dead: AtomicUsize::new(0),
             first_hidden: AtomicU64::new(u64::MAX),
             last_hidden: AtomicU64::new(0),
-            file_id: AtomicI64::new(-1),
+            file_id: AtomicI64::new(file_id),
+            pending,
+        }
+    }
+
+    /// whether the segment has a file in `dir` that no manifest names yet (a segment that a tier with mapped vectors built there)
+    pub(crate) fn pending_in(&self, dir: &std::path::Path) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.waits_in(dir))
+    }
+
+    /// a manifest names the file of this segment now (after a publish)
+    pub(crate) fn name_pending(&self) {
+        if let Some(p) = &self.pending {
+            p.named();
         }
     }
 

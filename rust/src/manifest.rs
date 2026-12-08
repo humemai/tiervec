@@ -462,6 +462,32 @@ pub(crate) fn has_failed(dir: &Path) -> bool {
 // ---- bytes ----
 
 impl Manifest {
+    /// a generation that names no segment (tests of the cleanup)
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Manifest {
+        Manifest {
+            major: 2,
+            generation: 1,
+            epoch: NONE,
+            hwm: NONE,
+            version_counter: 0,
+            next_seg: 1,
+            dim: 3,
+            metric: Metric::L2,
+            graph_m: 16,
+            ef_construction: 100,
+            sq8: false,
+            tomb_generation: 0,
+            tomb_length: 0,
+            tomb_crc: 0,
+            tail_rows: 0,
+            tail_length: 0,
+            tail_crc: 0,
+            entries: Vec::new(),
+            raw: Vec::new(),
+        }
+    }
+
     /// The bytes of this manifest as this version writes them: major 2, minor 0 (`Manifest.encode`).
     pub(crate) fn encode(&self) -> Vec<u8> {
         let body = FIXED_BODY_2 + ENTRY_BYTES * self.entries.len();
@@ -751,6 +777,12 @@ pub(crate) fn gc(
         {
             continue;
         }
+        // a segment file that this process wrote and that waits for a checkpoint to name it (`PendingSegments`)
+        if let Some(Some(id)) = segment_file(name)
+            && crate::pending::holds(&crate::pending::key(dir), id)
+        {
+            continue;
+        }
         let path = entry.path();
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             continue;
@@ -758,8 +790,12 @@ pub(crate) fn gc(
         if deleted == 0 && !published {
             flush_dir(fs, dir)?;
         }
-        if fs.remove(&path).map_err(Error::io(&path))? {
-            deleted += 1;
+        match fs.remove(&path) {
+            Ok(true) => deleted += 1,
+            Ok(false) => {}
+            // Windows refuses to delete a file that is mapped, as Java's gc finds; the file stays for a later checkpoint or open
+            Err(_) if cfg!(windows) && segment_file(name).is_some() => {}
+            Err(e) => return Err(Error::io(&path)(e)),
         }
     }
     Ok(deleted)

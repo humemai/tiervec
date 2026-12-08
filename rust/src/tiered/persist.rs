@@ -32,6 +32,11 @@ pub(super) struct Persist {
 }
 
 impl Persist {
+    /// the directory of the tier and the first segment id that no manifest of it names (`spillDir` of Java)
+    pub(super) fn spill(&self) -> (PathBuf, i64) {
+        (self.dir.clone(), self.manifest.next_seg)
+    }
+
     pub(super) fn opened(lock: DirectoryLock, manifest: Manifest) -> Persist {
         Persist {
             dir: lock.dir().to_path_buf(),
@@ -191,6 +196,7 @@ impl TieredIndex {
         if let Some(ids) = written {
             for (part, id) in w.segs.iter().zip(ids) {
                 part.set_file_id(id);
+                part.name_pending(); // a manifest names the file now (a no-op for a segment that has none)
             }
         }
         w.persist = Some(Persist {
@@ -261,6 +267,18 @@ fn publish_generation(
         });
         let entry = match reuse {
             Some(e) => e,
+            None if part.pending_in(dir) => {
+                // written when the segment was built, flushed and checked then (`PendingSegments`)
+                let info = part.segment.info();
+                Entry {
+                    segment_id: part.file_id(),
+                    n: info.n as u64,
+                    file_length: info.file_length,
+                    header_crc: info.header_crc,
+                    ver_min: info.ver_min,
+                    ver_max: info.ver_max,
+                }
+            }
             None => {
                 let id = next_seg;
                 let path = dir.join(manifest::segment_name(id));

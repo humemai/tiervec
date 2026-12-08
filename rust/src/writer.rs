@@ -209,8 +209,20 @@ pub(crate) fn segment_of(
     vers: &[i64],
     order: SumOrder,
 ) -> Result<Segment, Error> {
+    let bytes = built_image(built, dim, metric, params, vers);
+    Segment::from_image(bytes, Path::new("<built segment>"), order)
+}
+
+/// the bytes of the file of a segment that a build made
+pub(crate) fn built_image(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+) -> Vec<u8> {
     let by_id = rows_by_id(&built.ids);
-    let bytes = image(&Parts {
+    image(&Parts {
         dim,
         metric,
         params,
@@ -227,8 +239,7 @@ pub(crate) fn segment_of(
         sq8: built.sq8.as_ref(),
         entry_row: built.entry_row,
         max_level: built.max_level,
-    });
-    Segment::from_image(bytes, Path::new("<built segment>"), order)
+    })
 }
 
 impl Segment {
@@ -250,7 +261,7 @@ impl Segment {
             ids: &self.ids,
             vers: self.versions.as_deref(),
             by_id: &self.by_id,
-            vectors: &self.vectors,
+            vectors: self.vectors.as_slice(),
             level: &self.level,
             off0: &self.off0,
             edges0: &self.edges0,

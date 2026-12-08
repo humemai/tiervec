@@ -1,6 +1,6 @@
-# tiervec in Rust (pilot)
+# tiervec in Rust
 
-A second implementation of the part of tiervec that is least likely to change: reading sealed segments and searching them ([issue #71](https://github.com/humemai/tiervec/issues/71)). Java writes the files, and this crate reads them. It is not published, its API can change at any time, and it has no dependency outside the Rust standard library.
+A second implementation of tiervec. The goal, decided on 2026-12-08, is full parity with the Java build, so that a Rust database can use every capability the way ArcadeDB uses the Java build; the segment format stays the contract between the two ([issue #71](https://github.com/humemai/tiervec/issues/71)). Today the crate reads sealed segments and searches them: Java writes the files, and this crate reads them. It is not published, its API can change at any time, and it has no dependency outside the Rust standard library.
 
 ```rust
 use tiervec::{Scratch, SealedIndex, SearchParams};
@@ -21,9 +21,9 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 | Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan (ranked on the codes, best 100 rescored, when the graph has them), SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
 | Search over several segments: hidden rows, newest segment first, one shared fp32 rescoring list of `ef` rows for segments with SQ8 codes, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
 
-## What it leaves out
+## What it leaves out (so far)
 
-- **Writes, builds, merges, deletes, and `checkpoint`.** They wait until the design has settled.
+- **Writes, builds, merges, deletes, and `checkpoint`.** Not ported yet. They come next, after a design for the write path.
 - **The tail.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
 - **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` does not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
 - Mapped vectors (everything is read into memory), `splitBeam`, `SearchContext`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface.

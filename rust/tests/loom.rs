@@ -225,6 +225,59 @@ fn a_seal_is_invisible_to_a_reader_in_every_interleaving() {
     });
 }
 
+/// A checkpoint beside a writer and a seal: the directory holds one of the states that the writes make (it is taken under the write lock, so
+/// a batch is in it whole or not at all), in every interleaving, and a reopen of it gives that state with the version that goes with it.
+#[test]
+fn a_checkpoint_is_a_state_of_the_tier_in_every_interleaving() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    model(2, || {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "loom-checkpoint-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = Arc::new(tier(1));
+        for id in 1..=3i64 {
+            t.add(id, &[id as f32]).unwrap();
+        }
+        let c = {
+            let (t, dir) = (Arc::clone(&t), dir.clone());
+            thread::spawn(move || t.checkpoint(&dir).unwrap())
+        };
+        let w = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                assert!(t.delete(2).unwrap());
+                t.add(7, &[7.0]).unwrap();
+            })
+        };
+        let s = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                t.seal_now().unwrap();
+            })
+        };
+        c.join().unwrap();
+        w.join().unwrap();
+        s.join().unwrap();
+        t.close();
+        let again = TieredIndex::open_with(&dir, Config::defaults(), SumOrder::Scalar).unwrap();
+        let v = again.view().unwrap();
+        let want: &[i64] = match v.version() {
+            3 => &[1, 2, 3],
+            4 => &[1, 3],
+            5 => &[1, 3, 7],
+            other => panic!("version {other}"),
+        };
+        assert_eq!(ids(&v, 1), want);
+        assert_eq!(v.len(), want.len());
+        drop(v);
+        again.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    });
+}
+
 /// splitmix64, as in `Conformance.mix` of the Java build (the same function is in tests/conformance.rs)
 fn conformance_vec(seed: i64, id: i64, dim: usize) -> Vec<f32> {
     fn mix(z: u64) -> u64 {

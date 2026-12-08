@@ -74,6 +74,8 @@ The files are the ones Java writes ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#publis
 - Open is the existing `SealedIndex::open` with tail support: newest valid generation, fall back to an older one on a checksum failure, delete files the manifest does not name, reconcile with a record source as in [ID-EPOCH-AND-REPLAY.md](ID-EPOCH-AND-REPLAY.md).
 - The directory lock is the existing `DirectoryLock`, taken inside `open` and held until close. It already excludes Java and Rust holders both ways (`tests/lock_interop.rs`).
 
+**As built in phase 4 ([#434](https://github.com/humemai/tiervec/issues/434)).** The plan above held, with these differences. `Fs` has a `Step` hook that names each step of a publish, so a test fails the call at any step. The power-cut test records the events (data writes, renames, removes, `sync_dir`) and, for each cut point, builds the names that were durable at the last `sync_dir` plus every subset of the name events after it (unsynced data is kept as none, half or all); the slow tier takes all subsets, the PR tier a limited number of them. The lock of a directory is held by the `TieredIndex`, and a second `open` of the same directory in one process is refused, where Java lets one process hold it twice (its fcntl lock is per process). There is no `PendingSegments` yet: a checkpoint of a tier with a mapped segment is phase 5. The cross test compares scores as exact bits for the scalar twins and, for the lane modes, with a relative tolerance of 1e-6 and ids as a set: the score that Java returns in its last bits depends on whether the JIT has compiled the kernel (cold code sums in a different order), so exact bits are only checkable where the order cannot change.
+
 ## Test plan
 
 | Layer | Tool | What it checks |

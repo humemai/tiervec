@@ -69,6 +69,10 @@ enum Op {
         k: usize,
         modulus: i64,
     },
+    /// `checkpoint` into a folder of the run: no answer, no version changes, and a second one right after writes no generation
+    Checkpoint,
+    /// `checkpoint`, close, and `open` the folder: the same live rows, the same version, the same answers
+    Reopen,
     Close,
 }
 
@@ -80,6 +84,8 @@ fn ops(hi: i64) -> impl Strategy<Value = Vec<Op>> {
             .prop_map(|(adds, deletes)| Op::Apply { adds, deletes }),
         2 => Just(Op::Snapshot),
         2 => Just(Op::Seal),
+        2 => Just(Op::Checkpoint),
+        1 => Just(Op::Reopen),
         4 => (0..1000u64, 1..9usize, 0..4i64).prop_map(|(query, k, modulus)| Op::Search { query, k, modulus }),
         1 => Just(Op::Close),
     ];
@@ -228,9 +234,30 @@ fn run(base: &Base, ops: &[Op]) -> Result<(), String> {
     let order = SumOrder::Scalar;
     let mut cfg = Config::defaults();
     cfg.split_beam = false;
-    let tier = match &base.dir {
-        Some(dir) => TieredIndex::open_with(dir, cfg, order).map_err(|e| format!("open: {e}"))?,
-        None => TieredIndex::create_with(base.dim, base.metric, cfg, order)
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // the folder of the checkpoints of this run (never the folder of the base: a checkpoint changes its folder, and the next run needs it as it is)
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "model-run-{}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = run_in(base, ops, &scratch, order, cfg);
+    let _ = fs::remove_dir_all(&scratch);
+    result
+}
+
+fn run_in(
+    base: &Base,
+    ops: &[Op],
+    scratch: &Path,
+    order: SumOrder,
+    cfg: Config,
+) -> Result<(), String> {
+    let mut tier = match &base.dir {
+        Some(dir) => {
+            TieredIndex::open_with(dir, cfg.clone(), order).map_err(|e| format!("open: {e}"))?
+        }
+        None => TieredIndex::create_with(base.dim, base.metric, cfg.clone(), order)
             .map_err(|e| format!("create: {e}"))?,
     };
     let mut model = base.rows.clone();
@@ -302,6 +329,26 @@ fn run(base: &Base, ops: &[Op]) -> Result<(), String> {
                     return Err(at(
                         "a seal changed the version or left rows in the tail".into()
                     ));
+                }
+            }
+            Op::Checkpoint | Op::Reopen => {
+                let before = tier.version();
+                tier.checkpoint(scratch).map_err(|e| at(e.to_string()))?;
+                let generation = tier.persisted_generation();
+                tier.checkpoint(scratch).map_err(|e| at(e.to_string()))?;
+                if tier.version() != before || tier.persisted_generation() != generation {
+                    return Err(at(
+                        "a checkpoint changed the version, or a second one wrote a generation"
+                            .into(),
+                    ));
+                }
+                if matches!(op, Op::Reopen) {
+                    tier.close();
+                    tier = TieredIndex::open_with(scratch, cfg.clone(), order)
+                        .map_err(|e| at(format!("reopen: {e}")))?;
+                    if tier.persisted_generation() != generation {
+                        return Err(at("the reopened tier is at another generation".into()));
+                    }
                 }
             }
             Op::Snapshot => {

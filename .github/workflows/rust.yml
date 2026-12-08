@@ -90,7 +90,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads
         env:
@@ -141,6 +141,30 @@ jobs:
           run default yes
           run scalar no -Dai.humem.tiervec.scalar=true
           if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
+      # Issue #434. Whole directories, both ways: Rust checkpoints one (segments, hidden rows, a tail) and Java opens, searches, writes and checkpoints;
+      # Java writes one and Rust does the same; each step checks ids and score bits in the summation order of the JVM that ran. A root is used once.
+      - name: Rust and Java directories
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          run() {
+            mode="$1"
+            shift
+            root="$PWD/target/rust-dir/$mode"
+            rm -rf "$root"
+            echo "== JVM: $mode"
+            step() { (cd rust && TIERVEC_DIR_INTEROP="$root" cargo test --release --locked --test dir_interop -- --ignored --nocapture "$1"); }
+            jv() { java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustDirInterop "$root" $JARG; }
+            step 1_rust_writes
+            JARG= jv "${@}"
+            step 2_rust_reads_and_goes_on
+            JARG=final jv "${@}"
+            step 3_java_read_the_second_generation
+          }
+          run default
+          run scalar -Dai.humem.tiervec.scalar=true
+          if [ "$ARCH" = x86-64 ]; then run 4-lanes -XX:MaxVectorSize=16; fi
 
   # Issue #254. Java takes the lock of a directory with FileChannel.tryLock (fcntl F_SETLK on Linux and macOS, LockFileEx on Windows); the lock of
   # std::fs::File::try_lock is flock on Unix, and the two do not see each other. DirectoryLock (rust/src/lock.rs) takes the call of Java, and the
@@ -223,6 +247,28 @@ jobs:
       - name: ${{ matrix.tool }} tests
         working-directory: rust
         run: cargo test --release --locked --test ${{ matrix.tool }}
+
+  # Issue #434. The slow tier of the crash tests: many kills of a process that publishes, and every order of the unflushed name changes of the power-cut
+  # model. Off the pull-request list: it runs on a push to main that touches the crate, and by hand.
+  crash-slow:
+    name: crash tests, slow tier
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: Slow crash tests
+        working-directory: rust
+        env:
+          TIERVEC_KILL_ROUNDS: "60"
+        run: cargo test --release --locked --test crash -- --ignored kill_loop a_power_cut_in_every_order_of_the_names
 
   # Issue #426. Miri runs the tests of the safe core with the checks of undefined behavior and of data races on, including one test with real
   # threads. The kernels (SIMD) and the tests that read files are left out: Miri cannot run intrinsics of the CPU, and the files are read by the

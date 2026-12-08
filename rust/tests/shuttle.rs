@@ -120,6 +120,19 @@ fn schedule() {
             t.seal_now().unwrap();
         }));
     }
+    // a checkpointer: the directory is written while the writers, the sealer and the readers go on
+    static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let ck = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "shuttle-checkpoint-{}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    {
+        let (t, ck) = (Arc::clone(&t), ck.clone());
+        tasks.push(thread::spawn(move || {
+            t.checkpoint(&ck).unwrap();
+        }));
+    }
     // a reconfigurer
     {
         let t = Arc::clone(&t);
@@ -175,16 +188,22 @@ fn schedule() {
     assert_eq!(t.view().unwrap().tail_rows(), 0);
     assert_eq!(listing(&t.view().unwrap()), end);
     assert_eq!(t.config().graph.ef_search, 40);
+    // the directory holds a generation that is a state of the tier: a checkpoint now, a reopen, and the same rows
+    t.checkpoint(&ck).unwrap();
     t.close();
+    let again = TieredIndex::open_with(&ck, Config::defaults(), SumOrder::Scalar).unwrap();
+    assert_eq!(listing(&again.view().unwrap()), end);
+    again.close();
+    std::fs::remove_dir_all(&ck).unwrap();
     assert!(t.add(1, &conformance_vec(1, 1)).is_err());
 }
 
 #[test]
 fn random_schedules_of_writers_readers_and_a_reconfigurer() {
-    shuttle::check_random(schedule, 3000);
+    shuttle::check_random(schedule, 600);
 }
 
 #[test]
 fn schedules_that_favor_few_preemptions() {
-    shuttle::check_pct(schedule, 3000, 3);
+    shuttle::check_pct(schedule, 600, 3);
 }

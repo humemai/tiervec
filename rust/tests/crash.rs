@@ -793,7 +793,7 @@ fn child_loops() {
     } else {
         TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap()
     };
-    for r in first.. {
+    for r in first..i64::MAX {
         round(&t, r, &mut BTreeSet::new());
         t.checkpoint(&dir).unwrap();
         println!("durable {r}");
@@ -970,6 +970,8 @@ fn holder(dir: &Path) -> std::process::Child {
             return child;
         }
     }
+    let _ = child.kill();
+    let _ = child.wait();
     panic!("the child did not take the directory");
 }
 

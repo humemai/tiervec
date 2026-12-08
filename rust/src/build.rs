@@ -777,6 +777,16 @@ impl GraphBuilder {
             self.entry = best;
         }
         self.removed = true;
+        // the edges of the deleted rows no longer count on the rows they lead to, so that `force_into` of the orphan repair does not trust a row
+        // whose only live link it is about to cut (#465; Java does this where it marks the rows removed)
+        for o in 0..hi {
+            if self.dead[o] {
+                for i in 0..self.links[o][0].len() {
+                    let v = self.links[o][0][i];
+                    self.indeg[v as usize] -= 1;
+                }
+            }
+        }
         self.repair_orphans();
     }
 
@@ -947,6 +957,125 @@ impl GraphBuilder {
             sq8,
             entry_row,
             max_level,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! #465: the in-degree of a row that a deleted row links to must not count that edge when `consolidate` repairs the orphans.
+    use super::*;
+    use crate::kernel::SumOrder;
+    use crate::writer::segment_of;
+
+    const DIM: usize = 8;
+
+    fn vec_of(serial: u64) -> Vec<f32> {
+        let mut z = serial.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x55;
+        (0..DIM)
+            .map(|_| {
+                z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut x = z;
+                x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                x ^= x >> 31;
+                ((x >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+            })
+            .collect()
+    }
+
+    /// the rows that a walk over the layer 0 lists reaches from the entry row
+    fn reached(b: &Built) -> usize {
+        let n = b.ids.len();
+        let mut seen = vec![false; n];
+        let mut queue = vec![b.entry_row];
+        seen[b.entry_row] = true;
+        let mut head = 0;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            for &v in &b.edges0[b.off0[u] as usize..b.off0[u + 1] as usize] {
+                if !seen[v as usize] {
+                    seen[v as usize] = true;
+                    queue.push(v as usize);
+                }
+            }
+        }
+        seen.iter().filter(|s| **s).count()
+    }
+
+    #[test]
+    fn every_live_row_is_reachable_after_deletes_and_inserts_over_many_seeds() {
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let mut unreached = 0;
+        for seed in 0..40u64 {
+            let mut p = GraphParams::defaults();
+            p.m = 4;
+            p.ef_construction = 24;
+            p.seed = seed as i64;
+            let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
+            let n = 300usize;
+            for id in 0..n {
+                b.add(id as i64, &vec_of(seed * 10_000 + id as u64))
+                    .unwrap();
+            }
+            let built = b.finish();
+            let vers = vec![0i64; n];
+            let seg = segment_of(built, DIM, Metric::L2, p, &vers, SumOrder::Scalar).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            // delete about 40 percent of the rows, a different set per seed
+            let mut z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            for id in 0..n {
+                z ^= z << 13;
+                z ^= z >> 7;
+                z ^= z << 17;
+                if z % 10 < 4 {
+                    assert!(g.delete(id as i64));
+                }
+            }
+            for id in n..n + 20 {
+                g.add(id as i64, &vec_of(seed * 10_000 + id as u64))
+                    .unwrap();
+            }
+            let out = g.finish();
+            unreached += out.ids.len() - reached(&out);
+        }
+        assert_eq!(unreached, 0, "rows that no walk from the entry row reaches");
+    }
+
+    #[test]
+    fn the_in_degree_of_a_live_row_counts_only_the_edges_of_live_rows_after_consolidate() {
+        let kernel = Kernel::of(SumOrder::Scalar);
+        for seed in 0..10u64 {
+            let mut p = GraphParams::defaults();
+            p.m = 4;
+            p.ef_construction = 24;
+            p.seed = seed as i64;
+            let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
+            let n = 300usize;
+            for id in 0..n {
+                b.add(id as i64, &vec_of(seed * 10_000 + id as u64))
+                    .unwrap();
+            }
+            let built = b.finish();
+            let seg =
+                segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            for id in (0..n).filter(|id| id % 3 == 0) {
+                assert!(g.delete(id as i64));
+            }
+            g.consolidate();
+            let mut count = vec![0i32; n];
+            for o in 0..n {
+                if !g.dead[o] {
+                    for &v in g.list(o as u32, 0) {
+                        count[v as usize] += 1;
+                    }
+                }
+            }
+            for o in (0..n).filter(|o| !g.dead[*o]) {
+                assert_eq!(g.indeg[o], count[o], "seed {seed}, row {o}");
+            }
         }
     }
 }

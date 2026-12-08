@@ -7,7 +7,7 @@
 # The cold opens of gate 6 drop the file cache of the gate's directory with posix_fadvise(DONTNEED) (dropcache.py), because the mini has no passwordless sudo
 # for `echo 3 > /proc/sys/vm/drop_caches`: it empties the pages of the gate's own files only. Data are generated (data=generated on every result line).
 # Result: result.txt, gates.tsv and run.log in $OUT/. Exit 0 when every gate was measured (a missed bar is a result).
-# Lock: $GATE_WORK/.kit.lock holds "<kit name> <pid>"; a live pid refuses a second start of this kit (kits need private work folders, never a shared one).
+# Lock: flock on $GATE_WORK/.kit.lock, which names "<kit name> <pid>"; a second start of this kit is refused while the first runs (kits need private work folders, never a shared one).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
@@ -19,16 +19,14 @@ JAVA="$GATE_JDK/bin/java"; JAVAC="$GATE_JDK/bin/javac"
 KIT="$(basename "$HERE")"
 mkdir -p "$OUT" "$GATE_WORK"
 LOCK="$GATE_WORK/.kit.lock"
-if [ -e "$LOCK" ]; then
+# flock on a descriptor that stays open for the whole run: the kernel drops it when the process ends, so there is no stale lock to clear and no race
+exec 9>>"$LOCK"
+if ! flock -n 9; then
   read -r held_name held_pid < "$LOCK" || true
-  if [ -n "${held_pid:-}" ] && kill -0 "$held_pid" 2>/dev/null; then
-    echo "the lock $LOCK is held by $held_name (pid $held_pid): not starting a second claim of this kit" >&2
-    exit 2
-  fi
-  rm -f "$LOCK"
+  echo "the lock $LOCK is held by ${held_name:-?} (pid ${held_pid:-?}): not starting a second claim of this kit" >&2
+  exit 2
 fi
-( set -o noclobber; echo "$KIT $$" > "$LOCK" ) 2>/dev/null || { echo "could not take $LOCK" >&2; exit 2; }
-trap 'rm -f "$LOCK"' EXIT
+: > "$LOCK"; echo "$KIT $$" > "$LOCK"
 case "$OUT" in
   build)
     rm -rf classes; mkdir classes

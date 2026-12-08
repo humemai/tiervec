@@ -19,4 +19,4 @@ As in [`research/README.md`](../README.md#edits), I replaced the home directory 
 
 ## Kit 20261209: all eleven gates at 10,000 collections
 
-[`kits/20261209/`](kits/20261209) is the kit of the first run of gates 8 (one hour of mixed load) and 11 (SIGKILLs across collections) and of the 10,000-collection scale (`s100-768`, `s100-1536`). Its `src/` is `git archive` of `3d7878c3` ([#473](https://github.com/humemai/tiervec/pull/473)) and is not copied here. `run_ab.sh` takes the lock `$GATE_WORK/.kit.lock` and uses a work folder of its own, so no other kit can share it. The claims run on the mini's whole-host lane after the gate jobs of #321.
+[`kits/20261209/`](kits/20261209) is the kit of the first run of gates 8 (one hour of mixed load) and 11 (SIGKILLs across collections) and of the 10,000-collection scale (`s100-768`, `s100-1536`). Its `src/` is `git archive` of `3d7878c3` ([#473](https://github.com/humemai/tiervec/pull/473)) and is not copied here. `run_ab.sh` takes a `flock` on `$GATE_WORK/.kit.lock` and uses a work folder of its own, so no other kit can share it. The claims run on the mini's whole-host lane after the gate jobs of #321.

@@ -9,7 +9,9 @@ convention of the published files wikipedia-1M and wikipedia-10M, smaller is bet
 layout of vectors.py: uint32 queries, uint32 k, then queries x k uint32 ids best first, then queries x k float32 scores. The stdout line `risk` gives
 the smallest gap, over all queries, between the float64 score of the k-th answer and that of the best candidate that was left out; a candidate cut
 off by float32 rounding could only change the answer if that gap were below about 1e-4, so the tool exits 1 when it is smaller than 1e-3 (a larger
-`--margin` then fixes it). `--check TRUTH` compares the result with a published file and prints how many queries have the same id set and the same order.
+`--margin` then fixes it). Cutoff ties are exact: all candidates below the cutoff score are kept, and of those that tie with it the lowest ids. `--check TRUTH`
+compares the result with a published file, prints how many queries have the same id set and the same order, and exits 3 unless every query has the same
+id set (the order may differ in near ties) and the scores differ by at most 1e-3.
 Standard library and NumPy.
 """
 import argparse
@@ -23,9 +25,21 @@ sys.path.insert(0, str(Path(__file__).parent))
 import vectors  # noqa: E402
 
 
+def select(scores, ids, keep):
+    """the `keep` best entries by (score, id): every entry below the cutoff score, then the lowest ids among those that tie with it"""
+    if len(scores) <= keep:
+        return scores, ids
+    cutoff = np.partition(scores, keep - 1)[keep - 1]
+    inside = np.nonzero(scores <= cutoff)[0]
+    order = np.lexsort((ids[inside], scores[inside]))[:keep]
+    return scores[inside[order]], ids[inside[order]]
+
+
 def derive(base, queries, rows, k, metric, margin, block=50_000, qblock=500):
     nq, dim = queries.shape
-    keep = k + margin
+    if not 1 <= k <= rows:
+        raise ValueError(f"k={k} needs 1 <= k <= rows ({rows})")
+    keep = min(k + margin, rows)  # every one of the `keep` slots is then filled by a real row once all rows are seen
     cand_scores = np.full((nq, keep), np.inf, dtype=np.float32)
     cand_ids = np.zeros((nq, keep), dtype=np.int64)
     qnorm = (queries.astype(np.float64) ** 2).sum(axis=1).astype(np.float32)
@@ -39,9 +53,8 @@ def derive(base, queries, rows, k, metric, margin, block=50_000, qblock=500):
             sc = -sc if metric == "ip" else (cnorm[None, :] - 2 * sc + qnorm[q0:q0 + qblock, None])
             merged_s = np.concatenate([cand_scores[q0:q0 + qblock], sc], axis=1)
             merged_i = np.concatenate([cand_ids[q0:q0 + qblock], np.broadcast_to(ids, sc.shape)], axis=1)
-            top = np.argpartition(merged_s, keep - 1, axis=1)[:, :keep]
-            cand_scores[q0:q0 + qblock] = np.take_along_axis(merged_s, top, axis=1)
-            cand_ids[q0:q0 + qblock] = np.take_along_axis(merged_i, top, axis=1)
+            for r in range(len(merged_s)):
+                cand_scores[q0 + r], cand_ids[q0 + r] = select(merged_s[r], merged_i[r], keep)
     out_ids = np.zeros((nq, k), dtype=np.uint32)
     out_scores = np.zeros((nq, k), dtype=np.float32)
     gap = np.inf
@@ -104,6 +117,9 @@ def main(argv=None):
         nq_c, same_set, same_order, dmax = compare(ids, scores, a.check)
         n = len(q)
         print(f"check against {a.check.name}: {n} queries, same id set {same_set}, same order {same_order}, largest score difference {dmax:.3e}")
+        if same_set != n or dmax > 1e-3:
+            print("MISMATCH: every query must have the published id set (order may differ in near ties) and scores within 1e-3", file=sys.stderr)
+            return 3
     return 1 if gap < 1e-3 else 0
 
 

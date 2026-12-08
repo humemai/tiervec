@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exact answers for the first 3,000,000 rows of the Cohere Wikipedia base file (humemai/tiervec#338), untimed, mini bulk lane. OUT=run:
-#   1. derive_truth.py over the first 300 queries and the first 1,000,000 rows, compared with the published wikipedia-1M answers (validity check)
+#   1. derive_truth.py over the first 300 queries and the first 1,000,000 rows, compared with the published wikipedia-1M answers (validity check:
+#      --check exits 3 unless every query has the published id set, and set -e then stops the claim before step 2)
 #   2. derive_truth.py over all 5,000 queries and the first 3,000,000 rows: wikipedia-3M-derived (k=100, negated inner product, lowest id on ties)
 # Result in $OUT/: check1m.txt, derive3m.txt, wikipedia-3M-derived, sha256.txt. Our own derivation, labelled so: not a published file.
 set -euo pipefail

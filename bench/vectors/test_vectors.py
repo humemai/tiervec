@@ -95,3 +95,51 @@ def test_derive_truth_breaks_ties_by_lowest_id(tmp_path):
     derive_truth.write_truth(out, ids, scores)
     t_ids, t_scores, nq, k = vectors.read_truth(out)
     assert (nq, k, list(t_ids)) == (1, 2, [0, 2])
+
+
+def test_derive_truth_cutoff_ties_keep_the_lowest_ids():
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    # 1,000 rows tie at the cutoff, far more than the 3 spare slots: the answer must still be the lowest ids, across several blocks
+    base = np.ones((1010, 2), dtype=np.float32)
+    base[:5] = [2, 1]  # the five best
+    base[5:] = [1, 1]
+    queries = np.array([[1, 1]], dtype=np.float32)
+    ids, _, _ = derive_truth.derive(base, queries, 1010, 8, "ip", 3, block=100, qblock=1)
+    assert ids.tolist() == [list(range(8))]
+    # the ties sit later in the file than the block that first filled the pool
+    base = np.ones((600, 2), dtype=np.float32)
+    ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 600, 4, "ip", 2, block=50, qblock=1)
+    assert ids.tolist() == [[0, 1, 2, 3]]
+
+
+def test_derive_truth_small_prefix_has_no_placeholder_slots():
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    base = np.array([[2, 0], [1, 0]], dtype=np.float32)
+    queries = np.array([[1, 0]], dtype=np.float32)
+    ids, _, _ = derive_truth.derive(base, queries, 2, 2, "ip", 200)
+    assert ids.tolist() == [[0, 1]]
+    ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 2, 2, "ip", 200)
+    assert ids.tolist() == [[1, 0]] or ids.tolist() == [[0, 1]]
+    with pytest.raises(ValueError):
+        derive_truth.derive(base, queries, 2, 3, "ip", 200)
+    with pytest.raises(ValueError):
+        derive_truth.derive(base, queries, 2, 0, "ip", 200)
+
+
+def test_derive_truth_check_exit_status(tmp_path):
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    base = np.array([[3, 0], [2, 0], [1, 0], [0, 1]], dtype=np.float32)
+    q = np.array([[1, 0]], dtype=np.float32)
+    (tmp_path / "base.bin").write_bytes(struct.pack("<II", 4, 2) + base.tobytes())
+    (tmp_path / "q.bin").write_bytes(struct.pack("<II", 1, 2) + q.tobytes())
+    good = tmp_path / "good"
+    derive_truth.write_truth(good, np.array([[0, 1]], dtype=np.uint32), np.array([[-3, -2]], dtype=np.float32))
+    bad = tmp_path / "bad"
+    derive_truth.write_truth(bad, np.array([[2, 3]], dtype=np.uint32), np.array([[-1, 0]], dtype=np.float32))
+    args = [str(tmp_path / "base.bin"), str(tmp_path / "q.bin"), str(tmp_path / "out"), "--rows", "4", "--k", "2", "--margin", "1"]
+    assert derive_truth.main(args + ["--check", str(good)]) == 0
+    assert derive_truth.main(args + ["--check", str(bad)]) == 3
+    assert derive_truth.main(args) == 0

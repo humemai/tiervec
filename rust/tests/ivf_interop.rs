@@ -203,7 +203,7 @@ fn same(case: &Spec, lanes: &str, got: &str, want: &str) -> Result<(), String> {
                 a.1 == b.1
             }
         });
-        if same_scores && common.len() * 10 >= w.len().max(g.len()) * 9 {
+        if same_scores && g.len() == w.len() && common.len() * 10 >= w.len() * 9 {
             return Ok(());
         }
     }

@@ -13,6 +13,8 @@ OUT="${OUT:?OUT names the claim}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
+# the arms are N, R, Z and J only (PLAN.md): an Oracle GraalVM from the caller's environment would add arm O to build.sh and to the rounds
+unset ORACLE_GRAALVM_HOME
 [ "$OUT" = smoke ] || [ "$OUT" = timed ] || { echo "unknown claim OUT=$OUT (smoke or timed)" >&2; exit 2; }
 KIT="$(basename "$HERE")"
 mkdir -p "$PILOT_WORK"
@@ -30,9 +32,8 @@ RES="$(mktemp -d "$HERE/$OUT/attempt-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"  # uniqu
 [ -f "$GRAALVM_TARBALL" ] || { echo "the GraalVM tarball $GRAALVM_TARBALL is missing" >&2; exit 2; }
 [ "$(sha256sum "$GRAALVM_TARBALL" | cut -d' ' -f1)" = "$GRAALVM_SHA256" ] || { echo "the GraalVM tarball differs from the pinned sha256" >&2; exit 2; }
 [ -x "$GRAALVM_HOME/bin/native-image" ] || { echo "GRAALVM_HOME has no native-image: $GRAALVM_HOME" >&2; exit 2; }
-WORK="$PILOT_WORK/$OUT"
-if [ -e "$WORK" ]; then mv "$WORK" "$WORK.prev-$(date -u +%Y%m%dT%H%M%SZ)"; fi
-mkdir -p "$WORK"
+# one work folder per start, never reused: a failed run keeps its folder and the next start makes another
+WORK="$(mktemp -d "$PILOT_WORK/$OUT.$(date -u +%Y%m%dT%H%M%SZ).XXXX")"
 git clone --quiet --no-checkout "$PILOT_REPO" "$WORK/src"
 git -C "$WORK/src" checkout --quiet --detach "$PILOT_COMMIT"
 [ "$(git -C "$WORK/src" rev-parse HEAD)" = "$PILOT_COMMIT" ]
@@ -54,6 +55,11 @@ cp "$WORK/w/build/build.tsv" "$RES/" 2>/dev/null || true
 if [ "$OUT" = smoke ] && [ -d "$WORK/w/run" ] && ! cp -r "$WORK/w/run" "$RES/run"; then
   echo "could not copy the smoke run files to $RES: the work folder $WORK stays" >&2
   [ "$rc" -ne 0 ] || rc=4
+fi
+# PLAN.md rule 5: a timed run whose verdict file says INVALID stops the job and its files stay, though pilot71.py exits 0
+if [ "$rc" -eq 0 ] && [ "$OUT" = timed ] && { [ ! -f "$RES/run/verdict.tsv" ] || grep -q 'INVALID' "$RES/run/verdict.tsv"; }; then
+  echo "the timed verdict file is missing or has an INVALID row: stopping, the work folder $WORK stays" >&2
+  rc=5
 fi
 if [ "$rc" -eq 0 ]; then rm -rf "$WORK"; else echo "failed rc=$rc: the work folder $WORK stays" >&2; fi
 echo "claim $OUT finished rc=$rc"

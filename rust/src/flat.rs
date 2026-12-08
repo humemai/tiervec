@@ -155,10 +155,10 @@ fn dot_f8_scalar(q: &[f32], c: &[i8]) -> f32 {
 }
 
 fn dot_i8(a: &[i8], b: &[i8]) -> i32 {
-    a.iter()
-        .zip(b)
-        .map(|(&x, &y)| i32::from(x) * i32::from(y))
-        .sum()
+    // the accumulator of Java is an int that wraps
+    a.iter().zip(b).fold(0i32, |s, (&x, &y)| {
+        s.wrapping_add(i32::from(x) * i32::from(y))
+    })
 }
 
 /// the CRC-32 of `java.util.zip.CRC32` (IEEE, reflected)
@@ -336,8 +336,12 @@ impl FlatIndex {
         sq8: Sq8Kernel,
         order: SumOrder,
     ) -> Result<FlatIndex, Error> {
-        if dim < 1 {
-            return Err(Error::Argument("dim".into()));
+        // the file format holds the dimension and the rerank factor in 32 bits and its loader takes a dimension up to 2^20
+        if !(1..=(1 << 20)).contains(&dim) {
+            return Err(Error::Argument("dim must be between 1 and 2^20".into()));
+        }
+        if rerank_factor > i32::MAX as usize {
+            return Err(Error::Argument("rerank factor above 2^31 - 1".into()));
         }
         let rerank = if rerank_factor > 0 {
             rerank_factor
@@ -544,14 +548,15 @@ impl FlatIndex {
             .filter(|&s| g.live[s])
             .map(|s| (g.ids[s], g.f[s * dim..(s + 1) * dim].to_vec()))
             .collect();
-        g.ids.clear();
-        g.live.clear();
-        g.f.clear();
-        g.q.clear();
-        g.sc.clear();
-        g.nn.clear();
-        g.bits.clear();
-        g.map.clear();
+        // fresh buffers: `clear` would keep the capacity of the retired slots
+        g.ids = Vec::new();
+        g.live = Vec::new();
+        g.f = Vec::new();
+        g.q = Vec::new();
+        g.sc = Vec::new();
+        g.nn = Vec::new();
+        g.bits = Vec::new();
+        g.map = HashMap::new();
         for (id, v) in &live {
             let slot = self.push_slot(g, *id, v);
             g.map.insert(*id, slot);
@@ -931,6 +936,64 @@ mod tests {
     fn crc_is_the_one_of_java() {
         // java.util.zip.CRC32 of "123456789"
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn limits_of_the_file_are_limits_of_the_index() {
+        assert!(
+            FlatIndex::with_options(
+                1 << 20,
+                Metric::L2,
+                Quant::None,
+                0,
+                Sq8Kernel::DEFAULT,
+                SumOrder::Scalar
+            )
+            .is_ok()
+        );
+        assert!(
+            FlatIndex::with_options(
+                (1 << 20) + 1,
+                Metric::L2,
+                Quant::None,
+                0,
+                Sq8Kernel::DEFAULT,
+                SumOrder::Scalar
+            )
+            .is_err()
+        );
+        assert!(
+            FlatIndex::with_options(
+                4,
+                Metric::L2,
+                Quant::Sq8,
+                1 << 31,
+                Sq8Kernel::DEFAULT,
+                SumOrder::Scalar
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_int8_sum_wraps_as_in_java() {
+        let a = vec![127i8; 133_145];
+        assert_eq!(dot_i8(&a, &a), (133_145i64 * 16_129) as i32);
+    }
+
+    #[test]
+    fn compaction_gives_the_memory_back() {
+        let idx = make(Quant::None, Metric::L2, Sq8Kernel::DEFAULT, 5000, 16);
+        let before = idx.bytes_held();
+        for id in 1..5000 {
+            idx.delete(id);
+        }
+        idx.compact();
+        assert!(
+            idx.bytes_held() < before / 10,
+            "{} of {before}",
+            idx.bytes_held()
+        );
     }
 
     #[test]

@@ -18,8 +18,8 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 | Segment file, with every section checksummed | `SegmentReader` | `Segment` |
 | Manifest and tombstone file, with the fallback to an older generation | `Manifest`, `TieredIndex.open` | `SealedIndex::open` |
 | fp32 dot and squared L2, SQ8 dot, in the summation order of the JVM | `VKern`, `Kernels`, `NKernels.dotF8N` | `SumOrder` |
-| Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan, SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
-| Search over several segments: hidden rows, newest segment first, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
+| Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan (ranked on the codes, best 100 rescored, when the graph has them), SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
+| Search over several segments: hidden rows, newest segment first, one shared fp32 rescoring list of `ef` rows for segments with SQ8 codes, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
 
 ## What it leaves out
 

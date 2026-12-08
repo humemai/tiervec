@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::error::Error;
-use crate::graph::{self, Hit, Scratch, SearchParams};
+use crate::graph::{self, Found, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
 use crate::manifest::{self, segment_name};
 use crate::segment::{Metric, Segment};
@@ -136,12 +136,40 @@ impl SealedIndex {
         let ef = params.ef.max(params.k);
         let small = graph::small_by_hint(params.filter, ef);
         let mut lists = Vec::with_capacity(self.parts.len());
+        // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
+        // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
+        let mut pending: Vec<Pending<'_>> = Vec::new();
         for part in self.parts.iter().rev() {
             // newest segment first; a segment whose rows are all hidden is not searched
             if part.hidden_rows >= part.segment.info().n {
                 continue;
             }
             let hidden = (part.hidden_rows > 0).then_some(part.hidden.as_slice());
+            if graph::walks_on_codes(&part.segment) {
+                let found = if small {
+                    graph::scan_found(&part.segment, query, params, hidden, scratch, true)
+                } else {
+                    graph::search_found(&part.segment, query, params, ef, hidden, scratch, true)
+                };
+                match found {
+                    Found::Hits(hits) => {
+                        if !hits.is_empty() {
+                            lists.push(hits);
+                        }
+                    }
+                    Found::Codes { rows, d } => {
+                        pending.push(Pending {
+                            part,
+                            hidden,
+                            slot: lists.len(),
+                            rows,
+                            d,
+                        });
+                        lists.push(Vec::new());
+                    }
+                }
+                continue;
+            }
             let hits = if small {
                 graph::scan(&part.segment, query, params, hidden, scratch)
             } else {
@@ -151,7 +179,53 @@ impl SealedIndex {
                 lists.push(hits);
             }
         }
+        rescore_once(&pending, query, ef, &mut lists, scratch);
         Ok(merge(lists, params.k))
+    }
+}
+
+/// the candidates of one segment that walks on codes: where its list goes, and its rows by code distance
+struct Pending<'a> {
+    part: &'a Part,
+    hidden: Option<&'a [u64]>,
+    slot: usize,
+    rows: Vec<u32>,
+    d: Vec<f32>,
+}
+
+/// The order of `Float.floatToIntBits` followed by the flip of the negative range: the order of `Float.compare`.
+fn order_bits(d: f32) -> i32 {
+    let b = if d.is_nan() {
+        0x7FC0_0000
+    } else {
+        d.to_bits() as i32
+    };
+    b ^ ((b >> 31) & 0x7FFF_FFFF)
+}
+
+/// The tier's share of issue #326: the best `ef` of the candidates of all segments by code distance (ties: the segment that came first,
+/// then the place in its list), each segment rescores its share in fp32, and the list of its slot is that answer.
+fn rescore_once(
+    pending: &[Pending<'_>],
+    query: &[f32],
+    ef: usize,
+    lists: &mut [Vec<Hit>],
+    scratch: &mut Scratch,
+) {
+    let total: usize = pending.iter().map(|p| p.rows.len()).sum();
+    let mut keys: Vec<(i32, usize, usize)> = Vec::with_capacity(total);
+    for (j, p) in pending.iter().enumerate() {
+        keys.extend(p.d.iter().enumerate().map(|(x, &d)| (order_bits(d), j, x)));
+    }
+    keys.sort_unstable();
+    let mut picked: Vec<Vec<u32>> = vec![Vec::new(); pending.len()];
+    for &(_, j, x) in keys.iter().take(ef.min(total)) {
+        picked[j].push(pending[j].rows[x]);
+    }
+    for (p, rows) in pending.iter().zip(&picked) {
+        if !rows.is_empty() {
+            lists[p.slot] = graph::rescore(&p.part.segment, query, rows, p.hidden, scratch);
+        }
     }
 }
 

@@ -241,3 +241,40 @@ fn a_segment_that_turns_compact_is_the_file_that_a_compact_build_writes() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn a_due_merge_of_a_mapped_build_counts_the_file_image_it_holds_beside_the_build() {
+    // 3 segments of 600 rows in the compact layout (dimension 12, 1,800 rows). The least budget at which a due merge runs, above the bytes held,
+    // was about 1.13 million before the image of the file was counted and is about 1.4 million with it (#466): the image is at least the fp32 vectors (86,400)
+    // and the arrays of the build (about 320,000). A bound in between catches a regression to the old estimate.
+    let (t, dir) = tier("image", VectorStorage::Auto, 3, 600);
+    let held = t.bytes_held();
+    t.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let runs = |budget: u64| {
+        let (t, dir) = tier("image-run", VectorStorage::Auto, 3, 600);
+        t.set_memory_budget(budget);
+        let compact = t.is_compact();
+        let ran = t.merge_if_due().unwrap();
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        (compact, ran)
+    };
+    let (mut lo, mut hi) = (held, held + 2_500_000);
+    assert_eq!(runs(hi), (true, true));
+    while hi - lo > 4096 {
+        let mid = (lo + hi) / 2;
+        let (compact, ran) = runs(mid);
+        assert!(compact, "the tier is compact at {mid}");
+        if ran {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    assert!(
+        hi - held > 1_300_000,
+        "a due merge ran with {} above the bytes held: the image of its file is not counted",
+        hi - held
+    );
+}

@@ -475,8 +475,27 @@ impl TieredIndex {
         } else {
             rows.div_ceil(self.row_cap(cfg)) as u64
         };
-        let file = n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD;
+        let file = Self::file_image_bytes(n, dim, arrays, parts);
         n * (4 * dim + 16) + n * 4 * dim + arrays + file
+    }
+
+    /// the bytes of the file image of a build: the vectors and the arrays, and the header, padding and footer of each of its `parts` files
+    fn file_image_bytes(n: u64, dim: u64, arrays: u64, parts: u64) -> u64 {
+        n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
+    }
+
+    /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
+    /// the file, so this is counted in the Rust admission only (#466).
+    fn image_bytes(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
+        let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
+        let codes = if how.sq8 { dim + 12 } else { 0 };
+        let arrays = n * (8 + 8 + 4 + 1 + 4 * dim + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
+        let parts = if rows == 0 {
+            0
+        } else {
+            rows.div_ceil(self.row_cap(cfg)) as u64
+        };
+        Self::file_image_bytes(n, dim, arrays, parts)
     }
 
     /// Refuses a build of `rows` rows that does not fit, before the rows are copied, so a refused build allocates nothing (`doSeal` and
@@ -520,7 +539,9 @@ impl TieredIndex {
             let n = rows as u64;
             let part = n.min(self.row_cap(cfg) as u64);
             held + if how.mapped && n > 0 {
-                how.build_bytes(part, dim, m) + (n - part) * how.row_bytes(dim, m)
+                how.build_bytes(part, dim, m)
+                    + self.image_bytes(part as usize, cfg, how)
+                    + (n - part) * how.row_bytes(dim, m)
             } else {
                 how.build_bytes(n, dim, m)
             }

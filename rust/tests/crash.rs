@@ -805,9 +805,7 @@ fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>, worker: bool) {
         live.remove(&(10 * r - 5));
     }
     // with the background worker the merges are its: a seal every second round gives it segments to merge beside the checkpoints
-    if worker && r % 2 == 1 {
-        t.seal_now().unwrap();
-    } else if !worker && r % 3 == 2 {
+    if (worker && r % 2 == 1) || (!worker && r % 3 == 2) {
         t.seal_now().unwrap();
     }
     if !worker && r % 4 == 3 {

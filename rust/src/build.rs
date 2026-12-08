@@ -10,7 +10,8 @@ use crate::config::GraphParams;
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
-use crate::segment::{Metric, Sq8};
+use crate::segment::{Metric, Segment, Sq8};
+use std::collections::HashMap;
 
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
@@ -110,6 +111,13 @@ pub(crate) struct GraphBuilder {
     /// the number of rows added, the counter of the level hash
     seq: u64,
     work: Work,
+    /// per row, whether it is deleted (`GraphIndex.delete`: a deleted row still leads the walks, and is no hit, until `finish` repairs the lists)
+    dead: Vec<bool>,
+    n_dead: usize,
+    /// set by `finish` once the deleted rows are removed: no walk goes through them any more (`REMOVED` of Java)
+    removed: bool,
+    /// the row of each id, for a builder that takes deletes and replaces (`from_segment`); `None` for a plain build
+    id_map: Option<HashMap<i64, u32>>,
 }
 
 fn contains(a: &[u32], v: u32) -> bool {
@@ -205,7 +213,102 @@ impl GraphBuilder {
             entry: None,
             seq: 0,
             work: Work::new(),
+            dead: Vec::new(),
+            n_dead: 0,
+            removed: false,
+            id_map: None,
         })
+    }
+
+    /// `GraphIndex.fromSealed`: a mutable graph with the rows, the lists and the entry point of a segment. `p.sq8` says whether the new graph keeps
+    /// codes: the codes of the segment are copied when it has them, else they are made of its vectors (`SealedGraph.as`).
+    pub(crate) fn from_segment(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+        seg: &Segment,
+    ) -> Result<GraphBuilder, Error> {
+        let mut b = GraphBuilder::new(dim, metric, kernel, p)?;
+        let n = seg.info().n;
+        let mut map = HashMap::with_capacity(n);
+        for r in 0..n {
+            let id = seg.ids[r];
+            b.ids.push(id);
+            map.insert(id, r as u32);
+            let v = seg.row_vector(r);
+            b.vectors.extend_from_slice(v);
+            if p.sq8 {
+                match &seg.sq8 {
+                    Some(q) => {
+                        b.codes.extend_from_slice(&q.codes[r * dim..(r + 1) * dim]);
+                        b.qbase.push(q.base[r]);
+                        b.qdelta.push(q.delta[r]);
+                        b.qnorm.push(q.norm[r]);
+                    }
+                    None => {
+                        let at = b.codes.len();
+                        b.codes.resize(at + dim, 0);
+                        let (base, delta, norm) = quantize(v, &mut b.codes[at..]);
+                        b.qbase.push(base);
+                        b.qdelta.push(delta);
+                        b.qnorm.push(norm);
+                    }
+                }
+            }
+            let level = seg.level[r] as usize;
+            let bad = || Error::corrupt("UP_IDX", format!("row {r} has no valid upper layers"));
+            let mut layers: Vec<Vec<u32>> = Vec::with_capacity(level + 1);
+            layers.push(
+                seg.edges0
+                    .get(seg.off0[r] as usize..seg.off0[r + 1] as usize)
+                    .ok_or_else(|| Error::corrupt("L0_OFF", format!("row {r} has no valid span")))?
+                    .to_vec(),
+            );
+            if level >= 1 {
+                // the reader checks each value of `up_idx` alone, so the span of this row is checked here
+                let at = usize::try_from(seg.up_idx[r]).map_err(|_| bad())?;
+                for l in 1..=level {
+                    let (from, to) = match (seg.up_off.get(at + l - 1), seg.up_off.get(at + l)) {
+                        (Some(&a), Some(&b)) if a <= b => (a as usize, b as usize),
+                        _ => return Err(bad()),
+                    };
+                    layers.push(seg.up_edges.get(from..to).ok_or_else(bad)?.to_vec());
+                }
+            }
+            b.links.push(layers);
+            b.indeg.push(0);
+            b.dead.push(false);
+        }
+        for r in 0..n {
+            for i in 0..b.links[r][0].len() {
+                let v = b.links[r][0][i];
+                b.indeg[v as usize] += 1;
+            }
+        }
+        if n > 0 {
+            let e = seg.info().entry_row;
+            b.entry = Some((e as u32, seg.level[e] as usize));
+        }
+        b.id_map = Some(map);
+        Ok(b)
+    }
+
+    /// `GraphIndex.delete`: the row of `id` leads walks as before, and is no hit and no neighbor after `finish`. False when the graph has no
+    /// such id (or no id map).
+    pub(crate) fn delete(&mut self, id: i64) -> bool {
+        let Some(o) = self.id_map.as_mut().and_then(|m| m.remove(&id)) else {
+            return false;
+        };
+        self.tombstone(o);
+        true
+    }
+
+    fn tombstone(&mut self, o: u32) {
+        if !self.dead[o as usize] {
+            self.dead[o as usize] = true;
+            self.n_dead += 1;
+        }
     }
 
     fn vec(&self, row: u32) -> &[f32] {
@@ -269,7 +372,12 @@ impl GraphBuilder {
         let level = self.level_for();
         self.links.push(vec![Vec::new(); level + 1]);
         self.indeg.push(0);
+        self.dead.push(false);
         self.insert(o, level);
+        // an id that the graph holds already is replaced: its old row is deleted (`GraphIndex.add`)
+        if let Some(old) = self.id_map.as_mut().and_then(|m| m.insert(id, o)) {
+            self.tombstone(old);
+        }
     }
 
     /// `GraphIndex.insert`, one thread: nothing is deleted, so every row is live and the entry point never changes under the insert
@@ -309,9 +417,13 @@ impl GraphBuilder {
                 first_cand0 = work.cn[..n.min(8)].to_vec();
             }
         }
-        // the walk of a row that is not the first reaches the entry point at least, so there is a candidate (the case of Java where the walk
-        // reaches no live node needs a deleted entry point)
-        debug_assert!(!first_cand0.is_empty());
+        // the walk reached no live row (only after deletes): while the entry point is deleted, the new row takes its place, as the first row of an
+        // empty graph does, and gets no link; else it goes on without a candidate (the loop of `GraphIndex.insert`, with one thread)
+        if first_cand0.is_empty() && self.dead[entry as usize] {
+            self.entry = Some((o, level));
+            self.work = work;
+            return;
+        }
         for (l, list) in fwd.iter().enumerate() {
             self.set_list(o, l, list.clone());
         }
@@ -357,6 +469,9 @@ impl GraphBuilder {
             let list = self.list(cur, layer);
             let mut next = cur;
             for &x in list {
+                if self.removed && self.dead[x as usize] {
+                    continue;
+                }
                 let d = self.dist(q, self.vec(x));
                 if d < cur_d {
                     cur_d = d;
@@ -376,7 +491,9 @@ impl GraphBuilder {
         work.res.clear();
         work.visit(entry);
         work.cand.push(entry_d, entry);
-        work.res.push(-entry_d, entry);
+        if !self.dead[entry as usize] {
+            work.res.push(-entry_d, entry);
+        }
         while let Some((cdist, cn)) = work.cand.top() {
             work.cand.pop();
             if work.res.len() >= ef && cdist > -work.res.top().map_or(0.0, |t| t.0) {
@@ -386,13 +503,20 @@ impl GraphBuilder {
                 if !work.visit(x) {
                     continue;
                 }
+                let gone = self.dead[x as usize];
+                if gone && self.removed {
+                    continue;
+                }
                 let d = self.dist(q, self.vec(x));
                 let worst = work.res.top().map_or(0.0, |t| -t.0);
                 if work.res.len() < ef || d < worst {
                     work.cand.push(d, x);
-                    work.res.push(-d, x);
-                    if work.res.len() > ef {
-                        work.res.pop();
+                    // a deleted row leads the walk and is not a result
+                    if !gone {
+                        work.res.push(-d, x);
+                        if work.res.len() > ef {
+                            work.res.pop();
+                        }
                     }
                 }
             }
@@ -580,6 +704,9 @@ impl GraphBuilder {
         while head < queue.len() {
             let u = queue[head];
             head += 1;
+            if self.removed && self.dead[u as usize] {
+                continue;
+            }
             for &v in self.list(u, 0) {
                 if !seen[v as usize] {
                     seen[v as usize] = true;
@@ -589,7 +716,7 @@ impl GraphBuilder {
         }
         let mut work = std::mem::replace(&mut self.work, Work::new());
         for o in 0..hi as u32 {
-            if seen[o as usize] {
+            if seen[o as usize] || self.dead[o as usize] {
                 continue;
             }
             let q = self.vec(o).to_vec();
@@ -622,44 +749,195 @@ impl GraphBuilder {
         self.work = work;
     }
 
+    /// `GraphIndex.consolidate` of a graph that has deleted rows: every live list that holds a deleted row is repaired from the live neighbors of
+    /// the deleted ones, the entry point moves off a deleted row, and the deleted rows leave the walks.
+    fn consolidate(&mut self) {
+        let hi = self.ids.len();
+        let mut work = std::mem::replace(&mut self.work, Work::new());
+        for o in 0..hi {
+            if self.dead[o] {
+                continue;
+            }
+            for layer in 0..self.links[o].len() {
+                self.repair_node(&mut work, o as u32, layer);
+            }
+        }
+        self.work = work;
+        if let Some((e, _)) = self.entry
+            && self.dead[e as usize]
+        {
+            // the live row of the highest layer, the first of them
+            let mut best: Option<(u32, usize)> = None;
+            for o in 0..hi {
+                let lv = self.links[o].len() - 1;
+                if !self.dead[o] && best.is_none_or(|(_, bl)| lv > bl) {
+                    best = Some((o as u32, lv));
+                }
+            }
+            self.entry = best;
+        }
+        self.removed = true;
+        self.repair_orphans();
+    }
+
+    /// `GraphIndex.repairNode`: the list of `x` at one layer, when it holds a deleted row, is the live rows of the list and of the lists of its
+    /// deleted rows, chosen again by the neighbor rule when they are more than the cap
+    fn repair_node(&mut self, work: &mut Work, x: u32, layer: usize) {
+        let max_deg = if layer == 0 { self.max_deg0 } else { self.m };
+        let cur = self.links[x as usize][layer].clone();
+        if !cur.iter().any(|&v| self.dead[v as usize]) {
+            return;
+        }
+        work.new_generation();
+        work.visit(x);
+        work.cn.clear();
+        work.cd.clear();
+        for &v in &cur {
+            if !self.dead[v as usize] {
+                if work.visit(v) {
+                    work.cn.push(v);
+                }
+                continue;
+            }
+            for &w in self.list(v, layer) {
+                if !self.dead[w as usize] && work.visit(w) {
+                    work.cn.push(w);
+                }
+            }
+        }
+        let n = work.cn.len();
+        for i in 0..n {
+            let d = self.dist_nodes(x, work.cn[i]);
+            work.cd.push(d);
+        }
+        // insertion sort, ascending, stable
+        for i in 1..n {
+            let (d, v) = (work.cd[i], work.cn[i]);
+            let mut j = i;
+            while j > 0 && work.cd[j - 1] > d {
+                work.cd[j] = work.cd[j - 1];
+                work.cn[j] = work.cn[j - 1];
+                j -= 1;
+            }
+            work.cd[j] = d;
+            work.cn[j] = v;
+        }
+        let new = if n <= max_deg {
+            work.cn[..n].to_vec()
+        } else {
+            let m = self.select(work, n, max_deg, true);
+            work.sel[..m].to_vec()
+        };
+        self.set_list(x, layer, new);
+    }
+
     /// `GraphIndex.seal`: the arrays of a segment
     pub(crate) fn finish(mut self) -> Built {
-        self.repair_orphans();
-        let n = self.ids.len();
+        if self.n_dead > 0 {
+            self.consolidate();
+        } else {
+            self.repair_orphans();
+        }
+        // the live rows, in the order in which they were added (`GraphIndex.seal`); a row that is deleted leaves, and the lists skip it
+        let hi = self.ids.len();
+        let gone = |o: usize| self.n_dead > 0 && self.dead[o];
+        let mut map = vec![u32::MAX; hi];
+        let mut n = 0usize;
+        for (o, slot) in map.iter_mut().enumerate() {
+            if !gone(o) {
+                *slot = n as u32;
+                n += 1;
+            }
+        }
         let mut level = vec![0u8; n];
         let mut off0 = vec![0u32; n + 1];
         let mut edges0: Vec<u32> = Vec::new();
         let mut up_idx = vec![-1i32; n];
         let mut up_off: Vec<u32> = Vec::new();
         let mut up_edges: Vec<u32> = Vec::new();
-        for r in 0..n {
-            let lv = self.links[r].len() - 1;
+        for o in 0..hi {
+            let r = map[o];
+            if r == u32::MAX {
+                continue;
+            }
+            let r = r as usize;
+            let lv = self.links[o].len() - 1;
             level[r] = lv as u8;
             off0[r] = edges0.len() as u32;
-            edges0.extend_from_slice(&self.links[r][0]);
+            edges0.extend(
+                self.links[o][0]
+                    .iter()
+                    .filter(|&&v| map[v as usize] != u32::MAX)
+                    .map(|&v| map[v as usize]),
+            );
             if lv >= 1 {
                 up_idx[r] = up_off.len() as i32;
                 up_off.push(up_edges.len() as u32);
-                for list in &self.links[r][1..=lv] {
-                    up_edges.extend_from_slice(list);
+                for list in &self.links[o][1..=lv] {
+                    up_edges.extend(
+                        list.iter()
+                            .filter(|&&v| map[v as usize] != u32::MAX)
+                            .map(|&v| map[v as usize]),
+                    );
                     up_off.push(up_edges.len() as u32);
                 }
             }
         }
         off0[n] = edges0.len() as u32;
         let (entry_row, max_level) = match self.entry {
-            Some((e, _)) => (e as usize, level[e as usize] as usize),
-            None => (0, 0),
+            Some((e, _)) if map[e as usize] != u32::MAX => (
+                map[e as usize] as usize,
+                level[map[e as usize] as usize] as usize,
+            ),
+            _ if n > 0 => {
+                // no entry point: the first row of the highest layer
+                let mut best = 0;
+                for r in 1..n {
+                    if level[r] > level[best] {
+                        best = r;
+                    }
+                }
+                (best, level[best] as usize)
+            }
+            _ => (0, 0),
         };
-        let sq8 = self.p.sq8.then_some(Sq8 {
-            codes: self.codes,
-            base: self.qbase,
-            delta: self.qdelta,
-            norm: self.qnorm,
-        });
+        let (ids, vectors, sq8) = if self.n_dead == 0 {
+            let sq8 = self.p.sq8.then_some(Sq8 {
+                codes: self.codes,
+                base: self.qbase,
+                delta: self.qdelta,
+                norm: self.qnorm,
+            });
+            (self.ids, self.vectors, sq8)
+        } else {
+            let dim = self.dim;
+            let mut ids = Vec::with_capacity(n);
+            let mut vectors = Vec::with_capacity(n * dim);
+            let mut sq8 = self.p.sq8.then(|| Sq8 {
+                codes: Vec::with_capacity(n * dim),
+                base: Vec::with_capacity(n),
+                delta: Vec::with_capacity(n),
+                norm: Vec::with_capacity(n),
+            });
+            for o in 0..hi {
+                if map[o] == u32::MAX {
+                    continue;
+                }
+                ids.push(self.ids[o]);
+                vectors.extend_from_slice(&self.vectors[o * dim..(o + 1) * dim]);
+                if let Some(q) = sq8.as_mut() {
+                    q.codes
+                        .extend_from_slice(&self.codes[o * dim..(o + 1) * dim]);
+                    q.base.push(self.qbase[o]);
+                    q.delta.push(self.qdelta[o]);
+                    q.norm.push(self.qnorm[o]);
+                }
+            }
+            (ids, vectors, sq8)
+        };
         Built {
-            ids: self.ids,
-            vectors: self.vectors,
+            ids,
+            vectors,
             level,
             off0,
             edges0,

@@ -75,8 +75,10 @@ public final class RustDirInterop {
             // a case whose name ends in -mapped runs with vectorStorage MAPPED (phase 5b, #440): see CASES in the Rust half
             if (c.getFileName().toString().endsWith("-mapped")) cfg = cfg.withVectorStorage(TieredIndex.VectorStorage.MAPPED);
             // -compact is the compact layout (#449): MAPPED and graph.sq8, SQ8 codes on the heap and fp32 mapped
-            if (c.getFileName().toString().endsWith("-compact"))
+            if (c.getFileName().toString().contains("-compact"))
                 cfg = cfg.withVectorStorage(TieredIndex.VectorStorage.MAPPED).withGraph(cfg.graph().withSq8(true));
+            // -insert is mergeMode INSERT (#446)
+            if (c.getFileName().toString().contains("-insert")) cfg = cfg.withMergeMode(TieredIndex.MergeMode.INSERT);
             if (last) {
                 try (TieredIndex t = TieredIndex.open(c.resolve("java-first"), cfg)) {
                     answers(t, q, c.resolve("ans-java-after-rust.tsv"));

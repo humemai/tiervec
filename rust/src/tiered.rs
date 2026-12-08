@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::build::GraphBuilder;
-use crate::config::{Config, Quant, VectorStorage};
+use crate::config::{Config, GraphParams, Quant, VectorStorage};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -766,6 +766,64 @@ impl TieredIndex {
             out.push(self.spill_image(spill, &bytes)?);
         }
         Ok(out)
+    }
+
+    /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `largest` without its hidden rows (`seen`: the rows hidden
+    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed. `vers` has
+    /// the version of each row of `largest`. `params` are the parameters that the graph keeps (those of `largest`, with the layout's `sq8`).
+    #[allow(clippy::too_many_arguments)]
+    fn build_inserted(
+        &self,
+        largest: &SealedPart,
+        seen: &[u64],
+        others: &[Row],
+        params: GraphParams,
+        how: Layout,
+        rate: u32,
+    ) -> Result<Built, Error> {
+        let seg = &largest.segment;
+        let mut b = GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?;
+        let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+        for row in 0..largest.rows() {
+            if seen[row >> 6] >> (row & 63) & 1 != 0 {
+                b.delete(seg.ids[row]); // before the inserts: another input may hold the newer vector of the id
+            } else {
+                vers.insert(seg.ids[row], seg.versions.as_ref().map_or(0, |v| v[row]));
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut inserted = 0u64;
+        for (id, ver, v) in others {
+            if vers.contains_key(id) {
+                // ordinary writes hide the older copy of an id, so this is a directory that is not consistent: the rebuild would keep the newer one
+                return Err(Error::corrupt(
+                    "VERS",
+                    format!("id {id} is visible in two inputs"),
+                ));
+            }
+            b.add(*id, v)?;
+            vers.insert(*id, *ver as i64);
+            inserted += 1;
+            if rate > 0 && inserted.is_multiple_of(32) {
+                pace(started, inserted, rate);
+            }
+        }
+        if rate > 0 && !inserted.is_multiple_of(32) {
+            pace(started, inserted, rate);
+        }
+        let built = b.finish();
+        let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
+        let spill = if how.mapped {
+            lock(&self.write).persist.as_ref().map(|p| p.spill())
+        } else {
+            None
+        };
+        let Some(spill) = &spill else {
+            let segment = segment_of(built, self.dim, self.metric, params, &by_row, self.order)?;
+            return Ok((segment, None));
+        };
+        let bytes = built_image(built, self.dim, self.metric, params, &by_row);
+        self.spill_image(spill, &bytes)
     }
 
     /// writes the bytes of a segment file to a new file of the directory, as the next id, and maps it; the file is removed again when the segment is

@@ -124,7 +124,11 @@ fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
 #[derive(Clone, Copy)]
 enum Build {
     Seal,
-    Merge { force: bool },
+    /// `whole`: one graph holds all the rows (an INSERT merge), so the build is not cut into segments of `row_cap` rows
+    Merge {
+        force: bool,
+        whole: bool,
+    },
 }
 /// a segment that a build made, and the file that it wrote for it (a tier with a directory and mapped vectors)
 type Built = (Segment, Option<crate::pending::PendingFile>);
@@ -525,10 +529,10 @@ impl TieredIndex {
         let held = Self::held_by(w);
         let cfg = &w.cfg;
         let needed = if Self::automatic(cfg) {
-            let Build::Merge { force } = kind else {
+            let Build::Merge { force, whole } = kind else {
                 return Ok(());
             };
-            let smallest = self.smallest_bytes(w, rows as u64);
+            let smallest = self.smallest_bytes(w, rows as u64, whole);
             if smallest > budget {
                 return Err(refuse(smallest));
             }
@@ -537,7 +541,11 @@ impl TieredIndex {
             }
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
             let n = rows as u64;
-            let part = n.min(self.row_cap(cfg) as u64);
+            let part = if whole {
+                n
+            } else {
+                n.min(self.row_cap(cfg) as u64)
+            };
             held + if how.mapped && n > 0 {
                 how.build_bytes(part, dim, m)
                     + self.image_bytes(part as usize, cfg, how)

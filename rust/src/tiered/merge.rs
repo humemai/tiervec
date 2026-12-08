@@ -192,10 +192,22 @@ impl TieredIndex {
                 visible + hidden_base,
                 how,
                 "a merge",
-                Build::Merge { force },
+                Build::Merge {
+                    force,
+                    whole: insert.is_some(),
+                },
             );
             if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
-                checked = self.check_budget(&w, visible, how, "a merge", Build::Merge { force });
+                checked = self.check_budget(
+                    &w,
+                    visible,
+                    how,
+                    "a merge",
+                    Build::Merge {
+                        force,
+                        whole: false,
+                    },
+                );
                 if checked.is_ok() {
                     insert = None;
                 }

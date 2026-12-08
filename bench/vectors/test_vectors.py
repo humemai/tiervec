@@ -158,3 +158,26 @@ def test_derive_truth_check_exit_status(tmp_path):
     assert derive_truth.main(args + ["--check", truth("swapped", [1, 0], [-3, -2])]) == 3  # same set, but each id has the other's score
     assert derive_truth.main(args + ["--check", truth("neartie", [1, 0], [-2, -3])]) == 0  # order differs, scores per id agree
     assert derive_truth.main(args) == 0
+
+
+def test_derive_truth_refuses_bad_shapes_and_aliases(tmp_path):
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    base = np.array([[3, 0], [2, 0], [1, 0], [0, 1]], dtype=np.float32)
+    q = np.array([[1, 0], [0, 1]], dtype=np.float32)
+    (tmp_path / "base.bin").write_bytes(struct.pack("<II", 4, 2) + base.tobytes())
+    (tmp_path / "q.bin").write_bytes(struct.pack("<II", 2, 2) + q.tobytes())
+    args = [str(tmp_path / "base.bin"), str(tmp_path / "q.bin"), str(tmp_path / "out"), "--rows", "4", "--k", "2"]
+    short = tmp_path / "short"  # a one-query reference for two derived queries
+    derive_truth.write_truth(short, np.array([[0, 1]], dtype=np.uint32), np.array([[-3, -2]], dtype=np.float32))
+    assert derive_truth.main(args + ["--check", str(short)]) == 3
+    wide = tmp_path / "wide"  # k=3 reference for k=2 answers
+    derive_truth.write_truth(wide, np.zeros((2, 3), dtype=np.uint32), np.zeros((2, 3), dtype=np.float32))
+    assert derive_truth.main(args + ["--check", str(wide)]) == 3
+    with pytest.raises(SystemExit):  # the output is the reference
+        derive_truth.main([*args[:2], str(short), *args[3:], "--check", str(short)])
+    with pytest.raises(SystemExit):  # the output is the base file
+        derive_truth.main([args[0], args[1], args[0], *args[3:]])
+    (tmp_path / "trunc.bin").write_bytes(struct.pack("<II", 5000, 2) + q.tobytes())  # a header of 5000 queries, 2 rows present
+    with pytest.raises(SystemExit):
+        derive_truth.main([args[0], str(tmp_path / "trunc.bin"), *args[2:]])

@@ -91,6 +91,8 @@ def compare(ids, scores, truth_path):
     """(queries, same id set, same order, largest score difference): scores are compared for the same id, so a swap of two ids with different
     scores is a difference, while the order of near ties may differ"""
     t_ids, t_scores, nq, k = vectors.read_truth(truth_path)
+    if k != ids.shape[1] or nq < len(ids):
+        raise ValueError(f"{truth_path} has {nq} queries x k={k}, the derived answers are {len(ids)} x k={ids.shape[1]}: the first N queries of a longer file can be compared, nothing else")
     t_ids = np.frombuffer(t_ids, dtype=np.uint32).reshape(nq, k)[:len(ids)]
     t_scores = np.frombuffer(t_scores, dtype=np.float32).reshape(nq, k)[:len(ids)]
     nq = len(ids)
@@ -123,15 +125,26 @@ def main(argv=None):
     if a.rows > have:
         p.error(f"{a.base} holds {have} rows, {a.rows} asked")
     base = np.memmap(a.base, dtype="<f4", mode="r", offset=8, shape=(have, dim))
-    nq = vectors.rows_in_file(a.queries)
-    q = np.array(np.memmap(a.queries, dtype="<f4", mode="r", offset=8, shape=(nq, vectors.header(a.queries)[1])))
+    nq, qdim = vectors.header(a.queries)
+    if a.queries.stat().st_size != 8 + nq * qdim * 4:
+        p.error(f"{a.queries} is not whole: its header says {nq} queries x {qdim}, the size is {a.queries.stat().st_size} bytes (a query file is never a prefix)")
+    if qdim != dim:
+        p.error(f"the queries have {qdim} dimensions, the base {dim}")
+    for other in [a.base, a.queries] + ([a.check] if a.check else []):
+        if a.out.exists() and other.exists() and a.out.resolve() == other.resolve():
+            p.error(f"the output {a.out} is the input {other}: give another path")
+    q = np.array(np.memmap(a.queries, dtype="<f4", mode="r", offset=8, shape=(nq, qdim)))
     if a.queries_limit:
         q = q[:a.queries_limit]
     ids, scores, biggest = derive(base, q, a.rows, a.k, a.metric)
     write_truth(a.out, ids, scores)
     print(f"derived {len(q)} queries x k={a.k} over {a.rows} rows, metric {a.metric}, largest pool {biggest}")
     if a.check:
-        nq_c, same_set, same_order, dmax = compare(ids, scores, a.check)
+        try:
+            nq_c, same_set, same_order, dmax = compare(ids, scores, a.check)
+        except ValueError as e:
+            print(f"MISMATCH: {e}", file=sys.stderr)
+            return 3
         n = len(q)
         print(f"check against {a.check.name}: {n} queries, same id set {same_set}, same order {same_order}, largest score difference {dmax:.3e}")
         if same_set != n or not np.isfinite(dmax) or dmax > 1e-3:

@@ -187,9 +187,12 @@ impl TieredIndex {
                     .map(|b| b.count_ones() as usize)
                     .sum::<usize>()
             });
+            // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
+            let pinned = self.pinned(&w.cfg, how);
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
+                &pinned,
                 how,
                 "a merge",
                 Build::Merge {
@@ -201,6 +204,7 @@ impl TieredIndex {
                 checked = self.check_budget(
                     &w,
                     visible,
+                    &pinned,
                     how,
                     "a merge",
                     Build::Merge {
@@ -221,15 +225,7 @@ impl TieredIndex {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(false),
                 permit => permit?,
             };
-            (
-                picked,
-                seen,
-                self.pinned(&w.cfg, how),
-                how,
-                visible,
-                insert,
-                permit,
-            )
+            (picked, seen, pinned, how, visible, insert, permit)
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)

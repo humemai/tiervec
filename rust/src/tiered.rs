@@ -612,15 +612,18 @@ impl TieredIndex {
     /// smallest layout does not fit (`smallestBytes`), which a forced merge reports and a due one waits on; a due merge also waits while the bytes
     /// held plus its permit are above the budget. With `HEAP` or `MAPPED` the tier has no layout to fall back to, and the budget stands for the
     /// permit of the host: a build whose estimate takes the tier above it is refused, a seal too.
+    ///
+    /// `cfg` is the configuration from `pinned`, taken once before this call: the estimate and the build then use the same segment cap, even if
+    /// the host moves its budget while it grants the permit.
     fn check_budget(
         &self,
         w: &Writer,
         rows: usize,
+        cfg: &Config,
         how: Layout,
         what: &str,
         kind: Build,
     ) -> Result<u64, Error> {
-        let cfg = &w.cfg;
         // the bytes that the build adds to what the tier holds: what the host is asked for (`permitBytes`)
         let extra = if Self::automatic(cfg) {
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
@@ -863,14 +866,12 @@ impl TieredIndex {
         let frozen = w.frozen.as_ref().expect("frozen above");
         // the budget before the copy; a refusal leaves the frozen tail in place for the next call
         let how = self.layout_of(&w);
-        let extra = self.check_budget(&w, frozen.live(), how, "a seal", Build::Seal)?;
+        // the cap is read once, here: the estimate is sized from it and the build gets the same configuration, so a budget that the host
+        // changes while it grants the permit cannot make the build larger than the permit covered
+        let pinned = self.pinned(&w.cfg, how);
+        let extra = self.check_budget(&w, frozen.live(), &pinned, how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
-        Ok(Some((
-            frozen.live_rows(),
-            self.pinned(&w.cfg, how),
-            how,
-            permit,
-        )))
+        Ok(Some((frozen.live_rows(), pinned, how, permit)))
     }
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
@@ -1341,6 +1342,52 @@ mod tests {
             .collect();
         r.sort_unstable();
         r
+    }
+
+    /// A host that raises its budget while it grants the permit. The permit is sized from the cap read before it, and the build must cut its
+    /// segments at that cap, not at the one that the raised budget gives.
+    struct RaisesOnGrant {
+        budget: std::sync::atomic::AtomicU64,
+        asked: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl HostEnv for RaisesOnGrant {
+        fn spawn(&self, task: crate::host::Task) {
+            task();
+        }
+        fn acquire_build(&self, _: BuildKind, estimated: u64) -> Option<Permit> {
+            lock(&self.asked).push(estimated);
+            self.budget.store(64 << 30, Ordering::Release); // the host changes its budget while it grants
+            Some(Permit::granted())
+        }
+        fn memory_budget_bytes(&self) -> u64 {
+            self.budget.load(Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn a_seal_builds_with_the_cap_that_its_permit_was_sized_with() {
+        let env = Arc::new(RaisesOnGrant {
+            budget: AtomicU64::new(1 << 30),
+            asked: std::sync::Mutex::new(Vec::new()),
+        });
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg(), SumOrder::Scalar, env.clone())
+            .unwrap();
+        for id in 0..10i64 {
+            t.add(id, &[id as f32, 0.0]).unwrap();
+        }
+        let before = t.segment_row_cap(); // the cap at the budget of the estimate
+        let _turn = lock(&t.work);
+        let (_, pinned, _, _permit) = t.freeze().unwrap().expect("a tail to seal");
+        assert_eq!(lock(&env.asked).len(), 1, "the permit was asked once");
+        assert!(
+            t.segment_row_cap() > before,
+            "the raised budget gives a larger cap ({before} before)"
+        );
+        assert_eq!(
+            pinned.max_segment_rows as usize, before,
+            "the build gets the cap of the estimate, not the one read after the grant"
+        );
     }
 
     #[test]

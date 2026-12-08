@@ -28,6 +28,7 @@ These studies keep their files in the repository too. Their tables are in their 
 | [#181](https://github.com/humemai/tiervec/issues/181) | Graph chunks of 64 slots against 1,024 | yes, two runs, no decision | [`results/181/`](../results/181) |
 | [#216](https://github.com/humemai/tiervec/issues/216) | Sealing the tail beside a running merge, without and with a fold | yes | [`results/216/`](../results/216) |
 | [#227](https://github.com/humemai/tiervec/issues/227) | Heap per tier against `bytesHeld()` | no | [`results/227/`](../results/227) |
+| [#326](https://github.com/humemai/tiervec/issues/326) | Screens S-R1 and S-R2: one shared rescore list and a scan on codes read fewer fp32 rows, with recall judged against arm A; `judge.py` prints the tables | no | [`results/326/`](../results/326) |
 | [#283](https://github.com/humemai/tiervec/issues/283) | `INSERT` merges against `REBUILD`: in-degree, rows lost by self search, and the repair screens S29 and S30 | no | [`results/283/`](../results/283) |
 | [#249](https://github.com/humemai/tiervec/issues/249) | The merges of tiervec against the compactor of JVector under deletes: a count of work, times indicative only | no | [`results/249/`](../results/249) |
 | [#275](https://github.com/humemai/tiervec/issues/275) | Screen S26, the size thresholds `smallLimit`, `tailLimit`, and `tailAgeMs` on a slow writer | no | [`results/275/`](../results/275) |

@@ -121,7 +121,7 @@ impl TieredIndex {
     fn merge(&self, force: bool) -> Result<bool, Error> {
         let _turn = lock(&self.work);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
-        let (picked, seen, cfg) = {
+        let (picked, seen, cfg, how, visible) = {
             let w = lock(&self.write);
             self.check_open()?;
             if w.cfg.merge_mode == MergeMode::Insert {
@@ -147,18 +147,21 @@ impl TieredIndex {
             }
             let picked: Vec<Arc<SealedPart>> = idx.iter().map(|&i| w.segs[i].clone()).collect();
             let seen: Vec<Vec<u64>> = picked.iter().map(|p| p.hidden_bits()).collect();
-            (picked, seen, w.cfg.clone())
+            // the budget before any row is copied: a refused merge allocates nothing (a due one waits, a forced one reports it)
+            let visible: usize = picked
+                .iter()
+                .zip(&seen)
+                .map(|(p, bits)| {
+                    p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
+                })
+                .sum();
+            let how = self.layout_of(&w);
+            match self.check_budget(&w, visible, how, "a merge", Build::Merge { force }) {
+                Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+                checked => checked?,
+            }
+            (picked, seen, w.cfg.clone(), how, visible)
         };
-        // the budget before any row is copied: a refused merge allocates nothing (a due one waits, a forced one reports it)
-        let visible: usize = picked
-            .iter()
-            .zip(&seen)
-            .map(|(p, bits)| p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>())
-            .sum();
-        match self.check_budget(self.bytes_held(), visible, &cfg, "a merge") {
-            Err(Error::BuildRefused { .. }) if !force => return Ok(false),
-            checked => checked?,
-        }
         // off the lock: the rows that were visible at that moment, in the order of their versions
         let mut rows: Rows = Vec::with_capacity(visible);
         for (part, bits) in picked.iter().zip(&seen) {
@@ -172,7 +175,7 @@ impl TieredIndex {
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs
-        let merged = self.build_segments(&rows, &cfg, cfg.merge_rate_per_sec.max(0) as u32)?;
+        let merged = self.build_segments(&rows, &cfg, how, cfg.merge_rate_per_sec.max(0) as u32)?;
         // under the write lock: the swap
         let mut w = lock(&self.write);
         self.check_open()?;

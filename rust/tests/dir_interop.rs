@@ -61,16 +61,21 @@ fn unhex(s: &str) -> Vec<f32> {
 ///
 /// A case whose name ends in `-mapped` runs with `vectorStorage MAPPED` on both sides (phase 5b, #440): each side checkpoints after its first rows,
 /// so that its tier has a directory and writes the files of its seals and merges when it builds them, and reads the other's directory mapped.
-const CASES: [(&str, Metric, usize, i64); 5] = [
+/// A case whose name ends in `-compact` is the compact layout (#449): `MAPPED` and `graph.sq8`, SQ8 codes on the heap and fp32 mapped. Its files
+/// are compared byte for byte besides its answers: Rust and Java run the same operations with one build thread.
+const CASES: [(&str, Metric, usize, i64); 8] = [
     ("l2", Metric::L2, 13, 701),
     ("cosine", Metric::Cosine, 13, 702),
     ("dot", Metric::Dot, 13, 703),
     ("l2-mapped", Metric::L2, 13, 704),
     ("cosine-mapped", Metric::Cosine, 13, 705),
+    ("l2-compact", Metric::L2, 13, 706),
+    ("cosine-compact", Metric::Cosine, 13, 707),
+    ("dot-compact", Metric::Dot, 13, 708),
 ];
 
 fn storage(name: &str) -> VectorStorage {
-    if name.ends_with("-mapped") {
+    if name.ends_with("-mapped") || name.ends_with("-compact") {
         VectorStorage::Mapped
     } else {
         VectorStorage::Auto
@@ -292,6 +297,7 @@ fn t1_rust_writes() {
         let mut cfg = Config::defaults();
         cfg.build_threads = 1;
         cfg.vector_storage = storage(name);
+        cfg.graph.sq8 = name.ends_with("-compact");
         let t = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
         let dir = case.join("rust-first");
         apply(
@@ -321,6 +327,7 @@ fn t2_rust_reads_and_goes_on() {
             let mut c = Config::defaults();
             c.build_threads = 1;
             c.vector_storage = storage(name);
+            c.graph.sq8 = name.ends_with("-compact");
             c
         };
         let mut check = |what: &str, got: String, want: &str| match same(what, &got, want, ulps) {
@@ -330,6 +337,28 @@ fn t2_rust_reads_and_goes_on() {
             }
             Err(e) => wrong.push(e),
         };
+        // the same operations, one build thread: the compact segment files of the two builds are the same bytes (#449)
+        // (only in a JVM with the scalar twins: the graph is built in the summation order of the JVM, and the tier here builds in the scalar one)
+        if name.ends_with("-compact") && order == SumOrder::Scalar {
+            let files = |d: &str| -> Vec<Vec<u8>> {
+                let mut v: Vec<Vec<u8>> = fs::read_dir(case.join(d))
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "tvs"))
+                    .map(|p| fs::read(p).unwrap())
+                    .collect();
+                v.sort();
+                v
+            };
+            let (rust, java) = (files("rust-first-copy"), files("java-first"));
+            assert!(!rust.is_empty(), "{name}: Rust wrote no segment file");
+            assert_eq!(
+                rust.iter().map(Vec::len).collect::<Vec<_>>(),
+                java.iter().map(Vec::len).collect::<Vec<_>>(),
+                "{name}: the segment files differ in size"
+            );
+            assert!(rust == java, "{name}: the segment files differ in content");
+        }
         // Rust wrote, Java opened and answered: Rust opens a copy of the directory as it was, and answers the same
         let t = TieredIndex::open_with(case.join("rust-first-copy"), cfg(), order).unwrap();
         let java = fs::read_to_string(case.join("ans-java-open.tsv")).unwrap();

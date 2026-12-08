@@ -62,6 +62,7 @@ fn config(sq8: bool) -> Config {
     c.graph.m = 8;
     c.graph.ef_construction = 48;
     c.graph.sq8 = sq8;
+    c.vector_storage = VectorStorage::Heap; // AUTO has its own rules: tests/layout.rs
     c.build_threads = 1;
     c.small_limit = 0;
     c

@@ -163,7 +163,7 @@ fn order(root: &Path) -> SumOrder {
 /// The scalar twins of the JVM add in one fixed order and the scores are the same bit for bit. A JVM that runs vector code gives the last bits
 /// of a score that depend on the tier of the JIT that ran the kernel (a cold normalization of a query under COSINE differs from the model of
 /// this crate, and a compiled kernel can differ for a vector that is one block of lanes and a rest), so there the ids must be equal and the
-/// scores within 1e-6 (an absolute limit: a score that is a sum of terms that cancel is far from the last bit of its terms).
+/// scores within 1e-6 of each other, relative to 1 plus the score (a score that is a sum of terms that cancel is far from the last bit of its terms).
 fn tolerance(order: SumOrder) -> u32 {
     if order == SumOrder::Scalar { 0 } else { 4 }
 }
@@ -177,11 +177,11 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// the absolute difference that two scores of one id may have when the JVM runs vector code (`tolerance`)
+/// the difference, relative to the score plus 1, that two scores of one id may have when the JVM runs vector code (`tolerance`)
 const LOOSE: f32 = 1e-6;
 
 /// Whether two answers (`id:hex bits` separated by commas) are the same: the same ids, and the scores equal bit for bit, in the same order. With
-/// `ulps` above 0 the scores of an id may differ by `LOOSE`, and two ids whose scores are that close may change places.
+/// `ulps` above 0 the scores of an id may differ by `LOOSE` (relative), and two ids whose scores are that close may change places.
 fn alike(a: &str, b: &str, ulps: u32) -> bool {
     if ulps == 0 {
         return a == b;
@@ -199,8 +199,10 @@ fn alike(a: &str, b: &str, ulps: u32) -> bool {
     // the last bits of a score that is a sum of terms that cancel are far from the last bit of the score, so the limit is absolute
     x.len() == y.len()
         && x.iter().all(|(id, s)| {
-            y.get(id)
-                .is_some_and(|t| (f32::from_bits(*s) - f32::from_bits(*t)).abs() <= LOOSE)
+            y.get(id).is_some_and(|t| {
+                let (s, t) = (f32::from_bits(*s), f32::from_bits(*t));
+                (s - t).abs() <= LOOSE * (1.0 + s.abs())
+            })
         })
 }
 

@@ -1,0 +1,1016 @@
+//! Crash safety and the directory lock of `checkpoint` and `open` (phase 4 of docs/RUST-PARITY.md, issue #434). The checks mirror the Java tests
+//! `ManifestCrashTest`, `TierHaltTest`, `SimulatedFsCrashTest` and `TierKillLongTest`, and ask the same of every directory that a cut can leave:
+//! it opens as the generation before the publish or as the new one, never as a mixture, and then
+//!
+//! - nothing is lost: every id that the generation holds is found, with its own vector (`lost`);
+//! - nothing comes back: a deleted id, and the old vector of a replaced id, are not found (`resurrected`, `wrongVector`);
+//! - the number of live rows is the model's (`sizeDelta`);
+//! - the files left are exactly those of that generation, and the next checkpoint works.
+//!
+//! The cuts: an error from the hook after each of the seven steps of a publish (a kill with the page cache kept); an error from the file
+//! system at each of its operations, with the last write torn; a model of a power cut that drops the data and the names that no flush has made
+//! durable, in every order that the flushes allow; a child process that aborts at each step; and a child process that is killed at random
+//! moments while it publishes in a loop (`kill_loop`, slow: `TIERVEC_KILL_ROUNDS`).
+
+#![cfg(not(any(loom, shuttle)))]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tiervec::{
+    Config, Error, Fs, Metric, Scratch, SearchParams, StdFs, Step, SumOrder, TieredIndex,
+};
+
+const DIM: usize = 6;
+
+fn vector(seed: i64, id: i64) -> Vec<f32> {
+    fn mix(z: u64) -> u64 {
+        let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let mut state = ((seed as u64) << 32).wrapping_add(id as u64);
+    (0..DIM)
+        .map(|_| {
+            state = mix(state);
+            ((state >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+        })
+        .collect()
+}
+
+fn config() -> Config {
+    let mut c = Config::defaults();
+    c.graph.m = 8;
+    c.graph.ef_construction = 48;
+    c.build_threads = 1;
+    c.split_beam = false;
+    c
+}
+
+fn work(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("crash")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The live rows of a generation, and every vector that was ever written (the vector of an id at each of its versions).
+#[derive(Clone, Default)]
+struct Model {
+    live: BTreeMap<i64, Vec<f32>>,
+}
+
+#[derive(Default)]
+struct Ever(Vec<(i64, Vec<f32>)>);
+
+/// A tier and its model: every operation is applied to both.
+struct Rig {
+    tier: TieredIndex,
+    model: Model,
+    ever: Ever,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig {
+            tier: TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap(),
+            model: Model::default(),
+            ever: Ever::default(),
+        }
+    }
+    fn add(&mut self, id: i64, seed: i64) {
+        let v = vector(seed, id);
+        self.tier.add(id, &v).unwrap();
+        self.ever.0.push((id, v.clone()));
+        self.model.live.insert(id, v);
+    }
+    fn delete(&mut self, id: i64) {
+        self.tier.delete(id).unwrap();
+        self.model.live.remove(&id);
+    }
+}
+
+/// The generation before the cut (rows in two segments' worth: one sealed, a tail, deletes and a replace) and the writes after it.
+fn first_generation(dir: &Path) -> Rig {
+    let mut r = Rig::new();
+    for id in 0..50 {
+        r.add(id, 11);
+    }
+    r.tier.seal_now().unwrap();
+    for id in 50..65 {
+        r.add(id, 11);
+    }
+    r.delete(3);
+    r.delete(55);
+    r.add(7, 12); // a replace of a sealed row
+    r.tier.checkpoint(dir).unwrap();
+    r
+}
+
+/// the writes of the second generation: a new segment, more rows in the tail, deletes of sealed and tail rows, a replace, an id that returns
+fn second_writes(r: &mut Rig) {
+    for id in 65..80 {
+        r.add(id, 13);
+    }
+    r.tier.seal_now().unwrap();
+    for id in 80..90 {
+        r.add(id, 13);
+    }
+    r.delete(10);
+    r.delete(70);
+    r.delete(85);
+    r.add(20, 14);
+    r.add(3, 15);
+}
+
+/// What `lost`, `resurrected`, `wrongVector` and `sizeDelta` of the Java tests ask of an opened tier.
+fn check(t: &TieredIndex, model: &Model, ever: &Ever) -> Result<(), String> {
+    if t.len() != model.live.len() {
+        return Err(format!(
+            "sizeDelta {}: {} live rows, the model has {}",
+            t.len() as i64 - model.live.len() as i64,
+            t.len(),
+            model.live.len()
+        ));
+    }
+    let mut scratch = Scratch::new();
+    let mut top = |v: &[f32]| {
+        t.search(v, &SearchParams::new(1, 200), &mut scratch)
+            .map_err(|e| e.to_string())
+    };
+    for (id, v) in &model.live {
+        let hit = top(v)?;
+        if hit.first().map(|h| (h.id, h.score)) != Some((*id, 0.0)) {
+            return Err(format!(
+                "lost or wrongVector: id {id} is not found as itself, got {hit:?}"
+            ));
+        }
+    }
+    for (id, v) in &ever.0 {
+        let hit = top(v)?;
+        let found = hit.first().is_some_and(|h| h.id == *id && h.score == 0.0);
+        if found && model.live.get(id) != Some(v) {
+            return Err(format!(
+                "resurrected: id {id} is found with a vector that it no longer has"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// the names that a generation leaves in a directory after an open: its manifest, its tombstone file, its tail file, its segments
+fn files_of(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "LOCK")
+        .collect()
+}
+
+fn single_generation(dir: &Path) -> Result<(), String> {
+    let names = files_of(dir);
+    let kinds = |p: &str| names.iter().filter(|n| n.starts_with(p)).count();
+    if names.iter().any(|n| n.ends_with(".tmp"))
+        || kinds("manifest-") != 1
+        || kinds("tomb-") != 1
+        || kinds("tail-") > 1
+    {
+        return Err(format!(
+            "the files of more than one generation are left: {names:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Opens the directory and says which of the models it is. The tier is closed again.
+fn which(dir: &Path, models: &[&Rig]) -> Result<usize, String> {
+    let t = TieredIndex::open_with(dir, config(), SumOrder::Scalar)
+        .map_err(|e| format!("open: {e}"))?;
+    let mut why = Vec::new();
+    for (i, r) in models.iter().enumerate() {
+        match check(&t, &r.model, &r.ever) {
+            Ok(()) => {
+                single_generation(dir).map_err(|e| format!("generation {i}: {e}"))?;
+                // the next checkpoint works, and a further open gives the same
+                t.add(1_000_000, &vector(99, 1))
+                    .map_err(|e| e.to_string())?;
+                t.checkpoint(dir)
+                    .map_err(|e| format!("the next checkpoint: {e}"))?;
+                t.close();
+                let again = TieredIndex::open_with(dir, config(), SumOrder::Scalar)
+                    .map_err(|e| format!("reopen: {e}"))?;
+                if again.len() != r.model.live.len() + 1 {
+                    return Err("the next checkpoint did not keep its row".into());
+                }
+                return Ok(i);
+            }
+            Err(e) => why.push(format!("generation {i}: {e}")),
+        }
+    }
+    Err(why.join("; "))
+}
+
+/// the steps at which the hook cuts the publish
+fn cut_at(step: Step) -> impl Fn(Step) -> io::Result<()> {
+    move |s| {
+        if s == step {
+            Err(io::Error::other(format!("cut after {step:?}")))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_cut_after_each_step_leaves_the_generation_before_or_the_one_after() {
+    for step in Step::ALL {
+        let dir = work(&format!("step-{step:?}"));
+        let before = first_generation(&dir);
+        let mut after = Rig {
+            tier: TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap(),
+            model: before.model.clone(),
+            ever: Ever(before.ever.0.clone()),
+        };
+        drop(after.tier);
+        let mut r = before;
+        let m1 = Rig {
+            tier: TieredIndex::create(DIM, Metric::L2, config()).unwrap(),
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        second_writes(&mut r);
+        after = Rig {
+            tier: TieredIndex::create(DIM, Metric::L2, config()).unwrap(),
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        let err = r
+            .tier
+            .checkpoint_with(&dir, &StdFs, &cut_at(step))
+            .unwrap_err();
+        assert!(err.to_string().contains("cut after"), "{err}");
+        r.tier.close(); // a killed process holds no lock
+        let got = which(&dir, &[&m1, &after]).unwrap_or_else(|e| panic!("{step:?}: {e}"));
+        let renamed = step >= Step::ManifestRenamed;
+        assert_eq!(got, usize::from(renamed), "{step:?}: generation {got}");
+    }
+}
+
+#[test]
+fn an_uncut_checkpoint_gives_the_new_generation_and_a_second_one_writes_nothing() {
+    let dir = work("uncut");
+    let mut r = first_generation(&dir);
+    assert_eq!(r.tier.persisted_generation(), Some(1));
+    second_writes(&mut r);
+    r.tier.checkpoint(&dir).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    let names = files_of(&dir);
+    // nothing changed: no generation, the same files
+    r.tier.checkpoint(&dir).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    assert_eq!(files_of(&dir), names);
+    r.tier.add(500, &vector(1, 500)).unwrap();
+    r.tier.checkpoint(&dir).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(3));
+}
+
+// ------------------------------------------------------------------------------------------------------------- errors from the file system
+
+/// The file system fails at its n-th operation (counting from 0). A write is torn first: half of its bytes reach the file.
+struct Failing {
+    at: usize,
+    count: AtomicUsize,
+}
+
+impl Failing {
+    fn new(at: usize) -> Failing {
+        Failing {
+            at,
+            count: AtomicUsize::new(0),
+        }
+    }
+    fn tick(&self) -> bool {
+        self.count.fetch_add(1, Ordering::SeqCst) == self.at
+    }
+    fn ops(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+fn broken() -> io::Error {
+    io::Error::other("injected fault")
+}
+
+impl Fs for Failing {
+    fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
+        if self.tick() {
+            StdFs.write_file(path, &bytes[..bytes.len() / 2], fresh)?;
+            return Err(broken());
+        }
+        StdFs.write_file(path, bytes, fresh)
+    }
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        if self.tick() {
+            Err(broken())
+        } else {
+            StdFs.sync_file(path)
+        }
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.tick() {
+            Err(broken())
+        } else {
+            StdFs.rename(from, to)
+        }
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        if self.tick() {
+            Err(broken())
+        } else {
+            StdFs.sync_dir(dir)
+        }
+    }
+    fn remove(&self, path: &Path) -> io::Result<bool> {
+        if self.tick() {
+            Err(broken())
+        } else {
+            StdFs.remove(path)
+        }
+    }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        if self.tick() {
+            Err(broken())
+        } else {
+            StdFs.create_dir(path)
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    let _ = fs::remove_dir_all(to);
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        fs::copy(e.path(), to.join(e.file_name())).unwrap();
+    }
+}
+
+#[test]
+fn an_error_at_any_file_operation_leaves_a_generation_and_the_retry_works() {
+    // the number of operations of the checkpoint
+    let total = {
+        let dir = work("ops-count");
+        let mut r = first_generation(&dir);
+        second_writes(&mut r);
+        let counting = Failing::new(usize::MAX);
+        r.tier
+            .checkpoint_with(&dir, &counting, &|_| Ok(()))
+            .unwrap();
+        counting.ops()
+    };
+    assert!(total >= 12, "{total} operations");
+    for at in 0..total {
+        let dir = work(&format!("fault-{at}"));
+        let mut r = first_generation(&dir);
+        let m1 = Rig {
+            tier: Rig::new().tier,
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        second_writes(&mut r);
+        let m2 = Rig {
+            tier: Rig::new().tier,
+            model: r.model.clone(),
+            ever: Ever(r.ever.0.clone()),
+        };
+        let fs = Failing::new(at);
+        assert!(
+            r.tier.checkpoint_with(&dir, &fs, &|_| Ok(())).is_err(),
+            "operation {at} did not fail the call"
+        );
+        // the directory as the failure left it, opened by another process
+        let copy = work(&format!("fault-{at}-copy"));
+        copy_dir(&dir, &copy);
+        which(&copy, &[&m1, &m2]).unwrap_or_else(|e| panic!("error at operation {at}: {e}"));
+        // the tier is still alive: the same call again writes the new generation
+        r.tier
+            .checkpoint(&dir)
+            .unwrap_or_else(|e| panic!("retry after operation {at}: {e}"));
+        r.tier.close();
+        assert_eq!(
+            which(&dir, &[&m2]),
+            Ok(0),
+            "after the retry of operation {at}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------- a power cut
+
+/// One change that [`Recorder`] saw.
+#[derive(Clone, Debug)]
+enum Event {
+    Write { name: String, bytes: Vec<u8> },
+    Sync { name: String },
+    Rename { from: String, to: String },
+    SyncDir,
+    Remove { name: String },
+}
+
+/// [`StdFs`] that remembers every operation, for the model of a power cut.
+struct Recorder {
+    events: Mutex<Vec<Event>>,
+}
+
+impl Recorder {
+    fn push(&self, e: Event) {
+        self.events.lock().unwrap().push(e);
+    }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+impl Fs for Recorder {
+    fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
+        StdFs.write_file(path, bytes, fresh)?;
+        self.push(Event::Write {
+            name: name_of(path),
+            bytes: bytes.to_vec(),
+        });
+        Ok(())
+    }
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        StdFs.sync_file(path)?;
+        self.push(Event::Sync {
+            name: name_of(path),
+        });
+        Ok(())
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        StdFs.rename(from, to)?;
+        self.push(Event::Rename {
+            from: name_of(from),
+            to: name_of(to),
+        });
+        Ok(())
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        StdFs.sync_dir(dir)?;
+        self.push(Event::SyncDir);
+        Ok(())
+    }
+    fn remove(&self, path: &Path) -> io::Result<bool> {
+        let was = StdFs.remove(path)?;
+        if was {
+            self.push(Event::Remove {
+                name: name_of(path),
+            });
+        }
+        Ok(was)
+    }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        StdFs.create_dir(path)
+    }
+}
+
+/// a file as the model of the file system knows it: the bytes that were written, and whether they were flushed
+#[derive(Clone)]
+struct Node {
+    bytes: Vec<u8>,
+    synced: bool,
+}
+
+type Names = BTreeMap<String, usize>;
+
+/// the effect of an event on the names and the files; false when it cannot apply (a rename whose source is gone)
+fn apply(names: &mut Names, files: &mut Vec<Node>, e: &Event) -> bool {
+    match e {
+        Event::Write { name, bytes } => {
+            files.push(Node {
+                bytes: bytes.clone(),
+                synced: false,
+            });
+            names.insert(name.clone(), files.len() - 1);
+            true
+        }
+        Event::Sync { name } => {
+            if let Some(&f) = names.get(name) {
+                files[f].synced = true;
+            }
+            true
+        }
+        Event::Rename { from, to } => match names.remove(from) {
+            Some(f) => {
+                names.insert(to.clone(), f);
+                true
+            }
+            None => false,
+        },
+        Event::SyncDir => true,
+        Event::Remove { name } => names.remove(name).is_some(),
+    }
+}
+
+/// How much of a file that was not flushed survives a power cut
+#[derive(Clone, Copy, Debug)]
+enum Keep {
+    None,
+    Half,
+    All,
+}
+
+/// Every directory that a power cut can leave after the first `upto` events: the names that the last flush of the directory made durable, plus
+/// any subset of the name changes since (`subsets` limits how many: all of them when small), and each file that was not flushed keeps none,
+/// half or all of its bytes.
+fn crash_states(
+    base: &Path,
+    events: &[Event],
+    upto: usize,
+    full: bool,
+    out: &Path,
+    visit: &mut dyn FnMut(&Path, String),
+) {
+    let load = || {
+        let mut names = Names::new();
+        let mut files = Vec::new();
+        for e in fs::read_dir(base).unwrap() {
+            let e = e.unwrap();
+            let n = e.file_name().to_string_lossy().into_owned();
+            files.push(Node {
+                bytes: fs::read(e.path()).unwrap(),
+                synced: true,
+            });
+            names.insert(n, files.len() - 1);
+        }
+        (names, files)
+    };
+    // durable names: replay up to the last SyncDir at or before `upto`, the rest is pending
+    let last_sync = events[..upto]
+        .iter()
+        .rposition(|e| matches!(e, Event::SyncDir));
+    let (durable_end, pending) = match last_sync {
+        Some(i) => (i + 1, &events[i + 1..upto]),
+        None => (0, &events[..upto]),
+    };
+    let (mut names, mut files) = load();
+    for e in &events[..durable_end] {
+        apply(&mut names, &mut files, e);
+    }
+    // the data of the files that were written: a Sync event anywhere in `..upto` made its file durable
+    let n = pending.len();
+    let masks: Vec<u32> = if full || n <= 4 {
+        (0..1u32 << n.min(10)).collect()
+    } else {
+        let mut m: Vec<u32> = (0..=n as u32).map(|k| (1u32 << k) - 1).collect(); // every prefix
+        m.extend((0..n).map(|k| 1u32 << k));
+        m
+    };
+    for mask in masks {
+        let (mut names, mut files) = (names.clone(), files.clone());
+        for (k, e) in pending.iter().enumerate() {
+            if mask >> k & 1 == 1 || matches!(e, Event::Sync { .. }) {
+                apply(&mut names, &mut files, e);
+            }
+        }
+        // a sync that happened after the name event but before the crash flushes the file, whichever name it has now
+        for keep in [Keep::None, Keep::Half, Keep::All] {
+            let _ = fs::remove_dir_all(out);
+            fs::create_dir_all(out).unwrap();
+            for (name, &f) in &names {
+                let node = &files[f];
+                let cut = if node.synced {
+                    node.bytes.len()
+                } else {
+                    match keep {
+                        Keep::None => 0,
+                        Keep::Half => node.bytes.len() / 2,
+                        Keep::All => node.bytes.len(),
+                    }
+                };
+                fs::write(out.join(name), &node.bytes[..cut]).unwrap();
+            }
+            visit(
+                out,
+                format!(
+                    "after {upto} of {} events, names {mask:b}, unflushed data {keep:?}",
+                    events.len()
+                ),
+            );
+        }
+    }
+}
+
+fn power_cut_run(full: bool) {
+    let dir = work("power");
+    let mut r = first_generation(&dir);
+    let m1 = Rig {
+        tier: Rig::new().tier,
+        model: r.model.clone(),
+        ever: Ever(r.ever.0.clone()),
+    };
+    second_writes(&mut r);
+    let m2 = Rig {
+        tier: Rig::new().tier,
+        model: r.model.clone(),
+        ever: Ever(r.ever.0.clone()),
+    };
+    let base = work("power-base");
+    copy_dir(&dir, &base);
+    let rec = Recorder {
+        events: Mutex::new(Vec::new()),
+    };
+    r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    let events = rec.events.into_inner().unwrap();
+    assert!(events.len() >= 12, "{} events", events.len());
+    let out = work("power-state");
+    let mut states = 0;
+    for upto in 0..=events.len() {
+        crash_states(&base, &events, upto, full, &out, &mut |d, what| {
+            states += 1;
+            // the lock file is not an event of the publish
+            which(d, &[&m1, &m2]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        });
+    }
+    println!(
+        "power cut: {} events, {states} directories, every one opens as a generation",
+        events.len()
+    );
+    assert!(states > 100);
+}
+
+#[test]
+fn a_power_cut_leaves_one_generation() {
+    power_cut_run(false);
+}
+
+#[test]
+#[ignore = "slow tier: every subset of the unflushed name changes"]
+fn a_power_cut_in_every_order_of_the_names() {
+    power_cut_run(true);
+}
+
+#[test]
+fn the_first_publish_into_a_directory_leaves_nothing_or_the_generation() {
+    let dir = work("first");
+    let mut r = Rig::new();
+    for id in 0..40 {
+        r.add(id, 21);
+    }
+    r.tier.seal_now().unwrap();
+    for id in 40..50 {
+        r.add(id, 21);
+    }
+    r.delete(5);
+    let m = Rig {
+        tier: Rig::new().tier,
+        model: r.model.clone(),
+        ever: Ever(r.ever.0.clone()),
+    };
+    let base = work("first-base");
+    let target = dir.join("index");
+    let rec = Recorder {
+        events: Mutex::new(Vec::new()),
+    };
+    r.tier.checkpoint_with(&target, &rec, &|_| Ok(())).unwrap();
+    let events = rec.events.into_inner().unwrap();
+    let out = work("first-state");
+    for upto in 0..=events.len() {
+        crash_states(
+            &base,
+            &events,
+            upto,
+            false,
+            &out,
+            &mut |d, what| match TieredIndex::open_with(d, config(), SumOrder::Scalar) {
+                Err(Error::NoManifest(_)) => {}
+                Err(e) => panic!("{what}: {e}"),
+                Ok(t) => {
+                    check(&t, &m.model, &m.ever).unwrap_or_else(|e| panic!("{what}: {e}"));
+                }
+            },
+        );
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------- real processes
+
+/// the child of the next two tests: it writes the generations of the scenario and ends the process (a signal, no destructor, no flush) when told
+#[test]
+#[ignore = "run by the tests that start a child process"]
+fn child_publishes() {
+    let dir = PathBuf::from(std::env::var("TIERVEC_CHILD_DIR").unwrap());
+    let abort_at: usize = std::env::var("TIERVEC_CHILD_STEP")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut r = first_generation(&dir);
+    second_writes(&mut r);
+    let hook = move |s: Step| {
+        if Step::ALL.iter().position(|x| *x == s) == Some(abort_at) {
+            std::process::abort();
+        }
+        Ok(())
+    };
+    r.tier.checkpoint_with(&dir, &StdFs, &hook).unwrap();
+}
+
+fn run_child(test: &str, vars: &[(&str, String)]) -> std::process::Child {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test, "--ignored", "--nocapture"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    cmd.spawn().unwrap()
+}
+
+#[test]
+fn a_process_that_aborts_at_each_step_leaves_a_generation() {
+    for (i, step) in Step::ALL.iter().enumerate() {
+        let dir = work(&format!("abort-{i}"));
+        let mut child = run_child(
+            "child_publishes",
+            &[
+                ("TIERVEC_CHILD_DIR", dir.display().to_string()),
+                ("TIERVEC_CHILD_STEP", i.to_string()),
+            ],
+        );
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "{step:?}: the child was to abort");
+        // the models, built here in the same way
+        let scratch = work(&format!("abort-{i}-model"));
+        let before = first_generation(&scratch);
+        let m1 = Rig {
+            tier: Rig::new().tier,
+            model: before.model.clone(),
+            ever: Ever(before.ever.0.clone()),
+        };
+        let mut after = before;
+        second_writes(&mut after);
+        let got = which(&dir, &[&m1, &after]).unwrap_or_else(|e| panic!("{step:?}: {e}"));
+        assert_eq!(got, usize::from(*step >= Step::ManifestRenamed), "{step:?}");
+    }
+}
+
+/// the rows that a round writes: ids `10 r .. 10 r + 10`, and a delete of an id of the round before; every third round seals
+fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>) {
+    for id in 10 * r..10 * r + 10 {
+        t.add(id, &vector(31, id)).unwrap();
+        live.insert(id);
+    }
+    if r > 0 {
+        t.delete(10 * r - 5).unwrap();
+        live.remove(&(10 * r - 5));
+    }
+    if r % 3 == 2 {
+        t.seal_now().unwrap();
+    }
+}
+
+/// the child of `kill_loop`: it goes on from the directory, which holds the rounds below `TIERVEC_CHILD_FIRST`, writes rounds with a checkpoint
+/// each, and says each round that is durable
+#[test]
+#[ignore = "run by the tests that start a child process"]
+fn child_loops() {
+    let dir = PathBuf::from(std::env::var("TIERVEC_CHILD_DIR").unwrap());
+    let first: i64 = std::env::var("TIERVEC_CHILD_FIRST")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let t = if first == 0 {
+        TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap()
+    } else {
+        TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap()
+    };
+    for r in first.. {
+        round(&t, r, &mut BTreeSet::new());
+        t.checkpoint(&dir).unwrap();
+        println!("durable {r}");
+    }
+}
+
+fn expected(rounds: i64) -> BTreeSet<i64> {
+    let mut live = BTreeSet::new();
+    for r in 0..rounds {
+        for id in 10 * r..10 * r + 10 {
+            live.insert(id);
+        }
+        if r > 0 {
+            live.remove(&(10 * r - 5));
+        }
+    }
+    live
+}
+
+fn kill_rounds(n: usize) {
+    use std::io::BufRead;
+    let dir = work("kill-loop");
+    let mut durable = 0i64; // rounds that were reported durable, across the children
+    for k in 0..n {
+        let mut child = run_child(
+            "child_loops",
+            &[
+                ("TIERVEC_CHILD_DIR", dir.display().to_string()),
+                ("TIERVEC_CHILD_FIRST", durable.to_string()),
+            ],
+        );
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(r) = line.strip_prefix("durable ") {
+                    let _ = tx.send(r.parse::<i64>().unwrap());
+                }
+            }
+        });
+        // the child needs about a second to start and open; kill it at a moment that moves from round to round
+        std::thread::sleep(std::time::Duration::from_millis(
+            250 + (k as u64 * 37) % 400,
+        ));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        while let Ok(r) = rx.try_recv() {
+            durable = durable.max(r + 1);
+        }
+        // the directory holds `durable` rounds, or one more (the kill came after the rename and before the report)
+        let t = match TieredIndex::open_with(&dir, config(), SumOrder::Scalar) {
+            Ok(t) => t,
+            Err(Error::NoManifest(_) | Error::Io { .. }) if durable == 0 => continue,
+            Err(e) => panic!("kill {k}: open after {durable} durable rounds: {e}"),
+        };
+        let held = (0..=durable + 1).find(|&n| {
+            expected(n).len() == t.len() && {
+                let mut s = Scratch::new();
+                expected(n).iter().all(|id| {
+                    t.search(&vector(31, *id), &SearchParams::new(1, 100), &mut s)
+                        .unwrap()
+                        .first()
+                        .map(|h| h.id)
+                        == Some(*id)
+                })
+            }
+        });
+        match held {
+            Some(n) => {
+                assert!(
+                    n >= durable && n <= durable + 1,
+                    "kill {k}: {n} rounds, {durable} were durable (lost)"
+                );
+                durable = n;
+            }
+            None => {
+                panic!("kill {k}: the directory is none of the generations after {durable} rounds")
+            }
+        }
+        t.close();
+    }
+}
+
+#[test]
+fn a_process_killed_at_random_moments_while_it_publishes_loses_nothing_that_it_reported() {
+    kill_rounds(6);
+}
+
+#[test]
+#[ignore = "slow tier: many kills; TIERVEC_KILL_ROUNDS sets how many"]
+fn kill_loop() {
+    let n = std::env::var("TIERVEC_KILL_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    kill_rounds(n);
+}
+
+// ------------------------------------------------------------------------------------------------------------- the directory lock
+
+#[test]
+fn a_second_open_or_checkpoint_of_a_directory_in_use_is_refused_in_the_process() {
+    let dir = work("lock");
+    let r = first_generation(&dir);
+    let before = files_of(&dir);
+    // the first tier still holds the lock of its directory
+    let refused = TieredIndex::open_with(&dir, config(), SumOrder::Scalar)
+        .err()
+        .expect("a second open is refused");
+    assert!(matches!(refused, Error::Locked(_)), "{refused}");
+    assert!(refused.to_string().contains("is in use"), "{refused}");
+    let other = Rig::new();
+    other.tier.add(1, &vector(1, 1)).unwrap();
+    assert!(matches!(other.tier.checkpoint(&dir), Err(Error::Locked(_))));
+    assert_eq!(files_of(&dir), before, "a refused call changes nothing");
+    // the tier that failed to checkpoint holds no lock and can write elsewhere
+    other.tier.checkpoint(dir.join("elsewhere")).unwrap();
+    // close releases it
+    r.tier.close();
+    let t = TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap();
+    assert!(matches!(
+        TieredIndex::open_with(&dir, config(), SumOrder::Scalar),
+        Err(Error::Locked(_))
+    ));
+    drop(t); // so does a drop
+    TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap();
+    // an open that fails releases the lock
+    let bad = work("lock-bad");
+    assert!(matches!(
+        TieredIndex::open_with(&bad, config(), SumOrder::Scalar),
+        Err(Error::NoManifest(_))
+    ));
+    fs::write(
+        bad.join("manifest-00000000000000000001.tvm"),
+        b"not a manifest",
+    )
+    .unwrap();
+    assert!(matches!(
+        TieredIndex::open_with(&bad, config(), SumOrder::Scalar),
+        Err(Error::Corrupt { .. })
+    ));
+    assert!(
+        tiervec::DirectoryLock::try_acquire(&bad).is_ok(),
+        "the failed open released the lock"
+    );
+}
+
+/// the child of the next test: it opens the directory and holds it until its standard input is closed
+#[test]
+#[ignore = "run by the tests that start a child process"]
+fn child_holds() {
+    use std::io::{Read, Write};
+    let dir = PathBuf::from(std::env::var("TIERVEC_CHILD_DIR").unwrap());
+    let _t = TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap();
+    println!("HELD");
+    io::stdout().flush().unwrap();
+    let mut sink = Vec::new();
+    io::stdin().read_to_end(&mut sink).unwrap();
+}
+
+/// starts `child_holds` and waits until it says that it holds the directory; closing its standard input ends it
+fn holder(dir: &Path) -> std::process::Child {
+    use std::io::BufRead;
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "child_holds", "--ignored", "--nocapture"])
+        .env("TIERVEC_CHILD_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let mut lines = io::BufReader::new(child.stdout.as_mut().unwrap()).lines();
+    while let Some(Ok(l)) = lines.next() {
+        if l == "HELD" {
+            return child;
+        }
+    }
+    panic!("the child did not take the directory");
+}
+
+#[test]
+fn a_second_process_is_refused_while_a_tier_holds_the_directory() {
+    let dir = work("lock-process");
+    first_generation(&dir).tier.close();
+    let mut child = holder(&dir);
+    let refused = TieredIndex::open_with(&dir, config(), SumOrder::Scalar)
+        .err()
+        .expect("the directory is held by another process");
+    assert!(matches!(refused, Error::Locked(_)), "{refused}");
+    assert!(refused.to_string().contains("is in use"), "{refused}");
+    assert!(matches!(
+        Rig::new().tier.checkpoint(&dir),
+        Err(Error::Locked(_))
+    ));
+    drop(child.stdin.take()); // the child ends
+    child.wait().unwrap();
+    TieredIndex::open_with(&dir, config(), SumOrder::Scalar).expect("free after the holder ended");
+}
+
+#[test]
+fn a_killed_holder_leaves_no_stale_lock() {
+    let dir = work("lock-killed");
+    first_generation(&dir).tier.close();
+    let mut child = holder(&dir);
+    assert!(matches!(
+        TieredIndex::open_with(&dir, config(), SumOrder::Scalar),
+        Err(Error::Locked(_))
+    ));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Windows can release the lock a moment after the process has ended (docs/SEGMENT-FORMAT.md): try again for a few seconds
+    let mut last = None;
+    for _ in 0..50 {
+        match TieredIndex::open_with(&dir, config(), SumOrder::Scalar) {
+            Ok(_) => return,
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the lock of a killed process stayed: {last:?}");
+}

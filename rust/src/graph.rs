@@ -13,6 +13,14 @@ pub struct Hit {
     pub score: f32,
 }
 
+/// What a search of one segment found, for a caller that rescores across segments (`SealedGraph.Found`, issue #326): either the hits
+/// in fp32 already (a scan or a graph without codes), or the rows that a walk or a scan on SQ8 codes picked, best first by `d` (the
+/// distance on the codes, lower is better), with no row rescored.
+pub(crate) enum Found {
+    Hits(Vec<Hit>),
+    Codes { rows: Vec<u32>, d: Vec<f32> },
+}
+
 /// Which ids a search may return. Every `Fn(i64) -> bool` is one.
 pub trait IdFilter {
     fn allows(&self, id: i64) -> bool;
@@ -396,16 +404,28 @@ impl Search<'_> {
             })
             .collect()
     }
+}
 
-    /// the exact top `k` of the rows that pass, without a walk
-    fn scan(&self, s: &mut Scratch, k: usize) -> Vec<Hit> {
+/// the rows that a scan on SQ8 codes rescores in fp32 (`SealedGraph.SCAN_RESCORE`, issue #326): at least `k`, and this many
+const SCAN_RESCORE: usize = 100;
+
+impl Search<'_> {
+    /// the exact top `k` of the rows that pass, without a walk. With codes it ranks the passing rows on the codes and rescores the best
+    /// `SCAN_RESCORE` (at least `k`) in fp32; with `defer` it stops before the rescoring and hands the rows over (`SealedGraph.scanExact`).
+    fn scan(&self, s: &mut Scratch, k: usize, defer: bool) -> Found {
+        let on_codes = self.q8;
+        let keep = if on_codes { k.max(SCAN_RESCORE) } else { k };
         s.results.clear();
         for row in 0..self.seg.info.n {
             if !self.passes(row) {
                 continue;
             }
-            let d = self.exact(&s.query, row);
-            if s.results.len() < k {
+            let d = if on_codes {
+                self.distance(&s.query, row)
+            } else {
+                self.exact(&s.query, row)
+            };
+            if s.results.len() < keep {
                 s.results.push(-d, row as u32);
             } else if s.results.top().is_some_and(|(key, _)| d < -key) {
                 s.results.pop();
@@ -413,7 +433,18 @@ impl Search<'_> {
             }
         }
         s.drain_results();
-        self.collect(s, k, false)
+        if on_codes && defer {
+            return found_of(s);
+        }
+        Found::Hits(self.collect(s, k, on_codes))
+    }
+}
+
+/// the rows and distances of the last walk or scan, as a `Found`
+fn found_of(s: &Scratch) -> Found {
+    Found::Codes {
+        rows: s.out.iter().map(|&(_, row)| row).collect(),
+        d: s.out.iter().map(|&(d, _)| d).collect(),
     }
 }
 
@@ -492,10 +523,45 @@ pub(crate) fn scan(
     hidden: Option<&[u64]>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
-    if params.k == 0 || seg.info.n == 0 {
-        return Vec::new();
+    match scan_found(seg, query, params, hidden, s, false) {
+        Found::Hits(hits) => hits,
+        Found::Codes { .. } => unreachable!("a scan that is not deferred answers in fp32"),
     }
-    prepare(seg, query, params.filter, hidden, s).scan(s, params.k)
+}
+
+/// `SealedGraph.scanFound`: for a caller that rescores across segments (`defer`), a scan on codes returns its rows and nothing is
+/// rescored for them
+pub(crate) fn scan_found(
+    seg: &Segment,
+    query: &[f32],
+    params: &SearchParams<'_>,
+    hidden: Option<&[u64]>,
+    s: &mut Scratch,
+    defer: bool,
+) -> Found {
+    if params.k == 0 || seg.info.n == 0 {
+        return Found::Hits(Vec::new());
+    }
+    prepare(seg, query, params.filter, hidden, s).scan(s, params.k, defer)
+}
+
+/// whether a walk of this segment runs on SQ8 codes and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)
+pub(crate) fn walks_on_codes(seg: &Segment) -> bool {
+    seg.sq8.is_some() && seg.info.sq8
+}
+
+/// the fp32 answer for rows of this segment, best first (`SealedGraph.rescore`): equal distances keep the order of `rows`
+pub(crate) fn rescore(
+    seg: &Segment,
+    query: &[f32],
+    rows: &[u32],
+    hidden: Option<&[u64]>,
+    s: &mut Scratch,
+) -> Vec<Hit> {
+    let search = prepare(seg, query, None, hidden, s);
+    s.out.clear();
+    s.out.extend(rows.iter().map(|&row| (0.0, row)));
+    search.collect(s, rows.len(), true)
 }
 
 /// `SealedGraph.search`: down the upper layers, then a beam on layer 0, and an exact scan where the walk cannot be trusted. The caller has
@@ -508,13 +574,30 @@ pub(crate) fn search(
     hidden: Option<&[u64]>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
+    match search_found(seg, query, params, ef, hidden, s, false) {
+        Found::Hits(hits) => hits,
+        Found::Codes { .. } => unreachable!("a search that is not deferred answers in fp32"),
+    }
+}
+
+/// `SealedGraph.searchFound`: `search` without the last step of a walk on codes when `defer` is set. Its candidates are returned by their
+/// code distance and nothing is read in fp32 for them. Anything else (a graph without codes, a scan) answers as `search` does.
+pub(crate) fn search_found(
+    seg: &Segment,
+    query: &[f32],
+    params: &SearchParams<'_>,
+    ef: usize,
+    hidden: Option<&[u64]>,
+    s: &mut Scratch,
+    defer: bool,
+) -> Found {
     let (k, n) = (params.k, seg.info.n);
     if k == 0 || n == 0 {
-        return Vec::new();
+        return Found::Hits(Vec::new());
     }
     let search = prepare(seg, query, params.filter, hidden, s);
     if small_by_hint(params.filter, ef) {
-        return search.scan(s, k);
+        return search.scan(s, k, defer);
     }
     let filtered = params.filter.is_some() || hidden.is_some();
     let mut current = seg.info.entry_row;
@@ -552,7 +635,7 @@ pub(crate) fn search(
     // walk first (issue #298, the default): the sample and the scan wait for a walk that has not ended
     let walk_first = filtered && params.walk_first && params.scan_below > 0.0;
     if filtered && !walk_first && scan_first(params.scan_below, n, |row| search.passes(row)) {
-        return search.scan(s, k);
+        return search.scan(s, k, defer);
     }
     let budget = if filtered {
         ef.saturating_mul(50).max(n / 20)
@@ -562,21 +645,28 @@ pub(crate) fn search(
     let (seen, exhausted) = if walk_first {
         match search.walk_first(s, current, current_distance, ef, budget, params.scan_below) {
             Some(seen) => (seen, false),
-            None => return search.scan(s, k),
+            None => return search.scan(s, k, defer),
         }
     } else {
         search.beam(s, current, current_distance, ef, budget)
     };
     // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds
     if filtered && exhausted {
-        return search.scan(s, k);
+        return search.scan(s, k, defer);
+    }
+    if defer && search.q8 {
+        // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not see every row: the scan answers
+        if s.out.len() < k && seen < n {
+            return search.scan(s, k, defer);
+        }
+        return found_of(s);
     }
     let hits = search.collect(s, k, search.q8);
     // the neighbor lists may not lead to every row: a walk with fewer than k hits that has not seen every row may have missed some
     if hits.len() < k && seen < n {
-        search.scan(s, k)
+        search.scan(s, k, defer)
     } else {
-        hits
+        Found::Hits(hits)
     }
 }
 

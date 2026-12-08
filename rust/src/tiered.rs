@@ -794,6 +794,13 @@ impl TieredIndex {
         let started = std::time::Instant::now();
         let mut inserted = 0u64;
         for (id, ver, v) in others {
+            if vers.contains_key(id) {
+                // ordinary writes hide the older copy of an id, so this is a directory that is not consistent: the rebuild would keep the newer one
+                return Err(Error::corrupt(
+                    "VERS",
+                    format!("id {id} is visible in two inputs"),
+                ));
+            }
             b.add(*id, v)?;
             vers.insert(*id, *ver as i64);
             inserted += 1;

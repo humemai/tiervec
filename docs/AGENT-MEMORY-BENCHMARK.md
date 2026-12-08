@@ -1,6 +1,6 @@
 # Agent-memory benchmark
 
-This page defines the benchmark that would show whether tiervec is a good index, or the best one, for the memory of an agent inside a database engine. **Part of it is built.** `AgentMemory` replays the runbook, filtered searches and restarts included, into the exact, tier, live graph, JVector, and Lucene arms, and counts violations, recall at every checkpoint, lost rows, the worst queries, the work (distance computations, rows built per row written), and memory per row. Its [screen](#the-screen) has run untimed. Not built: every [timing](#rules-for-a-timed-run), real embeddings, and many collections as their own study, so there are no timed results ([What exists today](#what-exists-today)). The work is tracked in [#159](https://github.com/humemai/tiervec/issues/159) (the program); the arms of the other libraries were built in [#160](https://github.com/humemai/tiervec/issues/160), closed on 2026-11-30. Why these questions and these baselines: [RELATED-WORK.md](RELATED-WORK.md).
+This page defines the benchmark that would show whether tiervec is a good index, or the best one, for the memory of an agent inside a database engine. **Part of it is built.** `AgentMemory` replays the runbook, filtered searches and restarts included, into the exact, tier, live graph, JVector, and Lucene arms, and counts violations, recall at every checkpoint, lost rows, the worst queries, the work (distance computations, rows built per row written), and memory per row. Its [screen](#the-screen) has run untimed. `AgentMemoryTimed` implements the [timed rules](#rules-for-a-timed-run) for one arm, one shape, and one collection, and has not been used for a study. Not built: real embeddings, many collections as their own study, and the other libraries in the timed program, so there are no timed results ([What exists today](#what-exists-today)). The work is tracked in [#159](https://github.com/humemai/tiervec/issues/159) (the programs); the arms of the other libraries were built in [#160](https://github.com/humemai/tiervec/issues/160), closed on 2026-11-30. Why these questions and these baselines: [RELATED-WORK.md](RELATED-WORK.md).
 
 Every size, rate, and bound on this page is a choice made here. A study fixes its own values in its rules before its first run, under the protocol of [ROADMAP.md](ROADMAP.md#how-to-read-measurements).
 
@@ -15,7 +15,8 @@ On a stream of creates, reads, updates, and deletes, does an index stay correct 
 | `Bench` ([BENCHMARKS.md](BENCHMARKS.md)) | Static recall and latency, filtered cells with random filters, checks of writes, a concurrent phase of adds and deletes with recall scored once at its end, a JVector arm | Replacements under load, recall during the stream, real data in the concurrent phase, updates in the JVector arm |
 | [`PacedWrites`](BENCHMARKS.md#paced-writes) | Adds at a fixed rate with paced searches, write amplification | Deletes and replacements |
 | [`MergeGenerations`](BENCHMARKS.md#successive-merges) | Recall over successive merges with deletes | Writes during searches, other libraries |
-| `AgentMemory` ([#159](https://github.com/humemai/tiervec/issues/159)): [the runbook](#the-runbook) replayed into the exact, tier, live graph, JVector, and Lucene arms ([how](#how-the-program-replays-a-runbook)) | Creates, updates, deletes, reuses, batches, searches, checkpoints, [filtered searches and restarts](#filtered-searches-and-restarts) from a seed; violation counts; recall at every checkpoint; [lost rows and the worst queries](#lost-rows-and-the-worst-queries); distance computations; rows built per row written; memory per row; the [screen](#the-screen), started by hand | The skewed many-collection mix and many collections as their own study, real embeddings, every [timing](#rules-for-a-timed-run) |
+| `AgentMemory` ([#159](https://github.com/humemai/tiervec/issues/159)): [the runbook](#the-runbook) replayed into the exact, tier, live graph, JVector, and Lucene arms ([how](#how-the-program-replays-a-runbook)) | Creates, updates, deletes, reuses, batches, searches, checkpoints, [filtered searches and restarts](#filtered-searches-and-restarts) from a seed; violation counts; recall at every checkpoint; [lost rows and the worst queries](#lost-rows-and-the-worst-queries); distance computations; rows built per row written; memory per row; the [screen](#the-screen), started by hand | The skewed many-collection mix and many collections as their own study, real embeddings, every [timing](#rules-for-a-timed-run) (see `AgentMemoryTimed` below) |
+| `AgentMemoryTimed` ([#159](https://github.com/humemai/tiervec/issues/159)): the writes and searches of one runbook collection replayed into one arm at offered rates ([how](#the-timed-program)) | Latency from the scheduled start (writes up to the point a search sees them, searches), achieved rate, sustained or not, process CPU time per 1,000 operations, rows built per row written, heap, `VmRSS`, `VmHWM`, `RssFile`, and `bytesHeld` per live row, restart time after a clean stop and after a kill (open, log, first correct answer) | No exact scoring and no violation counts (the untimed replay does them), one collection, no filtered searches, no real embeddings, no timed run yet, a fresh JVM per rung is the study's job |
 
 ## The workload
 
@@ -118,7 +119,7 @@ These searches count no violation and no distance computation, and they come aft
 
 ## Rules for a timed run
 
-No timed run of this benchmark exists, and the program times nothing. A timed study writes its claim, arms, shapes, rates, number of runs, and bounds on its issue before its first run ([ROADMAP.md](ROADMAP.md#how-to-read-measurements)), and follows these rules.
+No timed run of this benchmark exists. The program of the [untimed replay](#how-the-program-replays-a-runbook) times nothing, and [`AgentMemoryTimed`](#the-timed-program) implements the rules below. A timed study writes its claim, arms, shapes, rates, number of runs, and bounds on its issue before its first run ([ROADMAP.md](ROADMAP.md#how-to-read-measurements)), and follows these rules.
 
 | Subject | Rule |
 |---|---|
@@ -134,6 +135,29 @@ No timed run of this benchmark exists, and the program times nothing. A timed st
 | Restart | From the start of a new process to the first answer that passes the checks of a restart, with the time to open and the time to apply the log apart. After a clean stop, and after `SIGKILL` with unpersisted writes. The state of the page cache is stated |
 | Filtered searches | Latency per cell, next to its recall and its shortfall |
 | Comparison | Latencies of two arms are compared only at matched recall. At least five runs for a claim of 1.3x or more, more for a smaller one |
+
+### The timed program
+
+```text
+java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemoryTimed \
+  --variant 'tier tier' --rows 3000 --rates 2000,8000 --warmup 0.2 --restarts clean,kill --out target/agent-memory-timed/out
+```
+
+It generates the runbook of `AgentMemory` for one collection (`--rows`, `--seed`, `--dim`, `--mix`, `--turnover`; `--max-ops` keeps the first operations only), drops its checkpoints, and replays the writes, batches, and searches on one thread. Operation `i` is scheduled at `start + i / rate`. A late operation does not move the schedule, so the wait behind a slow one counts in the latency of the next. A batch is one operation. A write ends after the arm's maintenance and `refresh()`, so it is visible to the next search. The first `--warmup` share of the operations is not measured.
+
+One offered rate (`--rates`, increasing, operations per second) is one rung of the ladder and has a fresh arm in the same JVM. The study runs one rung per JVM, as the table above asks. Each rung prints one `RUNG` line:
+
+| Field | Definition |
+|---|---|
+| `sustained`, `backlogMs` | The lateness of the last measured operation minus that of the first, at most `--backlog-ms` (1000 by default), and no write refused (an exception or a failure of the maintenance) |
+| `writeLatencyUs`, `searchLatencyUs` | p50, p99, maximum (nearest rank) and count, from the scheduled start to the return |
+| `achievedOps`, `writeRowsPerSecond` | Measured operations, and rows created, updated, or reused, per second of the window |
+| `cpuSecondsPer1000Ops` | Process CPU time over the window (all threads, collector and compiler included) per 1,000 measured operations |
+| `rowsBuiltPerRowWritten` | `rowsBuilt()` of the arm over the window, over rows written in it |
+| `heapBytesPerRow` | Used heap after three collections with the arm, minus the same before it was opened, over the live rows at the end |
+| `bytesHeldPerRow`, `vmRssBytes`, `vmHwmBytes`, `rssFileBytes` | `bytesHeld()` per live row, and the resident, peak resident, and file-backed resident bytes of the whole process (they are not per row: they include the runbook that the program holds) |
+
+The line `SUSTAINED` names the highest sustained rate. The `RESTART` lines time an arm that persists: the open (`reopen()`), the log (the writes after the last persist, applied again; a kill leaves the last `--kill-tail` share of the operations unpersisted, a clean stop none), and `firstAnswerMs`, from the start of the open to the first search that returns the row whose vector it was given. About 200 live rows are probed and a miss fails the run. This is the restart of an arm inside the process; the process start of the rule is measured by the study's driver. The page cache is not dropped, and `RUN` says so. `AgentMemoryTimed --self-test true` checks the arithmetic, and CI runs a smoke of a few thousand operations whose numbers are not figures.
 
 ## Ground truth
 
@@ -278,4 +302,4 @@ All arms run in the same process shape, on the same JDK, cores, heap limit, data
 1. The runbook, the ground truth, and the violation counters, with the tier, the exact arm, and the live graph, at the smoke size in CI.
 2. Restart and filter operations, then the many-collection shapes.
 3. The JVector and Lucene arms.
-4. The rules of the first timed study, written on its issue before any timed run.
+4. The timed program ([`AgentMemoryTimed`](#the-timed-program)), then the rules of the first timed study, written on its issue before any timed run.

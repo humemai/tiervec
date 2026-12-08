@@ -299,6 +299,26 @@ jobs:
           run --variants 'a tier nothing=1' > target/bench/agent-memory-wrong.log 2>&1 || code=$?
           echo "wrong variant exit code: $code"
           test "$code" -eq 2
+      # issue #159: the timed rules, at a smoke size. Nothing here is a figure: it checks that the schedule, the counters and the restart run, and
+      # that a tier that persists answers right after a clean stop and after a kill with writes that were not persisted.
+      - name: The timed rules of the agent-memory benchmark at a smoke size
+        if: ${{ matrix.part == 'a' }}
+        run: |
+          run() { timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemoryTimed "$@"; }
+          run --self-test true | grep -q '^SELFTEST-OK'
+          run --variant 'tier tier tailLimit=300 smallLimit=100 maxSegments=3' --max-ops 3000 --rates 500,2000 --host-label github-runner --out target/bench/agent-memory-timed
+          r=target/bench/agent-memory-timed/result.txt
+          grep -q '^SUMMARY status=OK failures=0' "$r"
+          test "$(grep -c '^RUNG ' "$r")" -eq 2
+          test "$(grep -c -E '^RUNG .* refused=0 ' "$r")" -eq 2
+          # the tier with small limits sealed and merged inside the window
+          grep -E '^RUNG ' "$r" | grep -q -v ' rowsBuiltPerRowWritten=0.000 '
+          test "$(grep -c -E '^RESTART mode=(clean|kill) openMs=.* misses=0$' "$r")" -eq 2
+          grep -q -E '^RESTART mode=kill .* logWrites=[1-9]' "$r"
+          # a wrong option ends the run with code 2
+          code=0
+          run --rates 2000,500 > target/bench/agent-memory-timed-wrong.log 2>&1 || code=$?
+          test "$code" -eq 2
       # issue #160: first the checks of the JVector arm that a replay on one thread cannot make (a write that waits during a removal, threads
       # beside removals), then the runbooks of the step above replayed into the arm. It has no atomic batches, so batches are seen in part.
       - name: The JVector arm of the agent-memory benchmark at a smoke size

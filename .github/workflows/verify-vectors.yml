@@ -9,14 +9,14 @@
 # against the published ground truth of the first 100,000 rows (wikipedia-100K, negated inner product; caselaw_gt_100K, squared L2).
 # Nothing is uploaded and no file is changed.
 #
-# When it runs: on a pull request that changes the manifest, the script or this file; on a push to main with those paths; every Tuesday at 05:43 UTC
+# When it runs: on a pull request that changes the manifest, the script or this file; on a push to main with those paths; every day at 05:43 UTC
 # (minute 43, away from the top of the hour); by hand (gh workflow run verify-vectors.yml). A red run on main or on the schedule opens one issue,
 # "Verify Vector Manifest failed", or comments on it when it is open. Actions are pinned to full commit SHAs (see lint-workflows.yml).
 name: Verify Vector Manifest
 
 on:
   schedule:
-    - cron: '43 5 * * 2'
+    - cron: '43 5 * * *'
   pull_request:
     paths:
       - 'bench/vectors/**'

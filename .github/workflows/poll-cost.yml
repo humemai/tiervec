@@ -1,6 +1,6 @@
 # The cost of polling a search context (issue #11; docs/BENCHMARKS.md, "The cost of polling"): 10 fresh JVMs per JDK, each comparing a search with a
 # context to the same search without one. It starts by hand (gh workflow run poll-cost.yml --ref <branch>), and on a push to main that changes the
-# harness or this file. A pull request does not start it (issue #285: the checks of a pull request end in about 10 minutes, 15 at most); the job
+# library, the harness or this file. A pull request does not start it (issue #285: the checks of a pull request end in about 10 minutes, 15 at most); the job
 # "bench smoke" of ci.yml compiles the harness on a pull request that changes it. It has no speed bar and it is not a required check. A timing from a
 # shared runner is a ratio inside one run, never an absolute speed. Every run is kept: none cancels another.
 name: Poll cost
@@ -10,6 +10,7 @@ on:
     branches:
       - main
     paths:
+      - src/main/**
       - src/bench/java/ai/humem/tiervec/PollCost.java
       - .github/workflows/poll-cost.yml
   workflow_dispatch:
@@ -24,8 +25,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         java: ["21", "25"]
     steps:

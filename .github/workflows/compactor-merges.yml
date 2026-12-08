@@ -110,8 +110,6 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      # the humemai org shares 20 job slots: a research matrix takes at most 4 at a time
-      max-parallel: 4
       matrix:
         # a run by hand can name its jobs (#283); otherwise all twelve: the four release arms at both churns and the two arms on #777
         include: ${{ fromJSON(inputs.cells || '[{"churn":"5","arm":"tier-rebuild","jvector":"release"},{"churn":"5","arm":"tier-insert","jvector":"release"},{"churn":"5","arm":"jv-compact","jvector":"release"},{"churn":"5","arm":"jv-rebuild","jvector":"release"},{"churn":"20","arm":"tier-rebuild","jvector":"release"},{"churn":"20","arm":"tier-insert","jvector":"release"},{"churn":"20","arm":"jv-compact","jvector":"release"},{"churn":"20","arm":"jv-rebuild","jvector":"release"},{"churn":"5","arm":"jv777-compact","jvector":"pr777"},{"churn":"20","arm":"jv777-compact","jvector":"pr777"},{"churn":"5","arm":"jv-compact","jvector":"pr777"},{"churn":"20","arm":"jv-compact","jvector":"pr777"}]') }}

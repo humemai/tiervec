@@ -168,8 +168,6 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         seed: ["1", "2", "3"]
     steps:
@@ -228,8 +226,6 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         rows: ["10000", "100000"]
         seed: ["1", "2", "3"]
@@ -282,8 +278,6 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         seed: ["1", "2", "3"]
     steps:
@@ -330,8 +324,6 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         data: [dbpedia768, dbpedia1536]
         seed: ["1", "2", "3"]
@@ -401,8 +393,6 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # the 20 job slots of the organization are shared (issue #277)
-      max-parallel: 4
       matrix:
         data: [sift128, dbpedia768, dbpedia1536]
         seed: ["1", "2", "3"]
@@ -534,7 +524,6 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
         data: [generated, real]
         seed: ["1", "2", "3"]

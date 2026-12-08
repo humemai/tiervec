@@ -252,11 +252,11 @@ Cheapest first. Every screen runs on generated data and on the real-data pool of
 | 1 | None more | `filterScanBelow` | Decision | Default since [#272](https://github.com/humemai/tiervec/pull/272); walk first since [#298](https://github.com/humemai/tiervec/issues/298) |
 | 2 | Tail kernel: SQ8 against fp32 | `tailQuant`, rescore factor | Timed, short | Not registered |
 | 3 | Size thresholds and seals by age | `smallLimit`, `tailLimit`, `tailAgeMs`, `seal.graphMinRows` | Screen | Ran ([S26](SCREEN-IDEAS.md#s26-results)): no other value passed; the seal by age makes tiny segments, [#297](https://github.com/humemai/tiervec/issues/297) |
-| 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Registered ([#161](https://github.com/humemai/tiervec/issues/161), open) |
+| 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Ran ([S24](https://github.com/humemai/tiervec/blob/main/results/161/s24.txt)): on real embeddings `alpha` 1.0 and 1.2 keep every row reached and recall within a few thousandths of a rebuild; `alpha` stays 1.0 ([#161](https://github.com/humemai/tiervec/issues/161), closed) |
 | 5 | Compactor comparison, second run | `mergeMode`, [#78](https://github.com/humemai/tiervec/issues/78) | Screen | Ran ([results/249](https://github.com/humemai/tiervec/blob/main/results/249/README.md#second-run-real-data-ef-10-1m-rows)) |
 | 6 | Exact scan against one graph | `smallLimit` | Timed | After 3 |
 | 7 | SQ8 with mapped fp32, and a 1-bit prototype | `graph.sq8`, `graph.bits`, `vectorStorage` | Timed, long | Waits for the answer on [#164](https://github.com/humemai/tiervec/issues/164) |
-| 8 | In-place deletion with a control | `merge.deleteRepair` | Branch, screen | Only if 4 shows a loss |
+| 8 | In-place deletion with a control | `merge.deleteRepair` | Branch, screen | Not needed: S24 shows no loss on real data, and S25 (in-place delete) failed its write-cost bar ([#161](https://github.com/humemai/tiervec/issues/161)) |
 | 9 | Merge policy with seals beside merges | `maxSegments`, `mergeFan`, ratio, `splitBeam` | Timed, long | Ran: the default 2, 2, 0.10 with `splitBeam` true was chosen in [#353](https://github.com/humemai/tiervec/pull/353) (closes [#4](https://github.com/humemai/tiervec/issues/4)) |
 | 10 | 2-bit and 4-bit codes | `graph.bits` | Screen, then timed | After 7 |
 

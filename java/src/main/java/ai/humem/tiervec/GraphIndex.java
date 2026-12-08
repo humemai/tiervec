@@ -764,17 +764,24 @@ public final class GraphIndex implements VecIndex {
                 }
             }
             // 3. mark removed
-            // The edges of a row that this call marks removed stop counting on the rows they lead to now, before repairOrphans: forceInto trusts
-            // an in-degree above 1 to mean a second live link, and an edge of a deleted row is not one (#465). A row that an earlier call marked
-            // removed was counted out then.
+            // The edges of a row that this call marks removed stop counting on the rows they lead to while the orphans are repaired: forceInto
+            // trusts an in-degree above 1 to mean a second live link, and an edge of a deleted row is not one (#465). The counts are given back
+            // right after the repair, so that the recycle (step 6) subtracts the final list as before, including edges that an insert that was
+            // already running added to the list of a removed row.
+            int[][] counted = new int[nd][];
             for (int i = 0; i < nd; i++) {
                 int o = deadList[i]; Chunk c = chunk(o);
-                if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) { tombstones.decrementAndGet(); for (int v : list(c, o & MASK, 0)) addIndeg(v, -1); }
+                if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) {
+                    tombstones.decrementAndGet();
+                    counted[i] = list(c, o & MASK, 0);
+                    for (int v : counted[i]) addIndeg(v, -1);
+                }
             }
             // 4. orphans (nodes no list reaches from the entry)
             Runnable orphansHook = hookBeforeOrphans;
             if (orphansHook != null) orphansHook.run();
             repairOrphans(s, hi);
+            for (int i = 0; i < nd; i++) if (counted[i] != null) for (int v : counted[i]) addIndeg(v, +1);
             // 5. grace period, background thread only
             long target = globalEpoch.incrementAndGet();
             long deadline = System.nanoTime() + 10_000_000_000L;
@@ -790,6 +797,7 @@ public final class GraphIndex implements VecIndex {
             for (int i = 0; i < nd; i++) {
                 int o = deadList[i]; Chunk c = chunk(o); int off = o & MASK;
                 if (stateOf(c, off) != REMOVED) continue;
+                for (int v : list(c, off, 0)) addIndeg(v, -1);
                 VH_OUTER.setRelease(c.links, off, EMPTY_LINKS);
                 if (c.outside != null) c.outside[off] = -1;
                 VH_INT.setRelease(c.state, off, FREE);

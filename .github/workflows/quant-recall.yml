@@ -7,7 +7,7 @@
 # study sq8 (#72): one sealed GraphIndex of 100,000 rows, fp32 and with SQ8 codes, each in its own JVM: recall@10 at ef 20 to 400 and the heap after the build,
 #   on sift128, dbpedia768 and dbpedia1536. One job per data set and seed (both arms in a job); the time depends on the dimension, see the run page.
 #
-# By hand only (workflow_dispatch), at most 3 jobs at once (the job slots of the organization are shared):
+# By hand only (workflow_dispatch), every job at once (the organization has 60 job slots):
 #   gh workflow run quant-recall.yml -f study=binary
 #   gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3
 # The data is downloaded and prepared in the job, as in screen.yml (the DBpedia shards are pinned to one revision of the data set).
@@ -69,7 +69,6 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

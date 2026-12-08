@@ -35,6 +35,9 @@ permissions:
   contents: read
 
 env:
+  # The fast tests run in this many shards per platform (a matrix leg each; .github/scripts/test-shard.sh deals the test classes out). The matrix
+  # lists of the shard jobs below must be 0 to FAST_SHARDS - 1.
+  FAST_SHARDS: "4"
   # "-Ppr" on an ordinary pull request, empty on every other run, so that every other run has the full fast set (issue #154).
   FAST_PROFILE: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && '-Ppr' || '' }}
   # Maven Central answers bursts of downloads with 429 (Too Many Requests). Maven 3.9.15 (resolver 1.9.27) tries 3 more times over 30 s by
@@ -106,14 +109,20 @@ jobs:
             echo "- benchmark smoke runs: $bench"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The two x86-64 Linux jobs are written out, one per JDK, and share their steps. Both names are required checks, and a matrix job that is
-  # skipped reports one check under the name as written ("fast tests (JDK ${{ matrix.java }})"), so the required checks would never report.
-  fast-jdk21:
-    name: fast tests (JDK 21)
+  # The fast tests run in FAST_SHARDS shards per platform, in parallel: a shard is a matrix leg that runs a quarter of the test classes. The required
+  # checks keep their names: "fast tests (JDK 21)", "fast tests (JDK 25)" and "fast tests (Windows x64, JDK 21)" are small jobs that pass when every
+  # shard of their platform passed (a matrix leg has the name of the leg, so a matrix cannot carry a required name). A skipped check reports
+  # under the name as written, so each platform is written out, not a matrix.
+  fast-shards-jdk21:
+    name: fast shard ${{ matrix.shard }} (JDK 21)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy: &shard_strategy
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       FAST_JDK: "21"
     steps: &fast_steps
@@ -130,26 +139,53 @@ jobs:
           java -version
           mvn -B -ntp -version
       # FAST_PROFILE is unquoted on purpose: when it is empty, Maven gets no argument for it.
-      - name: Build and test
-        run: mvn -B -ntp verify $FAST_PROFILE
+      - name: Build and test one shard
+        run: >-
+          mvn -B -ntp verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
+          -Dtest="$(bash .github/scripts/test-shard.sh "${{ matrix.shard }}" "$FAST_SHARDS")"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: surefire-reports-fast-jdk${{ env.FAST_JDK }}
+          name: surefire-reports-fast-jdk${{ env.FAST_JDK }}-shard${{ matrix.shard }}
           path: target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 
-  fast-jdk25:
-    name: fast tests (JDK 25)
+  fast-shards-jdk25:
+    name: fast shard ${{ matrix.shard }} (JDK 25)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy: *shard_strategy
     env:
       FAST_JDK: "25"
     steps: *fast_steps
+
+  fast-jdk21:
+    name: fast tests (JDK 21)
+    needs: [changes, fast-shards-jdk21]
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHARDS_RESULT: ${{ needs.fast-shards-jdk21.result }}
+    steps: &gate_steps
+      - name: Every shard passed
+        run: |
+          echo "shards: $SHARDS_RESULT"
+          test "$SHARDS_RESULT" = success
+
+  fast-jdk25:
+    name: fast tests (JDK 25)
+    needs: [changes, fast-shards-jdk25]
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHARDS_RESULT: ${{ needs.fast-shards-jdk25.result }}
+    steps: *gate_steps
 
   # The benchmark harness (docs/BENCHMARKS.md, issues #12 and #68): the job compiles src/bench with the library (Maven does not compile it, as with
   # src/smoke) and runs it at n = 10,000 and dimension 768 as a smoke test. The harness compares every answer with an exact scan of its own and fails
@@ -160,7 +196,7 @@ jobs:
   # into target/ and not committed): the loader of a real embedding set (--data, the files of scripts/prep_real_dataset.py, which the job runs on a
   # parquet set in the layout of the DBpedia shards), and the JVector arm (--engine jvector, src/bench/jvector, JVector from the profile "bench").
   bench-smoke:
-    name: bench smoke (JDK ${{ matrix.java }})
+    name: bench smoke (JDK ${{ matrix.java }}, part ${{ matrix.part }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.bench != 'false' }}
     runs-on: ubuntu-latest
@@ -168,6 +204,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Three parts in parallel (each runs the steps marked with its letter; all three compile the harness): a = the bench smoke and the arms of the
+        # agent-memory benchmark, b = the agent-memory screen and the filtered runs, c = the real-data layout, the quantized arms, the writes and the filter screen.
+        part: [a, b, c]
         # JDK 21 alone on an ordinary pull request (issue #285: its checks end in about 10 minutes, 15 at most); JDK 21 and 25 on a push to
         # main, by hand, on a pull request from a release/ branch, and on one with the label `ci:slow` (from its next push)
         java: ${{ fromJSON((github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && !contains(github.event.pull_request.labels.*.name, 'ci:slow')) && '["21"]' || '["21", "25"]') }}
@@ -205,6 +244,7 @@ jobs:
           find src/bench/jvector src/bench/lucene -name '*.java' > target/bench/other-sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector -cp 'target/bench/classes:target/bench/lib/*' @target/bench/other-sources.txt
       - name: Run the smoke
+        if: ${{ matrix.part == 'a' }}
         run: |
           start=$(date +%s)
           timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.Bench \
@@ -213,6 +253,7 @@ jobs:
             --min-recall 0.90 --min-scan-recall 0.99 --host-label github-runner --out target/bench/smoke.txt
           echo "smoke run: $(( $(date +%s) - start )) s"
       - name: Control, the harness fails when a floor is not met
+        if: ${{ matrix.part == 'a' }}
         run: |
           code=0
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.Bench \
@@ -223,10 +264,12 @@ jobs:
           grep -q '^BENCH-FAILURE .*below the floor' target/bench/control.txt
       # issue #159: the agent-memory benchmark checks its own parts: the runbook, the exact answers and the violation counters
       - name: The checks of the agent-memory benchmark
+        if: ${{ matrix.part == 'a' }}
         run: timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemorySelfCheck
       # issue #159: runbooks of a few thousand rows replayed into the exact arm, the tier, and the live graph. The step fails on a violation or on
       # recall below the floor. It also requires that a batch applied one write at a time is seen in part, and that the failure path works.
       - name: The agent-memory benchmark at a smoke size
+        if: ${{ matrix.part == 'a' }}
         run: |
           run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemory "$@"; }
           start=$(date +%s)
@@ -259,6 +302,7 @@ jobs:
       # issue #160: first the checks of the JVector arm that a replay on one thread cannot make (a write that waits during a removal, threads
       # beside removals), then the runbooks of the step above replayed into the arm. It has no atomic batches, so batches are seen in part.
       - name: The JVector arm of the agent-memory benchmark at a smoke size
+        if: ${{ matrix.part == 'a' }}
         run: |
           run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/bench/classes:target/bench/lib/*' "$@"; }
           run ai.humem.tiervec.JVectorMemoryArmCheck
@@ -293,6 +337,7 @@ jobs:
       # set, searches beside batches, 1,536 dimensions), then the two smoke shapes replayed into the float32 and the 8-bit format. The arm has
       # atomic batches and promises k ids, so no violation of any kind is expected. A write not seen would mean a search without a refresh.
       - name: The Lucene arm of the agent-memory benchmark at a smoke size
+        if: ${{ matrix.part == 'a' }}
         run: |
           run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -cp 'target/bench/classes:target/bench/lib/*' "$@"; }
           run ai.humem.tiervec.LuceneMemoryArmCheck
@@ -309,12 +354,14 @@ jobs:
           # on the 3,000 rows of one collection, flushes and merges built graphs
           test "$(grep -c '^COUNTERS shape=smoke .* flushes=[1-9][0-9]* merges=[1-9][0-9]* graphs=[1-9][0-9]*$' "$r")" -eq 2
       - name: Set up uv
+        if: ${{ matrix.part != 'a' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
       # issue #159: the screen preset (screen.yml runs it by hand), on the copy of the library that counts distance computations. Two runs of one
       # seed must give the same numbers, apart from the heap.
       - name: The agent-memory screen at its smallest shapes
+        if: ${{ matrix.part == 'b' }}
         run: |
           uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/agent-memory/src
           mkdir -p target/agent-memory/classes
@@ -386,6 +433,7 @@ jobs:
       # issue #159: filtered searches and restarts, on the copy that counts distances, so that their work is in the numbers. The arms of the
       # library run twice and must give the same files. Then the JVector and Lucene arms replay the same operations.
       - name: Filtered searches and restarts of the agent-memory benchmark at a smoke size
+        if: ${{ matrix.part == 'b' }}
         run: |
           run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/agent-memory/classes:target/bench/lib/*' \
             ai.humem.tiervec.AgentMemory --dim 64 --latent 16 --mix write --filtered 0.25 --filter-queries 5 --restarts 2 "$@"; }
@@ -412,6 +460,7 @@ jobs:
           for f in curve.tsv filtered.tsv restart.tsv; do diff "target/agent-memory/ops1/$f" "target/agent-memory/ops2/$f"; done
           diff <(cut -f1-20,22- target/agent-memory/ops1/results.tsv) <(cut -f1-20,22- target/agent-memory/ops2/results.tsv)
       - name: Prepare a small data set in the layout of the real one
+        if: ${{ matrix.part == 'c' }}
         run: |
           uv run --python 3.12 .github/scripts/make-smoke-parquet.py target/bench/smoke-parquet 5100 64 3
           uv run --python 3.12 scripts/prep_real_dataset.py target/bench/smoke-parquet target/bench/smoke-data --queries 100 --truth-k 10 --block-rows 2000
@@ -420,12 +469,14 @@ jobs:
           grep -q '^count=5000$' target/bench/smoke-data/meta.properties
           grep -q '^queries=100$' target/bench/smoke-data/meta.properties
       - name: The library keeps no run-time dependency
+        if: ${{ matrix.part == 'c' }}
         run: |
           mvn -B -ntp dependency:list -DincludeScope=runtime -DoutputFile=target/bench/default-runtime-deps.txt
           test -f target/bench/default-runtime-deps.txt
           cat target/bench/default-runtime-deps.txt
           if grep -qi -E 'jvector|lucene' target/bench/default-runtime-deps.txt; then echo "JVector or Lucene is in the default dependency set"; exit 1; fi
       - name: Run both arms on the data set
+        if: ${{ matrix.part == 'c' }}
         run: |
           common=(--data target/bench/smoke-data --queries 100 --reps 3 --ef-sweep 32 --min-recall 0.85 --host-label github-runner)
           # the tier needs no JVector jar on the class path: it runs the same files as before (shares 0.1 also checks the file's answers against the harness's own scan)
@@ -434,6 +485,7 @@ jobs:
           timeout 300 java -Xmx2g --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp 'target/bench/classes:target/bench/lib/*' ai.humem.tiervec.Bench \
             "${common[@]}" --engine jvector --out target/bench/data-jvector.txt
       - name: The two result files read side by side
+        if: ${{ matrix.part == 'c' }}
         run: |
           for e in tiervec jvector; do
             f=target/bench/data-$e.txt
@@ -453,6 +505,7 @@ jobs:
           n=$(grep -h -o 'checksumFirst1000AndQuery0=[0-9a-f]*' target/bench/data-tiervec.txt target/bench/data-jvector.txt | sort -u | wc -l)
           test "$n" -eq 1
       - name: Quantized arms, matched recall, the index on disk and the checks of the writes
+        if: ${{ matrix.part == 'c' }}
         run: |
           common=(--data target/bench/smoke-data --queries 100 --reps 2 --ef-sweep 32 --targets 0.9,0.99 --shares 0.5 --host-label github-runner)
           run() { timeout 300 java -Xmx2g --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp 'target/bench/classes:target/bench/lib/*' ai.humem.tiervec.Bench "$@"; }
@@ -487,6 +540,7 @@ jobs:
             --engine jvector --quant int8 --host-label github-runner --out target/bench/panama-jv-int8.txt
           grep -q '^JVECTOR .* provider=PanamaVectorizationProvider ' target/bench/panama-jv-int8.txt
       - name: Control, a floor that cannot be met fails on both new paths, and wrong options are refused
+        if: ${{ matrix.part == 'c' }}
         run: |
           cp=('target/bench/classes:target/bench/lib/*')
           run() { timeout 300 java -Xmx2g --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp "${cp[0]}" ai.humem.tiervec.Bench "$@"; }
@@ -515,6 +569,7 @@ jobs:
           grep -q 'needs the JVector arm and the JVector jars' target/bench/no-jvector.log
       # issue #16: many merges of one tier in a row, in both merge modes, on the same rows (MergeGenerations)
       - name: Successive merges in both merge modes
+        if: ${{ matrix.part == 'c' }}
         run: |
           run() { timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes "$@"; }
           merges() { run -Xlog:gc:file="target/bench/gen-$1.gc.log":uptimemillis,level,tags ai.humem.tiervec.MergeGenerations --merge-mode "$1" \
@@ -547,6 +602,7 @@ jobs:
           test "$code" -eq 2
       # issue #4: a paced write stream with paced searches and the sealed reference (PacedWrites), on the cosine set and on an l2 set
       - name: Paced writes on a cosine and an l2 set
+        if: ${{ matrix.part == 'c' }}
         run: |
           uv run --python 3.12 .github/scripts/make-smoke-hdf5.py target/bench/smoke.hdf5 5100 32 100
           uv run --python 3.12 scripts/prep_ann_hdf5.py target/bench/smoke.hdf5 target/bench/smoke-l2 --queries 100
@@ -587,7 +643,7 @@ jobs:
           echo "wrong --split-beam exit code: $code"
           test "$code" -eq 2
       - name: Result file
-        if: always()
+        if: ${{ always() && matrix.part != 'b' }}
         run: |
           grep -h -E '^(BENCH-SUMMARY|SEARCH|CONC |CONC-RECALL|BUILD )' target/bench/smoke.txt || true
           { echo '```'; cat target/bench/smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
@@ -602,6 +658,7 @@ jobs:
       # a smoke size, with the copy of the library that counts distances. The smoke has no recall bar: it checks that every cell and arm is
       # reported, that no filter is broken, and that the program refuses a build that counts nothing.
       - name: The filter-aware walks and the filter screen at a smoke size
+        if: ${{ matrix.part == 'c' }}
         run: |
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterWalkCheck
           uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filtered-walk/src
@@ -666,8 +723,7 @@ jobs:
   # "fast tests (JDK 21)" and "fast tests (JDK 25)". Runner labels: ubuntu-24.04-arm is Linux arm64 and macos-15 is macOS arm64 (M1), both
   # standard GitHub-hosted runners, free on public repositories (https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
   # The command is the one of the fast job above without FAST_PROFILE: these jobs always run the full fast set, the scalar-twin execution included.
-  # These jobs do not run on an ordinary pull request (issue #150: the organization runs 20 jobs at a time, and the extra platform jobs filled
-  # the queue). They run on every push to main, by hand on any branch (gh workflow run ci.yml --ref <branch>, which runs every job of this
+  # These jobs do not run on an ordinary pull request (issue #150: they were kept off the pull request check list to keep it short; they stay off it, a pull request ends in about 10 minutes). They run on every push to main, by hand on any branch (gh workflow run ci.yml --ref <branch>, which runs every job of this
   # file), and on a pull request whose branch starts with release/, so that a release passes them before its merge (docs/RELEASING.md). A pull
   # request that skips them shows one skipped check, under the job name as it is written below. A red run on main opens an issue (job
   # `report`).
@@ -717,12 +773,13 @@ jobs:
   # The fast tests on Windows x64 (issue #46). The job is a required check (issue #77); its name differs from the x86-64 Linux jobs "fast tests
   # (JDK 21)" and "fast tests (JDK 25)". windows-2025 is a standard GitHub-hosted runner (x64). The command and the test selection are the ones
   # of the fast job above; the slow tests do not run here. Steps run in bash (Git for Windows).
-  fast-windows:
-    name: fast tests (Windows x64, JDK 21)
+  fast-shards-windows:
+    name: fast shard ${{ matrix.shard }} (Windows x64, JDK 21)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 60
+    strategy: *shard_strategy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -738,17 +795,29 @@ jobs:
           uname -m
           java -version
           mvn -B -ntp -version
-      - name: Build and test
+      - name: Build and test one shard
         shell: bash
-        run: mvn -B -ntp verify $FAST_PROFILE
+        run: >-
+          mvn -B -ntp verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
+          -Dtest="$(bash .github/scripts/test-shard.sh "${{ matrix.shard }}" "$FAST_SHARDS")"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: surefire-reports-fast-windows-jdk21
+          name: surefire-reports-fast-windows-jdk21-shard${{ matrix.shard }}
           path: target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
+
+  fast-windows:
+    name: fast tests (Windows x64, JDK 21)
+    needs: [changes, fast-shards-windows]
+    if: ${{ !cancelled() && needs.changes.outputs.fast != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHARDS_RESULT: ${{ needs.fast-shards-windows.result }}
+    steps: *gate_steps
 
   # A push to main on which a fast test job failed or timed out opens an issue, or comments on it when it is already open: "Fast tests are red
   # on main" for x86-64 Linux and Windows, "arm64 tests are red on main" for arm64. An ordinary pull request does not run every test of these

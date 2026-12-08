@@ -1,15 +1,18 @@
 # The program of the release gates (src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates"; issue #321)
 # at a tiny size on generated data, at 768 and 1,536 dimensions, with bars made loose enough for a shared runner: it checks that every gate
 # prints its checks and that the checks can fail. It measures nothing: no speed or memory figure of these runs says anything about the
-# library. It starts on a pull request and on a push to main that change the harness, the gates file, or this file (a change to the library
-# alone does not start it: the job slots of the organization are shared, issue #277; the job "bench smoke" of ci.yml compiles the harness).
+# library. It starts on a pull request that changes the harness, the gates file, or this file (a change to the library alone does not start it
+# there; the job "bench smoke" of ci.yml compiles the harness), and on a push to main that changes any of those or the library.
 name: Release gates smoke
 
 on:
   push:
     branches:
       - main
-    paths: &paths
+    # A push to main also runs on a change to the library (issue #277 held it back while the organization had 20 job slots; it has 60).
+    # A pull request keeps the narrower list below, so that its checks stay short.
+    paths:
+      - src/main/**
       - src/bench/java/ai/humem/tiervec/ScaleGate.java
       - src/bench/java/ai/humem/tiervec/InputVectors.java
       - src/bench/java/ai/humem/tiervec/Bench.java
@@ -19,7 +22,15 @@ on:
       - results/321/gates.properties
       - .github/workflows/scale-gates.yml
   pull_request:
-    paths: *paths
+    paths:
+      - src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - src/bench/java/ai/humem/tiervec/InputVectors.java
+      - src/bench/java/ai/humem/tiervec/Bench.java
+      - src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - src/bench/java/ai/humem/tiervec/RealData.java
+      - results/321/gates.properties
+      - .github/workflows/scale-gates.yml
   workflow_dispatch:
 
 permissions:

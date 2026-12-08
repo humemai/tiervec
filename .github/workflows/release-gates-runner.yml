@@ -10,7 +10,7 @@
 #
 # Slow tier, never on the pull request check list. It runs:
 #   - by hand (workflow_dispatch), at 100,000 or 1,000,000 rows or both, with 1 to 3 runs of the gates file at each dimension;
-#   - every day at 04:31 UTC at 100,000 rows, and every Sunday at 05:17 UTC at 1,000,000 rows (issue #373: the first run took 46 minutes at 768
+#   - every day at 04:31 UTC at 100,000 rows, and every day at 05:17 UTC at 1,000,000 rows (issue #373: the first run took 46 minutes at 768
 #     dimensions and 62 minutes at 1,536, in jobs of one run each);
 #   - on a push to main that changes the library, the harness, the posted bars, the data manifest, or this workflow, at 100,000 rows;
 #   - on a pull request with the label `ci:slow`, when the label is added, at 100,000 rows.
@@ -21,7 +21,7 @@ name: Release gates on runners
 on:
   schedule:
     - cron: "31 4 * * *"
-    - cron: "17 5 * * 0"
+    - cron: "17 5 * * *"
   push:
     branches:
       - main
@@ -61,7 +61,7 @@ on:
 permissions:
   contents: read
 
-# One run at a time for the whole workflow, so that it holds at most 6 of the 60 job slots of the organization (issue #277). A run in progress is
+# One run at a time for the whole workflow, so that it holds at most 12 of the 60 job slots of the organization (issue #277): the matrix has no cap of its own. A run in progress is
 # never cancelled; a newer one waits and replaces an older one that was still waiting.
 # Adding a label other than `ci:slow` to a pull request starts a run that skips every job; it gets a group of its own, so that it cannot take the
 # place of a run that waits.
@@ -85,7 +85,7 @@ jobs:
     steps:
       - id: plan
         env:
-          SIZE: ${{ inputs.size || (github.event.schedule == '17 5 * * 0' && '1m') || '100k' }}
+          SIZE: ${{ inputs.size || (github.event.schedule == '17 5 * * *' && '1m') || '100k' }}
           DIM: ${{ inputs.dim || 'both' }}
           RUNS: ${{ inputs.runs || '1' }}
           WRITE_SECONDS: ${{ inputs.write-seconds || '600' }}
@@ -138,7 +138,6 @@ jobs:
     timeout-minutes: ${{ matrix.timeout-min }}
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

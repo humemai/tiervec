@@ -506,6 +506,22 @@ impl Segment {
         Segment::read_from(&mut file, path, order, true)
     }
 
+    /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
+    /// vectors on the heap this is the sum of the lengths of the sections of its file.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let sq8 = self.sq8.as_ref().map_or(0, |q| {
+            q.codes.len() + 4 * (q.base.len() + q.delta.len() + q.norm.len())
+        });
+        8 * self.ids.len()
+            + 8 * self.versions.as_ref().map_or(0, Vec::len)
+            + 4 * self.by_id.len()
+            + self.vectors.heap_bytes()
+            + self.level.len()
+            + 4 * (self.off0.len() + self.edges0.len())
+            + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
+            + sq8
+    }
+
     /// whether the fp32 vectors are read from a mapped file
     pub fn is_mapped(&self) -> bool {
         self.vectors.is_mapped()

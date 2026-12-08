@@ -92,6 +92,11 @@ impl SealedPart {
         }
     }
 
+    /// the bytes that this part owns: its segment and one mark of 8 bytes per row
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.segment.heap_bytes() + 8 * self.marks.len()
+    }
+
     pub(crate) fn file_id(&self) -> i64 {
         self.file_id.load(Ordering::Acquire)
     }

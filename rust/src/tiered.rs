@@ -28,7 +28,7 @@ use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicBool, Cell, Mutex, Ordering, lock};
+use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, Ordering, lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
@@ -191,6 +191,8 @@ pub struct TieredIndex {
     /// held by a seal from its freeze to its swap: one seal at a time, so there is one frozen tail at most (the work lock of Java)
     work: Mutex<()>,
     closed: AtomicBool,
+    /// the most bytes that the tier should own, `u64::MAX` for no limit (`HostEnv.memoryBudgetBytes` until the host contract is built)
+    budget: AtomicU64,
 }
 
 impl TieredIndex {
@@ -364,6 +366,7 @@ impl TieredIndex {
             write: Mutex::new(writer),
             work: Mutex::new(()),
             closed: AtomicBool::new(false),
+            budget: AtomicU64::new(u64::MAX),
         };
         Ok(index)
     }
@@ -392,6 +395,43 @@ impl TieredIndex {
 
     pub fn segment_count(&self) -> usize {
         self.view.load().segs.len()
+    }
+
+    /// Sets the memory budget: the most bytes that the tier should own (see `docs/RUST-WRITE-PATH-DESIGN.md`, "Memory budget"). A seal or a
+    /// merge whose build would take the tier above it is refused with [`Error::BuildRefused`] (a merge that is only due waits instead), and
+    /// writes are never refused. `u64::MAX` is no limit, the default. This stands for `HostEnv.memoryBudgetBytes` until phase 6 builds `HostEnv`.
+    pub fn set_memory_budget(&self, bytes: u64) {
+        self.budget.store(bytes, Ordering::Release);
+    }
+
+    /// the memory budget in force
+    pub fn memory_budget(&self) -> u64 {
+        self.budget.load(Ordering::Acquire)
+    }
+
+    /// The bytes that the tier owns now: the arrays of its segments (the fp32 vectors of a mapped segment are not counted), the marks of their
+    /// rows, and the slots of the active and of the frozen tail (`bytesHeld` of Java).
+    pub fn bytes_held(&self) -> u64 {
+        let w = lock(&self.write);
+        let segs: usize = w.segs.iter().map(|p| p.heap_bytes()).sum();
+        let tails = w.tail.held_bytes() + w.frozen.as_ref().map_or(0, TailWriter::held_bytes);
+        (segs + tails) as u64
+    }
+
+    /// An upper bound of the bytes that a build of `rows` rows adds to what the tier owns while it runs: the rows that it reads, the copy of the
+    /// vectors in the builder, the arrays that it makes (at most `2 * M` links per row at layer 0, a slack for the upper layers, the codes when
+    /// the graph has them, the vectors unless `MAPPED`), and the bytes of the file that it writes, which are held as long as the arrays are.
+    pub fn estimate_build_bytes(&self, rows: usize, cfg: &Config) -> u64 {
+        let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
+        let vectors = if cfg.vector_storage == VectorStorage::Mapped {
+            0
+        } else {
+            4 * dim
+        };
+        let codes = if cfg.graph.sq8 { dim + 12 } else { 0 };
+        let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
+        let file = n * 4 * dim + arrays;
+        n * (4 * dim + 16) + n * 4 * dim + arrays + file
     }
 
     /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
@@ -540,7 +580,7 @@ impl TieredIndex {
         let Some((rows, cfg)) = self.freeze()? else {
             return Ok(false);
         };
-        let parts = self.build_segments(&rows, &cfg)?; // off the lock
+        let parts = self.build_segments(&rows, &cfg, "a seal")?; // off the lock
         self.publish_sealed(parts)?;
         Ok(true)
     }
@@ -592,7 +632,18 @@ impl TieredIndex {
     }
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
-    fn build_segments(&self, rows: &[Row], cfg: &Config) -> Result<Vec<Built>, Error> {
+    fn build_segments(&self, rows: &[Row], cfg: &Config, what: &str) -> Result<Vec<Built>, Error> {
+        let budget = self.budget.load(Ordering::Acquire);
+        if budget != u64::MAX {
+            let needed = self.bytes_held() + self.estimate_build_bytes(rows.len(), cfg);
+            if needed > budget {
+                return Err(Error::BuildRefused {
+                    what: format!("{what} of {} rows", rows.len()),
+                    needed,
+                    room: budget,
+                });
+            }
+        }
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
         // without a directory keeps the segment on the heap (nothing can be mapped without a file)
         let spill = match cfg.vector_storage {
@@ -893,7 +944,7 @@ mod tests {
         t.add(4, &[40.0, 0.0]).unwrap(); // a row of the frozen tail is replaced, in the active one
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
-        let parts = t.build_segments(&rows, &cfg).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
+        let parts = t.build_segments(&rows, &cfg, "a seal").unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();
         assert_eq!((t.segment_count(), t.pending_tail()), (1, 2));

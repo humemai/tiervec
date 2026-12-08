@@ -22,6 +22,13 @@ pub enum Error {
     /// The files belong to another index definition than the one asked for (`MismatchException` of Java): another dimension, metric, `M` or
     /// `efConstruction`.
     Mismatch(String),
+    /// A build was refused because the memory budget cannot hold it (`BuildRefusedException` of Java): the held bytes of the tier and the
+    /// estimate of the build come to `needed`, and `room` is the budget. Nothing changed: the rows are still in the tail or in the segments.
+    BuildRefused {
+        what: String,
+        needed: u64,
+        room: u64,
+    },
 }
 
 impl Error {
@@ -50,6 +57,10 @@ impl fmt::Display for Error {
             Error::Argument(message) => write!(f, "{message}"),
             Error::Closed => write!(f, "the index is closed"),
             Error::Mismatch(message) => write!(f, "{message}"),
+            Error::BuildRefused { what, needed, room } => write!(
+                f,
+                "the memory budget is too small for {what}: the tier holds some bytes already and the build needs about {needed} bytes in all, and the budget is {room} bytes. Raise the budget (set_memory_budget), or merge or delete first"
+            ),
             Error::Locked(dir) => write!(
                 f,
                 "the index directory {} is in use: its LOCK file is locked",

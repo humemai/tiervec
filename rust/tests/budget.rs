@@ -1,0 +1,206 @@
+//! The memory budget and `BuildRefused` (phase 5b of docs/RUST-PARITY.md, issue #445). A tier owns bytes (the arrays of its segments, their
+//! marks, the slots of its tails); a seal or a merge whose estimate takes it above the budget is refused with the numbers, and one that fits
+//! leaves the tier at or below the budget. The definition is in docs/RUST-WRITE-PATH-DESIGN.md, "Memory budget".
+
+#![cfg(not(any(loom, shuttle)))]
+
+use tiervec::{Config, Error, Metric, VectorStorage};
+use tiervec::{Scratch, SearchParams, SumOrder, TieredIndex};
+
+const DIM: usize = 12;
+
+fn vector(seed: i64, id: i64) -> Vec<f32> {
+    fn mix(z: u64) -> u64 {
+        let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let mut state = ((seed as u64) << 32).wrapping_add(id as u64);
+    (0..DIM)
+        .map(|_| {
+            state = mix(state);
+            ((state >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+        })
+        .collect()
+}
+
+fn config(sq8: bool) -> Config {
+    let mut c = Config::defaults();
+    c.graph.m = 8;
+    c.graph.ef_construction = 48;
+    c.graph.sq8 = sq8;
+    c.build_threads = 1;
+    c.small_limit = 0;
+    c
+}
+
+fn tier(cfg: Config) -> TieredIndex {
+    TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap()
+}
+
+#[test]
+fn a_build_that_does_not_fit_is_refused_with_the_numbers_and_changes_nothing() {
+    let t = tier(config(false));
+    for id in 0..200 {
+        t.add(id, &vector(1, id)).unwrap();
+    }
+    let held = t.bytes_held();
+    assert!(
+        held > 200 * 4 * DIM as u64,
+        "the tail holds its vectors: {held}"
+    );
+    let need = held + t.estimate_build_bytes(200, &t.config());
+    t.set_memory_budget(need - 1);
+    match t.seal_now() {
+        Err(Error::BuildRefused { needed, room, .. }) => {
+            assert_eq!((needed, room), (need, need - 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    let text = t.seal_now().unwrap_err().to_string();
+    assert!(
+        text.contains(&format!("{need}")) && text.contains("set_memory_budget"),
+        "{text}"
+    );
+    assert_eq!((t.segment_count(), t.len()), (0, 200), "nothing changed");
+    // the rows are searchable, and a seal goes through once the budget allows it
+    let mut s = Scratch::new();
+    assert_eq!(
+        t.search(&vector(1, 5), &SearchParams::new(1, 20), &mut s)
+            .unwrap()[0]
+            .id,
+        5
+    );
+    t.set_memory_budget(need);
+    assert!(t.seal_now().unwrap());
+    assert!(t.bytes_held() <= need, "{} above {need}", t.bytes_held());
+    t.set_memory_budget(u64::MAX);
+    assert_eq!(t.memory_budget(), u64::MAX);
+}
+
+#[test]
+fn a_merge_that_is_due_waits_and_a_forced_one_is_refused() {
+    let t = tier(config(false));
+    for round in 0..3 {
+        for id in 0..60 {
+            t.add(round * 100 + id, &vector(2, round * 100 + id))
+                .unwrap();
+        }
+        t.seal_now().unwrap();
+    }
+    assert_eq!(t.segment_count(), 3);
+    t.set_memory_budget(t.bytes_held() + 1000); // room for nothing
+    assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
+    assert!(
+        !t.merge_if_due().unwrap(),
+        "a merge that is due and does not fit waits"
+    );
+    assert_eq!(t.segment_count(), 3);
+    t.set_memory_budget(u64::MAX);
+    assert!(t.merge_now().unwrap());
+}
+
+#[test]
+fn the_estimate_covers_what_a_build_adds_in_every_layout() {
+    let mut heap_sq8 = None;
+    for (sq8, storage) in [
+        (false, VectorStorage::Heap),
+        (true, VectorStorage::Heap),
+        (true, VectorStorage::Mapped),
+    ] {
+        let mut cfg = config(sq8);
+        cfg.vector_storage = storage;
+        let t = tier(cfg.clone());
+        let dir = std::env::temp_dir().join(format!(
+            "tiervec-budget-{sq8}-{}-{storage:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        t.checkpoint(&dir).unwrap();
+        let before = t.bytes_held();
+        for id in 0..300 {
+            t.add(id, &vector(3, id)).unwrap();
+        }
+        let tail = t.bytes_held() - before;
+        t.seal_now().unwrap();
+        let segment = t.bytes_held();
+        let est = t.estimate_build_bytes(300, &cfg);
+        assert!(
+            segment <= est,
+            "{sq8} {storage:?}: the segment holds {segment}, the estimate is {est}"
+        );
+        assert!(tail > 0 && segment < tail + est);
+        if storage == VectorStorage::Mapped {
+            assert_eq!(t.segments_mapped(), [true]);
+            // the same graph, one thread: the mapped segment owns the heap one less its vectors
+            assert_eq!(
+                segment,
+                heap_sq8.expect("the heap case ran first") - 300 * 4 * DIM as u64
+            );
+        } else if sq8 {
+            heap_sq8 = Some(segment);
+        }
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_tier_with_a_budget_stays_within_it_over_a_random_list_of_operations() {
+    let mut state = 0x1234_5678_9ABC_DEF0u64;
+    let mut next = move |n: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % n
+    };
+    let (mut refused, mut built) = (0, 0);
+    for budget in [150_000u64, 300_000, 1_000_000] {
+        let t = tier(config(false));
+        t.set_memory_budget(budget);
+        let mut ids = 0i64;
+        for _ in 0..400 {
+            match next(10) {
+                0..=5 => {
+                    for _ in 0..1 + next(40) {
+                        t.add(ids, &vector(4, ids)).unwrap();
+                        ids += 1;
+                    }
+                }
+                6 => {
+                    t.delete(next(ids.max(1) as u64) as i64).unwrap();
+                }
+                7 | 8 => match t.seal_now() {
+                    Ok(_) => {
+                        built += 1;
+                        assert!(
+                            t.bytes_held() <= budget,
+                            "after a seal: {} above {budget}",
+                            t.bytes_held()
+                        );
+                    }
+                    Err(Error::BuildRefused { needed, room, .. }) => {
+                        refused += 1;
+                        assert!(needed > room && room == budget);
+                    }
+                    Err(e) => panic!("{e}"),
+                },
+                _ => match t.merge_now() {
+                    Ok(true) => {
+                        built += 1;
+                        assert!(
+                            t.bytes_held() <= budget,
+                            "after a merge: {} above {budget}",
+                            t.bytes_held()
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(Error::BuildRefused { .. }) => refused += 1,
+                    Err(e) => panic!("{e}"),
+                },
+            }
+        }
+    }
+    assert!(refused > 0 && built > 0, "refused {refused}, built {built}");
+}

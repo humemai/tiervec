@@ -162,7 +162,11 @@ impl TieredIndex {
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs
-        let merged = self.build_segments(&rows, &cfg)?;
+        let merged = match self.build_segments(&rows, &cfg, "a merge") {
+            // a merge that is due and does not fit waits; a forced one reports it
+            Err(Error::BuildRefused { .. }) if !force => return Ok(false),
+            built => built?,
+        };
         // under the write lock: the swap
         let mut w = lock(&self.write);
         self.check_open()?;

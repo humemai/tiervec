@@ -40,6 +40,14 @@ impl Vectors {
     pub(crate) fn is_mapped(&self) -> bool {
         matches!(self, Vectors::Mapped(_))
     }
+
+    /// the bytes of the array of a heap segment; a mapped segment owns none (its pages belong to the page cache)
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            Vectors::Heap(v) => v.len() * 4,
+            Vectors::Mapped(_) => 0,
+        }
+    }
 }
 
 impl Map {

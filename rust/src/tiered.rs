@@ -1344,6 +1344,8 @@ mod tests {
         r
     }
 
+    // std types: the loom and shuttle builds swap the crate's primitives (src/sync.rs), so this test runs in the plain build only
+    #[cfg(not(any(loom, shuttle)))]
     /// A host that raises its budget while it grants the permit. The permit is sized from the cap read before it, and the build must cut its
     /// segments at that cap, not at the one that the raised budget gives.
     struct RaisesOnGrant {
@@ -1351,6 +1353,7 @@ mod tests {
         asked: std::sync::Mutex<Vec<u64>>,
     }
 
+    #[cfg(not(any(loom, shuttle)))]
     impl HostEnv for RaisesOnGrant {
         fn spawn(&self, task: crate::host::Task) {
             task();
@@ -1366,6 +1369,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(any(loom, shuttle)))]
     fn a_seal_builds_with_the_cap_that_its_permit_was_sized_with() {
         let env = Arc::new(RaisesOnGrant {
             budget: AtomicU64::new(1 << 30),

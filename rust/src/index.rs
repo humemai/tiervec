@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::context::SearchContext;
 use crate::error::Error;
 use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
@@ -285,7 +286,7 @@ pub(crate) fn search_sources<'a>(
             lists.push(hits);
         }
     }
-    rescore_once(&pending, query, efc, lists, scratch);
+    rescore_once(&pending, query, efc, params.context, lists, scratch);
     out
 }
 
@@ -314,6 +315,7 @@ fn rescore_once(
     pending: &[Pending<'_>],
     query: &[f32],
     ef: usize,
+    context: Option<&dyn SearchContext>,
     lists: &mut [Vec<Hit>],
     scratch: &mut Scratch,
 ) {
@@ -329,7 +331,11 @@ fn rescore_once(
     }
     for (p, rows) in pending.iter().zip(&picked) {
         if !rows.is_empty() {
-            lists[p.slot] = graph::rescore(p.segment, query, rows, p.hidden, scratch);
+            let hits = graph::rescore(p.segment, query, rows, p.hidden, context, scratch);
+            if scratch.poll_stopped() {
+                return; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result
+            }
+            lists[p.slot] = hits;
         }
     }
 }

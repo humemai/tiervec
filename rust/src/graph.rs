@@ -676,9 +676,11 @@ pub(crate) fn rescore(
     query: &[f32],
     rows: &[u32],
     hidden: Option<Hidden<'_>>,
+    context: Option<&dyn SearchContext>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
-    let search = prepare(seg, query, None, None, hidden, s);
+    // polls before each row (`SealedGraph.rescore` with a `Poll`); after a stop the answer is partial, and the caller must not keep it
+    let search = prepare(seg, query, None, context, hidden, s);
     s.out.clear();
     s.out.extend(rows.iter().map(|&row| (0.0, row)));
     search.collect(s, rows.len(), true)

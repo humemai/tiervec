@@ -288,3 +288,49 @@ fn java_search_contexts_give_equal_results() {
         }
     }
 }
+
+/// Deferred SQ8 rescoring polls the context: with 2048 candidates to rescore at least one poll falls inside it, and a stop at the last poll of
+/// the search is a cancel, not an answer (issue #418; `SealedGraph.rescore` polls before each row). Without a stop the answer is the same.
+#[test]
+fn a_cancel_during_deferred_rescoring_ends_the_search() {
+    let t = tier(13, Metric::L2, true);
+    let q = vector(9, 100, 13);
+    let mut s = Scratch::new();
+    let big = |ctx: Option<&'static dyn SearchContext>| {
+        let mut p = SearchParams::new(2048, 2048).compact_ef(2048);
+        if let Some(c) = ctx {
+            p = p.context(c);
+        }
+        p
+    };
+    let plain = t.search(&q, &big(None), &mut s).unwrap();
+    let never: &'static Stopper = Box::leak(Box::new(Stopper::new(u64::MAX)));
+    let same = t.search(&q, &big(Some(never)), &mut s).unwrap();
+    assert_eq!(
+        hits(&same),
+        hits(&plain),
+        "a context that never stops changes nothing"
+    );
+    let polls = never.polls.load(Ordering::SeqCst);
+    // the segments and the tail poll once each; the 2048 rescored rows add at least one more
+    let last: &'static Stopper = Box::leak(Box::new(Stopper::new(polls)));
+    let err = t.search(&q, &big(Some(last)), &mut s).unwrap_err();
+    assert!(
+        matches!(err, Error::SearchCancelled { .. }),
+        "a stop at poll {polls}, the last one, cancels the search"
+    );
+    // the newer segment (ids 10000 to 13999) was rescored to the end before the stop, the older one (ids 0 to 3999) was cut short: its hits are not
+    // in the partial result (7 is the replaced row of the tail)
+    let Error::SearchCancelled { partial } = err else {
+        unreachable!()
+    };
+    let text = hits(&partial);
+    assert!(
+        partial.iter().any(|h| (10_000..14_000).contains(&h.id)),
+        "{text}"
+    );
+    assert!(
+        partial.iter().all(|h| h.id >= 10_000 || h.id == 7),
+        "{text}"
+    );
+}

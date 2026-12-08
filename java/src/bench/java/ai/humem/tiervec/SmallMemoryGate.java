@@ -591,7 +591,7 @@ public final class SmallMemoryGate {
         else {
             int kills = Integer.parseInt(o.get("kills", smoke ? "3" : "20"));
             int ncol = Integer.parseInt(o.get("crash-collections", smoke ? "10" : "100"));
-            crashGate(bars, root, dim, ncol, kills, smoke ? 400 : 300, smoke ? 900 : 2500);
+            crashGate(bars, root, dim, ncol, kills, smoke ? 400 : 300, smoke ? 900 : 2500, smoke);
         }
     }
 
@@ -707,7 +707,7 @@ public final class SmallMemoryGate {
                         }
                     }
                     if (victim < 0) continue;
-                    unloadOne(victim, false);
+                    if (!unloadOne(victim, false)) Thread.sleep(1); // the victim is busy: give it a moment
                 } catch (InterruptedException e) {
                     return;
                 } catch (Throwable e) {
@@ -723,7 +723,7 @@ public final class SmallMemoryGate {
             try {
                 TieredIndex t = s.t;
                 if (t == null) return false;
-                if (t.health() != TieredIndex.Health.OK) failedMaintenance.incrementAndGet();
+                failedMaintenance.addAndGet(t.metrics().getOrDefault("tiervec.failures", 0L) + (t.health() != TieredIndex.Health.OK ? 1 : 0));
                 long a = System.nanoTime();
                 if (s.dirty) t.checkpoint(tierDir(data, c));
                 t.close();
@@ -769,14 +769,18 @@ public final class SmallMemoryGate {
 
         void writer(double addsPerSec, double delsPerSec, double activeShare, long endNanos) {
             SplittableRandom r = new SplittableRandom(SEED + 4);
-            long period = (long) (1e9 / (addsPerSec + delsPerSec)), start = System.nanoTime();
-            long every = Math.max(2, Math.round((addsPerSec + delsPerSec) / Math.max(delsPerSec, 1e-9)));
-            for (long i = 0; !stop; i++) {
-                long due = start + i * period;
+            long addPeriod = (long) (1e9 / addsPerSec), delPeriod = (long) (1e9 / delsPerSec), start = System.nanoTime();
+            long ia = 0, id_ = 0;
+            while (!stop) {
+                // two schedules in one thread: whichever operation is due first goes first, each counted from its own scheduled start
+                long dueAdd = start + ia * addPeriod, dueDel = start + id_ * delPeriod;
+                boolean isDel = dueDel < dueAdd;
+                long due = isDel ? dueDel : dueAdd;
                 if (due >= endNanos) break;
+                if (isDel) id_++;
+                else ia++;
                 long now = System.nanoTime();
                 int c = pick(r, activeShare);
-                boolean isDel = i % every == every - 1;
                 Slot s = slots[c];
                 long id = isDel ? id(c, s.extra > 0 ? rows[c] + r.nextInt(s.extra) : r.nextInt(rows[c])) : id(c, rows[c] + s.extra);
                 float[] v = isDel ? null : vec(c, rows[c] + s.extra, dim);
@@ -824,7 +828,13 @@ public final class SmallMemoryGate {
         wr.join();
         m.stop = true;
         un.join();
-        for (int c = 0; c < rows.length; c++) m.unloadOne(c, true);
+        for (int c = 0; c < rows.length; c++) {
+            try {
+                m.unloadOne(c, true);
+            } catch (Throwable e) {
+                m.fail(e); // the result is still written
+            }
+        }
         long[] w = m.searchWarm.sorted(), os = m.searchOpenSmall.sorted(), ol = m.searchOpenLarge.sorted(), ad = m.add.sorted(), dl = m.del.sorted(),
                 ul = m.unload.sorted();
         System.out.printf("SMALLGATE-MIXED seconds=%d active=%d searches=%d adds=%d deletes=%d opens=%d unloads=%d errors=%d%n", seconds, active,
@@ -840,20 +850,25 @@ public final class SmallMemoryGate {
             le("8", "mixedAddP99Ms", percentile(ad, 0.99) / 1000.0, bars.d("mixed.addP99MaxMs"));
             le("8", "mixedAddMaxMs", ad[ad.length - 1] / 1000.0, bars.d("mixed.addMaxMs"));
         }
-        if (dl.length > 0) note("8", "mixedDeleteP99Ms", num(percentile(dl, 0.99) / 1000.0) + " (reported, no bar)", PASS);
+        if (dl.length > 0) {
+            note("8", "mixedDeleteP99Ms", num(percentile(dl, 0.99) / 1000.0) + " (reported, no bar)", PASS);
+            le("8", "mixedDeleteMaxMs", dl[dl.length - 1] / 1000.0, bars.d("mixed.addMaxMs"));
+        }
         if (ul.length > 0) note("8", "mixedUnloadP99Ms", num(percentile(ul, 0.99) / 1000.0) + " (reported, no bar)", PASS);
         le("8", "mixedFailedSealsOrMerges", m.failedMaintenance.get(), bars.d("mixed.failedMaintenance"));
         le("8", "mixedErrors", m.errors.get(), 0);
-        double offered = (sPerSec + aPerSec + dPerSec) * seconds;
-        ge("8", "mixedOperationsDoneOfOffered", (m.searches.get() + m.adds.get() + m.dels.get()) / offered, bars.d("mixed.operationsDoneMin"));
+        ge("8", "mixedSearchesDoneOfOffered", m.searches.get() / (sPerSec * seconds), bars.d("mixed.operationsDoneMin"));
+        ge("8", "mixedAddsDoneOfOffered", m.adds.get() / (aPerSec * seconds), bars.d("mixed.operationsDoneMin"));
+        ge("8", "mixedDeletesDoneOfOffered", m.dels.get() / (dPerSec * seconds), bars.d("mixed.operationsDoneMin"));
     }
 
     // ---------------------------------------------------------------- gate 11: SIGKILLs across many collections
 
     /** ledger lines are {@code c high delHigh}: after a checkpoint of collection c returned, ids below high were added and the ids i below delHigh with i % 5 == 2 were deleted */
-    static int[][] parseLedger(List<String> lines, int ncol) {
+    static int[][] parseLedger(String content, int ncol) {
         int[][] st = new int[ncol][2];
-        for (String l : lines) {
+        int whole = content.lastIndexOf('\n') + 1; // a record counts only with its newline: a kill can cut the last one
+        for (String l : content.substring(0, whole).split("\n")) {
             String[] p = l.trim().split(" ");
             if (p.length != 3) continue; // a line cut by the kill
             try {
@@ -879,11 +894,16 @@ public final class SmallMemoryGate {
         int ncol = Integer.parseInt(o.get("collections", "10"));
         long seed = Long.parseLong(o.get("seed", "1"));
         Path dir = Path.of(o.get("dir", "")).toAbsolutePath();
-        int[][] st = parseLedger(Files.readAllLines(dir.resolve("ledger.log")), ncol);
+        int[][] st = parseLedger(Files.readString(dir.resolve("ledger.log")), ncol);
         Random r = new Random(seed);
         Env env = new Env(2, 8L << 30, true);
         TieredIndex.Config cfg = TieredIndex.Config.defaults();
         Map<Integer, TieredIndex> open = new LinkedHashMap<>();
+        // a record cut by the earlier kill is dropped, so that the next record does not join it
+        String text = Files.readString(dir.resolve("ledger.log"));
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(dir.resolve("ledger.log"), java.nio.file.StandardOpenOption.WRITE)) {
+            ch.truncate(text.substring(0, text.lastIndexOf('\n') + 1).getBytes(StandardCharsets.UTF_8).length);
+        }
         try (java.io.FileOutputStream ledger = new java.io.FileOutputStream(dir.resolve("ledger.log").toFile(), true)) {
             System.out.println("READY");
             System.out.flush();
@@ -926,7 +946,7 @@ public final class SmallMemoryGate {
 
     /** returns {lost, deletedReturned, openFailures} for every collection against the ledger */
     static long[] crashVerify(Path dir, int dim, int ncol, TieredIndex.Config cfg, Env env, List<String> notes) throws Exception {
-        int[][] st = parseLedger(Files.readAllLines(dir.resolve("ledger.log")), ncol);
+        int[][] st = parseLedger(Files.readString(dir.resolve("ledger.log")), ncol);
         long lost = 0, deleted = 0, openFail = 0;
         for (int c = 0; c < ncol; c++) {
             TieredIndex t;
@@ -961,7 +981,7 @@ public final class SmallMemoryGate {
         return new long[] {lost, deleted, openFail};
     }
 
-    static void crashGate(Bars bars, Path root, int dim, int ncol, int kills, int minDelayMs, int maxDelayMs) throws Exception {
+    static void crashGate(Bars bars, Path root, int dim, int ncol, int kills, int minDelayMs, int maxDelayMs, boolean smoke) throws Exception {
         Path dir = root.resolve("crash");
         Files.createDirectories(dir);
         Env env = new Env(2, 8L << 30, true);
@@ -993,9 +1013,8 @@ public final class SmallMemoryGate {
                 continue;
             }
             Thread.sleep(minDelayMs + r.nextInt(Math.max(1, maxDelayMs - minDelayMs)));
-            boolean alive = p.isAlive();
             p.destroyForcibly().waitFor(); // SIGKILL
-            if (!alive) {
+            if (p.exitValue() != 137) { // 128 + 9: the child ended by the signal; another value means it had exited by itself
                 early++;
                 notes.add("child " + k + " had exited before the kill");
                 continue;
@@ -1010,7 +1029,7 @@ public final class SmallMemoryGate {
         for (String s : notes) System.out.println("SMALLGATE-CRASH-NOTE " + s);
         System.out.printf("SMALLGATE-CRASH kills=%d collections=%d lost=%d deletedReturned=%d openFailures=%d earlyExits=%d%n", done, ncol, lost, deleted,
                 openFail, early);
-        ge("11", "crashKills", done, Math.min(bars.d("crash.minKills"), kills)); // a run with fewer kills than the bar (the smoke) asks for all of its own
+        ge("11", "crashKills", done, smoke ? Math.min(bars.d("crash.minKills"), kills) : bars.d("crash.minKills")); // only the smoke asks for all of its own kills
         le("11", "crashOpenFailures", openFail, 0);
         le("11", "crashCheckpointedRowsLost", lost, 0);
         le("11", "crashDeletedIdsReturned", deleted, 0);
@@ -1055,8 +1074,9 @@ public final class SmallMemoryGate {
         Lat lat = new Lat();
         for (long x : new long[] {5, 1, 3}) lat.add(x);
         check(Arrays.equals(lat.sorted(), new long[] {1, 3, 5}), "latency list");
-        int[][] led = parseLedger(List.of("0 70 70", "1 60 0", "0 80 80", "1 6"), 3);
+        int[][] led = parseLedger("0 70 70\n1 60 0\n0 80 80\n1 6", 3);
         check(led[0][0] == 80 && led[0][1] == 80 && led[1][0] == 60 && led[2][0] == 0, "ledger: the last whole line of a collection wins, a cut line is ignored");
+        check(parseLedger("0 100 1", 1)[0][0] == 0 && parseLedger("0 100 100\n0 120 1", 1)[0][1] == 100, "ledger: a record without its newline is not read");
         check(isDeletedKind(7) && !isDeletedKind(8) && crashRows(4) == 1500 && crashRows(3) == 50, "crash shape");
         float[] v = vec(3, 4, 64);
         double n = 0;

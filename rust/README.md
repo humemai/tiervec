@@ -23,7 +23,7 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 
 ## What it leaves out (so far)
 
-- **Writes, builds, merges, deletes, and `checkpoint`.** Not ported yet. They come next, after a design for the write path.
+- **Writes, builds, merges, deletes, and `checkpoint`.** Not ported yet. They come next, after the design in [`docs/RUST-WRITE-PATH-DESIGN.md`](../docs/RUST-WRITE-PATH-DESIGN.md).
 - **The tail.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
 - **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` does not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
 - Mapped vectors (everything is read into memory), `splitBeam`, `SearchContext`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface.

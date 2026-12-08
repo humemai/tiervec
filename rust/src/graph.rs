@@ -5,6 +5,29 @@
 use crate::error::Error;
 use crate::kernel;
 use crate::segment::{Metric, Segment};
+use crate::sync::{AtomicU64, Ordering};
+
+/// The rows of a segment that a search must not return: a bit set that a tombstone file wrote, or the marks of a live tier read as of a
+/// version.
+#[derive(Clone, Copy)]
+pub(crate) enum Hidden<'a> {
+    /// one bit per row, set for a hidden row
+    Bits(&'a [u64]),
+    /// the version at which each row was hidden, 0 for a visible row; a row is hidden at version `at` when its mark is not 0 and at most `at`
+    Marks { marks: &'a [AtomicU64], at: u64 },
+}
+
+impl Hidden<'_> {
+    pub(crate) fn is_hidden(&self, row: usize) -> bool {
+        match self {
+            Hidden::Bits(bits) => bits[row >> 6] >> (row & 63) & 1 != 0,
+            Hidden::Marks { marks, at } => {
+                let mark = marks[row].load(Ordering::Acquire);
+                mark != 0 && mark <= *at
+            }
+        }
+    }
+}
 
 /// One search result. A score is higher for a better match under every metric.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,7 +239,7 @@ impl Scratch {
 struct Search<'a> {
     seg: &'a Segment,
     /// one bit per row, set for a row that a delete or a replace has hidden
-    hidden: Option<&'a [u64]>,
+    hidden: Option<Hidden<'a>>,
     filter: Option<&'a dyn IdFilter>,
     query_sum: f32,
     query_norm: f32,
@@ -225,8 +248,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn passes(&self, row: usize) -> bool {
-        self.hidden
-            .is_none_or(|bits| bits[row >> 6] >> (row & 63) & 1 == 0)
+        self.hidden.is_none_or(|h| !h.is_hidden(row))
             && self.filter.is_none_or(|f| f.allows(self.seg.ids[row]))
     }
 
@@ -488,7 +510,7 @@ fn prepare<'a>(
     seg: &'a Segment,
     query: &[f32],
     filter: Option<&'a dyn IdFilter>,
-    hidden: Option<&'a [u64]>,
+    hidden: Option<Hidden<'a>>,
     s: &mut Scratch,
 ) -> Search<'a> {
     s.query.clear();
@@ -520,7 +542,7 @@ pub(crate) fn scan(
     seg: &Segment,
     query: &[f32],
     params: &SearchParams<'_>,
-    hidden: Option<&[u64]>,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
     match scan_found(seg, query, params, hidden, s, false) {
@@ -535,7 +557,7 @@ pub(crate) fn scan_found(
     seg: &Segment,
     query: &[f32],
     params: &SearchParams<'_>,
-    hidden: Option<&[u64]>,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
     defer: bool,
 ) -> Found {
@@ -555,7 +577,7 @@ pub(crate) fn rescore(
     seg: &Segment,
     query: &[f32],
     rows: &[u32],
-    hidden: Option<&[u64]>,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
     let search = prepare(seg, query, None, hidden, s);
@@ -571,7 +593,7 @@ pub(crate) fn search(
     query: &[f32],
     params: &SearchParams<'_>,
     ef: usize,
-    hidden: Option<&[u64]>,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
     match search_found(seg, query, params, ef, hidden, s, false) {
@@ -587,7 +609,7 @@ pub(crate) fn search_found(
     query: &[f32],
     params: &SearchParams<'_>,
     ef: usize,
-    hidden: Option<&[u64]>,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
     defer: bool,
 ) -> Found {

@@ -5,15 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::error::Error;
-use crate::graph::{self, Found, Hit, Scratch, SearchParams};
+use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
 use crate::manifest::{self, segment_name};
 use crate::segment::{Metric, Segment};
 
-struct Part {
-    segment: Segment,
+pub(crate) struct Part {
+    pub(crate) segment: Segment,
     /// one bit per row, set for a hidden row
-    hidden: Vec<u64>,
+    pub(crate) hidden: Vec<u64>,
     hidden_rows: usize,
 }
 
@@ -26,6 +26,7 @@ pub struct SealedIndex {
     dim: usize,
     metric: Metric,
     generation: i64,
+    version_counter: i64,
     /// oldest first, the order of the manifest
     parts: Vec<Part>,
 }
@@ -89,6 +90,7 @@ impl SealedIndex {
             dim: m.dim as usize,
             metric: m.metric,
             generation: m.generation,
+            version_counter: m.version_counter,
             parts,
         })
     }
@@ -104,6 +106,16 @@ impl SealedIndex {
     /// the generation of the manifest that was opened
     pub fn generation(&self) -> i64 {
         self.generation
+    }
+
+    /// the version counter of the manifest that was opened: the version of the last write that the generation holds
+    pub fn version_counter(&self) -> i64 {
+        self.version_counter
+    }
+
+    /// what a tier that goes on from this generation takes over: the sealed parts, oldest first, and the sum order of their kernels
+    pub(crate) fn into_parts(self) -> Vec<Part> {
+        self.parts
     }
 
     pub fn segment_count(&self) -> usize {
@@ -134,60 +146,89 @@ impl SealedIndex {
             return Ok(Vec::new());
         }
         let ef = params.ef.max(params.k);
-        let small = graph::small_by_hint(params.filter, ef);
-        let mut lists = Vec::with_capacity(self.parts.len());
-        // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
-        // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
-        let mut pending: Vec<Pending<'_>> = Vec::new();
-        for part in self.parts.iter().rev() {
-            // newest segment first; a segment whose rows are all hidden is not searched
-            if part.hidden_rows >= part.segment.info().n {
-                continue;
-            }
-            let hidden = (part.hidden_rows > 0).then_some(part.hidden.as_slice());
-            if graph::walks_on_codes(&part.segment) {
-                let found = if small {
-                    graph::scan_found(&part.segment, query, params, hidden, scratch, true)
-                } else {
-                    graph::search_found(&part.segment, query, params, ef, hidden, scratch, true)
-                };
-                match found {
-                    Found::Hits(hits) => {
-                        if !hits.is_empty() {
-                            lists.push(hits);
-                        }
-                    }
-                    Found::Codes { rows, d } => {
-                        pending.push(Pending {
-                            part,
-                            hidden,
-                            slot: lists.len(),
-                            rows,
-                            d,
-                        });
-                        lists.push(Vec::new());
-                    }
-                }
-                continue;
-            }
-            let hits = if small {
-                graph::scan(&part.segment, query, params, hidden, scratch)
-            } else {
-                graph::search(&part.segment, query, params, ef, hidden, scratch)
-            };
-            if !hits.is_empty() {
-                lists.push(hits);
-            }
-        }
-        rescore_once(&pending, query, ef, &mut lists, scratch);
+        // newest segment first; a segment whose rows are all hidden is not searched
+        let sources: Vec<Source<'_>> = self
+            .parts
+            .iter()
+            .rev()
+            .filter(|part| part.hidden_rows < part.segment.info().n)
+            .map(|part| Source {
+                segment: &part.segment,
+                hidden: (part.hidden_rows > 0).then_some(Hidden::Bits(part.hidden.as_slice())),
+                ef,
+            })
+            .collect();
+        let mut lists = Vec::with_capacity(sources.len());
+        search_sources(&sources, query, params, ef, scratch, &mut lists);
         Ok(merge(lists, params.k))
     }
 }
 
+/// One segment of a search, with the rows that it must not return and the beam of a walk on its fp32 vectors (a walk on SQ8 codes takes the
+/// `ef` of the call, whatever this says).
+pub(crate) struct Source<'a> {
+    pub(crate) segment: &'a Segment,
+    pub(crate) hidden: Option<Hidden<'a>>,
+    pub(crate) ef: usize,
+}
+
+/// The search of `TieredIndex.searchView` over its segments: `sources` are newest first. Each list that a segment gives is pushed on
+/// `lists`, after the lists that the caller has put there already (the tails, which come first). `ef` is at least `params.k`.
+pub(crate) fn search_sources<'a>(
+    sources: &[Source<'a>],
+    query: &[f32],
+    params: &SearchParams<'_>,
+    ef: usize,
+    scratch: &mut Scratch,
+    lists: &mut Vec<Vec<Hit>>,
+) {
+    let small = graph::small_by_hint(params.filter, ef);
+    // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
+    // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
+    let mut pending: Vec<Pending<'_>> = Vec::new();
+    for source in sources {
+        let (segment, hidden) = (source.segment, source.hidden);
+        if graph::walks_on_codes(segment) {
+            let found = if small {
+                graph::scan_found(segment, query, params, hidden, scratch, true)
+            } else {
+                graph::search_found(segment, query, params, ef, hidden, scratch, true)
+            };
+            match found {
+                Found::Hits(hits) => {
+                    if !hits.is_empty() {
+                        lists.push(hits);
+                    }
+                }
+                Found::Codes { rows, d } => {
+                    pending.push(Pending {
+                        segment,
+                        hidden,
+                        slot: lists.len(),
+                        rows,
+                        d,
+                    });
+                    lists.push(Vec::new());
+                }
+            }
+            continue;
+        }
+        let hits = if small {
+            graph::scan(segment, query, params, hidden, scratch)
+        } else {
+            graph::search(segment, query, params, source.ef, hidden, scratch)
+        };
+        if !hits.is_empty() {
+            lists.push(hits);
+        }
+    }
+    rescore_once(&pending, query, ef, lists, scratch);
+}
+
 /// the candidates of one segment that walks on codes: where its list goes, and its rows by code distance
 struct Pending<'a> {
-    part: &'a Part,
-    hidden: Option<&'a [u64]>,
+    segment: &'a Segment,
+    hidden: Option<Hidden<'a>>,
     slot: usize,
     rows: Vec<u32>,
     d: Vec<f32>,
@@ -224,7 +265,7 @@ fn rescore_once(
     }
     for (p, rows) in pending.iter().zip(&picked) {
         if !rows.is_empty() {
-            lists[p.slot] = graph::rescore(&p.part.segment, query, rows, p.hidden, scratch);
+            lists[p.slot] = graph::rescore(p.segment, query, rows, p.hidden, scratch);
         }
     }
 }
@@ -243,7 +284,7 @@ fn java_order(a: f32, b: f32) -> Ordering {
 
 /// The lists come newest segment first, each best first. The first copy of an id wins. One list alone keeps its order among equal scores;
 /// several are sorted by score, then by id.
-fn merge(mut lists: Vec<Vec<Hit>>, k: usize) -> Vec<Hit> {
+pub(crate) fn merge(mut lists: Vec<Vec<Hit>>, k: usize) -> Vec<Hit> {
     if lists.len() <= 1 {
         let mut only = lists.pop().unwrap_or_default();
         only.truncate(k);

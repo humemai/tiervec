@@ -1,6 +1,6 @@
 # tiervec in Rust
 
-A second implementation of tiervec. The goal, decided on 2026-12-08, is full parity with the Java build, so that a Rust database can use every capability the way ArcadeDB uses the Java build; the segment format stays the contract between the two ([issue #71](https://github.com/humemai/tiervec/issues/71)). Today the crate reads sealed segments and searches them: Java writes the files, and this crate reads them. It is not published, its API can change at any time, and it has no dependency outside the Rust standard library.
+A second implementation of tiervec. The goal, decided on 2026-12-08, is full parity with the Java build, so that a Rust database can use every capability the way ArcadeDB uses the Java build; the segment format stays the contract between the two ([issue #71](https://github.com/humemai/tiervec/issues/71)). Today the crate reads sealed segments and searches them (Java writes the files, and this crate reads them), and it has the in-memory write path of a tier: `add`, `delete` and `apply` into a flat tail, and a search of any view as of its version. It does not seal, write segments, checkpoint or merge yet (phases 3 to 5 of [docs/RUST-PARITY.md](../docs/RUST-PARITY.md)). It is not published and its API can change at any time. Its only dependency outside the standard library is `arc-swap`, which holds the current view; `libc` and `windows-sys` are for the directory lock.
 
 ```rust
 use tiervec::{Scratch, SealedIndex, SearchParams};
@@ -20,13 +20,64 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 | fp32 dot and squared L2, SQ8 dot, in the summation order of the JVM | `VKern`, `Kernels`, `NKernels.dotF8N` | `SumOrder` |
 | Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan (ranked on the codes, best 100 rescored, when the graph has them), SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
 | Search over several segments: hidden rows, newest segment first, one shared fp32 rescoring list of `ef` rows for segments with SQ8 codes, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
+| The tier in memory: `add`, `delete`, `apply`, the flat tail, versions, the view, search at a version, `close` | `TieredIndex.add`, `delete`, `apply`, `search`, `View`, `FlatIndex.searchAt` | `TieredIndex`, `Batch`, `View` |
+| `Config` with its 17 settings, the defaults, the text form, `reconfigure` of the search-time keys | `TieredIndex.Config`, `ConfigMap` | `Config`, `TieredIndex::reconfigure` |
+
+## The write path
+
+The names and the semantics are those of the Java `TieredIndex`, so that the two documents can be read side by side; the signatures are Rust's (`Result`, borrowed slices, `&self` so that a tier is shared by an `Arc`).
+
+```rust
+use tiervec::{Batch, Config, IdVector, Metric, Scratch, SearchParams, TieredIndex};
+
+let tier = TieredIndex::create(3, Metric::L2, Config::defaults())?;      // new TieredIndex(3, Metric.L2, cfg)
+tier.add(7, &[1.0, 0.0, 0.0])?;                                          // add(7, v): a reused id replaces
+let was_live = tier.delete(7)?;                                          // delete(7): true when the id was live
+tier.apply(&Batch::new(                                                  // apply(batch): adds, then deletes,
+    vec![IdVector { id: 8, v: vec![0.0, 1.0, 0.0] }],                    // one hold of the write lock,
+    vec![7],                                                             // one published view
+))?;
+let mut scratch = Scratch::new();
+let hits = tier.search(&[0.0, 1.0, 0.0], &SearchParams::new(10, 200), &mut scratch)?;
+let view = tier.view()?;                                                 // the view of this moment; it answers as of its version
+let same = view.search(&[0.0, 1.0, 0.0], &SearchParams::new(10, 200), &mut scratch)?;
+```
+
+| Java | Rust |
+|---|---|
+| `new TieredIndex(dim, metric, cfg)` | `TieredIndex::create(dim, metric, cfg)` |
+| `TieredIndex.open(dir, cfg)` | `TieredIndex::open(dir, cfg)`: the sealed segments of a directory, then writes in memory; nothing is saved, and a directory with a tail is refused |
+| `add(id, v)`, `delete(id)`, `apply(Batch)` | `add`, `delete`, `apply`; a vector of the wrong dimension is `Error::Argument`, and a batch with one applies nothing |
+| `search(q, k, allow, ef)` | `search(&q, &SearchParams::new(k, ef).filter(&allow), &mut scratch)` |
+| the view that a search reads | `tier.view()`, a `View` that stays valid and answers as of `view.version()`, whatever is written after |
+| `config()`, `reconfigure(Map)` | `config()`, `reconfigure(changes)`: `graph.efSearch`, `compactEfSearch`, `splitBeam`; all or none |
+| `Config.toMap()`, `fromMap`, `fromStoredMap` | `to_map()`, `from_map`, `from_stored_map`, with the Java keys |
+| `close()`, `ClosedException` | `close()`, `Error::Closed` |
+
+How it works, in short (the reasons are in [the design](../docs/RUST-WRITE-PATH-DESIGN.md#concurrency-model-views-and-reclamation)):
+
+- A `View` is an immutable value: the sealed segments, the tail as far as it was written, and the version. A write builds the next view and stores it with one swap into an `ArcSwap`; a search takes the view that is there and never takes a lock. A view, and a segment that no view holds, is dropped by its last `Arc`.
+- Every add and every delete of a live id takes the next version from one counter. A replace or a delete hides the old copy with a mark, one `AtomicU64` per row of a segment or per slot of the tail: the version of the write, set once. A search at version `v` skips a row whose mark is not 0 and at most `v`, so a view keeps answering as of its version while later writes mark more rows.
+- `apply` makes all of its changes and then publishes one view: a search sees all of a batch or none of it. Applying the same batch again changes nothing visible.
+- There is no `unsafe` code in the write path. The vectors of the tail are stored as `AtomicU32` bits and copied per row at a scan, which costs a little against a plain slice; the tail is small by design, and a benchmark decides whether that matters.
+
+Tests of the write path (all in CI, `.github/workflows/rust.yml`): the model test (`tests/model.rs`, random operation lists against a plain reference model, on an empty tier and on the golden directories), loom (`tests/loom.rs`), shuttle (`tests/shuttle.rs`), and Miri on the safe core.
+
+```
+cargo test --release --test model
+RUSTFLAGS="--cfg loom" cargo test --release --test loom
+RUSTFLAGS="--cfg shuttle" cargo test --release --test shuttle
+cargo +nightly miri test --lib -- tail:: config:: tiered::      # needs the miri component of a nightly toolchain
+```
+
+Under `--cfg loom` and `--cfg shuttle` the cell of the view is a mutex around an `Arc`, because neither tool sees the atomics inside `arc-swap`. Those tests check the order of the stores, the marks, the slot counts and the reclamation; `arc-swap` has tests of its own.
 
 ## What it leaves out (so far)
 
-- **Writes, builds, merges, deletes, and `checkpoint`.** Not ported yet. They come next, after the design in [`docs/RUST-WRITE-PATH-DESIGN.md`](../docs/RUST-WRITE-PATH-DESIGN.md).
-- **The tail.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
-- **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` does not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
-- Mapped vectors (everything is read into memory), `splitBeam`, `SearchContext`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface.
+- **Seal, segment writing, merge, compaction and `checkpoint`** (phases 3 to 5). Until the seal exists the tail only grows: there is no `tailLimit`, no `hardTailFactor` back pressure, no frozen tail, and `tail_quant` must be `None`.
+- **The tail in a directory.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
+- **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` and `TieredIndex::open` do not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
+- Mapped vectors (everything is read into memory), `SearchContext`, freshness, `Config::fingerprint`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface. `SealedIndex::search` does not split the beam between segments; `TieredIndex::search` does, as `splitBeam` says.
 
 It refuses a few damaged files that the Java reader accepts at load: a row number or an offset in a graph section that is out of range is an error at `open` here, so that a search cannot panic.
 
@@ -41,7 +92,7 @@ A float sum depends on its order, so each Rust kernel adds in the order of one J
 | `Lanes4` | JVM, 4 float lanes | aarch64 |
 | `Scalar` | JVM with `-Dai.humem.tiervec.scalar=true`, or without the Vector API module | never |
 
-`SealedIndex::open` and `Segment::load` take the default; `open_with` and `load_with` take an order. A JVM can be set to a narrower species (`-XX:MaxVectorSize`, `-XX:UseAVX`), and then the order has to be named.
+`SealedIndex::open`, `TieredIndex::open` and `Segment::load` take the default; `open_with` and `load_with` take an order. A JVM can be set to a narrower species (`-XX:MaxVectorSize`, `-XX:UseAVX`), and then the order has to be named.
 
 Limits of the claim:
 
@@ -54,11 +105,11 @@ Limits of the claim:
 
 ## Test
 
-`cargo test` runs the tests that need no Java. Among them, every SIMD kernel is compared with its portable form, bit for bit.
+`cargo test` runs the tests that need no Java. Among them, every SIMD kernel is compared with its portable form, bit for bit, and the model test and the conformance cases run the write path.
 
 ## Conformance set
 
-`tests/conformance.rs` reads the golden directories of [`conformance/`](../conformance/README.md) ([docs/CONFORMANCE.md](../docs/CONFORMANCE.md)), which the Java build wrote and keeps in git, so it needs no Java and runs with `cargo test`. It checks the hash of every file, opens a copy of the directory with `SumOrder::Scalar`, and compares every answer with the ids and score bits of Java. A case that Rust cannot pass yet is listed in `conformance/rust-expected-fail.tsv`; the test fails when a case that is not listed fails and when a listed case passes. After a change that makes a case pass, remove its name from the list and run `uv run scripts/parity.py --write` to update [docs/RUST-PARITY.md](../docs/RUST-PARITY.md). The test writes its results to `target/tmp/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`).
+`tests/conformance.rs` reads the golden directories of [`conformance/`](../conformance/README.md) ([docs/CONFORMANCE.md](../docs/CONFORMANCE.md)), which the Java build wrote and keeps in git, so it needs no Java and runs with `cargo test`. It checks the hash of every file, opens a copy of the directory with `SumOrder::Scalar`, and compares every answer with the ids and score bits of Java. It applies the operations that come after the open (`add`, `delete`, `apply`) to a `TieredIndex`. A case that Rust cannot pass yet is listed in `conformance/rust-expected-fail.tsv`; the test fails when a case that is not listed fails and when a listed case passes. After a change that makes a case pass, remove its name from the list and run `uv run scripts/parity.py --write` to update [docs/RUST-PARITY.md](../docs/RUST-PARITY.md). The test writes its results to `target/tmp/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`).
 
 ```
 cargo test --release --test conformance -- --nocapture

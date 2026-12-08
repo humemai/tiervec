@@ -63,7 +63,7 @@ Opening the golden files must give the recorded `exact` answers, ids and score b
 ## Who reads it
 
 - `java/src/test/java/ai/humem/tiervec/ConformanceTest.java` checks the hashes, opens a copy of every directory, applies the `after` operations, compares every answer bit for bit, and replays the cases that have a replay from scratch. It runs in the scalar twin execution of Maven, in the fast shards of the main CI.
-- `rust/tests/conformance.rs` does the same checks that Rust can do. It fails when a case that is not in `rust-expected-fail.tsv` fails, and when a case that is in it passes. It writes `rust/target/tmp/conformance-results.tsv`.
+- `rust/tests/conformance.rs` does the same checks that Rust can do: it opens a copy with `TieredIndex`, applies the `add`, `delete` and `apply` operations of `after`, and compares every answer. It fails when a case that is not in `rust-expected-fail.tsv` fails, and when a case that is in it passes. It writes `rust/target/tmp/conformance-results.tsv`.
 - `scripts/parity.py` reads that file and checks, or with `--write` rewrites, the counts and the states of the rows in [RUST-PARITY.md](RUST-PARITY.md). A row whose cases all pass is done, one with some passing is partial.
 
 The workflow is `.github/workflows/conformance.yml`: the job `conformance (java)` writes the set again and compares it with the checked-in files, then runs `ConformanceTest`; the job `conformance (rust)` runs the Rust test and the parity check.

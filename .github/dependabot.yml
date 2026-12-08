@@ -21,7 +21,18 @@ updates:
       maven:
         patterns:
           - "*"
-  # The pinned toolchain of the Rust pilot (rust/rust-toolchain.toml). The crate has no dependency, so there is no cargo entry.
+  # The crate of the Rust build (rust/Cargo.toml): arc-swap, the system crates of the directory lock, and the test tools proptest, loom and shuttle.
+  - package-ecosystem: cargo
+    directory: /rust
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns:
+          - "*"
+  # The pinned toolchain of the Rust build (rust/rust-toolchain.toml).
   - package-ecosystem: rust-toolchain
     directory: /rust
     schedule:

@@ -11,6 +11,10 @@ publish = false
 
 [dependencies]
 
+# loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(shuttle)"] }
+
 [profile.release]
 debug = "line-tables-only"
 
@@ -19,3 +23,16 @@ libc = "0.2.191"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+# the cell of the view is arc-swap, except under loom and shuttle, which see no atomic of it (src/sync.rs)
+[target."cfg(not(any(loom, shuttle)))".dependencies]
+arc-swap = "1.9.5"
+
+[target."cfg(loom)".dependencies]
+loom = "0.7.3"
+
+[target."cfg(shuttle)".dependencies]
+shuttle = "0.9.11"
+
+[dev-dependencies]
+proptest = "1.12.0"

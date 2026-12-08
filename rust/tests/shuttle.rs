@@ -16,7 +16,9 @@
 
 use shuttle::sync::Arc;
 use shuttle::thread;
-use tiervec::{Batch, Config, IdVector, Scratch, SearchParams, SumOrder, TieredIndex, View};
+use tiervec::{
+    Batch, Config, IdVector, Scratch, SearchParams, SumOrder, TieredIndex, VectorStorage, View,
+};
 
 const DIM: usize = 16;
 
@@ -37,7 +39,9 @@ fn conformance_vec(seed: i64, id: i64) -> Vec<f32> {
         .collect()
 }
 
-fn open() -> Arc<TieredIndex> {
+/// the tier, and its directory when it keeps one: with `mapped` the tier is opened with `vectorStorage MAPPED` and stays in its directory, so
+/// that what the seals and merges build is written to a file when it is built and read through a map (#447); else it holds everything in memory
+fn open(mapped: bool) -> (Arc<TieredIndex>, Option<std::path::PathBuf>) {
     // delete-after-open: 120 rows with ids 0..119 in one segment, version counter 1 or more
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../conformance/cases/delete-after-open/index");
@@ -53,9 +57,15 @@ fn open() -> Arc<TieredIndex> {
     }
     let mut cfg = Config::defaults();
     cfg.split_beam = true;
+    if mapped {
+        cfg.vector_storage = VectorStorage::Mapped;
+    }
     let t = TieredIndex::open_with(&work, cfg, SumOrder::Scalar).unwrap();
+    if mapped {
+        return (Arc::new(t), Some(work));
+    }
     std::fs::remove_dir_all(&work).unwrap(); // the tier holds everything in memory
-    Arc::new(t)
+    (Arc::new(t), None)
 }
 
 /// every live id of a view, sorted
@@ -84,7 +94,17 @@ fn pair(id: i64, seed: i64) -> Vec<IdVector> {
 }
 
 fn schedule() {
-    let t = open();
+    run(false);
+}
+
+/// the same schedule with mapped vectors: the files of the seals and merges are written, mapped and named by the checkpoints while the writers
+/// and the readers go on; a segment file is removed only after nothing reads it
+fn schedule_mapped() {
+    run(true);
+}
+
+fn run(mapped: bool) {
+    let (t, own) = open(mapped);
     let initial = t.view().unwrap();
     let initial_listing = listing(&initial);
     assert_eq!(initial_listing.len(), 120);
@@ -130,11 +150,13 @@ fn schedule() {
     }
     // a checkpointer: the directory is written while the writers, the sealer and the readers go on
     static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let ck = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "shuttle-checkpoint-{}-{}",
-        std::process::id(),
-        NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let ck = own.clone().unwrap_or_else(|| {
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "shuttle-checkpoint-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    });
     {
         let (t, ck) = (Arc::clone(&t), ck.clone());
         tasks.push(thread::spawn(move || {
@@ -202,7 +224,11 @@ fn schedule() {
     // the directory holds a generation that is a state of the tier: a checkpoint now, a reopen, and the same rows
     t.checkpoint(&ck).unwrap();
     t.close();
-    let again = TieredIndex::open_with(&ck, Config::defaults(), SumOrder::Scalar).unwrap();
+    let mut reopen = Config::defaults();
+    if mapped {
+        reopen.vector_storage = VectorStorage::Mapped;
+    }
+    let again = TieredIndex::open_with(&ck, reopen, SumOrder::Scalar).unwrap();
     assert_eq!(listing(&again.view().unwrap()), end);
     again.close();
     std::fs::remove_dir_all(&ck).unwrap();
@@ -217,4 +243,14 @@ fn random_schedules_of_writers_readers_and_a_reconfigurer() {
 #[test]
 fn schedules_that_favor_few_preemptions() {
     shuttle::check_pct(schedule, 600, 3);
+}
+
+#[test]
+fn random_schedules_with_mapped_vectors() {
+    shuttle::check_random(schedule_mapped, 300);
+}
+
+#[test]
+fn mapped_schedules_that_favor_few_preemptions() {
+    shuttle::check_pct(schedule_mapped, 300, 3);
 }

@@ -70,7 +70,6 @@ These issues are open and wait. Each has a condition under which it is taken up 
 | [#254](https://github.com/humemai/tiervec/issues/254) | Format: name the lock call, because a Rust process can take the directory lock while Java holds it | Revisit before any Rust code takes the directory lock. |
 | [#263](https://github.com/humemai/tiervec/issues/263) | Workload: the size of an agent's memory is an assumption; find sizes from real deployments | Revisit when one of the asked projects answers, or when a default for small collections depends on their size. |
 | [#275](https://github.com/humemai/tiervec/issues/275) | Design: which algorithm and which vector codes each tier uses, with configurable defaults | Revisit when a gate misses on a default that this design covers. |
-| [#290](https://github.com/humemai/tiervec/issues/290) | Host contract: awaitReady, flush, drop and clear, and verify are planned, but their issues are closed | Revisit when ArcadeDB integration (#78) starts, or when a release gate needs one of these calls. |
 | [#297](https://github.com/humemai/tiervec/issues/297) | Seal by age: a slow writer above smallLimit gets a new segment of about 5 rows a minute and 14 to 38 times the graph work | Revisit if a user reports the slow-writer case, or a gate run shows small segments from the seal by age. |
 | [#315](https://github.com/humemai/tiervec/issues/315) | Outside slot (S22, S23): add it as an opt-in setting, since it passed on real embeddings | Revisit when the recall gate after replaces and deletes misses because rows are cut off, or when the 0.2.0 gates pass. |
 
@@ -132,7 +131,6 @@ Tracked, not scheduled.
 - [#254](https://github.com/humemai/tiervec/issues/254): Format: name the lock call, because a Rust process can take the directory lock while Java holds it (milestone: after 0.2.0)
 - [#263](https://github.com/humemai/tiervec/issues/263): Workload: the size of an agent's memory is an assumption; find sizes from real deployments (milestone: after 0.2.0)
 - [#275](https://github.com/humemai/tiervec/issues/275): Design: which algorithm and which vector codes each tier uses, with configurable defaults (milestone: after 0.2.0)
-- [#290](https://github.com/humemai/tiervec/issues/290): Host contract: awaitReady, flush, drop and clear, and verify are planned, but their issues are closed (milestone: integration and upkeep)
 - [#297](https://github.com/humemai/tiervec/issues/297): Seal by age: a slow writer above smallLimit gets a new segment of about 5 rows a minute and 14 to 38 times the graph work (milestone: after 0.2.0)
 - [#315](https://github.com/humemai/tiervec/issues/315): Outside slot (S22, S23): add it as an opt-in setting, since it passed on real embeddings (milestone: after 0.2.0)
 

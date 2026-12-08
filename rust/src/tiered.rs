@@ -416,7 +416,10 @@ impl TieredIndex {
     /// The bytes that the tier owns now: the arrays of its segments (the fp32 vectors of a mapped segment are not counted), the marks of their
     /// rows, and the slots of the active and of the frozen tail (`bytesHeld` of Java).
     pub fn bytes_held(&self) -> u64 {
-        let w = lock(&self.write);
+        Self::held_by(&lock(&self.write))
+    }
+
+    fn held_by(w: &Writer) -> u64 {
         let segs: usize = w.segs.iter().map(|p| p.heap_bytes()).sum();
         let tails = w.tail.held_bytes() + w.frozen.as_ref().map_or(0, TailWriter::held_bytes);
         (segs + tails) as u64
@@ -434,8 +437,32 @@ impl TieredIndex {
         };
         let codes = if cfg.graph.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
-        let file = n * 4 * dim + arrays;
+        // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
+        let parts = if rows == 0 {
+            0
+        } else {
+            rows.div_ceil(self.row_cap(cfg)) as u64
+        };
+        let file = n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD;
         n * (4 * dim + 16) + n * 4 * dim + arrays + file
+    }
+
+    /// Refuses a build of `rows` rows that does not fit: the bytes held plus the estimate above the budget. It runs before the rows are copied,
+    /// so a refused build allocates nothing (`doSeal` and `doMerge` of Java ask for the permit before they copy a vector).
+    fn check_budget(&self, held: u64, rows: usize, cfg: &Config, what: &str) -> Result<(), Error> {
+        let budget = self.budget.load(Ordering::Acquire);
+        if budget == u64::MAX {
+            return Ok(());
+        }
+        let needed = held + self.estimate_build_bytes(rows, cfg);
+        if needed > budget {
+            return Err(Error::BuildRefused {
+                what: format!("{what} of {rows} rows"),
+                needed,
+                room: budget,
+            });
+        }
+        Ok(())
     }
 
     /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
@@ -584,7 +611,7 @@ impl TieredIndex {
         let Some((rows, cfg)) = self.freeze()? else {
             return Ok(false);
         };
-        let parts = self.build_segments(&rows, &cfg, "a seal", 0)?; // off the lock
+        let parts = self.build_segments(&rows, &cfg, 0)?; // off the lock
         self.publish_sealed(parts)?;
         Ok(true)
     }
@@ -602,6 +629,8 @@ impl TieredIndex {
             self.publish(&w);
         }
         let frozen = w.frozen.as_ref().expect("frozen above");
+        // the budget before the copy; a refusal leaves the frozen tail in place for the next call
+        self.check_budget(Self::held_by(&w), frozen.live(), &w.cfg, "a seal")?;
         Ok(Some((frozen.live_rows(), w.cfg.clone())))
     }
 
@@ -637,26 +666,9 @@ impl TieredIndex {
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
     /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
-    fn build_segments(
-        &self,
-        rows: &[Row],
-        cfg: &Config,
-        what: &str,
-        rate: u32,
-    ) -> Result<Vec<Built>, Error> {
+    fn build_segments(&self, rows: &[Row], cfg: &Config, rate: u32) -> Result<Vec<Built>, Error> {
         let started = std::time::Instant::now();
         let mut inserted = 0u64;
-        let budget = self.budget.load(Ordering::Acquire);
-        if budget != u64::MAX {
-            let needed = self.bytes_held() + self.estimate_build_bytes(rows.len(), cfg);
-            if needed > budget {
-                return Err(Error::BuildRefused {
-                    what: format!("{what} of {} rows", rows.len()),
-                    needed,
-                    room: budget,
-                });
-            }
-        }
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
         // without a directory keeps the segment on the heap (nothing can be mapped without a file)
         let spill = match cfg.vector_storage {
@@ -671,12 +683,11 @@ impl TieredIndex {
                 builder.add(*id, v)?;
                 inserted += 1;
                 if rate > 0 && inserted.is_multiple_of(32) {
-                    // keep the average at `rate` rows a second: sleep when the build is ahead of its schedule
-                    let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
-                    if let Some(wait) = due.checked_sub(started.elapsed()) {
-                        std::thread::sleep(wait);
-                    }
+                    pace(started, inserted, rate);
                 }
+            }
+            if rate > 0 && !inserted.is_multiple_of(32) {
+                pace(started, inserted, rate); // the last partial batch, so that a small merge is capped too
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
@@ -709,6 +720,14 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.closed.store(true, Ordering::Release);
         w.persist = None;
+    }
+}
+
+/// keeps the average at `rate` rows a second: sleeps when the build, `inserted` rows in, is ahead of its schedule
+fn pace(started: std::time::Instant, inserted: u64, rate: u32) {
+    let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
+    if let Some(wait) = due.checked_sub(started.elapsed()) {
+        std::thread::sleep(wait);
     }
 }
 
@@ -965,7 +984,7 @@ mod tests {
         t.add(4, &[40.0, 0.0]).unwrap(); // a row of the frozen tail is replaced, in the active one
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
-        let parts = t.build_segments(&rows, &cfg, "a seal", 0).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
+        let parts = t.build_segments(&rows, &cfg, 0).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();
         assert_eq!((t.segment_count(), t.pending_tail()), (1, 2));

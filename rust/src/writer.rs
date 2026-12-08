@@ -20,6 +20,11 @@ use crate::segment::{
 };
 
 const ALIGN: u64 = 4096;
+
+/// The most bytes that one segment file adds to its arrays: the header block, the padding before each of the 12 sections (below `ALIGN`
+/// each), and the footer (its metadata, one entry per section) with the locator. A build that writes `n` files adds `n` of these.
+pub(crate) const MAX_FILE_OVERHEAD: u64 =
+    HEADER_BLOCK + 12 * ALIGN + META_LEN + 12 * ENTRY_LEN + LOCATOR_LEN;
 const REQUIRED: u16 = 1;
 
 /// What a file holds: borrowed arrays, so that a built graph and a loaded segment write through the same code.

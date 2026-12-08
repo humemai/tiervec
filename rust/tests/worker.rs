@@ -55,7 +55,9 @@ fn the_worker_merges_a_list_that_is_over_the_limit_and_stops() {
     let w = t.spawn_merge_worker(Duration::from_millis(20));
     seal_rounds(&t, 4, 40);
     w.wake();
-    until("the list is merged down", || t.segment_count() <= 2);
+    until("the list is merged down and counted", || {
+        t.segment_count() <= 2 && w.merges() >= 1
+    });
     assert!(w.merges() >= 1 && w.alive() && w.last_error().is_none());
     assert_eq!(t.len(), 160);
     w.stop();
@@ -111,4 +113,28 @@ fn merge_rate_per_sec_caps_the_inserts_of_a_merge() {
     assert!(capped >= Duration::from_millis(380), "{capped:?}");
     let free = time(0);
     assert!(free < capped, "{free:?} against {capped:?}");
+}
+
+#[test]
+fn a_small_merge_is_paced_to_the_rate_and_rate_zero_is_not() {
+    // two segments of 15 rows: 30 inserts, under the 32 of one batch. At 100 rows a second the build may not end before 0.3 s.
+    let merge_time = |rate: i32| {
+        let mut c = config();
+        c.merge_rate_per_sec = rate;
+        let t = tier(c);
+        seal_rounds(&t, 2, 15);
+        let start = Instant::now();
+        assert!(t.merge_now().unwrap());
+        assert_eq!((t.segment_count(), t.len()), (1, 30));
+        start.elapsed()
+    };
+    let paced = merge_time(100);
+    assert!(
+        paced >= Duration::from_millis(280) && paced < Duration::from_secs(5),
+        "{paced:?}"
+    );
+    assert!(
+        merge_time(0) < Duration::from_millis(250),
+        "rate 0 is uncapped"
+    );
 }

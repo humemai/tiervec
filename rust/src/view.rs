@@ -96,6 +96,28 @@ impl SealedPart {
         self.marks.len()
     }
 
+    /// the rows of the segment
+    pub(crate) fn rows(&self) -> usize {
+        self.n()
+    }
+
+    /// the number of rows that are hidden now
+    pub(crate) fn dead(&self) -> usize {
+        self.dead.load(Ordering::Acquire)
+    }
+
+    /// The marks of the rows that are hidden now: (row, mark). Under the write lock, so no mark changes meanwhile.
+    pub(crate) fn hidden_marks(&self) -> Vec<(usize, u64)> {
+        self.marks
+            .iter()
+            .enumerate()
+            .filter_map(|(row, m)| match m.load(Ordering::Acquire) {
+                0 => None,
+                mark => Some((row, mark)),
+            })
+            .collect()
+    }
+
     /// whether a visible copy of the id is here
     pub(crate) fn has_visible(&self, id: i64) -> bool {
         self.segment

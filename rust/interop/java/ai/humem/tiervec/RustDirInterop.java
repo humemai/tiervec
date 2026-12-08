@@ -39,6 +39,7 @@ public final class RustDirInterop {
                 case "add" -> t.add(Long.parseLong(f[1]), floats(f[2]));
                 case "delete" -> t.delete(Long.parseLong(f[1]));
                 case "seal" -> t.sealNow();
+                case "merge" -> t.mergeNow();
                 case "checkpoint" -> t.checkpoint(dir);
                 default -> throw new IllegalArgumentException("operation " + line);
             }

@@ -64,6 +64,8 @@ enum Op {
     Snapshot,
     /// `seal_now`: the tail becomes a segment, and no answer changes
     Seal,
+    /// `merge_now` with the size limit of the run: no answer and no version changes, hidden rows are dropped from the segments that it takes
+    Merge,
     Search {
         query: u64,
         k: usize,
@@ -84,6 +86,7 @@ fn ops(hi: i64) -> impl Strategy<Value = Vec<Op>> {
             .prop_map(|(adds, deletes)| Op::Apply { adds, deletes }),
         2 => Just(Op::Snapshot),
         2 => Just(Op::Seal),
+        2 => Just(Op::Merge),
         2 => Just(Op::Checkpoint),
         1 => Just(Op::Reopen),
         4 => (0..1000u64, 1..9usize, 0..4i64).prop_map(|(query, k, modulus)| Op::Search { query, k, modulus }),
@@ -329,6 +332,13 @@ fn run_in(
                     return Err(at(
                         "a seal changed the version or left rows in the tail".into()
                     ));
+                }
+            }
+            Op::Merge => {
+                let before = tier.version();
+                tier.merge_now().map_err(|e| at(e.to_string()))?;
+                if tier.version() != before {
+                    return Err(at("a merge changed the version".into()));
                 }
             }
             Op::Checkpoint | Op::Reopen => {

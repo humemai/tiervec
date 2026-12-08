@@ -74,6 +74,8 @@ A float score depends on the order of the additions, and the Rust build adds in 
 
 What is checked, in CI, on both architectures ([#437](https://github.com/humemai/tiervec/issues/437)): `KernelProbe` (Java) writes the score bits of every kernel at every length from 1 to 140, which covers every block boundary of 4, 8 and 16 lanes minus 1, exact and plus 1, and the Rust test `java_kernels_give_equal_bits_at_every_block_boundary` must give the same bits. It runs against the first calls of a JVM, against a JVM that called every kernel 300,000 times (C2), against C1 only, and against 4 lanes and the scalar twins. On an AVX2 host (8 lanes) every one of them is equal to the bit, so a block of lanes plus a remainder is not a cause of a difference, and cold and warm kernels give the same bits.
 
+On aarch64 one kernel is not a fixed order: the SQ8 dot of a JVM with 4 lanes (`NKernels.dotF8N`) ends in `reduceLanes(ADD)`, which the interpreter, C1 and C2 do not add in the same order (the first CI probe, from the first calls of the JVM, differed at length 80). The Rust kernel has the order of C2 (pairs: (l0 + l1) + (l2 + l3)), so on arm64 only the probe of a C2-compiled JVM is exact for that one kernel, and the others compare it within 1e-6 relative. No other kernel uses `reduceLanes`.
+
 The rule for the cross tests of whole directories:
 
 | Metric | Scalar twins | Vector code (4, 8 or 16 lanes) |

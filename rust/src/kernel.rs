@@ -828,6 +828,7 @@ mod tests {
             .iter()
             .map(|v| ((v >> 33) & 0xFF) as u8 as i8)
             .collect();
+        let loose_q8 = std::env::var("TIERVEC_KERNEL_PROBE_LOOSE_Q8").is_ok_and(|v| v == "1");
         let (vector, scalar) = (Kernel::of(order), Kernel::of(SumOrder::Scalar));
         let mut rows = 0;
         for line in lines {
@@ -858,6 +859,17 @@ mod tests {
                 "flat l2",
             ];
             for k in 0..8 {
+                // The SQ8 dot of an aarch64 JVM (`NKernels.dotF8N`) sums its 4 lanes with `reduceLanes(ADD)`, whose order the interpreter, C1
+                // and C2 do not share (C2 adds in pairs, as this crate does); a probe of a JVM that was not C2-compiled names the rule loose.
+                if k == 2 && lanes == 4 && loose_q8 {
+                    let (a, b) = (f32::from_bits(got[k]), f32::from_bits(want[k]));
+                    assert!(
+                        (a - b).abs() <= 1e-6 * (1.0 + b.abs()),
+                        "{} at length {n}: {a} against {b}, {path}",
+                        names[k]
+                    );
+                    continue;
+                }
                 assert_eq!(
                     got[k], want[k],
                     "{} at length {n}, {lanes} lanes, {path}",

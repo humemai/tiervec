@@ -104,7 +104,11 @@ jobs:
             file="$PWD/target/kernel-probe-$name.tsv"
             java --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.KernelProbe "$mode" > "$file"
             echo "== $name: $(head -1 "$file")"
-            (cd rust && TIERVEC_KERNEL_PROBE="$file" cargo test --release --locked --lib java_kernels_give_equal_bits_at_every_block_boundary -- --nocapture)
+            # an aarch64 JVM sums the lanes of its SQ8 dot with reduceLanes, whose order depends on the tier of the JIT (docs/CONFORMANCE.md):
+            # only a probe of a C2-compiled JVM is exact there
+            loose=0
+            if [ "$(uname -m)" = aarch64 ] && [ "$name" != warm ] && [ "$name" != scalar ]; then loose=1; fi
+            (cd rust && TIERVEC_KERNEL_PROBE_LOOSE_Q8="$loose" TIERVEC_KERNEL_PROBE="$file" cargo test --release --locked --lib java_kernels_give_equal_bits_at_every_block_boundary -- --nocapture)
           }
           probe cold cold
           probe interpreted cold -Xint

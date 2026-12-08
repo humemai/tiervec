@@ -79,13 +79,23 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       # The unit tests compare every SIMD kernel with its portable form, so both run here, on the CPU of the runner.
       - name: Rust tests
         working-directory: rust
         run: |
           cargo test --release --locked
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      # Phase 7 (#418). The C interface: the generated header is checked in (the test `header_is_current` ran above), and a C program compiled
+      # against it with -Werror links the library and runs every family of functions, the error codes and a filter.
+      - name: C interface
+        run: |
+          set -euo pipefail
+          (cd rust && cargo build --release --locked -p tiervec-c)
+          lib="$PWD/rust/target/release"
+          work="$(mktemp -d)"
+          cc -std=c11 -Wall -Wextra -Werror -I rust/c/include rust/c/tests/smoke.c -L"$lib" -ltiervec_c -lm "-Wl,-rpath,$lib" -o "$work/smoke"
+          (cd "$work" && ./smoke)
       # Issue #447. The crash tests again with vectorStorage MAPPED: the segments that a seal or a merge builds after the first checkpoint are written
       # when they are built and named by the next checkpoint, and a cut at any step of it, a power cut, an abort and a kill leave one generation.
       - name: Crash tests with mapped vectors

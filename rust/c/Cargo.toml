@@ -1,0 +1,21 @@
+[package]
+name = "tiervec-c"
+version = "0.0.0"
+description = "The C interface of the tiervec Rust build: opaque handles, extern \"C\" functions, error codes, a generated header"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/humemai/tiervec"
+# Nothing is published until the owner says so (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout").
+publish = false
+
+[lib]
+name = "tiervec_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+tiervec = { path = ".." }
+
+[dev-dependencies]
+# generates include/tiervec.h in a test, which fails when the checked-in header is stale
+cbindgen = { version = "0.29.2", default-features = false }

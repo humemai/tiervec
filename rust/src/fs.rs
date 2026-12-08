@@ -5,7 +5,7 @@
 //! which order, passes its own [`Fs`] (a wrapper that fails at the n-th operation, or one that records every operation, as the file system
 //! of `SimulatedFsCrashTest` does in the Java build). Reads are not behind the trait: they never change a directory.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -61,7 +61,7 @@ impl Fs for StdFs {
 
     #[cfg(unix)]
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        File::open(dir)?.sync_all()
+        fs::File::open(dir)?.sync_all()
     }
 
     #[cfg(not(unix))]

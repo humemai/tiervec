@@ -1,5 +1,7 @@
 # tiervec in Rust: what exists, and what that leaves
 
+> **Superseded on 2026-12-08.** The recommendations below to stop after the timing run and not to start the write path are replaced by the owner's decision on [#71](https://github.com/humemai/tiervec/issues/71#issuecomment-7510186062): the Rust build aims at full parity with the Java build, and the port does not wait for a host or for the 0.2.0 gates. The research text is kept as written on 2026-11-30.
+
 Research for [#71](https://github.com/humemai/tiervec/issues/71), written on 2026-11-30 against `main` at `7a57832`. It adds what [RELATED-WORK.md](../../docs/RELATED-WORK.md) does not cover: what a Rust build would compete with, reuse, or serve. It decides nothing.
 
 Marks: **(read)** means read in the code, documentation, or issues of the project. **(claim)** is a project's statement about itself, not checked here. **(inferred)** is a conclusion drawn here. **(tested)** was run here. No third-party library was run, so nothing below measures another project's speed or safety.

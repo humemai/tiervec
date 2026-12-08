@@ -53,7 +53,7 @@ These issues are open and wait. Each has a condition under which it is taken up 
 | [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 million or at the large gate size, or when collections beyond 10 million become a goal. Revisit the other items when the 0.2.0 gates pass. |
 | [#67](https://github.com/humemai/tiervec/issues/67) | Evidence page: how the tiervec measurements are published | Revisit when the results of the release gates are published. |
 | [#69](https://github.com/humemai/tiervec/issues/69) | JOSS submission: a short software paper, not before 2027-05-08 | Revisit from 2027-05-08, the earliest date for the submission. |
-| [#71](https://github.com/humemai/tiervec/issues/71) | Rust implementation: pilot, scope and a shared file format as the contract | Revisit when the 0.2.0 gates pass, or earlier if a host commits to the Rust build. |
+| [#71](https://github.com/humemai/tiervec/issues/71) | Rust implementation: pilot, scope and a shared file format as the contract | Decided 2026-12-08: full parity with the Java build, writes included. It does not wait for a host or for the 0.2.0 gates. |
 | [#72](https://github.com/humemai/tiervec/issues/72) | Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image | Revisit when the 1,536-dimension route (#164) needs a figure that the gate runs do not give, such as SQ8 in the native image. |
 | [#73](https://github.com/humemai/tiervec/issues/73) | Binary quantization: recall at 1M and the re-rank policy | Revisit when the 1-bit codes of #164 are timed. |
 | [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Revisit if SQ8 codes miss the memory gate at the large gate size, or when collections beyond 10 million become a goal. |
@@ -82,7 +82,7 @@ Each is the current decision and open to change. The reasons are on the issues.
 
 - Release: none until the gates pass, at 768 and 1,536 dimensions, on default settings ([#321](https://github.com/humemai/tiervec/issues/321), decided 2026-12-01).
 - ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)), and integration work ([#78](https://github.com/humemai/tiervec/issues/78)) is parked until the gates pass.
-- Rust: the pilot ends after its timing run against the native image, and no write path is ported until a host commits to Rust ([#71](https://github.com/humemai/tiervec/issues/71), decided 2026-11-30).
+- Rust: the build is not limited to the read path. The goal is full parity with the Java build, so that a Rust database can use every capability, and the segment format stays the contract between the two builds ([#71](https://github.com/humemai/tiervec/issues/71), decided 2026-12-08, replacing the decision of 2026-11-30). The timing run of the pilot goes ahead beside it.
 - Screens: every screen also runs on one real-data pool ([#270](https://github.com/humemai/tiervec/issues/270), decided 2026-11-30).
 - Benchmark: time-window filters and a decayed ranking come in as a counting screen after the top three experiments of the research page ([#251](https://github.com/humemai/tiervec/issues/251), decided 2026-11-30).
 - The size of a small agent memory is an assumption until sizes from a real deployment are found ([#263](https://github.com/humemai/tiervec/issues/263)).

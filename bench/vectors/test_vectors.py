@@ -84,12 +84,12 @@ def test_derive_truth_breaks_ties_by_lowest_id(tmp_path):
     import derive_truth  # noqa: E402
     base = np.array([[1, 0], [0, 1], [1, 0], [2, 0], [1, 0]], dtype=np.float32)  # rows 0, 2, 4 tie
     queries = np.array([[1, 0]], dtype=np.float32)
-    ids, scores, gap = derive_truth.derive(base, queries, 5, 3, "ip", 2)
+    ids, scores, _ = derive_truth.derive(base, queries, 5, 3, "ip")
     assert ids.tolist() == [[3, 0, 2]]
     assert scores.tolist() == [[-2.0, -1.0, -1.0]]
-    ids, _, _ = derive_truth.derive(base, queries, 3, 2, "ip", 1)  # a prefix of 3 rows never sees rows 3 and 4
+    ids, _, _ = derive_truth.derive(base, queries, 3, 2, "ip")  # a prefix of 3 rows never sees rows 3 and 4
     assert ids.tolist() == [[0, 2]]
-    ids, scores, _ = derive_truth.derive(base, queries, 5, 2, "l2", 3)
+    ids, scores, _ = derive_truth.derive(base, queries, 5, 2, "l2")
     assert ids.tolist() == [[0, 2]] and scores.tolist() == [[0.0, 0.0]]
     out = tmp_path / "t"
     derive_truth.write_truth(out, ids, scores)
@@ -100,17 +100,27 @@ def test_derive_truth_breaks_ties_by_lowest_id(tmp_path):
 def test_derive_truth_cutoff_ties_keep_the_lowest_ids():
     np = pytest.importorskip("numpy")
     import derive_truth  # noqa: E402
-    # 1,000 rows tie at the cutoff, far more than the 3 spare slots: the answer must still be the lowest ids, across several blocks
     base = np.ones((1010, 2), dtype=np.float32)
-    base[:5] = [2, 1]  # the five best
-    base[5:] = [1, 1]
+    base[:5] = [2, 1]
     queries = np.array([[1, 1]], dtype=np.float32)
-    ids, _, _ = derive_truth.derive(base, queries, 1010, 8, "ip", 3, block=100, qblock=1)
+    ids, _, _ = derive_truth.derive(base, queries, 1010, 8, "ip", block=100, qblock=1)
     assert ids.tolist() == [list(range(8))]
-    # the ties sit later in the file than the block that first filled the pool
-    base = np.ones((600, 2), dtype=np.float32)
-    ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 600, 4, "ip", 2, block=50, qblock=1)
+    ids, _, _ = derive_truth.derive(np.ones((600, 2), dtype=np.float32)[::-1].copy(), queries, 600, 4, "ip", block=50, qblock=1)
     assert ids.tolist() == [[0, 1, 2, 3]]
+
+
+def test_derive_truth_float32_ties_do_not_hide_the_true_best():
+    np = pytest.importorskip("numpy")
+    import derive_truth  # noqa: E402
+    # float32 products of 1e8 + 2, + 1 and + 3 collapse to the same value: only the exact rescoring sees row 300 is the best
+    base = np.zeros((301, 2), dtype=np.float32)
+    base[:100] = [1e8, 2]
+    base[100:300] = [1e8, 1]
+    base[300] = [1e8, 3]
+    queries = np.array([[1, 1]], dtype=np.float32)
+    ids, _, biggest = derive_truth.derive(base, queries, 301, 100, "ip", block=64, qblock=1)
+    assert ids.tolist() == [[300] + list(range(99))]
+    assert biggest >= 100
 
 
 def test_derive_truth_small_prefix_has_no_placeholder_slots():
@@ -118,14 +128,14 @@ def test_derive_truth_small_prefix_has_no_placeholder_slots():
     import derive_truth  # noqa: E402
     base = np.array([[2, 0], [1, 0]], dtype=np.float32)
     queries = np.array([[1, 0]], dtype=np.float32)
-    ids, _, _ = derive_truth.derive(base, queries, 2, 2, "ip", 200)
+    ids, _, _ = derive_truth.derive(base, queries, 2, 2, "ip")
     assert ids.tolist() == [[0, 1]]
-    ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 2, 2, "ip", 200)
+    ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 2, 2, "ip")
     assert ids.tolist() == [[1, 0]]
     with pytest.raises(ValueError):
-        derive_truth.derive(base, queries, 2, 3, "ip", 200)
+        derive_truth.derive(base, queries, 2, 3, "ip")
     with pytest.raises(ValueError):
-        derive_truth.derive(base, queries, 2, 0, "ip", 200)
+        derive_truth.derive(base, queries, 2, 0, "ip")
 
 
 def test_derive_truth_check_exit_status(tmp_path):
@@ -135,14 +145,16 @@ def test_derive_truth_check_exit_status(tmp_path):
     q = np.array([[1, 0]], dtype=np.float32)
     (tmp_path / "base.bin").write_bytes(struct.pack("<II", 4, 2) + base.tobytes())
     (tmp_path / "q.bin").write_bytes(struct.pack("<II", 1, 2) + q.tobytes())
-    good = tmp_path / "good"
-    derive_truth.write_truth(good, np.array([[0, 1]], dtype=np.uint32), np.array([[-3, -2]], dtype=np.float32))
-    bad = tmp_path / "bad"
-    derive_truth.write_truth(bad, np.array([[2, 3]], dtype=np.uint32), np.array([[-1, 0]], dtype=np.float32))
-    args = [str(tmp_path / "base.bin"), str(tmp_path / "q.bin"), str(tmp_path / "out"), "--rows", "4", "--k", "2", "--margin", "1"]
-    assert derive_truth.main(args + ["--check", str(good)]) == 0
-    assert derive_truth.main(args + ["--check", str(bad)]) == 3
-    nan = tmp_path / "nan"
-    derive_truth.write_truth(nan, np.array([[0, 1]], dtype=np.uint32), np.array([[np.nan, -2]], dtype=np.float32))
-    assert derive_truth.main(args + ["--check", str(nan)]) == 3
+    args = [str(tmp_path / "base.bin"), str(tmp_path / "q.bin"), str(tmp_path / "out"), "--rows", "4", "--k", "2"]
+
+    def truth(name, ids, scores):
+        path = tmp_path / name
+        derive_truth.write_truth(path, np.array([ids], dtype=np.uint32), np.array([scores], dtype=np.float32))
+        return str(path)
+
+    assert derive_truth.main(args + ["--check", truth("good", [0, 1], [-3, -2])]) == 0
+    assert derive_truth.main(args + ["--check", truth("bad", [2, 3], [-1, 0])]) == 3
+    assert derive_truth.main(args + ["--check", truth("nan", [0, 1], [np.nan, -2])]) == 3
+    assert derive_truth.main(args + ["--check", truth("swapped", [1, 0], [-3, -2])]) == 3  # same set, but each id has the other's score
+    assert derive_truth.main(args + ["--check", truth("neartie", [1, 0], [-2, -3])]) == 0  # order differs, scores per id agree
     assert derive_truth.main(args) == 0

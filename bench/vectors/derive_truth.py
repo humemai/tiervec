@@ -2,16 +2,14 @@
 
     uv run --no-project --python 3.12 --with numpy python bench/vectors/derive_truth.py BASE QUERIES OUT --rows 3000000 [--k 100] [--metric ip|l2]
 
-The tool is NumPy 2 matrix products in float32 over blocks of the first `--rows` rows of BASE, for every vector of QUERIES. It keeps the best
-`k + margin` candidates of each query (`--margin`, default 200), then scores those candidates again in float64 from the stored float32 values and
-sorts them by (score, id): the fixed tie-break is the LOWEST id first. The answer is the first `k`. Metrics: `ip` is the negated inner product (the
-convention of the published files wikipedia-1M and wikipedia-10M, smaller is better) and `l2` the squared distance. OUT is a ground truth file in the
-layout of vectors.py: uint32 queries, uint32 k, then queries x k uint32 ids best first, then queries x k float32 scores. The stdout line `risk` gives
-the smallest gap, over all queries, between the float64 score of the k-th answer and that of the best candidate that was left out; a candidate cut
-off by float32 rounding could only change the answer if that gap were below about 1e-4, so the tool exits 1 when it is smaller than 1e-3 (a larger
-`--margin` then fixes it). Cutoff ties are exact: all candidates below the cutoff score are kept, and of those that tie with it the lowest ids. `--check TRUTH`
-compares the result with a published file, prints how many queries have the same id set and the same order, and exits 3 unless every query has the same
-id set (the order may differ in near ties) and the scores differ by at most 1e-3.
+The tool is NumPy 2 matrix products in float32 over blocks of the first `--rows` rows of BASE, for every vector of QUERIES. A float32 product has a
+rounding error of at most gamma(dim + 4) * |q| * |x|, so the tool keeps, for each query, every row that this bound cannot exclude from the best `k`
+(however many tie), and scores only those rows again in float64 from the stored float32 values. It sorts them by (score, id): the fixed tie-break is
+the LOWEST id first. The answer is the first `k`. Metrics: `ip` is the negated inner product (the convention of the published files wikipedia-1M and
+wikipedia-10M, smaller is better) and `l2` the squared distance. OUT is a ground truth file in the layout of vectors.py: uint32 queries, uint32 k, then
+queries x k uint32 ids best first, then queries x k float32 scores. The stdout line gives the largest pool of any query. `--check TRUTH` compares the result
+with a published file, scores for the same id, prints how many queries have the same id set and the same order, and exits 3 unless every query has the
+same id set (the order may differ in near ties) and the scores of equal ids differ by a finite amount of at most 1e-3.
 Standard library and NumPy.
 """
 import argparse
@@ -25,49 +23,60 @@ sys.path.insert(0, str(Path(__file__).parent))
 import vectors  # noqa: E402
 
 
-def select(scores, ids, keep):
-    """the `keep` best entries by (score, id): every entry below the cutoff score, then the lowest ids among those that tie with it"""
-    if len(scores) <= keep:
-        return scores, ids
-    cutoff = np.partition(scores, keep - 1)[keep - 1]
-    inside = np.nonzero(scores <= cutoff)[0]
-    order = np.lexsort((ids[inside], scores[inside]))[:keep]
-    return scores[inside[order]], ids[inside[order]]
+def prune(s, b, ids, k):
+    """keep the entries that can still be among the k best: the true score lies in [s - b, s + b], so an entry with s - b above the k-th smallest
+    s + b has at least k entries that are surely better"""
+    if len(s) <= k:
+        return s, b, ids
+    upper = np.partition(s + b, k - 1)[k - 1]
+    keep = (s - b) <= upper
+    return s[keep], b[keep], ids[keep]
 
 
-def derive(base, queries, rows, k, metric, margin, block=50_000, qblock=500):
+def derive(base, queries, rows, k, metric, block=50_000, qblock=200):
+    """(ids, scores, largest pool): the exact k best of the first `rows` rows for every query, lowest id first on ties. The coarse scores are
+    float32 products, so each carries the rounding bound gamma(dim + 4) * |q| * |x| (twice that bound for l2, which adds the squared norms); the
+    pool of a query keeps every row that the bound cannot exclude, however many tie, and only those pools are scored again in float64."""
     nq, dim = queries.shape
     if not 1 <= k <= rows:
         raise ValueError(f"k={k} needs 1 <= k <= rows ({rows})")
-    keep = min(k + margin, rows)  # every one of the `keep` slots is then filled by a real row once all rows are seen
-    cand_scores = np.full((nq, keep), np.inf, dtype=np.float32)
-    cand_ids = np.zeros((nq, keep), dtype=np.int64)
-    qnorm = (queries.astype(np.float64) ** 2).sum(axis=1).astype(np.float32)
+    n_ops = dim + 4
+    gamma = 2.0 * n_ops * 2.0 ** -24 / (1 - n_ops * 2.0 ** -24)
+    q64 = queries.astype(np.float64)
+    qnorm = np.sqrt((q64 ** 2).sum(axis=1))
+    qsq = qnorm ** 2
+    pools = [(np.empty(0), np.empty(0), np.empty(0, dtype=np.int64)) for _ in range(nq)]
     for start in range(0, rows, block):
         chunk = np.ascontiguousarray(base[start:min(start + block, rows)])
         n = len(chunk)
-        cnorm = (chunk ** 2).sum(axis=1) if metric == "l2" else None
+        xnorm = np.sqrt((chunk.astype(np.float64) ** 2).sum(axis=1))
         ids = np.arange(start, start + n, dtype=np.int64)
         for q0 in range(0, nq, qblock):
-            sc = queries[q0:q0 + qblock] @ chunk.T
-            sc = -sc if metric == "ip" else (cnorm[None, :] - 2 * sc + qnorm[q0:q0 + qblock, None])
-            merged_s = np.concatenate([cand_scores[q0:q0 + qblock], sc], axis=1)
-            merged_i = np.concatenate([cand_ids[q0:q0 + qblock], np.broadcast_to(ids, sc.shape)], axis=1)
-            for r in range(len(merged_s)):
-                cand_scores[q0 + r], cand_ids[q0 + r] = select(merged_s[r], merged_i[r], keep)
+            dots = queries[q0:q0 + qblock] @ chunk.T
+            for r in range(len(dots)):
+                q = q0 + r
+                if metric == "ip":
+                    sc = -dots[r].astype(np.float64)
+                    bd = gamma * qnorm[q] * xnorm
+                else:
+                    sc = (xnorm ** 2) - 2 * dots[r].astype(np.float64) + qsq[q]
+                    bd = gamma * (qnorm[q] + xnorm) ** 2
+                bs, bb, bi = prune(sc, bd, ids, k)
+                ps, pb, pi = pools[q]
+                pools[q] = prune(np.concatenate([ps, bs]), np.concatenate([pb, bb]), np.concatenate([pi, bi]), k)
     out_ids = np.zeros((nq, k), dtype=np.uint32)
     out_scores = np.zeros((nq, k), dtype=np.float32)
-    gap = np.inf
+    biggest = 0
     for q in range(nq):
-        rowsel = base[cand_ids[q]].astype(np.float64)
-        qv = queries[q].astype(np.float64)
-        s = -(rowsel @ qv) if metric == "ip" else ((rowsel - qv) ** 2).sum(axis=1)
-        order = np.lexsort((cand_ids[q], s))  # score first, then the lowest id
-        out_ids[q] = cand_ids[q][order[:k]]
-        out_scores[q] = s[order[:k]].astype(np.float32)
-        if keep > k:
-            gap = min(gap, float(s[order[k]] - s[order[k - 1]]))
-    return out_ids, out_scores, gap
+        pi = pools[q][2]
+        biggest = max(biggest, len(pi))
+        rowsel = base[pi].astype(np.float64)
+        qv = q64[q]
+        sc = -(rowsel @ qv) if metric == "ip" else ((rowsel - qv) ** 2).sum(axis=1)
+        order = np.lexsort((pi, sc))  # score first, then the lowest id
+        out_ids[q] = pi[order[:k]]
+        out_scores[q] = sc[order[:k]].astype(np.float32)
+    return out_ids, out_scores, biggest
 
 
 def write_truth(path, ids, scores):
@@ -79,13 +88,23 @@ def write_truth(path, ids, scores):
 
 
 def compare(ids, scores, truth_path):
+    """(queries, same id set, same order, largest score difference): scores are compared for the same id, so a swap of two ids with different
+    scores is a difference, while the order of near ties may differ"""
     t_ids, t_scores, nq, k = vectors.read_truth(truth_path)
     t_ids = np.frombuffer(t_ids, dtype=np.uint32).reshape(nq, k)[:len(ids)]
     t_scores = np.frombuffer(t_scores, dtype=np.float32).reshape(nq, k)[:len(ids)]
     nq = len(ids)
-    same_set = int(sum(set(ids[q].tolist()) == set(t_ids[q].tolist()) for q in range(nq)))
+    same_set, dmax = 0, 0.0
+    for q in range(nq):
+        a, b = np.argsort(ids[q]), np.argsort(t_ids[q])
+        if np.array_equal(ids[q][a], t_ids[q][b]):
+            same_set += 1
+            d = float(np.abs(scores[q][a] - t_scores[q][b]).max())
+            dmax = max(dmax, d) if np.isfinite(d) else float("inf")
+        else:
+            dmax = float("inf")
     same_order = int((ids == t_ids).all(axis=1).sum())
-    return nq, same_set, same_order, float(np.abs(scores - t_scores).max())
+    return nq, same_set, same_order, dmax
 
 
 def main(argv=None):
@@ -96,7 +115,6 @@ def main(argv=None):
     p.add_argument("--rows", type=int, required=True)
     p.add_argument("--k", type=int, default=100)
     p.add_argument("--metric", choices=["ip", "l2"], default="ip")
-    p.add_argument("--margin", type=int, default=200)
     p.add_argument("--queries-limit", type=int, default=None, help="only the first N queries (tests)")
     p.add_argument("--check", type=Path, help="a published ground truth file to compare with")
     a = p.parse_args(argv)
@@ -109,10 +127,9 @@ def main(argv=None):
     q = np.array(np.memmap(a.queries, dtype="<f4", mode="r", offset=8, shape=(nq, vectors.header(a.queries)[1])))
     if a.queries_limit:
         q = q[:a.queries_limit]
-    ids, scores, gap = derive(base, q, a.rows, a.k, a.metric, a.margin)
+    ids, scores, biggest = derive(base, q, a.rows, a.k, a.metric)
     write_truth(a.out, ids, scores)
-    print(f"derived {len(q)} queries x k={a.k} over {a.rows} rows, metric {a.metric}, margin {a.margin}")
-    print(f"risk smallest gap beyond the k-th answer {gap:.3e}")
+    print(f"derived {len(q)} queries x k={a.k} over {a.rows} rows, metric {a.metric}, largest pool {biggest}")
     if a.check:
         nq_c, same_set, same_order, dmax = compare(ids, scores, a.check)
         n = len(q)
@@ -120,7 +137,7 @@ def main(argv=None):
         if same_set != n or not np.isfinite(dmax) or dmax > 1e-3:
             print("MISMATCH: every query must have the published id set (order may differ in near ties) and scores within 1e-3", file=sys.stderr)
             return 3
-    return 1 if gap < 1e-3 else 0
+    return 0
 
 
 if __name__ == "__main__":

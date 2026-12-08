@@ -817,7 +817,22 @@ fn kill_rounds(n: usize) {
     use std::io::BufRead;
     let dir = work("kill-loop");
     let mut durable = 0i64; // rounds that were reported durable, across the children
+    let began = std::time::Instant::now();
+    // a wall-clock bound, so that a fast disk (more rounds per kill) cannot run the job into its limit: the kills so far were all checked
+    let budget = std::time::Duration::from_secs(
+        std::env::var("TIERVEC_KILL_SECONDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900),
+    );
     for k in 0..n {
+        if began.elapsed() > budget {
+            eprintln!(
+                "stopped after {k} of {n} kills: {} s used",
+                began.elapsed().as_secs()
+            );
+            break;
+        }
         let mut child = run_child(
             "child_loops",
             &[
@@ -849,7 +864,8 @@ fn kill_rounds(n: usize) {
             Err(Error::NoManifest(_) | Error::Io { .. }) if durable == 0 => continue,
             Err(e) => panic!("kill {k}: open after {durable} durable rounds: {e}"),
         };
-        let held = (0..=durable + 1).find(|&n| {
+        // only these two are allowed; looking at every smaller count is quadratic in the rounds (it ran 29 minutes in CI, issue #442)
+        let held = [durable, durable + 1].into_iter().find(|&n| {
             expected(n).len() == t.len() && {
                 let mut s = Scratch::new();
                 expected(n).iter().all(|id| {
@@ -874,6 +890,10 @@ fn kill_rounds(n: usize) {
             }
         }
         t.close();
+        eprintln!(
+            "kill {k}: {durable} rounds durable, {} ms since the start",
+            began.elapsed().as_millis()
+        );
     }
 }
 

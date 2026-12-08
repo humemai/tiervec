@@ -306,7 +306,7 @@ jobs:
         run: |
           run() { timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemoryTimed "$@"; }
           run --self-test true | grep -q '^SELFTEST-OK'
-          run --variant 'tier tier tailLimit=300 smallLimit=100 maxSegments=3' --max-ops 3000 --rates 500,2000 --host-label github-runner --out target/bench/agent-memory-timed
+          run --variant 'tier tier tailLimit=300 smallLimit=100 maxSegments=3' --rows 1000 --mix write --rates 1000,4000 --host-label github-runner --out target/bench/agent-memory-timed
           r=target/bench/agent-memory-timed/result.txt
           grep -q '^SUMMARY status=OK failures=0' "$r"
           test "$(grep -c '^RUNG ' "$r")" -eq 2

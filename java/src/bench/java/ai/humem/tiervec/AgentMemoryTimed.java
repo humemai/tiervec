@@ -76,6 +76,8 @@ public final class AgentMemoryTimed {
     private static final class Plan {
         final List<Runbook.Op> ops = new ArrayList<>();
         final Map<Long, float[]> live = new HashMap<>();
+        /** the operations before the first checkpoint of the runbook: the load, which is not measured */
+        int loadOps = -1;
     }
 
     /** the writes and searches of the first collection, cut at {@code maxOps}, and the live rows at the end */
@@ -92,10 +94,14 @@ public final class AgentMemoryTimed {
                     p.ops.add(op);
                     track(p.live, op);
                 }
-                default -> {} // checkpoints, filtered searches, restarts: not part of a timed run
+                case CHECKPOINT -> {
+                    if (p.loadOps < 0) p.loadOps = p.ops.size(); // not a timed operation; the first one ends the load
+                }
+                default -> {} // filtered searches and restarts: not part of a timed run
             }
             if (maxOps > 0 && p.ops.size() >= maxOps) break;
         }
+        if (p.loadOps < 0) p.loadOps = p.ops.size();
         return p;
     }
 
@@ -148,9 +154,11 @@ public final class AgentMemoryTimed {
     private static Rung rung(MemoryArm.Variant variant, int dim, Plan plan, double rate, double warmup, long backlogLimitNs) {
         OperatingSystemMXBean os = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         int n = plan.ops.size();
-        int warm = (int) (n * warmup);
-        long heapBase = usedHeap();
+        // the load is not measured, and neither is the first share of the operations after it
+        int warm = plan.loadOps + (int) ((n - plan.loadOps) * warmup);
+        if (warm >= n) throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps + " operations) and the warm-up: raise --max-ops or lower --warmup");
         long[] writeLat = new long[n], searchLat = new long[n];
+        long heapBase = usedHeap();
         int nw = 0, ns = 0;
         long refused = 0, writtenRows = 0;
         String failure = null;
@@ -200,11 +208,12 @@ public final class AgentMemoryTimed {
                 failure = "maintenance: " + arm_failure;
             }
             double seconds = Math.max(1e-9, (windowEnd - windowStart) / 1e9);
+            long live = plan.live.size();
+            // before the sorted copies exist, so that the latency arrays (allocated before the baseline) are the only ones in both samples
+            long heapAfter = usedHeap();
             long[] wl = Arrays.copyOf(writeLat, nw), sl = Arrays.copyOf(searchLat, ns);
             Arrays.sort(wl);
             Arrays.sort(sl);
-            long live = plan.live.size();
-            long heapAfter = usedHeap();
             long bytesHeld = arm.bytesHeld();
             long rss = Bench.statusKb("VmRSS") * 1024, hwm = Bench.statusKb("VmHWM") * 1024, file = Bench.statusKb("RssFile") * 1024;
             double cpuPer1000 = measured == 0 ? 0 : (cpu1 - cpu0) / 1e9 / measured * 1000.0;
@@ -286,6 +295,10 @@ public final class AgentMemoryTimed {
         long backlogNs = Long.parseLong(o.get("backlog-ms")) * 1_000_000L;
         try {
             variant = MemoryArm.Variant.parse(o.get("variant"));
+            // the timed plan has no checkpoints, and the hook that sets up a reopened tier is a checkpoint hook (MemoryArm.Tier.beforeCheckpoint)
+            if (variant.settings().containsKey("reopen") || "MAPPED".equalsIgnoreCase(variant.settings().get("vectorStorage"))) {
+                throw new IllegalArgumentException("a timed run does not take reopen or vectorStorage=MAPPED yet: the plan has no checkpoint that sets them up");
+            }
             for (String r : o.get("rates").split(",")) rates.add(Double.parseDouble(r.strip()));
             if (rates.isEmpty() || rates.stream().anyMatch(r -> !(r > 0))) throw new IllegalArgumentException("--rates are positive numbers");
             for (int i = 1; i < rates.size(); i++) if (rates.get(i) <= rates.get(i - 1)) throw new IllegalArgumentException("--rates increase");
@@ -297,8 +310,11 @@ public final class AgentMemoryTimed {
             };
             int rows = Integer.parseInt(o.get("rows"));
             Runbook runbook = Runbook.generate(new Runbook.Params(Long.parseLong(o.get("seed")), dim, rows, 1, Double.parseDouble(o.get("turnover")),
-                    Math.max(4, Math.min(16, rows / 20)), spw, 2, 5, 50, 0));
+                    Math.max(4, Math.min(16, rows / 20)), spw, 10, 50, 50, 0));
             plan = plan(runbook, Integer.parseInt(o.get("max-ops")));
+            if (plan.loadOps + (int) ((plan.ops.size() - plan.loadOps) * warmup) >= plan.ops.size()) {
+                throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps + " of " + plan.ops.size() + " operations): raise --max-ops or lower --warmup");
+            }
         } catch (IllegalArgumentException e) {
             System.err.println(e);
             System.exit(2);

@@ -24,7 +24,7 @@ class RescoreOnceTest {
 
     private static TieredIndex build(float[][] v, boolean sq8) {
         TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(SEGMENT, 100).withMaxSegments(100).withMergeTriggerRatio(0.0).withSplitBeam(false)
-                .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L));
+                .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg);
         for (int i = 0; i < N; i++) {
             t.add(i, v[i]);

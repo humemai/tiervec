@@ -55,6 +55,8 @@ Evidence:
 |---|---|---|
 | `alpha` 1.2 in one pass | Recall under churn 0.023 to 0.059 lower | [S1](SCREEN-IDEAS.md#s1-results) |
 | `alpha` 1.2 in two passes | Within the bar; in the library, not the default | [S4](SCREEN-IDEAS.md#s4-results) |
+| The outside slot (8 draws), generated clusters | No row unreached (6,836 to 8,523 without it), but 1.186 to 1.222 times the filtered distances (bar 1.1); in the library, not the default | [S22](SCREEN-IDEAS.md#s22-results), [DESIGN.md](DESIGN.md#the-outside-slot) |
+| The outside slot (8 draws), real embeddings | All four bars held in 9 cells; the graph without it lost no row either | [S23](SCREEN-IDEAS.md#s23-results) |
 | `graph.sq8` at 1M on sift128 | Same recall, slower query, more memory (one run) | [#72](https://github.com/humemai/tiervec/issues/72) |
 | `graph.sq8` with `MAPPED` | 0.306 times the bytes per row at 100,000 rows | [S14](SCREEN-IDEAS.md#s14-results) |
 | Beam split by size, shared beam | Recall bar missed | [S10, S11](SCREEN-IDEAS.md#s10-and-s11-results) |
@@ -206,7 +208,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 
 1. **Today's behaviour is the default of every new key.** `Config.defaults()` and `Config.fromMap` of an empty map give today's index, and so does a map that a 0.1.x host stored, which has none of the new keys. No existing key is renamed or given an alias, so `toMap()` stays one key per setting.
 2. **A key that changes segment data is protected by the file, not by the map.** `fromStoredMap` reports an unknown key and ignores it, so that a downgrade opens ([DESIGN.md](DESIGN.md#configuration-as-a-map)). That is right for policy and search keys. For a key such as `graph.bits`, the segment would hold a new section marked required, which an older reader refuses ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#versioning-and-compatibility)), so a downgrade fails at `open` and the host rebuilds from its rows, as with any file that a reader does not understand *(inference)*.
-3. **The fingerprint text grows only off the default.** Today it is `tiervec-fingerprint=1;dim=...;metric=...;idBytes=8;graph.M=...;graph.efConstruction=...;graph.alpha=...;graph.sq8=...;layer0=csr`. A data key would append `;graph.bits=1` after `layer0=csr` only when it is not 0, so the text and the SHA-256 of every existing configuration stay the same. The manifest would record the same field, so that `open` compares it as it compares `graph.sq8`.
+3. **The fingerprint text grows only off the default.** Today it is `tiervec-fingerprint=1;dim=...;metric=...;idBytes=8;graph.M=...;graph.efConstruction=...;graph.alpha=...;graph.sq8=...;layer0=csr`. A data key would append `;graph.bits=1` after `layer0=csr` only when it is not 0 (`graph.outsideDraws` is the first key that does it, but it comes before `layer0=csr`: `...;graph.sq8=...;graph.outsideDraws=8;layer0=csr`, and its segment files need no field because the entry is an ordinary neighbor), so the text and the SHA-256 of every existing configuration stay the same. The manifest would record the same field, so that `open` compares it as it compares `graph.sq8`.
 4. **Search-time keys stay reconfigurable, the rest refused,** as `reconfigure` does today for `graph.efSearch` and `splitBeam`.
 5. **One set of build parameters per tier.** Per-segment build parameters stay out of scope, as in [#4](https://github.com/humemai/tiervec/issues/4), so the fingerprint stays a property of the tier.
 
@@ -221,6 +223,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `smallLimit`, `tailLimit`, `tailAgeMs`, `hardTailFactor` (exist) | Tail, small | 1000, 2000, 60000, 4 | No | 3, 6 |
 | `seal.graphMinRows` (new) | Sealed | 0: every seal builds a graph | No; the file says its kind | 3 |
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |
+| `graph.outsideDraws` (exists since [#315](https://github.com/humemai/tiervec/issues/315)) | Sealed, merged | 0: no outside entry | Only when not 0 | 4 |
 | `graph.bits` (new) | Sealed, merged | 0: no 1-bit codes | Only when not 0 | 7, 10 |
 | `graph.rescore` (new) | Sealed, merged | `ALL`: every `ef` result in fp32 | No, search time | 7 |
 | `graph.efSearch`, `compactEfSearch`, `splitBeam` (exist) | Search | 200, 60, true | No | 9 |

@@ -22,7 +22,7 @@ public final class TierTests {
 
     static TieredIndex.Config cfg(int tail, int small, int maxSeg) {
         return new TieredIndex.Config(tail, 0L, small, maxSeg, 4, 0.3, 0, 4, Quant.NONE,
-                new GraphIndex.Params(16, 100, 200, 1.0f, false, 7L), 1);
+                new GraphIndex.Params(16, 100, 200, 1.0f, false, 7L, 0), 1);
     }
 
     static void fill(TieredIndex ix, Map<Long, float[]> model, long seed, int from, int to) {
@@ -515,7 +515,7 @@ public final class TierTests {
         final int dim = 128, preload = 1500;
         final int turns = full ? 20_000 : 4000;
         final TieredIndex.Config c = new TieredIndex.Config(400, 0L, 200, 3, 4, 0.3, 20_000, 4, Quant.NONE,
-                new GraphIndex.Params(16, 100, 100, 1.0f, false, 7L), 2);
+                new GraphIndex.Params(16, 100, 100, 1.0f, false, 7L, 0), 2);
         final TieredIndex ix = new TieredIndex(dim, Metric.COSINE, c);
         open.add(ix);
         for (long id = 0; id < preload; id++) ix.add(id, TierT.vec(101, id, dim));
@@ -571,7 +571,7 @@ public final class TierTests {
     static void testConcurrent(int seconds) {
         final int dim = 48, writers = 8, readers = 8, cap = 300_000;
         final TieredIndex.Config c = new TieredIndex.Config(1000, 0L, 500, 4, 4, 0.2, 40_000, 4, Quant.NONE,
-                new GraphIndex.Params(16, 100, 150, 1.0f, false, 7L), 3);
+                new GraphIndex.Params(16, 100, 150, 1.0f, false, 7L, 0), 3);
         final TieredIndex ix = new TieredIndex(dim, Metric.COSINE, c);
         open.add(ix);
         final AtomicBoolean stop = new AtomicBoolean();

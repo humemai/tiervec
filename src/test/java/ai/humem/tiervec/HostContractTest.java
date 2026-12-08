@@ -51,7 +51,7 @@ class HostContractTest {
 
     /** a configuration in which every component differs from the default */
     private static TieredIndex.Config unusual() {
-        return new TieredIndex.Config(123, -1L, 7, 3, 5, 1.5, -1, 6, Quant.SQ8, new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L), 17, false, 0.125,
+        return new TieredIndex.Config(123, -1L, 7, 3, 5, 1.5, -1, 6, Quant.SQ8, new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8), 17, false, 0.125,
                 TieredIndex.MergeMode.INSERT, TieredIndex.VectorStorage.MAPPED, 4096, 33);
     }
 
@@ -115,7 +115,7 @@ class HostContractTest {
                 {"hardTailFactor", "1"}, {"buildThreads", "0"}, {"deadFraction", "NaN"}, {"mergeTriggerRatio", "-0.1"}, {"mergeTriggerRatio", "Infinity"},
                 {"tailQuant", "BINARY"}, {"tailQuant", "sq8"}, {"mergeMode", "COPY"}, {"vectorStorage", "mapped"}, {"splitBeam", "yes"}, {"graph.M", "1"},
                 {"graph.efConstruction", "0"}, {"graph.efSearch", "-1"}, {"graph.alpha", "0"}, {"graph.sq8", "TRUE"}, {"graph.seed", "1.5"},
-                {"maxSegmentRows", "-1"}, {"maxSegmentRows", "3000000000"}};
+                {"maxSegmentRows", "-1"}, {"maxSegmentRows", "3000000000"}, {"graph.outsideDraws", "-1"}, {"graph.outsideDraws", "65"}};
         for (String[] kv : bad) {
             Map<String, String> m = Map.of(kv[0], kv[1]);
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> TieredIndex.Config.fromMap(m), kv[0] + "=" + kv[1]);
@@ -143,7 +143,8 @@ class HostContractTest {
         // changes with the dimension, the metric and every data-affecting key
         assertNotEquals(fp, base.fingerprint(DIM + 1, Metric.L2));
         assertNotEquals(fp, base.fingerprint(DIM, Metric.COSINE));
-        Map<String, String> dataKeys = Map.of("graph.M", "17", "graph.efConstruction", "201", "graph.alpha", "1.1", "graph.sq8", "true");
+        Map<String, String> dataKeys = Map.of("graph.M", "17", "graph.efConstruction", "201", "graph.alpha", "1.1", "graph.sq8", "true",
+                "graph.outsideDraws", "8");
         // and does not change with any other key
         Map<String, String> otherKeys = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : unusual().toMap().entrySet()) {

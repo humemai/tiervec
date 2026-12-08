@@ -172,7 +172,7 @@ public final class SegmentReader {
         final int entryRow = f.getInt(F_ENTRY_ROW);
         final int maxLevel = f.getInt(F_MAX_LEVEL);
         final GraphIndex.Params params = new GraphIndex.Params(f.getInt(F_M), f.getInt(F_EFC), f.getInt(F_EFS), f.getFloat(F_ALPHA),
-                (f.getInt(F_FLAGS) & 1) != 0, f.getLong(F_SEED));
+                (f.getInt(F_FLAGS) & 1) != 0, f.getLong(F_SEED), 0); // the outside slot is not recorded: its entry is an ordinary neighbor
         final long verMin = f.getLong(F_VER_MIN);
         final long verMax = f.getLong(F_VER_MAX);
         final long count = Integer.toUnsignedLong(f.getInt(F_COUNT));

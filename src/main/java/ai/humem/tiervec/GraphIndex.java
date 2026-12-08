@@ -42,12 +42,29 @@ import java.util.function.LongPredicate;
  */
 public final class GraphIndex implements VecIndex {
 
-    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed) {
-        public static Params defaults() { return new Params(16, 200, 200, 1.0f, false, 42L); }
-        public Params withSq8(boolean b) { return new Params(M, efConstruction, efSearch, alpha, b, seed); }
-        public Params withEfConstruction(int e) { return new Params(M, e, efSearch, alpha, sq8, seed); }
-        public Params withM(int m) { return new Params(m, efConstruction, efSearch, alpha, sq8, seed); }
-        public Params withAlpha(float a) { return new Params(M, efConstruction, efSearch, a, sq8, seed); }
+    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
+        /** the most rows that {@code outsideDraws} may draw */
+        public static final int MAX_OUTSIDE_DRAWS = 64;
+
+        public Params {
+            if (outsideDraws < 0 || outsideDraws > MAX_OUTSIDE_DRAWS) {
+                throw new IllegalArgumentException("outsideDraws is " + outsideDraws + ", it must be from 0 to " + MAX_OUTSIDE_DRAWS);
+            }
+        }
+        public static Params defaults() { return new Params(16, 200, 200, 1.0f, false, 42L, 0); }
+        public Params withSq8(boolean b) { return new Params(M, efConstruction, efSearch, alpha, b, seed, outsideDraws); }
+        public Params withEfConstruction(int e) { return new Params(M, e, efSearch, alpha, sq8, seed, outsideDraws); }
+        public Params withM(int m) { return new Params(m, efConstruction, efSearch, alpha, sq8, seed, outsideDraws); }
+        public Params withAlpha(float a) { return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws); }
+        /**
+         * With the outside slot: above 0, an insert gives each row one layer-0 entry beyond the cap of {@code 2 * M}, the nearest of this many
+         * rows drawn at random, which pruning, reverse links and forced links never remove (see docs/DESIGN.md, "The outside slot"). 0, the
+         * default, is off and builds the graph as without it.
+         *
+         * @param n the number of rows drawn, from 0 to {@link #MAX_OUTSIDE_DRAWS}
+         * @return the parameters with this setting
+         */
+        public Params withOutsideDraws(int n) { return new Params(M, efConstruction, efSearch, alpha, sq8, seed, n); }
     }
 
     static final int CHUNK_SHIFT = 10, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;
@@ -65,7 +82,11 @@ public final class GraphIndex implements VecIndex {
         final int[][][] links = new int[CHUNK][][];
         final int[] state = new int[CHUNK];
         final int[] indeg = new int[CHUNK];
-        Chunk(int dim, boolean sq8) {
+        /** the outside slot: the target of the outside entry of each layer-0 list, or -1; null when {@link Params#outsideDraws} is 0 */
+        final int[] outside;
+        Chunk(int dim, boolean sq8, boolean outsideSlot) {
+            outside = outsideSlot ? new int[CHUNK] : null;
+            if (outsideSlot) Arrays.fill(outside, -1);
             vec = new float[CHUNK * dim];
             codes = sq8 ? new byte[CHUNK * dim] : null;
             qbase = sq8 ? new float[CHUNK] : null;
@@ -126,8 +147,17 @@ public final class GraphIndex implements VecIndex {
     private final ReentrantLock consolidateLock = new ReentrantLock();
     private int[] pendingRemoved = EMPTY; // guarded by consolidateLock
 
+    /**
+     * The outside slot, {@link Params#outsideDraws}: 0 is off, and then every list is built as without it. Above 0, a layer-0 list may hold
+     * one entry more than its cap: the nearest of this many live nodes picked at random, taken by an insert and by a repair without the
+     * pruning rule. Neither the selection nor a forced link replaces it, and a repair replaces it once its target is deleted. The entry is
+     * an ordinary layer-0 neighbor once the graph is sealed, so the segment format does not record the setting.
+     */
+    private final int outsideDraws;
+    private final AtomicLong outsideSeq = new AtomicLong();
+
     public GraphIndex(int dim, Metric metric, Params p) {
-        this.dim = dim; this.metric = metric; this.p = p; this.M = p.M(); this.maxDeg0 = 2 * p.M();
+        this.dim = dim; this.metric = metric; this.p = p; this.M = p.M(); this.maxDeg0 = 2 * p.M(); this.outsideDraws = p.outsideDraws();
         this.mode = metric == Metric.L2 ? L2 : metric == Metric.COSINE ? COS : DOT;
         this.mL = 1.0 / Math.log(Math.max(2, p.M()));
         this.alphaEff = mode == L2 ? p.alpha() * p.alpha() : p.alpha();
@@ -162,7 +192,7 @@ public final class GraphIndex implements VecIndex {
         synchronized (growLock) {
             cs = chunks;
             if (ci >= cs.length) { cs = Arrays.copyOf(cs, Math.max(cs.length * 2, ci + 1)); }
-            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8()); }
+            if (cs[ci] == null) { cs[ci] = new Chunk(dim, p.sq8(), outsideDraws > 0); }
             chunks = cs;
             return cs[ci];
         }
@@ -259,6 +289,7 @@ public final class GraphIndex implements VecIndex {
             VH_INT.setRelease(c.state, off, INIT);
             VH_INT.setRelease(c.indeg, off, 0);
             writeNode(c, off, id, v);
+            if (c.outside != null) c.outside[off] = -1;
             int level = levelFor();
             int[][] ls = new int[level + 1][];
             Arrays.fill(ls, EMPTY);
@@ -349,7 +380,12 @@ public final class GraphIndex implements VecIndex {
                 e = cu;
             }
         }
-        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, fwd[l]);
+        int[] first = fwd[0];
+        if (outsideDraws > 0) {
+            int y = pickOutside(o, first, first.length);
+            if (y >= 0) { first = append(first, y); c.outside[off] = y; }
+        }
+        for (int l = 0; l <= level; l++) setList(c, off, l, EMPTY, l == 0 ? first : fwd[l]);
         Runnable hook = hookBeforeLive;
         if (hook != null) hook.run();
         VH_INT.setRelease(c.state, off, LIVE);
@@ -409,14 +445,15 @@ public final class GraphIndex implements VecIndex {
             if (ls == null || layer >= ls.length) return; // x was recycled under us: nothing to do
             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, layer);
             if (contains(cur, o)) return;
-            if (cur.length < maxDeg) {
-                int[] nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o;
-                setList(cx, ox, layer, cur, nu);
+            int out = layer == 0 ? outsideOf(cx, ox) : -1; // outside the cap and the selection
+            int[] regular = out < 0 ? cur : without(cur, out);
+            if (regular.length < maxDeg) {
+                setList(cx, ox, layer, cur, append(cur, o));
                 return;
             }
-            int n = 0; s.ensureSel(maxDeg + 2);
-            for (int i = 0; i <= cur.length; i++) {
-                int v = i < cur.length ? cur[i] : o;
+            int n = 0; s.ensureSel(regular.length + 2);
+            for (int i = 0; i <= regular.length; i++) {
+                int v = i < regular.length ? regular[i] : o;
                 int st = stateOf(v);
                 if (st >= REMOVED || st == INIT && v != o) continue;
                 float d = distNodes(x, v);
@@ -425,8 +462,12 @@ public final class GraphIndex implements VecIndex {
                 s.cd[j] = d; s.cn[j] = v;
             }
             int m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
-            if (layer == 0) protect(s, cur, n, m);
+            if (layer == 0) protect(s, regular, n, m);
             int[] nu = Arrays.copyOf(s.sel, m);
+            if (out >= 0) {
+                if (stateOf(out) < REMOVED) nu = append(nu, out);
+                else cx.outside[ox] = -1;
+            }
             setList(cx, ox, layer, cur, nu);
         }
     }
@@ -452,16 +493,70 @@ public final class GraphIndex implements VecIndex {
             if (ls == null) return;
             int[] cur = (int[]) VH_LAYERS.getAcquire(ls, 0);
             if (contains(cur, o)) return;
+            int out = outsideOf(cx, ox);
             int[] nu;
-            if (cur.length < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
+            if (cur.length - (out < 0 ? 0 : 1) < maxDeg0) { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
             else {
                 int r = -1;
-                for (int j = cur.length - 1; j >= 0; j--) if (indegOf(cur[j]) > 1) { r = j; break; }
+                for (int j = cur.length - 1; j >= 0; j--) if (cur[j] != out && indegOf(cur[j]) > 1) { r = j; break; }
                 if (r >= 0) { nu = cur.clone(); nu[r] = o; }
                 else { nu = Arrays.copyOf(cur, cur.length + 1); nu[cur.length] = o; }
             }
             setList(cx, ox, 0, cur, nu);
         }
+    }
+
+    // ---------------------------------------------------------------- the outside slot (issue #315)
+
+    private int outsideOf(Chunk c, int off) { return c.outside == null ? -1 : c.outside[off]; }
+
+    /** for tests: the id of the row that the outside entry of row {@code id} points to, or -1 when the row has none or is not live */
+    long outsideTargetOf(long id) {
+        Integer o = idMap.get(id);
+        if (o == null) return -1L;
+        int t = outsideOf(chunk(o), o & MASK);
+        return t < 0 ? -1L : chunk(t).ids[t & MASK];
+    }
+
+    /** for tests: the ids in the layer-0 list of row {@code id}; null when the row is not in the graph */
+    long[] layer0Of(long id) {
+        Integer o = idMap.get(id);
+        if (o == null) return null;
+        int[] l = list(chunk(o), o & MASK, 0);
+        long[] r = new long[l.length];
+        for (int i = 0; i < l.length; i++) r[i] = chunk(l[i]).ids[l[i] & MASK];
+        return r;
+    }
+
+    private static int[] append(int[] a, int v) { int[] b = Arrays.copyOf(a, a.length + 1); b[a.length] = v; return b; }
+
+    /** a copy of {@code a} without {@code v}, or {@code a} itself when it does not hold it */
+    private static int[] without(int[] a, int v) {
+        if (!contains(a, v)) return a;
+        int[] b = new int[a.length - 1]; int k = 0;
+        for (int x : a) if (x != v) b[k++] = x;
+        return b;
+    }
+
+    /**
+     * Of {@code outsideDraws} distinct live nodes other than x, picked uniformly at random, the nearest to x that is not in
+     * {@code list[0, n)}; -1 when there is none.
+     */
+    private int pickOutside(int x, int[] list, int n) {
+        int hi = nextOrd.get();
+        int[] drawn = new int[outsideDraws]; int k = 0;
+        int best = -1; float bestD = 0;
+        for (int tries = 0; k < drawn.length && tries < 64 * drawn.length; tries++) {
+            long z = (p.seed() ^ 0x5851F42D4C957F2DL) + outsideSeq.getAndIncrement() * 0x9E3779B97F4A7C15L;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L; z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL; z ^= z >>> 31;
+            int v = (int) Math.floorMod(z, (long) hi);
+            if (v == x || stateOf(v) != LIVE || contains(drawn, 0, k, v)) continue;
+            drawn[k++] = v;
+            if (contains(list, 0, n, v)) continue;
+            float d = distNodes(x, v);
+            if (best < 0 || d < bestD) { best = v; bestD = d; }
+        }
+        return best;
     }
 
     // ---------------------------------------------------------------- delete
@@ -681,6 +776,7 @@ public final class GraphIndex implements VecIndex {
                 if (stateOf(c, off) != REMOVED) continue;
                 for (int v : list(c, off, 0)) addIndeg(v, -1);
                 VH_OUTER.setRelease(c.links, off, EMPTY_LINKS);
+                if (c.outside != null) c.outside[off] = -1;
                 VH_INT.setRelease(c.state, off, FREE);
             }
             synchronized (freeLock) {
@@ -708,11 +804,26 @@ public final class GraphIndex implements VecIndex {
             boolean has = false;
             for (int v : cur) if (v < dead.length * 64 && bit(dead, v)) { has = true; break; }
             if (!has) return;
+            boolean slot = layer == 0 && outsideDraws > 0;
+            int out = slot ? outsideOf(cx, ox) : -1;
+            int[] regular = out < 0 ? cur : without(cur, out);
+            boolean keep = out >= 0 && !bit(dead, out);
+            if (slot && !keep) {
+                boolean other = false;
+                for (int v : regular) if (bit(dead, v)) { other = true; break; }
+                if (!other) { // only the outside entry is deleted: the rest of the list stays as it is
+                    int y = pickOutside(x, regular, regular.length);
+                    cx.outside[ox] = y;
+                    setList(cx, ox, layer, cur, y < 0 ? regular : append(regular, y));
+                    return;
+                }
+            }
             s.newGen(); s.visit(x);
+            if (keep) s.visit(out);
             int n = 0; int cap = 0;
-            for (int v : cur) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
+            for (int v : regular) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
             s.ensureSel(cap + 2);
-            for (int v : cur) {
+            for (int v : regular) {
                 boolean dv = v < dead.length * 64 && bit(dead, v);
                 if (!dv) { if (s.visit(v)) { s.cn[n] = v; n++; } continue; }
                 for (int w : list(chunk(v), v & MASK, layer)) {
@@ -732,7 +843,13 @@ public final class GraphIndex implements VecIndex {
             int m;
             if (n <= maxDeg) { System.arraycopy(s.cn, 0, s.sel, 0, n); m = n; }
             else m = select(s, s.cn, s.cd, n, maxDeg, true, s.sel);
-            setList(cx, ox, layer, cur, Arrays.copyOf(s.sel, m));
+            int[] nu = Arrays.copyOf(s.sel, m);
+            if (slot) {
+                int y = keep ? out : pickOutside(x, nu, nu.length);
+                cx.outside[ox] = y;
+                if (y >= 0) nu = append(nu, y);
+            }
+            setList(cx, ox, layer, cur, nu);
         }
     }
 
@@ -849,8 +966,11 @@ public final class GraphIndex implements VecIndex {
     }
 
     /** Re-inflate a sealed graph into a mutable index (same lists, same levels; tombstoned rows dropped). */
-    public static GraphIndex fromSealed(SealedGraph sg) {
-        GraphIndex g = new GraphIndex(sg.dim, sg.metric, sg.params);
+    public static GraphIndex fromSealed(SealedGraph sg) { return fromSealed(sg, sg.params); }
+
+    /** {@link #fromSealed(SealedGraph)} with the parameters {@code p} for the rows that are added later (a segment file does not record the outside slot) */
+    static GraphIndex fromSealed(SealedGraph sg, Params p) {
+        GraphIndex g = new GraphIndex(sg.dim, sg.metric, p);
         int n = sg.n; int[] map = new int[n]; int m = 0;
         for (int r = 0; r < n; r++) map[r] = sg.isDead(r) ? -1 : m++;
         for (int r = 0; r < n; r++) {
@@ -887,7 +1007,7 @@ public final class GraphIndex implements VecIndex {
         for (Chunk c : cs) {
             if (c == null) continue;
             b += 16L + (long) c.vec.length * 4 + (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0) + (long) CHUNK * 8
-                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2;
+                    + (long) CHUNK * 4 /* links refs, compressed oops */ + (long) CHUNK * 4 * 2 + (c.outside != null ? (long) CHUNK * 4 : 0);
         }
         for (int o = 0; o < hi; o++) {
             Chunk c = chunk(o); int[][] ls = (int[][]) VH_OUTER.getAcquire(c.links, o & MASK);

@@ -40,6 +40,7 @@ final class ConfigMap {
         m.put("graph.alpha", Float.toString(g.alpha()));
         m.put("graph.sq8", Boolean.toString(g.sq8()));
         m.put("graph.seed", Long.toString(g.seed()));
+        m.put("graph.outsideDraws", Integer.toString(g.outsideDraws()));
         m.put("buildThreads", Integer.toString(c.buildThreads()));
         m.put(SPLIT_BEAM, Boolean.toString(c.splitBeam()));
         m.put("mergeTriggerRatio", Double.toString(c.mergeTriggerRatio()));
@@ -68,7 +69,8 @@ final class ConfigMap {
         }
         GraphIndex.Params graph = new GraphIndex.Params((int) whole(m, "graph.M", 2, Integer.MAX_VALUE / 2),
                 (int) whole(m, "graph.efConstruction", 1, Integer.MAX_VALUE), (int) whole(m, EF_SEARCH, 0, Integer.MAX_VALUE),
-                alpha(m), flag(m, "graph.sq8"), whole(m, "graph.seed", Long.MIN_VALUE, Long.MAX_VALUE));
+                alpha(m), flag(m, "graph.sq8"), whole(m, "graph.seed", Long.MIN_VALUE, Long.MAX_VALUE),
+                (int) whole(m, "graph.outsideDraws", 0, GraphIndex.Params.MAX_OUTSIDE_DRAWS));
         Quant tailQuant = constant(m, "tailQuant", Quant.class);
         if (tailQuant == Quant.BINARY) throw bad(m, "tailQuant", "NONE or SQ8");
         // tailAgeMs and mergeRatePerSec take any number: 0 and below mean "never by age" and "no cap"
@@ -90,14 +92,15 @@ final class ConfigMap {
         if (key.equals(EF_SEARCH)) {
             GraphIndex.Params g = c.graph();
             int ef = (int) whole(one, key, 0, Integer.MAX_VALUE);
-            return c.withGraph(new GraphIndex.Params(g.M(), g.efConstruction(), ef, g.alpha(), g.sq8(), g.seed()));
+            return c.withGraph(new GraphIndex.Params(g.M(), g.efConstruction(), ef, g.alpha(), g.sq8(), g.seed(), g.outsideDraws()));
         }
         throw new IllegalArgumentException("configuration key '" + key + "' cannot change in an open index");
     }
 
     /**
      * The fingerprint of an index definition: what decides the data of the graphs and their files. The search-time knobs, the settings of the
-     * tail (which is not persisted), the maintenance policy and the random seed of the graph levels are not in it.
+     * tail (which is not persisted), the maintenance policy and the random seed of the graph levels are not in it. {@code graph.outsideDraws} is in it
+     * only when it is not 0, so that the text of every index without the outside slot is the text it always was.
      */
     static TieredIndex.Fingerprint fingerprint(TieredIndex.Config c, int dim, Metric metric) {
         if (dim < 1) throw new IllegalArgumentException("dim");
@@ -105,7 +108,7 @@ final class ConfigMap {
         GraphIndex.Params g = c.graph();
         String text = "tiervec-fingerprint=1;dim=" + dim + ";metric=" + metric.name() + ";idBytes=" + SegmentFormat.ID_WIDTH + ";graph.M=" + g.M()
                 + ";graph.efConstruction=" + g.efConstruction() + ";graph.alpha=" + Float.toString(g.alpha()) + ";graph.sq8=" + g.sq8()
-                + ";layer0=csr";
+                + (g.outsideDraws() == 0 ? "" : ";graph.outsideDraws=" + g.outsideDraws()) + ";layer0=csr";
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
             return new TieredIndex.Fingerprint(text, HexFormat.of().formatHex(d));

@@ -832,7 +832,7 @@ public final class Bench {
             }
             phase("build");
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(o.i("m")).withEfConstruction(o.i("efc"));
-            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), o.s("quant").equals("sq8"), gp0.seed());
+            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), o.s("quant").equals("sq8"), gp0.seed(), gp0.outsideDraws());
             TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(o.i("tail-limit"), o.i("small-limit")).withMaxSegments(o.i("max-segments"))
                     .withMergeFan(o.i("merge-fan")).withGraph(gp);
             if (o.i("build-threads") > 0) cfg = cfg.withBuildThreads(o.i("build-threads"));

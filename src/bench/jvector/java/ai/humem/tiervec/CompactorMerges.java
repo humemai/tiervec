@@ -292,7 +292,7 @@ public final class CompactorMerges {
 
         @Override public void build(int[] ids) throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
-            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), run.ef, gp0.alpha(), false, gp0.seed());
+            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), run.ef, gp0.alpha(), false, gp0.seed(), gp0.outsideDraws());
             TieredIndex.Config d = TieredIndex.Config.defaults();
             TieredIndex.Config cfg = new TieredIndex.Config(MergeGenerations.TAIL_LIMIT, 0L, d.smallLimit(), MergeGenerations.MAX_SEGMENTS, d.mergeFan(),
                     d.deadFraction(), 0, d.hardTailFactor(), Quant.NONE, gp, run.threads, false, 0.0, mode);

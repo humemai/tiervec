@@ -66,7 +66,7 @@ class MergeInsertTest {
     /** seals and merges happen when a test asks for them; one build thread, so a build is repeatable */
     private static TieredIndex.Config cfg(TieredIndex.MergeMode mode, boolean sq8) {
         GraphIndex.Params d = GraphIndex.Params.defaults();
-        GraphIndex.Params p = new GraphIndex.Params(d.M(), 100, d.efSearch(), d.alpha(), sq8, d.seed());
+        GraphIndex.Params p = new GraphIndex.Params(d.M(), 100, d.efSearch(), d.alpha(), sq8, d.seed(), 0);
         return new TieredIndex.Config(1_000_000, 0L, 10, 8, 4, 0.3, 0, 4, Quant.NONE, p, 1).withMergeMode(mode);
     }
 

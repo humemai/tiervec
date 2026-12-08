@@ -37,6 +37,24 @@ Quantization is chosen per index:
 
 A quantized search scans the codes, keeps the best `rerankFactor * k` candidates, rescores them in fp32, and returns the best `k`. Returned scores are always exact fp32 scores.
 
+#### Binary codes: recall by set size
+
+The 1-bit codes of `BINARY` lose more of the order between neighbours when the vectors have few dimensions, and the loss grows with the number of rows. The study of [#73](https://github.com/humemai/tiervec/issues/73) (`quant-recall.yml`, `gh workflow run quant-recall.yml -f study=binary`; nothing timed) measured recall@10 of a `FlatIndex` with `Quant.BINARY`, calibrated on its first 512 rows, against an exact scan, as the mean of 1,000 queries:
+
+| Data | `rerankFactor` | 10,000 rows | 100,000 rows | 1,000,000 rows |
+|---|---:|---:|---:|---:|
+| sift128, 128 dimensions | 10 | 0.6879 | 0.5267 | 0.3545 |
+| sift128, 128 dimensions | 50 | 0.9373 | 0.7839 | 0.5989 |
+| sift128, 128 dimensions | 500 | 1.0000 | 0.9859 | 0.8997 |
+| DBpedia, 768 dimensions | 10 | 0.9759 | 0.9740 | not run |
+| DBpedia, 768 dimensions | 50 | 0.9993 | 0.9988 | not run |
+| DBpedia, 768 dimensions | 500 | 1.0000 | 1.0000 | not run |
+| DBpedia, 1,536 dimensions | 10 | 0.9947 | 0.9960 | not run |
+| DBpedia, 1,536 dimensions | 50 | 1.0000 | 0.9997 | not run |
+| DBpedia, 1,536 dimensions | 500 | 1.0000 | 1.0000 | not run |
+
+The default `rerankFactor` is 10. `BINARY` suits embeddings of 768 or more dimensions. On 128 dimensions, 100,000 rows need a `rerankFactor` of about 500 for recall 0.98, and at 1,000,000 rows no `rerankFactor` up to 1,000 reached 0.95 (0.9491 at 1,000). The fp32 vectors stay for the rerank, so the codes add 16 to 236 bytes per row. Not measured: rows that drift after the calibration, and the DBpedia sets at 1,000,000 rows.
+
 ### Graph index
 
 A multi-layer HNSW graph, with the alpha robust prune of DiskANN (Vamana) as a parameter (`alpha = 1` is the HNSW neighbor heuristic). Nodes live in fixed-size chunks and never move. Neighbor lists are copy-on-write arrays published with release and acquire `VarHandle` stores, so readers take no lock and always see a complete list. Writers take a striped monitor of the owning node, one at a time. With `alpha` above 1 the neighbor selection runs in two passes, as `occlude_list` of [DiskANN's code](https://github.com/microsoft/DiskANN/blob/cpp_main/src/index.cpp) does: the first keeps what the rule keeps at `alpha` 1, and only the room that is left goes to candidates that pass at the configured `alpha` ([why](SCREEN-IDEAS.md#why-alpha-12-failed), [results](SCREEN-IDEAS.md#s4-results)).

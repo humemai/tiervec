@@ -4,10 +4,42 @@
 
 #![cfg(not(any(loom, shuttle)))]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
 use tiervec::{Config, Error, Metric, VectorStorage};
 use tiervec::{Scratch, SearchParams, SumOrder, TieredIndex};
 
 const DIM: usize = 12;
+
+thread_local! {
+    /// the bytes that this thread has allocated so far (a counter per thread, so that tests that run side by side do not count each other)
+    static ALLOCATED: Cell<u64> = const { Cell::new(0) };
+}
+
+struct Counting;
+
+// SAFETY: every call goes to the system allocator; the counter is a plain thread-local cell.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let _ = ALLOCATED.try_with(|c| c.set(c.get() + l.size() as u64));
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        let _ = ALLOCATED.try_with(|c| c.set(c.get() + new as u64));
+        unsafe { System.realloc(p, l, new) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+fn allocated() -> u64 {
+    ALLOCATED.with(Cell::get)
+}
 
 fn vector(seed: i64, id: i64) -> Vec<f32> {
     fn mix(z: u64) -> u64 {
@@ -203,4 +235,99 @@ fn a_tier_with_a_budget_stays_within_it_over_a_random_list_of_operations() {
         }
     }
     assert!(refused > 0 && built > 0, "refused {refused}, built {built}");
+}
+
+#[test]
+fn the_estimate_covers_the_header_and_the_padding_of_a_tiny_build() {
+    // a one-row segment file is 4096 bytes of header and a block of 4096 for each section, far above the arrays; the estimate is the bound
+    for rows in [1i64, 2, 5] {
+        let mut cfg = config(true);
+        cfg.vector_storage = VectorStorage::Mapped;
+        let t = tier(cfg.clone());
+        let dir =
+            std::env::temp_dir().join(format!("tiervec-budget-tiny-{rows}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        t.checkpoint(&dir).unwrap();
+        for id in 0..rows {
+            t.add(id, &vector(6, id)).unwrap();
+        }
+        let est = t.estimate_build_bytes(rows as usize, &cfg);
+        let need = t.bytes_held() + est;
+        t.set_memory_budget(need);
+        assert!(
+            t.seal_now().unwrap(),
+            "{rows} rows fit the budget they asked for"
+        );
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tvs"))
+            .map(|e| e.metadata().unwrap().len())
+            .max()
+            .expect("the sealed segment has a file");
+        assert!(file > 4096, "{file}");
+        assert!(
+            est >= file,
+            "{rows} rows: the estimate {est} is below the file of {file} bytes"
+        );
+        assert!(t.bytes_held() <= need, "{} above {need}", t.bytes_held());
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_refused_seal_or_merge_copies_no_rows_and_a_refused_seal_keeps_its_tail() {
+    let rows = 4000i64;
+    let t = tier(config(false));
+    for id in 0..rows {
+        t.add(id, &vector(7, id)).unwrap();
+    }
+    t.set_memory_budget(t.bytes_held() + 1000);
+    let copy = rows as u64 * 4 * DIM as u64; // what the rows alone take
+    let before = allocated();
+    assert!(matches!(t.seal_now(), Err(Error::BuildRefused { .. })));
+    let spent = allocated() - before;
+    assert!(
+        spent < copy / 4,
+        "a refused seal allocated {spent} bytes, the rows take {copy}"
+    );
+    assert_eq!((t.segment_count(), t.len()), (0, rows as usize));
+    // the frozen tail stays: a retry under a larger budget seals the same rows
+    t.set_memory_budget(u64::MAX);
+    assert!(t.seal_now().unwrap());
+    assert_eq!((t.segment_count(), t.len()), (1, rows as usize));
+    // a merge: two segments of 2000 rows, refused before the rows are read
+    let t = tier(config(false));
+    for round in 0..3 {
+        for id in 0..2000 {
+            t.add(round * 10_000 + id, &vector(8, round * 10_000 + id))
+                .unwrap();
+        }
+        t.seal_now().unwrap();
+    }
+    t.set_memory_budget(t.bytes_held() + 1000);
+    let before = allocated();
+    assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
+    let spent = allocated() - before;
+    assert!(
+        spent < copy / 4,
+        "a refused merge allocated {spent} bytes, the rows take {copy}"
+    );
+    assert_eq!(t.segment_count(), 3);
+}
+
+#[test]
+fn a_tiny_seal_holds_no_reader_buffer_beyond_its_estimate() {
+    // the reader of a segment read a megabyte for every section; a one-row build is estimated at a few tens of kilobytes
+    let t = tier(config(false));
+    t.add(1, &vector(9, 1)).unwrap();
+    let est = t.estimate_build_bytes(1, &t.config());
+    let before = allocated();
+    assert!(t.seal_now().unwrap());
+    let spent = allocated() - before;
+    assert!(
+        spent < 1 << 20,
+        "a one-row seal allocated {spent} bytes (estimate {est})"
+    );
 }

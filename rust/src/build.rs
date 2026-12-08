@@ -257,15 +257,18 @@ impl GraphBuilder {
                 }
             }
             let level = seg.level[r] as usize;
+            let bad = || Error::corrupt("UP_IDX", format!("row {r} has no valid upper layers"));
             let mut layers: Vec<Vec<u32>> = Vec::with_capacity(level + 1);
             layers.push(seg.edges0[seg.off0[r] as usize..seg.off0[r + 1] as usize].to_vec());
             if level >= 1 {
-                let at = seg.up_idx[r] as usize;
+                // the reader checks each value of `up_idx` alone, so the span of this row is checked here
+                let at = usize::try_from(seg.up_idx[r]).map_err(|_| bad())?;
                 for l in 1..=level {
-                    layers.push(
-                        seg.up_edges[seg.up_off[at + l - 1] as usize..seg.up_off[at + l] as usize]
-                            .to_vec(),
-                    );
+                    let (from, to) = match (seg.up_off.get(at + l - 1), seg.up_off.get(at + l)) {
+                        (Some(&a), Some(&b)) if a <= b => (a as usize, b as usize),
+                        _ => return Err(bad()),
+                    };
+                    layers.push(seg.up_edges.get(from..to).ok_or_else(bad)?.to_vec());
                 }
             }
             b.links.push(layers);

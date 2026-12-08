@@ -174,6 +174,7 @@ impl TieredIndex {
                 Some(at)
                     if w.cfg.merge_mode == MergeMode::Insert
                         && picked.len() > 1
+                        && visible > 0
                         && same_graph(&picked[at].segment, &w.cfg.graph)
                         && visible <= cap =>
                 {
@@ -345,6 +346,28 @@ mod tests {
         let t = TieredIndex::create(4, Metric::L2, Config::defaults()).unwrap();
         t.close();
         assert!(matches!(t.merge_now(), Err(Error::Closed)));
+    }
+
+    #[test]
+    fn insert_mode_with_no_visible_row_publishes_no_segment() {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = MergeMode::Insert;
+        c.dead_fraction = 1.0;
+        let t = TieredIndex::create_with(2, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for id in 0..10 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in 10..15 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in 0..15 {
+            t.delete(id).unwrap();
+        }
+        assert!(t.merge_now().unwrap());
+        assert_eq!((t.segment_count(), t.len()), (0, 0));
     }
 
     #[test]

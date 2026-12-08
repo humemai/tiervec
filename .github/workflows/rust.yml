@@ -97,7 +97,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java
       # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
       # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
       # the bits of the kernels of this crate.
@@ -197,6 +197,36 @@ jobs:
           run default
           run scalar -Dai.humem.tiervec.scalar=true
           if [ "$ARCH" = x86-64 ]; then run 4-lanes -XX:MaxVectorSize=16; fi
+
+      # Phase 7 (#418). The flat index in both directions: Java saves 18 indexes (three metrics; no codes, SQ8 with its four kernels, binary codes) and
+      # records its answers; Rust loads the files, gives the same ids and score bits, and saves the same bytes; then Rust builds and saves them and Java
+      # loads them and gives Rust's answers (tests/flat_interop.rs, RustFlatInterop.java). Cosine may differ in the last bit in a vector JVM.
+      - name: Flat index, Java and Rust
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          run() {
+            mode="$1"
+            default="$2"
+            shift 2
+            root="$PWD/target/flat-interop/$mode"
+            rm -rf "$root"
+            mkdir -p "$root"
+            echo "== JVM: $mode"
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustFlatInterop write "$root"
+            lanes="$(head -1 "$root/java/expected.tsv" | cut -f2)"
+            (
+              cd rust
+              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
+              TIERVEC_FLAT_INTEROP="$root" cargo test --release --locked --test flat_interop -- --ignored --nocapture java_writes_rust_reads
+              TIERVEC_FLAT_LANES="$lanes" TIERVEC_FLAT_INTEROP="$root" cargo test --release --locked --test flat_interop -- --ignored rust_writes
+            )
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustFlatInterop check "$root"
+          }
+          run default yes
+          run scalar no -Dai.humem.tiervec.scalar=true
+          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
 
   # Issue #254. Java takes the lock of a directory with FileChannel.tryLock (fcntl F_SETLK on Linux and macOS, LockFileEx on Windows); the lock of
   # std::fs::File::try_lock is flock on Unix, and the two do not see each other. DirectoryLock (rust/src/lock.rs) takes the call of Java, and the

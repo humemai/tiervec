@@ -202,6 +202,8 @@ pub(crate) fn search_sources<'a>(
     lists: &mut Vec<Vec<Hit>>,
 ) {
     let small = graph::small_by_hint(params.filter, ef);
+    // `compactEfSearch`: a segment that walks on codes walks with its own beam, and the tier rescores that many rows in fp32
+    let efc = params.ef_compact.unwrap_or(params.ef).max(params.k);
     // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
     // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
     let mut pending: Vec<Pending<'_>> = Vec::new();
@@ -211,7 +213,7 @@ pub(crate) fn search_sources<'a>(
             let found = if small {
                 graph::scan_found(segment, query, params, hidden, scratch, true)
             } else {
-                graph::search_found(segment, query, params, ef, hidden, scratch, true)
+                graph::search_found(segment, query, params, efc, hidden, scratch, true)
             };
             match found {
                 Found::Hits(hits) => {
@@ -241,7 +243,7 @@ pub(crate) fn search_sources<'a>(
             lists.push(hits);
         }
     }
-    rescore_once(&pending, query, ef, lists, scratch);
+    rescore_once(&pending, query, efc, lists, scratch);
 }
 
 /// the candidates of one segment that walks on codes: where its list goes, and its rows by code distance

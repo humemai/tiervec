@@ -66,6 +66,8 @@ impl<F: Fn(i64) -> bool> IdFilter for F {
 pub struct SearchParams<'a> {
     pub(crate) k: usize,
     pub(crate) ef: usize,
+    /// the beam of a segment that walks on SQ8 codes, and the number of rows that the tier rescores for them; `None` is `ef`
+    pub(crate) ef_compact: Option<usize>,
     pub(crate) scan_below: f64,
     pub(crate) walk_first: bool,
     pub(crate) filter: Option<&'a dyn IdFilter>,
@@ -77,10 +79,18 @@ impl<'a> SearchParams<'a> {
         SearchParams {
             k,
             ef,
+            ef_compact: None,
             scan_below: DEFAULT_BELOW,
             walk_first: true,
             filter: None,
         }
+    }
+
+    /// The beam of the segments that walk on SQ8 codes (the compact layout) and the number of rows that the tier rescores in fp32 for them
+    /// (`compactEfSearch`); a call that names none uses the beam `ef` for both, as `search(q, k, allow, ef)` of Java does.
+    pub fn compact_ef(mut self, ef: usize) -> Self {
+        self.ef_compact = Some(ef);
+        self
     }
 
     /// Returns only ids that the filter allows.

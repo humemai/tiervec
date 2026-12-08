@@ -70,6 +70,24 @@ fn run(tier: Weak<TieredIndex>, shared: Arc<Shared>, period: Duration) {
             state.1 = false;
         }
         let Some(t) = tier.upgrade() else { return };
+        // before a merge: a tier that turns compact frees the memory that a merge needs (`MaintainTask` of Java)
+        loop {
+            if locked(&shared.state).0 {
+                return; // stopped: the conversion that ran is done, the rest waits for the next worker
+            }
+            match t.relayout_now() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(Error::Closed) => return,
+                Err(e) => {
+                    *locked(&shared.last_error) = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if locked(&shared.state).0 {
+            return;
+        }
         loop {
             match t.merge_if_due() {
                 Ok(true) => {

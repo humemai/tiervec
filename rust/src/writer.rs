@@ -250,6 +250,32 @@ pub(crate) fn built_image(
 impl Segment {
     /// The bytes of the file of this segment.
     pub(crate) fn to_image(&self) -> Vec<u8> {
+        self.to_image_with(self.sq8.as_ref(), self.info.sq8)
+    }
+
+    /// The SQ8 codes that a build with `graph.sq8` makes for the rows of this segment (`GraphIndex.quantize` over the stored vectors).
+    pub(crate) fn quantized(&self) -> crate::segment::Sq8 {
+        let (n, dim) = (self.info.n, self.info.dim);
+        let mut q = crate::segment::Sq8 {
+            codes: vec![0; n * dim],
+            base: Vec::with_capacity(n),
+            delta: Vec::with_capacity(n),
+            norm: Vec::with_capacity(n),
+        };
+        for row in 0..n {
+            let (b, d, nn) = crate::build::quantize(
+                self.row_vector(row),
+                &mut q.codes[row * dim..(row + 1) * dim],
+            );
+            q.base.push(b);
+            q.delta.push(d);
+            q.norm.push(nn);
+        }
+        q
+    }
+
+    /// The bytes of this graph with other codes (or none): the same links and vectors, so a change of layout builds no graph.
+    pub(crate) fn to_image_with(&self, sq8: Option<&crate::segment::Sq8>, flag: bool) -> Vec<u8> {
         let i = &self.info;
         image(&Parts {
             dim: i.dim,
@@ -259,7 +285,7 @@ impl Segment {
                 ef_construction: i.ef_construction,
                 ef_search: i.ef_search,
                 alpha: i.alpha,
-                sq8: i.sq8,
+                sq8: flag,
                 seed: i.seed,
                 outside_draws: 0,
             },
@@ -273,7 +299,7 @@ impl Segment {
             up_idx: &self.up_idx,
             up_off: &self.up_off,
             up_edges: &self.up_edges,
-            sq8: self.sq8.as_ref(),
+            sq8,
             entry_row: i.entry_row,
             max_level: i.max_level,
         })

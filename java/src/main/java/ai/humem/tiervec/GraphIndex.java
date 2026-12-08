@@ -140,6 +140,8 @@ public final class GraphIndex implements VecIndex {
     private final Object entryLock = new Object();
     /** tests only: add() runs the first just before it publishes its node, consolidate() the second between its look for a new entry point and the replacement */
     volatile Runnable hookBeforeLive, hookBeforeEntryReplace;
+    /** tests only: consolidate() runs this after it marks the tombstones removed and before it repairs the orphans */
+    volatile Runnable hookBeforeOrphans;
     private int[] freeStack = new int[64]; private int freeN; private final Object freeLock = new Object();
     private final AtomicLong globalEpoch = new AtomicLong(1);
     private final ConcurrentLinkedQueue<Scratch> scratches = new ConcurrentLinkedQueue<>();
@@ -518,6 +520,12 @@ public final class GraphIndex implements VecIndex {
         return t < 0 ? -1L : chunk(t).ids[t & MASK];
     }
 
+    /** for tests: the in-degree that the graph keeps for row {@code id}, or -1 when the row is not in the graph */
+    int indegreeOf(long id) {
+        Integer o = idMap.get(id);
+        return o == null ? -1 : indegOf(o);
+    }
+
     /** for tests: the ids in the layer-0 list of row {@code id}; null when the row is not in the graph */
     long[] layer0Of(long id) {
         Integer o = idMap.get(id);
@@ -756,9 +764,24 @@ public final class GraphIndex implements VecIndex {
                 }
             }
             // 3. mark removed
-            for (int i = 0; i < nd; i++) { int o = deadList[i]; Chunk c = chunk(o); if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet(); }
+            // The edges of a row that this call marks removed stop counting on the rows they lead to while the orphans are repaired: forceInto
+            // trusts an in-degree above 1 to mean a second live link, and an edge of a deleted row is not one (#465). The counts are given back
+            // right after the repair, so that the recycle (step 6) subtracts the final list as before, including edges that an insert that was
+            // already running added to the list of a removed row.
+            int[][] counted = new int[nd][];
+            for (int i = 0; i < nd; i++) {
+                int o = deadList[i]; Chunk c = chunk(o);
+                if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet();
+                if (stateOf(c, o & MASK) == REMOVED) { // also a row that an earlier call marked removed and could not recycle
+                    counted[i] = list(c, o & MASK, 0);
+                    for (int v : counted[i]) addIndeg(v, -1);
+                }
+            }
             // 4. orphans (nodes no list reaches from the entry)
+            Runnable orphansHook = hookBeforeOrphans;
+            if (orphansHook != null) orphansHook.run();
             repairOrphans(s, hi);
+            for (int i = 0; i < nd; i++) if (counted[i] != null) for (int v : counted[i]) addIndeg(v, +1);
             // 5. grace period, background thread only
             long target = globalEpoch.incrementAndGet();
             long deadline = System.nanoTime() + 10_000_000_000L;

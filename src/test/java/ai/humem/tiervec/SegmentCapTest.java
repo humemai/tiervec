@@ -49,7 +49,7 @@ class SegmentCapTest {
 
     private static TieredIndex.Config config(int tail, int small, int maxSegments, double deadFraction, int cap) {
         return new TieredIndex.Config(tail, 0L, small, maxSegments, 4, deadFraction, 0, 4, Quant.NONE,
-                new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L), 2).withMaxSegmentRows(cap);
+                new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0), 2).withMaxSegmentRows(cap);
     }
 
     private TieredIndex track(TieredIndex t) {
@@ -130,7 +130,7 @@ class SegmentCapTest {
     @Test
     void theAutomaticLimitFollowsTheDimensionTheBudgetAndWhatIsHeld() {
         long budget = 48L << 30;
-        GraphIndex.Params plain = GraphIndex.Params.defaults(), sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L);
+        GraphIndex.Params plain = GraphIndex.Params.defaults(), sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L, 0);
         for (int dim : new int[] {384, 768, 1536}) {
             for (GraphIndex.Params p : List.of(plain, sq8)) {
                 TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));

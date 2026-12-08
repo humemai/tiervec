@@ -2390,7 +2390,8 @@ public final class TieredIndex implements VecIndex {
                 final VecSource rows = j -> fss[j].g.rawVector(frr[j]);
                 try {
                     if (insert) {
-                        GraphIndex gi = GraphIndex.fromSealed(largest.g.as(largest.g.vectors, how.sq8()));
+                        GraphIndex gi = GraphIndex.fromSealed(largest.g.as(largest.g.vectors, how.sq8()),
+                                largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8()));
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                         }

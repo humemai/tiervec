@@ -168,14 +168,14 @@ interface MemoryArm extends AutoCloseable {
                     yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
                 }
                 case "graph" -> {
-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "consolidateAt"));
+                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws", "consolidateAt"));
                     GraphIndex.Params p = graphParams();
                     double at = Double.parseDouble(value("consolidateAt", 0.2));
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
                     yield new Graph(dim, p, at);
                 }
                 case "rebuild" -> {
-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8"));
+                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws"));
                     yield new Rebuild(dim, graphParams());
                 }
                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
@@ -202,7 +202,8 @@ interface MemoryArm extends AutoCloseable {
             String sq8 = value("graph.sq8", d.sq8());
             if (!sq8.equals("true") && !sq8.equals("false")) throw new IllegalArgumentException("graph.sq8 must be true or false");
             return new GraphIndex.Params(Integer.parseInt(value("graph.M", d.M())), Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
-                    Integer.parseInt(value("graph.efSearch", d.efSearch())), Float.parseFloat(value("graph.alpha", d.alpha())), sq8.equals("true"), d.seed());
+                    Integer.parseInt(value("graph.efSearch", d.efSearch())), Float.parseFloat(value("graph.alpha", d.alpha())), sq8.equals("true"), d.seed(),
+                    Integer.parseInt(value("graph.outsideDraws", d.outsideDraws())));
         }
 
         private String value(String key, Object otherwise) { return settings.getOrDefault(key, String.valueOf(otherwise)); }

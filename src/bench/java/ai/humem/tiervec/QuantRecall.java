@@ -220,7 +220,7 @@ public final class QuantRecall {
     private void sq8(float[][] data, int n, String arm, int[] efs, long seed, int dim) {
         boolean sq8 = arm.equals("sq8");
         GraphIndex.Params params = GraphIndex.Params.defaults().withSq8(sq8);
-        params = new GraphIndex.Params(params.M(), params.efConstruction(), params.efSearch(), params.alpha(), sq8, seed);
+        params = new GraphIndex.Params(params.M(), params.efConstruction(), params.efSearch(), params.alpha(), sq8, seed, params.outsideDraws());
         // the classes are loaded before the first count, by a graph of 3 rows that is closed
         try (GraphIndex warm = new GraphIndex(dim, metric, params)) {
             for (int i = 0; i < 3; i++) warm.add(i, data[i]);

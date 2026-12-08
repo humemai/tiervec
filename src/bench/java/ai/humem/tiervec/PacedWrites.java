@@ -247,7 +247,7 @@ public final class PacedWrites {
 
         private void build() {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(num("m")).withEfConstruction(num("efc"));
-            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), false, gp0.seed());
+            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), false, gp0.seed(), gp0.outsideDraws());
             TieredIndex.Config d = TieredIndex.Config.defaults();
             int buildThreads = num("build-threads") > 0 ? num("build-threads") : d.buildThreads();
             TieredIndex.Config cfg = new TieredIndex.Config(num("tail-limit"), 0L, num("small-limit"), num("max-segments"), num("merge-fan"), d.deadFraction(),

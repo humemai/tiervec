@@ -58,7 +58,7 @@ class MappedBuildTest {
 
     /** seals and merges happen only when the test asks for them; one build thread, so two tiers build the same graphs */
     static TieredIndex.Config config(TieredIndex.VectorStorage storage, int small, int cap) {
-        return new TieredIndex.Config(1 << 20, 0L, small, 1000, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L), 1)
+        return new TieredIndex.Config(1 << 20, 0L, small, 1000, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0), 1)
                 .withMaxSegmentRows(cap).withVectorStorage(storage);
     }
 

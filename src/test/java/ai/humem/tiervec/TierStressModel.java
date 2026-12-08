@@ -73,7 +73,7 @@ final class TierStressModel {
         SplittableRandom r = new SplittableRandom(mix(seed, life, 2));
         int tailLimit = 32 + r.nextInt(160);
         int[] efs = {12, 40, 100};
-        GraphIndex.Params graph = new GraphIndex.Params(s.m(), s.efConstruction(), efs[r.nextInt(efs.length)], 1.0f, s.sq8(), 42L);
+        GraphIndex.Params graph = new GraphIndex.Params(s.m(), s.efConstruction(), efs[r.nextInt(efs.length)], 1.0f, s.sq8(), 42L, 0);
         long[] ages = {0, 20, 200};
         double[] dead = {0.1, 0.3, 0.6};
         int[] rates = {0, 3_000, 30_000};

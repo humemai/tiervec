@@ -75,7 +75,7 @@ class AutoLayoutTest {
 
     /** seals by sealNow (or by a tail that a budget shrinks), no merge by the dead rule, one build thread so that two tiers build the same graphs */
     private static TieredIndex.Config config(TieredIndex.VectorStorage storage, boolean sq8, int maxSegments) {
-        return new TieredIndex.Config(1 << 20, 0L, 10, maxSegments, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L), 1,
+        return new TieredIndex.Config(1 << 20, 0L, 10, maxSegments, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0), 1,
                 false, 0.0, TieredIndex.MergeMode.REBUILD, storage, CAP);
     }
 

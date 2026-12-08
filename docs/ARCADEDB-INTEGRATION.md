@@ -137,7 +137,7 @@ This is a proposal, not a decision.
 
 | Step | Work | Test that decides | Pass |
 |---|---|---|---|
-| 0 | Library only: a test host that rewinds its records between checkpoint and open; file issues for the scorer and for suspend and resume. | Rewind with and without discarding the directory. | Discarding gives exactly the host's live set. Keeping it shows the loss, which documents the rule. |
+| 0 | Library only (done, `RewindingHostTest`): a test host that rewinds its records between checkpoint and open; file issues for the scorer and for suspend and resume. | Rewind with and without discarding the directory. | Discarding gives exactly the host's live set. Keeping it shows the loss, which documents the rule. |
 | 1 | Fork: type, log, registry, publish hook, memory only, one node. | Random inserts, updates, deletes, and rollbacks, several writes per record per transaction, conflicts that fail after the replay. | After every step an exact search over all ids equals a scan of the bucket. |
 | 1 | Same. | Atomic batches: transactions that move many vectors while searchers run. | A search sees all of a transaction or none of it. |
 | 1 | Same. | Record id reuse: delete and insert in a loop under concurrent search. | The run reports reused record ids above zero, and every hit's distance equals the distance recomputed from the record returned. |

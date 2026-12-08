@@ -121,6 +121,25 @@ final class FakeHost implements RecordSource {
         pinned = true;
     }
 
+    /** the number of transactions so far: a point that a backup or a snapshot of the host's records can be taken at */
+    synchronized int mark() {
+        return log.size();
+    }
+
+    /**
+     * A restore, a point-in-time recovery or a snapshot install: the host's records go back to the state at {@code mark}, all of it durable. The
+     * epoch is rewound with the records, so it does not change. Ids above the highest id of the kept log are minted again for other vectors.
+     */
+    synchronized void rewindTo(int mark) {
+        while (log.size() > mark) log.remove(log.size() - 1);
+        records.clear();
+        for (Txn t : log) applyToRecords(t);
+        long max = maxMinted();
+        nextId = (max == Manifest.NONE ? 0 : max) + 1;
+        durable = log.size();
+        pinned = false;
+    }
+
     /** a restart that loses nothing: the recovered maximum is the highest id of the log again */
     synchronized void restart() {
         pinned = false;

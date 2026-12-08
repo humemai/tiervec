@@ -54,6 +54,8 @@ pub(crate) struct TailWriter {
     used: usize,
     /// the slot of every live id
     slot_of: HashMap<i64, usize>,
+    /// the version at which each slot was written (writer only: a seal reads it)
+    slot_ver: Vec<u64>,
 }
 
 impl TailWriter {
@@ -64,7 +66,36 @@ impl TailWriter {
             list: Arc::new(Vec::new()),
             used: 0,
             slot_of: HashMap::new(),
+            slot_ver: Vec::new(),
         }
+    }
+
+    /// The live rows in slot order, which is the order of their versions: id, version, vector in stored form (what `orderByVersion` and
+    /// `FlatIndex.rows` give a seal in Java).
+    pub(crate) fn live_rows(&self) -> Vec<(i64, u64, Vec<f32>)> {
+        let mut rows = Vec::with_capacity(self.slot_of.len());
+        for slot in 0..self.used {
+            let (i, start) = locate(slot);
+            let chunk = &self.chunks[i];
+            let off = slot - start;
+            if chunk.retired[off].load(Ordering::Acquire) != 0 {
+                continue;
+            }
+            let v = (0..self.dim)
+                .map(|j| f32::from_bits(chunk.vecs[off * self.dim + j].load(Ordering::Relaxed)))
+                .collect();
+            rows.push((
+                chunk.ids[off].load(Ordering::Relaxed),
+                self.slot_ver[slot],
+                v,
+            ));
+        }
+        rows
+    }
+
+    /// the live rows
+    pub(crate) fn live(&self) -> usize {
+        self.slot_of.len()
     }
 
     pub(crate) fn contains(&self, id: i64) -> bool {
@@ -92,6 +123,7 @@ impl TailWriter {
             chunk.vecs[off * self.dim + j].store(x.to_bits(), Ordering::Relaxed);
         }
         self.used += 1;
+        self.slot_ver.push(ver);
         match self.slot_of.insert(id, slot) {
             Some(old) => {
                 self.retire(old, ver);

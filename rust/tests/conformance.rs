@@ -118,6 +118,7 @@ struct Case {
     dir: PathBuf,
     qseed: i64,
     dim: usize,
+    sq8: bool,
 }
 
 struct Search {
@@ -147,6 +148,7 @@ fn read_case(dir: &Path) -> Case {
         exact: vec![],
         bound: vec![],
         dir: dir.to_path_buf(),
+        sq8: false,
         qseed: 0,
         dim: 0,
     };
@@ -172,6 +174,7 @@ fn read_case(dir: &Path) -> Case {
             }
             ["qseed", v] => case.qseed = v.parse().expect("qseed"),
             ["dim", v] => case.dim = v.parse().expect("dim"),
+            ["sq8", v] => case.sq8 = *v == "true",
             ["op", v] => case.ops.push(v.to_string()),
             ["after", v] => case.after.push(v.to_string()),
             ["file", name, size, hash] => case.files.push((
@@ -294,10 +297,15 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// The settings of `Conformance.config` of the Java build that matter in memory: the beam is not split between segments, and the tail has
-/// no codes. The limits that decide a seal are far away, and nothing seals yet.
-fn tier_config() -> Config {
+/// no codes. The limits that decide a seal are far away: a seal is an operation of the list (`seal_now`).
+fn tier_config(case: &Case) -> Config {
+    // `Conformance.config` of the Java build: M 8, efConstruction 48, one build thread
     let mut cfg = Config::defaults();
     cfg.split_beam = false;
+    cfg.graph.m = 8;
+    cfg.graph.ef_construction = 48;
+    cfg.graph.sq8 = case.sq8;
+    cfg.build_threads = 1;
     cfg
 }
 
@@ -325,7 +333,7 @@ fn adds(w: &[&str], dim: usize) -> Result<Vec<IdVector>, String> {
         .collect())
 }
 
-/// The operations that Rust can run: the in-memory writes. Seal, checkpoint, reopen and merge wait for phases 3 to 5.
+/// The operations that Rust can run: the in-memory writes and the seal. Checkpoint, reopen and merge wait for phases 4 and 5.
 fn run_op(tier: &TieredIndex, op: &str, dim: usize) -> Outcome {
     let w: Vec<&str> = op.split(' ').collect();
     match w[0] {
@@ -359,6 +367,7 @@ fn run_op(tier: &TieredIndex, op: &str, dim: usize) -> Outcome {
             );
             tier.apply(&batch).map_err(|e| e.to_string())
         }
+        "seal" => tier.seal_now().map(|_| ()).map_err(|e| e.to_string()),
         other => Err(format!("no `{other}` yet (operation `{op}`)")),
     }
 }
@@ -394,7 +403,7 @@ fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
     }
     copy_dir(&case.dir.join("index"), work);
     let tier =
-        TieredIndex::open_with(work, tier_config(), order).map_err(|e| format!("open: {e}"))?;
+        TieredIndex::open_with(work, tier_config(case), order).map_err(|e| format!("open: {e}"))?;
     if let Some(n) = case.segments
         && tier.segment_count() != n
     {
@@ -429,20 +438,127 @@ fn replay_check(case: &Case) -> Outcome {
         ),
         other => panic!("{}: unknown replay kind {other}", case.name),
     }
-    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(), SumOrder::Scalar)
-        .map_err(|e| format!("create: {e}"))?;
-    for op in &case.ops {
-        run_op(&tier, op, case.dim)?;
-    }
+    let tier = replayed(case)?;
     if case.replay == "exact" {
         return check_exact(&tier, case);
     }
-    Err("a replay by recall is not checked here yet".into())
+    check_bound(&tier, case)
+}
+
+/// The operation list run from scratch. A `checkpoint` that ends the list writes files and changes no answer, so the replay leaves it out; the
+/// files that it writes are compared by phase 4. One that is followed by a `reopen` or a `merge` is an operation that Rust cannot run yet.
+fn replayed(case: &Case) -> Result<TieredIndex, String> {
+    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(case), SumOrder::Scalar)
+        .map_err(|e| format!("create: {e}"))?;
+    let mut ops: &[String] = &case.ops;
+    if ops.last().is_some_and(|op| op == "checkpoint") {
+        ops = &ops[..ops.len() - 1];
+    }
+    for op in ops {
+        run_op(&tier, op, case.dim)?;
+    }
+    if tier.len() != case.rows {
+        return Err(format!("{} live rows, Java has {}", tier.len(), case.rows));
+    }
+    Ok(tier)
+}
+
+/// A graph that was built here need not equal the graph of Java, so its answer is checked by recall against the exact top k that Java recorded.
+fn check_bound(tier: &TieredIndex, case: &Case) -> Outcome {
+    let (seed, dim) = (case.qseed, case.dim);
+    let mut scratch = Scratch::new();
+    for s in &case.bound {
+        let q = vec(seed, s.qindex, dim);
+        let allow = filter(&s.filter);
+        let mut params = SearchParams::new(s.k, s.ef).scan_below(s.scan_below);
+        if let Some(a) = &allow {
+            params = params.filter(a.as_ref());
+        }
+        let found = tier
+            .search(&q, &params, &mut scratch)
+            .map_err(|e| format!("search: {e}"))?;
+        let truth: Vec<i64> = s
+            .answer
+            .split(',')
+            .map(|t| t.parse().expect("an id"))
+            .collect();
+        let hit = found.iter().filter(|h| truth.contains(&h.id)).count();
+        let recall = hit as f64 / truth.len() as f64;
+        if recall < s.min_recall {
+            return Err(format!(
+                "query {} (k={} ef={} filter={}): recall {recall} is below {}",
+                s.qindex, s.k, s.ef, s.filter, s.min_recall
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build: the tier that runs the operation list itself (writes, seals) is the tier of Java. Every build of the set is one thread (the config of
+/// `Conformance` says so), so the graphs are the graphs of Java: the answers are the recorded ones, bit for bit, and each segment of the tier
+/// writes the file that Java wrote. A case with an operation that Rust cannot run (`reopen`, `merge`) has no such replay and is left to its own check.
+static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn build_check(case: &Case) -> Outcome {
+    let runs = |op: &String| {
+        matches!(
+            op.split(' ').next(),
+            Some("add" | "delete" | "apply" | "seal" | "checkpoint")
+        )
+    };
+    if case.kind != "tier" || !case.ops.iter().all(runs) || !case.ops.iter().any(|o| o == "seal") {
+        return Ok(());
+    }
+    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(case), SumOrder::Scalar)
+        .map_err(|e| format!("create: {e}"))?;
+    // a checkpoint writes files and changes no answer; the files that it writes are the check of phase 4
+    for op in case.ops.iter().filter(|op| *op != "checkpoint") {
+        run_op(&tier, op, case.dim)?;
+    }
+    let segments = tier.view().map_err(|e| e.to_string())?.segments().len();
+    for op in &case.after {
+        run_op(&tier, op, case.dim)?;
+    }
+    if tier.len() != case.rows {
+        return Err(format!("{} live rows, Java has {}", tier.len(), case.rows));
+    }
+    check_exact(&tier, case).map_err(|e| format!("build: {e}"))?;
+    if Some(segments) != case.segments {
+        return Err(format!("{segments} segments, Java has {:?}", case.segments));
+    }
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("build")
+        .join(&case.name);
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let view = tier.view().map_err(|e| e.to_string())?;
+    for (i, seg) in view.segments().iter().enumerate() {
+        // `after` operations change no segment: they hide rows in the marks and write the tail
+        let name = format!("seg-{:06}.tvs", i + 1);
+        let file = work.join(&name);
+        seg.write(&file).map_err(|e| e.to_string())?;
+        let (got, want) = (
+            fs::read(&file).map_err(|e| e.to_string())?,
+            fs::read(case.dir.join("index").join(&name)).map_err(|e| e.to_string())?,
+        );
+        if got != want {
+            let first = got.iter().zip(&want).position(|(a, b)| a != b);
+            return Err(format!(
+                "{name} differs from the file of Java: {} and {} bytes, the first difference at {first:?}",
+                got.len(),
+                want.len()
+            ));
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+    BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 fn run_case(case: &Case, work: &Path) -> Outcome {
     verify_files(case)?;
     read_check(case, work, SumOrder::Scalar)?;
+    build_check(case)?;
     replay_check(case)
 }
 
@@ -526,11 +642,13 @@ fn conformance_cases_pass_or_are_listed() {
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-results.tsv"));
     fs::write(&out, &results).expect("write the results");
+    let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
     println!(
-        "conformance: {} cases, {pass} pass, {xfail} expected to fail; results in {}",
+        "conformance: {} cases, {pass} pass, {xfail} expected to fail, {built} rebuilt by the tier from their operations (same answers, same segment files); results in {}",
         dirs.len(),
         out.display()
     );
+    assert!(built >= 15, "only {built} cases were rebuilt");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -539,12 +657,43 @@ fn conformance_cases_pass_or_are_listed() {
 #[test]
 fn the_flat_tail_scan_equals_java_before_the_checkpoint() {
     let case = read_case(&conformance_dir().join("cases/replay-flat-tail"));
-    let tier = TieredIndex::create_with(case.dim, case.metric, tier_config(), SumOrder::Scalar)
-        .expect("create");
+    let tier =
+        TieredIndex::create_with(case.dim, case.metric, tier_config(&case), SumOrder::Scalar)
+            .expect("create");
     for op in case.ops.iter().filter(|op| *op != "checkpoint") {
         run_op(&tier, op, case.dim).expect("a write");
     }
     assert_eq!(tier.len(), case.rows);
     assert!(!case.exact.is_empty());
     check_exact(&tier, &case).expect("the answers of Java");
+}
+
+/// The graph build gives the graph of Java where Java is deterministic (one build thread, which is every build below 256 rows): the tier
+/// that replays `replay-seal` makes two segments, and their files are the files of Java, byte for byte.
+#[test]
+fn the_segments_of_a_replayed_seal_are_the_files_of_java() {
+    let case = read_case(&conformance_dir().join("cases/replay-seal"));
+    let tier = replayed(&case).expect("the replay");
+    let view = tier.view().expect("a view");
+    let segments = view.segments();
+    assert_eq!(Some(segments.len()), case.segments);
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-seal");
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).unwrap();
+    for (i, seg) in segments.iter().enumerate() {
+        let name = format!("seg-{:06}.tvs", i + 1);
+        let file = work.join(&name);
+        seg.write(&file).expect("write the segment");
+        let (got, want) = (
+            fs::read(&file).unwrap(),
+            fs::read(case.dir.join("index").join(&name)).unwrap(),
+        );
+        let first = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert!(
+            got == want,
+            "{name} differs from the file of Java: {} and {} bytes, the first difference at {first:?}",
+            got.len(),
+            want.len()
+        );
+    }
 }

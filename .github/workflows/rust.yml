@@ -90,7 +90,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads
         env:
@@ -108,6 +108,34 @@ jobs:
               cd rust
               if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
               TIERVEC_INTEROP_DIR="$files" cargo test --release --locked --test interop -- --ignored --nocapture
+            )
+          }
+          run default yes
+          run scalar no -Dai.humem.tiervec.scalar=true
+          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
+      # Phase 3 of docs/RUST-PARITY.md: Rust builds and seals tiers and writes the segment files (36 of them, 700 rows each over three metrics, with
+      # and without SQ8 codes); Java opens each with SealedGraph.load (every section CRC is checked) and searches; Rust reads the answers of Java and
+      # compares the ids and the score bits with its own search of the same file, in the summation order of that JVM.
+      - name: Rust writes, Java reads
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          run() {
+            mode="$1"
+            default="$2"
+            shift 2
+            files="$PWD/target/rust-seal/$mode"
+            echo "== JVM: $mode"
+            (
+              cd rust
+              TIERVEC_SEAL_DIR="$files" cargo test --release --locked --test seal_interop -- --ignored write_segments
+            )
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustSealInterop "$files"
+            (
+              cd rust
+              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
+              TIERVEC_SEAL_DIR="$files" cargo test --release --locked --test seal_interop -- --ignored --nocapture java_returns_what_rust_returns
             )
           }
           run default yes

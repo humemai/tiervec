@@ -55,6 +55,18 @@ impl SealedPart {
         }
     }
 
+    /// a segment that a seal made: no row is hidden
+    pub(crate) fn fresh(segment: Segment) -> SealedPart {
+        let n = segment.info().n;
+        SealedPart {
+            segment,
+            marks: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            dead: AtomicUsize::new(0),
+            first_hidden: AtomicU64::new(u64::MAX),
+            last_hidden: AtomicU64::new(0),
+        }
+    }
+
     fn n(&self) -> usize {
         self.marks.len()
     }
@@ -107,6 +119,8 @@ pub struct View {
     /// oldest first
     pub(crate) segs: Arc<Vec<Arc<SealedPart>>>,
     pub(crate) tail: TailRef,
+    /// the tail that a seal is building a segment from, or empty
+    pub(crate) frozen: TailRef,
     /// the live ids at this version
     pub(crate) live: usize,
     pub(crate) dim: usize,
@@ -148,9 +162,14 @@ impl View {
         self.segs.len()
     }
 
+    /// the sealed segments, oldest first (`Segment::write` writes one as a file)
+    pub fn segments(&self) -> Vec<&Segment> {
+        self.segs.iter().map(|p| &p.segment).collect()
+    }
+
     /// the live rows of the tail at this version
     pub fn tail_rows(&self) -> usize {
-        self.tail.rows()
+        self.tail.rows() + self.frozen.rows()
     }
 
     /// The hits of the tail and of all segments, merged: at most `k`, best first, one hit per id, as of the version of this view.
@@ -166,7 +185,7 @@ impl View {
             return Ok(Vec::new());
         }
         let mut lists: Vec<Vec<Hit>> = Vec::with_capacity(1 + self.segs.len());
-        if self.tail.rows() > 0 {
+        if self.tail.rows() + self.frozen.rows() > 0 {
             let q = stored_form(&self.kernel, self.metric, query);
             let scan = Scan {
                 dim: self.dim,
@@ -175,9 +194,13 @@ impl View {
                 filter: params.filter,
                 at: self.at,
             };
-            let hits = self.tail.search(&scan, &q, k);
-            if !hits.is_empty() {
-                lists.push(hits);
+            // the active tail, then the frozen one: the rows that a seal holds are older than those of the active tail, and a row that was
+            // replaced in either is retired in it at the version of the write
+            for tail in [&self.tail, &self.frozen] {
+                let hits = tail.search(&scan, &q, k);
+                if !hits.is_empty() {
+                    lists.push(hits);
+                }
             }
         }
         let ef = params.ef.max(k);

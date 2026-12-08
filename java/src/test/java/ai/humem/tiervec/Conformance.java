@@ -159,6 +159,11 @@ final class Conformance {
         // the flat index keeps no files; the case is its answers
         c.add(new Case("flat-fp32", "flat-index").flat(Quant.NONE).metric(Metric.COSINE).replay(Replay.EXACT).ops("add 0 200 1 64", "delete 5 20 3"));
         c.add(new Case("flat-binary", "binary-codes").flat(Quant.BINARY).metric(Metric.COSINE).replay(Replay.EXACT).ops("add 0 200 1 65", "delete 5 20 3"));
+        // the seal as a tier does it (phase 3 of the Rust port): Rust replays the list, builds the same graphs and writes the same files
+        c.add(new Case("build-layers-cosine-sq8", "graph-build").dim(24).metric(Metric.COSINE).sq8().ops("add 0 600 1 70", "seal", "delete 10 50 7", "checkpoint"));
+        c.add(new Case("seal-two-segments-l2", "segment-write").dim(9).ops("add 0 150 1 71", "seal", "add 150 150 1 72", "seal", "checkpoint"));
+        c.add(new Case("seal-between-writes-dot", "seal-now").metric(Metric.DOT)
+                .ops("add 0 120 1 73", "seal", "add 100 60 1 74", "delete 3 20 5", "seal", "apply 300 20 1 75 | 0 10 3", "seal", "checkpoint"));
         long q = 9000;
         for (Case k : c) k.qseed = q++;
         return c;

@@ -128,26 +128,26 @@ impl<'a> SearchParams<'a> {
 
 /// A binary min-heap on a float key with a row as payload. For a max-heap the key is negated. The order of equal keys is that of Java.
 #[derive(Default)]
-struct Heap {
+pub(crate) struct Heap {
     keys: Vec<f32>,
     rows: Vec<u32>,
 }
 
 impl Heap {
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.keys.clear();
         self.rows.clear();
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
 
-    fn top(&self) -> Option<(f32, u32)> {
+    pub(crate) fn top(&self) -> Option<(f32, u32)> {
         Some((*self.keys.first()?, self.rows[0]))
     }
 
-    fn push(&mut self, key: f32, row: u32) {
+    pub(crate) fn push(&mut self, key: f32, row: u32) {
         let mut i = self.keys.len();
         self.keys.push(key);
         self.rows.push(row);
@@ -164,7 +164,7 @@ impl Heap {
         self.rows[i] = row;
     }
 
-    fn pop(&mut self) {
+    pub(crate) fn pop(&mut self) {
         let (Some(key), Some(row)) = (self.keys.pop(), self.rows.pop()) else {
             return;
         };

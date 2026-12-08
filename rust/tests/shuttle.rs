@@ -1,6 +1,7 @@
 //! Shuttle on whole schedules (docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): several writers, readers and a reconfigurer on one
-//! `TieredIndex` that was opened with a sealed segment, under thousands of random schedules. Seal, merge and checkpoint join as tasks in the
-//! phases that build them.
+//! `TieredIndex` that was opened with a sealed segment, under thousands of random schedules. A sealer is one of the tasks (phase 3): it freezes
+//! the tail while the writers go on, builds a graph, and swaps the segment in, twice. Merge and checkpoint join as tasks in the phases that build
+//! them.
 //!
 //! ```text
 //! RUSTFLAGS="--cfg shuttle" cargo test --release --test shuttle
@@ -111,6 +112,14 @@ fn schedule() {
             assert!(!t.delete(6).unwrap());
         }));
     }
+    // a sealer: the tail that the writers fill becomes segments, while they and the readers go on
+    {
+        let t = Arc::clone(&t);
+        tasks.push(thread::spawn(move || {
+            t.seal_now().unwrap();
+            t.seal_now().unwrap();
+        }));
+    }
     // a reconfigurer
     {
         let t = Arc::clone(&t);
@@ -161,6 +170,10 @@ fn schedule() {
     assert!(!end.contains(&6) && !end.contains(&7));
     assert!(end.contains(&5), "row 5 was replaced, not deleted");
     assert_eq!(end.len(), t.len());
+    // a seal moves rows and changes no answer: what is left of the tail seals now, and the listing is the same
+    t.seal_now().unwrap();
+    assert_eq!(t.view().unwrap().tail_rows(), 0);
+    assert_eq!(listing(&t.view().unwrap()), end);
     assert_eq!(t.config().graph.ef_search, 40);
     t.close();
     assert!(t.add(1, &conformance_vec(1, 1)).is_err());

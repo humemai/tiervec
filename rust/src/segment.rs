@@ -4,7 +4,7 @@
 //! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::crc32c::{Crc32c, crc32c};
@@ -12,30 +12,30 @@ use crate::error::Error;
 use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
 
-const MAGIC: &[u8; 8] = b"TVSEG001";
-const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
-const MAJOR: u16 = 1;
-const HEADER_BLOCK: u64 = 4096;
-const HEADER_LEN: u32 = 52;
-const LOCATOR_LEN: u64 = 32;
-const ENDIAN_PROBE: u32 = 0x0102_0304;
-const META_LEN: u64 = 64;
-const ENTRY_LEN: u64 = 40;
+pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
+pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
+pub(crate) const MAJOR: u16 = 1;
+pub(crate) const HEADER_BLOCK: u64 = 4096;
+pub(crate) const HEADER_LEN: u32 = 52;
+pub(crate) const LOCATOR_LEN: u64 = 32;
+pub(crate) const ENDIAN_PROBE: u32 = 0x0102_0304;
+pub(crate) const META_LEN: u64 = 64;
+pub(crate) const ENTRY_LEN: u64 = 40;
 const MAX_FOOTER: u64 = 1 << 20;
 const MAX_ELEMENTS: u64 = i32::MAX as u64 - 8;
 
-const IDS: u16 = 1;
-const VERS: u16 = 2;
-const BYID: u16 = 3;
-const VEC: u16 = 4;
-const LEVEL: u16 = 5;
-const L0_OFF: u16 = 6;
-const L0_EDGES: u16 = 7;
-const UP_IDX: u16 = 8;
-const UP_OFF: u16 = 9;
-const UP_EDGES: u16 = 10;
-const SQ8_CODES: u16 = 11;
-const SQ8_PARAMS: u16 = 12;
+pub(crate) const IDS: u16 = 1;
+pub(crate) const VERS: u16 = 2;
+pub(crate) const BYID: u16 = 3;
+pub(crate) const VEC: u16 = 4;
+pub(crate) const LEVEL: u16 = 5;
+pub(crate) const L0_OFF: u16 = 6;
+pub(crate) const L0_EDGES: u16 = 7;
+pub(crate) const UP_IDX: u16 = 8;
+pub(crate) const UP_OFF: u16 = 9;
+pub(crate) const UP_EDGES: u16 = 10;
+pub(crate) const SQ8_CODES: u16 = 11;
+pub(crate) const SQ8_PARAMS: u16 = 12;
 const REQUIRED: [u16; 9] = [
     IDS, BYID, VEC, LEVEL, L0_OFF, L0_EDGES, UP_IDX, UP_OFF, UP_EDGES,
 ];
@@ -156,15 +156,20 @@ pub(crate) fn le_u64(b: &[u8], at: usize) -> u64 {
     u64::from(le_u32(b, at)) | u64::from(le_u32(b, at + 4)) << 32
 }
 
-fn read_at(file: &mut File, path: &Path, at: u64, len: usize) -> Result<Vec<u8>, Error> {
+fn read_at<R: Read + Seek>(
+    file: &mut R,
+    path: &Path,
+    at: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
     let mut buf = vec![0; len];
     file.seek(SeekFrom::Start(at)).map_err(Error::io(path))?;
     file.read_exact(&mut buf).map_err(Error::io(path))?;
     Ok(buf)
 }
 
-fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
-    let size = file.metadata().map_err(Error::io(path))?.len();
+fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Error> {
+    let size = file.seek(SeekFrom::End(0)).map_err(Error::io(path))?;
     let short = || {
         Error::corrupt(
             "HEADER",
@@ -394,8 +399,8 @@ fn inspect(file: &mut File, path: &Path) -> Result<SegmentInfo, Error> {
 }
 
 /// Reads a section into a typed array, a chunk at a time, and compares its CRC32C.
-fn read_array<T, const W: usize>(
-    file: &mut File,
+fn read_array<R: Read + Seek, T, const W: usize>(
+    file: &mut R,
     path: &Path,
     s: &Section,
     from: fn([u8; W]) -> T,
@@ -437,6 +442,8 @@ pub struct Segment {
     /// the rows in increasing id order
     pub(crate) by_id: Vec<u32>,
     pub(crate) vectors: Vec<f32>,
+    /// the top layer of each row
+    pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
     pub(crate) edges0: Vec<u32>,
     pub(crate) up_idx: Vec<i32>,
@@ -466,7 +473,24 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        let info = inspect(&mut file, path)?;
+        Segment::read_from(&mut file, path, order)
+    }
+
+    /// Reads a segment from the bytes of a file, as `load_with` reads a file (`path` names it in an error).
+    pub(crate) fn from_image(
+        image: Vec<u8>,
+        path: &Path,
+        order: SumOrder,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(&mut Cursor::new(image), path, order)
+    }
+
+    fn read_from<R: Read + Seek>(
+        file: &mut R,
+        path: &Path,
+        order: SumOrder,
+    ) -> Result<Segment, Error> {
+        let info = inspect(file, path)?;
         let (n, dim) = (info.n, info.dim);
         let table = info.sections.clone();
         let section = |id: u16| table.iter().find(|s| s.id == id);
@@ -475,14 +499,14 @@ impl Segment {
             section(id)
                 .ok_or_else(|| Error::corrupt(&section_name(id), "required section is missing"))
         };
-        let f = &mut file;
+        let f = file;
         let ids = read_array(f, path, need(IDS)?, i64::from_le_bytes)?;
         let versions = section(VERS)
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
         let vectors = read_array(f, path, need(VEC)?, f32::from_le_bytes)?;
-        read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?; // checked; a search does not read the levels
+        let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
         let off0 = read_array(f, path, need(L0_OFF)?, u32::from_le_bytes)?;
         let edges0 = read_array(f, path, need(L0_EDGES)?, u32::from_le_bytes)?;
         let up_idx = read_array(f, path, need(UP_IDX)?, i32::from_le_bytes)?;
@@ -535,6 +559,7 @@ impl Segment {
             versions,
             by_id,
             vectors,
+            level,
             off0,
             edges0,
             up_idx,

@@ -1,0 +1,674 @@
+//! The graph build: rows go in one after another and come out as the arrays of a segment (`docs/GRAPH-BUILD.md`).
+//!
+//! This is the sequential build of the Java `GraphIndex` as the specification states it: the level of a row from the seed and the number of the
+//! row, the beam search of the insert, the neighbor selection with the alpha prune, the reverse links with their prune, the repair of a row
+//! that no list leads to. Every choice that the specification leaves to the order of events is made as Java makes it, down to the order of
+//! equal keys in the heap, so that one thread gives the graph that Java gives with `buildThreads` 1, bit for bit. (Java uses more threads for
+//! a build above 256 rows; then its graph depends on thread scheduling and no build can reproduce it, only its recall: `docs/CONFORMANCE.md`.)
+
+use crate::config::GraphParams;
+use crate::error::Error;
+use crate::graph::Heap;
+use crate::kernel::Kernel;
+use crate::segment::{Metric, Sq8};
+
+/// the highest layer of a row
+const MAX_LEVEL: usize = 15;
+
+/// What a build returns: the arrays of a segment, rows in the order in which they were added.
+pub(crate) struct Built {
+    pub(crate) ids: Vec<i64>,
+    pub(crate) vectors: Vec<f32>,
+    pub(crate) level: Vec<u8>,
+    pub(crate) off0: Vec<u32>,
+    pub(crate) edges0: Vec<u32>,
+    pub(crate) up_idx: Vec<i32>,
+    pub(crate) up_off: Vec<u32>,
+    pub(crate) up_edges: Vec<u32>,
+    pub(crate) sq8: Option<Sq8>,
+    pub(crate) entry_row: usize,
+    pub(crate) max_level: usize,
+}
+
+/// the working memory of one thread
+struct Work {
+    stamp: Vec<u32>,
+    generation: u32,
+    cand: Heap,
+    res: Heap,
+    out_n: Vec<u32>,
+    out_d: Vec<f32>,
+    cn: Vec<u32>,
+    cd: Vec<f32>,
+    sel: Vec<u32>,
+    taken: Vec<bool>,
+    later: Vec<bool>,
+}
+
+impl Work {
+    fn new() -> Work {
+        Work {
+            stamp: Vec::new(),
+            generation: 0,
+            cand: Heap::default(),
+            res: Heap::default(),
+            out_n: Vec::new(),
+            out_d: Vec::new(),
+            cn: Vec::new(),
+            cd: Vec::new(),
+            sel: Vec::new(),
+            taken: Vec::new(),
+            later: Vec::new(),
+        }
+    }
+
+    fn new_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.iter_mut().for_each(|s| *s = 0);
+            self.generation = 1;
+        }
+    }
+
+    /// true the first time a row is seen in this generation
+    fn visit(&mut self, row: u32) -> bool {
+        let at = row as usize;
+        if at >= self.stamp.len() {
+            self.stamp.resize((at + 1).max(self.stamp.len() * 2), 0);
+        }
+        if self.stamp[at] == self.generation {
+            return false;
+        }
+        self.stamp[at] = self.generation;
+        true
+    }
+}
+
+/// A graph under construction. One thread; rows are numbered in the order of `add`.
+pub(crate) struct GraphBuilder {
+    dim: usize,
+    metric: Metric,
+    kernel: Kernel,
+    p: GraphParams,
+    m: usize,
+    max_deg0: usize,
+    /// `1 / ln(max(2, M))`
+    ml: f64,
+    /// alpha, squared for L2 whose distances are squared
+    alpha: f32,
+    ids: Vec<i64>,
+    vectors: Vec<f32>,
+    codes: Vec<i8>,
+    qbase: Vec<f32>,
+    qdelta: Vec<f32>,
+    qnorm: Vec<f32>,
+    /// per row, per layer, the neighbors in the order in which they were chosen
+    links: Vec<Vec<Vec<u32>>>,
+    /// how many layer 0 lists hold a row
+    indeg: Vec<i32>,
+    entry: Option<(u32, usize)>,
+    /// the number of rows added, the counter of the level hash
+    seq: u64,
+    work: Work,
+}
+
+fn contains(a: &[u32], v: u32) -> bool {
+    a.contains(&v)
+}
+
+/// `Math.round(float)` of Java: the nearest integer, halves up
+fn round_half_up(x: f32) -> i32 {
+    let f = x.floor();
+    (if x - f >= 0.5 { f + 1.0 } else { f }) as i32
+}
+
+/// The vector of a row in the form that the graph holds: normalized for cosine (`GraphIndex.writeNode`, which normalizes again a vector that
+/// the tail normalized already).
+pub(crate) fn graph_form(metric: Metric, v: &[f32]) -> Vec<f32> {
+    let mut out = v.to_vec();
+    if metric == Metric::Cosine {
+        let mut n = 0.0f64;
+        for &x in v {
+            n += f64::from(x) * f64::from(x);
+        }
+        if n > 0.0 {
+            let inv = (1.0 / n.sqrt()) as f32;
+            out.iter_mut().for_each(|x| *x *= inv);
+        }
+    }
+    out
+}
+
+/// The SQ8 codes of a vector and the three numbers of its row (`GraphIndex.quantize`).
+pub(crate) fn quantize(v: &[f32], codes: &mut [i8]) -> (f32, f32, f32) {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &x in v {
+        if x < lo {
+            lo = x;
+        }
+        if x > hi {
+            hi = x;
+        }
+    }
+    let mut delta = (hi - lo) / 255.0;
+    if delta.is_nan() || delta <= 0.0 {
+        delta = 1.0;
+    }
+    let base = lo + 128.0 * delta;
+    let mut nn = 0.0f64;
+    for (i, &x) in v.iter().enumerate() {
+        let code = round_half_up((x - lo) / delta).clamp(0, 255);
+        codes[i] = (code - 128) as i8;
+        let xr = base + delta * ((code - 128) as f32);
+        nn += f64::from(xr) * f64::from(xr);
+    }
+    (base, delta, nn as f32)
+}
+
+impl GraphBuilder {
+    pub(crate) fn new(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+    ) -> Result<GraphBuilder, Error> {
+        if p.outside_draws > 0 {
+            return Err(Error::Unsupported(
+                "graph.outsideDraws above 0 is not built yet (docs/RUST-PARITY.md, row `graph-build`)".into(),
+            ));
+        }
+        if p.m < 1 {
+            return Err(Error::Argument("graph.M must be at least 1".into()));
+        }
+        let m = p.m as usize;
+        Ok(GraphBuilder {
+            dim,
+            metric,
+            kernel,
+            p: *p,
+            m,
+            max_deg0: 2 * m,
+            ml: 1.0 / f64::from(p.m.max(2)).ln(),
+            alpha: if metric == Metric::L2 {
+                p.alpha * p.alpha
+            } else {
+                p.alpha
+            },
+            ids: Vec::new(),
+            vectors: Vec::new(),
+            codes: Vec::new(),
+            qbase: Vec::new(),
+            qdelta: Vec::new(),
+            qnorm: Vec::new(),
+            links: Vec::new(),
+            indeg: Vec::new(),
+            entry: None,
+            seq: 0,
+            work: Work::new(),
+        })
+    }
+
+    fn vec(&self, row: u32) -> &[f32] {
+        let at = row as usize * self.dim;
+        &self.vectors[at..at + self.dim]
+    }
+
+    fn dist(&self, a: &[f32], b: &[f32]) -> f32 {
+        match self.metric {
+            Metric::L2 => (self.kernel.l2)(a, b),
+            Metric::Cosine => 1.0 - (self.kernel.dot)(a, b),
+            Metric::Dot => -(self.kernel.dot)(a, b),
+        }
+    }
+
+    fn dist_nodes(&self, a: u32, b: u32) -> f32 {
+        self.dist(self.vec(a), self.vec(b))
+    }
+
+    fn list(&self, row: u32, layer: usize) -> &[u32] {
+        self.links[row as usize]
+            .get(layer)
+            .map_or(&[][..], Vec::as_slice)
+    }
+
+    /// the layer of the next row: a hash of the seed and the number of the row, then the usual exponential draw
+    fn level_for(&mut self) -> usize {
+        let mut z = (self.p.seed as u64).wrapping_add(self.seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        self.seq += 1;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let u = (((z >> 11) + 1) as f64) * (1.0 / 9_007_199_254_740_992.0); // (0, 1]
+        ((-u.ln() * self.ml) as usize).min(MAX_LEVEL)
+    }
+
+    /// Adds a row (`GraphIndex.add`). The vector has the dimension of the graph; an id that is in the graph already is refused (a seal and a merge
+    /// build from rows that hold each id once).
+    pub(crate) fn add(&mut self, id: i64, v: &[f32]) -> Result<(), Error> {
+        if v.len() != self.dim {
+            return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
+        }
+        let stored = graph_form(self.metric, v);
+        self.push_row(id, stored);
+        Ok(())
+    }
+
+    /// a row whose vector is in the form of the graph already
+    pub(crate) fn push_row(&mut self, id: i64, stored: Vec<f32>) {
+        let o = self.ids.len() as u32;
+        self.ids.push(id);
+        self.vectors.extend_from_slice(&stored);
+        if self.p.sq8 {
+            let at = self.codes.len();
+            self.codes.resize(at + self.dim, 0);
+            let (b, d, n) = quantize(&stored, &mut self.codes[at..]);
+            self.qbase.push(b);
+            self.qdelta.push(d);
+            self.qnorm.push(n);
+        }
+        let level = self.level_for();
+        self.links.push(vec![Vec::new(); level + 1]);
+        self.indeg.push(0);
+        self.insert(o, level);
+    }
+
+    /// `GraphIndex.insert`, one thread: nothing is deleted, so every row is live and the entry point never changes under the insert
+    fn insert(&mut self, o: u32, level: usize) {
+        let Some((entry, entry_level)) = self.entry else {
+            self.entry = Some((o, level));
+            return;
+        };
+        let q = self.vec(o).to_vec();
+        let mut work = std::mem::replace(&mut self.work, Work::new());
+        let mut cur = entry;
+        let cur_d = self.dist(&q, self.vec(cur));
+        for l in (level + 1..=entry_level).rev() {
+            cur = self.greedy(&q, cur, cur_d, l);
+        }
+        let top = level.min(entry_level);
+        let mut fwd: Vec<Vec<u32>> = vec![Vec::new(); level + 1];
+        let mut first_cand0: Vec<u32> = Vec::new();
+        for l in (0..=top).rev() {
+            let d0 = self.dist(&q, self.vec(cur));
+            self.beam(&mut work, &q, cur, d0, self.p.ef_construction as usize, l);
+            work.cn.clear();
+            work.cd.clear();
+            for i in 0..work.out_n.len() {
+                if work.out_n[i] != o {
+                    work.cn.push(work.out_n[i]);
+                    work.cd.push(work.out_d[i]);
+                }
+            }
+            let n = work.cn.len();
+            if n > 0 {
+                cur = work.cn[0];
+            }
+            let k = self.select(&mut work, n, self.m, false);
+            fwd[l] = work.sel[..k].to_vec();
+            if l == 0 {
+                first_cand0 = work.cn[..n.min(8)].to_vec();
+            }
+        }
+        // the walk of a row that is not the first reaches the entry point at least, so there is a candidate (the case of Java where the walk
+        // reaches no live node needs a deleted entry point)
+        debug_assert!(!first_cand0.is_empty());
+        for (l, list) in fwd.iter().enumerate() {
+            self.set_list(o, l, list.clone());
+        }
+        for (l, list) in fwd.iter().enumerate() {
+            for &x in list {
+                self.add_reverse(&mut work, x, l, o);
+            }
+        }
+        if self.indeg[o as usize] <= 0
+            && let Some(&x) = first_cand0.iter().find(|&&x| x != o)
+        {
+            self.force_into(x, o);
+        }
+        if level > entry_level {
+            self.entry = Some((o, level));
+        }
+        self.work = work;
+    }
+
+    /// replaces a list; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
+    fn set_list(&mut self, row: u32, layer: usize, new: Vec<u32>) {
+        if layer == 0 {
+            let old = std::mem::take(&mut self.links[row as usize][0]);
+            for &v in &old {
+                if !contains(&new, v) {
+                    self.indeg[v as usize] -= 1;
+                }
+            }
+            for &v in &new {
+                if !contains(&old, v) {
+                    self.indeg[v as usize] += 1;
+                }
+            }
+        }
+        self.links[row as usize][layer] = new;
+    }
+
+    fn greedy(&self, q: &[f32], mut cur: u32, mut cur_d: f32, layer: usize) -> u32 {
+        let mut moved = true;
+        while moved {
+            moved = false;
+            // the list of the row where the pass began: a move inside the pass does not change what the pass walks over
+            let list = self.list(cur, layer);
+            let mut next = cur;
+            for &x in list {
+                let d = self.dist(q, self.vec(x));
+                if d < cur_d {
+                    cur_d = d;
+                    next = x;
+                    moved = true;
+                }
+            }
+            cur = next;
+        }
+        cur
+    }
+
+    /// the beam search of one layer; the best `ef` rows, ascending, in `work.out_n` and `work.out_d`
+    fn beam(&self, work: &mut Work, q: &[f32], entry: u32, entry_d: f32, ef: usize, layer: usize) {
+        work.new_generation();
+        work.cand.clear();
+        work.res.clear();
+        work.visit(entry);
+        work.cand.push(entry_d, entry);
+        work.res.push(-entry_d, entry);
+        while let Some((cdist, cn)) = work.cand.top() {
+            work.cand.pop();
+            if work.res.len() >= ef && cdist > -work.res.top().map_or(0.0, |t| t.0) {
+                break;
+            }
+            for &x in self.list(cn, layer) {
+                if !work.visit(x) {
+                    continue;
+                }
+                let d = self.dist(q, self.vec(x));
+                let worst = work.res.top().map_or(0.0, |t| -t.0);
+                if work.res.len() < ef || d < worst {
+                    work.cand.push(d, x);
+                    work.res.push(-d, x);
+                    if work.res.len() > ef {
+                        work.res.pop();
+                    }
+                }
+            }
+        }
+        let n = work.res.len();
+        work.out_n.clear();
+        work.out_n.resize(n, 0);
+        work.out_d.clear();
+        work.out_d.resize(n, 0.0);
+        for i in (0..n).rev() {
+            let (key, row) = work.res.top().expect("the heap holds n entries");
+            work.out_d[i] = -key;
+            work.out_n[i] = row;
+            work.res.pop();
+        }
+    }
+
+    /// The neighbor heuristic with the alpha prune over the first `n` candidates of `work.cn` (ascending by distance `work.cd`); the chosen rows
+    /// go to `work.sel`. Returns how many. With alpha above 1 two passes, as `occlude_list` of DiskANN: the first keeps what alpha 1 keeps, the
+    /// second fills what is left with candidates that pass at alpha. `fill` tops up with the nearest that were not chosen.
+    fn select(&self, work: &mut Work, n: usize, max_m: usize, fill: bool) -> usize {
+        let two = self.alpha > 1.0;
+        work.sel.clear();
+        work.taken.clear();
+        work.taken.resize(n, false);
+        work.later.clear();
+        work.later.resize(n, false);
+        let mut m = 0usize;
+        let mut i = 0;
+        while i < n && m < max_m {
+            let c = work.cn[i];
+            let mut ok = true;
+            let mut later = two;
+            for j in 0..m {
+                let d = self.dist_nodes(c, work.sel[j]);
+                if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
+                    ok = false;
+                    later = false;
+                    break;
+                }
+                if two && d <= work.cd[i] {
+                    ok = false;
+                }
+            }
+            if ok {
+                work.sel.push(c);
+                m += 1;
+                work.taken[i] = true;
+            } else {
+                work.later[i] = later;
+            }
+            i += 1;
+        }
+        let first = m;
+        let mut i = 0;
+        while i < n && m < max_m {
+            if work.later[i] {
+                let c = work.cn[i];
+                let mut ok = true;
+                for j in first..m {
+                    let d = self.dist_nodes(c, work.sel[j]);
+                    if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    work.sel.push(c);
+                    m += 1;
+                    work.taken[i] = true;
+                }
+            }
+            i += 1;
+        }
+        if fill {
+            let mut i = 0;
+            while i < n && m < max_m {
+                if !work.taken[i] {
+                    work.sel.push(work.cn[i]);
+                    m += 1;
+                }
+                i += 1;
+            }
+        }
+        m
+    }
+
+    /// the link from `x` to the new row `o` at one layer, with the prune of a full list (`GraphIndex.addReverse`)
+    fn add_reverse(&mut self, work: &mut Work, x: u32, layer: usize, o: u32) {
+        let max_deg = if layer == 0 { self.max_deg0 } else { self.m };
+        if layer >= self.links[x as usize].len() {
+            return;
+        }
+        let cur = self.links[x as usize][layer].clone();
+        if contains(&cur, o) {
+            return;
+        }
+        if cur.len() < max_deg {
+            let mut nu = cur;
+            nu.push(o);
+            self.set_list(x, layer, nu);
+            return;
+        }
+        work.cn.clear();
+        work.cd.clear();
+        for i in 0..=cur.len() {
+            let v = if i < cur.len() { cur[i] } else { o };
+            let d = self.dist_nodes(x, v);
+            // insertion sort, ascending, a new entry after the equal ones
+            let mut j = work.cn.len();
+            work.cn.push(v);
+            work.cd.push(d);
+            while j > 0 && work.cd[j - 1] > d {
+                work.cd[j] = work.cd[j - 1];
+                work.cn[j] = work.cn[j - 1];
+                j -= 1;
+            }
+            work.cd[j] = d;
+            work.cn[j] = v;
+        }
+        let n = work.cn.len();
+        let m = self.select(work, n, max_deg, true);
+        if layer == 0 {
+            self.protect(work, &cur, m);
+        }
+        let nu = work.sel[..m].to_vec();
+        self.set_list(x, layer, nu);
+    }
+
+    /// keeps an old neighbor that has no other in-edge, by swapping it for a selected neighbor with in-degree above 1
+    fn protect(&self, work: &mut Work, old: &[u32], m: usize) {
+        for &d in old {
+            if work.sel[..m].contains(&d) || self.indeg[d as usize] > 1 {
+                continue;
+            }
+            for j in (0..m).rev() {
+                if self.indeg[work.sel[j] as usize] > 1 {
+                    work.sel[j] = d;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// makes `o` reachable through the layer 0 list of `x`: replaces an entry whose target has other in-edges, else exceeds the cap by one
+    fn force_into(&mut self, x: u32, o: u32) {
+        let cur = self.links[x as usize][0].clone();
+        if contains(&cur, o) {
+            return;
+        }
+        let nu = if cur.len() < self.max_deg0 {
+            let mut nu = cur;
+            nu.push(o);
+            nu
+        } else {
+            match (0..cur.len())
+                .rev()
+                .find(|&j| self.indeg[cur[j] as usize] > 1)
+            {
+                Some(r) => {
+                    let mut nu = cur;
+                    nu[r] = o;
+                    nu
+                }
+                None => {
+                    let mut nu = cur;
+                    nu.push(o);
+                    nu
+                }
+            }
+        };
+        self.set_list(x, 0, nu);
+    }
+
+    /// `GraphIndex.repairOrphans`: a row that no layer 0 list leads to, from the entry point, is linked from the nearest rows that are reached
+    fn repair_orphans(&mut self) {
+        let Some((entry, entry_level)) = self.entry else {
+            return;
+        };
+        let hi = self.ids.len();
+        let mut seen = vec![false; hi];
+        let mut queue = vec![entry];
+        seen[entry as usize] = true;
+        let mut head = 0;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            for &v in self.list(u, 0) {
+                if !seen[v as usize] {
+                    seen[v as usize] = true;
+                    queue.push(v);
+                }
+            }
+        }
+        let mut work = std::mem::replace(&mut self.work, Work::new());
+        for o in 0..hi as u32 {
+            if seen[o as usize] {
+                continue;
+            }
+            let q = self.vec(o).to_vec();
+            let d0 = self.dist(&q, self.vec(entry));
+            let mut cur = entry;
+            for l in (1..=entry_level).rev() {
+                cur = self.greedy(&q, cur, d0, l);
+            }
+            let d = self.dist(&q, self.vec(cur));
+            self.beam(
+                &mut work,
+                &q,
+                cur,
+                d,
+                (self.p.ef_construction as usize).min(64),
+                0,
+            );
+            let mut linked = 0;
+            let found = work.out_n.clone();
+            for x in found {
+                if linked >= 2 {
+                    break;
+                }
+                if x != o && seen[x as usize] {
+                    self.force_into(x, o);
+                    linked += 1;
+                }
+            }
+        }
+        self.work = work;
+    }
+
+    /// `GraphIndex.seal`: the arrays of a segment
+    pub(crate) fn finish(mut self) -> Built {
+        self.repair_orphans();
+        let n = self.ids.len();
+        let mut level = vec![0u8; n];
+        let mut off0 = vec![0u32; n + 1];
+        let mut edges0: Vec<u32> = Vec::new();
+        let mut up_idx = vec![-1i32; n];
+        let mut up_off: Vec<u32> = Vec::new();
+        let mut up_edges: Vec<u32> = Vec::new();
+        for r in 0..n {
+            let lv = self.links[r].len() - 1;
+            level[r] = lv as u8;
+            off0[r] = edges0.len() as u32;
+            edges0.extend_from_slice(&self.links[r][0]);
+            if lv >= 1 {
+                up_idx[r] = up_off.len() as i32;
+                up_off.push(up_edges.len() as u32);
+                for list in &self.links[r][1..=lv] {
+                    up_edges.extend_from_slice(list);
+                    up_off.push(up_edges.len() as u32);
+                }
+            }
+        }
+        off0[n] = edges0.len() as u32;
+        let (entry_row, max_level) = match self.entry {
+            Some((e, _)) => (e as usize, level[e as usize] as usize),
+            None => (0, 0),
+        };
+        let sq8 = self.p.sq8.then_some(Sq8 {
+            codes: self.codes,
+            base: self.qbase,
+            delta: self.qdelta,
+            norm: self.qnorm,
+        });
+        Built {
+            ids: self.ids,
+            vectors: self.vectors,
+            level,
+            off0,
+            edges0,
+            up_idx,
+            up_off,
+            up_edges,
+            sq8,
+            entry_row,
+            max_level,
+        }
+    }
+}

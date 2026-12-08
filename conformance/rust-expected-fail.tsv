@@ -4,7 +4,6 @@ flat-fp32
 replay-checkpoint-reopen
 replay-flat-tail
 replay-merge
-replay-seal
 tail-deleted
 tail-only
 tail-reopen

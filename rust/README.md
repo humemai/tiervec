@@ -21,6 +21,7 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 | Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan (ranked on the codes, best 100 rescored, when the graph has them), SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
 | Search over several segments: hidden rows, newest segment first, one shared fp32 rescoring list of `ef` rows for segments with SQ8 codes, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
 | The tier in memory: `add`, `delete`, `apply`, the flat tail, versions, the view, search at a version, `close` | `TieredIndex.add`, `delete`, `apply`, `search`, `View`, `FlatIndex.searchAt` | `TieredIndex`, `Batch`, `View` |
+| The seal: `seal_now` freezes the tail, builds the graph of [docs/GRAPH-BUILD.md](../docs/GRAPH-BUILD.md) off the write lock, publishes one segment; the segment file is written by `Segment::write` | `TieredIndex.sealNow`, `GraphIndex`, `SegmentWriter` | `TieredIndex::seal_now`, `Segment::write` |
 | `Config` with its 17 settings, the defaults, the text form, `reconfigure` of the search-time keys | `TieredIndex.Config`, `ConfigMap` | `Config`, `TieredIndex::reconfigure` |
 
 ## The write path
@@ -74,7 +75,7 @@ Under `--cfg loom` and `--cfg shuttle` the cell of the view is a mutex around an
 
 ## What it leaves out (so far)
 
-- **Seal, segment writing, merge, compaction and `checkpoint`** (phases 3 to 5). Until the seal exists the tail only grows: there is no `tailLimit`, no `hardTailFactor` back pressure, no frozen tail, and `tail_quant` must be `None`.
+- **Merge, compaction and `checkpoint`** (phases 4 and 5), and **the seal by itself**. `seal_now` is the only way to seal: there is no `tailLimit`, no worker, no `hardTailFactor` back pressure, and `tail_quant` must be `None`. The graph build uses one thread whatever `build_threads` says, and refuses `outside_draws` above 0. A sealed segment is in memory (`vectorStorage` `MAPPED` is refused); `Segment::write` writes it as a file, and no manifest, tombstone file or tail file is written yet.
 - **The tail in a directory.** A directory whose newest valid generation has a tail is refused. In Java, call `sealNow()` before `checkpoint`, with no write in between.
 - **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` and `TieredIndex::open` do not take `LOCK` (`DirectoryLock` does, see below). Java deletes the files of older generations at `checkpoint` and `open`, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
 - Mapped vectors (everything is read into memory), `SearchContext`, freshness, `Config::fingerprint`, the id epoch and the replay from a record source, the flat and IVF indexes, and a C interface. `SealedIndex::search` does not split the beam between segments; `TieredIndex::search` does, as `splitBeam` says.
@@ -107,9 +108,13 @@ Limits of the claim:
 
 `cargo test` runs the tests that need no Java. Among them, every SIMD kernel is compared with its portable form, bit for bit, and the model test and the conformance cases run the write path.
 
+## Rust writes, Java reads
+
+`tests/seal_interop.rs` builds 36 tiers (three metrics, with and without SQ8 codes, dimensions 3, 37 and 128), seals each twice, and writes the segment files with `Segment::write`. `interop/java/ai/humem/tiervec/RustSealInterop.java` opens each with `SealedGraph.load` and searches; the test reads its answers and compares ids and score bits with its own search of the same file. CI runs it for the default JVM, the scalar twins and 4 lanes (job `rust`, step "Rust writes, Java reads"); the commands are in the header of the test.
+
 ## Conformance set
 
-`tests/conformance.rs` reads the golden directories of [`conformance/`](../conformance/README.md) ([docs/CONFORMANCE.md](../docs/CONFORMANCE.md)), which the Java build wrote and keeps in git, so it needs no Java and runs with `cargo test`. It checks the hash of every file, opens a copy of the directory with `SumOrder::Scalar`, and compares every answer with the ids and score bits of Java. It applies the operations that come after the open (`add`, `delete`, `apply`) to a `TieredIndex`. A case that Rust cannot pass yet is listed in `conformance/rust-expected-fail.tsv`; the test fails when a case that is not listed fails and when a listed case passes. After a change that makes a case pass, remove its name from the list and run `uv run scripts/parity.py --write` to update [docs/RUST-PARITY.md](../docs/RUST-PARITY.md). The test writes its results to `target/tmp/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`).
+`tests/conformance.rs` reads the golden directories of [`conformance/`](../conformance/README.md) ([docs/CONFORMANCE.md](../docs/CONFORMANCE.md)), which the Java build wrote and keeps in git, so it needs no Java and runs with `cargo test`. It checks the hash of every file, opens a copy of the directory with `SumOrder::Scalar`, and compares every answer with the ids and score bits of Java. It applies the operations that come after the open (`add`, `delete`, `apply`) to a `TieredIndex`, and it replays the operation list of every case that has a `seal` on a new tier: the answers and every segment file must be the ones of Java (`build_check`). A case that Rust cannot pass yet is listed in `conformance/rust-expected-fail.tsv`; the test fails when a case that is not listed fails and when a listed case passes. After a change that makes a case pass, remove its name from the list and run `uv run scripts/parity.py --write` to update [docs/RUST-PARITY.md](../docs/RUST-PARITY.md). The test writes its results to `target/tmp/conformance-results.tsv` (or the path in `TIERVEC_CONFORMANCE_RESULTS`).
 
 ```
 cargo test --release --test conformance -- --nocapture

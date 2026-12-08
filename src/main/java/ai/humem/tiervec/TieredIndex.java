@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.lang.ref.WeakReference;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -23,9 +24,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -798,6 +803,7 @@ public final class TieredIndex implements VecIndex {
     private volatile int activity; // 0 idle, 1 sealing, 2 merging
     private volatile Throwable lastError;
     private Path persistedDir;           // the directory of the last checkpoint or open, guarded by mu
+    private Path homeDir;                // the directory of this tier: where flush, clear, drop and verify work; the last checkpoint or open, or the directory of an open that rebuilt; guarded by mu
     private volatile Path spillDir;      // not HEAP: where a build writes its segment files, null while the tier has no writable directory; written under mu
     /** AUTO only: the System.nanoTime() before which a refused or failed change of layout is not tried again, or {@link #NOW} */
     private volatile long relayoutAt = NOW;
@@ -3137,6 +3143,152 @@ public final class TieredIndex implements VecIndex {
         checkpoint(dir, FaultHook.NONE);
     }
 
+    /**
+     * Makes the tier durable in its own directory, the one of its last {@link #checkpoint} or {@link #open} (or the one that an {@code open}
+     * that fell back to a rebuild was given): it is {@code checkpoint(thatDirectory)}, so it writes a generation (the manifest, the segment
+     * files, the tombstone file, the tail file) when anything changed since, flushes what this tier has not flushed, and returns when the
+     * generation is durable. A call that finds nothing to record writes nothing, so a second call in a row is harmless. A tier that has never
+     * had a directory is memory only: the call does nothing. The same rule as for {@code checkpoint} holds: a host calls it only for
+     * transactions that its own log has made durable.
+     *
+     * @throws ClosedException when the tier is closed
+     */
+    public void flush() throws IOException {
+        Path dir;
+        mu.lock();
+        try {
+            checkOpen();
+            dir = homeDir;
+        } finally {
+            mu.unlock();
+        }
+        if (dir != null) checkpoint(dir);
+    }
+
+    /**
+     * Removes all data of the tier and keeps the tier: every vector, segment and tail row is gone from memory (the tier is empty, with the same
+     * configuration and epoch), and every file that the library wrote in its directory (manifests, segment, tombstone and tail files) is deleted. The
+     * directory, its lock file, and files of other names stay, and the tier keeps its claim on the directory, so the next {@link #checkpoint}
+     * or {@link #flush} writes a first generation again. A directory that holds no manifest is what {@code open} reports as
+     * {@link NoSuchFileException}, so a host that restarts after a {@code clear} builds cold. A second call finds nothing to delete.
+     *
+     * @throws ClosedException when the tier is closed
+     */
+    public void clear() throws IOException {
+        work.lock();
+        mu.lock();
+        try {
+            checkOpen();
+            Path dir = homeDir;
+            if (dir != null && Files.isDirectory(dir)) {
+                DirectoryLock claim = DirectoryLock.acquire(dir);
+                boolean kept = false;
+                claim.enter();
+                try {
+                    Manifest.deleteAll(dir); // the files first: a stop after this leaves a cold directory, and not a manifest that names empty state
+                    persistedManifest = null;
+                    persistedBytes = null;
+                    persistedFlushed = false;
+                    kept = keep(claim);
+                } finally {
+                    claim.leave();
+                    if (!kept) claim.close();
+                }
+            }
+            rebuildFrom(List.<IdVector>of()); // the work lock is reentrant: empty tail, no segment, spill files of the old segments discarded
+        } finally {
+            mu.unlock();
+            work.unlock();
+        }
+    }
+
+    /**
+     * Ends the index for good: {@link #close()}, then every file that the library wrote in its directory is deleted, then the lock file, and the
+     * directory when nothing else is in it. Nothing of the tier stays in memory that a later call could read: every call that reads or changes it
+     * throws {@link ClosedException}. Safe to call twice and on a tier that never had a directory. The host calls it when it deletes the index, with
+     * no other process using the directory (the lock file is deleted at the end, and another process that locks the directory in that moment
+     * would lock a file that is gone).
+     */
+    public void drop() throws IOException {
+        Path dir;
+        mu.lock();
+        try {
+            dir = homeDir;
+        } finally {
+            mu.unlock();
+        }
+        close();
+        if (dir == null) return;
+        if (Files.isDirectory(dir)) {
+            DirectoryLock claim = DirectoryLock.acquire(dir);
+            claim.enter();
+            try {
+                Manifest.deleteAll(dir);
+            } finally {
+                claim.leave();
+                claim.close();
+            }
+            Files.deleteIfExists(dir.resolve(DirectoryLock.FILE));
+            try {
+                Files.deleteIfExists(dir);
+            } catch (DirectoryNotEmptyException other) {
+                // the host's own files are there: they stay
+            }
+        }
+        mu.lock();
+        try {
+            homeDir = null;
+        } finally {
+            mu.unlock();
+        }
+    }
+
+    /**
+     * The problems of the files of this tier's directory, as text, an empty list when there are none. It checks what {@link #open} checks, all
+     * of it (the manifest, every section of every segment file against its CRC, the tombstone file, the tail file), and changes nothing. A generation
+     * that is damaged but older than a valid one is a problem too. A damaged, truncated, forged, newer or missing file is a line and never an
+     * exception. A tier with no directory, or one that has written nothing there yet, has no files and no problems. It reads every byte of the files, so
+     * it costs a read of the index, and it takes the lock of the directory, so a {@link #checkpoint} of the same directory waits for it.
+     *
+     * @throws ClosedException when the tier is closed
+     */
+    public List<String> verify() {
+        Path dir;
+        boolean written;
+        mu.lock();
+        try {
+            checkOpen();
+            dir = homeDir;
+            written = persistedManifest != null;
+        } finally {
+            mu.unlock();
+        }
+        if (dir == null) return List.of();
+        try {
+            if (!written && !Manifest.hasManifest(dir)) return List.of();
+        } catch (IOException | RuntimeException e) {
+            return List.of("cannot read " + dir + ": " + e);
+        }
+        return verify(dir);
+    }
+
+    /** {@link #verify()} for a directory without a tier: the problems of the files in {@code dir}, an empty list when {@link #open} would read it */
+    public static List<String> verify(Path dir) {
+        DirectoryLock claim = null;
+        try {
+            claim = DirectoryLock.acquireIfPresent(dir);
+            if (claim != null) claim.enter();
+            return Manifest.verify(dir);
+        } catch (IOException | RuntimeException e) {
+            return List.of("cannot read " + dir + ": " + e);
+        } finally {
+            if (claim != null) {
+                claim.leave();
+                claim.close();
+            }
+        }
+    }
+
     /** {@link #checkpoint(Path)} with a hook between the publish steps, for the crash tests */
     void checkpoint(Path dir, FaultHook hook) throws IOException {
         publishCheckpoint(dir, hook);
@@ -3177,6 +3329,7 @@ public final class TieredIndex implements VecIndex {
                     persistedFlushed = true;
                 }
                 Manifest.gc(dir, cur);
+                homeDir = dir;
                 kept = keep(claim);
                 return;
             }
@@ -3243,6 +3396,7 @@ public final class TieredIndex implements VecIndex {
                 else discardFiles(List.of(s)); // written into a directory that the tier now leaves, or found missing
             }
             if (cfg.vectorStorage() != VectorStorage.HEAP) spillDir = writableOrNull(dir);
+            homeDir = dir;
             persistedDir = dir;
             persistedManifest = done;
             persistedBytes = done.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR); // what the publish wrote
@@ -3499,11 +3653,125 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
+     * Starts {@link #open(Path, int, Metric, Config, RecordSource, HostEnv)} as a task of {@code env.executor()} and returns at once with a
+     * handle, so that the query thread of the host is never the one that builds a cold index. The task reads the directory and reconciles it
+     * with the records, and when it has to build (a cold index) it asks {@code env} for a {@code REBUILD} permit like any other build, so the
+     * host's limit on concurrent builds holds; a refusal ends the task with a {@link BuildRefusedException}. With {@link HostEnv#standalone()}
+     * the task runs on a thread of its own. The directory lock is taken by the task, not by this call.
+     *
+     * @return the handle; {@link Opening#awaitReady} waits for the tier
+     */
+    public static Opening openAsync(Path dir, int dim, Metric metric, Config cfg, RecordSource host, HostEnv env) {
+        Opening o = new Opening(() -> open(dir, dim, metric, cfg, host, env));
+        env.executor().execute(o.task);
+        return o;
+    }
+
+    /**
+     * An index that is being opened by {@link #openAsync}: the host's {@code awaitReady(deadline)} for a cold index. The tier exists only
+     * when it is ready, so a search can never see a half built index.
+     */
+    public static final class Opening {
+        private final FutureTask<TieredIndex> task;
+        private volatile boolean cancelled;
+
+        private Opening(java.util.concurrent.Callable<TieredIndex> open) {
+            this.task = new FutureTask<>(() -> {
+                TieredIndex t = open.call();
+                if (cancelled) {
+                    t.close();
+                    throw new CancellationException("the opening was cancelled");
+                }
+                return t;
+            });
+        }
+
+        /**
+         * Waits until the tier is ready or the deadline passes, on the {@link System#nanoTime()} clock, like {@link TieredIndex#awaitCapacity}.
+         * A deadline in the past asks without waiting.
+         *
+         * @return true when the tier is ready ({@link #index()} returns it), false when the deadline passed first; the build goes on
+         * @throws InterruptedException when the calling thread is interrupted while it waits
+         * @throws RuntimeException the failure of the open, for instance {@link BuildRefusedException}, {@link SegmentFormat.MismatchException}
+         *         (as it is thrown by {@code open}); {@link CancellationException} after {@link #cancel}
+         */
+        public boolean awaitReady(long deadlineNanos) throws InterruptedException {
+            try {
+                task.get(Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+                return true;
+            } catch (TimeoutException late) {
+                return false;
+            } catch (ExecutionException failed) {
+                throw rethrow(failed.getCause());
+            }
+        }
+
+        /** whether the tier is ready, without waiting; false after a failure or a cancel */
+        public boolean isReady() {
+            return task.isDone() && !task.isCancelled() && !failed();
+        }
+
+        private boolean failed() {
+            try {
+                task.get();
+                return false;
+            } catch (ExecutionException | InterruptedException | CancellationException e) {
+                return true;
+            }
+        }
+
+        /**
+         * @return the ready tier; the caller owns it and closes it
+         * @throws IllegalStateException when it is not ready yet
+         */
+        public TieredIndex index() {
+            if (!task.isDone()) throw new IllegalStateException("the index is not ready: call awaitReady first");
+            try {
+                return task.get();
+            } catch (ExecutionException failed) {
+                throw rethrow(failed.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /**
+         * Builds on the calling thread, for a caller that asks for it (a test, a tool, a host with no spare thread): when the executor has not
+         * started the task, it runs here, and else this waits for it. Returns the ready tier.
+         */
+        public TieredIndex buildHere() throws InterruptedException {
+            task.run(); // does nothing when the executor started it
+            try {
+                return task.get();
+            } catch (ExecutionException failed) {
+                throw rethrow(failed.getCause());
+            }
+        }
+
+        /**
+         * Gives up: a task that has not started never runs, and a tier that a running task completes is closed. Does nothing after the tier is
+         * ready (the caller owns it then).
+         */
+        public void cancel() {
+            cancelled = true;
+            task.cancel(false);
+        }
+
+        private static RuntimeException rethrow(Throwable cause) {
+            if (cause instanceof RuntimeException r) throw r;
+            if (cause instanceof Error e) throw e;
+            return new IllegalStateException(cause);
+        }
+    }
+
+    /**
      * A tier that {@code open} rebuilds because it could not read {@code dir} writes its segment files there too, beside what is there,
      * except when the directory holds a newer format, which is left alone. {@code claim} is the open's claim, null when there is no
      * directory.
      */
     private void writeInto(Path dir, DirectoryLock claim, Throwable cause) {
+        homeDir = dir; // the tier is not shared yet
         if (claim != null && cfg.vectorStorage() != VectorStorage.HEAP && !(cause instanceof SegmentFormat.UnsupportedException)) {
             spillDir = writableOrNull(dir);
         }
@@ -3685,6 +3953,7 @@ public final class TieredIndex implements VecIndex {
             t.epoch = m.epoch();
             t.live.set(live);
             t.persistedDir = dir;
+            t.homeDir = dir;
             t.persistedManifest = m;
             t.persistedBytes = Manifest.bytesOf(dir, m);
             if (cfg.vectorStorage() != VectorStorage.HEAP) t.spillDir = writableOrNull(dir);

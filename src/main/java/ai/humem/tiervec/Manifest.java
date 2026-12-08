@@ -399,6 +399,86 @@ public record Manifest(long generation, long epoch, long hwm, long versionCounte
         return deleted;
     }
 
+    /**
+     * Deletes every file of this format in {@code dir}, the manifests first so that a stop in the middle leaves no generation and not a
+     * half one, then the other files. Files of other names, and the lock file, are left alone. Returns how many were deleted. The caller holds
+     * the lock of the directory.
+     */
+    static int deleteAll(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) return 0;
+        List<Path> files = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                String name = p.getFileName().toString();
+                if ((GEN_FILE.matcher(name).matches() || SEG_FILE.matcher(name).matches()) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) files.add(p);
+            }
+        }
+        files.sort(Comparator.comparing((Path p) -> !p.getFileName().toString().startsWith("manifest-")).thenComparing(p -> p.getFileName().toString()));
+        int deleted = 0;
+        for (Path p : files) {
+            try {
+                if (Files.deleteIfExists(p)) deleted++;
+            } catch (FileSystemException e) {
+                if (!(SegmentFormat.WINDOWS && SealedVectors.Mapped.anyMapped() && SEG_FILE.matcher(p.getFileName().toString()).matches())) throw e;
+            }
+        }
+        if (deleted > 0) flushDir(dir);
+        FAILED.remove(key(dir));
+        return deleted;
+    }
+
+    /**
+     * The problems of the files in {@code dir}, as text: one line for each generation newer than the newest one that validates, and one for
+     * a failure of that generation under a full check (the manifest, every section of every segment file against its CRC, the tombstone file,
+     * the tail file). An empty list means that {@link TieredIndex#open} reads the directory. Never throws for what is in the directory: a
+     * damaged, truncated, forged, or newer file is a line.
+     */
+    static List<String> verify(Path dir) {
+        List<String> out = new ArrayList<>();
+        try {
+            if (!Files.isDirectory(dir)) {
+                out.add("the directory " + dir + " does not exist");
+                return out;
+            }
+            List<Long> gens = generations(dir);
+            if (gens.isEmpty()) {
+                out.add("no manifest in " + dir);
+                return out;
+            }
+            Manifest ok = null;
+            for (long g : gens) {
+                try {
+                    Manifest m = load(dir, g);
+                    checkFully(dir, m);
+                    ok = m;
+                    break;
+                } catch (IOException | RuntimeException e) {
+                    out.add(manifestName(g) + ": " + describe(e));
+                }
+            }
+            if (ok == null) out.add("no generation validates");
+            else if (!out.isEmpty()) out.add("generation " + ok.generation() + " is the newest that validates");
+        } catch (IOException | RuntimeException e) {
+            out.add("cannot read " + dir + ": " + describe(e));
+        }
+        return out;
+    }
+
+    private static String describe(Exception e) {
+        return e.getClass().getSimpleName() + ": " + e.getMessage();
+    }
+
+    /** what {@code open} reads of a generation that {@link #load} does not: every section of every segment, and the tail rows with their CRC */
+    private static void checkFully(Path dir, Manifest m) throws IOException {
+        for (Entry e : m.entries()) {
+            SegmentInfo si = SegmentReader.readFull(dir.resolve(segName(e.segId())), true).info();
+            if (si.n() != e.n() || si.fileLength() != e.fileLength() || si.headerCrc() != e.headerCrc()) {
+                throw new CorruptException("segment file " + segName(e.segId()) + " does not match its manifest entry", "MANIFEST");
+            }
+        }
+        if (m.tailRows() > 0) TailFile.read(dir.resolve(tailName(m.generation())), m);
+    }
+
     /** whether a segment file name is that of a segment which waits for a checkpoint; asked after the name was listed, so a new one is seen */
     private static boolean pending(Path dir, String name) {
         Matcher s = SEG_FILE.matcher(name);

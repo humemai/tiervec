@@ -104,6 +104,10 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 
 mod merge;
 mod persist;
+#[cfg(not(any(loom, shuttle)))]
+mod worker;
+#[cfg(not(any(loom, shuttle)))]
+pub use worker::MergeWorker;
 
 /// a row of a tail that a seal reads: id, version, vector in stored form
 type Row = (i64, u64, Vec<f32>);
@@ -580,7 +584,7 @@ impl TieredIndex {
         let Some((rows, cfg)) = self.freeze()? else {
             return Ok(false);
         };
-        let parts = self.build_segments(&rows, &cfg, "a seal")?; // off the lock
+        let parts = self.build_segments(&rows, &cfg, "a seal", 0)?; // off the lock
         self.publish_sealed(parts)?;
         Ok(true)
     }
@@ -632,7 +636,16 @@ impl TieredIndex {
     }
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
-    fn build_segments(&self, rows: &[Row], cfg: &Config, what: &str) -> Result<Vec<Built>, Error> {
+    /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
+    fn build_segments(
+        &self,
+        rows: &[Row],
+        cfg: &Config,
+        what: &str,
+        rate: u32,
+    ) -> Result<Vec<Built>, Error> {
+        let started = std::time::Instant::now();
+        let mut inserted = 0u64;
         let budget = self.budget.load(Ordering::Acquire);
         if budget != u64::MAX {
             let needed = self.bytes_held() + self.estimate_build_bytes(rows.len(), cfg);
@@ -656,6 +669,14 @@ impl TieredIndex {
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &cfg.graph)?;
             for (id, _, v) in part {
                 builder.add(*id, v)?;
+                inserted += 1;
+                if rate > 0 && inserted.is_multiple_of(32) {
+                    // keep the average at `rate` rows a second: sleep when the build is ahead of its schedule
+                    let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
+                    if let Some(wait) = due.checked_sub(started.elapsed()) {
+                        std::thread::sleep(wait);
+                    }
+                }
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
@@ -944,7 +965,7 @@ mod tests {
         t.add(4, &[40.0, 0.0]).unwrap(); // a row of the frozen tail is replaced, in the active one
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
-        let parts = t.build_segments(&rows, &cfg, "a seal").unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
+        let parts = t.build_segments(&rows, &cfg, "a seal", 0).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();
         assert_eq!((t.segment_count(), t.pending_tail()), (1, 2));

@@ -5,20 +5,25 @@
 //! the tail, the marks of hidden rows) in a way that no search can see before the publish, and then stores one new [`View`]. A batch makes all
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
 //!
-//! Left to later phases (docs/RUST-PARITY.md): the seal that turns the tail into a segment (until then the tail grows without limit, and a
-//! caller that wants a bound counts `pending_tail` itself), the frozen tail, checkpoint, merge, the worker, back pressure.
+//! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
+//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
+//!
+//! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
+//! `pending_tail` and calls `seal_now`), back pressure, checkpoint, merge.
 
 use std::path::Path;
 
-use crate::config::{Config, Quant};
+use crate::build::GraphBuilder;
+use crate::config::{Config, Quant, VectorStorage};
 use crate::error::Error;
 use crate::graph::{Hit, Scratch, SearchParams};
 use crate::index::SealedIndex;
 use crate::kernel::{Kernel, SumOrder};
-use crate::segment::Metric;
+use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicBool, Cell, Mutex, Ordering, lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
+use crate::writer::segment_of;
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
 #[derive(Clone, Debug, PartialEq)]
@@ -41,12 +46,19 @@ impl Batch {
     }
 }
 
+/// a row of a tail that a seal reads: id, version, vector in stored form
+type Row = (i64, u64, Vec<f32>);
+type Rows = Vec<Row>;
+
 /// what the write lock guards
 struct Writer {
     /// the version of the last write
     counter: u64,
     tail: TailWriter,
     segs: Arc<Vec<Arc<SealedPart>>>,
+    /// the tail that a seal is building a segment from, and the writes that hid its rows since (id, version)
+    frozen: Option<TailWriter>,
+    late: Vec<(i64, u64)>,
     live: usize,
     cfg: Config,
 }
@@ -58,16 +70,27 @@ impl Writer {
         let ver = self.counter;
         let in_active = self.tail.contains(id);
         self.tail.put(id, stored, ver); // 1. the new version of the id, in a new slot
+        let in_frozen = self.hide_in_frozen(id, ver);
         let in_segment = hide_in_segments(&self.segs, id, ver); // 2. an add hides every older copy in the segments
-        if !(in_active || in_segment) {
+        if !(in_active || in_frozen || in_segment) {
             self.live += 1;
         }
+    }
+
+    /// hides the copy of the id that the frozen tail holds, and remembers it for the segment that its seal makes; true when there was one
+    fn hide_in_frozen(&mut self, id: i64, ver: u64) -> bool {
+        let hid = self.frozen.as_mut().is_some_and(|f| f.remove(id, ver));
+        if hid {
+            self.late.push((id, ver));
+        }
+        hid
     }
 
     /// the body of `delete`; no search sees it before the caller publishes. True when the id was live.
     fn delete(&mut self, id: i64) -> bool {
         let in_active = self.tail.contains(id);
-        if !(in_active || self.segs.iter().any(|s| s.has_visible(id))) {
+        let in_frozen = self.frozen.as_ref().is_some_and(|f| f.contains(id));
+        if !(in_active || in_frozen || self.segs.iter().any(|s| s.has_visible(id))) {
             return false;
         }
         self.counter += 1;
@@ -75,6 +98,7 @@ impl Writer {
         if in_active {
             self.tail.remove(id, ver);
         }
+        self.hide_in_frozen(id, ver);
         hide_in_segments(&self.segs, id, ver); // a delete hides every copy in the segments
         self.live -= 1;
         true
@@ -96,8 +120,11 @@ pub struct TieredIndex {
     dim: usize,
     metric: Metric,
     kernel: Kernel,
+    order: SumOrder,
     view: Cell<View>,
     write: Mutex<Writer>,
+    /// held by a seal from its freeze to its swap: one seal at a time, so there is one frozen tail at most (the work lock of Java)
+    work: Mutex<()>,
     closed: AtomicBool,
 }
 
@@ -164,6 +191,8 @@ impl TieredIndex {
             counter,
             tail: TailWriter::new(dim),
             segs: Arc::new(parts.into_iter().map(Arc::new).collect()),
+            frozen: None,
+            late: Vec::new(),
             live,
             cfg,
         };
@@ -171,10 +200,12 @@ impl TieredIndex {
             dim,
             metric,
             kernel: Kernel::of(order),
+            order,
             view: Cell::new(Arc::new(View {
                 at: counter,
                 segs: Arc::clone(&writer.segs),
                 tail: crate::tail::TailRef::empty(),
+                frozen: crate::tail::TailRef::empty(),
                 live,
                 dim,
                 metric,
@@ -182,6 +213,7 @@ impl TieredIndex {
                 split_beam: writer.cfg.split_beam,
             })),
             write: Mutex::new(writer),
+            work: Mutex::new(()),
             closed: AtomicBool::new(false),
         };
         Ok(index)
@@ -215,7 +247,7 @@ impl TieredIndex {
 
     /// the live rows of the tail (`pendingTail` of Java)
     pub fn pending_tail(&self) -> usize {
-        self.view.load().tail.rows()
+        self.view.load().tail_rows()
     }
 
     pub fn config(&self) -> Config {
@@ -261,6 +293,10 @@ impl TieredIndex {
             at: w.counter,
             segs: Arc::clone(&w.segs),
             tail: w.tail.snapshot(),
+            frozen: w
+                .frozen
+                .as_ref()
+                .map_or_else(crate::tail::TailRef::empty, TailWriter::snapshot),
             live: w.live,
             dim: self.dim,
             metric: self.metric,
@@ -332,6 +368,91 @@ impl TieredIndex {
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
         self.view()?.search(query, params, scratch)
+    }
+
+    /// Seals the active tail now, on the calling thread, even below `small_limit` (`sealNow`): the live rows of the tail become a graph and a
+    /// segment, and one swap publishes it. True when a tail was sealed; false when there was nothing to seal.
+    ///
+    /// The write lock is held to freeze the tail and again to publish, not while the graph is built: writers and searches go on meanwhile (a
+    /// search reads the frozen tail too). A write that hides a row of the frozen tail meanwhile is applied to the segment at the swap. A tail
+    /// of more rows than one segment may hold becomes several segments, published together. When the build fails the frozen tail stays and
+    /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
+    pub fn seal_now(&self) -> Result<bool, Error> {
+        let _turn = lock(&self.work);
+        let Some((rows, cfg)) = self.freeze()? else {
+            return Ok(false);
+        };
+        let parts = self.build_segments(&rows, &cfg)?; // off the lock
+        self.publish_sealed(parts)?;
+        Ok(true)
+    }
+
+    /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
+    fn freeze(&self) -> Result<Option<(Rows, Config)>, Error> {
+        let mut w = lock(&self.write);
+        self.check_open()?;
+        if w.frozen.is_none() {
+            if w.tail.live() == 0 {
+                return Ok(None);
+            }
+            let fresh = TailWriter::new(self.dim);
+            w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
+            self.publish(&w);
+        }
+        let frozen = w.frozen.as_ref().expect("frozen above");
+        Ok(Some((frozen.live_rows(), w.cfg.clone())))
+    }
+
+    /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
+    /// applied to them, and the frozen tail is dropped.
+    fn publish_sealed(&self, parts: Vec<Segment>) -> Result<(), Error> {
+        let mut w = lock(&self.write);
+        self.check_open()?;
+        let mut segs: Vec<Arc<SealedPart>> = w.segs.iter().cloned().collect();
+        for segment in parts {
+            let part = SealedPart::fresh(segment);
+            for &(id, ver) in &w.late {
+                part.hide_id(id, ver); // the rows that were hidden while the build ran
+            }
+            segs.push(Arc::new(part));
+        }
+        w.segs = Arc::new(segs);
+        w.frozen = None;
+        w.late.clear();
+        self.publish(&w); // the swap
+        Ok(())
+    }
+
+    /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
+    fn build_segments(&self, rows: &[Row], cfg: &Config) -> Result<Vec<Segment>, Error> {
+        if cfg.vector_storage == VectorStorage::Mapped {
+            return Err(Error::Unsupported(
+                "vectorStorage MAPPED is not built yet (docs/RUST-PARITY.md, row `mapped-vectors`)"
+                    .into(),
+            ));
+        }
+        let most = (i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize);
+        let cap = match cfg.max_segment_rows {
+            0 => most.max(1),
+            r => (r as usize).min(most).max(1),
+        };
+        let mut out = Vec::new();
+        for part in rows.chunks(cap) {
+            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &cfg.graph)?;
+            for (id, _, v) in part {
+                builder.add(*id, v)?;
+            }
+            let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
+            out.push(segment_of(
+                builder.finish(),
+                self.dim,
+                self.metric,
+                cfg.graph,
+                &vers,
+                self.order,
+            )?);
+        }
+        Ok(out)
     }
 
     /// Closes the tier: later calls return [`Error::Closed`]. A view that was taken before still answers.
@@ -557,5 +678,91 @@ mod tests {
         }
         assert_eq!(t.version(), u64::from(rounds) * 2);
         assert_eq!(t.len(), 2);
+    }
+
+    fn ids(t: &TieredIndex, q: &[f32]) -> Vec<i64> {
+        let mut s = Scratch::new();
+        let mut v: Vec<i64> = t
+            .search(q, &SearchParams::new(50, 200), &mut s)
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The window of a seal: the tail is frozen, the build is not done. Writes that hide rows of the frozen tail go on, and searches read both
+    /// tails; at the swap the segment gets the marks of those writes.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_write_in_the_window_of_a_seal_hides_its_row_in_the_segment() {
+        let t = TieredIndex::create_with(2, Metric::L2, cfg(), SumOrder::Scalar).unwrap();
+        for id in 0..10i64 {
+            t.add(id, &[id as f32, 0.0]).unwrap();
+        }
+        let _turn = lock(&t.work);
+        let (rows, cfg) = t.freeze().unwrap().expect("a tail to seal");
+        assert_eq!(
+            (rows.len(), t.pending_tail(), t.segment_count()),
+            (10, 10, 0)
+        );
+        let before = t.view().unwrap(); // sees the frozen rows
+        t.delete(3).unwrap(); // a row of the frozen tail goes
+        t.add(4, &[40.0, 0.0]).unwrap(); // a row of the frozen tail is replaced, in the active one
+        t.add(20, &[20.0, 0.0]).unwrap();
+        assert_eq!(t.len(), 10);
+        let parts = t.build_segments(&rows, &cfg).unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
+        assert_eq!(parts[0].info().n, 10);
+        t.publish_sealed(parts).unwrap();
+        assert_eq!((t.segment_count(), t.pending_tail()), (1, 2));
+        let all = [0, 1, 2, 4, 5, 6, 7, 8, 9, 20];
+        assert_eq!(ids(&t, &[0.0, 0.0]), all);
+        let mut s = Scratch::new();
+        let top = t
+            .search(&[40.0, 0.0], &SearchParams::new(1, 200), &mut s)
+            .unwrap();
+        assert_eq!((top[0].id, top[0].score), (4, 0.0), "the new vector of 4");
+        // the view of before the writes still answers as of its version, from the frozen rows
+        assert_eq!(ids_view(&before), (0..10).collect::<Vec<_>>());
+    }
+
+    fn ids_view(v: &View) -> Vec<i64> {
+        let mut s = Scratch::new();
+        let mut r: Vec<i64> = v
+            .search(&[0.0, 0.0], &SearchParams::new(50, 200), &mut s)
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect();
+        r.sort_unstable();
+        r
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_failed_build_leaves_the_frozen_tail_for_the_next_seal() {
+        let t = TieredIndex::create_with(2, Metric::L2, cfg(), SumOrder::Scalar).unwrap();
+        for id in 0..5i64 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        {
+            let _turn = lock(&t.work);
+            t.freeze().unwrap().expect("a tail");
+            // no swap: the build "failed"
+        }
+        t.add(9, &[9.0, 1.0]).unwrap();
+        assert_eq!(ids(&t, &[0.0, 0.0]), [0, 1, 2, 3, 4, 9]);
+        assert!(t.seal_now().unwrap(), "the frozen tail is sealed");
+        assert_eq!((t.segment_count(), t.pending_tail()), (1, 1));
+        assert!(t.seal_now().unwrap(), "then the rest of the tail");
+        assert!(!t.seal_now().unwrap(), "nothing left");
+        assert_eq!(ids(&t, &[0.0, 0.0]), [0, 1, 2, 3, 4, 9]);
     }
 }

@@ -5,8 +5,9 @@
 //! order as the Java kernels, so that ids and scores are equal bit for bit.
 //!
 //! [`SealedIndex`] reads a directory and does not change it. [`TieredIndex`] is the in-memory write path on top of it (phase 2 of
-//! `docs/RUST-PARITY.md`): `add`, `delete` and `apply` into a flat tail, and a search of the view as of a version. Nothing is sealed, written,
-//! merged or checkpointed yet, and no directory lock is taken: see `rust/README.md` before you point the crate at a directory that a running
+//! `docs/RUST-PARITY.md`): `add`, `delete` and `apply` into a flat tail, a search of the view as of a version, and (phase 3) `seal_now`, which
+//! builds a graph from the tail (`docs/GRAPH-BUILD.md`) and publishes a segment that `Segment::write` writes as a file. Nothing is merged or
+//! checkpointed yet, no manifest is written, and no directory lock is taken: see `rust/README.md` before you point the crate at a directory that a running
 //! process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
 //! caller that needs it.
 //!
@@ -48,6 +49,7 @@
 //! # }
 //! ```
 
+mod build;
 mod config;
 mod crc32c;
 mod error;
@@ -61,6 +63,7 @@ mod sync;
 mod tail;
 mod tiered;
 mod view;
+mod writer;
 
 pub use config::{Config, DEFAULT_COMPACT_EF_SEARCH, GraphParams, MergeMode, Quant, VectorStorage};
 pub use error::Error;

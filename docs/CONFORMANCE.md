@@ -56,14 +56,22 @@ Operations (`first`, `count`, `stride` and `seed` are whole numbers; the ids are
 
 Filters: `none`; `eq:m:r` and `ne:m:r` (the id modulo `m`, floored, is or is not `r`); `set:a;b;c` (these ids, and the count is known).
 
-## Two kinds of answer
+## Three kinds of answer
 
-Opening the golden files must give the recorded `exact` answers, ids and score bits. A build that writes the files itself builds its own graph, and a graph need not equal the graph of Java bit for bit ([the design](RUST-WRITE-PATH-DESIGN.md#seal-merge-and-compaction-threads)). So a case with `replay bound` is checked by recall against the exact top-k, and a case with `replay exact` (a flat scan, which has no graph) by the same bits.
+Opening the golden files must give the recorded `exact` answers, ids and score bits.
+
+A build that writes the files itself builds a graph ([GRAPH-BUILD.md](GRAPH-BUILD.md)). Where Java is deterministic, the graph is the graph of Java bit for bit, and the check is equality of bytes (phase 3, [#431](https://github.com/humemai/tiervec/issues/431)): the generator builds every case with one build thread (`Conformance.config` passes `buildThreads` 1), so the tier of the Rust build that runs the operation list of a case (`add`, `delete`, `apply`, `seal`; a `checkpoint` writes files and is left out) must give the recorded `exact` answers and write each segment as the file `seg-<n>.tvs` of the case, byte for byte. The test is `build_check` in `rust/tests/conformance.rs`; it runs for every case whose operations the Rust build can run and that has a `seal`. A case with a `reopen` or a `merge` waits for phases 4 and 5 and keeps its own check.
+
+A case with `replay bound` is, besides that, checked by recall against the exact top-k, for the replay of an operation list in which the build is not reproducible. A case with `replay exact` (a flat scan, which has no graph) is checked by the same bits.
+
+### Graphs that no build reproduces
+
+A build with several threads (`buildThreads` above 1, which Java uses from 256 rows on: `min(buildThreads, rows / 256 + 1)` threads) inserts the rows of ranges at the same time, and the links that a row finds depend on the schedule of the threads. Two runs of Java give two graphs. No other implementation can be required to equal one of them, and the golden files do not hold such a graph (the generator uses one thread). For such a build, and for a graph that the Rust build makes with its own order of inserts, the check is what a user sees: the recall of its answers against the exact top-k (the `bound` lines), the structure of the file (it passes every check of the reader of the other build, which checks every section and the CRC of each: `SealedGraph.load` for a file of Rust, `Segment::load` for a file of Java), and the same ids and score bits when both builds search the same file. The last one is the cross test of CI in both directions: `tests/seal_interop.rs` with `RustSealInterop.java` (Rust builds and writes 36 segment files of 700 rows, Java opens and searches them), and `tests/interop.rs` with `RustInterop.java` (Java writes, Rust reads). The Rust build uses one thread whatever `buildThreads` says; the parallel build is a row of [RUST-PARITY.md](RUST-PARITY.md) (`graph-build-parallel`).
 
 ## Who reads it
 
 - `java/src/test/java/ai/humem/tiervec/ConformanceTest.java` checks the hashes, opens a copy of every directory, applies the `after` operations, compares every answer bit for bit, and replays the cases that have a replay from scratch. It runs in the scalar twin execution of Maven, in the fast shards of the main CI.
-- `rust/tests/conformance.rs` does the same checks that Rust can do: it opens a copy with `TieredIndex`, applies the `add`, `delete` and `apply` operations of `after`, and compares every answer. It fails when a case that is not in `rust-expected-fail.tsv` fails, and when a case that is in it passes. It writes `rust/target/tmp/conformance-results.tsv`.
+- `rust/tests/conformance.rs` does the same checks that Rust can do: it opens a copy with `TieredIndex`, applies the `add`, `delete` and `apply` operations of `after`, and compares every answer; then it replays the operation list (the build check above). It fails when a case that is not in `rust-expected-fail.tsv` fails, and when a case that is in it passes. It writes `rust/target/tmp/conformance-results.tsv`.
 - `scripts/parity.py` reads that file and checks, or with `--write` rewrites, the counts and the states of the rows in [RUST-PARITY.md](RUST-PARITY.md). A row whose cases all pass is done, one with some passing is partial.
 
 The workflow is `.github/workflows/conformance.yml`: the job `conformance (java)` writes the set again and compares it with the checked-in files, then runs `ConformanceTest`; the job `conformance (rust)` runs the Rust test and the parity check.
@@ -71,7 +79,7 @@ The workflow is `.github/workflows/conformance.yml`: the job `conformance (java)
 ## Add a case
 
 1. Add it to `cases()` in `java/src/test/java/ai/humem/tiervec/Conformance.java`, with the id of its row in the parity table.
-2. Run `conformance/generate.sh` and `cd rust && cargo test --release --test conformance`.
+2. Run `conformance/generate.sh` (a new case goes at the end of `cases()`: the query seed of a case is its place in the list, and a case inserted in the middle changes the answers of the cases after it) and `cd rust && cargo test --release --test conformance`.
 3. If Rust fails it, add the name to `conformance/rust-expected-fail.tsv` (sorted). Run `uv run scripts/parity.py --write` and commit the page.
 
 When the Rust build learns a capability, the cases that wait on it start to pass, the test fails with "passes now", and the fix is the same: remove the names from the list and run the script.

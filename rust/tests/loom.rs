@@ -173,6 +173,58 @@ fn a_mark_is_seen_from_its_version_on() {
     });
 }
 
+/// A seal while a writer deletes a row of the frozen tail and adds another, and a reader that looks twice: every view is one of the three states
+/// that the writes make, in every interleaving of the freeze, the writes, the swap and the reads; a view that was taken answers the same
+/// after the swap; and at the end the segment holds the rows of the freeze, with the delete applied as a mark.
+#[test]
+fn a_seal_is_invisible_to_a_reader_in_every_interleaving() {
+    model(3, || {
+        let t = Arc::new(tier(1));
+        for id in 1..=3i64 {
+            t.add(id, &[id as f32]).unwrap();
+        }
+        let s = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                assert!(t.seal_now().unwrap());
+            })
+        };
+        let w = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                assert!(t.delete(2).unwrap());
+                t.add(7, &[7.0]).unwrap();
+            })
+        };
+        let mut seen = Vec::new();
+        let mut last = 0;
+        for _ in 0..2 {
+            let v = t.view().unwrap();
+            assert!(v.version() >= last, "the version went down");
+            last = v.version();
+            let a = ids(&v, 1);
+            let want: &[i64] = match v.version() {
+                3 => &[1, 2, 3],
+                4 => &[1, 3],
+                _ => &[1, 3, 7],
+            };
+            assert_eq!(a, want, "version {}", v.version());
+            assert_eq!(v.len(), a.len());
+            seen.push((v, a));
+        }
+        s.join().unwrap();
+        w.join().unwrap();
+        for (v, a) in &seen {
+            assert_eq!(&ids(v, 1), a, "a view changed under the swap");
+        }
+        let end = t.view().unwrap();
+        assert_eq!(ids(&end, 1), [1, 3, 7]);
+        // the add of 7 comes before the freeze (then 7 is sealed) or after it (then 7 is in the active tail)
+        assert_eq!((end.segment_count(), end.len()), (1, 3));
+        assert!(end.tail_rows() <= 1);
+    });
+}
+
 /// splitmix64, as in `Conformance.mix` of the Java build (the same function is in tests/conformance.rs)
 fn conformance_vec(seed: i64, id: i64, dim: usize) -> Vec<f32> {
     fn mix(z: u64) -> u64 {

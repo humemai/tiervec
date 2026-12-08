@@ -1,6 +1,6 @@
 //! The model test of the write path (docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): random operation lists (add, delete, apply, search, and a
 //! snapshot of the view) are run on a `TieredIndex` and on a plain reference model, a map from id to vector that searches by brute force.
-//! After every operation the two must agree on the live ids, the version and the answer of a search; and every view that was kept must still
+//! A seal (`seal_now`) is one of the operations: it builds a graph from the tail, and no answer, version or kept view may change. After every operation the two must agree on the live ids, the version and the answer of a search; and every view that was kept must still
 //! answer, at the end, as the model did when it was taken (search at a version).
 //!
 //! Two kinds of base: an empty tier, where the vectors are small whole numbers so that every score is exact whatever the order of the sums,
@@ -62,6 +62,8 @@ enum Op {
         deletes: Vec<i64>,
     },
     Snapshot,
+    /// `seal_now`: the tail becomes a segment, and no answer changes
+    Seal,
     Search {
         query: u64,
         k: usize,
@@ -77,6 +79,7 @@ fn ops(hi: i64) -> impl Strategy<Value = Vec<Op>> {
         2 => (pvec((0..hi, 0..1000u64), 0..6), pvec(0..hi, 0..5))
             .prop_map(|(adds, deletes)| Op::Apply { adds, deletes }),
         2 => Just(Op::Snapshot),
+        2 => Just(Op::Seal),
         4 => (0..1000u64, 1..9usize, 0..4i64).prop_map(|(query, k, modulus)| Op::Search { query, k, modulus }),
         1 => Just(Op::Close),
     ];
@@ -175,7 +178,10 @@ fn same_answer(
     let exact = base.numbers == Numbers::Whole && base.metric != Metric::Cosine;
     for (i, (h, (id, score))) in got.iter().zip(expected).enumerate() {
         if exact {
-            if h.id != *id || f64::from(h.score) != *score {
+            // the score at each place is exact. Two ids with one score may come in either order, and a graph answers a tie of the last place with
+            // either: the id must be live and own the score (a flat scan breaks the tie by the smaller id, a walk by the order of its visits)
+            let own = rows.get(&h.id).map(|v| model_score(base.metric, q, v));
+            if f64::from(h.score) != *score || own != Some(*score) {
                 return Err(format!(
                     "place {i}: {h:?}, the model has id {id} score {score}"
                 ));
@@ -287,6 +293,15 @@ fn run(base: &Base, ops: &[Op]) -> Result<(), String> {
                 // one view for the whole batch: the view of before the call has none of it
                 if before.version() > tier.version() {
                     return Err(at("the version went down".into()));
+                }
+            }
+            Op::Seal => {
+                let before = tier.version();
+                tier.seal_now().map_err(|e| at(e.to_string()))?;
+                if tier.version() != before || tier.pending_tail() != 0 {
+                    return Err(at(
+                        "a seal changed the version or left rows in the tail".into()
+                    ));
                 }
             }
             Op::Snapshot => {

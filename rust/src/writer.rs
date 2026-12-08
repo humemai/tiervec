@@ -1,0 +1,392 @@
+//! The writer of a segment file (`docs/SEGMENT-FORMAT.md`, "Segment file"): the bytes that Java's `SegmentWriter` writes for the same graph.
+//!
+//! The file is made in memory and written once: the header block, the sections each at a multiple of 4096, the footer with the checksum of
+//! every section, and the locator last. A segment that a build made goes through the same bytes on its way into the view (`Segment::from_image`), so
+//! what a search of the tier reads is what a reader of the file will read.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+
+use crate::build::Built;
+use crate::config::GraphParams;
+use crate::crc32c::crc32c;
+use crate::error::Error;
+use crate::kernel::SumOrder;
+use crate::segment::{
+    BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
+    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, META_LEN, Metric, SQ8_CODES, SQ8_PARAMS, Segment,
+    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VERS,
+};
+
+const ALIGN: u64 = 4096;
+const REQUIRED: u16 = 1;
+
+/// What a file holds: borrowed arrays, so that a built graph and a loaded segment write through the same code.
+pub(crate) struct Parts<'a> {
+    pub(crate) dim: usize,
+    pub(crate) metric: Metric,
+    pub(crate) params: GraphParams,
+    pub(crate) ids: &'a [i64],
+    pub(crate) vers: Option<&'a [i64]>,
+    pub(crate) by_id: &'a [u32],
+    pub(crate) vectors: &'a [f32],
+    pub(crate) level: &'a [u8],
+    pub(crate) off0: &'a [u32],
+    pub(crate) edges0: &'a [u32],
+    pub(crate) up_idx: &'a [i32],
+    pub(crate) up_off: &'a [u32],
+    pub(crate) up_edges: &'a [u32],
+    pub(crate) sq8: Option<&'a Sq8>,
+    pub(crate) entry_row: usize,
+    pub(crate) max_level: usize,
+}
+
+fn metric_code(m: Metric) -> u8 {
+    match m {
+        Metric::Cosine => 0,
+        Metric::Dot => 1,
+        Metric::L2 => 2,
+    }
+}
+
+fn le<T: Copy, const W: usize>(out: &mut Vec<u8>, values: &[T], bytes: fn(T) -> [u8; W]) {
+    out.reserve(values.len() * W);
+    for &v in values {
+        out.extend_from_slice(&bytes(v));
+    }
+}
+
+/// the rows in increasing id order; the ids of a graph are distinct
+pub(crate) fn rows_by_id(ids: &[i64]) -> Vec<u32> {
+    let mut rows: Vec<u32> = (0..ids.len() as u32).collect();
+    rows.sort_unstable_by_key(|&r| ids[r as usize]);
+    rows
+}
+
+struct Image {
+    bytes: Vec<u8>,
+    sections: Vec<(u16, u16, u32, u64, u64, u64, u32)>,
+}
+
+impl Image {
+    /// pads to the next aligned offset with zeros, which no checksum covers; then runs `fill`, and records the section
+    fn section(
+        &mut self,
+        id: u16,
+        flags: u16,
+        width: u32,
+        count: u64,
+        fill: impl FnOnce(&mut Vec<u8>),
+    ) {
+        let aligned = (self.bytes.len() as u64).next_multiple_of(ALIGN);
+        self.bytes.resize(aligned as usize, 0);
+        let start = self.bytes.len();
+        fill(&mut self.bytes);
+        let crc = crc32c(&self.bytes[start..]);
+        self.sections.push((
+            id,
+            flags,
+            width,
+            count,
+            start as u64,
+            (self.bytes.len() - start) as u64,
+            crc,
+        ));
+    }
+}
+
+/// The bytes of the segment file of these parts.
+pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
+    let n = p.ids.len();
+    let mut head = vec![0u8; HEADER_BLOCK as usize];
+    head[..8].copy_from_slice(MAGIC);
+    head[8..10].copy_from_slice(&MAJOR.to_le_bytes());
+    // minor 0
+    head[12..16].copy_from_slice(&HEADER_LEN.to_le_bytes());
+    head[16..20].copy_from_slice(&ENDIAN_PROBE.to_le_bytes());
+    // flags: none defined
+    head[24..28].copy_from_slice(&(p.dim as u32).to_le_bytes());
+    head[28..32].copy_from_slice(&(p.dim as u32).to_le_bytes());
+    head[32..40].copy_from_slice(&(n as u64).to_le_bytes());
+    head[40] = metric_code(p.metric);
+    head[41] = 8; // id width
+    head[42] = 0; // layer 0 layout: CSR
+    head[44..48].copy_from_slice(&(ALIGN as u32).to_le_bytes());
+    let crc = crc32c(&head[..HEADER_LEN as usize - 4]);
+    head[HEADER_LEN as usize - 4..HEADER_LEN as usize].copy_from_slice(&crc.to_le_bytes());
+
+    let mut img = Image {
+        bytes: head,
+        sections: Vec::new(),
+    };
+    let (n64, dim64) = (n as u64, p.dim as u64);
+    img.section(IDS, REQUIRED, 8, n64, |o| le(o, p.ids, i64::to_le_bytes));
+    if let Some(v) = p.vers {
+        img.section(VERS, 0, 8, n64, |o| le(o, v, i64::to_le_bytes));
+    }
+    img.section(BYID, REQUIRED, 4, n64, |o| le(o, p.by_id, u32::to_le_bytes));
+    img.section(VEC, REQUIRED, 4, n64 * dim64, |o| {
+        le(o, p.vectors, f32::to_le_bytes)
+    });
+    img.section(LEVEL, REQUIRED, 1, n64, |o| o.extend_from_slice(p.level));
+    img.section(L0_OFF, REQUIRED, 4, n64 + 1, |o| {
+        le(o, p.off0, u32::to_le_bytes)
+    });
+    img.section(L0_EDGES, REQUIRED, 4, p.edges0.len() as u64, |o| {
+        le(o, p.edges0, u32::to_le_bytes)
+    });
+    img.section(UP_IDX, REQUIRED, 4, n64, |o| {
+        le(o, p.up_idx, i32::to_le_bytes)
+    });
+    img.section(UP_OFF, REQUIRED, 4, p.up_off.len() as u64, |o| {
+        le(o, p.up_off, u32::to_le_bytes)
+    });
+    img.section(UP_EDGES, REQUIRED, 4, p.up_edges.len() as u64, |o| {
+        le(o, p.up_edges, u32::to_le_bytes)
+    });
+    if let Some(q) = p.sq8 {
+        img.section(SQ8_CODES, 0, 1, n64 * dim64, |o| {
+            o.extend(q.codes.iter().map(|&c| c as u8))
+        });
+        img.section(SQ8_PARAMS, 0, 4, 3 * n64, |o| {
+            le(o, &q.base, f32::to_le_bytes);
+            le(o, &q.delta, f32::to_le_bytes);
+            le(o, &q.norm, f32::to_le_bytes);
+        });
+    }
+
+    let (mut ver_min, mut ver_max) = (0i64, 0i64);
+    if let Some(v) = p.vers.filter(|v| !v.is_empty()) {
+        ver_min = *v.iter().min().expect("not empty");
+        ver_max = *v.iter().max().expect("not empty");
+    }
+    let mut footer =
+        Vec::with_capacity(META_LEN as usize + ENTRY_LEN as usize * img.sections.len());
+    footer.extend_from_slice(&(p.entry_row as u32).to_le_bytes());
+    footer.extend_from_slice(&(p.max_level as u32).to_le_bytes());
+    footer.extend_from_slice(&p.params.m.to_le_bytes());
+    footer.extend_from_slice(&p.params.ef_construction.to_le_bytes());
+    footer.extend_from_slice(&p.params.ef_search.to_le_bytes());
+    footer.extend_from_slice(&p.params.alpha.to_bits().to_le_bytes());
+    footer.extend_from_slice(&p.params.seed.to_le_bytes());
+    footer.extend_from_slice(&ver_min.to_le_bytes());
+    footer.extend_from_slice(&ver_max.to_le_bytes());
+    footer.extend_from_slice(&u32::from(p.params.sq8).to_le_bytes());
+    footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
+    footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
+    footer.extend_from_slice(&0u32.to_le_bytes());
+    for &(id, flags, width, count, offset, length, crc) in &img.sections {
+        footer.extend_from_slice(&id.to_le_bytes());
+        footer.extend_from_slice(&flags.to_le_bytes());
+        footer.extend_from_slice(&width.to_le_bytes());
+        footer.extend_from_slice(&count.to_le_bytes());
+        footer.extend_from_slice(&offset.to_le_bytes());
+        footer.extend_from_slice(&length.to_le_bytes());
+        footer.extend_from_slice(&crc.to_le_bytes());
+        footer.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let footer_off = img.bytes.len() as u64;
+    let footer_crc = crc32c(&footer);
+    let file_len = footer_off + footer.len() as u64 + LOCATOR_LEN;
+    let mut bytes = img.bytes;
+    bytes.extend_from_slice(&footer);
+    bytes.extend_from_slice(LOCATOR_MAGIC);
+    bytes.extend_from_slice(&footer_off.to_le_bytes());
+    bytes.extend_from_slice(&(footer.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&footer_crc.to_le_bytes());
+    bytes.extend_from_slice(&file_len.to_le_bytes());
+    debug_assert_eq!(bytes.len() as u64, file_len);
+    bytes
+}
+
+/// the segment that a build made, with the version of each row: the bytes of its file, read back by the reader that reads files
+pub(crate) fn segment_of(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+    order: SumOrder,
+) -> Result<Segment, Error> {
+    let by_id = rows_by_id(&built.ids);
+    let bytes = image(&Parts {
+        dim,
+        metric,
+        params,
+        ids: &built.ids,
+        vers: Some(vers),
+        by_id: &by_id,
+        vectors: &built.vectors,
+        level: &built.level,
+        off0: &built.off0,
+        edges0: &built.edges0,
+        up_idx: &built.up_idx,
+        up_off: &built.up_off,
+        up_edges: &built.up_edges,
+        sq8: built.sq8.as_ref(),
+        entry_row: built.entry_row,
+        max_level: built.max_level,
+    });
+    Segment::from_image(bytes, Path::new("<built segment>"), order)
+}
+
+impl Segment {
+    /// The bytes of the file of this segment.
+    pub(crate) fn to_image(&self) -> Vec<u8> {
+        let i = &self.info;
+        image(&Parts {
+            dim: i.dim,
+            metric: i.metric,
+            params: GraphParams {
+                m: i.m,
+                ef_construction: i.ef_construction,
+                ef_search: i.ef_search,
+                alpha: i.alpha,
+                sq8: i.sq8,
+                seed: i.seed,
+                outside_draws: 0,
+            },
+            ids: &self.ids,
+            vers: self.versions.as_deref(),
+            by_id: &self.by_id,
+            vectors: &self.vectors,
+            level: &self.level,
+            off0: &self.off0,
+            edges0: &self.edges0,
+            up_idx: &self.up_idx,
+            up_off: &self.up_off,
+            up_edges: &self.up_edges,
+            sq8: self.sq8.as_ref(),
+            entry_row: i.entry_row,
+            max_level: i.max_level,
+        })
+    }
+
+    /// Writes this segment as a new file (`SegmentWriter.write`): the name must be free, the bytes are flushed to disk before the call returns,
+    /// and a file that could not be written completely is removed. The bytes are those that Java writes for the same graph.
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<SegmentInfo, Error> {
+        let path = path.as_ref();
+        let bytes = self.to_image();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(Error::io(path))?;
+        let done = file.write_all(&bytes).and_then(|()| file.sync_all());
+        if let Err(e) = done {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(Error::Io {
+                path: path.to_path_buf(),
+                source: e,
+            });
+        }
+        SegmentInfo::inspect(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::GraphBuilder;
+    use crate::kernel::Kernel;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// every segment file of the conformance set (written by Java in the scalar twin execution)
+    fn golden() -> Vec<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/cases");
+        let mut out = Vec::new();
+        for case in fs::read_dir(&root).expect("conformance/cases") {
+            let index = case.unwrap().path().join("index");
+            let Ok(files) = fs::read_dir(&index) else {
+                continue;
+            };
+            for f in files {
+                let f = f.unwrap().path();
+                if f.extension().is_some_and(|e| e == "tvs") {
+                    out.push(f);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_loaded_segment_writes_the_bytes_that_it_was_read_from() {
+        let files = golden();
+        assert!(files.len() >= 5, "found {} golden segments", files.len());
+        for f in files {
+            let seg = Segment::load_with(&f, SumOrder::Scalar).unwrap();
+            assert_eq!(
+                seg.to_image(),
+                fs::read(&f).unwrap(),
+                "{} is not written back as it was read",
+                f.display()
+            );
+        }
+    }
+
+    /// The graph build gives the graph of Java: the rows of each golden segment go into a new builder in row order, with the parameters of the
+    /// footer, and the file that comes out is the golden file, byte for byte. (Every case has under 256 rows, so Java built it with one thread.)
+    #[test]
+    fn the_build_writes_the_golden_segments_byte_for_byte() {
+        let mut compared = 0;
+        let mut skipped = Vec::new();
+        for f in golden() {
+            let seg = Segment::load_with(&f, SumOrder::Scalar).unwrap();
+            let i = &seg.info;
+            if i.n == 0 {
+                continue;
+            }
+            let params = GraphParams {
+                m: i.m,
+                ef_construction: i.ef_construction,
+                ef_search: i.ef_search,
+                alpha: i.alpha,
+                sq8: i.sq8,
+                seed: i.seed,
+                outside_draws: 0,
+            };
+            let mut b =
+                GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();
+            for r in 0..i.n {
+                b.push_row(seg.ids[r], seg.row_vector(r).to_vec()); // the golden vector is in graph form already
+            }
+            let vers = seg.versions.clone().unwrap();
+            let built =
+                segment_of(b.finish(), i.dim, i.metric, params, &vers, SumOrder::Scalar).unwrap();
+            let want = fs::read(&f).unwrap();
+            if built.to_image() == want {
+                compared += 1;
+            } else {
+                let got = built.to_image();
+                let first = got.iter().zip(&want).position(|(a, b)| a != b);
+                let sec = first.and_then(|at| {
+                    built
+                        .info
+                        .sections
+                        .iter()
+                        .find(|s| (s.offset..s.offset + s.length).contains(&(at as u64)))
+                        .map(|s| s.id)
+                });
+                skipped.push(format!(
+                    "{} metric {:?} n {} sq8 {} first diff {:?} section {:?}",
+                    f.display(),
+                    i.metric,
+                    i.n,
+                    i.sq8,
+                    first,
+                    sec
+                ));
+            }
+        }
+        assert!(compared >= 5, "compared {compared}");
+        assert!(
+            skipped.is_empty(),
+            "not equal: {skipped:#?} (equal: {compared})"
+        );
+    }
+}

@@ -16,10 +16,12 @@ public final class JVectorMemoryArmCheck {
     private static final int DIM = 16, THREADS = 4, IDS = 200, WRITES = 1500;
 
     private static int checks, failures;
+    /** while true a failure is counted and not printed: the check of the check */
+    private static boolean quiet;
 
     private static synchronized void check(boolean ok, String what) {
         checks++;
-        if (!ok && failures++ < 20) System.out.println("SELFCHECK-FAILURE " + what);
+        if (!ok && failures++ < 20 && !quiet) System.out.println("SELFCHECK-FAILURE " + what);
     }
 
     private static float[] unit(SplittableRandom r) {
@@ -37,6 +39,7 @@ public final class JVectorMemoryArmCheck {
         waitIsCounted();
         writersAndSearchersBesideRemovals();
         shortAnswers();
+        shortAnswersAreCounted();
         System.out.println("SELFCHECK-SUMMARY jvector checks=" + checks + " failures=" + failures);
         System.exit(failures == 0 && checks > 0 ? 0 : 1);
     }
@@ -73,6 +76,63 @@ public final class JVectorMemoryArmCheck {
             System.out.println("jvector short answers removeAt=" + removeAt + " searches=" + searches + " short=" + shortOnes
                     + (first == null ? "" : " first: " + first));
         }
+    }
+
+    /**
+     * 200 unfiltered searches for ten hits. The arm does not promise ten (issue #160, {@link MemoryArm#fullAnswers}): after removals a graph can
+     * hold live rows that a walk from the entry node does not reach, and then every search of that graph returns the same few hits (issue #433: a
+     * run with 602 live rows returned 2 for all 200 searches, and the same check passed on a rerun). So a short answer is counted and printed, not
+     * failed. What is checked: at least one hit when a row is live, never more than ten, no id that is not live, the score of each hit, and
+     * distinct ids. Returns the count line.
+     */
+    static String unfilteredAnswers(MemoryArm arm, Map<Long, float[]> all, SplittableRandom r) {
+        int searches = 200, shortOnes = 0, fewest = 10;
+        for (int i = 0; i < searches; i++) {
+            float[] q = unit(r);
+            Hit[] hits = arm.search(q, 10, null);
+            int most = Math.min(10, all.size());
+            check(hits.length <= most && (hits.length > 0 || all.isEmpty()), "between 1 and " + most + " hits: " + hits.length);
+            if (hits.length < most) shortOnes++;
+            fewest = Math.min(fewest, hits.length);
+            check(java.util.Arrays.stream(hits).mapToLong(Hit::id).distinct().count() == hits.length, "distinct ids");
+            for (Hit h : hits) {
+                check(all.containsKey(h.id()) && Math.abs(h.score() - LiveRows.cosine(q, all.get(h.id()))) < 1e-4, "a live id with its score: " + h);
+            }
+        }
+        return "unfiltered searches=" + searches + " short=" + shortOnes + " fewestHits=" + fewest;
+    }
+
+    /** a short answer is counted and not failed, and a wrong one still fails: an arm that returns 2 live rows, one id twice, or a dead id */
+    private static void shortAnswersAreCounted() {
+        Map<Long, float[]> all = new HashMap<>();
+        SplittableRandom r = new SplittableRandom(5);
+        for (long id = 0; id < 30; id++) all.put(id, unit(r));
+        int before = failures;
+        String line = unfilteredAnswers(new Stub(all, 2, false), all, new SplittableRandom(6));
+        check(failures == before && line.contains("short=200") && line.contains("fewestHits=2"), "a short answer is counted, not failed: " + line);
+        before = failures;
+        int checksBefore = checks;
+        quiet = true;
+        unfilteredAnswers(new Stub(all, 2, true), all, new SplittableRandom(6));
+        quiet = false;
+        int failed = failures - before;
+        checks = checksBefore;
+        failures = before;
+        check(failed > 0, "a hit with a wrong id is still a failure");
+    }
+
+    /** an arm that returns the first {@code n} live rows, or ids that are not live */
+    private record Stub(Map<Long, float[]> rows, int n, boolean dead) implements MemoryArm {
+        @Override public void put(long id, float[] v) {}
+        @Override public void delete(long id) {}
+        @Override public Hit[] search(float[] q, int k, java.util.function.LongPredicate allow) {
+            Hit[] h = new Hit[n];
+            for (int i = 0; i < n; i++) h[i] = new Hit(dead ? 1000 + i : i, 0f);
+            if (!dead) for (int i = 0; i < n; i++) h[i] = new Hit(i, (float) LiveRows.cosine(q, rows.get((long) i)));
+            return h;
+        }
+        @Override public long bytesHeld() { return 0; }
+        @Override public void close() {}
     }
 
     private static void waitIsCounted() throws InterruptedException {
@@ -146,14 +206,7 @@ public final class JVectorMemoryArmCheck {
                 Hit[] hits = arm.search(q, 1, Violations.only(new long[] {e.getKey()}));
                 check(hits.length == 1 && Math.abs(hits[0].score() - LiveRows.cosine(q, e.getValue())) < 1e-4, "the live id " + e.getKey() + " is held");
             }
-            for (int i = 0; i < 200; i++) {
-                float[] q = unit(r);
-                Hit[] hits = arm.search(q, 10, null);
-                check(hits.length == Math.min(10, all.size()), "ten hits: " + hits.length);
-                for (Hit h : hits) {
-                    check(all.containsKey(h.id()) && Math.abs(h.score() - LiveRows.cosine(q, all.get(h.id()))) < 1e-4, "a live id with its score: " + h);
-                }
-            }
+            System.out.println("jvector concurrent check " + unfilteredAnswers(arm, all, r) + " " + arm.reachability());
             check(arm.counters().get("removals") > 0, "removals ran: " + arm.counters());
             System.out.println("jvector concurrent check " + arm.counters() + " live=" + all.size());
         }

@@ -17,7 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tiervec::{
-    Batch, Config, Hit, IdFilter, IdVector, Metric, Scratch, SearchParams, SumOrder, TieredIndex,
+    Batch, Config, FlatIndex, Hit, IdFilter, IdVector, Metric, Quant, Scratch, SearchParams,
+    Sq8Kernel, SumOrder, TieredIndex,
 };
 
 // ---------------------------------------------------------------------------------------------------------------- SHA-256 (FIPS 180-4)
@@ -121,6 +122,8 @@ struct Case {
     qseed: i64,
     dim: usize,
     sq8: bool,
+    /// `flatQuant`: the codes of a `flat` case
+    flat_quant: Quant,
 }
 
 struct Search {
@@ -152,6 +155,7 @@ fn read_case(dir: &Path) -> Case {
         bound: vec![],
         dir: dir.to_path_buf(),
         sq8: false,
+        flat_quant: Quant::None,
         qseed: 0,
         dim: 0,
     };
@@ -179,6 +183,14 @@ fn read_case(dir: &Path) -> Case {
             ["mergeMaxSegmentRows", v] => case.merge_rows = v.parse().expect("mergeMaxSegmentRows"),
             ["dim", v] => case.dim = v.parse().expect("dim"),
             ["sq8", v] => case.sq8 = *v == "true",
+            ["flatQuant", v] => {
+                case.flat_quant = match *v {
+                    "NONE" => Quant::None,
+                    "SQ8" => Quant::Sq8,
+                    "BINARY" => Quant::Binary,
+                    other => panic!("unknown flatQuant {other}"),
+                }
+            }
             ["op", v] => case.ops.push(v.to_string()),
             ["after", v] => case.after.push(v.to_string()),
             ["file", name, size, hash] => case.files.push((
@@ -454,10 +466,63 @@ fn check_exact(tier: &TieredIndex, case: &Case) -> Outcome {
     Ok(())
 }
 
+/// A `flat` case: the operations run on a `FlatIndex`, and every recorded answer must come back with the same ids and score bits. As in
+/// Java, the index has no delete in the case: the deleted ids are filtered out of the searches, so the plan (codes or exact) is the same.
+fn flat_check(case: &Case) -> Outcome {
+    let flat = FlatIndex::with_options(
+        case.dim,
+        case.metric,
+        case.flat_quant,
+        0,
+        Sq8Kernel::DEFAULT,
+        SumOrder::Scalar,
+    )
+    .map_err(|e| format!("create: {e}"))?;
+    let mut alive = HashSet::new();
+    for op in &case.ops {
+        let w: Vec<&str> = op.split(' ').collect();
+        let (first, count, stride) = (
+            number(w.get(1), "first")?,
+            number(w.get(2), "count")?,
+            number(w.get(3), "stride")?,
+        );
+        for i in 0..count {
+            let id = first + i * stride;
+            match w[0] {
+                "add" => {
+                    let seed = number(w.get(4), "seed")?;
+                    flat.add(id, &vec(seed, id, case.dim))
+                        .map_err(|e| format!("add: {e}"))?;
+                    alive.insert(id);
+                }
+                "delete" => {
+                    alive.remove(&id);
+                }
+                other => return Err(format!("flat case with operation {other}")),
+            }
+        }
+    }
+    if alive.len() != case.rows {
+        return Err(format!("{} live rows, Java has {}", alive.len(), case.rows));
+    }
+    for s in &case.exact {
+        let q = vec(case.qseed, s.qindex, case.dim);
+        let extra = filter(&s.filter);
+        let both = |id: i64| alive.contains(&id) && extra.as_ref().is_none_or(|f| f.allows(id));
+        let hits = flat
+            .search(&q, s.k, Some(&both))
+            .map_err(|e| format!("search: {e}"))?;
+        if shown(&hits) != s.answer {
+            return Err(format!("query {} (k={}) differs from Java", s.qindex, s.k));
+        }
+    }
+    Ok(())
+}
+
 /// Read: open the files of Java, apply what comes after, and answer as Java did.
 fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
     if case.kind == "flat" {
-        return Err("no flat index yet".into());
+        return flat_check(case);
     }
     copy_dir(&case.dir.join("index"), work);
     let tier =
@@ -479,7 +544,8 @@ fn read_check(case: &Case, work: &Path, order: SumOrder) -> Outcome {
 /// Replay: run the operation list from scratch. It ends at the first operation that Rust cannot run yet (seal, checkpoint, reopen, merge);
 /// when it can run them all, the answers are compared here (the same bits for a replay marked `exact`, the recall bound for `bound`).
 fn replay_check(case: &Case) -> Outcome {
-    if case.replay == "none" {
+    // a flat case has no files: `flat_check` already runs its operation list
+    if case.replay == "none" || case.kind == "flat" {
         return Ok(());
     }
     // the files must hold what the replay will be compared with

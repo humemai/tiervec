@@ -53,6 +53,7 @@ mod build;
 mod config;
 mod crc32c;
 mod error;
+mod flat;
 mod fs;
 mod graph;
 mod index;
@@ -70,6 +71,7 @@ mod writer;
 
 pub use config::{Config, DEFAULT_COMPACT_EF_SEARCH, GraphParams, MergeMode, Quant, VectorStorage};
 pub use error::Error;
+pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
 pub use index::SealedIndex;

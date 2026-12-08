@@ -1,0 +1,29 @@
+conformance	1
+case	empty
+row	open-generation
+kind	tier
+dim	16
+metric	L2
+sq8	false
+tailQuant	NONE
+flatQuant	NONE
+mergeMaxSegmentRows	0
+replay	none
+qseed	9016
+lanes	0
+javaCommit	7c6738584ca2428c46b94a69999d48f36dd6f471
+segments	0
+rows	0
+op	checkpoint
+file	manifest-00000000000000000001.tvm	128	4461b81794ed33dd2cf5b378d12d484baf6009cea4de535484406e3841e6e996
+file	tomb-00000000000000000001.tvd	28	5b86e69714c710f7c211fe47d1c3ac0a173228ca9f15b098579673cecad54765
+exact	1	10	0.0	none	0	
+exact	5	50	0.0	none	1	
+exact	10	200	0.0	none	2	
+exact	40	10	0.0	none	3	
+exact	500	50	0.0	none	4	
+exact	1	200	0.0	none	5	
+exact	5	10	0.0	none	6	
+exact	10	50	0.0	none	7	
+exact	40	200	0.0	none	8	
+exact	500	10	0.0	none	9	

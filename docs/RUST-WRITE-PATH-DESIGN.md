@@ -110,7 +110,7 @@ Target layout of the repository, reached in steps:
 | Path | Content |
 |---|---|
 | `spec/` | the format, contract and design pages (today `docs/SEGMENT-FORMAT.md`, `PROVIDER-CONTRACT.md`, `DESIGN.md`, `ID-EPOCH-AND-REPLAY.md`) |
-| `conformance/` | golden segment directories and expected answers that every build must pass, as in `parquet-testing` and the Arrow integration tests |
+| `conformance/` | golden segment directories and expected answers that every build must pass, as in `parquet-testing` and the Arrow integration tests (exists since phase 1, [CONFORMANCE.md](CONFORMANCE.md)) |
 | `java/` | the Maven project, moved from the root |
 | `rust/` | a Cargo workspace: `tiervec` (core), `tiervec-c` (C ABI), later `tiervec-py` |
 | `bindings/` | later: Node and other packages |
@@ -119,7 +119,7 @@ The move of the Java build to `java/` is its own pull request (a hard cut: paths
 
 ## Phases and the first coding step
 
-The phases are in [RUST-PARITY.md](RUST-PARITY.md#phases). The first coding step is **phase 1, the conformance set**: Java writes golden directories and expected answers from a fixed operation list; Rust reads them in a test that fails today where Rust lacks a capability (tail, deletes after reopen). It needs no design choice, it turns the specification into something both builds can fail, and every later phase uses it. Phase 2 starts with the model test and the `View` type under loom, before any seal code.
+The phases are in [RUST-PARITY.md](RUST-PARITY.md#phases). The first coding step is **phase 1, the conformance set**: Java writes golden directories and expected answers from a fixed operation list; Rust reads them in a test that fails today where Rust lacks a capability (tail, deletes after reopen); such a case is listed as expected to fail, and the test fails when a listed case passes ([CONFORMANCE.md](CONFORMANCE.md)). It needs no design choice, it turns the specification into something both builds can fail, and every later phase uses it. Phase 2 starts with the model test and the `View` type under loom, before any seal code.
 
 ## Questions for the owner
 

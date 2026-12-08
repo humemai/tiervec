@@ -112,6 +112,7 @@ nav:
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
       - Rust parity with Java: RUST-PARITY.md
+      - Conformance set: CONFORMANCE.md
       - Rust write path design: RUST-WRITE-PATH-DESIGN.md
   - Reference:
       - API and stability policy: API.md

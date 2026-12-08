@@ -117,7 +117,7 @@ def main(argv=None):
         nq_c, same_set, same_order, dmax = compare(ids, scores, a.check)
         n = len(q)
         print(f"check against {a.check.name}: {n} queries, same id set {same_set}, same order {same_order}, largest score difference {dmax:.3e}")
-        if same_set != n or dmax > 1e-3:
+        if same_set != n or not np.isfinite(dmax) or dmax > 1e-3:
             print("MISMATCH: every query must have the published id set (order may differ in near ties) and scores within 1e-3", file=sys.stderr)
             return 3
     return 1 if gap < 1e-3 else 0

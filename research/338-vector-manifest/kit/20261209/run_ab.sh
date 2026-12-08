@@ -11,10 +11,13 @@ export PATH="$HOME/.local/bin:$PATH"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS" >&2; exit 2; }
 set -a; . ./config.env; set +a
 [ "$OUT" = run ] || { echo "unknown claim OUT=$OUT (run)" >&2; exit 2; }
-mkdir -p "$OUT" "$DERIVE_WORK"
-exec 9>>"$DERIVE_WORK/.kit.lock"
-flock -n 9 || { echo "lock held: $(cat "$DERIVE_WORK/.kit.lock")" >&2; exit 2; }
-: > "$DERIVE_WORK/.kit.lock"; echo "$(basename "$HERE") $$" > "$DERIVE_WORK/.kit.lock"
+mkdir -p "$OUT" "$(dirname "$DERIVE_WORK")"
+# the lock file sits beside the work folder, not in it: the cleanup at the end removes the folder, and a lock inside would vanish with it
+LOCK="$DERIVE_WORK.lock"
+exec 9>>"$LOCK"
+flock -n 9 || { echo "lock held: $(cat "$LOCK")" >&2; exit 2; }
+: > "$LOCK"; echo "$(basename "$HERE") $$" > "$LOCK"
+mkdir -p "$DERIVE_WORK"
 B="$VEC_DIR/wikipedia_base_prefix10M.bin"; Q="$VEC_DIR/wikipedia_query.bin"
 export OMP_NUM_THREADS=6 OPENBLAS_NUM_THREADS=6
 echo "lane ${HUMEM_HOST_LANE:-?} cpus ${HUMEM_HOST_CPUS:-?} allowed $(grep Cpus_allowed_list /proc/self/status | cut -f2)" > "$OUT/lane.txt"

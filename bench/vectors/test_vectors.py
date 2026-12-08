@@ -121,7 +121,7 @@ def test_derive_truth_small_prefix_has_no_placeholder_slots():
     ids, _, _ = derive_truth.derive(base, queries, 2, 2, "ip", 200)
     assert ids.tolist() == [[0, 1]]
     ids, _, _ = derive_truth.derive(base[::-1].copy(), queries, 2, 2, "ip", 200)
-    assert ids.tolist() == [[1, 0]] or ids.tolist() == [[0, 1]]
+    assert ids.tolist() == [[1, 0]]
     with pytest.raises(ValueError):
         derive_truth.derive(base, queries, 2, 3, "ip", 200)
     with pytest.raises(ValueError):
@@ -142,4 +142,7 @@ def test_derive_truth_check_exit_status(tmp_path):
     args = [str(tmp_path / "base.bin"), str(tmp_path / "q.bin"), str(tmp_path / "out"), "--rows", "4", "--k", "2", "--margin", "1"]
     assert derive_truth.main(args + ["--check", str(good)]) == 0
     assert derive_truth.main(args + ["--check", str(bad)]) == 3
+    nan = tmp_path / "nan"
+    derive_truth.write_truth(nan, np.array([[0, 1]], dtype=np.uint32), np.array([[np.nan, -2]], dtype=np.float32))
+    assert derive_truth.main(args + ["--check", str(nan)]) == 3
     assert derive_truth.main(args) == 0

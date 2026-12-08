@@ -1,6 +1,6 @@
 # Tier policy: which algorithm and which codes each tier uses
 
-Design proposal of 2026-11-30 for [#275](https://github.com/humemai/tiervec/issues/275), written against `main` at `a5a3757`. It says which search algorithm and which vector codes each tier of `TieredIndex` uses today and why, which methods from research and shipping software could serve each tier under heavy churn and small collections, how a host could configure them per tier, and which studies would decide each open default. **It changes no code and no default, and it decides nothing.** One default changed after it was written: since [#325](https://github.com/humemai/tiervec/issues/325), `vectorStorage` is `AUTO`, and the library picks fp32 on the heap or SQ8 codes with mapped fp32 for the sealed segments from the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)). What this page says about `HEAP` as the default and about codes being off describes the code before that.
+Design proposal of 2026-11-30 for [#275](https://github.com/humemai/tiervec/issues/275), written against `main` at `a5a3757`. It says which search algorithm and which vector codes each tier of `TieredIndex` uses today and why, which methods from research and shipping software could serve each tier under heavy churn and small collections, how a host could configure them per tier, and which studies would decide each open default. **It changes no code and no default, and it decides nothing.** One default changed after it was written: since [#325](https://github.com/humemai/tiervec/issues/325), `vectorStorage` is `AUTO`, and the library picks fp32 on the heap or SQ8 codes with mapped fp32 for the sealed segments from the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)). Checked against `main` at `0b07a883` on 2026-12-08: every default named on this page equals the code's `TieredIndex.Config.defaults()`, `GraphIndex.Params.defaults()` and `FilterPlan.DEFAULT_BELOW`, except the `vectorStorage` default, which is `AUTO`; the `HEAP` default and the "codes off" statements below describe the code before [#325](https://github.com/humemai/tiervec/issues/325) and are marked where they occur.
 
 How to read it:
 
@@ -79,7 +79,7 @@ A seal can now run beside a long merge ([#216](https://github.com/humemai/tierve
 
 ### Reopened and idle tiers
 
-`open` reads a checkpointed tier. With `vectorStorage` `HEAP` (default) the fp32 vectors are copied into the heap, and with `MAPPED` they stay in the mapped segment file, while the graph, the ids, and the SQ8 codes stay heap arrays ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). With `MAPPED`, a tier with a directory also writes and maps each segment that it seals, merges, or rebuilds ([#327](https://github.com/humemai/tiervec/issues/327)); a segment built without a directory stays on the heap until the next `open`.
+`open` reads a checkpointed tier. With `vectorStorage` `HEAP` (the default before [#325](https://github.com/humemai/tiervec/issues/325); it is `AUTO` now, which chooses between this and `MAPPED` with SQ8 codes from the memory budget) the fp32 vectors are copied into the heap, and with `MAPPED` they stay in the mapped segment file, while the graph, the ids, and the SQ8 codes stay heap arrays ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#mapped-vectors)). With `MAPPED`, a tier with a directory also writes and maps each segment that it seals, merges, or rebuilds ([#327](https://github.com/humemai/tiervec/issues/327)); a segment built without a directory stays on the heap until the next `open`.
 
 Evidence: a walk of fp32 vectors took 0.92 to 1.40 times as long on mapped rows ([BENCHMARKS.md](BENCHMARKS.md#the-cost-of-a-row-copy)). At 100,000 rows of 768 dimensions, mapped vectors without codes held 266 to 271 bytes per live row and with SQ8 codes 1,178 to 1,184 ([S14](SCREEN-IDEAS.md#s14-results)). A cold open plus the first search of an idle tier took 1.2 to 6.6 ms at p50 for 20 to 2,000 rows, and a `checkpoint` 26.1 to 26.6 ms, measured before an unchanged checkpoint stopped writing ([BENCHMARKS.md](BENCHMARKS.md#many-small-collections), [#226](https://github.com/humemai/tiervec/issues/226)). Neither setting is recommended yet: resident memory and time are unmeasured ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#sq8-codes-with-mapped-vectors-not-measured-yet)).
 
@@ -228,7 +228,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
 | `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 2, 2, 0.10, 0.3, 50000 | No | 9 |
 | `maxSegmentRows` (exists since [#322](https://github.com/humemai/tiervec/issues/322), [Segment size](DESIGN.md#segment-size)) | Sealed and merged | 0 (automatic: from the dimension and the memory budget) | No | 9 |
-| `vectorStorage` (exists; new value `MAPPED_WRITTEN`) | Reopened | `HEAP` | No | 7 |
+| `vectorStorage` (exists; new value `MAPPED_WRITTEN`) | Reopened | `AUTO` since #325 (`HEAP` before) | No | 7 |
 | `filter.scanBelow` (new key for the method) | Filtered | 0.02 with walk first, the method's default today | No, search time | 1 |
 
 Notes on the new keys:
@@ -249,12 +249,12 @@ Cheapest first. Every screen runs on generated data and on the real-data pool of
 | 1 | None more | `filterScanBelow` | Decision | Default since [#272](https://github.com/humemai/tiervec/pull/272); walk first since [#298](https://github.com/humemai/tiervec/issues/298) |
 | 2 | Tail kernel: SQ8 against fp32 | `tailQuant`, rescore factor | Timed, short | Not registered |
 | 3 | Size thresholds and seals by age | `smallLimit`, `tailLimit`, `tailAgeMs`, `seal.graphMinRows` | Screen | Ran ([S26](SCREEN-IDEAS.md#s26-results)): no other value passed; the seal by age makes tiny segments, [#297](https://github.com/humemai/tiervec/issues/297) |
-| 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Registered ([#161](https://github.com/humemai/tiervec/issues/161)) |
+| 4 | S24: reuse arms on real data | `mergeMode`, `alpha` | Screen | Registered ([#161](https://github.com/humemai/tiervec/issues/161), open) |
 | 5 | Compactor comparison, second run | `mergeMode`, [#78](https://github.com/humemai/tiervec/issues/78) | Screen | Ran ([results/249](https://github.com/humemai/tiervec/blob/main/results/249/README.md#second-run-real-data-ef-10-1m-rows)) |
 | 6 | Exact scan against one graph | `smallLimit` | Timed | After 3 |
 | 7 | SQ8 with mapped fp32, and a 1-bit prototype | `graph.sq8`, `graph.bits`, `vectorStorage` | Timed, long | Waits for the answer on [#164](https://github.com/humemai/tiervec/issues/164) |
 | 8 | In-place deletion with a control | `merge.deleteRepair` | Branch, screen | Only if 4 shows a loss |
-| 9 | Merge policy with seals beside merges | `maxSegments`, `mergeFan`, ratio, `splitBeam` | Timed, long | After 4 and 5 |
+| 9 | Merge policy with seals beside merges | `maxSegments`, `mergeFan`, ratio, `splitBeam` | Timed, long | Ran: the default 2, 2, 0.10 with `splitBeam` true was chosen in [#353](https://github.com/humemai/tiervec/pull/353) (closes [#4](https://github.com/humemai/tiervec/issues/4)) |
 | 10 | 2-bit and 4-bit codes | `graph.bits` | Screen, then timed | After 7 |
 
 1. **`filterScanBelow`.** The timed rule passed: no cell slower or lower in recall, and every cell at shares up to 0.01 faster by p50. What it does not cover is listed on #12 (more search threads, 1,000,000 rows, rows in the tail, costlier filters). Nothing more needs to run before the decision.

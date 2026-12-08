@@ -231,8 +231,23 @@ fn cut_at(step: Step) -> impl Fn(Step) -> io::Result<()> {
 
 #[test]
 fn a_cut_after_each_step_leaves_the_generation_before_or_the_one_after() {
+    cut_each_step("step", second_writes);
+}
+
+/// The same cut after a merge: the second generation holds one merged segment (new file, no hidden rows) where the first held two, so the
+/// cleanup that follows the manifest removes the files of the inputs, and a cut before the rename leaves them where they were.
+#[test]
+fn a_cut_after_each_step_of_a_checkpoint_that_follows_a_merge_leaves_one_generation() {
+    cut_each_step("merged", |r| {
+        second_writes(r);
+        assert!(r.tier.merge_now().unwrap(), "the merge ran");
+        assert_eq!(r.tier.segment_count(), 1);
+    });
+}
+
+fn cut_each_step(tag: &str, writes: fn(&mut Rig)) {
     for step in Step::ALL {
-        let dir = work(&format!("step-{step:?}"));
+        let dir = work(&format!("{tag}-{step:?}"));
         let before = first_generation(&dir);
         let mut after = Rig {
             tier: TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap(),
@@ -246,7 +261,7 @@ fn a_cut_after_each_step_leaves_the_generation_before_or_the_one_after() {
             model: r.model.clone(),
             ever: Ever(r.ever.0.clone()),
         };
-        second_writes(&mut r);
+        writes(&mut r);
         after = Rig {
             tier: TieredIndex::create(DIM, Metric::L2, config()).unwrap(),
             model: r.model.clone(),
@@ -763,7 +778,7 @@ fn a_process_that_aborts_at_each_step_leaves_a_generation() {
     }
 }
 
-/// the rows that a round writes: ids `10 r .. 10 r + 10`, and a delete of an id of the round before; every third round seals
+/// the rows that a round writes: ids `10 r .. 10 r + 10`, and a delete of an id of the round before; every third round seals, every fourth merges
 fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>) {
     for id in 10 * r..10 * r + 10 {
         t.add(id, &vector(31, id)).unwrap();
@@ -775,6 +790,9 @@ fn round(t: &TieredIndex, r: i64, live: &mut BTreeSet<i64>) {
     }
     if r % 3 == 2 {
         t.seal_now().unwrap();
+    }
+    if r % 4 == 3 {
+        t.merge_now().unwrap(); // the segments that the seals made, without the rows that the deletes hid
     }
 }
 

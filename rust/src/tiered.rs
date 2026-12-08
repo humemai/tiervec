@@ -101,6 +101,7 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
     Ok(())
 }
 
+mod merge;
 mod persist;
 
 /// a row of a tail that a seal reads: id, version, vector in stored form
@@ -567,6 +568,16 @@ impl TieredIndex {
         Ok(())
     }
 
+    /// the size limit of a segment: `max_segment_rows`, or what an array of the build can hold (`segmentRowCap` of Java; the memory budget of
+    /// the host is a later row of the parity table)
+    fn row_cap(&self, cfg: &Config) -> usize {
+        let most = (i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize);
+        match cfg.max_segment_rows {
+            0 => most.max(1),
+            r => (r as usize).min(most).max(1),
+        }
+    }
+
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
     fn build_segments(&self, rows: &[Row], cfg: &Config) -> Result<Vec<Segment>, Error> {
         if cfg.vector_storage == VectorStorage::Mapped {
@@ -575,11 +586,7 @@ impl TieredIndex {
                     .into(),
             ));
         }
-        let most = (i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize);
-        let cap = match cfg.max_segment_rows {
-            0 => most.max(1),
-            r => (r as usize).min(most).max(1),
-        };
+        let cap = self.row_cap(cfg);
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &cfg.graph)?;

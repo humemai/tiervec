@@ -120,6 +120,14 @@ fn schedule() {
             t.seal_now().unwrap();
         }));
     }
+    // a merger: segments are rebuilt without their hidden rows while the writers hide rows of them and the readers look; no answer changes
+    {
+        let t = Arc::clone(&t);
+        tasks.push(thread::spawn(move || {
+            t.merge_now().unwrap();
+            t.merge_now().unwrap();
+        }));
+    }
     // a checkpointer: the directory is written while the writers, the sealer and the readers go on
     static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let ck = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -183,6 +191,9 @@ fn schedule() {
     assert!(!end.contains(&6) && !end.contains(&7));
     assert!(end.contains(&5), "row 5 was replaced, not deleted");
     assert_eq!(end.len(), t.len());
+    // a merge moves rows and changes no answer either, and a row hidden while a merge built carries over
+    t.merge_now().unwrap();
+    assert_eq!(listing(&t.view().unwrap()), end);
     // a seal moves rows and changes no answer: what is left of the tail seals now, and the listing is the same
     t.seal_now().unwrap();
     assert_eq!(t.view().unwrap().tail_rows(), 0);

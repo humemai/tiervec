@@ -225,6 +225,62 @@ fn a_seal_is_invisible_to_a_reader_in_every_interleaving() {
     });
 }
 
+/// A merge of two segments while a writer deletes a row of one of them and adds another, and a reader that looks twice: every view is one of the
+/// states that the writes make, in every interleaving of the pick, the reading of the rows, the writes and the swap; a view that was taken answers
+/// the same after the swap; and at the end one segment holds the live rows, with a delete that came after the reading carried over as a mark.
+#[test]
+fn a_merge_is_invisible_to_a_reader_and_carries_a_late_delete_in_every_interleaving() {
+    model(3, || {
+        let t = Arc::new(tier(1));
+        for id in 1..=2i64 {
+            t.add(id, &[id as f32]).unwrap();
+        }
+        t.seal_now().unwrap();
+        for id in 3..=4i64 {
+            t.add(id, &[id as f32]).unwrap();
+        }
+        t.seal_now().unwrap();
+        let m = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                t.merge_now().unwrap();
+            })
+        };
+        let w = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || {
+                assert!(t.delete(2).unwrap());
+                t.add(7, &[7.0]).unwrap();
+            })
+        };
+        let mut seen = Vec::new();
+        let mut last = 0;
+        for _ in 0..2 {
+            let v = t.view().unwrap();
+            assert!(v.version() >= last, "the version went down");
+            last = v.version();
+            let a = ids(&v, 1);
+            let want: &[i64] = match v.version() {
+                4 => &[1, 2, 3, 4],
+                5 => &[1, 3, 4],
+                _ => &[1, 3, 4, 7],
+            };
+            assert_eq!(a, want, "version {}", v.version());
+            assert_eq!(v.len(), a.len());
+            seen.push((v, a));
+        }
+        m.join().unwrap();
+        w.join().unwrap();
+        for (v, a) in &seen {
+            assert_eq!(&ids(v, 1), a, "a view changed under the swap");
+        }
+        let end = t.view().unwrap();
+        assert_eq!(ids(&end, 1), [1, 3, 4, 7]);
+        // the merge ran before the writes (one segment of four rows, then a mark) or after the delete (three rows), and 7 is in the tail
+        assert_eq!((end.segment_count(), end.len()), (1, 4));
+    });
+}
+
 /// A checkpoint beside a writer and a seal: the directory holds one of the states that the writes make (it is taken under the write lock, so
 /// a batch is in it whole or not at all), in every interleaving, and a reopen of it gives that state with the version that goes with it.
 #[test]

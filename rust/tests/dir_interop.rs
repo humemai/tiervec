@@ -84,6 +84,9 @@ fn ops(seed: i64, dim: usize, first: i64, second: bool) -> String {
         add(&mut s, first + 7, 50); // a replace of a sealed row
         add(&mut s, first + 96, 50); // a replace in the tail
         add(&mut s, first + 3, 60); // an id that was deleted, added again
+        s.push_str("seal\n"); // a second segment, with the hidden rows of the first
+        s.push_str("merge\n"); // both into one, without the hidden rows
+        add(&mut s, first + 8, 80); // a replace of a merged row
     } else {
         for id in first + 110..first + 135 {
             add(&mut s, id, 0);
@@ -93,6 +96,7 @@ fn ops(seed: i64, dim: usize, first: i64, second: bool) -> String {
         }
         add(&mut s, first + 10, 70);
         s.push_str("seal\n");
+        s.push_str("merge\n");
         add(&mut s, first + 140, 0);
     }
     s.push_str("checkpoint\n");
@@ -121,6 +125,9 @@ fn apply(t: &TieredIndex, text: &str, dir: &Path) {
             }
             "seal" => {
                 t.seal_now().unwrap();
+            }
+            "merge" => {
+                t.merge_now().unwrap();
             }
             "checkpoint" => t.checkpoint(dir).unwrap(),
             other => panic!("operation {other}"),

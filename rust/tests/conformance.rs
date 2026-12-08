@@ -103,6 +103,8 @@ fn sha256_known_answers() {
 // ---------------------------------------------------------------------------------------------------------------- the files of a case
 
 struct Case {
+    /// `mergeMaxSegmentRows`: the size limit of the tier that a `merge` operation opens (0: not set)
+    merge_rows: u32,
     name: String,
     row: String,
     kind: String,
@@ -135,6 +137,7 @@ struct Search {
 fn read_case(dir: &Path) -> Case {
     let text = fs::read_to_string(dir.join("case.tsv")).expect("case.tsv");
     let mut case = Case {
+        merge_rows: 0,
         name: String::new(),
         row: String::new(),
         kind: String::new(),
@@ -173,6 +176,7 @@ fn read_case(dir: &Path) -> Case {
                 }
             }
             ["qseed", v] => case.qseed = v.parse().expect("qseed"),
+            ["mergeMaxSegmentRows", v] => case.merge_rows = v.parse().expect("mergeMaxSegmentRows"),
             ["dim", v] => case.dim = v.parse().expect("dim"),
             ["sq8", v] => case.sq8 = *v == "true",
             ["op", v] => case.ops.push(v.to_string()),
@@ -378,6 +382,7 @@ struct Rig {
     tier: TieredIndex,
     dir: PathBuf,
     cfg: Config,
+    merge_rows: u32,
 }
 
 impl Rig {
@@ -386,7 +391,12 @@ impl Rig {
         let cfg = tier_config(case);
         let tier = TieredIndex::create_with(case.dim, case.metric, cfg.clone(), SumOrder::Scalar)
             .map_err(|e| format!("create: {e}"))?;
-        Ok(Rig { tier, dir, cfg })
+        Ok(Rig {
+            tier,
+            dir,
+            cfg,
+            merge_rows: case.merge_rows,
+        })
     }
 
     fn op(&mut self, op: &str, dim: usize) -> Outcome {
@@ -400,6 +410,20 @@ impl Rig {
                 self.tier = TieredIndex::open_with(&self.dir, self.cfg.clone(), SumOrder::Scalar)
                     .map_err(|e| format!("reopen: {e}"))?;
                 Ok(())
+            }
+            // the `merge` of Java: checkpoint, close, open with the size limit of the case, `mergeNow`
+            "merge" => {
+                self.tier
+                    .checkpoint(&self.dir)
+                    .map_err(|e| format!("checkpoint: {e}"))?;
+                self.tier.close();
+                self.cfg.max_segment_rows = self.merge_rows;
+                self.tier = TieredIndex::open_with(&self.dir, self.cfg.clone(), SumOrder::Scalar)
+                    .map_err(|e| format!("reopen: {e}"))?;
+                self.tier
+                    .merge_now()
+                    .map(|_| ())
+                    .map_err(|e| format!("merge: {e}"))
             }
             other => run_op(&self.tier, other, dim),
         }
@@ -528,7 +552,7 @@ fn replay_files_check(case: &Case) -> Outcome {
     let runs = |op: &String| {
         matches!(
             op.split(' ').next(),
-            Some("add" | "delete" | "apply" | "seal" | "checkpoint" | "reopen")
+            Some("add" | "delete" | "apply" | "seal" | "checkpoint" | "reopen" | "merge")
         )
     };
     if case.kind != "tier"

@@ -272,7 +272,11 @@ impl TieredIndex {
             // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they are
             // dropped, as the open of Java does (`g.as(g.vectors, compact || gp.sq8())`), and a later relayout makes them again
             for p in &mut parts {
-                p.segment.sq8 = None;
+                if p.segment.sq8.is_some() {
+                    // an image of the segment without them, so that its length and checksum are those of what it holds now
+                    let bytes = p.segment.to_image_with(None, false);
+                    p.segment = Segment::from_image(bytes, Path::new("<open>"), order)?;
+                }
             }
         }
         let standard = crate::config::GraphParams::defaults();

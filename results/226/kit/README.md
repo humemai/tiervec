@@ -8,6 +8,7 @@ The kit of the timed re-measure of `TieredIndex.checkpoint` (after one change, u
 | `config.env` | The pins: commit, JDK, paths |
 | `harness/ai/humem/tiervec/CheckpointCost.java` | The benchmark class, on the public API |
 | `run.sh` | The launcher: `OUT=smoke bash run.sh` (setup check) or `OUT=main bash run.sh` (the study, about 1 hour) |
+| `lib.sh`, `selfcheck.sh` | The co-runner list and (study 72) the throttle read, sourced by `run.sh`. `bash selfcheck.sh` checks them on a 100,000-line `ps` listing and (72) with two reads of the counters in a row; `run.sh` runs it before any timed work |
 | `judge.py` | Judges each run and prints the verdict tables: `uv run --no-project python -I -B judge.py report <out> main` (set `KIT_TIERS=200`) |
 | `SHA256SUMS` | Sums of the files above; `run.sh` refuses a kit that differs |
 

@@ -36,11 +36,7 @@ flock -n 9 || {
     exit 2
 }
 py() { uv run --offline --no-project python -I -B "$HERE/judge.py" "$@"; }
-corunners() { # a pipe into head would end ps with SIGPIPE under pipefail
-    local t
-    t="$(ps -eo pid,pcpu,etimes,args --sort=-pcpu | cut -c1-160)"
-    printf '%s\n' "$t" | head -13
-}
+. "$HERE/lib.sh"
 prep_script() { git -C "$KIT_REPO" show "$KIT_COMMIT:scripts/prep_real_dataset.py" >"$W/prep_real_dataset.py"; }
 prep() { # prep_set.py with the pinned prep script, on the cores of the job
     uv run --python 3.12 "$HERE/prep_set.py" "$1" "${@:2}" --prep-script "$W/prep_real_dataset.py"
@@ -77,6 +73,7 @@ if [ "$OUT" = smoke ]; then
     prep_script
     [ -f "$DATA_ROOT/sift20k/meta.properties" ] || prep sift "$KIT_SIFT_HDF5" "$DATA_ROOT/sift20k" --limit 20000
 fi
+bash "$HERE/selfcheck.sh" || exit 2 # the counter read and the co-runner list, before any timed work
 CL="$W/classes"
 stamp="$KIT_COMMIT"
 if [ "$(cat "$CL/.stamp" 2>/dev/null)" != "$stamp" ]; then
@@ -106,23 +103,13 @@ fi
     echo "co-runners at launch (ps by cpu):"
     corunners
 } >>"$O/env.txt"
-cpulist() { # the allowed cpus, one per line
-    taskset -cp $$ | sed 's/.*: //' | tr ',' '\n' | awk -F- '{if($2=="")print $1; else for(i=$1;i<=$2;i++)print i}'
-}
-thr() { # summed core throttle ms of the allowed cpus, and the package throttle ms of the first
-    local c core=0 first=1 pkg=0
-    for c in $(cpulist); do
-        core=$((core + $(cat /sys/devices/system/cpu/cpu"$c"/thermal_throttle/core_throttle_total_time_ms)))
-        if [ "$first" = 1 ]; then
-            pkg=$(cat /sys/devices/system/cpu/cpu"$c"/thermal_throttle/package_throttle_total_time_ms)
-            first=0
-        fi
-    done
-    echo "$core $pkg"
-}
 one_run() { # one_run CELL ROUND ARM  (data, dataset dir name, heap GB)
     local data=$1 dir=$2 heap=$3 n=$4 round=$5 arm=$6 q res=$O/runs/$1-$2.$KIND.round$5.$6
     [ -s "$res.txt" ] && return 0
+    [ "$(awk '/^Cpus_allowed_list/{print $2}' /proc/self/status)" = "$cpus" ] || {
+        echo "$(date '+%F %T') $data $dir $KIND round$round $arm NOT STARTED: the cpus of the launcher changed from $cpus" >&2
+        return 4
+    }
     q=none
     [ "$arm" = sq8 ] || [ "$arm" = fp32 ] || return 2
     [ "$arm" = sq8 ] && q=sq8
@@ -137,9 +124,10 @@ one_run() { # one_run CELL ROUND ARM  (data, dataset dir name, heap GB)
         nice -n 5 "$NATIVE" "-Xmx${heap}g" "${bench[@]}" >"$O/logs/$(basename "$res").log" 2>&1 || rc=$?
     fi
     read -r c1 p1 <<<"$(thr)"
+    cend="$(awk '/^Cpus_allowed_list/{print $2}' /proc/self/status)"
     corunners >"$res.corunners-after.txt"
-    printf '{"data":"%s","set":"%s","kind":"%s","round":%s,"arm":"%s","rc":%s,"seconds":%s,"throttle_core_ms":%s,"throttle_package_ms":%s,"cpus":"%s","rows":%s}\n' \
-        "$data" "$dir" "$KIND" "$round" "$arm" "$rc" "$((SECONDS - t0))" "$((c1 - c0))" "$((p1 - p0))" "$cpus" "$n" >"$res.meta.json"
+    printf '{"data":"%s","set":"%s","kind":"%s","round":%s,"arm":"%s","rc":%s,"seconds":%s,"throttle_core_ms":%s,"throttle_package_ms":%s,"cpus":"%s","cpus_end":"%s","rows":%s}\n' \
+        "$data" "$dir" "$KIND" "$round" "$arm" "$rc" "$((SECONDS - t0))" "$((c1 - c0))" "$((p1 - p0))" "$cpus" "$cend" "$n" >"$res.meta.json"
     if [ "$rc" = 0 ] && [ -s "$res.txt.tmp" ]; then
         mv "$res.txt.tmp" "$res.txt"
         echo "$(date '+%F %T') $data $dir $KIND round$round $arm done in $((SECONDS - t0)) s"

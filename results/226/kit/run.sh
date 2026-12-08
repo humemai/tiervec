@@ -42,11 +42,8 @@ if [ "$nallowed" -lt 2 ] || [ "$nallowed" -ge "$ncpu" ]; then
     echo "not confined to its own cores: allowed $cpus ($nallowed of $ncpu); the job runner pins it with taskset" >&2
     exit 2
 fi
-corunners() { # a pipe into head would end ps with SIGPIPE under pipefail
-    local t
-    t="$(ps -eo pid,pcpu,etimes,args --sort=-pcpu | cut -c1-160)"
-    printf '%s\n' "$t" | head -13
-}
+. "$HERE/lib.sh"
+bash "$HERE/selfcheck.sh" || exit 2 # the co-runner list, before any timed work
 CL="$KIT_WORK/classes"
 stamp="$KIT_COMMIT $(sha256sum harness/ai/humem/tiervec/CheckpointCost.java | cut -d' ' -f1)"
 if [ "$(cat "$CL/.stamp" 2>/dev/null)" != "$stamp" ]; then

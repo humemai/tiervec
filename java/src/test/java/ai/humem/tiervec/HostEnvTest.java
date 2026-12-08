@@ -239,6 +239,27 @@ class HostEnvTest {
         assertTrue(t.awaitIdle(60_000));
     }
 
+    /** issue #486 review: an interrupted caller still makes the room on a same-thread host, and keeps its interrupt flag */
+    @Test
+    void anInterruptedAwaitCapacityStillRunsTheSealOnASameThreadHost() {
+        float[][] data = vectors(400, DIM, 23);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        fill(t, data, 0, 200); // the hard tail limit
+        exec.inline = true;
+        Thread.currentThread().interrupt();
+        try {
+            long t0 = System.nanoTime();
+            assertTrue(t.awaitCapacity(t0 + 30_000_000_000L), "the seal makes room");
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            assertTrue(ms < 10_000, "took " + ms + " ms");
+            assertTrue(t.stats().seals() > 0);
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt flag is kept");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     /** issue #486: awaitCapacity may run the seal on the calling thread, but starts no step after its deadline */
     @Test
     void awaitCapacityStartsNoStepAfterItsDeadlineOnAHostThatRunsTasksOnTheCallingThread() {

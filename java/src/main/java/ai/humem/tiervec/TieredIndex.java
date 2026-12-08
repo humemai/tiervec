@@ -1133,13 +1133,16 @@ public final class TieredIndex implements VecIndex {
         return until != null && System.nanoTime() - until >= 0L;
     }
 
-    /** takes {@code work} for a thread that waits with a deadline: false when the deadline passes first (or the thread is interrupted, which it keeps set) */
+    /**
+     * takes {@code work} for a thread that waits with a deadline: false when the deadline passes first. A thread that is interrupted keeps its flag and
+     * takes the lock only when it is free at once, like {@code work.lock()} before, which ignores the interrupt: the seal that a writer needs still runs.
+     */
     private boolean lockUntil(long until) {
         try {
             return work.tryLock(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return work.tryLock();
         }
     }
 

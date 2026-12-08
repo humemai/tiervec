@@ -15,7 +15,7 @@ import java.util.function.LongPredicate;
 
 /**
  * The tests of the agent-memory benchmark's own parts (issue #159): the runbook, the exact answers and the violation counters. Maven does not
- * compile src/bench, so the CI job "bench smoke" compiles and runs this program. It prints each check that fails and exits with code 1 when
+ * compile java/src/bench, so the CI job "bench smoke" compiles and runs this program. It prints each check that fails and exits with code 1 when
  * one did.
  */
 public final class AgentMemorySelfCheck {

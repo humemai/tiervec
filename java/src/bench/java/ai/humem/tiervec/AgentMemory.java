@@ -32,7 +32,7 @@ public final class AgentMemory {
     private static final String SMOKE_VARIANTS = "exact exact; tier tier; tier-small tier tailLimit=300 smallLimit=100 maxSegments=3;"
             + " tier-insert tier tailLimit=300 smallLimit=100 maxSegments=3 mergeMode=INSERT; graph-a10 graph graph.alpha=1.0; graph-a12 graph graph.alpha=1.2";
 
-    private static final String SCREEN_VARIANTS = "@src/bench/agent-memory-screen.variants";
+    private static final String SCREEN_VARIANTS = "@java/src/bench/agent-memory-screen.variants";
 
     private static Map<String, String> defaults(String preset) {
         boolean screen = switch (preset) {

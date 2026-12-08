@@ -1,6 +1,6 @@
 # Recall studies of the quantized codes, on a shared runner (issues #73 and #72). Recall and bytes do not depend on timing, so a runner gives the figures
 # of the library; no latency is measured or shown, and nothing here decides a default or a bar. The program is
-# src/bench/java/ai/humem/tiervec/QuantRecall.java; the table is printed from its result lines by .github/scripts/quant-recall-summary.py.
+# java/src/bench/java/ai/humem/tiervec/QuantRecall.java; the table is printed from its result lines by .github/scripts/quant-recall-summary.py.
 #
 # study binary (#73): FlatIndex with Quant.BINARY against an exact scan, recall@10 at rerankFactor 1 to 1,000, on sift128 (10,000, 100,000, and 1,000,000
 #   rows), dbpedia768 and dbpedia1536 (10,000 and 100,000 rows). One job per data set, about 10 to 25 minutes.
@@ -89,7 +89,7 @@ jobs:
           nproc
           free -m
           mkdir -p target/quant/classes target/quant/out
-          find src/main/java src/bench/java -name '*.java' > target/quant/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/quant/sources.txt
           javac -d target/quant/classes --add-modules jdk.incubator.vector @target/quant/sources.txt
       - name: Get and prepare the data
         env:

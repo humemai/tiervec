@@ -11,8 +11,8 @@ on:
     branches:
       - main
     paths:
-      - src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
-      - src/bench/jvector/java/ai/humem/tiervec/JvCount.java
+      - java/src/bench/jvector/java/ai/humem/tiervec/CompactorMerges.java
+      - java/src/bench/jvector/java/ai/humem/tiervec/JvCount.java
       - scripts/instrument_jvector.py
       - scripts/prep_pool.py
       - .github/workflows/compactor-merges.yml
@@ -144,10 +144,10 @@ jobs:
           free -m
       - name: The libraries of the profile bench, and the source of JVector's VectorUtil
         run: |
-          mvn -B -ntp -Pbench dependency:copy-dependencies -DoutputDirectory=target/cm/lib -DincludeScope=runtime
-          v=$(sed -n 's:.*<jvector.version>\(.*\)</jvector.version>.*:\1:p' pom.xml)
+          mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/lib" -DincludeScope=runtime
+          v=$(sed -n 's:.*<jvector.version>\(.*\)</jvector.version>.*:\1:p' java/pom.xml)
           test -n "$v"
-          mvn -B -ntp dependency:copy -Dartifact="io.github.jbellis:jvector:$v:jar:sources" -DoutputDirectory=target/cm/srcjar
+          mvn -B -ntp -f java/pom.xml dependency:copy -Dartifact="io.github.jbellis:jvector:$v:jar:sources" -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/srcjar"
           mkdir -p target/cm/vu
           unzip -p "target/cm/srcjar/jvector-$v-sources.jar" '*/io/github/jbellis/jvector/vector/VectorUtil.java' > target/cm/vu/VectorUtil.java
           echo "JVECTOR_LABEL=io.github.jbellis:jvector:$v" >> "$GITHUB_ENV"
@@ -166,10 +166,10 @@ jobs:
           ls -l target/cm/lib
       - name: Compile the copies that count, the library and the harness
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/cm/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/cm/src
           uv run --no-project --python 3.12 scripts/instrument_jvector.py target/cm/vu/VectorUtil.java target/cm/vsrc
           mkdir -p target/cm/classes
-          find target/cm/src target/cm/vsrc src/bench/java src/bench/jvector -name '*.java' > target/cm/sources.txt
+          find target/cm/src target/cm/vsrc java/src/bench/java java/src/bench/jvector -name '*.java' > target/cm/sources.txt
           javac -nowarn -d target/cm/classes --add-modules jdk.incubator.vector -cp 'target/cm/lib/*' @target/cm/sources.txt
       - name: Run the arm
         env:

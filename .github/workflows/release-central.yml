@@ -1,13 +1,13 @@
 # Builds, signs and uploads ai.humem:tiervec to Maven Central through the Central Portal (issue #62; the steps are in docs/RELEASING.md).
 #
 # Two paths:
-#  - Dry run (workflow_dispatch with dry-run=true, the default, or a pull request that changes pom.xml, the library sources or this file):
+#  - Dry run (workflow_dispatch with dry-run=true, the default, or a pull request that changes java/pom.xml, the library sources or this file):
 #    runs on any branch. It generates a throwaway signing key inside the job,
-#    runs the release profile of pom.xml (sources jar, javadoc jar, signatures), writes the Central bundle and checks it. It has no
+#    runs the release profile of java/pom.xml (sources jar, javadoc jar, signatures), writes the Central bundle and checks it. It has no
 #    credentials, so it cannot publish: the bundle is uploaded to the run as an artifact and nowhere else. On a pull request it keeps a
 #    Javadoc error or a broken release profile out of main. It is not a required check.
 #  - Publish (the release `published` event, or workflow_dispatch with dry-run=false on a tag): only for a bare version tag, for example
-#    `0.1.1`, that equals the version in pom.xml and whose commit is on main, and only when the version is not on Central yet. Creating
+#    `0.1.1`, that equals the version in java/pom.xml and whose commit is on main, and only when the version is not on Central yet. Creating
 #    the GitHub release is the deliberate act that starts it. It imports the signing key from the repository secrets, uploads the bundle
 #    to the Central Portal and, with auto-publish (the default), lets the Portal publish it as soon as it is valid. It then waits for
 #    the files on repo1.maven.org and verifies them (.github/scripts/verify-central-release.sh): checksums, signatures, the jars compared
@@ -37,8 +37,8 @@ on:
         default: true
   pull_request:
     paths:
-      - 'pom.xml'
-      - 'src/main/**'
+      - 'java/pom.xml'
+      - 'java/src/main/**'
       - '.github/workflows/release-central.yml'
       - '.github/scripts/**'
 
@@ -100,18 +100,18 @@ jobs:
               echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
 
-          # The version has one source: the project <version> line of pom.xml (four spaces of indentation).
-          pom_version="$(awk -F'[<>]' '/^    <version>/ { print $3; exit }' pom.xml)"
+          # The version has one source: the project <version> line of java/pom.xml (four spaces of indentation).
+          pom_version="$(awk -F'[<>]' '/^    <version>/ { print $3; exit }' java/pom.xml)"
           if ! [[ "$pom_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
-            echo "::error::cannot read a version from pom.xml, got '$pom_version'"; exit 1
+            echo "::error::cannot read a version from java/pom.xml, got '$pom_version'"; exit 1
           fi
 
           if [ "$dry_run" = "false" ]; then
             if ! [[ "$pom_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::pom.xml version '$pom_version' is a SNAPSHOT or not a release version; nothing to publish"; exit 1
+              echo "::error::java/pom.xml version '$pom_version' is a SNAPSHOT or not a release version; nothing to publish"; exit 1
             fi
             if [ "$REF_TYPE" != "tag" ] || [ "$REF_NAME" != "$pom_version" ]; then
-              echo "::error::a publish runs only on the tag '$pom_version' (the version in pom.xml), not on $REF_TYPE '$REF_NAME'"; exit 1
+              echo "::error::a publish runs only on the tag '$pom_version' (the version in java/pom.xml), not on $REF_TYPE '$REF_NAME'"; exit 1
             fi
             if [ "$EVENT" = "release" ] && [ "$RELEASE_TAG" != "$pom_version" ]; then
               echo "::error::the release tag '$RELEASE_TAG' is not the pom version '$pom_version'"; exit 1
@@ -222,30 +222,30 @@ jobs:
           set -euo pipefail
           if [[ "$POM_VERSION" == *-SNAPSHOT ]]; then
             release_version="${POM_VERSION%-SNAPSHOT}"
-            awk -v v="$release_version" '!done && /^    <version>.*<\/version>$/ { print "    <version>" v "</version>"; done = 1; next } { print }' pom.xml > "$RUNNER_TEMP/pom.dry.xml"
-            cp "$RUNNER_TEMP/pom.dry.xml" pom.xml
+            awk -v v="$release_version" '!done && /^    <version>.*<\/version>$/ { print "    <version>" v "</version>"; done = 1; next } { print }' java/pom.xml > "$RUNNER_TEMP/pom.dry.xml"
+            cp "$RUNNER_TEMP/pom.dry.xml" java/pom.xml
             echo "POM_VERSION=$release_version" >> "$GITHUB_ENV"
             echo "dry run builds version $release_version (the pom says $POM_VERSION)"
           else
             echo "dry run builds version $POM_VERSION"
           fi
-          grep -n -m1 '^    <version>' pom.xml
+          grep -n -m1 '^    <version>' java/pom.xml
 
       # The dry run has no Central credentials and no settings.xml: the upload is skipped (skipUpload) and could not authenticate anyway.
       # It passes the same publish properties as the publish run, so the plugin reads and validates exactly the configuration of a real
       # publish (autoPublish true, waitUntil published, waitMaxTime) in every dry run. With skipUpload nothing is sent to Central.
       - name: Build, sign and write the bundle (dry run)
         if: env.DRY_RUN == 'true'
-        run: mvn -B -ntp deploy -Prelease -DskipTests -DskipUpload=true -Dcentral.autoPublish=true -Dcentral.waitUntil=published
+        run: mvn -B -ntp -f java/pom.xml deploy -Prelease -DskipTests -DskipUpload=true -Dcentral.autoPublish=true -Dcentral.waitUntil=published
 
       - name: Check the bundle (dry run)
         if: env.DRY_RUN == 'true'
         run: |
           set -euo pipefail
           v="$POM_VERSION"
-          bundle="$(find target -name 'central-bundle.zip' -print -quit)"
+          bundle="$(find java/target -name 'central-bundle.zip' -print -quit)"
           if [ -z "$bundle" ] || [ ! -s "$bundle" ]; then
-            echo "::error::no central-bundle.zip under target"; find target -name '*.zip'; exit 1
+            echo "::error::no central-bundle.zip under java/target"; find java/target -name '*.zip'; exit 1
           fi
           echo "bundle: $bundle"
           unzip -Z1 "$bundle" | sort > "$RUNNER_TEMP/bundle-list.txt"
@@ -291,15 +291,15 @@ jobs:
         with:
           name: central-dry-run-bundle
           path: |
-            target/**/central-bundle.zip
-            target/*.jar
-            target/*.asc
+            java/target/**/central-bundle.zip
+            java/target/*.jar
+            java/target/*.asc
           retention-days: 7
           if-no-files-found: error
 
       # Publish: the credentials reach Maven only through environment variables. The settings.xml has references to them, mode 600,
       # in the runner temp directory, and is removed when the step ends and again by the last step. With auto-publish the Portal
-      # publishes the deployment once it is valid and the plugin waits until it is PUBLISHED (waitMaxTime in pom.xml); an expired token
+      # publishes the deployment once it is valid and the plugin waits until it is PUBLISHED (waitMaxTime in java/pom.xml); an expired token
       # shows up here as an HTTP 401.
       - name: Build, sign, upload and publish the bundle (publish)
         if: env.DRY_RUN == 'false'
@@ -331,7 +331,7 @@ jobs:
           else
             publish_args=()
           fi
-          mvn -B -ntp -s "$settings" deploy -Prelease "${publish_args[@]}"
+          mvn -B -ntp -f java/pom.xml -s "$settings" deploy -Prelease "${publish_args[@]}"
           {
             echo "### Central upload for $POM_VERSION"
             echo
@@ -344,7 +344,7 @@ jobs:
 
       # The Central sync from the Portal to repo1.maven.org takes minutes, so the script waits up to 60 minutes for the pom. It needs no
       # credential: the public key comes from a key server, by the fingerprint the import step kept. The jars are compared with the jars in
-      # target/ that this run built and signed.
+      # java/target/ that this run built and signed.
       - name: Verify the published version on Central (publish)
         id: verify
         if: env.DRY_RUN == 'false' && env.AUTO_PUBLISH == 'true'
@@ -354,7 +354,7 @@ jobs:
             echo "::error::the signing step did not keep a key fingerprint"; exit 1
           fi
           bash .github/scripts/verify-central-release.sh --version "$POM_VERSION" --fingerprint "$SIGNING_KEY_FPR" \
-            --built-dir target --deadline-seconds 3600 --interval-seconds 30 --summary "$GITHUB_STEP_SUMMARY"
+            --built-dir java/target --deadline-seconds 3600 --interval-seconds 30 --summary "$GITHUB_STEP_SUMMARY"
           { echo "verified=true"; echo "version=$POM_VERSION"; } >> "$GITHUB_OUTPUT"
 
       - name: Remove the settings file and the GnuPG home

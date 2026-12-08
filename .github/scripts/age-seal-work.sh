@@ -10,7 +10,7 @@ vm=(--add-modules jdk.incubator.vector)
 prog=ai.humem.tiervec.AgeSealCheck
 rm -rf "$out"
 mkdir -p "$out/classes"
-{ find src/main/java -name '*.java'; find src/bench/java -name '*.java'; } > "$out/sources.txt"
+{ find java/src/main/java -name '*.java'; find java/src/bench/java -name '*.java'; } > "$out/sources.txt"
 javac -nowarn -d "$out/classes" "${vm[@]}" @"$out/sources.txt" 2>&1 | grep -v -E 'incubating|ExtendedOpenOption|^ *\^|^1 warning|^2 warnings|FileChannel.open' || true
 run() { java "${vm[@]}" -cp "$out/classes" $prog work "$@"; }
 start=$(date +%s)

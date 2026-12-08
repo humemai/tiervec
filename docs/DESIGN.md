@@ -1,6 +1,6 @@
 # Design
 
-This page describes what the code in `src/main/java/ai/humem/tiervec` does today. It is written from the sources and their Javadoc. Where something is not built yet, it says so.
+This page describes what the code in `java/src/main/java/ai/humem/tiervec` does today. It is written from the sources and their Javadoc. Where something is not built yet, it says so.
 
 ## The contract: `VecIndex`
 

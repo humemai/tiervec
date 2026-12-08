@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           list="$RUNNER_TEMP/files.txt"
-          # both names of a renamed file: a file moved out of src/ changes what the jobs read
+          # both names of a renamed file: a file moved out of java/src/ changes what the jobs read
           gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$list"
           fast=false
           bench=false
@@ -89,10 +89,10 @@ jobs:
               .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE.md | .github/dependabot.yml) ;;
               .github/workflows/ci.yml) fast=true; bench=true ;;
               .github/workflows/*) ;; # another workflow
-              src/smoke/*) ;; # native-image.yml
+              java/src/smoke/*) ;; # native-image.yml
               rust/*) ;; # rust.yml
-              src/test/*) fast=true ;;
-              src/bench/* | scripts/* | .github/scripts/*) bench=true ;;
+              java/src/test/*) fast=true ;;
+              java/src/bench/* | scripts/* | .github/scripts/*) bench=true ;;
               */*) fast=true; bench=true ;;
               *.md) ;; # text at the root
               *) fast=true; bench=true ;;
@@ -141,14 +141,14 @@ jobs:
       # FAST_PROFILE is unquoted on purpose: when it is empty, Maven gets no argument for it.
       - name: Build and test one shard
         run: >-
-          mvn -B -ntp verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
+          mvn -B -ntp -f java/pom.xml verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
           -Dtest="$(bash .github/scripts/test-shard.sh "${{ matrix.shard }}" "$FAST_SHARDS")"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: surefire-reports-fast-jdk${{ env.FAST_JDK }}-shard${{ matrix.shard }}
-          path: target/surefire-reports
+          path: java/target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 
@@ -187,14 +187,14 @@ jobs:
       SHARDS_RESULT: ${{ needs.fast-shards-jdk25.result }}
     steps: *gate_steps
 
-  # The benchmark harness (docs/BENCHMARKS.md, issues #12 and #68): the job compiles src/bench with the library (Maven does not compile it, as with
-  # src/smoke) and runs it at n = 10,000 and dimension 768 as a smoke test. The harness compares every answer with an exact scan of its own and fails
+  # The benchmark harness (docs/BENCHMARKS.md, issues #12 and #68): the job compiles java/src/bench with the library (Maven does not compile it, as with
+  # java/src/smoke) and runs it at n = 10,000 and dimension 768 as a smoke test. The harness compares every answer with an exact scan of its own and fails
   # the job when recall is below the floors set here, when an answer is malformed, or when the concurrent phase loses a vector or returns a deleted id.
   # The job is not a required check and it runs beside the fast tests, so it does not make them longer. It has no speed bar: a timing from a shared
   # runner is a ratio inside one run, never an absolute speed (README, "Platform support").
   # Issue #108 added two paths to the harness, and the job runs both of them on a small generated data set (5,000 vectors of dimension 64, written
   # into target/ and not committed): the loader of a real embedding set (--data, the files of scripts/prep_real_dataset.py, which the job runs on a
-  # parquet set in the layout of the DBpedia shards), and the JVector arm (--engine jvector, src/bench/jvector, JVector from the profile "bench").
+  # parquet set in the layout of the DBpedia shards), and the JVector arm (--engine jvector, java/src/bench/jvector, JVector from the profile "bench").
   bench-smoke:
     name: bench smoke (JDK ${{ matrix.java }}, part ${{ matrix.part }})
     needs: changes
@@ -231,17 +231,17 @@ jobs:
       - name: Compile the library and the harness
         run: |
           mkdir -p target/bench/classes
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       # The libraries of the other arms (profile bench), on the benchmark class path only: the JVector arm of the harness (issue #108), and the
       # JVector and Lucene arms of the agent-memory benchmark with their checks (issue #160)
       - name: Fetch the libraries of the other arms (profile bench) and compile their arms
         run: |
-          mvn -B -ntp -Pbench dependency:copy-dependencies -DoutputDirectory=target/bench/lib -DincludeScope=runtime
+          mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$GITHUB_WORKSPACE/target/bench/lib" -DincludeScope=runtime
           ls -l target/bench/lib
           ls target/bench/lib | grep -q '^jvector-'
           ls target/bench/lib | grep -q '^lucene-core-'
-          find src/bench/jvector src/bench/lucene -name '*.java' > target/bench/other-sources.txt
+          find java/src/bench/jvector java/src/bench/lucene -name '*.java' > target/bench/other-sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector -cp 'target/bench/classes:target/bench/lib/*' @target/bench/other-sources.txt
       - name: Run the smoke
         if: ${{ matrix.part == 'a' }}
@@ -363,9 +363,9 @@ jobs:
       - name: The agent-memory screen at its smallest shapes
         if: ${{ matrix.part == 'b' }}
         run: |
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/agent-memory/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/agent-memory/src
           mkdir -p target/agent-memory/classes
-          find target/agent-memory/src src/bench/java src/bench/jvector src/bench/lucene -name '*.java' > target/agent-memory/sources.txt
+          find target/agent-memory/src java/src/bench/java java/src/bench/jvector java/src/bench/lucene -name '*.java' > target/agent-memory/sources.txt
           javac -d target/agent-memory/classes --add-modules jdk.incubator.vector -cp 'target/bench/lib/*' @target/agent-memory/sources.txt
           run() { timeout 600 java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/agent-memory/classes:target/bench/lib/*' \
             ai.humem.tiervec.AgentMemory --preset screen "$@"; }
@@ -471,7 +471,7 @@ jobs:
       - name: The library keeps no run-time dependency
         if: ${{ matrix.part == 'c' }}
         run: |
-          mvn -B -ntp dependency:list -DincludeScope=runtime -DoutputFile=target/bench/default-runtime-deps.txt
+          mvn -B -ntp -f java/pom.xml dependency:list -DincludeScope=runtime -DoutputFile="$GITHUB_WORKSPACE/target/bench/default-runtime-deps.txt"
           test -f target/bench/default-runtime-deps.txt
           cat target/bench/default-runtime-deps.txt
           if grep -qi -E 'jvector|lucene' target/bench/default-runtime-deps.txt; then echo "JVector or Lucene is in the default dependency set"; exit 1; fi
@@ -661,9 +661,9 @@ jobs:
         if: ${{ matrix.part == 'c' }}
         run: |
           timeout 300 java -Xmx1g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.FilterWalkCheck
-          uv run --no-project --python 3.12 scripts/instrument_distances.py src/main/java target/filtered-walk/src
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/filtered-walk/src
           mkdir -p target/filtered-walk/classes
-          find target/filtered-walk/src src/bench/java -name '*.java' > target/filtered-walk/sources.txt
+          find target/filtered-walk/src java/src/bench/java -name '*.java' > target/filtered-walk/sources.txt
           javac -d target/filtered-walk/classes --add-modules jdk.incubator.vector @target/filtered-walk/sources.txt
           timeout 300 java -Xmx2g --add-modules jdk.incubator.vector -cp target/filtered-walk/classes ai.humem.tiervec.FilterScreen \
             --rows 12000 --dim 32 --queries 20 --out target/filtered-walk/smoke
@@ -760,13 +760,13 @@ jobs:
           java -version
           mvn -B -ntp -version
       - name: Build and test
-        run: mvn -B -ntp verify
+        run: mvn -B -ntp -f java/pom.xml verify
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: surefire-reports-fast-arm64-${{ matrix.os_name }}-jdk${{ matrix.java }}
-          path: target/surefire-reports
+          path: java/target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 
@@ -798,14 +798,14 @@ jobs:
       - name: Build and test one shard
         shell: bash
         run: >-
-          mvn -B -ntp verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
+          mvn -B -ntp -f java/pom.xml verify $FAST_PROFILE -Dsurefire.failIfNoSpecifiedTests=false
           -Dtest="$(bash .github/scripts/test-shard.sh "${{ matrix.shard }}" "$FAST_SHARDS")"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: surefire-reports-fast-windows-jdk21-shard${{ matrix.shard }}
-          path: target/surefire-reports
+          path: java/target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 

@@ -1,4 +1,4 @@
-# Native-image smoke test (issue #15): builds a GraalVM native image of the library plus a small program (src/smoke/java/.../NativeSmoke.java)
+# Native-image smoke test (issue #15): builds a GraalVM native image of the library plus a small program (java/src/smoke/java/.../NativeSmoke.java)
 # and runs it. The program builds a flat index, an IVF index, a graph index and a tier, adds, seals, merges and deletes, and compares every
 # answer with an exact scan; a mismatch, a failed check, or a failed image build fails the job. The scalar image (job `native image smoke`) runs
 # without the Vector API: the program fails when the scalar kernels are not the ones in use or when a class of jdk.incubator.vector is present.
@@ -7,10 +7,10 @@
 # ones of the architecture; then the same index checks and recall bars run. Both variants print one informational speed line.
 #
 # Trigger choice (issue #150: seven jobs on every pull request that changed the library filled the queue of the organization, which runs 20 jobs
-# at a time). The jobs run on a push to main that touches src/main, src/smoke or this file, by hand on any branch (gh workflow run
+# at a time). The jobs run on a push to main that touches java/src/main, java/src/smoke or this file, by hand on any branch (gh workflow run
 # native-image.yml --ref <branch>), and on a pull request only when it touches what is specific to the image: the smoke program, the properties
 # file of the image, the kernel choice and the kernels of an image (Kern.java, Kernels.java, NKernels.java), or this file. Another change under
-# src/main can break the image too; the run on main shows it, and a red run there opens an issue (job `report`). A nightly schedule is not needed.
+# java/src/main can break the image too; the run on main shows it, and a red run there opens an issue (job `report`). A nightly schedule is not needed.
 # Run time, read from the first green run (run 42411834063): the whole job took 58 s, of which the image build took 37 s and the image run 2 s.
 #
 # Which jobs a pull request runs (issue #285: the checks of a pull request end in about 10 minutes, 15 at most, counted as time with a job running).
@@ -38,16 +38,16 @@ on:
     branches:
       - main
     paths:
-      - "src/main/**"
-      - "src/smoke/**"
+      - "java/src/main/**"
+      - "java/src/smoke/**"
       - ".github/workflows/native-image.yml"
   pull_request:
     paths:
-      - "src/smoke/**"
-      - "src/main/resources/META-INF/native-image/**"
-      - "src/main/java/ai/humem/tiervec/Kern.java"
-      - "src/main/java/ai/humem/tiervec/Kernels.java"
-      - "src/main/java/ai/humem/tiervec/NKernels.java"
+      - "java/src/smoke/**"
+      - "java/src/main/resources/META-INF/native-image/**"
+      - "java/src/main/java/ai/humem/tiervec/Kern.java"
+      - "java/src/main/java/ai/humem/tiervec/Kernels.java"
+      - "java/src/main/java/ai/humem/tiervec/NKernels.java"
       - ".github/workflows/native-image.yml"
   workflow_dispatch:
 
@@ -93,19 +93,19 @@ jobs:
       - name: Compile the library and the smoke program
         run: |
           mkdir -p target/smoke/classes
-          find src/main/java src/smoke/java -name '*.java' > target/smoke/sources.txt
+          find java/src/main/java java/src/smoke/java -name '*.java' > target/smoke/sources.txt
           javac -d target/smoke/classes --add-modules jdk.incubator.vector @target/smoke/sources.txt
       - name: Control run on the JVM with the Vector API module
         run: |
           timeout 600 java -Xmx1g --add-modules jdk.incubator.vector -cp target/smoke/classes ai.humem.tiervec.NativeSmoke jvm-vector | tee target/smoke/jvm-vector.log
           grep -q '^NATIVE-SMOKE OK (jvm-vector)' target/smoke/jvm-vector.log
-      # src/main/resources is on the class path so that the builder reads META-INF/native-image/ai.humem/tiervec/native-image.properties
+      # java/src/main/resources is on the class path so that the builder reads META-INF/native-image/ai.humem/tiervec/native-image.properties
       # (--initialize-at-build-time=ai.humem.tiervec.NKernels), as it does for an application that has the jar. The two options below are the
       # ones the properties file does not set.
       - name: Build the native image with the Vector API
         run: |
           start=$(date +%s)
-          native-image -cp target/smoke/classes:src/main/resources --no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport -o target/smoke/tiervec-smoke-vector ai.humem.tiervec.NativeSmoke
+          native-image -cp target/smoke/classes:java/src/main/resources --no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport -o target/smoke/tiervec-smoke-vector ai.humem.tiervec.NativeSmoke
           echo "native-image build: $(( $(date +%s) - start )) s"
           ls -l target/smoke/tiervec-smoke-vector
       - name: Run the native image with the Vector API
@@ -155,7 +155,7 @@ jobs:
       - name: Compile the library and the smoke program
         run: |
           mkdir -p target/smoke/classes
-          find src/main/java src/smoke/java -name '*.java' > target/smoke/sources.txt
+          find java/src/main/java java/src/smoke/java -name '*.java' > target/smoke/sources.txt
           javac -d target/smoke/classes --add-modules jdk.incubator.vector @target/smoke/sources.txt
       - name: Control run on the JVM without the Vector API module
         run: timeout 600 java -Xmx1g -cp target/smoke/classes ai.humem.tiervec.NativeSmoke jvm
@@ -196,7 +196,7 @@ jobs:
       - name: Compile the library and the smoke program
         run: |
           mkdir -p target/smoke/classes
-          find src/main/java src/smoke/java -name '*.java' > target/smoke/sources.txt
+          find java/src/main/java java/src/smoke/java -name '*.java' > target/smoke/sources.txt
           javac -d target/smoke/classes --add-modules jdk.incubator.vector @target/smoke/sources.txt
       - name: Control run on the JVM without the Vector API module
         run: timeout 600 java -Xmx1g -cp target/smoke/classes ai.humem.tiervec.NativeSmoke jvm
@@ -244,7 +244,7 @@ jobs:
       - name: Compile the library and the smoke program
         run: |
           mkdir -p target/smoke/classes
-          find src/main/java src/smoke/java -name '*.java' > target/smoke/sources.txt
+          find java/src/main/java java/src/smoke/java -name '*.java' > target/smoke/sources.txt
           javac -d target/smoke/classes --add-modules jdk.incubator.vector @target/smoke/sources.txt
       - name: Control run on the JVM without the Vector API module
         run: timeout 600 java -Xmx1g -cp target/smoke/classes ai.humem.tiervec.NativeSmoke jvm
@@ -293,7 +293,7 @@ jobs:
       - name: Compile the library and the smoke program
         run: |
           mkdir -p target/smoke/classes
-          git ls-files 'src/main/java/*.java' 'src/smoke/java/*.java' > target/smoke/sources.txt
+          git ls-files 'java/src/main/java/*.java' 'java/src/smoke/java/*.java' > target/smoke/sources.txt
           wc -l target/smoke/sources.txt
           javac -d target/smoke/classes --add-modules jdk.incubator.vector @target/smoke/sources.txt
       - name: Control run on the JVM with the Vector API module
@@ -304,7 +304,7 @@ jobs:
       - name: Build the native image with the Vector API
         run: |
           start=$(date +%s)
-          native-image.cmd -cp "target/smoke/classes;src/main/resources" --no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport -o target/smoke/tiervec-smoke-vector ai.humem.tiervec.NativeSmoke
+          native-image.cmd -cp "target/smoke/classes;java/src/main/resources" --no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport -o target/smoke/tiervec-smoke-vector ai.humem.tiervec.NativeSmoke
           echo "native-image build: $(( $(date +%s) - start )) s"
           ls -l target/smoke/tiervec-smoke-vector.exe
       - name: Run the native image with the Vector API

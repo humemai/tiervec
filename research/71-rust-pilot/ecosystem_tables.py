@@ -129,15 +129,15 @@ def count(paths):
 
 
 def lines():
-    java = ROOT / "src/main/java/ai/humem/tiervec"
+    java = ROOT / "java/src/main/java/ai/humem/tiervec"
     parts = [
         ("`TieredIndex.java`: tier, writes, seals, merges, open", [java / "TieredIndex.java"]),
         ("`GraphIndex.java`: mutable concurrent graph", [java / "GraphIndex.java"]),
         ("`FlatIndex.java`: tail and flat index", [java / "FlatIndex.java"]),
         ("`SegmentWriter.java` and `TailFile.java`", [java / "SegmentWriter.java", java / "TailFile.java"]),
         ("`IvfIndex.java`: not part of the tier", [java / "IvfIndex.java"]),
-        ("All Java library sources", sorted((ROOT / "src/main/java").rglob("*.java"))),
-        ("All Java tests", sorted((ROOT / "src/test/java").rglob("*.java"))),
+        ("All Java library sources", sorted((ROOT / "java/src/main/java").rglob("*.java"))),
+        ("All Java tests", sorted((ROOT / "java/src/test/java").rglob("*.java"))),
         ("Rust pilot, `rust/src`", sorted((ROOT / "rust/src").rglob("*.rs"))),
     ]
     out = ["| Code in this repository | Lines |", "|---|---|"]

@@ -182,7 +182,7 @@ The adapter is the host's code. It sits between the host's classes and the libra
 
 ## Status of every guarantee
 
-Rows marked `exists today` or `partly` name the class and method, and the test that checks them where one exists. Tests are in `src/test/java/ai/humem/tiervec`. `TierTests` is the tier program, run one test at a time by `TierSuiteTest` in the fast job, and `TierConcurrentLongTest` runs the long threaded test in the slow job.
+Rows marked `exists today` or `partly` name the class and method, and the test that checks them where one exists. Tests are in `java/src/test/java/ai/humem/tiervec`. `TierTests` is the tier program, run one test at a time by `TierSuiteTest` in the fast job, and `TierConcurrentLongTest` runs the long threaded test in the slow job.
 
 | Guarantee | Status | Class and method | Checked by | Issue |
 |---|---|---|---|---|
@@ -213,7 +213,7 @@ Rows marked `exists today` or `partly` name the class and method, and the test t
 | Contract version and capabilities | `exists today` | `TieredIndex.contractVersion`, `ContractVersion`, `TieredIndex.capabilities`, `Capability` | `HostContractTest` | |
 | Unchecked errors for the state of an index | `exists today` | `TiervecException`, `CorruptStateException`, `ClosedException`, `SearchCancelledException`, `BuildRefusedException` | `HostContractTest`, `HostEnvTest`, `SearchContextTest`, `TierCorruptionTest` | |
 | Scalar twin of the graph kernel | `exists today` | `Kern`, `VKern` | `KernDiffTest`, `NoIncubatorTest` | |
-| Native-image build and smoke test | `exists today` | `src/smoke` (`NativeSmoke`) | the workflow `native-image.yml`, jobs `native image smoke` and `native image smoke (vector, ...)` | Segment files and concurrent writers are not in it; not a required check |
+| Native-image build and smoke test | `exists today` | `java/src/smoke` (`NativeSmoke`) | the workflow `native-image.yml`, jobs `native image smoke` and `native image smoke (vector, ...)` | Segment files and concurrent writers are not in it; not a required check |
 | Public scorer for one pair of vectors | `planned` | | | no issue filed yet |
 | Suspend and resume of background maintenance | `planned` | | | no issue filed yet |
 

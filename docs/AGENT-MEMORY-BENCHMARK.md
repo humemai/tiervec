@@ -52,7 +52,7 @@ A **runbook** is a file of operations that is generated once from a seed and rep
 
 ## The runbook
 
-`Runbook`, in `src/bench`, generates a runbook from a seed and writes it to one binary file that holds every vector, so that every arm reads the same bytes; the SHA-256 of the file goes into the results. A runbook has one or more collections of the same size, and each collection is replayed into its own index. Today the data is generated: unit vectors around random cluster centres, of two kinds, set by `--latent`.
+`Runbook`, in `java/src/bench`, generates a runbook from a seed and writes it to one binary file that holds every vector, so that every arm reads the same bytes; the SHA-256 of the file goes into the results. A runbook has one or more collections of the same size, and each collection is replayed into its own index. Today the data is generated: unit vectors around random cluster centres, of two kinds, set by `--latent`.
 
 | `--latent` | A row | A query |
 |---|---|---|
@@ -143,17 +143,17 @@ At every checkpoint of the runbook the program computes the exact top 10 over th
 
 ```text
 mkdir -p target/bench/classes
-javac -d target/bench/classes --add-modules jdk.incubator.vector $(find src/main/java src/bench/java -name '*.java')
+javac -d target/bench/classes --add-modules jdk.incubator.vector $(find java/src/main/java java/src/bench/java -name '*.java')
 java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemory \
   --shapes smoke,p20 --variants 'exact exact; tier tier; graph-a12 graph graph.alpha=1.2' --mix read --out target/agent-memory/out
 ```
 
-The arms `jvector` and `lucene` need the jars of the profile `bench` of the pom. Fetch them, compile `src/bench/jvector` and `src/bench/lucene` with the rest, and put them on the class path:
+The arms `jvector` and `lucene` need the jars of the profile `bench` of the pom. Fetch them, compile `java/src/bench/jvector` and `java/src/bench/lucene` with the rest, and put them on the class path:
 
 ```text
-mvn -B -ntp -Pbench dependency:copy-dependencies -DoutputDirectory=target/bench/lib -DincludeScope=runtime
+mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$PWD/target/bench/lib" -DincludeScope=runtime
 javac -d target/bench/classes --add-modules jdk.incubator.vector -cp 'target/bench/lib/*' \
-  $(find src/main/java src/bench/java src/bench/jvector src/bench/lucene -name '*.java')
+  $(find java/src/main/java java/src/bench/java java/src/bench/jvector java/src/bench/lucene -name '*.java')
 java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/bench/classes:target/bench/lib/*' \
   ai.humem.tiervec.AgentMemory --variants 'exact exact; jvector jvector; lucene lucene' --out target/agent-memory/out
 ```
@@ -171,7 +171,7 @@ The arm `rebuild` is the control of a graph that lives through changes ([#161](h
 
 ### The JVector arm
 
-`JVectorMemoryArm`, in `src/bench/jvector`, drives one in-memory graph through JVector's public builder and searcher. The version is the one that the profile `bench` pins, a release candidate ([BENCHMARKS.md](BENCHMARKS.md#the-jvector-arm) says why).
+`JVectorMemoryArm`, in `java/src/bench/jvector`, drives one in-memory graph through JVector's public builder and searcher. The version is the one that the profile `bench` pins, a release candidate ([BENCHMARKS.md](BENCHMARKS.md#the-jvector-arm) says why).
 
 - An update marks the old node with `markNodeDeleted` and then adds a node with the new vector. Two versions of an id are never visible together, and between the two calls the id is not visible. A delete only marks.
 - `removeDeletedNodes` runs when the marked nodes are more than `removeAt` times the live ones. JVector says that the call is not thread-safe against other modifications, so writers wait while it runs. The arm counts the writes that waited (`writerWaits`) and the time they waited. The replay writes on one thread, so no write waits there; `JVectorMemoryArmCheck` checks the counted wait, and writers and searchers on several threads beside removals.
@@ -184,7 +184,7 @@ The arm `rebuild` is the control of a graph that lives through changes ([#161](h
 
 ### The Lucene arm
 
-`LuceneMemoryArm`, in `src/bench/lucene`, drives an `IndexWriter` and a near-real-time reader of `lucene-core`, at the version that the profile `bench` pins, through its public API. The index lives in memory (`ByteBuffersDirectory`) and is never committed. The writer has Lucene's default settings and merge policy, except for the codec below, `SerialMergeScheduler`, and no commit on close. The arm gives no durability, and none is measured.
+`LuceneMemoryArm`, in `java/src/bench/lucene`, drives an `IndexWriter` and a near-real-time reader of `lucene-core`, at the version that the profile `bench` pins, through its public API. The index lives in memory (`ByteBuffersDirectory`) and is never committed. The writer has Lucene's default settings and merge policy, except for the codec below, `SerialMergeScheduler`, and no commit on close. The arm gives no durability, and none is measured.
 
 - A write is `updateDocument` or `deleteDocuments` by the term of the id. A batch is one `updateDocuments(Query, documents)` call (an experimental API) that deletes the ids of the batch and adds its rows, so batches are atomic.
 - A search sees the writes up to the last refresh (`SearcherManager.maybeRefreshBlocking`). A refresh flushes the buffered rows into a new segment and runs the merges that are due, on the thread that asks for it.
@@ -209,9 +209,9 @@ gh workflow run screen.yml --ref <branch>
 gh workflow run screen.yml --ref <branch> -f shapes=p20,a10k -f variants='tier tier; mine tier tailLimit=500' -f seed=2
 ```
 
-`--preset screen` runs `p20`, `p200`, `p2000`, and `a10k` (add `a100k` with `--shapes`), 768 dimensions with `--latent` 768 and `--clusters` 8 ([how that data was chosen](SCREEN-IDEAS.md#the-data-of-the-screen)), the write-heavy mix, and the variants of `src/bench/agent-memory-screen.variants`. It reports violations, recall at every checkpoint and its mean over the checkpoints after the load (`recallChurnMean`), distance computations per search and per written row, rows built per row written, and memory per row.
+`--preset screen` runs `p20`, `p200`, `p2000`, and `a10k` (add `a100k` with `--shapes`), 768 dimensions with `--latent` 768 and `--clusters` 8 ([how that data was chosen](SCREEN-IDEAS.md#the-data-of-the-screen)), the write-heavy mix, and the variants of `java/src/bench/agent-memory-screen.variants`. It reports violations, recall at every checkpoint and its mean over the checkpoints after the load (`recallChurnMean`), distance computations per search and per written row, rows built per row written, and memory per row.
 
-- **Distance computations** are counted by a copy of the library in which `scripts/instrument_distances.py` adds one line to every distance kernel; the library that ships is unchanged, and the screen refuses a build that does not count. Compile `target/agent-memory/src` (the copy) instead of `src/main/java`, with `src/bench/jvector`, `src/bench/lucene`, and the jars as above, because the variants file has JVector and Lucene variants. The JVector arm counts in the score functions that it gives JVector, one for each score that JVector asks for, in searches, inserts, and removals. The Lucene arm counts in the scorers of its codec, one for each score that Lucene asks for, in searches, rescores, flushes, merges, and the writes that build a graph. A computation on quantized codes counts as one, and `quantizedPerSearch` says how many of them there were. Per search they are counted over the queries of the checkpoints, the same queries that recall is scored on; per written row over the writes, their maintenance, and the refreshes. The searches of probes are in neither.
+- **Distance computations** are counted by a copy of the library in which `scripts/instrument_distances.py` adds one line to every distance kernel; the library that ships is unchanged, and the screen refuses a build that does not count. Compile `target/agent-memory/src` (the copy) instead of `java/src/main/java`, with `java/src/bench/jvector`, `java/src/bench/lucene`, and the jars as above, because the variants file has JVector and Lucene variants. The JVector arm counts in the score functions that it gives JVector, one for each score that JVector asks for, in searches, inserts, and removals. The Lucene arm counts in the scorers of its codec, one for each score that Lucene asks for, in searches, rescores, flushes, merges, and the writes that build a graph. A computation on quantized codes counts as one, and `quantizedPerSearch` says how many of them there were. Per search they are counted over the queries of the checkpoints, the same queries that recall is scored on; per written row over the writes, their maintenance, and the refreshes. The searches of probes are in neither.
 - **The same numbers again.** On one machine, two runs of one seed on one commit give the same results apart from the heap column, and the CI smoke checks that. The JVector arm is the exception ([why](#the-jvector-arm)), and the check leaves its rows out. Another CPU can have other vector lanes, which can move a float32 score in its last digits.
 - **What a screen cannot say.** The data is generated, the sizes are small, and nothing is timed. Recall is usually higher on small sets, and the size at which a graph beats a scan depends on the dimension and the machine.
 

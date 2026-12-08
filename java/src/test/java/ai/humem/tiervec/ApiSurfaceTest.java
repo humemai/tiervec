@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
  */
 class ApiSurfaceTest {
     private static final Path SOURCES = Path.of("src/main/java/ai/humem/tiervec");
-    private static final Path API = Path.of("docs/API.md");
+    private static final Path API = Path.of("..", "docs", "API.md");
     private static final Pattern PUBLIC_TOP = Pattern.compile(
             "(?m)^public\\s+(?:final\\s+|abstract\\s+|sealed\\s+)*(?:class|interface|enum|record|@interface)\\s+(\\w+)");
     private static final Pattern FIRST_CELL = Pattern.compile("(?m)^\\|\\s*(`[^|]*`)\\s*\\|");

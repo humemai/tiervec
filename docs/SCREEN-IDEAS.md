@@ -67,7 +67,7 @@ The rule was applied to screen runs on 2026-11-28: segments lose on none of the 
 ## How to add an idea
 
 1. Add a row below with its source, hypothesis, and pass bar, and the status `not run`. The bar names a shape, a column of `results.tsv`, and a number.
-2. Add its variants to `src/bench/agent-memory-screen.variants`, or give them to the run. A change in the library is tried on its branch, as a new setting or a new arm.
+2. Add its variants to `java/src/bench/agent-memory-screen.variants`, or give them to the run. A change in the library is tried on its branch, as a new setting or a new arm.
 3. Commit, then run the screen on that commit: `gh workflow run screen.yml --ref <branch>`.
 4. Write the result and the link to the run into the row, and set the status ([below](#statuses)). Change a bar only before the first run.
 5. In the same pull request, [add the result files of the run](../results/screen/README.md#add-a-run) to `results/screen/`, whether the idea passed or was parked, and name the commit of any code that is not merged ([the rule](../CONTRIBUTING.md#measurements)).
@@ -225,7 +225,7 @@ Screen S24. [The rule](https://github.com/humemai/tiervec/issues/161#issuecommen
 
 ### The filter screen
 
-The screen of S7 and S8. It replays no runbook: the program `FilterScreen` (in `src/bench/java`) builds one graph and searches it with filters. `gh workflow run screen.yml --ref <branch> -f program=filtered-walk` runs it once for each of the seeds 1, 2, and 3. The cells, the arms, and the bars were written on 2026-11-28, before the program or any run of it existed.
+The screen of S7 and S8. It replays no runbook: the program `FilterScreen` (in `java/src/bench/java`) builds one graph and searches it with filters. `gh workflow run screen.yml --ref <branch> -f program=filtered-walk` runs it once for each of the seeds 1, 2, and 3. The cells, the arms, and the bars were written on 2026-11-28, before the program or any run of it existed.
 
 **Data and graph.** 100,000 rows of 768 dimensions, cosine, drawn as the screen draws them (8 clusters, noise of length 0.8 in every dimension), except that each row takes one of all 8 clusters at random (the load of a runbook fills half of them). A query is a new row of a random cluster. No row is deleted. One `GraphIndex` with the default parameters (`M` 16, `efConstruction` 200, `alpha` 1.0, fp32) is built on one thread and sealed, so it is a `SealedGraph`, what a tier searches as a segment. All arms search that one graph with `k` 10 and `ef` 100, and the same 500 queries are used in every cell.
 
@@ -311,7 +311,7 @@ S14 passed the storage screen with each of the three seeds. These rules were wri
 
 The screen of S13. It is the [filter screen](#the-filter-screen) at 10,000 rows, with its data, graph parameters, `k`, `ef`, queries, kinds of filter, and metrics, and with these differences: the allowed shares are 0.5, 0.3, 0.1, 0.03, 0.01, and 0.001 (5,000 down to 10 rows), which makes 18 cells, and the arms are `walk`, `scanfirst`, `acorn`, `navix`, `pick`, and `pick-current`. `gh workflow run screen.yml --ref <branch> -f program=filtered-pick` runs it once for each of the seeds 1, 2, and 3. The rule, the cells, and the bars were written on 2026-11-29, before the program that follows the rule had run. The constants of the rule come from the cells of [S7 and S8](#s7-and-s8-results) at 100,000 rows, not from a run at this size.
 
-**The rule** (arm `pick`, class `FilterPick` in `src/bench/java`), for one query with beam `ef` and one sealed segment with `n` live rows:
+**The rule** (arm `pick`, class `FilterPick` in `java/src/bench/java`), for one query with beam `ef` and one sealed segment with `n` live rows:
 
 1. `s` is the share of passing rows among the live rows of the 256-row sample that the library takes for `filterScanBelow`. If `s` × `n` is at most 20 × `ef`, 2,000 rows here, scan. A filter that states a count of at most `ef` is scanned without a sample, as today.
 2. Else search the upper layers. From the node reached there, take the first 256 live rows breadth first on layer 0 and ask the predicate about them. `l` is the share of them that passes. No distance is computed for them. `c` = `l` / `s` estimates how the filter follows the query.
@@ -399,7 +399,7 @@ An arm passes when all three hold. `filterCallsPerQuery`, `scanRate`, the rows, 
 
 ## The filter range screen
 
-These rules of S19 were written on 2026-11-30, before any run on the data of this screen. The program is `src/bench/java/ai/humem/tiervec/FilterRange.java`, run with `-f program=filtered-range`. It times nothing here. Timed runs of the same program have their own rules on [#12](https://github.com/humemai/tiervec/issues/12), posted before the first of them.
+These rules of S19 were written on 2026-11-30, before any run on the data of this screen. The program is `java/src/bench/java/ai/humem/tiervec/FilterRange.java`, run with `-f program=filtered-range`. It times nothing here. Timed runs of the same program have their own rules on [#12](https://github.com/humemai/tiervec/issues/12), posted before the first of them.
 
 - Data: `sift128`, the first rows of `sift-128-euclidean.hdf5` of ann-benchmarks (L2). `dbpedia1536`, the first three shards of [the DBpedia set](BENCHMARKS.md#real-data) at the revision pinned in `screen.yml`, 100,000 rows and 1,000 held-out queries (cosine). `dbpedia768`, the first 768 coordinates of the same rows, scaled to length 1 again.
 - One sealed graph with the default build parameters, 10,000 and 100,000 rows, the sizes of a segment. `k` 10, `ef` 100, 500 queries, seeds 1, 2, and 3.
@@ -411,7 +411,7 @@ These rules of S19 were written on 2026-11-30, before any run on the data of thi
 
 ## The 1-bit code screen
 
-These rules of S20 and S21 were written on 2026-11-30, before any run of the program on the data of this screen. The program is `src/bench/java/ai/humem/tiervec/OneBitScreen.java`, run with `gh workflow run screen.yml --ref <branch> -f program=one-bit`. It asks whether 1-bit codes with an exact rerank are worth building, next to the SQ8 codes with mapped fp32 vectors that [S14](#s14-results) passed. It times nothing and changes nothing in the library.
+These rules of S20 and S21 were written on 2026-11-30, before any run of the program on the data of this screen. The program is `java/src/bench/java/ai/humem/tiervec/OneBitScreen.java`, run with `gh workflow run screen.yml --ref <branch> -f program=one-bit`. It asks whether 1-bit codes with an exact rerank are worth building, next to the SQ8 codes with mapped fp32 vectors that [S14](#s14-results) passed. It times nothing and changes nothing in the library.
 
 - Data: `dbpedia1536`, the first three shards of [the DBpedia set](BENCHMARKS.md#real-data) at the revision pinned in `screen.yml`, 100,000 rows and 1,000 held-out queries, cosine. `dbpedia768`, the first 768 coordinates of the same rows, scaled to length 1 again. Seeds 1, 2, and 3. The seed orders the rows, and so the build, and draws the clusters and the rotation.
 - One sealed graph with the default build parameters, built in fp32, as the library builds an SQ8 index too. Every variant walks this graph. `k` 10. The beam widths `ef` are 10, 20, 30, 40, 60, 80, 100, 140, 200, 280, 400, 560, 800, 1120, 1600, 2240, and 3200.
@@ -449,7 +449,7 @@ Screen S26, rank 3 of the [tier policy](TIER-POLICY.md): the sweep of `smallLimi
 
 - Workload: the agent-memory runbook of the screen preset (768 dimensions, creates, updates, deletes, and reuses of ids, 3 turnovers, 10 checkpoints, the write mix: searches between the writes, one per 8 written rows, and a probe after every write, every 10th on `a10k`) on the shapes `p200` (20 collections of 200 rows), `p2000` (5 of 2,000), and `a10k` (1 of 10,000), the sizes of [#263](https://github.com/humemai/tiervec/issues/263), with each of the seeds 1, 2, and 3, on the generated data of the screen and on the real pool of [S23](#the-outside-slot-on-real-embeddings). With the pool, the collections of a shape are made one after the other from it.
 - Time: the tier reads the age of its tail from `System.nanoTime()`, so the benchmark fixes `tailAgeMs` at 0. Each tier variant keeps a clock of its own (`MemoryArm.Tier`): every written row moves it on by 20 s (3 writes a minute; `fast-a60`: 600 a minute), and searches take no time. Before each write the arm runs the seal by age that a host's timer would have run since the last write, under the condition of `sealDue`, with `sealNow()`, and then lets the tier run the merges that became due. `AgeSealCheck` shows the same case on the library's own clock: after a pause longer than `tailAgeMs`, each single row becomes a segment of one row. A run whose check does not print `OK` is not judged.
-- Variants (`src/bench/size-screen.variants`): `exact`; the defaults (`smallLimit` 1000, `tailLimit` 2000) with the age of the tail at 60 s (`d-a60`, today's default), 0 (`d-a0`, no seal by age), 10 s (`d-a10s`, every write alone), 600 s (`d-a600`), and 3,600 s (`d-a3600`); `smallLimit` 100, 250, and 4000 at 60 s and at 0 (`s100-a60` to `s4000-a0`); `tailLimit` 500 and 8000 at 0 (`t500-a0`, `t8000-a0`; at 60 s and 3 writes a minute no tail reaches 500 rows); and the defaults at 600 writes a minute (`fast-a60`).
+- Variants (`java/src/bench/size-screen.variants`): `exact`; the defaults (`smallLimit` 1000, `tailLimit` 2000) with the age of the tail at 60 s (`d-a60`, today's default), 0 (`d-a0`, no seal by age), 10 s (`d-a10s`, every write alone), 600 s (`d-a600`), and 3,600 s (`d-a3600`); `smallLimit` 100, 250, and 4000 at 60 s and at 0 (`s100-a60` to `s4000-a0`); `tailLimit` 500 and 8000 at 0 (`t500-a0`, `t8000-a0`; at 60 s and 3 writes a minute no tail reaches 500 rows); and the defaults at 600 writes a minute (`fast-a60`).
 - Columns: `recallChurnMean`, `recallFinal`, `distancesPerSearch`, `rowsBuiltPerRowWritten`, and `bytesHeldPerRow` of `results.tsv`, and from the `COUNTERS` line of each tier variant the seals by age and by size with their rows (mean and buckets of 1, 2 to 10, 11 to 100, 101 to 1,000, and more), the merges and the rows they built, the segments per search, and the most segments of a collection.
 
 The rules. A shape is judged for a variant only if that variant and the one it is compared with ran on it with each seed on both data without a failing violation or a failed maintenance; otherwise the rule does not hold there. All comparisons are per seed and data, so each needs 6 of 6.
@@ -466,7 +466,7 @@ Screen S27, option A of [#297](https://github.com/humemai/tiervec/issues/297), t
 
 - Option A: `TieredIndex.ageSealInsert()`, package-private, called only by the benchmark arm when a variant sets `ageSeal=insert`. While the newest segment holds fewer than `tailLimit` visible rows, it copies the graph of that segment (as `MergeMode.INSERT` copies the largest), deletes its hidden rows, inserts the rows of the tail, and puts the result in place of the newest segment. Otherwise it seals a new segment, as `sealNow()` does. A seal by size is unchanged.
 - Workload and clock: those of [the size-threshold screen](#the-size-threshold-screen), on `p2000` and `a10k`, with each of the seeds 1, 2, and 3, on the generated data and on the real pool of S23, one dispatch per data.
-- Variants (`src/bench/seal-insert.variants` of the research commit): `exact`; `d-a60` (today: 3 writes a minute, `tailAgeMs` 60 s), the control; `d-a0` (no seal by age); `i-a60` (`d-a60` with option A), judged; `fast-a60` and `fast-i-a60` (600 writes a minute without and with option A), reported.
+- Variants (`java/src/bench/seal-insert.variants` of the research commit): `exact`; `d-a60` (today: 3 writes a minute, `tailAgeMs` 60 s), the control; `d-a0` (no seal by age); `i-a60` (`d-a60` with option A), judged; `fast-a60` and `fast-i-a60` (600 writes a minute without and with option A), reported.
 
 The bars. Option A passes when all four hold for `i-a60` in each of the 12 cells (2 shapes, 2 data, 3 seeds):
 
@@ -483,7 +483,7 @@ Screen S28, option A of [#297](https://github.com/humemai/tiervec/issues/297) to
 
 - The fold: `mergeTriggerRatio` X merges all segments into one when the live rows of the others exceed X times those of the largest, and `mergeMode=INSERT` builds that merge from a copy of the graph of the largest, into which the rows of the others are inserted. `MergeMode.INSERT` alone folds nothing: it acts only on a merge that takes the largest segment, and the count rule takes the smallest. With `REBUILD` a fold rebuilds about (1 + X) / X rows per row it adds, which bar 1 leaves no room for, so it was not run.
 - Workload, clock, shapes, seeds, and data: those of [the seal-insert screen](#the-seal-insert-screen), in one dispatch with both data, all jobs at once.
-- Variants (`src/bench/seal-fold.variants` of the research commit): `d-a60`, the control; `d-a0`; `i-a60` (option A), reported and the check of the port; `i-r25-a60` and `i-r10-a60` (option A with `mergeTriggerRatio` 0.25 or 0.10 and `mergeMode=INSERT`), judged. At 10,000 rows, 0.25 folds when the other segments pass about 2,000 live rows, and 0.10 when they pass about 900 (the ratio of the merge study of [#4](https://github.com/humemai/tiervec/issues/4)).
+- Variants (`java/src/bench/seal-fold.variants` of the research commit): `d-a60`, the control; `d-a0`; `i-a60` (option A), reported and the check of the port; `i-r25-a60` and `i-r10-a60` (option A with `mergeTriggerRatio` 0.25 or 0.10 and `mergeMode=INSERT`), judged. At 10,000 rows, 0.25 folds when the other segments pass about 2,000 live rows, and 0.10 when they pass about 900 (the ratio of the merge study of [#4](https://github.com/humemai/tiervec/issues/4)).
 
 The bars are the four of [the seal-insert screen](#the-seal-insert-screen), for each judged arm on its own, in each of the 12 cells; a cell that does not run counts as not passed. Reported, deciding nothing: the segments per search, the merges and the merges into the largest (`bigMerges`), the rows that option A copied per row written (the rows that a fold copies are not counted), and the share of graph edges between clusters at the last checkpoint.
 

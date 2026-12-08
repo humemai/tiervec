@@ -1,4 +1,4 @@
-# The program of the release gates (src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates"; issue #321)
+# The program of the release gates (java/src/bench/java/ai/humem/tiervec/ScaleGate.java; docs/BENCHMARKS.md, "The release gates"; issue #321)
 # at a tiny size on generated data, at 768 and 1,536 dimensions, with bars made loose enough for a shared runner: it checks that every gate
 # prints its checks and that the checks can fail. It measures nothing: no speed or memory figure of these runs says anything about the
 # library. It starts on a pull request that changes the harness, the gates file, or this file (a change to the library alone does not start it
@@ -12,23 +12,23 @@ on:
     # A push to main also runs on a change to the library (issue #277 held it back while the organization had 20 job slots; it has 60).
     # A pull request keeps the narrower list below, so that its checks stay short.
     paths:
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/ScaleGate.java
-      - src/bench/java/ai/humem/tiervec/InputVectors.java
-      - src/bench/java/ai/humem/tiervec/Bench.java
-      - src/bench/java/ai/humem/tiervec/PacedWrites.java
-      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
-      - src/bench/java/ai/humem/tiervec/RealData.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - java/src/bench/java/ai/humem/tiervec/InputVectors.java
+      - java/src/bench/java/ai/humem/tiervec/Bench.java
+      - java/src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - java/src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - java/src/bench/java/ai/humem/tiervec/RealData.java
       - results/321/gates.properties
       - .github/workflows/scale-gates.yml
   pull_request:
     paths:
-      - src/bench/java/ai/humem/tiervec/ScaleGate.java
-      - src/bench/java/ai/humem/tiervec/InputVectors.java
-      - src/bench/java/ai/humem/tiervec/Bench.java
-      - src/bench/java/ai/humem/tiervec/PacedWrites.java
-      - src/bench/java/ai/humem/tiervec/MergeGenerations.java
-      - src/bench/java/ai/humem/tiervec/RealData.java
+      - java/src/bench/java/ai/humem/tiervec/ScaleGate.java
+      - java/src/bench/java/ai/humem/tiervec/InputVectors.java
+      - java/src/bench/java/ai/humem/tiervec/Bench.java
+      - java/src/bench/java/ai/humem/tiervec/PacedWrites.java
+      - java/src/bench/java/ai/humem/tiervec/MergeGenerations.java
+      - java/src/bench/java/ai/humem/tiervec/RealData.java
       - results/321/gates.properties
       - .github/workflows/scale-gates.yml
   workflow_dispatch:
@@ -58,7 +58,7 @@ jobs:
         run: |
           java -version
           mkdir -p target/bench/classes target/gates
-          find src/main/java src/bench/java -name '*.java' > target/bench/sources.txt
+          find java/src/main/java java/src/bench/java -name '*.java' > target/bench/sources.txt
           javac -d target/bench/classes --add-modules jdk.incubator.vector @target/bench/sources.txt
       # The held bytes get a factor of 2.5, not the posted 1.1: at 12,000 rows the exact tail (up to 2,000 rows, each vector twice) is a large
       # share of what the index holds, and at 10,000,000 rows it is not. The factor still fails a run at 1,536 dimensions that kept float32 on the

@@ -2,7 +2,7 @@
 # Builds the arms of the comparison of issue #71 (research/71-rust-pilot/PLAN.md) into OUT and records their versions, flags, sizes, and
 # SHA-256 in OUT/build.tsv:
 #
-#   pilot71.jar      the library and the Java harness (src/main/java, harness/java), compiled by the JDK of TEMURIN_HOME; arm J runs it
+#   pilot71.jar      the library and the Java harness (java/src/main/java, harness/java), compiled by the JDK of TEMURIN_HOME; arm J runs it
 #   pilot71-native   a native image of Pilot71Driver with the Vector API, built by GRAALVM_HOME (GraalVM Community), as docs/DESIGN.md says: arm N
 #   pilot71-oracle   the same with ORACLE_GRAALVM_HOME (Oracle GraalVM), only when that variable is set: arm O
 #   pilot71-rust     rust/examples/pilot71.rs, release profile, the toolchain of rust/rust-toolchain.toml: arms R and Z
@@ -26,10 +26,10 @@ image_flags=(--no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISuppo
 
 rm -rf "$out/classes"
 mkdir -p "$out/classes"
-git -C "$root" ls-files 'src/main/java/*.java' 'research/71-rust-pilot/harness/java/*.java' | sed "s|^|$root/|" > "$out/sources.txt"
+git -C "$root" ls-files 'java/src/main/java/*.java' 'research/71-rust-pilot/harness/java/*.java' | sed "s|^|$root/|" > "$out/sources.txt"
 "$TEMURIN_HOME/bin/javac" --add-modules jdk.incubator.vector -d "$out/classes" @"$out/sources.txt"
 rm -f "$out/pilot71.jar"
-"$TEMURIN_HOME/bin/jar" --create --file "$out/pilot71.jar" -C "$out/classes" . -C "$root/src/main/resources" .
+"$TEMURIN_HOME/bin/jar" --create --file "$out/pilot71.jar" -C "$out/classes" . -C "$root/java/src/main/resources" .
 
 (cd "$root/rust" && cargo build --release --locked --example pilot71)
 cp "$root/rust/target/release/examples/pilot71" "$out/pilot71-rust"

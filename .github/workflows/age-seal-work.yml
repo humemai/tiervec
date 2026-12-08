@@ -1,4 +1,4 @@
-# The graph rows that the tier builds per row written, for a slow writer, on the library's own clock (AgeSealCheck work, src/bench/java/ai/humem/tiervec/AgeSealCheck.java;
+# The graph rows that the tier builds per row written, for a slow writer, on the library's own clock (AgeSealCheck work, java/src/bench/java/ai/humem/tiervec/AgeSealCheck.java;
 # docs/BENCHMARKS.md, "Graph rows built by the seal by age"; issue #297). Counts only: nothing in it reads a clock beyond the pause of the writer,
 # and the numbers it prints are counts of rows. Run it by hand with .github/scripts/age-seal-work.sh.
 #
@@ -14,8 +14,8 @@ on:
     branches:
       - main
     paths: &paths
-      - src/main/**
-      - src/bench/java/ai/humem/tiervec/AgeSealCheck.java
+      - java/src/main/**
+      - java/src/bench/java/ai/humem/tiervec/AgeSealCheck.java
       - results/297/bars.properties
       - .github/scripts/age-seal-work.sh
       - .github/workflows/age-seal-work.yml

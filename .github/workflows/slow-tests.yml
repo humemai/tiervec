@@ -26,9 +26,9 @@ on:
       - main
     # Everything the slow tests are built from. Any other push leaves them as they were; the daily run still repeats them.
     paths:
-      - "src/main/**"
-      - "src/test/**"
-      - "pom.xml"
+      - "java/src/main/**"
+      - "java/src/test/**"
+      - "java/pom.xml"
       - ".github/workflows/slow-tests.yml"
   schedule:
     - cron: "17 19 * * *"
@@ -90,13 +90,13 @@ jobs:
           java -version
           mvn -B -ntp -version
       - name: Build and run the slow tests
-        run: mvn -B -ntp verify -Pslow
+        run: mvn -B -ntp -f java/pom.xml verify -Pslow
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: surefire-reports-slow-jdk${{ matrix.java }}
-          path: target/surefire-reports
+          path: java/target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 
@@ -129,17 +129,17 @@ jobs:
       # -Dtest also filters the scalar-twin execution, which has none of these tests, so "no tests matched" must not fail the build
       - name: Build and run the slow crash tests
         shell: bash
-        run: mvn -B -ntp verify -Pslow "-Dtest=TierHaltLongTest,TierKillLongTest" -Dsurefire.failIfNoSpecifiedTests=false
+        run: mvn -B -ntp -f java/pom.xml verify -Pslow "-Dtest=TierHaltLongTest,TierKillLongTest" -Dsurefire.failIfNoSpecifiedTests=false
       - name: Check that both tests ran
         shell: bash
         run: |
-          ls target/surefire-reports/TEST-ai.humem.tiervec.TierHaltLongTest.xml target/surefire-reports/TEST-ai.humem.tiervec.TierKillLongTest.xml
+          ls java/target/surefire-reports/TEST-ai.humem.tiervec.TierHaltLongTest.xml java/target/surefire-reports/TEST-ai.humem.tiervec.TierKillLongTest.xml
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: surefire-reports-slow-windows-jdk21
-          path: target/surefire-reports
+          path: java/target/surefire-reports
           retention-days: 7
           if-no-files-found: ignore
 

@@ -14,14 +14,14 @@ on:
       - main
     paths:
       - "rust/**"
-      - "src/main/**"
-      - "pom.xml"
+      - "java/src/main/**"
+      - "java/pom.xml"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
-      - "src/main/**"
-      - "pom.xml"
+      - "java/src/main/**"
+      - "java/pom.xml"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
 
@@ -85,9 +85,9 @@ jobs:
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
       - name: Compile the library and the Java half of the test
         run: |
-          mvn -B -ntp -q compile
+          mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads
         env:
@@ -100,7 +100,7 @@ jobs:
             shift 2
             files="$PWD/target/rust-interop/$mode"
             echo "== JVM: $mode"
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
+            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
             (
               cd rust
               if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
@@ -160,7 +160,7 @@ jobs:
       - name: Compile the Java half
         run: |
           mkdir -p "$TIERVEC_LOCK_CLASSES"
-          javac -sourcepath src/main/java -d "$TIERVEC_LOCK_CLASSES" rust/interop/java/ai/humem/tiervec/RustLockInterop.java
+          javac -sourcepath java/src/main/java -d "$TIERVEC_LOCK_CLASSES" rust/interop/java/ai/humem/tiervec/RustLockInterop.java
       - name: Java holds, Rust is refused; Rust holds, Java is refused
         working-directory: rust
         run: cargo test --release --locked --test lock_interop -- --ignored --nocapture

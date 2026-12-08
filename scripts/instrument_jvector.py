@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Copy JVector's VectorUtil.java and make its distance methods count their calls (issue #249).
 
-The merge comparison (src/bench/jvector/.../CompactorMerges.java) reports the distance computations of a JVector merge. JVector has no such
+The merge comparison (java/src/bench/jvector/.../CompactorMerges.java) reports the distance computations of a JVector merge. JVector has no such
 counter, so the comparison compiles this copy of VectorUtil.java and puts it on the class path before the JVector jar, where it replaces the
 class of the jar. Every score that JVector's graph code computes on float vectors or on codes goes through this class (the similarity
 functions, the score providers, the compactor, the product quantization). One line is added at the top of each method that scores, which adds
-to ai.humem.tiervec.JvCount (src/bench/jvector). The script fails when a method is not there exactly once, and when the class has a public
+to ai.humem.tiervec.JvCount (java/src/bench/jvector). The script fails when a method is not there exactly once, and when the class has a public
 static method that it does not know, so that a new scoring method of a newer JVector cannot go uncounted without notice.
 
 usage: instrument_jvector.py VECTORUTIL_JAVA OUT

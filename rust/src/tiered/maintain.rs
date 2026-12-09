@@ -562,13 +562,16 @@ impl TieredIndex {
             return;
         }
         self.ask_for_age_seal();
-        // a writer that holds the lock is not waited for (the commit hook runs here): it looks again itself after its batch
-        if (self.ready(SEAL) && self.seal_due())
-            || self
-                .locked_due(self.ready(RELAYOUT), self.ready(MERGE))
-                .unwrap_or(false)
-        {
+        if self.ready(SEAL) && self.seal_due() {
             self.submit();
+            return;
+        }
+        // the holder of the write lock is not waited for (the commit hook runs here)
+        match self.locked_due(self.ready(RELAYOUT), self.ready(MERGE)) {
+            Some(true) => self.submit(),
+            Some(false) => {}
+            // a writer looks again after its batch, but a reader (`config`, `bytes_held`) calls no hook: the host timer looks again
+            None => self.ask_cut_timer(),
         }
     }
 
@@ -1520,6 +1523,42 @@ mod tests {
             "idle once the writer is done"
         );
         took
+    }
+
+    #[test]
+    fn a_check_that_finds_the_write_lock_held_asks_the_host_timer_to_look_again() {
+        struct Timers(std::sync::Mutex<Vec<crate::Task>>);
+        impl crate::HostEnv for Timers {
+            fn spawn(&self, task: crate::Task) {
+                task();
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                Some(crate::Permit::granted())
+            }
+            fn schedule(&self, task: crate::Task, _: Duration) -> bool {
+                self.0.lock().unwrap().push(task);
+                true
+            }
+        }
+        let env = Arc::new(Timers(std::sync::Mutex::new(Vec::new())));
+        let mut cfg = Config::defaults();
+        cfg.tail_age_ms = 0;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        {
+            let _reader = lock(&t.write); // a reader such as `config`, which calls no hook after it
+            t.maintain();
+        }
+        let due: Vec<_> = std::mem::take(&mut *env.0.lock().unwrap());
+        assert_eq!(due.len(), 1, "the skipped check is asked of the host timer");
+        for task in due {
+            task(); // the lock is free: the check runs and finds nothing due
+        }
+        assert!(
+            env.0.lock().unwrap().is_empty(),
+            "nothing due once the lock is free: no further timer"
+        );
     }
 
     #[test]

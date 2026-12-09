@@ -91,7 +91,10 @@ struct Backoff {
 pub(super) struct Maint {
     /// the tier as a shared pointer, for the tasks that it submits (set by `TieredIndex::shared`)
     me: OnceLock<Weak<TieredIndex>>,
-    queued: AtomicBool,
+    /// the place of the maintenance task: 0 when free, otherwise the number of the submission that holds it (only that submission frees it)
+    queued: AtomicU64,
+    /// a timer callback is asked for work that an inline wait or the commit path cut (at most one at a time)
+    cut_timer: AtomicBool,
     rejected: AtomicBool,
     worker_started: AtomicBool,
     worker_alive: AtomicBool,
@@ -145,7 +148,8 @@ impl Maint {
     pub(super) fn new() -> Maint {
         Maint {
             me: OnceLock::new(),
-            queued: AtomicBool::new(false),
+            queued: AtomicU64::new(0),
+            cut_timer: AtomicBool::new(false),
             rejected: AtomicBool::new(false),
             worker_started: AtomicBool::new(false),
             worker_alive: AtomicBool::new(false),
@@ -447,10 +451,11 @@ impl TieredIndex {
         let Some(me) = self.maint.me.get().cloned() else {
             return; // a tier that is not shared cannot hand itself to a task
         };
+        let generation = self.maint.submit_gen.fetch_add(1, Ordering::AcqRel) + 1;
         if self
             .maint
             .queued
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(0, generation, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return; // the task that is queued or running looks again when it ends
@@ -459,11 +464,11 @@ impl TieredIndex {
         // its directory) alive after its caller dropped it
         let task = Box::new(move || {
             if let Some(tier) = me.upgrade() {
-                tier.maintenance_task();
+                tier.maintenance_task(generation);
             }
         });
-        let mut slot = Slot(Some(&self.maint.queued)); // a host that panics in `try_spawn` does not leave the place taken
-        let generation = self.maint.submit_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        // a host that panics in `try_spawn` does not leave the place taken; the guard frees it only if this submission still holds it
+        let mut slot = Slot(Some((&self.maint.queued, generation)));
         let spawned = self.env.try_spawn(task);
         if spawned.is_ok() {
             slot.0 = None; // the task has the place now (and frees it itself)
@@ -487,14 +492,13 @@ impl TieredIndex {
             || (inline_waits_for_room() && self.view.load().tail.rows() < self.hard_tail())
     }
 
-    fn maintenance_task(&self) {
-        // the place of this task: freed when the task ends, also by an unwind (a host that panics in a permit and a caller that catches it)
-        let mut slot = Slot(Some(&self.maint.queued));
-        let mut cut = false;
+    fn maintenance_task(&self, generation: u64) {
+        // the place of this task: freed when the task ends, also by an unwind (a host that panics in a permit and a caller that catches it); the
+        // guard of `submit` frees it by the same number, so whichever comes second finds it gone or taken by a newer submission, and leaves it
+        let mut slot = Slot(Some((&self.maint.queued, generation)));
         while !self.closed.load(Ordering::Acquire) {
             if self.inline_stop() {
-                cut = true; // run inline by a thread that waits: past its deadline, or it has its room: the rest is for the next write or the timer
-                break;
+                break; // run inline by a thread that waits: past its deadline, or it has its room: the rest is not its to do
             }
             match self.maintain_step() {
                 Ok(Some(_)) => {}
@@ -502,8 +506,40 @@ impl TieredIndex {
             }
         }
         slot.release(); // before the look for more work: a task that is submitted now has its own place
-        if !cut && !self.closed.load(Ordering::Acquire) && self.due() {
-            self.submit(); // what became due after the last look, while the task still held its place
+        if !self.closed.load(Ordering::Acquire) && self.due() {
+            if self.inline_stop() {
+                self.ask_cut_timer(); // work was cut on this thread: the host's timer takes it up, not this thread
+            } else {
+                self.submit(); // what became due after the last look, while the task still held its place
+            }
+        }
+    }
+
+    /// Asks the host's timer to look again soon (1 ms) for work that an inline wait or the commit path cut, once at a time. A host without a timer
+    /// leaves it to the next write or `maintain()`.
+    fn ask_cut_timer(&self) {
+        let Some(me) = self.maint.me.get().cloned() else {
+            return;
+        };
+        if self
+            .maint
+            .cut_timer
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return; // one is pending
+        }
+        let asked = self.env.schedule(
+            Box::new(move || {
+                if let Some(t) = me.upgrade() {
+                    t.maint.cut_timer.store(false, Ordering::Release);
+                    t.maintain();
+                }
+            }),
+            Duration::from_millis(1),
+        );
+        if !asked {
+            self.maint.cut_timer.store(false, Ordering::Release);
         }
     }
 
@@ -719,13 +755,14 @@ impl TieredIndex {
     }
 }
 
-/// the place of the maintenance task (`queued`): freed once, by `release` or by the drop of the guard
-struct Slot<'a>(Option<&'a AtomicBool>);
+/// the place of the maintenance task (`queued`) as one submission holds it: freed by `release` or by the drop of the guard, and only if the
+/// place still holds the number of that submission (a newer submission that took it after a first release keeps it)
+struct Slot<'a>(Option<(&'a AtomicU64, u64)>);
 
 impl Slot<'_> {
     fn release(&mut self) {
-        if let Some(queued) = self.0.take() {
-            queued.store(false, Ordering::Release);
+        if let Some((queued, generation)) = self.0.take() {
+            let _ = queued.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 }
@@ -1088,7 +1125,7 @@ mod tests {
             t.add(id, &[id as f32, 1.0]).unwrap();
         }
         env.queued.lock().unwrap().clear();
-        t.maint.queued.store(false, Ordering::Release);
+        t.maint.queued.store(0, Ordering::Release);
         env.inline.store(true, Ordering::Release);
         let started = Instant::now();
         assert!(t.await_capacity(Duration::from_secs(5)));
@@ -1198,7 +1235,7 @@ mod tests {
         }
         assert_eq!(t.segment_count(), 2, "a merge is due");
         env.queued.lock().unwrap().clear();
-        t.maint.queued.store(false, Ordering::Release);
+        t.maint.queued.store(0, Ordering::Release);
         env.inline.store(true, Ordering::Release);
         let started = Instant::now();
         t.apply(&crate::Batch::new(
@@ -1269,11 +1306,11 @@ mod tests {
             .shared();
         t.add(1, &[1.0, 1.0]).unwrap();
         t.seal_now().unwrap();
-        t.maint.queued.store(false, Ordering::Release);
+        t.maint.queued.store(0, Ordering::Release);
         t.submit();
         assert!(t.maint.rejected.load(Ordering::Acquire));
         assert!(
-            !t.maint.queued.load(Ordering::Acquire),
+            t.maint.queued.load(Ordering::Acquire) == 0,
             "the place is free for the next try"
         );
         assert_eq!(t.health(), Health::Failed);
@@ -1323,7 +1360,7 @@ mod tests {
             t.add(id, &[id as f32, 1.0]).unwrap(); // the tail is at its hard limit of 8
         }
         env.queued.lock().unwrap().clear();
-        t.maint.queued.store(false, Ordering::Release);
+        t.maint.queued.store(0, Ordering::Release);
         env.refuse_seal.store(true, Ordering::Release);
         env.inline.store(true, Ordering::Release);
         let started = Instant::now();
@@ -1417,7 +1454,7 @@ mod tests {
         }));
         assert!(caught.is_err(), "the panic of the host came through");
         assert!(
-            !t.maint.queued.load(Ordering::Acquire),
+            t.maint.queued.load(Ordering::Acquire) == 0,
             "the place of the task is free again"
         );
         env.0.store(false, Ordering::Release);
@@ -1454,5 +1491,145 @@ mod tests {
         assert!(again.is_ok(), "the directory is free: {:?}", again.err());
         drop(again);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_newer_submission_keeps_its_place_when_an_older_one_unwinds() {
+        /// runs the first task inline, and its permit panics; between the unwind of the task (which frees the place) and the unwind of the
+        /// call of `submit` a newer submission takes the place and keeps its task
+        struct Interleave {
+            tier: std::sync::OnceLock<std::sync::Weak<TieredIndex>>,
+            calls: crate::sync::AtomicU32,
+            held: std::sync::Mutex<Vec<crate::Task>>,
+        }
+        impl crate::HostEnv for Interleave {
+            fn spawn(&self, _: crate::Task) {}
+            fn try_spawn(&self, task: crate::Task) -> Result<(), crate::Task> {
+                if self.calls.fetch_add(1, Ordering::AcqRel) > 0 {
+                    self.held.lock().unwrap().push(task);
+                    return Ok(());
+                }
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                self.tier.get().unwrap().upgrade().unwrap().submit(); // takes the free place
+                if let Err(panic) = unwound {
+                    std::panic::resume_unwind(panic);
+                }
+                Ok(())
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                panic!("the host failed in a permit");
+            }
+        }
+        let env = Arc::new(Interleave {
+            tier: std::sync::OnceLock::new(),
+            calls: 0.into(),
+            held: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        env.tier.set(Arc::downgrade(&t)).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for id in 0..4 {
+                t.add(id, &[id as f32, 1.0]).unwrap();
+            }
+        }));
+        assert!(caught.is_err(), "the panic of the host came through");
+        assert_eq!(env.calls.load(Ordering::Acquire), 2);
+        assert_eq!(env.held.lock().unwrap().len(), 1);
+        assert_ne!(
+            t.maint.queued.load(Ordering::Acquire),
+            0,
+            "the newer submission still has the place: the unwind of the older call did not free it"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn work_that_the_commit_path_cut_is_asked_of_the_host_timer_once() {
+        struct Timers {
+            timers: std::sync::Mutex<Vec<(crate::Task, Duration)>>,
+        }
+        impl crate::HostEnv for Timers {
+            fn spawn(&self, task: crate::Task) {
+                task(); // inline
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                Some(crate::Permit::granted())
+            }
+            fn schedule(&self, task: crate::Task, delay: Duration) -> bool {
+                self.timers.lock().unwrap().push((task, delay));
+                true
+            }
+        }
+        let env = Arc::new(Timers {
+            timers: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut cfg = quick();
+        cfg.small_limit = 2;
+        cfg.tail_limit = 40;
+        cfg.tail_age_ms = 10;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        t.add(1, &[1.0, 1.0]).unwrap(); // the age timer is asked for
+        std::thread::sleep(Duration::from_millis(30));
+        let run_timers = || {
+            let due: Vec<_> = std::mem::take(&mut *env.timers.lock().unwrap());
+            let n = due.len();
+            for (task, _) in due {
+                task();
+            }
+            n
+        };
+        assert_eq!(
+            run_timers(),
+            1,
+            "the age timer fires below small_limit: nothing to seal"
+        );
+        assert_eq!(t.segment_count(), 0);
+        t.apply(&crate::Batch::new(
+            vec![crate::IdVector {
+                id: 2,
+                v: vec![2.0, 1.0],
+            }],
+            vec![],
+        ))
+        .unwrap();
+        assert_eq!(
+            t.segment_count(),
+            0,
+            "the commit thread did not run the seal"
+        );
+        assert_eq!(
+            env.timers.lock().unwrap().len(),
+            1,
+            "the cut work is asked of the host timer"
+        );
+        t.apply(&crate::Batch::new(
+            vec![crate::IdVector {
+                id: 3,
+                v: vec![3.0, 1.0],
+            }],
+            vec![],
+        ))
+        .unwrap();
+        assert_eq!(env.timers.lock().unwrap().len(), 1, "one at a time");
+        assert_eq!(run_timers(), 1);
+        assert_eq!(
+            t.segment_count(),
+            1,
+            "the timer callback sealed the aged tail"
+        );
+        assert_eq!(t.pending_tail(), 0);
     }
 }

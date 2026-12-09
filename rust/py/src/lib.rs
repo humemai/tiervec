@@ -609,7 +609,12 @@ impl TieredIndex_ {
     /// Looks for due maintenance now and asks the worker to do it; it does not wait (use `await_idle` for that).
     fn maintain(&self, py: Python<'_>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| self.0.maintain());
+        // a standalone tier does its work on its worker: wake it (without the GIL, as a close may hold the worker lock while it joins)
+        py.detach(|| {
+            if let Some(worker) = self.1.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                worker.wake();
+            }
+        });
         Ok(())
     }
 

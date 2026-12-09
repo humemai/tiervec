@@ -677,7 +677,15 @@ impl TieredIndex {
     #[napi]
     pub fn maintain(&self) -> Result<()> {
         not_in_filter(&self.inner)?;
-        self.inner.maintain();
+        // a standalone tier does its work on its worker: wake it
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            worker.wake();
+        }
         Ok(())
     }
 

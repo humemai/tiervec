@@ -17,8 +17,9 @@ import java.util.concurrent.Executor;
  * The size-threshold screen S26 (docs/SCREEN-IDEAS.md, issue #275): the seal by age of the library itself, on the real clock, for the case
  * that the screen replays on a clock of its own ({@code MemoryArm.Tier}). A tier with {@code smallLimit} 100 and {@code tailAgeMs} 50 gets
  * 150 rows, and then one row at a time with a pause of 150 ms after each; the host calls {@code maintain()} after the pause, as its timer
- * would. It prints the segments after each step, and exits with 1 unless the seals of the load hold its 150 rows and each later row became
- * a segment of its own. It changes nothing in the library and decides nothing; it shows that the tiny segments come from the library.
+ * would. It prints the segments after each step, and exits with 1 unless the load and each later row were sealed, every row is kept and the
+ * tail is empty. Since the merge policy of #353 the 1-row segments of the later rows are merged again, so the shape of the segments and the
+ * count of merges are printed and not checked. It changes nothing in the library and decides nothing.
  *
  * <p>{@code work BARS} (issue #297) counts the graph rows that the same tier builds per row written, on the library's own clock: a slow writer
  * (one row, then a pause longer than {@code tailAgeMs}, then {@code maintain()}) against the same rows with the seal by age off. It prints
@@ -50,20 +51,22 @@ public final class AgeSealCheck {
             Thread.sleep(150);
             t.maintain();
             System.out.println("AGE-SEAL step=pause segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
+            boolean eachSealed = true;
             for (int j = 0; j < single; j++) {
+                long sealsBefore = t.stats().seals();
                 t.add(1000 + j, unit(r, dim));
                 Thread.sleep(150);
                 t.maintain();
+                eachSealed &= t.stats().seals() == sealsBefore + 1 && t.stats().tailSize() == 0;
                 System.out.println("AGE-SEAL step=row" + (j + 1) + " segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
             }
             // the load may already be sealed by age in parts (once 100 rows are live, a tail older than 50 ms is due), so only its total is checked
-            int[] sizes = t.segmentSizes();
             TieredIndex.Stats s = t.stats();
-            int n = sizes.length;
-            ok = n > single && s.tailSize() == 0 && s.merges() == 0 && s.sealedVectors() == 150 + single
-                    && Arrays.stream(sizes, n - single, n).allMatch(x -> x == 1) && Arrays.stream(sizes, 0, n - single).sum() == 150;
+            ok = eachSealed && s.tailSize() == 0 && s.sealedVectors() == 150 + single
+                    && Arrays.stream(t.segmentSizes()).sum() == 150 + single;
             System.out.println("AGE-SEAL result=" + (ok ? "OK" : "DIFFERENT") + " seals=" + s.seals() + " merges=" + s.merges()
-                    + " sealedVectors=" + s.sealedVectors() + " expected=the 150 rows of the load, then " + single + " segments of 1 row");
+                    + " sealedVectors=" + s.sealedVectors() + " expected=the 150 rows of the load sealed, then each of " + single
+                    + " rows sealed by age on its own, all " + (150 + single) + " rows in segments");
         } finally {
             t.close();
         }

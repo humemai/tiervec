@@ -589,7 +589,7 @@ jobs:
   # One job per data, seed and part replays the long churn of a10k (turnover 15, 15 checkpoints) and then a30k (the defaults of the screen) into
   # the variants of java/src/bench/ivf-screen.variants whose names start with the part, on the pool of real vectors of size-pool (data real) or
   # on the generated data of the screen. The six parts cover every variant once; one job of all 41 variants needs about 4 h for a10k and 17 h
-  # for a30k on real data, past the 6 h limit of a hosted job (run 48272612531), and a part needs about 4 h. Nothing is timed. The result
+  # for a30k on real data, past the 6 h limit of a hosted job (#516), and a part needs about 4 h. Nothing is timed. The result
   # files are the artifacts "ivf-screen-<data>-seed-<seed>-<part>", one folder per shape; results/404/report.py merges the parts of a cell.
   ivf:
     name: IVF screen, ${{ matrix.data }}, seed ${{ matrix.seed }}, ${{ matrix.part }} (JDK 25)

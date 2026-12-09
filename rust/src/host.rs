@@ -69,10 +69,15 @@ pub trait MetricSink: Send + Sync {
 /// What a host gives each tier (`HostEnv`).
 pub trait HostEnv: Send + Sync {
     /// Runs a task of the tier on a thread of the host. The task may run on the calling thread.
+    ///
+    /// An accepted task should run: it is the background maintenance (a seal, a merge) that the tier asked for. A host that must drop an accepted
+    /// task (a shutdown with tasks still queued) may do so: dropping the task frees the tier's place for the next submission, but the work it
+    /// carried waits for the next write, timer call or `maintain()`, and the tier reports no failure for it. A host that cannot run a task
+    /// should refuse it through `try_spawn`, which `Health::Failed` shows.
     fn spawn(&self, task: Task);
 
     /// `spawn` for a host that can refuse a task (an executor that is shut down): the task comes back in the error. The default never refuses.
-    /// A tier whose task is refused reports `Health::Failed` until a task is accepted again.
+    /// A tier whose task is refused reports `Health::Failed` until a task is accepted again. A task that is accepted should run (see `spawn`).
     fn try_spawn(&self, task: Task) -> Result<(), Task> {
         self.spawn(task);
         Ok(())

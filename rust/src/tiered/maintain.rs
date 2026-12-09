@@ -25,7 +25,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// merge or a change of layout has failed 3 times in a row; it is retried, `last_error` holds the failure, and writes and searches go on (the
 /// tail grows while seals fail). FAILED: the maintenance cannot run (the worker thread has ended, or the host's executor refuses the task), so
 /// nothing is sealed or merged. A worker that has ended is final: the index is rebuilt in a new object. An executor that refuses is not: the
-/// next task that it accepts on the same tier clears FAILED (and the refusal from `last_error`), with no rebuild.
+/// next task that it accepts on the same tier clears FAILED (and the refusal from `last_error`, which then shows a build error that is still
+/// there), with no rebuild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
     Ok,
@@ -60,6 +61,11 @@ impl Drop for InlineLimit {
     fn drop(&mut self) {
         INLINE_UNTIL.with(|c| c.set(self.0));
     }
+}
+
+thread_local! {
+    /// the number of the last work turn that this thread took (`Maint::turns`); `step` reads it to order the outcome of its step
+    static LAST_TURN: LocalCell<u64> = const { LocalCell::new(0) };
 }
 
 thread_local! {
@@ -127,8 +133,8 @@ const RELAYOUT: usize = 2;
 const NO_KIND: u32 = u32::MAX;
 /// the value of `queued` between the claim of the place and the number of the submission
 const CLAIMING: u64 = u64::MAX;
-/// the owner of a `last_error` that the executor's refusal wrote (cleared when a later submission is accepted)
-const EXECUTOR_KIND: u32 = 3;
+/// what `last_error` says while the host's executor refuses tasks (the build diagnostic is kept apart and shows again once a task is accepted)
+const EXECUTOR_REFUSED: &str = "the executor of the host refused a task";
 
 #[derive(Default, Clone, Copy)]
 struct Backoff {
@@ -162,9 +168,14 @@ pub(super) struct Maint {
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     fails: [AtomicU32; 3],
     backoff: SyncMutex<[Backoff; 3]>,
+    /// the diagnostic of the last build step that failed or was refused (the refusal of the executor is not in it: it is `rejected`)
     pub(super) last_error: SyncMutex<Option<String>>,
-    /// the kind (`SEAL`, `MERGE`, `RELAYOUT`) whose failure `last_error` holds, `NO_KIND` for none or for another source
+    /// the kind (`SEAL`, `MERGE`, `RELAYOUT`) whose failure `last_error` holds, `NO_KIND` for none
     error_kind: AtomicU32,
+    /// the number of the newest work turn whose outcome was recorded, per kind: an outcome of an older turn that comes in late is dropped
+    step_turn: SyncMutex<[u64; 3]>,
+    /// the number of the work turns taken (under `work`, so it follows the order of the lock)
+    turns: AtomicU64,
     activity: AtomicU32,
     /// when the active tail got its first row, in nanoseconds after `base`; `u64::MAX` while it is empty
     tail_first: AtomicU64,
@@ -213,6 +224,8 @@ impl Maint {
             backoff: SyncMutex::new([Backoff::default(); 3]),
             last_error: SyncMutex::new(None),
             error_kind: AtomicU32::new(NO_KIND),
+            step_turn: SyncMutex::new([0; 3]),
+            turns: AtomicU64::new(0),
             activity: AtomicU32::new(0),
             tail_first: AtomicU64::new(u64::MAX),
             base: Instant::now(),
@@ -290,7 +303,7 @@ impl TieredIndex {
         let failed = if self.hosted {
             m.rejected.load(Ordering::Acquire)
         } else {
-            m.worker_started.load(Ordering::Acquire) && !m.worker_alive.load(Ordering::Acquire)
+            self.worker_died()
         };
         if !closed && failed {
             return Health::Failed;
@@ -305,8 +318,13 @@ impl TieredIndex {
         }
     }
 
-    /// the failure of the last background step that failed, cleared when a step of that kind works again (`lastError` of Java)
+    /// the failure of the last background step that failed, cleared when a step of that kind works again (`lastError` of Java). While the host's
+    /// executor refuses tasks (`Health::Failed`) it is the refusal; an accepted task takes the refusal away and shows the build failure again,
+    /// if a build step is still failing.
     pub fn last_error(&self) -> Option<String> {
+        if self.hosted && self.maint.rejected.load(Ordering::Acquire) {
+            return Some(EXECUTOR_REFUSED.into());
+        }
         lock(&self.maint.last_error).clone()
     }
 
@@ -319,6 +337,14 @@ impl TieredIndex {
     /// that has no worker yet
     pub fn worker_alive(&self) -> bool {
         self.maint.worker_alive.load(Ordering::Acquire)
+    }
+
+    /// whether a standalone worker was started and has ended by itself (`health` is FAILED): not a tier that never had a worker, and not one
+    /// whose worker was stopped on purpose
+    fn worker_died(&self) -> bool {
+        !self.hosted
+            && self.maint.worker_started.load(Ordering::Acquire)
+            && !self.maint.worker_alive.load(Ordering::Acquire)
     }
 
     fn has_maintenance(&self) -> bool {
@@ -342,15 +368,6 @@ impl TieredIndex {
         self.maint.error_kind.store(kind as u32, Ordering::Release);
     }
 
-    /// the executor of the host refused a task: the text and its kind (none) change together, under the lock that `set_error` and `note_success` take
-    fn executor_refused(&self) {
-        let mut last = lock(&self.maint.last_error);
-        *last = Some("the executor of the host refused a task".into());
-        self.maint
-            .error_kind
-            .store(EXECUTOR_KIND, Ordering::Release);
-    }
-
     fn note_success(&self, kind: usize) {
         {
             let mut last = lock(&self.maint.last_error);
@@ -372,17 +389,21 @@ impl TieredIndex {
 
     /// a build of this kind waits before its next try, twice as long as the last time, up to five seconds; a host with a timer is asked to look
     /// again then (a host without one: the next write or `maintain` looks)
+    #[cfg(all(test, not(any(loom, shuttle))))]
     fn retry_later(&self, kind: usize) {
-        let wait = {
-            let mut b = lock(&self.maint.backoff);
-            let wait = (b[kind].wait * 2).clamp(FIRST_BACKOFF, MAX_BACKOFF);
-            b[kind] = Backoff {
-                wait,
-                retry_at: Some(Instant::now() + wait),
-            };
-            wait
-        };
+        let wait = self.back_off(kind);
         self.ask_timer(wait);
+    }
+
+    /// the state of `retry_later`, without the call to the timer (a caller that holds a lock asks the timer after it lets go)
+    fn back_off(&self, kind: usize) -> Duration {
+        let mut b = lock(&self.maint.backoff);
+        let wait = (b[kind].wait * 2).clamp(FIRST_BACKOFF, MAX_BACKOFF);
+        b[kind] = Backoff {
+            wait,
+            retry_at: Some(Instant::now() + wait),
+        };
+        wait
     }
 
     fn ask_timer(&self, wait: Duration) {
@@ -496,15 +517,7 @@ impl TieredIndex {
         let mut last = lock(&self.maint.outcome_gen);
         if generation > *last {
             *last = generation;
-            self.maint.rejected.store(rejected, Ordering::Release);
-            if !rejected {
-                // the executor works again: its refusal is not the last error any more (a build error stays)
-                let mut text = lock(&self.maint.last_error);
-                if self.maint.error_kind.load(Ordering::Acquire) == EXECUTOR_KIND {
-                    *text = None;
-                    self.maint.error_kind.store(NO_KIND, Ordering::Release);
-                }
-            }
+            self.maint.rejected.store(rejected, Ordering::Release); // the refusal is shown by `last_error` while it is set, apart from a build error
         }
     }
 
@@ -525,7 +538,11 @@ impl TieredIndex {
         self.maint.queued.store(generation, Ordering::Release);
         // the task holds the tier weakly, as the timer callback does: a host that keeps accepted tasks does not keep the tier (and the lock of
         // its directory) alive after its caller dropped it
+        // the task owns a guard that frees the place when the task is dropped, run or not: a host that accepts a task and drops it without
+        // running it (an executor that shuts down with tasks in its queue) does not leave the place claimed for good
+        let place = TaskPlace(me.clone(), generation);
         let task = Box::new(move || {
+            let _place = place;
             if let Some(tier) = me.upgrade() {
                 tier.maintenance_task(generation);
             }
@@ -541,7 +558,6 @@ impl TieredIndex {
             Err(_refused) => {
                 // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores its outcome last
                 self.record_outcome(generation, true);
-                self.executor_refused();
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
                 slot.release(); // here, not by the guard later: by then a newer submission may hold the place
             }
@@ -587,7 +603,7 @@ impl TieredIndex {
     pub(super) fn lock_work(&self) -> Turn<'_> {
         let key = self as *const Self as usize;
         let guard = lock(&self.work);
-        OWNED_WORK.with(|o| o.borrow_mut().push(key));
+        self.note_turn(key);
         Turn { key, _guard: guard }
     }
 
@@ -595,8 +611,15 @@ impl TieredIndex {
     pub(super) fn try_lock_work(&self) -> Option<Turn<'_>> {
         let key = self as *const Self as usize;
         let guard = try_lock(&self.work)?;
-        OWNED_WORK.with(|o| o.borrow_mut().push(key));
+        self.note_turn(key);
         Some(Turn { key, _guard: guard })
+    }
+
+    /// the thread has the work lock: it takes the next number of a turn (under the lock, so the numbers follow the order of the lock) and remembers it
+    fn note_turn(&self, key: usize) {
+        OWNED_WORK.with(|o| o.borrow_mut().push(key));
+        let turn = self.maint.turns.fetch_add(1, Ordering::AcqRel) + 1;
+        LAST_TURN.with(|c| c.set(turn));
     }
 
     /// whether this thread holds the work lock of this tier (it is inside a build, in a callback of the host)
@@ -738,31 +761,61 @@ impl TieredIndex {
         step: Work,
         run: impl FnOnce() -> Result<Done, Error>,
     ) -> Result<Option<Work>, Error> {
-        match run() {
+        LAST_TURN.with(|c| c.set(0));
+        let result = run();
+        let turn = LAST_TURN.with(|c| c.get());
+        // The outcome is recorded in the order of the work turns, not of the returns: a step that returns late (a refused seal has released
+        // `work` before it gets here) must not undo what a later turn of the same kind has recorded. A step that took no turn (0) is not ordered.
+        // The record is made under the lock of the turn numbers; the timer is asked after it.
+        let mut seen = lock(&self.maint.step_turn);
+        if turn != 0 && turn < seen[kind] {
+            drop(seen);
+            let c = &self.maint.counters;
+            match &result {
+                Ok(Done::Deferred) | Err(Error::BuildRefused { .. }) => {
+                    c.deferrals.fetch_add(1, Ordering::AcqRel);
+                }
+                Err(Error::Closed) => {}
+                Err(_) => {
+                    c.failures.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(_) => {}
+            }
+            // the caller still gets what its own step found
+            return match result {
+                Ok(done) => Ok(matches!(done, Done::Ran).then_some(step)),
+                Err(Error::Closed) => Ok(None),
+                Err(e) => Err(e),
+            };
+        }
+        seen[kind] = seen[kind].max(turn);
+        let (out, wait) = match result {
             Ok(Done::Deferred) => {
                 self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
-                self.retry_later(kind);
-                Ok(None)
+                (Ok(None), Some(self.back_off(kind)))
             }
-            Ok(Done::Cut) => Ok(None),
+            Ok(Done::Cut) => (Ok(None), None),
             Ok(done) => {
                 self.note_success(kind);
-                Ok(matches!(done, Done::Ran).then_some(step))
+                (Ok(matches!(done, Done::Ran).then_some(step)), None)
             }
-            Err(Error::Closed) => Ok(None),
+            Err(Error::Closed) => (Ok(None), None),
             Err(e @ Error::BuildRefused { .. }) => {
                 // the budget or the host said no: a deferral, retried later
                 self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
                 self.set_error(kind, &e);
-                self.retry_later(kind);
-                Err(e)
+                (Err(e), Some(self.back_off(kind)))
             }
             Err(e) => {
                 self.note_failure(kind, &e);
-                self.retry_later(kind);
-                Err(e)
+                (Err(e), Some(self.back_off(kind)))
             }
+        };
+        drop(seen);
+        if let Some(wait) = wait {
+            self.ask_timer(wait);
         }
+        out
     }
 
     /// Waits until nothing is due (no seal, no change of layout, no merge) or the timeout ends (`awaitIdle`); true when the tier is idle. A
@@ -771,7 +824,7 @@ impl TieredIndex {
     pub fn await_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
         while end.is_none_or(|end| Instant::now() < end) {
-            if self.closed.load(Ordering::Acquire) {
+            if self.closed.load(Ordering::Acquire) || self.worker_died() {
                 return false;
             }
             if !self.seal_due() && !self.relayout_due() && !self.merge_is_due() {
@@ -908,6 +961,21 @@ impl Slot<'_> {
     fn release(&mut self) {
         if let Some((queued, generation)) = self.0.take() {
             let _ = queued.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+}
+
+/// The place of an accepted task, owned by the task (`submit`): dropping the task frees the place if the submission still holds it. A task that
+/// ran has freed it already (`maintenance_task`), and then this finds it free or taken by a newer submission, and leaves it.
+struct TaskPlace(Weak<TieredIndex>, u64);
+
+impl Drop for TaskPlace {
+    fn drop(&mut self) {
+        if let Some(tier) = self.0.upgrade() {
+            let _ =
+                tier.maint
+                    .queued
+                    .compare_exchange(self.1, 0, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 }
@@ -1295,42 +1363,6 @@ mod tests {
     }
 
     #[test]
-    fn the_text_of_the_last_error_and_its_kind_change_together() {
-        let t = Arc::new(
-            TieredIndex::create_in_with(4, Metric::L2, quick(), SumOrder::Scalar, Switch::new())
-                .unwrap(),
-        );
-        for _ in 0..5000 {
-            *lock(&t.maint.last_error) = None;
-            t.maint.error_kind.store(NO_KIND, Ordering::Release);
-            let start = Arc::new(std::sync::Barrier::new(2));
-            let a = {
-                let (t, start) = (t.clone(), start.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    t.set_error(SEAL, &Error::Closed)
-                })
-            };
-            let b = {
-                let (t, start) = (t.clone(), start.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    t.executor_refused()
-                })
-            };
-            a.join().unwrap();
-            b.join().unwrap();
-            let text = lock(&t.maint.last_error).clone().expect("an error");
-            let kind = t.maint.error_kind.load(Ordering::Acquire);
-            assert_eq!(
-                text.contains("executor"),
-                kind == EXECUTOR_KIND,
-                "{text:?} with kind {kind}: a later success of the seal could not clear it"
-            );
-        }
-    }
-
-    #[test]
     #[cfg_attr(
         miri,
         ignore = "files: Miri's isolation refuses the file system; the age seal is not a memory-safety test"
@@ -1490,6 +1522,169 @@ mod tests {
         });
         assert!(failed.is_err());
         assert!(!t.worker_alive(), "no worker is claimed");
+        assert_eq!(
+            t.health(),
+            Health::Ok,
+            "a thread that did not start is not a worker that died"
+        );
+        assert!(lock(&t.maint.waker).is_none(), "the wake-up is not kept");
+        assert!(t.await_idle(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_failed_start_keeps_the_registration_of_a_newer_worker() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let failed = t.spawn_worker_with(Duration::from_millis(50), |_, task| {
+            // a newer worker registers while this thread fails to start
+            let newer = t.spawn_merge_worker(Duration::from_millis(50));
+            std::mem::forget(newer);
+            drop(task);
+            Err(std::io::Error::other("no thread"))
+        });
+        assert!(failed.is_err());
+        assert!(
+            t.worker_alive(),
+            "the newer worker is still the tier's worker"
+        );
+        assert!(lock(&t.maint.waker).is_some());
+        assert_eq!(t.health(), Health::Ok);
+    }
+
+    #[test]
+    fn await_idle_is_false_when_a_worker_that_started_has_ended_by_itself() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        assert!(
+            t.await_idle(Duration::from_millis(50)),
+            "no worker was started"
+        );
+        let worker = t
+            .spawn_worker_with(Duration::from_millis(50), |_, task| {
+                drop(task); // the thread ends at once
+                Ok(std::thread::spawn(|| {}))
+            })
+            .unwrap();
+        assert_eq!(t.health(), Health::Failed);
+        assert!(!t.await_idle(Duration::from_millis(50)));
+        drop(worker);
+        let t2 = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        t2.spawn_merge_worker(Duration::from_millis(50)).stop();
+        assert!(
+            t2.await_idle(Duration::from_millis(50)),
+            "a worker that was stopped on purpose is not a failure"
+        );
+    }
+
+    #[test]
+    fn a_step_that_returns_late_does_not_undo_a_later_step_of_its_kind() {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let (took, took_rx) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel::<()>();
+        let late = {
+            let t = t.clone();
+            std::thread::spawn(move || {
+                t.step(SEAL, Work::Seal, || {
+                    drop(t.lock_work()); // its turn: the lock is free again before the outcome is recorded
+                    took.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    Err(Error::BuildRefused {
+                        what: "a seal".into(),
+                        needed: 2,
+                        room: 1,
+                    })
+                })
+            })
+        };
+        took_rx.recv().unwrap();
+        // a later turn of the same kind seals, and its outcome is recorded first
+        let later = t.step(SEAL, Work::Seal, || {
+            drop(t.lock_work());
+            Ok(Done::Ran)
+        });
+        assert_eq!(later.unwrap(), Some(Work::Seal));
+        go.send(()).unwrap();
+        assert!(matches!(
+            late.join().unwrap(),
+            Err(Error::BuildRefused { .. })
+        ));
+        assert!(
+            t.last_error().is_none(),
+            "the older refusal does not come back: {:?}",
+            t.last_error()
+        );
+        assert!(t.ready(SEAL), "and it puts no backoff on the seal");
+    }
+
+    #[test]
+    fn a_refusal_of_the_executor_does_not_hide_a_build_error_that_is_still_there() {
+        struct Refuses(crate::sync::AtomicBool);
+        impl crate::HostEnv for Refuses {
+            fn spawn(&self, _: crate::Task) {}
+            fn try_spawn(&self, task: crate::Task) -> Result<(), crate::Task> {
+                if self.0.load(Ordering::Acquire) {
+                    Err(task)
+                } else {
+                    Ok(())
+                }
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                Some(crate::Permit::granted())
+            }
+        }
+        let env = Arc::new(Refuses(true.into()));
+        let t = TieredIndex::create_in_with(2, Metric::L2, quick(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        t.set_error(SEAL, &Error::Closed); // a seal that was refused and waits for its retry
+        t.submit();
+        assert_eq!(t.health(), Health::Failed);
+        assert!(t.last_error().unwrap().contains("executor"));
+        env.0.store(false, Ordering::Release);
+        t.submit();
+        assert_eq!(t.health(), Health::Ok);
+        assert_eq!(
+            t.last_error().as_deref(),
+            Some(Error::Closed.to_string().as_str()),
+            "the seal has not retried: its error stays"
+        );
+        t.note_success(SEAL);
+        assert!(t.last_error().is_none());
+    }
+
+    #[test]
+    fn a_task_that_the_host_drops_without_running_frees_the_place() {
+        let env = Switch::new();
+        let t = TieredIndex::create_in_with(2, Metric::L2, quick(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        t.submit();
+        assert_eq!(env.queued.lock().unwrap().len(), 1);
+        assert_ne!(
+            t.maint.queued.load(Ordering::Acquire),
+            0,
+            "the task holds it"
+        );
+        env.queued.lock().unwrap().clear(); // the host drops the accepted task
+        assert_eq!(
+            t.maint.queued.load(Ordering::Acquire),
+            0,
+            "the place is free again"
+        );
+        t.submit();
+        assert_eq!(
+            env.queued.lock().unwrap().len(),
+            1,
+            "a later submission reaches the host"
+        );
+        env.run_queued(); // a task that runs frees it too
+        assert_eq!(t.maint.queued.load(Ordering::Acquire), 0);
     }
 
     #[test]

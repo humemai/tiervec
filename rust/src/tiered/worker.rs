@@ -72,7 +72,19 @@ impl TieredIndex {
                 let _guard = guard;
                 run(tier, mine, period)
             }),
-        )?;
+        );
+        let handle = match handle {
+            Ok(h) => h,
+            Err(e) => {
+                // the thread was not started: the registration is undone, so the tier does not look like one whose worker died (a newer
+                // worker's registration stays: `worker_stopped` checks the number)
+                let mut waker = locked(&self.maint.waker);
+                if self.maint.worker_stopped(token) {
+                    *waker = None;
+                }
+                return Err(e);
+            }
+        };
         Ok(MergeWorker {
             tier: Arc::downgrade(self),
             token,

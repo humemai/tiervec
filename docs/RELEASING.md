@@ -176,3 +176,26 @@ gh workflow run verify-central.yml -f version=<version> -f fingerprint=<FPR>
 ### Reminder: the Central token expires
 
 The Central user token was created on 2026-11-12 with an expiry of one year, so it expires around 2027-11. Rotate it before then: generate a new token in the portal, set `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` again, and keep the date of the new expiry here. An expired token shows as an authentication error (HTTP 401) in the upload step of the publish run, and the dry run cannot catch it because it uses no token. If the signing key has an expiry (the example above has three years), that date is a second rotation point: extend it with `gpg --edit-key <FPR> expire`, export it again as above and upload the public key again.
+
+## Python and Node bindings
+
+The workflow `release-bindings.yml` publishes the Python wheels and the sdist to PyPI as `tiervec` and the Node addons to npm as `tiervec` (one package per platform, `tiervec-linux-x64-gnu` and so on, and the main package that depends on them). It starts when a bare version tag `0.MINOR.PATCH` is pushed. It builds everything, then stops at two approval gates: the GitHub environments `pypi` and `npm`. Nothing is published before the maintainer approves each one, and there is no token in the repository: both registries use trusted publishing (OIDC). The same release bar applies as for the rest of this page: no tag before the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass.
+
+What is built: wheels for Linux x86-64 and aarch64 (manylinux and musllinux), macOS arm64 and x86-64, and Windows x64 (abi3, one wheel for every Python from 3.11), the sdist, and the Node addons of the same seven platforms. A pull request that changes the workflow, `scripts/check_release_version.py`, `rust/py/pyproject.toml` or `rust/node/package.json` runs the same builds and publishes nothing.
+
+Steps, in the release pull request of [Steps](#steps), before the tag:
+
+1. Set the version, with no suffix, in the five places: `rust/Cargo.toml`, `rust/py/Cargo.toml`, `rust/node/Cargo.toml`, `rust/py/pyproject.toml` and `rust/node/package.json`. Run `cargo update --workspace` in `rust/` so `Cargo.lock` follows (the builds use `--locked`).
+2. Check them: `uv run --no-project python -I scripts/check_release_version.py <version>`. The workflow runs the same check first and fails when any of the five differs from the tag.
+3. After the tag push, open the run of `Release bindings`, check that every build is green, and approve `pypi` and `npm`.
+4. Check the result: `uv add tiervec` in a fresh project, and `npm install tiervec` and `node -e "require('tiervec')"` in a fresh directory.
+
+The first version on PyPI and npm is the first version of this workflow. A published version cannot be changed or removed: a mistake is fixed by the next PATCH release.
+
+### One-time steps of the maintainer
+
+Done once, before the first tag. None of it is done by the workflow.
+
+1. Create the GitHub environments `pypi` and `npm` (repository Settings, Environments). In each: add the maintainer as required reviewer, and limit deployment to tags that match `0.*`.
+2. PyPI: at <https://pypi.org/manage/account/publishing/> add a pending publisher with project `tiervec`, owner `humemai`, repository `tiervec`, workflow file `release-bindings.yml`, environment `pypi`. The project is created by the first publish.
+3. npm: trusted publishing is set per package and only for a package that exists. Publish the placeholder version `0.0.0-dev.0` of each of these eight packages once from a laptop (`npm login`, then `npm publish --access public` in a folder with a `package.json` that has the name and that version, `0.0.0-dev.0`): `tiervec`, `tiervec-linux-x64-gnu`, `tiervec-linux-arm64-gnu`, `tiervec-linux-x64-musl`, `tiervec-linux-arm64-musl`, `tiervec-darwin-arm64`, `tiervec-darwin-x64`, `tiervec-win32-x64-msvc`. Then in each package's Settings on npmjs.com, "Trusted Publisher", add GitHub Actions with organization `humemai`, repository `tiervec`, workflow `release-bindings.yml`, environment `npm`. Check the exact package names with `npx napi create-npm-dirs` in `rust/node` (it writes `npm/*/package.json`). The name `tiervec` on npm must be free; if not, the main package needs a scope (`@humemai/tiervec`) and `rust/node/package.json` changes with it.

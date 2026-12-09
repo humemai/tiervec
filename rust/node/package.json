@@ -2,14 +2,24 @@
   "name": "tiervec",
   "version": "0.0.0-dev.0",
   "description": "Tiered vector index: flat, IVF and graph segments, in Rust (napi-rs binding)",
-  "private": true,
   "license": "Apache-2.0",
   "repository": "https://github.com/humemai/tiervec",
   "main": "index.js",
   "types": "index.d.ts",
-  "engines": { "node": ">=20.17" },
+  "engines": {
+    "node": ">=20.17"
+  },
   "napi": {
-    "binaryName": "tiervec"
+    "binaryName": "tiervec",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-pc-windows-msvc"
+    ]
   },
   "scripts": {
     "build": "napi build --platform --release",
@@ -17,5 +27,12 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "3.12.0"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

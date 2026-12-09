@@ -1,0 +1,223 @@
+# Release of the Python binding (PyPI `tiervec`, maturin) and the Node binding (npm `tiervec`, napi-rs, one package per platform). Issue #71, docs/RELEASING.md.
+#
+# Pushing a tag that is the bare version (0.MINOR.PATCH, no "v") builds every wheel, the sdist and every Node addon, and then waits for the owner:
+# the jobs `pypi` and `npm` run in the GitHub environments of the same names, which have him as the required reviewer. Nothing is published before
+# he approves, and nothing here stores a token: both registries use trusted publishing (OIDC), and only the two publish jobs have `id-token: write`.
+# The tag is the version of the whole repository, so it also starts the docs deploy (deploy-docs.yml).
+#
+# A pull request that changes this workflow, the version check or the two package files runs the same builds and publishes nothing (the publish
+# jobs run for a tag only).
+#
+# PyPI keys the trusted publisher on this FILENAME and on the environment name, so do not rename either without changing the publisher on PyPI.
+# The platforms and the structure are those of the maturin-action and napi-rs package-template workflows.
+name: Release bindings
+
+on:
+  push:
+    tags:
+      - "0.[0-9]+.[0-9]+"
+  pull_request:
+    paths:
+      - ".github/workflows/release-bindings.yml"
+      - "scripts/check_release_version.py"
+      - "rust/py/pyproject.toml"
+      - "rust/node/package.json"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one. A release is never cancelled half way.
+concurrency:
+  group: release-bindings-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The five version fields (three Cargo.toml, pyproject.toml, package.json) are the tag. Without a tag (a pull request) they must agree.
+  version:
+    name: Versions agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Check the versions
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: uv run --no-project python -I scripts/check_release_version.py $TAG
+
+  wheels:
+    name: wheel ${{ matrix.name }}
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, manylinux: auto }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: auto }
+          - { name: musllinux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: musllinux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin, manylinux: auto }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin, manylinux: auto }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc, manylinux: auto }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # abi3: one wheel per platform for every Python from 3.11 on
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: "1.16.0"
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist -m rust/py/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: sdist
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: "1.16.0"
+          command: sdist
+          args: --out dist -m rust/py/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  addons:
+    name: addon ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, flags: --use-napi-cross }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, flags: --use-napi-cross }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, flags: -x }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, flags: -x }
+          - { os: macos-15, target: aarch64-apple-darwin, flags: "" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, flags: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, flags: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Rust target
+        working-directory: rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      # -x (the musl targets) cross-compiles with Zig
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: ${{ matrix.flags == '-x' }}
+        with:
+          version: 0.14.1
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        if: ${{ matrix.flags == '-x' }}
+        with:
+          tool: cargo-zigbuild
+      - name: Build
+        working-directory: rust/node
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          npm run build -- --target ${{ matrix.target }} ${{ matrix.flags }}
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon-${{ matrix.target }}
+          path: rust/node/*.node
+          if-no-files-found: error
+      # index.js and index.d.ts are written by every build and are the same on every platform: the main package takes one copy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        with:
+          name: node-js
+          path: |
+            rust/node/index.js
+            rust/node/index.d.ts
+          if-no-files-found: error
+
+  # The owner approves here (environment `pypi`). One job for the whole upload: PyPI takes all files of the release together.
+  pypi:
+    name: Publish to PyPI
+    if: ${{ github.ref_type == 'tag' }}
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{wheel-*,sdist}"
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # The owner approves here (environment `npm`). The platform packages are published first (napi prepublish, which also writes optionalDependencies
+  # into package.json), then the main package. npm publishes with OIDC and provenance (npm 11.5.1 or newer, which Node 24 ships).
+  npm:
+    name: Publish to npm
+    if: ${{ github.ref_type == 'tag' }}
+    needs: [addons]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NPM_CONFIG_PROVENANCE: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: addon-*
+          path: rust/node/artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-js
+          path: rust/node
+      - name: Publish
+        working-directory: rust/node
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npx napi create-npm-dirs
+          npx napi artifacts --output-dir artifacts
+          npx napi prepublish -t npm
+          npm publish

@@ -8,6 +8,7 @@
 
 #[cfg(loom)]
 mod imp {
+    pub(crate) use super::NoWeak as Weak;
     pub(crate) use loom::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
@@ -16,6 +17,7 @@ mod imp {
 
 #[cfg(shuttle)]
 mod imp {
+    pub(crate) use super::NoWeak as Weak;
     pub(crate) use shuttle::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
@@ -27,7 +29,25 @@ mod imp {
     pub(crate) use std::sync::atomic::{
         AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
-    pub(crate) use std::sync::{Arc, Mutex, MutexGuard};
+    pub(crate) use std::sync::{Arc, Mutex, MutexGuard, Weak};
+}
+
+/// `loom` and `shuttle` have no weak pointers: under them a tier is not hosted by an executor and this one never upgrades.
+#[cfg(any(loom, shuttle))]
+pub(crate) struct NoWeak<T>(std::marker::PhantomData<T>);
+
+#[cfg(any(loom, shuttle))]
+impl<T> Clone for NoWeak<T> {
+    fn clone(&self) -> Self {
+        NoWeak(std::marker::PhantomData)
+    }
+}
+
+#[cfg(any(loom, shuttle))]
+impl<T> NoWeak<T> {
+    pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
+        None
+    }
 }
 
 pub(crate) use imp::*;
@@ -36,6 +56,20 @@ pub(crate) use imp::*;
 /// before the lock is let go, or not made.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Locks a mutex if nobody holds it (`None` when another thread does); a poisoned mutex is taken, as in [`lock`].
+pub(crate) fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    // loom reports with the error type of std
+    #[cfg(shuttle)]
+    use shuttle::sync::TryLockError;
+    #[cfg(not(shuttle))]
+    use std::sync::TryLockError;
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// The place where the current value is published: a writer stores a new `Arc`, a reader takes the one that is there. A value that no

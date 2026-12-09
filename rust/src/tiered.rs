@@ -29,11 +29,14 @@ use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, Ordering, lock};
+use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, MutexGuard, Ordering, lock, try_lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
 use layout::Layout;
+pub use maintain::{Health, Work};
+use maintain::{Maint, Turn};
+use merge::MergeOutcome;
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +110,7 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 }
 
 mod layout;
+mod maintain;
 mod merge;
 mod persist;
 #[cfg(not(any(loom, shuttle)))]
@@ -137,6 +141,26 @@ enum Build {
 type Built = (Segment, Option<crate::pending::PendingFile>);
 
 /// what the write lock guards
+/// what a seal found at its admission
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sealed {
+    Ran,
+    /// there was nothing to seal
+    Idle,
+    /// an automatic seal that is no longer due once the write lock is held
+    NotDue,
+    /// the wait of an inline caller was over
+    Cut,
+}
+
+type FrozenParts = (Rows, Config, Layout, Permit);
+
+enum Frozen {
+    Ready(Option<FrozenParts>),
+    NotDue,
+    Cut,
+}
+
 struct Writer {
     /// the version of the last write
     counter: u64,
@@ -225,6 +249,8 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
+    /// the background maintenance: its state, counters and retries (see `maintain.rs`)
+    maint: Maint,
 }
 
 impl TieredIndex {
@@ -499,11 +525,14 @@ impl TieredIndex {
             hosted: !env.is_standalone(),
             env,
             limit_held: AtomicU64::new(0),
+            maint: Maint::new(),
         };
         index.limit_held.store(
             Self::limit_held_by(&lock(&index.write), dim),
             Ordering::Release,
         );
+        // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
+        index.maint.note_tail(index.view.load().tail.rows() == 0);
         Ok(index)
     }
 
@@ -751,6 +780,7 @@ impl TieredIndex {
     /// under the write lock: the one place the current view is replaced. The new view holds every write up to the version counter, so the
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
+        self.maint.note_tail(w.tail.live() == 0);
         self.limit_held
             .store(Self::limit_held_by(w, self.dim), Ordering::Release);
         self.view.store(Arc::new(View {
@@ -774,10 +804,14 @@ impl TieredIndex {
     pub fn add(&self, id: i64, v: &[f32]) -> Result<(), Error> {
         self.check_dim(v)?;
         let stored = stored_form(&self.kernel, self.metric, v);
+        self.await_backpressure(); // a writer waits, outside the lock, while the seal makes room
         let mut w = lock(&self.write);
         self.check_open()?;
         w.add(id, &stored);
+        self.maint.counters.adds.fetch_add(1, Ordering::AcqRel);
         self.publish(&w);
+        drop(w);
+        self.after_write(false);
         Ok(())
     }
 
@@ -789,6 +823,8 @@ impl TieredIndex {
         if was {
             self.publish(&w);
         }
+        drop(w);
+        self.after_write(false);
         Ok(was)
     }
 
@@ -814,7 +850,15 @@ impl TieredIndex {
         for &id in &batch.deletes {
             w.delete(id);
         }
+        self.maint
+            .counters
+            .adds
+            .fetch_add(batch.adds.len() as u64, Ordering::AcqRel);
         self.publish(&w); // one write after every change of the batch: from here on a search sees all of it
+        drop(w);
+        // a commit does not wait for maintenance (docs/PROVIDER-CONTRACT.md): a host that runs its tasks inline gets its work from `maintain`, its
+        // timer and the other writes
+        self.after_write_off_the_commit_path();
         Ok(())
     }
 
@@ -851,22 +895,59 @@ impl TieredIndex {
     /// of more rows than one segment may hold becomes several segments, published together. When the build fails the frozen tail stays and
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
-        let _turn = lock(&self.work);
-        let Some((rows, cfg, how, _permit)) = self.freeze()? else {
-            return Ok(false);
+        let turn = self.lock_work();
+        self.seal_locked(turn)
+    }
+
+    /// the seal, with the work lock held by the caller
+    pub(super) fn seal_locked(&self, turn: Turn<'_>) -> Result<bool, Error> {
+        Ok(self.seal_gated(turn, false)? == Sealed::Ran)
+    }
+
+    /// `seal_locked`; with `automatic` (a maintenance step) the seal is admitted only under the write lock, where the tail is the one that
+    /// the step looks at: a seal that is no longer due, or that an inline caller's wait has passed, starts nothing. An explicit seal and the
+    /// retry of a frozen tail are always admitted.
+    pub(super) fn seal_gated(&self, _turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
+        let started = std::time::Instant::now();
+        let (rows, cfg, how, _permit) = match self.freeze_gated(automatic)? {
+            Frozen::Ready(Some(p)) => p,
+            Frozen::Ready(None) => return Ok(Sealed::Idle),
+            Frozen::NotDue => return Ok(Sealed::NotDue),
+            Frozen::Cut => return Ok(Sealed::Cut),
         };
+        let _busy = self.busy(1);
         let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
         self.publish_sealed(parts)?;
-        Ok(true)
+        self.count_seal(rows.len() as u64, started.elapsed());
+        Ok(Sealed::Ran)
     }
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
+    #[cfg(test)]
     fn freeze(&self) -> Result<Option<(Rows, Config, Layout, Permit)>, Error> {
+        match self.freeze_gated(false)? {
+            Frozen::Ready(parts) => Ok(parts),
+            Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
+        }
+    }
+
+    /// `freeze`; with `automatic` the gate is checked under the write lock before the tail moves
+    fn freeze_gated(&self, automatic: bool) -> Result<Frozen, Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
+        if automatic {
+            if self.inline_stop_with(&w.cfg) {
+                return Ok(Frozen::Cut);
+            }
+            if w.frozen.is_none()
+                && !self.tail_due(&w.cfg, self.tail_limit_of(w.cfg.tail_limit as usize))
+            {
+                return Ok(Frozen::NotDue);
+            }
+        }
         if w.frozen.is_none() {
             if w.tail.live() == 0 {
-                return Ok(None);
+                return Ok(Frozen::Ready(None));
             }
             let fresh = TailWriter::new(self.dim);
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
@@ -880,7 +961,12 @@ impl TieredIndex {
         let pinned = self.pinned(&w.cfg, how);
         let extra = self.check_budget(&w, frozen.live(), &pinned, how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
-        Ok(Some((frozen.live_rows(), pinned, how, permit)))
+        Ok(Frozen::Ready(Some((
+            frozen.live_rows(),
+            pinned,
+            how,
+            permit,
+        ))))
     }
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are

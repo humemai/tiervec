@@ -71,6 +71,13 @@ pub trait HostEnv: Send + Sync {
     /// Runs a task of the tier on a thread of the host. The task may run on the calling thread.
     fn spawn(&self, task: Task);
 
+    /// `spawn` for a host that can refuse a task (an executor that is shut down): the task comes back in the error. The default never refuses.
+    /// A tier whose task is refused reports `Health::Failed` until a task is accepted again.
+    fn try_spawn(&self, task: Task) -> Result<(), Task> {
+        self.spawn(task);
+        Ok(())
+    }
+
     /// Asks to run one build. The estimate is arithmetic over the number of rows, the dimension and the graph parameters (the same figures as
     /// Java's, so that one host serves both builds). `None` refuses: a background build is asked for again later, and a call that builds on its
     /// own thread (`seal_now`, `merge_now`) returns `Error::BuildRefused`.

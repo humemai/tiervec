@@ -38,6 +38,8 @@ def load(root):
     for results in sorted(root.rglob("results.tsv")):
         folder = results.parent
         text = (folder / "result.txt").read_text()
+        if not re.search(r"^SUMMARY status=OK ", text, re.M):
+            sys.exit(f"{folder} is not a run that ended with status OK")
         seed = re.search(r"^OPTIONS .*?\bseed=(\d+)", text, re.M).group(1)
         data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
         rows = read_tsv(results)
@@ -57,8 +59,16 @@ def cost(row):
     return float(row["distancesPerSearch"]) - float(row["tailPerSearch"])
 
 
+VARIANTS = Path(__file__).resolve().parents[2] / "java" / "src" / "bench" / "ivf-screen.variants"
+EPS = 1e-9  # the inclusive limits of the bars, against the rounding of a difference of two figures
+
+
+def le(x, limit):
+    return x <= limit + EPS
+
+
 def at_budget(points, budget):
-    """recall at a number of distances, linear in the logarithm of the distances between sweep points; None below the sweep, the last point above"""
+    """recall at a number of distances, linear in the logarithm of the distances between sweep points; None below the cheapest point, the last point above"""
     points = sorted(points)
     if budget < points[0][0]:
         return None
@@ -87,6 +97,33 @@ def drop(recall, trainings):
     return worst
 
 
+def nearest(costs, base):
+    """the variant whose distances per search are nearest to base, by the difference of the counts (not of their logarithms)"""
+    return min(costs, key=lambda v: abs(costs[v] - base))
+
+
+def budget_deltas(g_points, i_points, base):
+    """IVF minus graph recall at each budget; None where the budget is below the cheapest point of either sweep: a miss, never dropped"""
+    out = []
+    for b in BUDGETS:
+        g, i = at_budget(g_points, b * base), at_budget(i_points, b * base)
+        out.append(None if g is None or i is None else i - g)
+    return out
+
+
+def check_sweeps(cell):
+    """every sweep must change the work of a search: the segment distances rise with the knob, or the sweep does not sweep"""
+    groups = defaultdict(list)
+    for v, r in cell["rows"].items():
+        m = re.match(r"((?:hnsw|ivf)-[a-z0-9]+(?:-o\d)?)-(?:ef|p)(\d+)$", v)
+        if m:
+            groups[m.group(1)].append((int(m.group(2)), cost(r)))
+    for arm, points in groups.items():
+        costs = [c for _, c in sorted(points)]
+        if any(b <= a for a, b in zip(costs, costs[1:])):
+            sys.exit(f"the sweep {arm} does not raise the distances per search with its knob: {costs}")
+
+
 def judge(cell, code, overlap):
     rows = cell["rows"]
     graph = {v: r for v, r in rows.items() if v.startswith(f"hnsw-{code}-")}
@@ -95,11 +132,8 @@ def judge(cell, code, overlap):
     base = cost(anchor)
     g_points = [(cost(r), float(r["recallChurnMean"])) for r in graph.values()]
     i_points = [(cost(r), float(r["recallChurnMean"])) for r in ivf.values()]
-    deltas = []
-    for b in BUDGETS:
-        g, i = at_budget(g_points, b * base), at_budget(i_points, b * base)
-        deltas.append(None if g is None else (i - g if i is not None else -1.0))
-    near = min(ivf, key=lambda v: abs(math.log(cost(ivf[v])) - math.log(base)))
+    deltas = budget_deltas(g_points, i_points, base)
+    near = nearest({v: cost(r) for v, r in ivf.items()}, base)
     gname = f"hnsw-{code}-{DEFAULT_EF}"
     lost = float(ivf[near]["lostShareMax"]) - float(anchor["lostShareMax"])
     d_ivf, d_graph = fall(cell["recall"][near]), fall(cell["recall"][gname])
@@ -107,23 +141,28 @@ def judge(cell, code, overlap):
     w = float(ivf[near]["distancesPerRowWritten"]) / float(anchor["distancesPerRowWritten"])
     b = float(ivf[near]["bytesHeldPerRow"]) / float(anchor["bytesHeldPerRow"])
     bars = {
-        1: all(x >= -RECALL_SLACK for x in deltas if x is not None),
-        2: lost <= LOST_SLACK,
-        3: d_ivf - d_graph <= DRIFT_SLACK,
-        4: (w <= CHEAPER and b <= DEARER) or (b <= CHEAPER and w <= DEARER),
+        1: all(x is not None and le(-x, RECALL_SLACK) for x in deltas),
+        2: le(lost, LOST_SLACK),
+        3: le(d_ivf - d_graph, DRIFT_SLACK),
+        4: (le(w, CHEAPER) and le(b, DEARER)) or (le(b, CHEAPER) and le(w, DEARER)),
     }
     return {"near": near, "deltas": deltas, "lost": lost, "drift": (d_ivf, d_graph), "stretch": stretch, "total": (float(ivf[near]["distancesPerSearch"]), float(anchor["distancesPerSearch"])), "w": w, "b": b, "bars": bars,
             "trainings": (cell["trainings"].get(near) or [0])[-1], "base": base}
 
 
 def fmt(x):
-    return "-" if x is None else f"{x:+.4f}"
+    return "miss" if x is None else f"{x:+.4f}"
 
 
 def main(root):
     cells = load(root)
     if not cells:
         sys.exit(f"no run under {root}")
+    configured = {l.split()[0] for l in VARIANTS.read_text().splitlines() if l.strip() and not l.startswith("#")}
+    for key, cell in cells.items():
+        if configured - set(cell["rows"]):
+            sys.exit(f"the cell {key} lacks the variants {sorted(configured - set(cell['rows']))}")
+        check_sweeps(cell)
     arms = [(c, o) for c in CODES for o in OVERLAPS]
     verdicts = {arm: [] for arm in arms}
     print("Recall at matched distance computations of the segment: the IVF sweep minus the graph sweep, both read at 0.5, 1, and 2 times the segment distances per search of the graph at ef 100 (the scan of the tail left out). Drift is the largest fall of recall from any checkpoint after the load to a later one.\n")

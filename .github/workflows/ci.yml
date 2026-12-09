@@ -413,6 +413,11 @@ jobs:
           grep -q -E '^RESULT shape=smoke variant=ivf-sq8 .* quantizedPerSearch=[1-9][0-9.]* distancesPerRowWritten=[1-9]' target/agent-memory/ivf/result.txt
           # the exact scan of the tail is counted apart: the tier has one, IVF has none
           grep -q -E '^RESULT shape=smoke variant=graph1 .* tailPerSearch=[1-9]' target/agent-memory/ivf/result.txt
+          # a sweep must change the work of a search, the SQ8 graph too (its walk reads compactEfSearch): the distances differ between two beams
+          run --shapes smoke --variants 'sq8a tier maxSegments=1 graph.sq8=true graph.efSearch=10 compactEfSearch=10; sq8b tier maxSegments=1 graph.sq8=true graph.efSearch=100 compactEfSearch=100; fp32a tier maxSegments=1 graph.efSearch=10; fp32b tier maxSegments=1 graph.efSearch=100; ivfa ivf quant=SQ8 nprobe=1; ivfb ivf quant=SQ8 nprobe=16' --dim 64 --latent 16 --checkpoints 3 --out target/agent-memory/sweep
+          d() { grep -E "^RESULT shape=smoke variant=$1 " target/agent-memory/sweep/result.txt | grep -o -E ' distancesPerSearch=[0-9.]+' ; }
+          for pair in 'sq8a sq8b' 'fp32a fp32b' 'ivfa ivfb'; do set -- $pair; test -n "$(d "$1")" && test "$(d "$1")" != "$(d "$2")"; done
+          uv run --no-project --python 3.12 python results/404/test_report.py
           grep -q -E '^RESULT shape=smoke variant=ivf-fp32 .* tailPerSearch=0\.0$' target/agent-memory/ivf/result.txt
           echo "agent-memory screen: $(( $(date +%s) - start )) s"
           cat target/agent-memory/default/summary.md

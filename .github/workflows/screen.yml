@@ -586,11 +586,13 @@ jobs:
           if-no-files-found: ignore
 
   # The IVF screen ("The IVF screen", idea S32, issue #404): gh workflow run screen.yml --ref <branch> -f program=ivf-screen
-  # One job per data and seed replays the long churn of a10k (turnover 15, 15 checkpoints) and then a30k (the defaults of the screen) into the
-  # variants of java/src/bench/ivf-screen.variants, on the pool of real vectors of size-pool (data real) or on the generated data of the screen.
-  # Nothing is timed. The result files are the artifacts "ivf-screen-<data>-seed-<seed>", one folder per shape; results/404/report.py reads them.
+  # One job per data, seed and part replays the long churn of a10k (turnover 15, 15 checkpoints) and then a30k (the defaults of the screen) into
+  # the variants of java/src/bench/ivf-screen.variants whose names start with the part, on the pool of real vectors of size-pool (data real) or
+  # on the generated data of the screen. The six parts cover every variant once; one job of all 41 variants needs about 4 h for a10k and 17 h
+  # for a30k on real data, past the 6 h limit of a hosted job (#516), and a part needs about 4 h. Nothing is timed. The result
+  # files are the artifacts "ivf-screen-<data>-seed-<seed>-<part>", one folder per shape; results/404/report.py merges the parts of a cell.
   ivf:
-    name: IVF screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    name: IVF screen, ${{ matrix.data }}, seed ${{ matrix.seed }}, ${{ matrix.part }} (JDK 25)
     needs: size-pool
     if: ${{ inputs.program == 'ivf-screen' }}
     runs-on: ubuntu-latest
@@ -601,6 +603,7 @@ jobs:
       matrix:
         data: [generated, real]
         seed: ["1", "2", "3"]
+        part: [exact-hnsw-fp32, hnsw-sq8, ivf-fp32-o2, ivf-sq8-o2, ivf-fp32-o1, ivf-sq8-o1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -619,6 +622,16 @@ jobs:
         with:
           name: size-screen-pool
           path: target/ivf/pool
+      # the part's variants: the first part is exact and the fp32 graph, every other part is the variants whose names start with "<part>-"
+      - name: The variants of the part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p target/ivf
+          if [ "$PART" = exact-hnsw-fp32 ]; then re='^(exact|hnsw-fp32-)'; else re="^$PART-"; fi
+          grep -E "$re" java/src/bench/ivf-screen.variants > target/ivf/part.variants
+          cat target/ivf/part.variants
+          [ -s target/ivf/part.variants ]
       - name: Compile the benchmark with the copy of the library that counts distances
         run: |
           uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/ivf/src
@@ -631,7 +644,7 @@ jobs:
           DATA: ${{ matrix.data }}
           SEED: ${{ matrix.seed }}
         run: |
-          args=(--preset screen --seed "$SEED" --variants @java/src/bench/ivf-screen.variants)
+          args=(--preset screen --seed "$SEED" --variants @target/ivf/part.variants)
           if [ "$DATA" = real ]; then args+=(--pool target/ivf/pool); fi
           run() { java -Xmx10g --add-modules jdk.incubator.vector -cp target/ivf/classes ai.humem.tiervec.AgentMemory "${args[@]}" "$@"; }
           run --shapes a10k --turnover 15 --checkpoints 15 --out target/ivf/out/a10k
@@ -644,7 +657,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ivf-screen-${{ matrix.data }}-seed-${{ matrix.seed }}
+          name: ivf-screen-${{ matrix.data }}-seed-${{ matrix.seed }}-${{ matrix.part }}
           path: |
             target/ivf/out
             !target/ivf/out/*/*.runbook

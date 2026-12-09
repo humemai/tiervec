@@ -1057,11 +1057,11 @@ impl TieredIndex {
                 builder.add(*id, v)?;
                 inserted += 1;
                 if rate > 0 && inserted.is_multiple_of(32) {
-                    pace(started, inserted, rate);
+                    self.pace(started, inserted, rate)?;
                 }
             }
             if rate > 0 && !inserted.is_multiple_of(32) {
-                pace(started, inserted, rate); // the last partial batch, so that a small merge is capped too
+                self.pace(started, inserted, rate)?; // the last partial batch, so that a small merge is capped too
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
@@ -1113,11 +1113,11 @@ impl TieredIndex {
             vers.insert(*id, *ver as i64);
             inserted += 1;
             if rate > 0 && inserted.is_multiple_of(32) {
-                pace(started, inserted, rate);
+                self.pace(started, inserted, rate)?;
             }
         }
         if rate > 0 && !inserted.is_multiple_of(32) {
-            pace(started, inserted, rate);
+            self.pace(started, inserted, rate)?;
         }
         let built = b.finish();
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
@@ -1138,6 +1138,7 @@ impl TieredIndex {
     /// dropped before a manifest names it
     fn spill_image(&self, spill: &(PathBuf, i64), bytes: &[u8]) -> Result<Built, Error> {
         let (dir, floor) = spill;
+        self.check_open()?; // after a close the directory may belong to another process
         let id = pending::reserve(dir, *floor)?;
         let path = dir.join(manifest::segment_name(id));
         // the guard first: a file that fails below is removed and its id let go
@@ -1153,19 +1154,28 @@ impl TieredIndex {
     }
 
     /// Closes the tier: later calls return [`Error::Closed`]. A view that was taken before still answers.
-    /// The lock of the directory is released.
+    /// A build that is running sees the flag, stops with [`Error::Closed`] and removes its partial file; `close` waits for it (the work lock,
+    /// not under the write lock, which the build takes for its swap) and only then releases the lock of the directory, so that no build can
+    /// write into a directory that another process now owns. Called from a callback of a build (this thread holds the work lock) it does not
+    /// wait: that build is the caller, and it stops at its next look at the flag.
     pub fn close(&self) {
-        let mut w = lock(&self.write);
         self.closed.store(true, Ordering::Release);
+        let _turn = (!self.owns_work()).then(|| self.lock_work());
+        let mut w = lock(&self.write);
         w.persist = None;
     }
-}
 
-/// keeps the average at `rate` rows a second: sleeps when the build, `inserted` rows in, is ahead of its schedule
-fn pace(started: std::time::Instant, inserted: u64, rate: u32) {
-    let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
-    if let Some(wait) = due.checked_sub(started.elapsed()) {
-        std::thread::sleep(wait);
+    /// keeps the average at `rate` rows a second: sleeps when the build, `inserted` rows in, is ahead of its schedule. The sleep is cut short
+    /// by `close` (`Error::Closed`).
+    fn pace(&self, started: std::time::Instant, inserted: u64, rate: u32) -> Result<(), Error> {
+        let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
+        loop {
+            self.check_open()?;
+            let Some(wait) = due.checked_sub(started.elapsed()) else {
+                return Ok(());
+            };
+            std::thread::sleep(wait.min(std::time::Duration::from_millis(10)));
+        }
     }
 }
 

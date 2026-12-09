@@ -79,6 +79,18 @@ fn inline_waits_for_room() -> bool {
     INLINE_UNTIL.with(|c| c.get().is_some_and(|(_, room)| room))
 }
 
+/// what one maintenance step came to
+enum Done {
+    /// nothing was to do
+    Idle,
+    /// the work was done
+    Ran,
+    /// due, and the budget or the host would not let it run: it waits for a retry
+    Deferred,
+    /// an inline wait ended before the work could start: nothing is recorded (no success, no failure, no wait), the next look tries again
+    Cut,
+}
+
 /// the kinds that wait before a retry
 const SEAL: usize = 0;
 const MERGE: usize = 1;
@@ -230,8 +242,9 @@ fn max_to(a: &AtomicU64, v: u64) {
 }
 
 impl TieredIndex {
-    /// Makes the tier shareable: the tasks that a host's executor runs for it (and the wake-ups of its tail) need a shared pointer to it. A tier
-    /// that is used through an `Arc` already (`spawn_merge_worker` takes one) gets nothing more from this call.
+    /// Makes the tier shareable: the tasks that a host's executor runs for it (and the wake-ups of its tail) need a shared pointer to it. A plain
+    /// `Arc::new(tier)` is enough for [`TieredIndex::spawn_merge_worker`], but a tier on a host must be made with this call: without it the tier
+    /// submits no task and asks for no age timer, and `Arc::new` does not install the pointer that they need.
     pub fn shared(self) -> Arc<TieredIndex> {
         let me = Arc::new(self);
         #[cfg(not(any(loom, shuttle)))]
@@ -495,25 +508,39 @@ impl TieredIndex {
         }
     }
 
-    /// The seal of a maintenance step. On a thread that waits with a deadline (a host that runs the task inline) it does not wait for the work
-    /// lock past the deadline, which a whole merge can hold: it takes the lock if it is free, tries again until the deadline, and gives the seal up
-    /// then (false: the work is cut, and the host's timer takes it up). It looks at the deadline again before it freezes the tail.
-    fn seal_for_maintenance(&self) -> Result<bool, Error> {
+    /// The work lock for a maintenance step. On a thread that waits with a deadline (a host that runs the task inline) it does not wait for the
+    /// lock past the deadline, which a whole build can hold: it takes the lock if it is free, tries again until the deadline, and gives up then
+    /// (`None`: the work is cut, and the host's timer takes it up). It looks at the end of the wait again once it has the lock. Without a
+    /// deadline it waits, as the explicit calls do.
+    fn turn_for_maintenance(&self) -> Option<MutexGuard<'_, ()>> {
         let Some(until) = inline_deadline() else {
-            return self.seal_now(); // no deadline to keep: as `seal_now` does
+            return Some(lock(&self.work));
         };
         loop {
             if let Some(turn) = try_lock(&self.work) {
-                if inline_limit_passed() {
-                    return Ok(false);
-                }
-                return self.seal_locked(turn);
+                return (!self.inline_stop()).then_some(turn);
             }
             if Instant::now() >= until {
-                return Ok(false);
+                return None;
             }
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+
+    /// The seal of a maintenance step: with the lock of `turn_for_maintenance`, and only if a seal is still due once the lock is held (an explicit
+    /// seal may have taken the tail meanwhile, and the new tail may be below `small_limit`; a frozen tail that a seal failed on stays due).
+    fn seal_for_maintenance(&self) -> Result<Done, Error> {
+        let Some(turn) = self.turn_for_maintenance() else {
+            return Ok(Done::Cut);
+        };
+        if !self.seal_due() {
+            return Ok(Done::Idle);
+        }
+        Ok(if self.seal_locked(turn)? {
+            Done::Ran
+        } else {
+            Done::Idle
+        })
     }
 
     /// a task that the host runs on a thread that waits (`await_idle`, `await_capacity`) starts no step when the wait is over: its deadline has
@@ -592,20 +619,29 @@ impl TieredIndex {
                 break; // on a wait that is over: not even a kind after a refusal (a refused seal has freed the tail already)
             }
             let out = match kind {
-                SEAL if self.seal_due() => self.step(SEAL, Work::Seal, || {
-                    Ok((self.seal_for_maintenance()?, false))
-                }),
+                SEAL if self.seal_due() => {
+                    self.step(SEAL, Work::Seal, || self.seal_for_maintenance())
+                }
                 RELAYOUT if self.relayout_due() => self.step(RELAYOUT, Work::Relayout, || {
-                    let did = self.relayout_now()?;
-                    // still due after a call that did nothing: the host refused the permit, so it waits
-                    Ok((did, !did && self.relayout_due()))
+                    let Some(turn) = self.turn_for_maintenance() else {
+                        return Ok(Done::Cut);
+                    };
+                    Ok(if self.relayout_locked(turn)? {
+                        Done::Ran
+                    } else if self.relayout_due() {
+                        Done::Deferred // still due after a call that did nothing: the host refused the permit, so it waits
+                    } else {
+                        Done::Idle
+                    })
                 }),
                 MERGE if self.merge_is_due() => self.step(MERGE, Work::Merge, || {
-                    Ok(match self.merge(false)? {
-                        MergeOutcome::Ran => (true, false),
-                        // due, and the budget or the host would not let it run: it waits
-                        MergeOutcome::Waited => (false, true),
-                        MergeOutcome::Idle => (false, false),
+                    let Some(turn) = self.turn_for_maintenance() else {
+                        return Ok(Done::Cut);
+                    };
+                    Ok(match self.merge_locked(false, turn)? {
+                        MergeOutcome::Ran => Done::Ran,
+                        MergeOutcome::Waited => Done::Deferred,
+                        MergeOutcome::Idle => Done::Idle,
                     })
                 }),
                 _ => continue,
@@ -629,17 +665,18 @@ impl TieredIndex {
         &self,
         kind: usize,
         step: Work,
-        run: impl FnOnce() -> Result<(bool, bool), Error>,
+        run: impl FnOnce() -> Result<Done, Error>,
     ) -> Result<Option<Work>, Error> {
         match run() {
-            Ok((_, true)) => {
+            Ok(Done::Deferred) => {
                 self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
                 self.retry_later(kind);
                 Ok(None)
             }
-            Ok((did, false)) => {
+            Ok(Done::Cut) => Ok(None),
+            Ok(done) => {
                 self.note_success(kind);
-                Ok(did.then_some(step))
+                Ok(matches!(done, Done::Ran).then_some(step))
             }
             Err(Error::Closed) => Ok(None),
             Err(e @ Error::BuildRefused { .. }) => {
@@ -728,7 +765,7 @@ impl TieredIndex {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
-        true
+        !self.closed.load(Ordering::Acquire) // a seal that ended while a close came in has made room in a tier that takes no more writes
     }
 
     /// back pressure on `add`: a tier that has a maintenance waits, up to ten seconds, for the seal to make room
@@ -878,7 +915,11 @@ mod tests {
         cfg.tail_age_ms = 20;
         let t = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).unwrap();
         assert_eq!(t.pending_tail(), 5);
-        assert!(!t.seal_due(), "the tail is young");
+        assert_ne!(
+            t.maint.tail_first.load(Ordering::Acquire),
+            u64::MAX,
+            "open started the age clock of the restored tail"
+        );
         std::thread::sleep(Duration::from_millis(60));
         assert!(t.seal_due(), "the restored tail got its age at open");
         t.close();
@@ -894,7 +935,7 @@ mod tests {
         for _ in 0..3 {
             lock(&t.maint.backoff)[MERGE].retry_at = None; // the retry time has come
             assert_eq!(
-                t.step(MERGE, Work::Merge, || Ok((false, true))).unwrap(),
+                t.step(MERGE, Work::Merge, || Ok(Done::Deferred)).unwrap(),
                 None
             );
             waits.push(lock(&t.maint.backoff)[MERGE].wait);
@@ -907,7 +948,7 @@ mod tests {
         assert_eq!(t.maint.counters.deferrals.load(Ordering::Acquire), 3);
         lock(&t.maint.backoff)[MERGE].retry_at = None;
         assert_eq!(
-            t.step(MERGE, Work::Merge, || Ok((true, false))).unwrap(),
+            t.step(MERGE, Work::Merge, || Ok(Done::Ran)).unwrap(),
             Some(Work::Merge)
         );
         assert_eq!(
@@ -996,6 +1037,8 @@ mod tests {
         refuse_seal: crate::sync::AtomicBool,
         inline: crate::sync::AtomicBool,
         queued: std::sync::Mutex<Vec<crate::Task>>,
+        /// called when a seal asks for its permit
+        on_seal_permit: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
     }
 
     impl Switch {
@@ -1004,6 +1047,7 @@ mod tests {
                 refuse_seal: false.into(),
                 inline: false.into(),
                 queued: std::sync::Mutex::new(Vec::new()),
+                on_seal_permit: std::sync::Mutex::new(None),
             })
         }
         fn run_queued(&self) {
@@ -1023,8 +1067,13 @@ mod tests {
             }
         }
         fn acquire_build(&self, kind: crate::BuildKind, _: u64) -> Option<crate::Permit> {
-            if kind == crate::BuildKind::Seal && self.refuse_seal.load(Ordering::Acquire) {
-                return None;
+            if kind == crate::BuildKind::Seal {
+                if let Some(hook) = &*self.on_seal_permit.lock().unwrap() {
+                    hook();
+                }
+                if self.refuse_seal.load(Ordering::Acquire) {
+                    return None;
+                }
             }
             Some(crate::Permit::granted())
         }
@@ -1716,5 +1765,126 @@ mod tests {
         );
         assert_eq!(t.segment_count(), 0, "the seal was given up, not run late");
         merge.join().unwrap();
+    }
+
+    #[test]
+    fn a_cut_step_keeps_the_failures_and_the_backoff() {
+        let t =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        for _ in 0..DEGRADED_AFTER {
+            t.note_failure(SEAL, &Error::Closed);
+        }
+        assert_eq!(t.health(), Health::Degraded);
+        assert_eq!(t.step(SEAL, Work::Seal, || Ok(Done::Cut)).unwrap(), None);
+        assert_eq!(
+            t.health(),
+            Health::Degraded,
+            "a seal that was not tried did not work"
+        );
+        assert!(t.last_error().is_some());
+        assert_eq!(
+            t.step(SEAL, Work::Seal, || Ok(Done::Ran)).unwrap(),
+            Some(Work::Seal)
+        );
+        assert_eq!(t.health(), Health::Ok);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_seal_is_not_run_for_a_tail_that_is_not_due_once_the_lock_is_held() {
+        let mut cfg = quick();
+        cfg.small_limit = 100;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, Switch::new())
+            .unwrap();
+        t.add(1, &[1.0, 1.0]).unwrap();
+        assert!(!t.seal_due());
+        assert!(matches!(t.seal_for_maintenance().unwrap(), Done::Idle));
+        assert_eq!(
+            t.segment_count(),
+            0,
+            "the tail below small_limit was not frozen"
+        );
+        assert_eq!(t.pending_tail(), 1);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn an_inline_merge_does_not_wait_behind_a_build_past_the_deadline() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.max_segments = 1;
+        let t = Arc::new(
+            TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env).unwrap(),
+        );
+        for round in 0..2 {
+            for id in 0..4 {
+                t.add(round * 10 + id, &[id as f32, 1.0]).unwrap();
+            }
+            t.seal_now().unwrap();
+        }
+        assert!(t.merge_is_due());
+        let held = t.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let build = std::thread::spawn(move || {
+            let _turn = lock(&held.work);
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        rx.recv().unwrap();
+        let started = Instant::now();
+        let out = {
+            let _limit = InlineLimit::set(Some(Instant::now() + Duration::from_millis(50)), true);
+            t.maintain_step()
+        };
+        assert_eq!(out.unwrap(), None);
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(t.segment_count(), 2, "the merge did not run");
+        build.join().unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_tier_that_closes_during_an_inline_seal_has_no_capacity() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.hard_tail_factor = 2;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for id in 0..8 {
+            t.add(id, &[id as f32, 1.0]).unwrap(); // the tail is at its hard limit, and the host keeps its tasks
+        }
+        env.queued.lock().unwrap().clear();
+        t.maint.queued.store(0, Ordering::Release);
+        let closing = Arc::downgrade(&t);
+        *env.on_seal_permit.lock().unwrap() = Some(Box::new(move || {
+            // the tier is closed while its seal runs (the flag, as `close` would wait for this build)
+            closing
+                .upgrade()
+                .unwrap()
+                .closed
+                .store(true, Ordering::Release);
+        }));
+        env.inline.store(true, Ordering::Release);
+        assert!(
+            !t.await_capacity(Duration::from_secs(5)),
+            "the seal made room, but the tier is closed"
+        );
+        assert!(t.view.load().tail.rows() < t.hard_tail());
     }
 }

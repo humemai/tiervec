@@ -769,6 +769,9 @@ public final class TieredIndex implements VecIndex {
     private final boolean hosted; // the host runs the tasks and grants the builds; there is no worker thread
     /** hosted only: a maintenance task is with the executor or running */
     private final AtomicBoolean queued = new AtomicBoolean();
+    /** a timer task for work that a cut task left is armed (at most one): see {@link #maintenanceTask} */
+    private final AtomicBoolean cutTimer = new AtomicBoolean();
+    private static final long CUT_RETRY_NS = 1_000_000L;
     private volatile boolean rejected; // hosted only: the executor refused the last task
     /** per {@link HostEnv.BuildKind}: the System.nanoTime() before which a refused or failed background build is not tried again, or {@link #NOW} */
     private final AtomicLongArray retryAt = new AtomicLongArray(new long[] {NOW, NOW, NOW});
@@ -1087,7 +1090,9 @@ public final class TieredIndex implements VecIndex {
         @Override
         public void run() {
             TieredIndex t = tier.get();
-            if (t != null) t.maintain();
+            if (t == null) return;
+            t.cutTimer.set(false);
+            t.maintain();
         }
     }
 
@@ -1181,7 +1186,13 @@ public final class TieredIndex implements VecIndex {
         } finally {
             queued.set(false);
         }
-        if (!cut && !closed && due()) submit(); // what became due after the last look, while the task still held its place
+        if (closed || !due()) return;
+        if (!cut) submit(); // what became due after the last look, while the task still held its place
+        else if (cutTimer.compareAndSet(false, true) && !env.schedule(new MaintainTask(this), CUT_RETRY_NS)) {
+            // A task that a waiting thread cut at its deadline gives the work (also a request that a write coalesced while the task held its
+            // place) to the host's timer, which runs it on its own thread. A host without a timer returns false: the next write or maintain() takes it up.
+            cutTimer.set(false);
+        }
     }
 
     /** under the work lock: one background seal, change of layout, or merge, when one is due and not waiting for a retry; true when it ran */

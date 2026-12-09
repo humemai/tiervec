@@ -205,10 +205,13 @@ class HostEnvTest {
     private static final class Switch implements Executor {
         volatile boolean inline;
         volatile long delayMs;
+        volatile Runnable beforeRun;
 
         @Override
         public void execute(Runnable r) {
             if (!inline) throw new RejectedExecutionException("held by the test");
+            Runnable hook = beforeRun;
+            if (hook != null) hook.run();
             if (delayMs > 0) {
                 try {
                     Thread.sleep(delayMs);
@@ -237,6 +240,30 @@ class HostEnvTest {
         t.maintain(); // the host's own call, outside a wait, runs the work inline as before
         assertTrue(t.stats().seals() > 0);
         assertTrue(t.awaitIdle(60_000));
+    }
+
+    /** issue #486 review: a write that coalesces into a task that a wait cut is not lost: the host's timer is armed to run the work later, off the waiting thread */
+    @Test
+    void aRequestThatACutTaskHeldIsHandedToTheHostTimer() {
+        float[][] data = vectors(150, DIM, 24);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(cfg(20, 8, 1), host);
+        fill(t, data, 0, 150); // a seal is due, no task has run
+        exec.inline = true;
+        exec.beforeRun = () -> { // a writer on another thread would do this while the task holds its place: its request coalesces
+            exec.beforeRun = null;
+            t.maintain();
+        };
+        assertFalse(t.awaitIdle(20));
+        assertEquals(0, t.stats().seals(), "the waiting thread ran no step");
+        List<Runnable> timers;
+        synchronized (host) {
+            timers = new ArrayList<>(host.timers);
+        }
+        assertEquals(1, timers.size(), "the cut task armed the host's timer once");
+        timers.get(0).run(); // the host's timer thread
+        assertTrue(t.stats().seals() > 0, "the timer ran the work");
     }
 
     /** issue #486 review: an interrupted caller still makes the room on a same-thread host, and keeps its interrupt flag */

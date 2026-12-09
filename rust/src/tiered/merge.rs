@@ -145,9 +145,9 @@ impl TieredIndex {
     }
 
     /// `merge` with the work lock held by the caller
-    pub(super) fn merge_locked(&self, force: bool, _turn: Turn<'_>) -> Result<MergeOutcome, Error> {
+    pub(super) fn merge_locked(&self, force: bool, turn: Turn<'_>) -> Result<MergeOutcome, Error> {
         let started = std::time::Instant::now();
-        let _busy = self.busy(2);
+        let busy = self.busy(2);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
         let (picked, seen, cfg, how, visible, insert, big_merge, _permit) = {
             let w = lock(&self.write);
@@ -318,7 +318,10 @@ impl TieredIndex {
         w.segs = Arc::new(keep);
         self.publish(&w); // the swap
         drop(w);
-        self.count_merge(visible as u64, big_merge, started.elapsed());
+        drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
+        drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
+        // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
+        self.count_merge(rows.len() as u64, big_merge, started.elapsed());
         Ok(MergeOutcome::Ran)
     }
 }

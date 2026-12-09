@@ -907,7 +907,7 @@ impl TieredIndex {
     /// `seal_locked`; with `automatic` (a maintenance step) the seal is admitted only under the write lock, where the tail is the one that
     /// the step looks at: a seal that is no longer due, or that an inline caller's wait has passed, starts nothing. An explicit seal and the
     /// retry of a frozen tail are always admitted.
-    pub(super) fn seal_gated(&self, _turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
+    pub(super) fn seal_gated(&self, turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
         let started = std::time::Instant::now();
         let (rows, cfg, how, _permit) = match self.freeze_gated(automatic)? {
             Frozen::Ready(Some(p)) => p,
@@ -915,9 +915,11 @@ impl TieredIndex {
             Frozen::NotDue => return Ok(Sealed::NotDue),
             Frozen::Cut => return Ok(Sealed::Cut),
         };
-        let _busy = self.busy(1);
+        let busy = self.busy(1);
         let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
         self.publish_sealed(parts)?;
+        drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
+        drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         self.count_seal(rows.len() as u64, started.elapsed());
         Ok(Sealed::Ran)
     }

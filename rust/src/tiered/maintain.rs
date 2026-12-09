@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::sync::{AtomicU32, Mutex as SyncMutex, Weak};
+use crate::sync::{AtomicU32, Cell, Mutex as SyncMutex, Weak};
 
 /// failures in a row after which `health` says DEGRADED (`DEGRADED_AFTER`)
 const DEGRADED_AFTER: u32 = 3;
@@ -67,6 +67,33 @@ thread_local! {
     /// the number of the last work turn that this thread took, per tier (by address; `Maint::turns` is per tier); `step` reads its own tier's
     /// entry to order the outcome of its step, so that a turn of another tier taken inside the step (a callback of the host) does not replace it
     static LAST_TURN: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// the tiers whose refusal by the executor this thread is reporting to a counter callback (by address): a callback that calls `maintain`
+    /// would submit the same due work again, be refused again and call itself again, without end on a host that keeps refusing
+    static REPORTING_REFUSAL: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// marks this thread as reporting a refusal of the tier `key` until it is dropped (an unwinding callback included)
+struct ReportingRefusal(usize);
+
+impl ReportingRefusal {
+    fn mark(key: usize) -> ReportingRefusal {
+        REPORTING_REFUSAL.with(|r| r.borrow_mut().push(key));
+        ReportingRefusal(key)
+    }
+}
+
+impl Drop for ReportingRefusal {
+    fn drop(&mut self) {
+        REPORTING_REFUSAL.with(|r| {
+            let mut r = r.borrow_mut();
+            if let Some(at) = r.iter().rposition(|&k| k == self.0) {
+                r.swap_remove(at);
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -167,6 +194,8 @@ pub(super) struct Maint {
     pub(super) at_registration_lock: AtomicBool,
     /// wakes the standalone worker, when there is one
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// the counters of the bound sink, in the order of `COUNTER_NAMES`; empty when none is bound
+    sink: Cell<Vec<Increment>>,
     fails: [AtomicU32; 3],
     backoff: SyncMutex<[Backoff; 3]>,
     /// the diagnostic of the last build step that failed or was refused (the refusal of the executor is not in it: it is `rejected`)
@@ -205,6 +234,30 @@ pub(super) struct Counters {
     pub(super) adds: AtomicU64,
 }
 
+/// the counters of `metrics()` in their order, and their names (the keys of Java's `COUNTERS`)
+const COUNTER_NAMES: [&str; 9] = [
+    "tiervec.seals",
+    "tiervec.merges",
+    "tiervec.failures",
+    "tiervec.backpressureWaits",
+    "tiervec.sealedVectors",
+    "tiervec.mergedVectors",
+    "tiervec.bigMerges",
+    "tiervec.bigMergedVectors",
+    "tiervec.deferredBuilds",
+];
+const C_SEALS: usize = 0;
+const C_MERGES: usize = 1;
+const C_FAILURES: usize = 2;
+const C_BACKPRESSURE: usize = 3;
+const C_SEALED: usize = 4;
+const C_MERGED: usize = 5;
+const C_BIG: usize = 6;
+const C_BIG_MERGED: usize = 7;
+const C_DEFERRALS: usize = 8;
+
+type Increment = Box<dyn Fn(u64) + Send + Sync>;
+
 impl Maint {
     pub(super) fn new() -> Maint {
         Maint {
@@ -221,6 +274,7 @@ impl Maint {
             #[cfg(all(test, not(any(loom, shuttle))))]
             at_registration_lock: AtomicBool::new(false),
             waker: SyncMutex::new(None),
+            sink: Cell::new(Arc::new(Vec::new())),
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
             last_error: SyncMutex::new(None),
@@ -291,7 +345,15 @@ impl TieredIndex {
     pub fn shared(self) -> Arc<TieredIndex> {
         let me = Arc::new(self);
         #[cfg(not(any(loom, shuttle)))]
-        let _ = me.maint.me.set(Arc::downgrade(&me));
+        {
+            let _ = me.maint.me.set(Arc::downgrade(&me));
+            // a sink that panics while it registers is ignored, as one that panics in a counter: the tier is made and runs without it
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(sink) = me.env.metrics() {
+                    me.bind_metrics(sink.as_ref());
+                }
+            }));
+        }
         // rows that were restored at open may be due already, or need the timer for their age: nothing else looks until a write comes
         me.maintain();
         me
@@ -356,9 +418,10 @@ impl TieredIndex {
         }
     }
 
+    /// the state of a failure; the caller bumps the failure counter after it lets its locks go (its callback may call the tier, which must see
+    /// the failure already and must not wait for a lock that the caller holds)
     fn note_failure(&self, kind: usize, e: &Error) {
         self.maint.fails[kind].fetch_add(1, Ordering::AcqRel);
-        self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
         self.set_error(kind, e);
     }
 
@@ -526,6 +589,10 @@ impl TieredIndex {
         let Some(me) = self.maint.me.get().cloned() else {
             return; // a tier that is not shared cannot hand itself to a task
         };
+        let key = self as *const Self as usize;
+        if REPORTING_REFUSAL.with(|r| r.borrow().contains(&key)) {
+            return; // called from the callback of this tier's last refusal: the next write or timer looks again, as after any refusal
+        }
         if self
             .maint
             .queued
@@ -559,8 +626,9 @@ impl TieredIndex {
             Err(_refused) => {
                 // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores its outcome last
                 self.record_outcome(generation, true);
-                self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
                 slot.release(); // here, not by the guard later: by then a newer submission may hold the place
+                let _reporting = ReportingRefusal::mark(key);
+                self.bump(C_FAILURES, 1); // after the release: the callback of a sink never holds the place
             }
         }
     }
@@ -761,7 +829,8 @@ impl TieredIndex {
     }
 
     /// `run` says whether it did the work and whether the work was deferred (due, and refused by the budget or the host without an error). A
-    /// deferral waits with a longer backoff each time and does not count as a success, which would start the backoff over.
+    /// deferral waits with a longer backoff each time and does not count as a success, which would start the backoff over. The error and the
+    /// backoff are set before a counter goes up: its callback may call `maintain_step`, which must not retry at once (and recurse).
     fn step(
         &self,
         kind: usize,
@@ -778,15 +847,10 @@ impl TieredIndex {
         let mut seen = lock(&self.maint.step_turn);
         if turn != 0 && turn < seen[kind] {
             drop(seen);
-            let c = &self.maint.counters;
             match &result {
-                Ok(Done::Deferred) | Err(Error::BuildRefused { .. }) => {
-                    c.deferrals.fetch_add(1, Ordering::AcqRel);
-                }
+                Ok(Done::Deferred) | Err(Error::BuildRefused { .. }) => self.bump(C_DEFERRALS, 1),
                 Err(Error::Closed) => {}
-                Err(_) => {
-                    c.failures.fetch_add(1, Ordering::AcqRel);
-                }
+                Err(_) => self.bump(C_FAILURES, 1),
                 Ok(_) => {}
             }
             // the caller still gets what its own step found
@@ -800,31 +864,32 @@ impl TieredIndex {
         if !matches!(result, Ok(Done::Cut)) {
             seen[kind] = seen[kind].max(turn);
         }
-        let (out, wait) = match result {
-            Ok(Done::Deferred) => {
-                self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
-                (Ok(None), Some(self.back_off(kind)))
-            }
-            Ok(Done::Cut) => (Ok(None), None),
+        // the state (the error, the failures, the backoff) is set under the lock; a counter goes up only after it is let go, so that a callback
+        // that calls `maintain_step` finds the retry pending and does not wait for the lock that this step holds
+        let (out, wait, counter) = match result {
+            Ok(Done::Deferred) => (Ok(None), Some(self.back_off(kind)), Some(C_DEFERRALS)),
+            Ok(Done::Cut) => (Ok(None), None, None),
             Ok(done) => {
                 self.note_success(kind);
-                (Ok(matches!(done, Done::Ran).then_some(step)), None)
+                (Ok(matches!(done, Done::Ran).then_some(step)), None, None)
             }
-            Err(Error::Closed) => (Ok(None), None),
+            Err(Error::Closed) => (Ok(None), None, None),
             Err(e @ Error::BuildRefused { .. }) => {
                 // the budget or the host said no: a deferral, retried later
-                self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
                 self.set_error(kind, &e);
-                (Err(e), Some(self.back_off(kind)))
+                (Err(e), Some(self.back_off(kind)), Some(C_DEFERRALS))
             }
             Err(e) => {
                 self.note_failure(kind, &e);
-                (Err(e), Some(self.back_off(kind)))
+                (Err(e), Some(self.back_off(kind)), Some(C_FAILURES))
             }
         };
         drop(seen);
         if let Some(wait) = wait {
             self.ask_timer(wait);
+        }
+        if let Some(counter) = counter {
+            self.bump(counter, 1);
         }
         out
     }
@@ -892,10 +957,7 @@ impl TieredIndex {
             {
                 return false;
             }
-            self.maint
-                .counters
-                .backpressure
-                .fetch_add(1, Ordering::AcqRel);
+            self.bump(C_BACKPRESSURE, 1);
             {
                 // a host may run the seal on this thread, and then nobody else makes the room: it runs, but no step starts after the deadline
                 let _limit = InlineLimit::set(end, true);
@@ -914,6 +976,126 @@ impl TieredIndex {
         if self.has_maintenance() && self.view.load().tail.rows() >= self.hard_tail() {
             self.await_capacity(Duration::from_secs(10));
         }
+    }
+
+    fn counter(&self, i: usize) -> &AtomicU64 {
+        let c = &self.maint.counters;
+        match i {
+            C_SEALS => &c.seals,
+            C_MERGES => &c.merges,
+            C_FAILURES => &c.failures,
+            C_BACKPRESSURE => &c.backpressure,
+            C_SEALED => &c.sealed_vectors,
+            C_MERGED => &c.merged_vectors,
+            C_BIG => &c.big_merges,
+            C_BIG_MERGED => &c.big_merged_vectors,
+            _ => &c.deferrals,
+        }
+    }
+
+    /// adds to a counter and passes the increment to the bound sink; a sink that panics does not disturb the tier
+    pub(super) fn bump(&self, i: usize, n: u64) {
+        self.counter(i).fetch_add(n, Ordering::AcqRel);
+        if n > 0 {
+            // the callback runs on no lock of the tier: a snapshot of the counters is taken and the cell is let go first
+            let sink = self.maint.sink.load();
+            if let Some(f) = sink.get(i) {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(n)));
+            }
+        }
+    }
+
+    fn thousandths(&self, rows: u64) -> u64 {
+        let adds = self.maint.counters.adds.load(Ordering::Acquire);
+        (rows * 1000).checked_div(adds).unwrap_or(0)
+    }
+
+    /// The numbers of the tier as names and values, in a fixed order (`metrics` of Java): the counters since the tier was made, then the gauges.
+    /// A write amplification is in thousandths and `tiervec.health` is 0 for `Ok`, 1 for `Degraded` and 2 for `Failed`. Not reported yet, because
+    /// the Rust build has no such figure: `tiervec.floorEntries`, `tiervec.fp32RowsRead`, `tiervec.scanJobsOnHelpers`,
+    /// `tiervec.searchesWithParallelScan`.
+    pub fn metrics(&self) -> Vec<(&'static str, u64)> {
+        let mut m: Vec<(&'static str, u64)> = (0..COUNTER_NAMES.len())
+            .map(|i| (COUNTER_NAMES[i], self.counter(i).load(Ordering::Acquire)))
+            .collect();
+        m.extend(self.gauges().into_iter().map(|(n, f)| (n, f(self))));
+        m
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn gauges(&self) -> Vec<(&'static str, fn(&TieredIndex) -> u64)> {
+        fn ms(a: &AtomicU64) -> u64 {
+            a.load(Ordering::Acquire) / 1_000_000
+        }
+        vec![
+            ("tiervec.adds", |t| {
+                t.maint.counters.adds.load(Ordering::Acquire)
+            }),
+            ("tiervec.live", |t| t.len() as u64),
+            ("tiervec.tailSize", |t| t.pending_tail() as u64),
+            ("tiervec.segments", |t| t.segment_count() as u64),
+            ("tiervec.bytesHeld", |t| t.bytes_held()),
+            ("tiervec.sealMillis", |t| ms(&t.maint.counters.seal_nanos)),
+            ("tiervec.mergeMillis", |t| ms(&t.maint.counters.merge_nanos)),
+            ("tiervec.maxSealMillis", |t| {
+                ms(&t.maint.counters.max_seal_nanos)
+            }),
+            ("tiervec.maxMergeMillis", |t| {
+                ms(&t.maint.counters.max_merge_nanos)
+            }),
+            ("tiervec.mergeWriteAmpThousandths", |t| {
+                t.thousandths(t.maint.counters.merged_vectors.load(Ordering::Acquire))
+            }),
+            ("tiervec.totalWriteAmpThousandths", |t| {
+                let c = &t.maint.counters;
+                t.thousandths(
+                    c.sealed_vectors.load(Ordering::Acquire)
+                        + c.merged_vectors.load(Ordering::Acquire),
+                )
+            }),
+            ("tiervec.health", |t| t.health() as u64),
+            ("tiervec.segmentsMapped", |t| {
+                t.view
+                    .load()
+                    .segs
+                    .iter()
+                    .filter(|p| p.segment.is_mapped())
+                    .count() as u64
+            }),
+            ("tiervec.segmentsSq8", |t| {
+                t.view
+                    .load()
+                    .segs
+                    .iter()
+                    .filter(|p| p.segment.sq8.is_some())
+                    .count() as u64
+            }),
+            ("tiervec.segmentRowLimit", |t| t.segment_row_cap() as u64),
+            ("tiervec.tailLimit", |t| t.effective_tail_limit() as u64),
+        ]
+    }
+
+    /// Pushes the numbers to a sink (`bindMetrics`): the sink gets every gauge once, to read when it wants, and from now on each increment of the
+    /// counters. Increments from before the call are not repeated, and a second call replaces the sink for the counters. A tier made shared on a
+    /// host whose `HostEnv::metrics` has a sink binds it by itself.
+    ///
+    /// A sink that panics while it registers a counter or a gauge is ignored: the call returns `false` and the tier keeps the counters it had
+    /// (the counters of the new sink are installed only after every name is registered). The gauges that the sink got before the panic stay
+    /// with it, the tier cannot take them back; they read the tier and are harmless.
+    #[cfg(not(any(loom, shuttle)))]
+    pub fn bind_metrics(self: &Arc<Self>, sink: &dyn crate::host::MetricSink) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let counters: Vec<Increment> = COUNTER_NAMES.iter().map(|n| sink.counter(n)).collect();
+            for (name, read) in self.gauges() {
+                let weak = Arc::downgrade(self);
+                sink.gauge(
+                    name,
+                    Box::new(move || weak.upgrade().map_or(0, |t| read(&t))),
+                );
+            }
+            self.maint.sink.store(Arc::new(counters));
+        }))
+        .is_ok()
     }
 
     /// after a write, outside any lock: wakes the worker when the tail is full, or lets a hosted tier look for work
@@ -936,8 +1118,8 @@ impl TieredIndex {
     /// the work of a seal, counted at its swap
     pub(super) fn count_seal(&self, rows: u64, took: Duration) {
         let c = &self.maint.counters;
-        c.seals.fetch_add(1, Ordering::AcqRel);
-        c.sealed_vectors.fetch_add(rows, Ordering::AcqRel);
+        self.bump(C_SEALS, 1);
+        self.bump(C_SEALED, rows);
         let ns = took.as_nanos() as u64;
         c.seal_nanos.fetch_add(ns, Ordering::AcqRel);
         max_to(&c.max_seal_nanos, ns);
@@ -946,11 +1128,11 @@ impl TieredIndex {
     /// the work of a merge, counted at its swap; `big` when it rewrote the segment with the most live rows
     pub(super) fn count_merge(&self, rows: u64, big: bool, took: Duration) {
         let c = &self.maint.counters;
-        c.merges.fetch_add(1, Ordering::AcqRel);
-        c.merged_vectors.fetch_add(rows, Ordering::AcqRel);
+        self.bump(C_MERGES, 1);
+        self.bump(C_MERGED, rows);
         if big {
-            c.big_merges.fetch_add(1, Ordering::AcqRel);
-            c.big_merged_vectors.fetch_add(rows, Ordering::AcqRel);
+            self.bump(C_BIG, 1);
+            self.bump(C_BIG_MERGED, rows);
         }
         let ns = took.as_nanos() as u64;
         c.merge_nanos.fetch_add(ns, Ordering::AcqRel);
@@ -2238,9 +2420,11 @@ mod tests {
             .expect("the explicit seal waits for the lock that it holds itself");
         assert!(sealed.unwrap());
         assert_eq!(t.len(), 2);
-        // the row that the release wrote is looked after by the host timer: here, a call of `maintain` after the lock is free
+        // the seal lets go of `work` before its permit is released (the counters of its sink are called there too), so the inline task of the host
+        // may seal the row that the release wrote, on this thread, without waiting for a lock that the thread holds
         env.inline.store(false, Ordering::Release);
-        assert!(t.seal_due());
+        assert!(!t.seal_due());
+        assert_eq!(t.pending_tail(), 0); // sealed (and merged) by that task
     }
 
     #[test]

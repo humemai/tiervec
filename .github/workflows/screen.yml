@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only. ivf-screen: the IVF screen S32, generated and real data, seeds 1, 2, 3; reads no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -71,6 +71,7 @@ on:
           - connectivity
           - one-bit
           - size-screen
+          - ivf-screen
 
 permissions:
   contents: read
@@ -460,9 +461,10 @@ jobs:
   # text-embedding-3-large, first 768 coordinates, 8 k-means clusters). Then one job per data and seed replays the shapes of the input (empty:
   # p200,p2000,a10k) into the variants of java/src/bench/size-screen.variants. At most 4 of them run at once (the CI rule of the org: a screen
   # holds few of the shared runners, and a large one runs in parts). The result files are the artifacts "size-screen-<data>-seed-<seed>-<part>".
+  # The IVF screen reads the same pool; the age-seal check runs with it and is not part of that screen.
   size-pool:
     name: size screen, age-seal check and pool (JDK 25)
-    if: ${{ inputs.program == 'size-screen' }}
+    if: ${{ inputs.program == 'size-screen' || inputs.program == 'ivf-screen' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -577,4 +579,69 @@ jobs:
           path: |
             target/size/out
             !target/size/out/*.runbook
+          if-no-files-found: ignore
+
+  # The IVF screen ("The IVF screen", idea S32, issue #404): gh workflow run screen.yml --ref <branch> -f program=ivf-screen
+  # One job per data and seed replays the long churn of a10k (turnover 15, 15 checkpoints) and then a30k (the defaults of the screen) into the
+  # variants of java/src/bench/ivf-screen.variants, on the pool of real vectors of size-pool (data real) or on the generated data of the screen.
+  # Nothing is timed. The result files are the artifacts "ivf-screen-<data>-seed-<seed>", one folder per shape; results/404/report.py reads them.
+  ivf:
+    name: IVF screen, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
+    needs: size-pool
+    if: ${{ inputs.program == 'ivf-screen' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        data: [generated, real]
+        seed: ["1", "2", "3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.data == 'real' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: size-screen-pool
+          path: target/ivf/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/ivf/src
+          mkdir -p target/ivf/classes
+          find target/ivf/src java/src/bench/java -name '*.java' > target/ivf/sources.txt
+          javac -d target/ivf/classes --add-modules jdk.incubator.vector @target/ivf/sources.txt
+      # the inputs reach the shell as environment variables, never as part of the script
+      - name: Run the screen
+        env:
+          DATA: ${{ matrix.data }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          args=(--preset screen --seed "$SEED" --variants @java/src/bench/ivf-screen.variants)
+          if [ "$DATA" = real ]; then args+=(--pool target/ivf/pool); fi
+          run() { java -Xmx10g --add-modules jdk.incubator.vector -cp target/ivf/classes ai.humem.tiervec.AgentMemory "${args[@]}" "$@"; }
+          run --shapes a10k --turnover 15 --checkpoints 15 --out target/ivf/out/a10k
+          run --shapes a30k --out target/ivf/out/a30k
+      - name: Summary
+        if: always()
+        run: cat target/ivf/out/a10k/summary.md target/ivf/out/a30k/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      # the runbooks are left out: the same seed on the same commit writes them again, and result.txt holds their SHA-256
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ivf-screen-${{ matrix.data }}-seed-${{ matrix.seed }}
+          path: |
+            target/ivf/out
+            !target/ivf/out/*/*.runbook
           if-no-files-found: ignore

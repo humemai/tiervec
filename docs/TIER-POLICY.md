@@ -102,7 +102,7 @@ Two limits of the timed result: a scan first asks the filter about every row, an
 
 ### Not a tier: `IvfIndex`
 
-`IvfIndex` (k-means lists, lazy training, a background retrain on drift) exists as a standalone index with no file format, and is not a segment type of the tier ([DESIGN.md](DESIGN.md#ivf-index), [#19](https://github.com/humemai/tiervec/issues/19)).
+`IvfIndex` (k-means lists, lazy training, a background retrain on drift) exists as a standalone index with no file format, and is not a segment type of the tier ([DESIGN.md](DESIGN.md#ivf-index), [#19](https://github.com/humemai/tiervec/issues/19)). Whether it should be one is the study of [#404](https://github.com/humemai/tiervec/issues/404), which starts with the counting screen [S32](SCREEN-IDEAS.md#the-ivf-screen).
 
 ## 2. Candidate methods per tier
 

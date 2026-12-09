@@ -407,6 +407,10 @@ jobs:
           run --shapes p20 --variants 'a tier vectorStorage=MAPPED' --out target/agent-memory/unmapped > target/agent-memory/unmapped.log 2>&1 || code=$?
           test "$code" -eq 2
           grep -q 'set reopen=true' target/agent-memory/unmapped.log
+          # the arm ivf (idea S32, issue #404): the lists are trained, then trained again, and the k-means counts as write work
+          run --shapes smoke --variants 'ivf-fp32 ivf quant=NONE overlap=2 nprobe=4; ivf-sq8 ivf quant=SQ8 overlap=2 nprobe=4' --dim 64 --latent 16 --checkpoints 3 --out target/agent-memory/ivf
+          grep -q -E '^COUNTERS shape=smoke variant=ivf-fp32 nlist=[1-9][0-9]* trainings=([2-9]|[1-9][0-9]+) ' target/agent-memory/ivf/result.txt
+          grep -q -E '^RESULT shape=smoke variant=ivf-sq8 .* quantizedPerSearch=[1-9][0-9.]* distancesPerRowWritten=[1-9]' target/agent-memory/ivf/result.txt
           echo "agent-memory screen: $(( $(date +%s) - start )) s"
           cat target/agent-memory/default/summary.md
           r=target/agent-memory/screen1/result.txt

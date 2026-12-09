@@ -99,7 +99,7 @@ interface MemoryArm extends AutoCloseable {
 
     /**
      * A named variant: an arm and its settings, written {@code name arm key=value ...}. The arms are {@code exact}, {@code tier},
-     * {@code graph}, {@code rebuild}, {@code jvector}, and {@code lucene}.
+     * {@code graph}, {@code ivf}, {@code rebuild}, {@code jvector}, and {@code lucene}.
      */
     record Variant(String name, String arm, Map<String, String> settings) {
         /** the settings of a tier that would make a replay depend on timing or on thread scheduling, with the values that the benchmark fixes */
@@ -174,6 +174,7 @@ interface MemoryArm extends AutoCloseable {
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
                     yield new Graph(dim, p, at);
                 }
+                case "ivf" -> new Ivf(dim, ivfParams());
                 case "rebuild" -> {
                     refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws"));
                     yield new Rebuild(dim, graphParams());
@@ -181,7 +182,7 @@ interface MemoryArm extends AutoCloseable {
                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
                 case "lucene" -> external("ai.humem.tiervec.LuceneMemoryArm", dim);
                 default -> throw new IllegalArgumentException(
-                        "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, rebuild, jvector, lucene)");
+                        "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene)");
             };
         }
 
@@ -204,6 +205,17 @@ interface MemoryArm extends AutoCloseable {
             return new GraphIndex.Params(Integer.parseInt(value("graph.M", d.M())), Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
                     Integer.parseInt(value("graph.efSearch", d.efSearch())), Float.parseFloat(value("graph.alpha", d.alpha())), sq8.equals("true"), d.seed(),
                     Integer.parseInt(value("graph.outsideDraws", d.outsideDraws())));
+        }
+
+        /**
+         * The settings of an {@link IvfIndex} (its keys, see {@link IvfIndex.Params#fromMap}), on top of its defaults. The k-means runs on the
+         * calling thread, so that its distances are counted as write work and a replay of one runbook gives the same lists every time.
+         */
+        private IvfIndex.Params ivfParams() {
+            if (settings.containsKey("threads")) throw new IllegalArgumentException("the benchmark fixes threads=1, a variant cannot set it (variant " + name + ")");
+            Map<String, String> m = new LinkedHashMap<>(settings);
+            m.put("threads", "1");
+            return IvfIndex.Params.fromMap(m);
         }
 
         private String value(String key, Object otherwise) { return settings.getOrDefault(key, String.valueOf(otherwise)); }
@@ -556,6 +568,46 @@ interface MemoryArm extends AutoCloseable {
         @Override public boolean fullFilteredAnswers() { return true; }
         @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
         @Override public long rowsBuilt() { return added; }
+        @Override public long bytesHeld() { return index.bytesHeld(); }
+        @Override public void close() { index.close(); }
+    }
+
+    /**
+     * One {@link IvfIndex}: k-means lists, trained when the live count first reaches {@code trainAt}, and trained again when it says
+     * {@code needsRetrain()} (drift of the added rows from their centroids, a list that grew far above the mean, or growth). The retrain
+     * runs on the calling thread inside {@code maintain()}, after the write that made it due, so its distances count as write work.
+     */
+    final class Ivf implements MemoryArm {
+        private final IvfIndex index;
+        private final IvfIndex.Params params;
+        /** the trainings so far at each checkpoint, so that a result says between which checkpoints the lists were trained again */
+        private final Map<String, Long> atCheckpoint = new LinkedHashMap<>();
+
+        Ivf(int dim, IvfIndex.Params params) {
+            this.index = new IvfIndex(dim, Metric.COSINE, params);
+            this.params = params;
+        }
+
+        @Override public void put(long id, float[] v) { index.add(id, v); }
+        @Override public void delete(long id) { index.delete(id); }
+
+        @Override public void maintain() {
+            index.compactIfNeeded();
+            index.retrainIfNeeded();
+        }
+
+        @Override public void beforeCheckpoint() { atCheckpoint.put("trainingsAtCheckpoint" + atCheckpoint.size(), (long) index.rebuildCount()); }
+        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+        @Override public Map<String, Long> counters() {
+            Map<String, Long> own = new LinkedHashMap<>();
+            own.put("nlist", (long) index.nlist());
+            own.put("trainings", (long) index.rebuildCount());
+            own.putAll(atCheckpoint);
+            return own;
+        }
+
+        @Override public String about() { return "quant=" + params.quant + " overlap=" + params.overlap + " nprobe=" + params.nprobe + " nlist=" + params.nlist; }
+        @Override public String failure() { return index.lastError() == null ? null : index.lastError().toString(); }
         @Override public long bytesHeld() { return index.bytesHeld(); }
         @Override public void close() { index.close(); }
     }

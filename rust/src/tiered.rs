@@ -141,6 +141,26 @@ enum Build {
 type Built = (Segment, Option<crate::pending::PendingFile>);
 
 /// what the write lock guards
+/// what a seal found at its admission
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sealed {
+    Ran,
+    /// there was nothing to seal
+    Idle,
+    /// an automatic seal that is no longer due once the write lock is held
+    NotDue,
+    /// the wait of an inline caller was over
+    Cut,
+}
+
+type FrozenParts = (Rows, Config, Layout, Permit);
+
+enum Frozen {
+    Ready(Option<FrozenParts>),
+    NotDue,
+    Cut,
+}
+
 struct Writer {
     /// the version of the last write
     counter: u64,
@@ -880,25 +900,58 @@ impl TieredIndex {
     }
 
     /// the seal, with the work lock held by the caller
-    pub(super) fn seal_locked(&self, _turn: MutexGuard<'_, ()>) -> Result<bool, Error> {
+    pub(super) fn seal_locked(&self, turn: MutexGuard<'_, ()>) -> Result<bool, Error> {
+        Ok(self.seal_gated(turn, false)? == Sealed::Ran)
+    }
+
+    /// `seal_locked`; with `automatic` (a maintenance step) the seal is admitted only under the write lock, where the tail is the one that
+    /// the step looks at: a seal that is no longer due, or that an inline caller's wait has passed, starts nothing. An explicit seal and the
+    /// retry of a frozen tail are always admitted.
+    pub(super) fn seal_gated(
+        &self,
+        _turn: MutexGuard<'_, ()>,
+        automatic: bool,
+    ) -> Result<Sealed, Error> {
         let started = std::time::Instant::now();
-        let Some((rows, cfg, how, _permit)) = self.freeze()? else {
-            return Ok(false);
+        let (rows, cfg, how, _permit) = match self.freeze_gated(automatic)? {
+            Frozen::Ready(Some(p)) => p,
+            Frozen::Ready(None) => return Ok(Sealed::Idle),
+            Frozen::NotDue => return Ok(Sealed::NotDue),
+            Frozen::Cut => return Ok(Sealed::Cut),
         };
         let _busy = self.busy(1);
         let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
         self.publish_sealed(parts)?;
         self.count_seal(rows.len() as u64, started.elapsed());
-        Ok(true)
+        Ok(Sealed::Ran)
     }
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
+    #[cfg(test)]
     fn freeze(&self) -> Result<Option<(Rows, Config, Layout, Permit)>, Error> {
+        match self.freeze_gated(false)? {
+            Frozen::Ready(parts) => Ok(parts),
+            Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
+        }
+    }
+
+    /// `freeze`; with `automatic` the gate is checked under the write lock before the tail moves
+    fn freeze_gated(&self, automatic: bool) -> Result<Frozen, Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
+        if automatic {
+            if self.inline_stop_with(&w.cfg) {
+                return Ok(Frozen::Cut);
+            }
+            if w.frozen.is_none()
+                && !self.tail_due(&w.cfg, self.tail_limit_of(w.cfg.tail_limit as usize))
+            {
+                return Ok(Frozen::NotDue);
+            }
+        }
         if w.frozen.is_none() {
             if w.tail.live() == 0 {
-                return Ok(None);
+                return Ok(Frozen::Ready(None));
             }
             let fresh = TailWriter::new(self.dim);
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
@@ -912,7 +965,12 @@ impl TieredIndex {
         let pinned = self.pinned(&w.cfg, how);
         let extra = self.check_budget(&w, frozen.live(), &pinned, how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
-        Ok(Some((frozen.live_rows(), pinned, how, permit)))
+        Ok(Frozen::Ready(Some((
+            frozen.live_rows(),
+            pinned,
+            how,
+            permit,
+        ))))
     }
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are

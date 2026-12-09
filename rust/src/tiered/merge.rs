@@ -156,6 +156,9 @@ impl TieredIndex {
         let (picked, seen, cfg, how, visible, insert, big_merge, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;
+            if self.inline_stop_with(&w.cfg) {
+                return Ok(MergeOutcome::Cut); // a writer held the lock past the end of the wait: no build starts
+            }
             let shapes: Vec<Shape> = w
                 .segs
                 .iter()
@@ -332,6 +335,8 @@ pub(super) enum MergeOutcome {
     /// a merge was due and the budget or the host did not let it run: it waits
     Waited,
     Ran,
+    /// the wait of an inline caller was over when the step was to start: nothing ran and nothing is recorded
+    Cut,
 }
 
 #[cfg(test)]

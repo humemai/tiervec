@@ -376,13 +376,18 @@ impl TieredIndex {
         if v.frozen.rows() > 0 || self.frozen_waits() {
             return true; // a failed seal is retried
         }
+        self.tail_due(&self.cfg_now(), self.effective_tail_limit())
+    }
+
+    /// whether the active tail is due for a seal under `cfg` and the tail limit `limit` (no lock: the write lock may be held by the caller)
+    pub(super) fn tail_due(&self, cfg: &Config, limit: usize) -> bool {
+        let v = self.view.load();
         let n = v.tail.rows();
-        let cfg = self.cfg_now();
         let age = Duration::from_millis(cfg.tail_age_ms.max(0) as u64);
         if n == 0 || v.live < cfg.small_limit as usize {
             return false;
         }
-        if n >= self.effective_tail_limit() {
+        if n >= limit {
             return true;
         }
         let first = self.maint.tail_first.load(Ordering::Acquire);
@@ -533,13 +538,11 @@ impl TieredIndex {
         let Some(turn) = self.turn_for_maintenance() else {
             return Ok(Done::Cut);
         };
-        if !self.seal_due() {
-            return Ok(Done::Idle);
-        }
-        Ok(if self.seal_locked(turn)? {
-            Done::Ran
-        } else {
-            Done::Idle
+        // due-ness is decided again under the write lock, where the tail cannot change before it is frozen
+        Ok(match self.seal_gated(turn, true)? {
+            Sealed::Ran => Done::Ran,
+            Sealed::Cut => Done::Cut,
+            Sealed::Idle | Sealed::NotDue => Done::Idle,
         })
     }
 
@@ -548,6 +551,14 @@ impl TieredIndex {
     fn inline_stop(&self) -> bool {
         inline_limit_passed()
             || (inline_waits_for_room() && self.view.load().tail.rows() < self.hard_tail())
+    }
+
+    /// `inline_stop` for a caller that holds the write lock (build admission): it reads the configuration it was given, and takes no lock
+    pub(super) fn inline_stop_with(&self, cfg: &Config) -> bool {
+        inline_limit_passed()
+            || (inline_waits_for_room()
+                && self.view.load().tail.rows()
+                    < self.hard_tail_of(cfg, self.tail_limit_of(cfg.tail_limit as usize)))
     }
 
     fn maintenance_task(&self, generation: u64) {
@@ -626,12 +637,12 @@ impl TieredIndex {
                     let Some(turn) = self.turn_for_maintenance() else {
                         return Ok(Done::Cut);
                     };
-                    Ok(if self.relayout_locked(turn)? {
-                        Done::Ran
-                    } else if self.relayout_due() {
-                        Done::Deferred // still due after a call that did nothing: the host refused the permit, so it waits
-                    } else {
-                        Done::Idle
+                    Ok(match self.relayout_locked(turn)? {
+                        None => Done::Cut,
+                        Some(true) => Done::Ran,
+                        // still due after a call that did nothing: the host refused the permit, so it waits
+                        Some(false) if self.relayout_due() => Done::Deferred,
+                        Some(false) => Done::Idle,
                     })
                 }),
                 MERGE if self.merge_is_due() => self.step(MERGE, Work::Merge, || {
@@ -642,6 +653,7 @@ impl TieredIndex {
                         MergeOutcome::Ran => Done::Ran,
                         MergeOutcome::Waited => Done::Deferred,
                         MergeOutcome::Idle => Done::Idle,
+                        MergeOutcome::Cut => Done::Cut,
                     })
                 }),
                 _ => continue,
@@ -735,7 +747,10 @@ impl TieredIndex {
     /// the most rows that the active tail may hold before a writer waits (`hardTail`)
     fn hard_tail(&self) -> usize {
         let cfg = self.cfg_now();
-        let most = self.effective_tail_limit().max(cfg.small_limit as usize);
+        self.hard_tail_of(&cfg, self.effective_tail_limit())
+    }
+    fn hard_tail_of(&self, cfg: &Config, limit: usize) -> usize {
+        let most = limit.max(cfg.small_limit as usize);
         (u64::from(cfg.hard_tail_factor) * most as u64).min(i32::MAX as u64 / 2) as usize
     }
 
@@ -1819,6 +1834,7 @@ mod tests {
         let env = Switch::new();
         let mut cfg = quick();
         cfg.tail_limit = 4;
+        cfg.hard_tail_factor = 2;
         cfg.max_segments = 1;
         let t = Arc::new(
             TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env).unwrap(),
@@ -1829,7 +1845,14 @@ mod tests {
             }
             t.seal_now().unwrap();
         }
+        // the active tail is at its hard limit (8 rows), so a wait for room does not stop before the merge, and the seal is in its retry
+        // backoff, so the merge is the step that reaches the lock
+        for id in 100..108 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        t.retry_later(SEAL);
         assert!(t.merge_is_due());
+        assert!(!t.inline_stop());
         let held = t.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let build = std::thread::spawn(move || {
@@ -1851,6 +1874,85 @@ mod tests {
         );
         assert_eq!(t.segment_count(), 2, "the merge did not run");
         build.join().unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "sleeps and threads on the clock: the deadline is not a memory-safety test"
+    )]
+    fn an_inline_seal_is_not_admitted_after_a_writer_held_the_lock_past_the_deadline() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.hard_tail_factor = 2;
+        let t = Arc::new(
+            TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env).unwrap(),
+        );
+        for id in 0..8 {
+            t.add(id, &[id as f32, 1.0]).unwrap(); // the tail is full: the wait is for room
+        }
+        let held = t.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let _w = lock(&held.write); // a batch of writes
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        rx.recv().unwrap();
+        let out = {
+            let _limit = InlineLimit::set(Some(Instant::now() + Duration::from_millis(50)), true);
+            t.maintain_step()
+        };
+        writer.join().unwrap();
+        assert_eq!(out.unwrap(), None, "no build started after the deadline");
+        assert_eq!(t.segment_count(), 0);
+        assert_eq!(t.view.load().tail.rows(), 8, "the tail was not frozen");
+        assert_eq!(t.view.load().frozen.rows(), 0);
+        // nothing was recorded: the next step, with no wait, seals
+        assert_eq!(t.maintain_step().unwrap(), Some(Work::Seal));
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn an_automatic_seal_is_checked_again_under_the_writer_lock() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.small_limit = 4;
+        let t =
+            TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone()).unwrap();
+        for id in 0..4 {
+            t.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        assert!(t.seal_due());
+        // `apply` deletes rows between the check and the freeze
+        t.delete(0).unwrap();
+        assert_eq!(
+            t.seal_gated(lock(&t.work), true).unwrap(),
+            Sealed::NotDue,
+            "the tail is below small_limit now"
+        );
+        assert_eq!(t.view.load().frozen.rows(), 0);
+        assert_eq!(t.view.load().tail.rows(), 3);
+        // a seal that failed on its frozen tail is retried whatever the size
+        t.add(10, &[1.0, 1.0]).unwrap();
+        t.delete(1).unwrap();
+        env.refuse_seal.store(true, Ordering::Release);
+        assert!(
+            t.seal_now().is_err(),
+            "the explicit seal is not gated, and the host refuses it"
+        );
+        assert!(t.frozen_waits());
+        env.refuse_seal.store(false, Ordering::Release);
+        t.delete(2).unwrap();
+        assert_eq!(t.seal_gated(lock(&t.work), true).unwrap(), Sealed::Ran);
+        // the explicit seal takes a tail below small_limit
+        t.add(20, &[1.0, 1.0]).unwrap();
+        assert!(t.seal_now().unwrap());
     }
 
     #[test]

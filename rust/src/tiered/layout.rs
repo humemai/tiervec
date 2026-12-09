@@ -152,19 +152,23 @@ impl TieredIndex {
     /// one. True when a segment was changed.
     pub fn relayout_now(&self) -> Result<bool, Error> {
         let turn = lock(&self.work);
-        self.relayout_locked(turn)
+        Ok(self.relayout_locked(turn)?.unwrap_or(false))
     }
 
     /// `relayout_now` with the work lock held by the caller
-    pub(super) fn relayout_locked(&self, _turn: MutexGuard<'_, ()>) -> Result<bool, Error> {
+    /// `None`: the wait of an inline caller was over once the write lock was held, and nothing started.
+    pub(super) fn relayout_locked(&self, _turn: MutexGuard<'_, ()>) -> Result<Option<bool>, Error> {
         let (part, compact, spill, cfg, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;
+            if self.inline_stop_with(&w.cfg) {
+                return Ok(None);
+            }
             if !Self::automatic(&w.cfg) {
-                return Ok(false);
+                return Ok(Some(false));
             }
             let Some(persist) = w.persist.as_ref() else {
-                return Ok(false); // nothing is mapped without a directory, and nothing can be
+                return Ok(Some(false)); // nothing is mapped without a directory, and nothing can be
             };
             let compact = self.layout_of(&w).mapped;
             let next = w
@@ -174,7 +178,7 @@ impl TieredIndex {
                 .min_by_key(|p| p.rows())
                 .cloned();
             let Some(part) = next else {
-                return Ok(false);
+                return Ok(Some(false));
             };
             // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap: a change of layout builds no
             // graph, and asks the host for a MERGE permit with their bytes
@@ -189,7 +193,7 @@ impl TieredIndex {
                     Layout::on_heap(&w.cfg).graph_vector_bytes(self.dim as u64)
                 };
             let Some(permit) = self.env.acquire_build(BuildKind::Merge, bytes) else {
-                return Ok(false); // the host refuses for now: the next round asks again
+                return Ok(Some(false)); // the host refuses for now: the next round asks again
             };
             (part, compact, persist.spill(), w.cfg.clone(), permit)
         };
@@ -247,7 +251,7 @@ impl TieredIndex {
             .collect();
         w.segs = Arc::new(segs);
         self.publish(&w);
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// `automaticRowCap`: the largest number of rows whose build estimate is at most four sevenths (1 / 1.75) of what `held` leaves of `budget`,
@@ -287,6 +291,11 @@ impl TieredIndex {
     /// (`effectiveTailLimit`). A tier that runs on its own keeps `tail_limit`.
     pub fn effective_tail_limit(&self) -> usize {
         let limit = lock(&self.write).cfg.tail_limit as usize;
+        self.tail_limit_of(limit)
+    }
+
+    /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it)
+    pub(super) fn tail_limit_of(&self, limit: usize) -> usize {
         if !self.hosted {
             return limit;
         }

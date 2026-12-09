@@ -24,6 +24,7 @@ on:
       - "!docs-site/**"
       - "!research/**"
       - "!results/**"
+      - "results/404/*.py" # the report of the IVF screen and its tests, run by the bench job
       - "!rust/**"
       - "!mkdocs.yml"
       - "!*.md"
@@ -85,6 +86,7 @@ jobs:
           while IFS= read -r file; do
             case "$file" in
               docs/API.md) fast=true ;; # ApiSurfaceTest reads it
+              results/404/*.py) bench=true ;; # the report of the IVF screen and its tests
               docs/* | docs-site/* | research/* | results/* | mkdocs.yml | LICENSE | .gitignore) ;;
               .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE.md | .github/dependabot.yml) ;;
               .github/workflows/ci.yml) fast=true; bench=true ;;

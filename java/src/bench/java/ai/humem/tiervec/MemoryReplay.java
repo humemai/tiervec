@@ -149,7 +149,7 @@ final class MemoryReplay {
          * quantized ones among them, and in the writes with their maintenance and the refreshes that make them visible
          * ({@link MemoryArm#refresh}). The searches of probes are in neither.
          */
-        long searchDistances, searchQuantized, writeDistances;
+        long searchDistances, searchQuantized, searchTail, writeDistances;
         /** the searches of the checkpoints */
         long checkpointSearches;
         /** the heap that closing and dropping the arms gave back after a full collection; small collections put it below the noise */
@@ -533,8 +533,9 @@ final class MemoryReplay {
             for (int i = 0; i < queries.length; i++) {
                 float[] q = queries[i];
                 refresh();
-                long full = DistanceCount.fullSoFar(), quantized = DistanceCount.quantizedSoFar();
+                long full = DistanceCount.fullSoFar(), quantized = DistanceCount.quantizedSoFar(), tail = DistanceCount.tailSoFar();
                 Hit[] hits = arm.checkpointSearch(q, K, null);
+                r.searchTail += DistanceCount.tailSoFar() - tail;
                 quantized = DistanceCount.quantizedSoFar() - quantized;
                 r.searchDistances += DistanceCount.fullSoFar() - full + quantized;
                 r.searchQuantized += quantized;

@@ -1,0 +1,49 @@
+# The variants of the IVF screen S32 (docs/SCREEN-IDEAS.md, "The IVF screen", issue #404), one per line: name arm key=value ...
+# The structure is crossed with the codes, and each cell is a sweep of the knob that sets how many distances a search computes, so that the
+# recall of two structures is read at the same number of distances. The rules were posted before the first run.
+#   hnsw-*: one sealed graph that every seal merges into (tier maxSegments=1, the layout of S2), the beam graph.efSearch (the default is 100);
+#           -sq8 has the SQ8 codes of the graph, graph.sq8=true. A segment that walks on codes reads compactEfSearch (60 by default), not
+#           graph.efSearch, so the -sq8 variants set both to the same value; the fp32 walk reads graph.efSearch alone.
+#   ivf-*:  IvfIndex as it is, with each vector in its overlap nearest lists (-o1 is the default of the library, -o2 as in the arms of #404),
+#           lists probed nprobe, the lists trained again when needsRetrain() says so; -sq8 scans SQ8 codes and reranks 5 * k in fp32 (the default).
+exact exact
+hnsw-fp32-ef10 tier maxSegments=1 graph.efSearch=10
+hnsw-fp32-ef20 tier maxSegments=1 graph.efSearch=20
+hnsw-fp32-ef50 tier maxSegments=1 graph.efSearch=50
+hnsw-fp32-ef100 tier maxSegments=1 graph.efSearch=100
+hnsw-fp32-ef200 tier maxSegments=1 graph.efSearch=200
+hnsw-fp32-ef400 tier maxSegments=1 graph.efSearch=400
+hnsw-sq8-ef10 tier maxSegments=1 graph.sq8=true graph.efSearch=10 compactEfSearch=10
+hnsw-sq8-ef20 tier maxSegments=1 graph.sq8=true graph.efSearch=20 compactEfSearch=20
+hnsw-sq8-ef50 tier maxSegments=1 graph.sq8=true graph.efSearch=50 compactEfSearch=50
+hnsw-sq8-ef100 tier maxSegments=1 graph.sq8=true graph.efSearch=100 compactEfSearch=100
+hnsw-sq8-ef200 tier maxSegments=1 graph.sq8=true graph.efSearch=200 compactEfSearch=200
+hnsw-sq8-ef400 tier maxSegments=1 graph.sq8=true graph.efSearch=400 compactEfSearch=400
+ivf-fp32-o2-p1 ivf quant=NONE overlap=2 nprobe=1
+ivf-fp32-o2-p2 ivf quant=NONE overlap=2 nprobe=2
+ivf-fp32-o2-p4 ivf quant=NONE overlap=2 nprobe=4
+ivf-fp32-o2-p8 ivf quant=NONE overlap=2 nprobe=8
+ivf-fp32-o2-p16 ivf quant=NONE overlap=2 nprobe=16
+ivf-fp32-o2-p32 ivf quant=NONE overlap=2 nprobe=32
+ivf-fp32-o2-p64 ivf quant=NONE overlap=2 nprobe=64
+ivf-sq8-o2-p1 ivf quant=SQ8 overlap=2 nprobe=1
+ivf-sq8-o2-p2 ivf quant=SQ8 overlap=2 nprobe=2
+ivf-sq8-o2-p4 ivf quant=SQ8 overlap=2 nprobe=4
+ivf-sq8-o2-p8 ivf quant=SQ8 overlap=2 nprobe=8
+ivf-sq8-o2-p16 ivf quant=SQ8 overlap=2 nprobe=16
+ivf-sq8-o2-p32 ivf quant=SQ8 overlap=2 nprobe=32
+ivf-sq8-o2-p64 ivf quant=SQ8 overlap=2 nprobe=64
+ivf-fp32-o1-p1 ivf quant=NONE overlap=1 nprobe=1
+ivf-fp32-o1-p2 ivf quant=NONE overlap=1 nprobe=2
+ivf-fp32-o1-p4 ivf quant=NONE overlap=1 nprobe=4
+ivf-fp32-o1-p8 ivf quant=NONE overlap=1 nprobe=8
+ivf-fp32-o1-p16 ivf quant=NONE overlap=1 nprobe=16
+ivf-fp32-o1-p32 ivf quant=NONE overlap=1 nprobe=32
+ivf-fp32-o1-p64 ivf quant=NONE overlap=1 nprobe=64
+ivf-sq8-o1-p1 ivf quant=SQ8 overlap=1 nprobe=1
+ivf-sq8-o1-p2 ivf quant=SQ8 overlap=1 nprobe=2
+ivf-sq8-o1-p4 ivf quant=SQ8 overlap=1 nprobe=4
+ivf-sq8-o1-p8 ivf quant=SQ8 overlap=1 nprobe=8
+ivf-sq8-o1-p16 ivf quant=SQ8 overlap=1 nprobe=16
+ivf-sq8-o1-p32 ivf quant=SQ8 overlap=1 nprobe=32
+ivf-sq8-o1-p64 ivf quant=SQ8 overlap=1 nprobe=64

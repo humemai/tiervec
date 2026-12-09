@@ -486,10 +486,14 @@ jobs:
           find target/size/src java/src/bench/java -name '*.java' > target/size/sources.txt
           javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
       - name: The seal by age of the library, on its own clock
+        # not part of the IVF screen, which only reads the pool: there it reports and does not stop the screen
+        continue-on-error: ${{ inputs.program == 'ivf-screen' }}
         run: |
           mkdir -p target/size/check
-          java --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgeSealCheck > target/size/check/age-seal.txt
+          rc=0
+          java --add-modules jdk.incubator.vector -cp target/size/classes ai.humem.tiervec.AgeSealCheck > target/size/check/age-seal.txt || rc=$?
           cat target/size/check/age-seal.txt
+          exit "$rc"
       - name: Get the shards and make the pool
         env:
           REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5

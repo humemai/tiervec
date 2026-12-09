@@ -44,6 +44,9 @@ def load(root):
         data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
         rows = read_tsv(results)
         cell = cells.setdefault((data, seed, rows[0]["shape"]), {"rows": {}, "recall": defaultdict(list), "trainings": {}})
+        again = sorted({r["variant"] for r in rows} & set(cell["rows"]))
+        if again:
+            sys.exit(f"{folder}: the cell {(data, seed, rows[0]['shape'])} already has the variants {again} from another run folder (two downloads of one cell?)")
         cell["rows"].update({r["variant"]: r for r in rows})
         for r in read_tsv(folder / "curve.tsv"):
             cell["recall"][r["variant"]].append(float(r["recall"]))
@@ -88,12 +91,13 @@ def fall(recall):
 
 
 def drop(recall, trainings):
-    """the largest fall of recall inside a stretch with no training: from the first checkpoint of the stretch (the load is checkpoint 0) to its lowest"""
-    worst, start = 0.0, 1
+    """the largest fall of recall inside a stretch with no training: from any checkpoint of the stretch to a later one of the same stretch, as drift is measured over the whole run (the load is checkpoint 0)"""
+    worst, top = 0.0, None
     for i in range(1, len(recall)):
-        if trainings and trainings[i] > trainings[i - 1]:
-            start = i
-        worst = max(worst, recall[start] - recall[i])
+        if top is None or (trainings and trainings[i] > trainings[i - 1]):
+            top = recall[i]
+        top = max(top, recall[i])
+        worst = max(worst, top - recall[i])
     return worst
 
 

@@ -162,6 +162,9 @@ def main(root):
     cells = load(root)
     if not cells:
         sys.exit(f"no run under {root}")
+    expected = {(d, s, sh) for d in ("generated", "real") for s in ("1", "2", "3") for sh in ("a10k", "a30k")}
+    if set(cells) != expected:
+        sys.exit(f"no verdict: the screen has 12 cells (generated and real, seeds 1, 2, 3, shapes a10k and a30k); missing {sorted(expected - set(cells))}, unexpected {sorted(set(cells) - expected)}")
     configured = {l.split()[0] for l in VARIANTS.read_text().splitlines() if l.strip() and not l.startswith("#")}
     for key, cell in cells.items():
         if configured - set(cell["rows"]):

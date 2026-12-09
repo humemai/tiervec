@@ -445,13 +445,26 @@ impl TieredIndex_ {
         TieredIndex_(tier, Mutex::new(Some(worker)))
     }
 
-    /// Closes the tier, then stops the worker (the join runs without the GIL). A worker that stops on purpose is not a failure of the tier.
+    /// Stops the worker, then closes the tier, without the GIL: a build that runs finishes while the tier still holds the lock of its
+    /// directory. The worker lock is held across both, so a second call waits for the first. A worker that stops on purpose is not a
+    /// failure of the tier.
     fn shut(&self, py: Python<'_>) {
         py.detach(|| {
+            let mut worker = self.1.lock().unwrap_or_else(|e| e.into_inner());
+            drop(worker.take());
             self.0.close();
-            let worker = self.1.lock().unwrap_or_else(|e| e.into_inner()).take();
-            drop(worker);
         });
+    }
+}
+
+impl Drop for TieredIndex_ {
+    /// A tier that Python drops without `close`: the join of its worker waits for a build that runs, so it runs without the GIL. The
+    /// tier itself (and the lock of its directory) goes after it.
+    fn drop(&mut self) {
+        let worker = self.1.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if worker.is_some() {
+            Python::attach(|py| py.detach(|| drop(worker)));
+        }
     }
 }
 

@@ -697,10 +697,11 @@ impl TieredIndex {
     #[napi]
     pub fn close(&self) -> Result<()> {
         not_in_filter(&self.inner)?;
+        // the worker stops first: a build that runs finishes while the tier still holds the lock of its directory. The worker lock is held
+        // across both, so a second call waits for the first. A worker that stops on purpose is not a failure of the tier.
+        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        drop(worker.take());
         self.inner.close();
-        // a worker that stops on purpose is not a failure of the tier
-        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
-        drop(worker);
         Ok(())
     }
 }

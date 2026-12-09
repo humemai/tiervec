@@ -307,3 +307,14 @@ def test_opened_tier_has_a_worker(tmp_path):
         assert tier.await_idle(30) is True
         assert tier.metrics()["tiervec.seals"] >= 1 and tier.health() == "ok"
     assert tier.health() != "failed"
+
+
+def test_a_tier_dropped_without_close_stops_its_worker_and_frees_the_directory(tmp_path):
+    d = tmp_path / "index"
+    tier = TieredIndex.create(8, "dot", SEAL_CFG)
+    for i in range(40):
+        tier.add(i, vec(1, i, 8))
+    tier.checkpoint(d)
+    del tier  # the worker is joined without the GIL, then the tier releases the lock of its directory
+    with TieredIndex.open(d, SEAL_CFG) as again:
+        assert len(again) == 40

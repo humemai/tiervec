@@ -14,7 +14,7 @@ The contract is written in host terms and names no particular database. The host
 
 Non-goals:
 
-- Transactions. The library has no rollback and no notion of uncommitted rows. They stay on the host side.
+- Transactions. The library has no rollback and no notion of uncommitted rows. They stay on the host side. Under design: [#499](https://github.com/humemai/tiervec/issues/499) puts segments and the manifest in the host's transaction.
 - Record storage. The host's records are the source of truth. Everything the library keeps is derived and can be rebuilt from them.
 - A query language, a server, or a network. The host parses its own queries and hands the library vectors and allowed-id sets.
 - Ordering across several indexes.

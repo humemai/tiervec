@@ -53,12 +53,10 @@ These issues are open and wait. Each has a condition under which it is taken up 
 | [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 million or at the large gate size, or when collections beyond 10 million become a goal. Revisit the other items when the 0.2.0 gates pass. |
 | [#67](https://github.com/humemai/tiervec/issues/67) | Evidence page: how the tiervec measurements are published | Revisit when the results of the release gates are published. |
 | [#69](https://github.com/humemai/tiervec/issues/69) | JOSS submission: a short software paper, not before 2027-05-08 | Revisit from 2027-05-08, the earliest date for the submission. |
-| [#71](https://github.com/humemai/tiervec/issues/71) | Rust implementation: pilot, scope and a shared file format as the contract | Decided 2026-12-08: full parity with the Java build, writes included. It does not wait for a host or for the 0.2.0 gates. Table: [RUST-PARITY.md](RUST-PARITY.md); design: [RUST-WRITE-PATH-DESIGN.md](RUST-WRITE-PATH-DESIGN.md). |
 | [#72](https://github.com/humemai/tiervec/issues/72) | Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image | Revisit when the 1,536-dimension route (#164) needs a figure that the gate runs do not give, such as SQ8 in the native image. |
 | [#73](https://github.com/humemai/tiervec/issues/73) | Binary quantization: recall at 1M and the re-rank policy | Revisit when the 1-bit codes of #164 are timed. |
 | [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Revisit if SQ8 codes miss the memory gate at the large gate size, or when collections beyond 10 million become a goal. |
 | [#76](https://github.com/humemai/tiervec/issues/76) | ARM: measure the JVM kernels and the native image on real arm64 hardware | Revisit when dedicated arm64 hardware is available for timed runs. |
-| [#78](https://github.com/humemai/tiervec/issues/78) | ArcadeDB integration: plan, scope and what ArcadeDB has to provide | Revisit when the 0.2.0 gates pass. |
 | [#79](https://github.com/humemai/tiervec/issues/79) | Systems paper: outline, claims and the evidence list | Revisit when the results of the release gates are in. |
 | [#97](https://github.com/humemai/tiervec/issues/97) | Rotate the Central user token before 2027-11 | Revisit before the token expires, around 2027-11. |
 | [#117](https://github.com/humemai/tiervec/issues/117) | Re-run the native INT8 against FP32 comparison on the merge of jvector 709 and on the first release that has it | Revisit when the 0.2.0 gates pass, or earlier if native INT8 is considered for the graph tier. |
@@ -80,7 +78,8 @@ The research behind the order of the parked work on agent memory is in [RELATED-
 Each is the current decision and open to change. The reasons are on the issues.
 
 - Release: none until the gates pass, at 768 and 1,536 dimensions, on default settings ([#321](https://github.com/humemai/tiervec/issues/321), decided 2026-12-01).
-- ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)), and integration work ([#78](https://github.com/humemai/tiervec/issues/78)) is parked until the gates pass.
+- ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)). Not wired yet. Decided 2026-12-09: the Java build is the ArcadeDB integration ([#78](https://github.com/humemai/tiervec/issues/78)), and the Rust build is for SQLite and HumemDB ([#499](https://github.com/humemai/tiervec/issues/499), [#500](https://github.com/humemai/tiervec/issues/500), [#502](https://github.com/humemai/tiervec/issues/502)); both are designed to store inside the host database, each vector once (a goal under design, [#499](https://github.com/humemai/tiervec/issues/499), not built). The SQLite adapter comes first. Nothing goes to ArcadeData/arcadedb.
+- SQLite and HumemDB: the Rust build is designed to store inside the host database ([#499](https://github.com/humemai/tiervec/issues/499)), drop-in for `vec1` ([#500](https://github.com/humemai/tiervec/issues/500)), measured against it ([#502](https://github.com/humemai/tiervec/issues/502)).
 - Rust: the build is not limited to the read path. The goal is full parity with the Java build, so that a Rust database can use every capability, and the segment format stays the contract between the two builds ([#71](https://github.com/humemai/tiervec/issues/71), decided 2026-12-08, replacing the decision of 2026-11-30). The timing run of the pilot goes ahead beside it.
 - Screens: every screen also runs on one real-data pool ([#270](https://github.com/humemai/tiervec/issues/270), decided 2026-11-30).
 - Benchmark: time-window filters and a decayed ranking come in as a counting screen after the top three experiments of the research page ([#251](https://github.com/humemai/tiervec/issues/251), decided 2026-11-30).
@@ -114,7 +113,7 @@ Tracked, not scheduled.
 - [#19](https://github.com/humemai/tiervec/issues/19): Later: work that waits until the host contract holds (milestone: after 0.2.0)
 - [#67](https://github.com/humemai/tiervec/issues/67): Evidence page: how the tiervec measurements are published (milestone: paper)
 - [#69](https://github.com/humemai/tiervec/issues/69): JOSS submission: a short software paper, not before 2027-05-08 (milestone: JOSS submission (not before 2027-05-08))
-- [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract (milestone: after 0.2.0)
+- [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract (milestone: integration and upkeep). Full parity with the Java build, writes included; it does not wait for a host or for the 0.2.0 gates (decided 2026-12-08)
 - [#72](https://github.com/humemai/tiervec/issues/72): Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image (milestone: after 0.2.0)
 - [#73](https://github.com/humemai/tiervec/issues/73): Binary quantization: recall at 1M and the re-rank policy (milestone: after 0.2.0)
 - [#74](https://github.com/humemai/tiervec/issues/74): Product quantization: scope and a decision (milestone: after 0.2.0)
@@ -136,7 +135,7 @@ Tracked, not scheduled.
 
 ## Milestones
 
-`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper`, `JOSS submission`, and `integration and upkeep` keep their themes, and their open issues are parked too ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)), and the Central token, which expires around 2027-11 ([#97](https://github.com/humemai/tiervec/issues/97)).
+`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper` and `JOSS submission` keep their themes, and their open issues are parked too. `integration and upkeep` keeps its theme, and its open issues are not parked ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)), and the Central token, which expires around 2027-11 ([#97](https://github.com/humemai/tiervec/issues/97)).
 
 ## How to read measurements
 

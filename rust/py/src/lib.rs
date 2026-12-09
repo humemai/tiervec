@@ -6,7 +6,7 @@
 //! a filter is serialized with other Python threads at each call of it. Searches and writes release the GIL otherwise.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pyo3::buffer::PyBuffer;
@@ -15,8 +15,8 @@ use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use tiervec::{
-    Config, Error, FlatIndex, Health, IdFilter, IvfIndex, IvfParams, Metric, Quant, Scratch,
-    SearchParams, Sq8Kernel, SumOrder, TieredIndex,
+    Config, Error, FlatIndex, Health, IdFilter, IvfIndex, IvfParams, MergeWorker, Metric, Quant,
+    Scratch, SearchParams, Sq8Kernel, SumOrder, TieredIndex,
 };
 
 create_exception!(
@@ -431,7 +431,29 @@ impl IvfIndex_ {
 
 /// A tiered index: a flat tail, graph segments, seal, merge and checkpoint, in the directory format of the Java build.
 #[pyclass(frozen, module = "tiervec", name = "TieredIndex")]
-struct TieredIndex_(TieredIndex);
+struct TieredIndex_(Arc<TieredIndex>, Mutex<Option<MergeWorker>>);
+
+/// How often the worker of a tier looks for due work when nothing wakes it: a write that fills the tail wakes it at once, so this only
+/// bounds the delay of a tail that turns old and of a retry after a failed step.
+const WORKER_PERIOD: Duration = Duration::from_millis(100);
+
+impl TieredIndex_ {
+    /// A standalone tier seals and merges only through its own worker thread, so every tier that the binding makes gets one.
+    fn with_worker(tier: TieredIndex) -> Self {
+        let tier = Arc::new(tier);
+        let worker = tier.spawn_merge_worker(WORKER_PERIOD);
+        TieredIndex_(tier, Mutex::new(Some(worker)))
+    }
+
+    /// Closes the tier, then stops the worker (the join runs without the GIL). A worker that stops on purpose is not a failure of the tier.
+    fn shut(&self, py: Python<'_>) {
+        py.detach(|| {
+            self.0.close();
+            let worker = self.1.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(worker);
+        });
+    }
+}
 
 #[pymethods]
 impl TieredIndex_ {
@@ -444,7 +466,7 @@ impl TieredIndex_ {
         config: Option<std::collections::BTreeMap<String, String>>,
     ) -> PyResult<Self> {
         TieredIndex::create(dim, metric_of(metric)?, config_of(config)?)
-            .map(TieredIndex_)
+            .map(TieredIndex_::with_worker)
             .map_err(err)
     }
 
@@ -458,7 +480,7 @@ impl TieredIndex_ {
     ) -> PyResult<Self> {
         let cfg = config_of(config)?;
         py.detach(|| TieredIndex::open(path, cfg))
-            .map(TieredIndex_)
+            .map(TieredIndex_::with_worker)
             .map_err(err)
     }
 
@@ -591,7 +613,7 @@ impl TieredIndex_ {
     /// Closes the tier and releases the lock of its directory; later calls raise `ClosedError`.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| self.0.close());
+        self.shut(py);
         Ok(())
     }
 
@@ -607,7 +629,7 @@ impl TieredIndex_ {
     #[pyo3(signature = (*_exc))]
     fn __exit__(&self, py: Python<'_>, _exc: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| self.0.close());
+        self.shut(py);
         Ok(())
     }
 }

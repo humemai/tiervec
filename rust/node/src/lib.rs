@@ -10,14 +10,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use tiervec::{
     Config, Error as CoreError, FlatIndex as CoreFlat, Health, IdFilter, IvfIndex as CoreIvf,
-    IvfParams, Metric, Quant, Scratch, SearchParams, Sq8Kernel, SumOrder, TieredIndex as CoreTier,
+    IvfParams, MergeWorker, Metric, Quant, Scratch, SearchParams, Sq8Kernel, SumOrder,
+    TieredIndex as CoreTier,
 };
 
 fn err(e: CoreError) -> napi::Error {
@@ -504,6 +505,23 @@ impl Task for Wait {
 pub struct TieredIndex {
     // shared so that the waits can run as tasks of the thread pool, which need an owner of their own
     inner: Arc<CoreTier>,
+    // a standalone tier seals and merges only through its own worker thread; `close` stops it
+    worker: Mutex<Option<MergeWorker>>,
+}
+
+/// How often the worker of a tier looks for due work when nothing wakes it: a write that fills the tail wakes it at once, so this only
+/// bounds the delay of a tail that turns old and of a retry after a failed step.
+const WORKER_PERIOD: Duration = Duration::from_millis(100);
+
+impl TieredIndex {
+    fn with_worker(tier: CoreTier) -> Self {
+        let inner = Arc::new(tier);
+        let worker = inner.spawn_merge_worker(WORKER_PERIOD);
+        TieredIndex {
+            inner,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
 }
 
 #[napi]
@@ -521,18 +539,14 @@ impl TieredIndex {
             config_of(config)?,
         )
         .map_err(err)?;
-        Ok(TieredIndex {
-            inner: Arc::new(inner),
-        })
+        Ok(TieredIndex::with_worker(inner))
     }
 
     /// Opens the newest valid generation of a directory, taking its lock until `close`.
     #[napi(factory)]
     pub fn open(path: String, config: Option<HashMap<String, String>>) -> Result<Self> {
         let inner = CoreTier::open(path, config_of(config)?).map_err(err)?;
-        Ok(TieredIndex {
-            inner: Arc::new(inner),
-        })
+        Ok(TieredIndex::with_worker(inner))
     }
 
     #[napi(getter)]
@@ -684,6 +698,9 @@ impl TieredIndex {
     pub fn close(&self) -> Result<()> {
         not_in_filter(&self.inner)?;
         self.inner.close();
+        // a worker that stops on purpose is not a failure of the tier
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(worker);
         Ok(())
     }
 }

@@ -222,3 +222,33 @@ test('tier: health, waits, maintain and metrics', async () => {
   assert.equal(await tier.awaitIdle(100), false); // a closed tier is not idle
   assert.throws(() => tier.add(1, vec(1, 1, 8)));
 });
+
+const SEAL_CFG = { tailLimit: '40', smallLimit: '0', tailAgeMs: '0' };
+
+test('tier: the worker seals a full tail without sealNow', async () => {
+  const tier = TieredIndex.create(8, 'dot', SEAL_CFG);
+  for (let i = 0; i < 40; i++) tier.add(i, vec(1, i, 8));
+  tier.maintain();
+  assert.equal(await tier.awaitIdle(30000), true);
+  assert.ok(tier.metrics()['tiervec.seals'] >= 1);
+  assert.equal(tier.health(), 'ok');
+  tier.close();
+  assert.notEqual(tier.health(), 'failed'); // a worker stopped by close is not a failure
+});
+
+test('tier: an opened tier has a worker too', async () => {
+  const dir = path.join(tmp(), 'index');
+  const first = TieredIndex.create(8, 'dot', SEAL_CFG);
+  for (let i = 0; i < 10; i++) first.add(i, vec(1, i, 8));
+  first.sealNow();
+  first.checkpoint(dir);
+  first.close();
+  const tier = TieredIndex.open(dir, SEAL_CFG);
+  for (let i = 100; i < 140; i++) tier.add(i, vec(1, i, 8));
+  tier.maintain();
+  assert.equal(await tier.awaitIdle(30000), true);
+  assert.ok(tier.metrics()['tiervec.seals'] >= 1);
+  assert.equal(tier.health(), 'ok');
+  tier.close();
+  assert.notEqual(tier.health(), 'failed');
+});

@@ -18,4 +18,4 @@ with TieredIndex.create(3, "cosine") as tier:
     tier.metrics()["tiervec.seals"]  # a dict of the counters and gauges by their Java names
 ```
 
-A score is higher for a better match under every metric (`"cosine"`, `"dot"`, `"l2"`; the score of L2 is the negative squared distance). A vector is any sequence of floats or a buffer of `float32` (a NumPy row, an `array.array("f")`). A filter is a callable `id -> bool`. Build a wheel with `uvx maturin build --release -m rust/py/Cargo.toml`.
+A score is higher for a better match under every metric (`"cosine"`, `"dot"`, `"l2"`; the score of L2 is the negative squared distance). A vector is any sequence of floats or a buffer of `float32` (a NumPy row, an `array.array("f")`). A filter is a callable `id -> bool`. A tiered index runs its seals and merges on a worker thread of its own, started by `create` and `open` and stopped by `close`. Build a wheel with `uvx maturin build --release -m rust/py/Cargo.toml`.

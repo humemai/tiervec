@@ -277,3 +277,33 @@ def test_tier_maintenance_and_metrics():
     assert tier.await_idle(0.01) is False  # a closed tier is not idle
     with pytest.raises(ClosedError):
         tier.add(1, vec(1, 1, 8))
+
+
+SEAL_CFG = {"tailLimit": "40", "smallLimit": "0", "tailAgeMs": "0"}
+
+
+def test_tier_worker_seals_without_seal_now():
+    # a standalone tier seals through its own worker thread: no seal_now(), a full tail is sealed by the worker
+    with TieredIndex.create(8, "dot", SEAL_CFG) as tier:
+        for i in range(40):
+            tier.add(i, vec(1, i, 8))
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.metrics()["tiervec.seals"] >= 1 and tier.health() == "ok"
+    assert tier.health() != "failed"  # a worker stopped by close is not a failure
+
+
+def test_opened_tier_has_a_worker(tmp_path):
+    d = tmp_path / "index"
+    with TieredIndex.create(8, "dot", SEAL_CFG) as tier:
+        for i in range(10):
+            tier.add(i, vec(1, i, 8))
+        tier.seal_now()
+        tier.checkpoint(d)
+    with TieredIndex.open(d, SEAL_CFG) as tier:
+        for i in range(100, 140):
+            tier.add(i, vec(1, i, 8))
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.metrics()["tiervec.seals"] >= 1 and tier.health() == "ok"
+    assert tier.health() != "failed"

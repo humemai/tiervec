@@ -29,7 +29,7 @@ use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, Ordering, lock, try_lock};
+use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, MutexGuard, Ordering, lock, try_lock};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
@@ -875,7 +875,12 @@ impl TieredIndex {
     /// of more rows than one segment may hold becomes several segments, published together. When the build fails the frozen tail stays and
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
-        let _turn = lock(&self.work);
+        let turn = lock(&self.work);
+        self.seal_locked(turn)
+    }
+
+    /// the seal, with the work lock held by the caller
+    pub(super) fn seal_locked(&self, _turn: MutexGuard<'_, ()>) -> Result<bool, Error> {
         let started = std::time::Instant::now();
         let Some((rows, cfg, how, _permit)) = self.freeze()? else {
             return Ok(false);

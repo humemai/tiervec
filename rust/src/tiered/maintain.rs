@@ -490,7 +490,7 @@ impl TieredIndex {
         if v.frozen.rows() > 0 || self.frozen_waits() {
             return true; // a failed seal is retried
         }
-        self.tail_due(&self.cfg_now(), self.effective_tail_limit())
+        self.tail_due(&self.fixed, self.effective_tail_limit())
     }
 
     /// whether the active tail is due for a seal under `cfg` and the tail limit `limit` (no lock: the write lock may be held by the caller)
@@ -512,22 +512,22 @@ impl TieredIndex {
             ) > age
     }
 
-    /// whether a failed seal left a frozen tail
+    /// whether a frozen tail is held, as of the last publish (no lock)
     fn frozen_waits(&self) -> bool {
-        lock(&self.write).frozen.is_some()
-    }
-
-    fn cfg_now(&self) -> Config {
-        lock(&self.write).cfg.clone()
+        self.frozen_held.load(Ordering::Acquire)
     }
 
     /// whether a change of layout is due (`relayoutNext() != null`)
     fn relayout_due(&self) -> bool {
-        let w = lock(&self.write);
+        self.relayout_due_in(&lock(&self.write))
+    }
+
+    /// `relayout_due` for a caller that holds the write lock
+    fn relayout_due_in(&self, w: &Writer) -> bool {
         if !Self::automatic(&w.cfg) || w.persist.is_none() {
             return false;
         }
-        let compact = self.layout_of(&w).mapped;
+        let compact = self.layout_of(w).mapped;
         w.segs.iter().any(|p| p.segment.is_mapped() != compact)
     }
 
@@ -536,6 +536,16 @@ impl TieredIndex {
         (self.ready(SEAL) && self.seal_due())
             || (self.ready(RELAYOUT) && self.relayout_due())
             || (self.ready(MERGE) && self.merge_is_due())
+    }
+
+    /// whether a change of layout (`relayout`) or a merge (`merge`) is due, without waiting for a writer: `None` when a writer holds the write
+    /// lock (a batch), which the caller reads as it needs. A writer looks again itself after its write (`after_write`).
+    fn locked_due(&self, relayout: bool, merge: bool) -> Option<bool> {
+        if !(relayout || merge) {
+            return Some(false);
+        }
+        let w = try_lock(&self.write)?;
+        Some((relayout && self.relayout_due_in(&w)) || (merge && self.merge_is_due_in(&w)))
     }
 
     /// For a tier on a host: submits a maintenance task to the host's executor when a seal, a change of layout or a merge is due (a seal by age
@@ -552,14 +562,19 @@ impl TieredIndex {
             return;
         }
         self.ask_for_age_seal();
-        if self.due() {
+        // a writer that holds the lock is not waited for (the commit hook runs here): it looks again itself after its batch
+        if (self.ready(SEAL) && self.seal_due())
+            || self
+                .locked_due(self.ready(RELAYOUT), self.ready(MERGE))
+                .unwrap_or(false)
+        {
             self.submit();
         }
     }
 
     /// asks the host's timer, once per tail, to look again when the active tail is older than `tail_age_ms`
     fn ask_for_age_seal(&self) {
-        let age = Duration::from_millis(self.cfg_now().tail_age_ms.max(0) as u64);
+        let age = Duration::from_millis(self.fixed.tail_age_ms.max(0) as u64);
         let first = self.maint.tail_first.load(Ordering::Acquire);
         if age.is_zero()
             || self.maint.me.get().is_none() // not shared yet: the timer cannot be asked, so the tail is not marked as asked for
@@ -903,14 +918,12 @@ impl TieredIndex {
             if self.closed.load(Ordering::Acquire) || self.worker_died() {
                 return false;
             }
-            if !self.seal_due() && !self.relayout_due() && !self.merge_is_due() {
+            if self.idle_now() {
                 // a build that runs holds `work` (a forced merge too, which can be slow): then the tier is not idle yet, and the deadline stands
                 if let Some(_turn) = self.try_lock_work()
-                    && !self.seal_due()
-                    && !self.relayout_due()
-                    && !self.merge_is_due()
+                    && self.idle_now()
                 {
-                    // the checks above can wait for a writer that holds the write lock: the deadline stands after them
+                    // the checks take no wait for a writer: the deadline stands after them
                     return end.is_none_or(|end| Instant::now() < end);
                 }
             }
@@ -932,10 +945,14 @@ impl TieredIndex {
         false
     }
 
+    /// whether nothing is due (a seal, a change of layout or a merge); a writer that holds the write lock for a batch does not make the wait block: the tier is not idle while it writes
+    fn idle_now(&self) -> bool {
+        !(self.seal_due() || self.locked_due(true, true).unwrap_or(true))
+    }
+
     /// the most rows that the active tail may hold before a writer waits (`hardTail`)
     fn hard_tail(&self) -> usize {
-        let cfg = self.cfg_now();
-        self.hard_tail_of(&cfg, self.effective_tail_limit())
+        self.hard_tail_of(&self.fixed, self.effective_tail_limit())
     }
     fn hard_tail_of(&self, cfg: &Config, limit: usize) -> usize {
         let most = limit.max(cfg.small_limit as usize);
@@ -1479,6 +1496,56 @@ mod tests {
         t.add(1, &[1.0, 1.0]).unwrap();
         t.maintain();
         assert_eq!(t.maint.age_asked.load(Ordering::Acquire), u64::MAX);
+    }
+
+    /// runs `f` on a tier while another thread holds the write lock for 400 ms (a writer that applies a long batch), and returns how long `f` took
+    fn while_a_writer_holds_the_lock(f: impl FnOnce(&TieredIndex)) -> Duration {
+        let t = Arc::new(
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
+        );
+        let held = t.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _w = lock(&held.write);
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        rx.recv().unwrap();
+        let started = Instant::now();
+        f(&t);
+        let took = started.elapsed();
+        holder.join().unwrap();
+        assert!(
+            t.await_idle(Duration::from_millis(500)),
+            "idle once the writer is done"
+        );
+        took
+    }
+
+    #[test]
+    fn await_idle_does_not_wait_for_a_writer_that_holds_the_write_lock() {
+        let took = while_a_writer_holds_the_lock(|t| {
+            // a writer at work: the tier is not idle, and the wait ends at its own deadline
+            assert!(!t.await_idle(Duration::from_millis(20)));
+        });
+        assert!(took < Duration::from_millis(100), "{took:?}");
+    }
+
+    #[test]
+    fn await_capacity_does_not_wait_for_a_writer_that_holds_the_write_lock() {
+        let took = while_a_writer_holds_the_lock(|t| {
+            assert!(
+                t.await_capacity(Duration::from_millis(20)),
+                "the tail is empty"
+            );
+        });
+        assert!(took < Duration::from_millis(100), "{took:?}");
+    }
+
+    #[test]
+    fn the_commit_hook_does_not_wait_for_a_writer_that_holds_the_write_lock() {
+        let took = while_a_writer_holds_the_lock(|t| t.after_write_off_the_commit_path());
+        assert!(took < Duration::from_millis(100), "{took:?}");
     }
 
     #[test]

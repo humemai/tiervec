@@ -249,6 +249,11 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
+    /// the settings that no call changes after the tier exists (`reconfigure` takes only search knobs): the tail, the age and the maintenance
+    /// read them without the write lock, so a timed wait never waits for a writer that is busy with a batch
+    fixed: Config,
+    /// whether a frozen tail is held (a seal is building from it, or a failed seal left it), kept at each publish like `limit_held`
+    frozen_held: AtomicBool,
     /// the background maintenance: its state, counters and retries (see `maintain.rs`)
     maint: Maint,
 }
@@ -491,6 +496,7 @@ impl TieredIndex {
             };
             tail.put(id, &stored, ver as u64);
         }
+        let fixed = cfg.clone();
         let writer = Writer {
             counter,
             tail,
@@ -525,6 +531,8 @@ impl TieredIndex {
             hosted: !env.is_standalone(),
             env,
             limit_held: AtomicU64::new(0),
+            fixed,
+            frozen_held: AtomicBool::new(false),
             maint: Maint::new(),
         };
         index.limit_held.store(
@@ -783,6 +791,8 @@ impl TieredIndex {
         self.maint.note_tail(w.tail.live() == 0);
         self.limit_held
             .store(Self::limit_held_by(w, self.dim), Ordering::Release);
+        self.frozen_held
+            .store(w.frozen.is_some(), Ordering::Release);
         self.view.store(Arc::new(View {
             at: w.counter,
             segs: Arc::clone(&w.segs),

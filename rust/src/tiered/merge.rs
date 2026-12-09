@@ -126,7 +126,11 @@ impl TieredIndex {
 
     /// whether the rules of the settings say that a merge is due now (`pickMerge(segs, false, cap) != null`), without running it
     pub(super) fn merge_is_due(&self) -> bool {
-        let w = lock(&self.write);
+        self.merge_is_due_in(&lock(&self.write))
+    }
+
+    /// `merge_is_due` for a caller that holds the write lock
+    pub(super) fn merge_is_due_in(&self, w: &Writer) -> bool {
         let shapes: Vec<Shape> = w
             .segs
             .iter()
@@ -135,7 +139,7 @@ impl TieredIndex {
                 dead: s.dead(),
             })
             .collect();
-        let cap = self.row_cap(&w.cfg, self.layout_of(&w));
+        let cap = self.row_cap(&w.cfg, self.layout_of(w));
         pick(&shapes, false, cap, &w.cfg).is_some_and(|idx| !idx.is_empty())
     }
 

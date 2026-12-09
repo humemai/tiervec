@@ -88,7 +88,9 @@ pub trait HostEnv: Send + Sync {
     }
 
     /// Runs a task of the tier after a delay, for a retry or a seal by age; the task is short, it submits work to `spawn`. False (the default)
-    /// when the host has no timer: the next write or `maintain` tries again.
+    /// when the host has no timer: the next write or `maintain` tries again. The task calls `maintain`, which submits to `spawn`: with a `spawn`
+    /// that runs the task inline, the maintenance runs on the thread of the timer and can wait for a lock of the index or run a build, so a host whose
+    /// timer thread is shared with callbacks that must not wait pairs it with a `spawn` that runs tasks on other threads.
     fn schedule(&self, _task: Task, _delay: Duration) -> bool {
         false
     }

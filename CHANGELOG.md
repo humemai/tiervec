@@ -4,6 +4,10 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
 
 ## Unreleased
 
+### Fixed
+
+- A timed wait on a hosted tier no longer runs a build past its deadline on a host whose executor runs tasks on the calling thread ([#486](https://github.com/humemai/tiervec/issues/486)): `TieredIndex.awaitIdle` runs no maintenance on its own thread (the work comes from the writes, the host's timer and `maintain()`), and `awaitCapacity` starts no step after its deadline (a step that started finishes). Same behavior as the Rust port ([#481](https://github.com/humemai/tiervec/pull/481)).
+
 ### Added
 
 - Benchmark harness: `AgentMemoryTimed` implements the timed rules of the [agent-memory benchmark](docs/AGENT-MEMORY-BENCHMARK.md#the-timed-program) ([#159](https://github.com/humemai/tiervec/issues/159)): offered rates with latency from the scheduled start, sustained or not, process CPU time per 1,000 operations, rows built per row written, memory per live row, and restart time after a clean stop and a kill. CI runs a smoke; no timed run exists yet.

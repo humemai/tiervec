@@ -19,7 +19,9 @@ import java.util.concurrent.Executor;
  * <p>Every method is called by the library on the thread that needs the answer, sometimes while it holds a lock of the index: a method must
  * not block and must not call into the index. An executor may run a task on the calling thread. The parallel part of a build never waits for
  * a task that has not started, so an executor with one thread is enough. A writer that waits for room in the tail ({@code add} at the hard
- * tail limit, {@code awaitCapacity}) needs the executor to run the seal, so a host does not call these from the only thread of the executor.
+ * tail limit, {@code awaitCapacity}) needs the executor to run the seal, so a host does not call these from the only thread of the executor. An executor that runs tasks on the calling thread makes the room on the thread of
+ * {@code awaitCapacity}: it starts no step after the deadline, but a step that started finishes. {@code awaitIdle} runs no maintenance on its own thread: it waits
+ * for the work that the writes, the host's timer ({@link #schedule}) and {@code maintain()} start.
  *
  * <p>Exact scans of a search (issue #321). When a search without a {@link SearchContext} has the exact scan to run in two or more segments (a filter
  * that allows a small share, see {@code filterScanBelow}, or a filter with a small count), the calling thread and tasks of this executor run the scans
@@ -79,6 +81,10 @@ public interface HostEnv {
 
     /**
      * Runs a task of the tier after a delay, for a retry or a seal by age. The task is short: it submits work to the executor.
+     *
+     * <p>The task calls {@code maintain()}, which submits to {@link #executor()}. With an executor that runs tasks on the calling thread, the
+     * maintenance then runs on the thread of the timer, which can wait for a lock of the index (a checkpoint) and run a build. A host whose timer thread
+     * is shared with callbacks that must not wait pairs it with an executor that runs tasks on other threads.
      *
      * @param task the task
      * @param delayNanos how long to wait, in nanoseconds

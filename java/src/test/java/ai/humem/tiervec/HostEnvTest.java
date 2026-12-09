@@ -51,6 +51,7 @@ class HostEnvTest {
         final AtomicInteger held = new AtomicInteger();
         final List<Runnable> timers = new ArrayList<>();
         final List<Long> delays = new ArrayList<>();
+        volatile boolean throwOnSchedule;
 
         Host(Executor executor) {
             this.executor = executor;
@@ -77,6 +78,7 @@ class HostEnvTest {
 
         @Override
         public synchronized boolean schedule(Runnable task, long delayNanos) {
+            if (throwOnSchedule) throw new IllegalStateException("timer is down");
             timers.add(task);
             delays.add(delayNanos);
             return true;
@@ -106,6 +108,16 @@ class HostEnvTest {
                 r.run();
             }
         }
+    }
+
+    /** the host's timer: a wait runs no maintenance on a same-thread host (issue #486), so the test calls maintain() until the back-off has passed and the work ran */
+    private static void driveUntil(TieredIndex t, java.util.function.BooleanSupplier done, String what) throws InterruptedException {
+        long end = System.nanoTime() + 60_000_000_000L;
+        while (!done.getAsBoolean() && System.nanoTime() < end) {
+            t.maintain();
+            Thread.sleep(10);
+        }
+        assertTrue(done.getAsBoolean(), what);
     }
 
     private static TieredIndex.Config cfg(int tailLimit, int maxSegments, int buildThreads) {
@@ -191,6 +203,197 @@ class HostEnvTest {
         assertEquals(2, t.segmentCount());
     }
 
+    /** an executor that refuses every task until {@code inline} is set, then runs each one on the calling thread after {@code delayMs} */
+    private static final class Switch implements Executor {
+        volatile boolean inline;
+        volatile long delayMs;
+        volatile Runnable beforeRun;
+
+        @Override
+        public void execute(Runnable r) {
+            if (!inline) throw new RejectedExecutionException("held by the test");
+            Runnable hook = beforeRun;
+            if (hook != null) hook.run();
+            if (delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            r.run();
+        }
+    }
+
+    /** issue #486: a wait with a deadline runs no maintenance on its own thread, also when the host runs its tasks on the calling thread */
+    @Test
+    void awaitIdleRunsNoMaintenanceOnAHostThatRunsTasksOnTheCallingThread() {
+        float[][] data = vectors(150, DIM, 21);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        fill(t, data, 0, 150); // a seal is due, and the host has refused every task so far
+        assertEquals(0, t.stats().seals());
+        exec.inline = true;
+        long t0 = System.nanoTime();
+        assertFalse(t.awaitIdle(20), "a seal is due and nothing else runs it");
+        long ms = (System.nanoTime() - t0) / 1_000_000L;
+        assertTrue(ms < 1_000, "awaitIdle(20 ms) took " + ms + " ms");
+        assertEquals(0, t.stats().seals(), "the wait ran a build on its own thread");
+        t.maintain(); // the host's own call, outside a wait, runs the work inline as before
+        assertTrue(t.stats().seals() > 0);
+        assertTrue(t.awaitIdle(60_000));
+    }
+
+    /** issue #486 review: a write that coalesces into a task that a wait cut is not lost: the host's timer is armed to run the work later, off the waiting thread */
+    @Test
+    void aRequestThatACutTaskHeldIsHandedToTheHostTimer() {
+        float[][] data = vectors(150, DIM, 24);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(cfg(20, 8, 1), host);
+        fill(t, data, 0, 150); // a seal is due, no task has run
+        exec.inline = true;
+        exec.beforeRun = () -> { // a writer on another thread would do this while the task holds its place: its request coalesces
+            exec.beforeRun = null;
+            t.maintain();
+        };
+        assertFalse(t.awaitIdle(20));
+        assertEquals(0, t.stats().seals(), "the waiting thread ran no step");
+        List<Runnable> timers;
+        synchronized (host) {
+            timers = new ArrayList<>(host.timers);
+        }
+        assertEquals(1, timers.size(), "the cut task armed the host's timer once");
+        timers.get(0).run(); // the host's timer thread
+        assertTrue(t.stats().seals() > 0, "the timer ran the work");
+    }
+
+    /** issue #486 review: the one cut retry belongs to its own callback: an age callback or an older retry does not free it for a second one */
+    @Test
+    void onlyTheCutRetryThatOwnsTheFlagFreesIt() {
+        float[][] data = vectors(150, DIM, 25);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(new TieredIndex.Config(20, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1), host);
+        fill(t, data, 0, 150); // a seal is due; timers[0] is the age callback
+        assertEquals(1, host.timers.size());
+        Runnable age = host.timers.get(0);
+        cutWait(t, exec);
+        assertEquals(2, host.timers.size(), "the first cut arms a retry");
+        Runnable cut1 = host.timers.get(1);
+        fire(age, exec); // an age callback runs while the retry is pending
+        cutWait(t, exec);
+        assertEquals(2, host.timers.size(), "the age callback did not free the flag");
+        fire(cut1, exec); // the retry that owns the flag
+        cutWait(t, exec);
+        assertEquals(3, host.timers.size(), "the owner freed it, the next cut arms a new retry");
+        fire(cut1, exec); // the older retry again: not the owner of the new token
+        cutWait(t, exec);
+        assertEquals(3, host.timers.size(), "an older retry did not free the newer token");
+        assertEquals(0, t.stats().seals());
+    }
+
+    /** issue #486 review: a timer that throws does not keep the cut retry token, so the next cut arms a retry once the timer is back */
+    @Test
+    void aTimerThatThrowsFreesTheCutRetryToken() {
+        float[][] data = vectors(150, DIM, 26);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(cfg(20, 8, 1), host);
+        fill(t, data, 0, 150);
+        host.throwOnSchedule = true;
+        cutWait(t, exec);
+        assertEquals(0, host.timers.size());
+        host.throwOnSchedule = false;
+        cutWait(t, exec);
+        assertEquals(1, host.timers.size(), "the token of the failed arming was freed");
+    }
+
+    /** issue #486 review: an exception that reaches submit() after an inline task freed its claim does not free the claim of a successor */
+    @Test
+    void aLateExceptionFromTheExecutorLeavesTheClaimOfASuccessor() {
+        float[][] data = vectors(400, DIM, 27);
+        List<Runnable> parked = new ArrayList<>();
+        TieredIndex[] self = new TieredIndex[1];
+        boolean[] mode = new boolean[2]; // 0: throw after the inline run, 1: park every task
+        int[] depth = new int[1];
+        Executor exec = r -> {
+            if (mode[1] || depth[0] > 0) {
+                parked.add(r);
+                return;
+            }
+            if (!mode[0]) throw new RejectedExecutionException("held by the test");
+            depth[0]++;
+            try {
+                r.run(); // the seal runs, and the task frees its claim
+                mode[0] = false;
+                fill(self[0], data, 200, 260); // the first write past the limit submits a successor, which parks and holds the claim
+                assertEquals(1, parked.size());
+            } finally {
+                depth[0]--;
+            }
+            throw new RejectedExecutionException("late");
+        };
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        self[0] = t;
+        fill(t, data, 0, 150); // a seal is due
+        mode[0] = true;
+        t.maintain();
+        mode[1] = true;
+        t.maintain(); // the claim of the successor stands: this call coalesces
+        assertEquals(1, parked.size(), "a late exception freed the claim of the successor");
+    }
+
+    /** a wait that cuts the inline task at its deadline */
+    private static void cutWait(TieredIndex t, Switch exec) {
+        exec.inline = true;
+        assertFalse(t.awaitIdle(20));
+    }
+
+    /** a timer callback of a host whose executor refuses the task */
+    private static void fire(Runnable timer, Switch exec) {
+        exec.inline = false;
+        timer.run();
+    }
+
+    /** issue #486 review: an interrupted caller still makes the room on a same-thread host, and keeps its interrupt flag */
+    @Test
+    void anInterruptedAwaitCapacityStillRunsTheSealOnASameThreadHost() {
+        float[][] data = vectors(400, DIM, 23);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        fill(t, data, 0, 200); // the hard tail limit
+        exec.inline = true;
+        Thread.currentThread().interrupt();
+        try {
+            long t0 = System.nanoTime();
+            assertTrue(t.awaitCapacity(t0 + 30_000_000_000L), "the seal makes room");
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            assertTrue(ms < 10_000, "took " + ms + " ms");
+            assertTrue(t.stats().seals() > 0);
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt flag is kept");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /** issue #486: awaitCapacity may run the seal on the calling thread, but starts no step after its deadline */
+    @Test
+    void awaitCapacityStartsNoStepAfterItsDeadlineOnAHostThatRunsTasksOnTheCallingThread() {
+        float[][] data = vectors(400, DIM, 22);
+        Switch exec = new Switch();
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec)); // hard tail limit: 4 * max(20, 50) = 200
+        fill(t, data, 0, 200);
+        exec.inline = true;
+        exec.delayMs = 100; // the task reaches its first step 100 ms after the call asked for it
+        long t0 = System.nanoTime();
+        assertFalse(t.awaitCapacity(t0 + 20_000_000L), "the deadline passes before the task starts its step");
+        assertEquals(0, t.stats().seals(), "a step started after the deadline");
+        exec.delayMs = 0;
+        assertTrue(t.awaitCapacity(System.nanoTime() + 60_000_000_000L), "the seal runs on this thread and makes room");
+        assertTrue(t.stats().seals() > 0);
+    }
+
     @Test
     void aRefusedBackgroundBuildIsDeferredAndTriedAgainAfterABackOff() throws Exception {
         float[][] data = vectors(600, DIM, 13);
@@ -208,7 +411,8 @@ class HostEnvTest {
         assertEquals(TieredIndex.Health.OK, t.health(), "a refusal is not a failure");
         assertFindsItself(t, data, 300);
         host.refuse = false;
-        assertTrue(t.awaitIdle(60_000), "the next try gets its permit");
+        driveUntil(t, () -> t.segmentCount() >= 1, "the next try gets its permit");
+        assertTrue(t.awaitIdle(60_000));
         assertTrue(t.segmentCount() >= 1);
         assertFindsItself(t, data, 300);
     }
@@ -274,7 +478,8 @@ class HostEnvTest {
         assertTrue(t.bytesHeld() < budget);
         assertFindsItself(t, data, n);
         host.budget = Long.MAX_VALUE;
-        assertTrue(t.awaitIdle(60_000), "the merge runs when the budget allows it");
+        driveUntil(t, () -> t.segmentCount() == 1, "the merge runs when the budget allows it");
+        assertTrue(t.awaitIdle(60_000));
         assertEquals(1, t.segmentCount());
     }
 

@@ -1,5 +1,7 @@
 # ArcadeDB integration notes
 
+Under design: [#499](https://github.com/humemai/tiervec/issues/499) puts segments and the manifest in the host's transaction.
+
 This page is the first step of [#78]: a reading of ArcadeDB's index interface and its vector indexes, compared with the [host contract](PROVIDER-CONTRACT.md) and the [id epoch and replay protocol](ID-EPOCH-AND-REPLAY.md). It comes from reading source only. Nothing was built or run, no ArcadeDB code was changed, and nothing was sent to the ArcadeDB project.
 
 The source read is ArcadeDB `26.12.1-SNAPSHOT` at commit `7412dc0e05`. A reference such as `index/IndexInternal.java:59` is a path under `engine/src/main/java/com/arcadedb/` and a line at that commit. Paths in other modules are written in full.

@@ -64,8 +64,9 @@ impl Drop for InlineLimit {
 }
 
 thread_local! {
-    /// the number of the last work turn that this thread took (`Maint::turns`); `step` reads it to order the outcome of its step
-    static LAST_TURN: LocalCell<u64> = const { LocalCell::new(0) };
+    /// the number of the last work turn that this thread took, per tier (by address; `Maint::turns` is per tier); `step` reads its own tier's
+    /// entry to order the outcome of its step, so that a turn of another tier taken inside the step (a callback of the host) does not replace it
+    static LAST_TURN: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -619,7 +620,13 @@ impl TieredIndex {
     fn note_turn(&self, key: usize) {
         OWNED_WORK.with(|o| o.borrow_mut().push(key));
         let turn = self.maint.turns.fetch_add(1, Ordering::AcqRel) + 1;
-        LAST_TURN.with(|c| c.set(turn));
+        LAST_TURN.with(|c| {
+            let mut c = c.borrow_mut();
+            match c.iter_mut().find(|e| e.0 == key) {
+                Some(e) => e.1 = turn,
+                None => c.push((key, turn)),
+            }
+        });
     }
 
     /// whether this thread holds the work lock of this tier (it is inside a build, in a callback of the host)
@@ -761,9 +768,10 @@ impl TieredIndex {
         step: Work,
         run: impl FnOnce() -> Result<Done, Error>,
     ) -> Result<Option<Work>, Error> {
-        LAST_TURN.with(|c| c.set(0));
+        let key = self as *const Self as usize;
+        LAST_TURN.with(|c| c.borrow_mut().retain(|e| e.0 != key));
         let result = run();
-        let turn = LAST_TURN.with(|c| c.get());
+        let turn = LAST_TURN.with(|c| c.borrow().iter().find(|e| e.0 == key).map_or(0, |e| e.1));
         // The outcome is recorded in the order of the work turns, not of the returns: a step that returns late (a refused seal has released
         // `work` before it gets here) must not undo what a later turn of the same kind has recorded. A step that took no turn (0) is not ordered.
         // The record is made under the lock of the turn numbers; the timer is asked after it.
@@ -788,7 +796,10 @@ impl TieredIndex {
                 Err(e) => Err(e),
             };
         }
-        seen[kind] = seen[kind].max(turn);
+        // a cut step records nothing, so it does not hide the outcome of an older turn that is still on its way
+        if !matches!(result, Ok(Done::Cut)) {
+            seen[kind] = seen[kind].max(turn);
+        }
         let (out, wait) = match result {
             Ok(Done::Deferred) => {
                 self.maint.counters.deferrals.fetch_add(1, Ordering::AcqRel);
@@ -1536,10 +1547,10 @@ mod tests {
         let t = Arc::new(
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap(),
         );
+        let newer = std::cell::RefCell::new(None);
         let failed = t.spawn_worker_with(Duration::from_millis(50), |_, task| {
             // a newer worker registers while this thread fails to start
-            let newer = t.spawn_merge_worker(Duration::from_millis(50));
-            std::mem::forget(newer);
+            *newer.borrow_mut() = Some(t.spawn_merge_worker(Duration::from_millis(50)));
             drop(task);
             Err(std::io::Error::other("no thread"))
         });
@@ -1550,6 +1561,8 @@ mod tests {
         );
         assert!(lock(&t.maint.waker).is_some());
         assert_eq!(t.health(), Health::Ok);
+        // stopped and joined, so that no thread outlives the test (miri reports a detached thread as a leak)
+        newer.take().unwrap().stop();
     }
 
     #[test]
@@ -2228,6 +2241,68 @@ mod tests {
         // the row that the release wrote is looked after by the host timer: here, a call of `maintain` after the lock is free
         env.inline.store(false, Ordering::Release);
         assert!(t.seal_due());
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_turn_of_another_tier_inside_a_step_is_not_the_turn_of_the_step() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.small_limit = 0;
+        let a =
+            TieredIndex::create_in_with(2, Metric::L2, cfg.clone(), SumOrder::Scalar, env.clone())
+                .unwrap()
+                .shared();
+        let b = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for _ in 0..10 {
+            drop(b.lock_work()); // b is far ahead of a in turns
+        }
+        for id in 0..4 {
+            a.add(id, &[id as f32, 1.0]).unwrap();
+        }
+        // the release of the permit of a's seal takes b's work lock, inside a's step
+        let other = b.clone();
+        *env.on_seal_release.lock().unwrap() = Some(Arc::new(move || drop(other.lock_work())));
+        assert_eq!(a.maintain_step().unwrap(), Some(Work::Seal));
+        let seen = lock(&a.maint.step_turn)[SEAL];
+        assert!(
+            seen > 0 && seen <= a.maint.turns.load(Ordering::Acquire),
+            "a's seal was recorded with a turn number of a, not of b: {seen}"
+        );
+    }
+
+    #[test]
+    fn a_cut_step_does_not_hide_the_refusal_of_an_older_turn() {
+        let t = TieredIndex::create_with(2, Metric::L2, quick(), SumOrder::Scalar).unwrap();
+        let refused = t.step(SEAL, Work::Seal, || {
+            drop(t.lock_work()); // the older turn
+            // a later turn on another thread is cut after it took its turn, and returns first
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let cut = t.step(SEAL, Work::Seal, || {
+                        drop(t.lock_work());
+                        Ok(Done::Cut)
+                    });
+                    assert!(matches!(cut, Ok(None)));
+                });
+            });
+            Err(Error::BuildRefused {
+                what: "seal".into(),
+                needed: 2,
+                room: 1,
+            })
+        });
+        assert!(refused.is_err());
+        assert!(
+            t.last_error().is_some(),
+            "the refusal of the older turn was recorded"
+        );
     }
 
     #[test]

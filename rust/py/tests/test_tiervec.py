@@ -258,3 +258,63 @@ def test_a_filter_cannot_close_its_tier():
         run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=lambda i: tier.close()))
     assert len(tier) == 2
     tier.close()
+
+
+def test_tier_maintenance_and_metrics():
+    with TieredIndex.create(8, "dot") as tier:
+        assert tier.health() == "ok" and tier.last_error() is None
+        for i in range(300):
+            tier.add(i, vec(1, i, 8))
+        assert tier.seal_now() is True
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.await_capacity(30) is True
+        m = tier.metrics()
+        assert all(isinstance(k, str) and isinstance(v, int) for k, v in m.items())
+        assert m["tiervec.adds"] == 300 and m["tiervec.seals"] == 1
+        with pytest.raises(ValueError):
+            tier.await_idle(-1)
+    assert tier.await_idle(0.01) is False  # a closed tier is not idle
+    with pytest.raises(ClosedError):
+        tier.add(1, vec(1, 1, 8))
+
+
+SEAL_CFG = {"tailLimit": "40", "smallLimit": "0", "tailAgeMs": "0"}
+
+
+def test_tier_worker_seals_without_seal_now():
+    # a standalone tier seals through its own worker thread: no seal_now(), a full tail is sealed by the worker
+    with TieredIndex.create(8, "dot", SEAL_CFG) as tier:
+        for i in range(40):
+            tier.add(i, vec(1, i, 8))
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.metrics()["tiervec.seals"] >= 1 and tier.health() == "ok"
+    assert tier.health() != "failed"  # a worker stopped by close is not a failure
+
+
+def test_opened_tier_has_a_worker(tmp_path):
+    d = tmp_path / "index"
+    with TieredIndex.create(8, "dot", SEAL_CFG) as tier:
+        for i in range(10):
+            tier.add(i, vec(1, i, 8))
+        tier.seal_now()
+        tier.checkpoint(d)
+    with TieredIndex.open(d, SEAL_CFG) as tier:
+        for i in range(100, 140):
+            tier.add(i, vec(1, i, 8))
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.metrics()["tiervec.seals"] >= 1 and tier.health() == "ok"
+    assert tier.health() != "failed"
+
+
+def test_a_tier_dropped_without_close_stops_its_worker_and_frees_the_directory(tmp_path):
+    d = tmp_path / "index"
+    tier = TieredIndex.create(8, "dot", SEAL_CFG)
+    for i in range(40):
+        tier.add(i, vec(1, i, 8))
+    tier.checkpoint(d)
+    del tier  # the worker is joined without the GIL, then the tier releases the lock of its directory
+    with TieredIndex.open(d, SEAL_CFG) as again:
+        assert len(again) == 40

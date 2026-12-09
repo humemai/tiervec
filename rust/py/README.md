@@ -13,6 +13,9 @@ with TieredIndex.create(3, "cosine") as tier:
     tier.add(1, [0.0, 1.0, 0.0])
     tier.seal_now()
     tier.checkpoint("index-dir")
+    tier.await_idle(30)  # True when no seal or merge is due; `timeout` in seconds, the GIL is released
+    tier.health()  # "ok", "degraded" or "failed"; also last_error(), await_capacity(timeout), maintain()
+    tier.metrics()["tiervec.seals"]  # a dict of the counters and gauges by their Java names
 ```
 
-A score is higher for a better match under every metric (`"cosine"`, `"dot"`, `"l2"`; the score of L2 is the negative squared distance). A vector is any sequence of floats or a buffer of `float32` (a NumPy row, an `array.array("f")`). A filter is a callable `id -> bool`. Build a wheel with `uvx maturin build --release -m rust/py/Cargo.toml`.
+A score is higher for a better match under every metric (`"cosine"`, `"dot"`, `"l2"`; the score of L2 is the negative squared distance). A vector is any sequence of floats or a buffer of `float32` (a NumPy row, an `array.array("f")`). A filter is a callable `id -> bool`. A tiered index runs its seals and merges on a worker thread of its own, started by `create` and `open` and stopped by `close`. Build a wheel with `uvx maturin build --release -m rust/py/Cargo.toml`.

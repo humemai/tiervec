@@ -6,15 +6,17 @@
 //! a filter is serialized with other Python threads at each call of it. Searches and writes release the GIL otherwise.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use tiervec::{
-    Config, Error, FlatIndex, IdFilter, IvfIndex, IvfParams, Metric, Quant, Scratch, SearchParams,
-    Sq8Kernel, SumOrder, TieredIndex,
+    Config, Error, FlatIndex, Health, IdFilter, IvfIndex, IvfParams, MergeWorker, Metric, Quant,
+    Scratch, SearchParams, Sq8Kernel, SumOrder, TieredIndex,
 };
 
 create_exception!(
@@ -52,6 +54,16 @@ fn err(e: Error) -> PyErr {
         Error::Corrupt { .. } => CorruptError::new_err(text),
         _ => TiervecError::new_err(text),
     }
+}
+
+/// A wait in seconds: not negative and not NaN; a value too large for a `Duration` is a wait without a deadline.
+fn timeout_of(seconds: f64) -> PyResult<Duration> {
+    if seconds.is_nan() || seconds < 0.0 {
+        return Err(PyValueError::new_err(format!(
+            "timeout {seconds} must be a number of seconds, 0 or more"
+        )));
+    }
+    Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
 }
 
 fn metric_of(s: &str) -> PyResult<Metric> {
@@ -419,7 +431,42 @@ impl IvfIndex_ {
 
 /// A tiered index: a flat tail, graph segments, seal, merge and checkpoint, in the directory format of the Java build.
 #[pyclass(frozen, module = "tiervec", name = "TieredIndex")]
-struct TieredIndex_(TieredIndex);
+struct TieredIndex_(Arc<TieredIndex>, Mutex<Option<MergeWorker>>);
+
+/// How often the worker of a tier looks for due work when nothing wakes it: a write that fills the tail wakes it at once, so this only
+/// bounds the delay of a tail that turns old and of a retry after a failed step.
+const WORKER_PERIOD: Duration = Duration::from_millis(100);
+
+impl TieredIndex_ {
+    /// A standalone tier seals and merges only through its own worker thread, so every tier that the binding makes gets one.
+    fn with_worker(tier: TieredIndex) -> Self {
+        let tier = Arc::new(tier);
+        let worker = tier.spawn_merge_worker(WORKER_PERIOD);
+        TieredIndex_(tier, Mutex::new(Some(worker)))
+    }
+
+    /// Stops the worker, then closes the tier, without the GIL: a build that runs finishes while the tier still holds the lock of its
+    /// directory. The worker lock is held across both, so a second call waits for the first. A worker that stops on purpose is not a
+    /// failure of the tier.
+    fn shut(&self, py: Python<'_>) {
+        py.detach(|| {
+            let mut worker = self.1.lock().unwrap_or_else(|e| e.into_inner());
+            drop(worker.take());
+            self.0.close();
+        });
+    }
+}
+
+impl Drop for TieredIndex_ {
+    /// A tier that Python drops without `close`: the join of its worker waits for a build that runs, so it runs without the GIL. The
+    /// tier itself (and the lock of its directory) goes after it.
+    fn drop(&mut self) {
+        let worker = self.1.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if worker.is_some() {
+            Python::attach(|py| py.detach(|| drop(worker)));
+        }
+    }
+}
 
 #[pymethods]
 impl TieredIndex_ {
@@ -432,7 +479,7 @@ impl TieredIndex_ {
         config: Option<std::collections::BTreeMap<String, String>>,
     ) -> PyResult<Self> {
         TieredIndex::create(dim, metric_of(metric)?, config_of(config)?)
-            .map(TieredIndex_)
+            .map(TieredIndex_::with_worker)
             .map_err(err)
     }
 
@@ -446,7 +493,7 @@ impl TieredIndex_ {
     ) -> PyResult<Self> {
         let cfg = config_of(config)?;
         py.detach(|| TieredIndex::open(path, cfg))
-            .map(TieredIndex_)
+            .map(TieredIndex_::with_worker)
             .map_err(err)
     }
 
@@ -528,10 +575,63 @@ impl TieredIndex_ {
         py.detach(|| self.0.checkpoint(path)).map_err(err)
     }
 
+    /// How the background maintenance is doing: `"ok"`, `"degraded"` (a seal or merge failed 3 times in a row; it is retried) or `"failed"`
+    /// (the maintenance cannot run).
+    fn health(&self) -> PyResult<&'static str> {
+        not_in_filter(&self.0)?;
+        Ok(match self.0.health() {
+            Health::Ok => "ok",
+            Health::Degraded => "degraded",
+            Health::Failed => "failed",
+        })
+    }
+
+    /// The failure text of the last background step that failed, or None.
+    fn last_error(&self) -> PyResult<Option<String>> {
+        not_in_filter(&self.0)?;
+        Ok(self.0.last_error())
+    }
+
+    /// Waits up to `timeout` seconds until no seal, change of layout or merge is due; True when the tier is idle. Releases the GIL.
+    fn await_idle(&self, py: Python<'_>, timeout: f64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        let t = timeout_of(timeout)?;
+        Ok(py.detach(|| self.0.await_idle(t)))
+    }
+
+    /// Waits up to `timeout` seconds until the active tail has room for a write; True when it has. Releases the GIL.
+    fn await_capacity(&self, py: Python<'_>, timeout: f64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        let t = timeout_of(timeout)?;
+        Ok(py.detach(|| self.0.await_capacity(t)))
+    }
+
+    /// Looks for due maintenance now and asks the worker to do it; it does not wait (use `await_idle` for that).
+    fn maintain(&self, py: Python<'_>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        // a standalone tier does its work on its worker: wake it (without the GIL, as a close may hold the worker lock while it joins)
+        py.detach(|| {
+            if let Some(worker) = self.1.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                worker.wake();
+            }
+        });
+        Ok(())
+    }
+
+    /// The counters and gauges of the tier as a dict of the names of the Java build (`"tiervec.seals"`) to integers.
+    fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        not_in_filter(&self.0)?;
+        let d = PyDict::new(py);
+        for (name, value) in self.0.metrics() {
+            d.set_item(name, value)?;
+        }
+        Ok(d)
+    }
+
     /// Closes the tier and releases the lock of its directory; later calls raise `ClosedError`.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| self.0.close());
+        self.shut(py);
         Ok(())
     }
 
@@ -547,7 +647,7 @@ impl TieredIndex_ {
     #[pyo3(signature = (*_exc))]
     fn __exit__(&self, py: Python<'_>, _exc: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| self.0.close());
+        self.shut(py);
         Ok(())
     }
 }

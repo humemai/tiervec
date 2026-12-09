@@ -134,3 +134,64 @@ fn a_small_merge_is_paced_to_the_rate_and_rate_zero_is_not() {
     // rate 0 is uncapped: the merge is the same and nothing waits for a schedule (a timing bound here would fail on a slow machine)
     merge_time(0);
 }
+
+fn files_of(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// issue #496: a merge that is paced at one row a second is cut short by `close`, which waits for it before the lock of the directory goes: no
+/// segment file is left, the directory can be opened at once, and the stop is not a failure
+#[test]
+fn close_cuts_a_paced_merge_short_and_leaves_no_file() {
+    let dir = std::env::temp_dir().join(format!("tiervec-worker-496-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = config();
+    cfg.vector_storage = tiervec::VectorStorage::Mapped;
+    cfg.max_segments = 1; // the second seal makes a merge due
+    cfg.merge_rate_per_sec = 1; // two segments of 4 rows would take about 8 s
+    let t = tier(cfg.clone());
+    for id in 0..4 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    t.checkpoint(&dir).unwrap();
+    t.seal_now().unwrap();
+    for id in 10..14 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    let w = t.spawn_merge_worker(Duration::from_millis(10));
+    t.seal_now().unwrap();
+    w.wake();
+    until("the merge is running", || t.activity() == 2);
+    // the marker is set before the worker has taken the write lock: give it time to pass the admission and start the build, which at one row a
+    // second is then asleep in its pacing for seconds. A merge that ended instead (closed early, or not paced) would no longer be at 2.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.activity(), 2, "the merge ended before it was paced");
+    let before = files_of(&dir);
+    let started = Instant::now();
+    t.close();
+    assert_eq!(t.activity(), 0, "close returned while the build still ran");
+    assert_eq!(files_of(&dir), before, "the build left a file");
+    w.stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "close and the stop waited for the paced merge: {:?}",
+        started.elapsed()
+    );
+    let failures = t
+        .metrics()
+        .into_iter()
+        .find(|m| m.0 == "tiervec.failures")
+        .unwrap()
+        .1;
+    assert_eq!(failures, 0, "a close is not a failure");
+    assert_eq!(t.health(), tiervec::Health::Ok);
+    assert!(t.last_error().is_none());
+    drop(t);
+    TieredIndex::open(&dir, cfg).unwrap().close(); // the lock was released
+    let _ = std::fs::remove_dir_all(&dir);
+}

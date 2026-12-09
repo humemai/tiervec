@@ -1056,12 +1056,12 @@ impl TieredIndex {
             for (id, _, v) in part {
                 builder.add(*id, v)?;
                 inserted += 1;
-                if rate > 0 && inserted.is_multiple_of(32) {
-                    pace(started, inserted, rate);
+                if inserted.is_multiple_of(32) {
+                    self.batch_done(started, inserted, rate)?;
                 }
             }
-            if rate > 0 && !inserted.is_multiple_of(32) {
-                pace(started, inserted, rate); // the last partial batch, so that a small merge is capped too
+            if !inserted.is_multiple_of(32) {
+                self.batch_done(started, inserted, rate)?; // the last partial batch, so that a small merge is capped too
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
@@ -1112,12 +1112,12 @@ impl TieredIndex {
             b.add(*id, v)?;
             vers.insert(*id, *ver as i64);
             inserted += 1;
-            if rate > 0 && inserted.is_multiple_of(32) {
-                pace(started, inserted, rate);
+            if inserted.is_multiple_of(32) {
+                self.batch_done(started, inserted, rate)?;
             }
         }
-        if rate > 0 && !inserted.is_multiple_of(32) {
-            pace(started, inserted, rate);
+        if !inserted.is_multiple_of(32) {
+            self.batch_done(started, inserted, rate)?;
         }
         let built = b.finish();
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
@@ -1138,6 +1138,7 @@ impl TieredIndex {
     /// dropped before a manifest names it
     fn spill_image(&self, spill: &(PathBuf, i64), bytes: &[u8]) -> Result<Built, Error> {
         let (dir, floor) = spill;
+        self.check_open()?; // after a close the directory may belong to another process
         let id = pending::reserve(dir, *floor)?;
         let path = dir.join(manifest::segment_name(id));
         // the guard first: a file that fails below is removed and its id let go
@@ -1153,19 +1154,45 @@ impl TieredIndex {
     }
 
     /// Closes the tier: later calls return [`Error::Closed`]. A view that was taken before still answers.
-    /// The lock of the directory is released.
+    /// A build that is running sees the flag, stops with [`Error::Closed`] and removes its partial file; `close` waits for it (the work lock,
+    /// not under the write lock, which the build takes for its swap) and only then releases the lock of the directory, so that no build can
+    /// write into a directory that another process now owns. Called from a callback of a build (this thread holds the work lock) it does not
+    /// wait: that build is the caller, and it stops at its next look at the flag.
     pub fn close(&self) {
-        let mut w = lock(&self.write);
         self.closed.store(true, Ordering::Release);
+        let _turn = (!self.owns_work()).then(|| self.lock_work());
+        let mut w = lock(&self.write);
         w.persist = None;
     }
-}
 
-/// keeps the average at `rate` rows a second: sleeps when the build, `inserted` rows in, is ahead of its schedule
-fn pace(started: std::time::Instant, inserted: u64, rate: u32) {
-    let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
-    if let Some(wait) = due.checked_sub(started.elapsed()) {
-        std::thread::sleep(wait);
+    /// the end of a batch of 32 inserts (or of the last, partial one): stops with [`Error::Closed`] after a `close`, paced or not, then keeps
+    /// the cap. One look at the flag per batch, whatever the time, so that the steps of a build are the same in every run (loom replays them).
+    fn batch_done(
+        &self,
+        started: std::time::Instant,
+        inserted: u64,
+        rate: u32,
+    ) -> Result<(), Error> {
+        self.check_open()?;
+        if rate > 0 {
+            self.pace(started, inserted, rate)?;
+        }
+        Ok(())
+    }
+
+    /// keeps the average at `rate` rows a second: sleeps when the build, `inserted` rows in, is ahead of its schedule, in slices of 10 ms with
+    /// a look at the flag between two slices (not after the last: the next batch looks), so that a `close` cuts the sleep short
+    /// (`Error::Closed`) and a wait of under one slice looks at nothing.
+    fn pace(&self, started: std::time::Instant, inserted: u64, rate: u32) -> Result<(), Error> {
+        const SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+        let due = std::time::Duration::from_secs_f64(inserted as f64 / f64::from(rate));
+        while let Some(wait) = due.checked_sub(started.elapsed()) {
+            std::thread::sleep(wait.min(SLICE));
+            if wait > SLICE {
+                self.check_open()?;
+            }
+        }
+        Ok(())
     }
 }
 

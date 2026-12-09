@@ -716,7 +716,7 @@ impl TieredIndex {
     }
 
     /// whether this thread holds the work lock of this tier (it is inside a build, in a callback of the host)
-    fn owns_work(&self) -> bool {
+    pub(super) fn owns_work(&self) -> bool {
         let key = self as *const Self as usize;
         OWNED_WORK.with(|o| o.borrow().contains(&key))
     }

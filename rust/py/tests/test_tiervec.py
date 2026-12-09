@@ -258,3 +258,22 @@ def test_a_filter_cannot_close_its_tier():
         run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=lambda i: tier.close()))
     assert len(tier) == 2
     tier.close()
+
+
+def test_tier_maintenance_and_metrics():
+    with TieredIndex.create(8, "dot") as tier:
+        assert tier.health() == "ok" and tier.last_error() is None
+        for i in range(300):
+            tier.add(i, vec(1, i, 8))
+        assert tier.seal_now() is True
+        tier.maintain()
+        assert tier.await_idle(30) is True
+        assert tier.await_capacity(30) is True
+        m = tier.metrics()
+        assert all(isinstance(k, str) and isinstance(v, int) for k, v in m.items())
+        assert m["tiervec.adds"] == 300 and m["tiervec.seals"] == 1
+        with pytest.raises(ValueError):
+            tier.await_idle(-1)
+    assert tier.await_idle(0.01) is False  # a closed tier is not idle
+    with pytest.raises(ClosedError):
+        tier.add(1, vec(1, 1, 8))

@@ -203,3 +203,22 @@ test('a filter cannot call into its own index', () => {
   assert.equal(r.error, undefined, 'the child did not finish: ' + (r.error && r.error.message));
   assert.equal(r.stdout.trim(), 'ok', r.stdout + r.stderr);
 });
+
+test('tier: health, waits, maintain and metrics', async () => {
+  const tier = TieredIndex.create(8, 'dot');
+  assert.equal(tier.health(), 'ok');
+  assert.equal(tier.lastError(), null);
+  for (let i = 0; i < 300; i++) tier.add(i, vec(1, i, 8));
+  assert.equal(tier.sealNow(), true);
+  tier.maintain();
+  assert.equal(await tier.awaitIdle(30000), true);
+  assert.equal(await tier.awaitCapacity(30000), true);
+  const m = tier.metrics();
+  assert.equal(m['tiervec.adds'], 300);
+  assert.equal(m['tiervec.seals'], 1);
+  assert.ok(Object.values(m).every((v) => typeof v === 'number'));
+  assert.throws(() => tier.awaitIdle(-1), /timeout/);
+  tier.close();
+  assert.equal(await tier.awaitIdle(100), false); // a closed tier is not idle
+  assert.throws(() => tier.add(1, vec(1, 1, 8)));
+});

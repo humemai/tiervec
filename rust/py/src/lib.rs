@@ -7,14 +7,16 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use tiervec::{
-    Config, Error, FlatIndex, IdFilter, IvfIndex, IvfParams, Metric, Quant, Scratch, SearchParams,
-    Sq8Kernel, SumOrder, TieredIndex,
+    Config, Error, FlatIndex, Health, IdFilter, IvfIndex, IvfParams, Metric, Quant, Scratch,
+    SearchParams, Sq8Kernel, SumOrder, TieredIndex,
 };
 
 create_exception!(
@@ -52,6 +54,16 @@ fn err(e: Error) -> PyErr {
         Error::Corrupt { .. } => CorruptError::new_err(text),
         _ => TiervecError::new_err(text),
     }
+}
+
+/// A wait in seconds: not negative and not NaN; a value too large for a `Duration` is a wait without a deadline.
+fn timeout_of(seconds: f64) -> PyResult<Duration> {
+    if seconds.is_nan() || seconds < 0.0 {
+        return Err(PyValueError::new_err(format!(
+            "timeout {seconds} must be a number of seconds, 0 or more"
+        )));
+    }
+    Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
 }
 
 fn metric_of(s: &str) -> PyResult<Metric> {
@@ -526,6 +538,54 @@ impl TieredIndex_ {
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         not_in_filter(&self.0)?;
         py.detach(|| self.0.checkpoint(path)).map_err(err)
+    }
+
+    /// How the background maintenance is doing: `"ok"`, `"degraded"` (a seal or merge failed 3 times in a row; it is retried) or `"failed"`
+    /// (the maintenance cannot run).
+    fn health(&self) -> PyResult<&'static str> {
+        not_in_filter(&self.0)?;
+        Ok(match self.0.health() {
+            Health::Ok => "ok",
+            Health::Degraded => "degraded",
+            Health::Failed => "failed",
+        })
+    }
+
+    /// The failure text of the last background step that failed, or None.
+    fn last_error(&self) -> PyResult<Option<String>> {
+        not_in_filter(&self.0)?;
+        Ok(self.0.last_error())
+    }
+
+    /// Waits up to `timeout` seconds until no seal, change of layout or merge is due; True when the tier is idle. Releases the GIL.
+    fn await_idle(&self, py: Python<'_>, timeout: f64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        let t = timeout_of(timeout)?;
+        Ok(py.detach(|| self.0.await_idle(t)))
+    }
+
+    /// Waits up to `timeout` seconds until the active tail has room for a write; True when it has. Releases the GIL.
+    fn await_capacity(&self, py: Python<'_>, timeout: f64) -> PyResult<bool> {
+        not_in_filter(&self.0)?;
+        let t = timeout_of(timeout)?;
+        Ok(py.detach(|| self.0.await_capacity(t)))
+    }
+
+    /// Looks for due maintenance now and asks the worker to do it; it does not wait (use `await_idle` for that).
+    fn maintain(&self, py: Python<'_>) -> PyResult<()> {
+        not_in_filter(&self.0)?;
+        py.detach(|| self.0.maintain());
+        Ok(())
+    }
+
+    /// The counters and gauges of the tier as a dict of the names of the Java build (`"tiervec.seals"`) to integers.
+    fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        not_in_filter(&self.0)?;
+        let d = PyDict::new(py);
+        for (name, value) in self.0.metrics() {
+            d.set_item(name, value)?;
+        }
+        Ok(d)
     }
 
     /// Closes the tier and releases the lock of its directory; later calls raise `ClosedError`.

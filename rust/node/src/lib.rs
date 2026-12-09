@@ -3,18 +3,21 @@
 //!
 //! A vector is a `Float32Array` or an array of numbers. An id is a JavaScript number and must be a safe integer (at most 2^53 - 1 in
 //! absolute value); the Java build uses 64-bit ids, which this binding takes only in that range. A hit is `{ id, score }`, best first, and a
-//! score is higher for a better match under every metric. A filter is a function `(id) => boolean`. Calls run on the calling thread.
+//! score is higher for a better match under every metric. A filter is a function `(id) => boolean`. Calls run on the calling thread, except
+//! `awaitIdle` and `awaitCapacity`, which wait on the thread pool and return a promise.
 
 #![deny(clippy::all)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use tiervec::{
-    Config, Error as CoreError, FlatIndex as CoreFlat, IdFilter, IvfIndex as CoreIvf, IvfParams,
-    Metric, Quant, Scratch, SearchParams, Sq8Kernel, SumOrder, TieredIndex as CoreTier,
+    Config, Error as CoreError, FlatIndex as CoreFlat, Health, IdFilter, IvfIndex as CoreIvf,
+    IvfParams, Metric, Quant, Scratch, SearchParams, Sq8Kernel, SumOrder, TieredIndex as CoreTier,
 };
 
 fn err(e: CoreError) -> napi::Error {
@@ -462,10 +465,45 @@ fn config_of(config: Option<HashMap<String, String>>) -> Result<Config> {
     }
 }
 
+/// A wait in milliseconds: not negative and not NaN; a value too large for a `Duration` is a wait without a deadline.
+fn timeout_of(ms: f64) -> Result<Duration> {
+    if ms.is_nan() || ms < 0.0 {
+        return Err(bad(format!(
+            "timeout {ms} must be a number of milliseconds, 0 or more"
+        )));
+    }
+    Ok(Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(Duration::MAX))
+}
+
+/// A timed wait of a tier (`awaitIdle`, `awaitCapacity`), run on the libuv thread pool.
+pub struct Wait {
+    tier: Arc<CoreTier>,
+    timeout: Duration,
+    for_room: bool,
+}
+
+impl Task for Wait {
+    type Output = bool;
+    type JsValue = bool;
+
+    fn compute(&mut self) -> Result<bool> {
+        Ok(if self.for_room {
+            self.tier.await_capacity(self.timeout)
+        } else {
+            self.tier.await_idle(self.timeout)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: bool) -> Result<bool> {
+        Ok(output)
+    }
+}
+
 /// A tiered index: a flat tail, graph segments, seal, merge and checkpoint, in the directory format of the Java build.
 #[napi]
 pub struct TieredIndex {
-    inner: CoreTier,
+    // shared so that the waits can run as tasks of the thread pool, which need an owner of their own
+    inner: Arc<CoreTier>,
 }
 
 #[napi]
@@ -483,14 +521,18 @@ impl TieredIndex {
             config_of(config)?,
         )
         .map_err(err)?;
-        Ok(TieredIndex { inner })
+        Ok(TieredIndex {
+            inner: Arc::new(inner),
+        })
     }
 
     /// Opens the newest valid generation of a directory, taking its lock until `close`.
     #[napi(factory)]
     pub fn open(path: String, config: Option<HashMap<String, String>>) -> Result<Self> {
         let inner = CoreTier::open(path, config_of(config)?).map_err(err)?;
-        Ok(TieredIndex { inner })
+        Ok(TieredIndex {
+            inner: Arc::new(inner),
+        })
     }
 
     #[napi(getter)]
@@ -573,6 +615,68 @@ impl TieredIndex {
     pub fn checkpoint(&self, path: String) -> Result<()> {
         not_in_filter(&self.inner)?;
         self.inner.checkpoint(path).map_err(err)
+    }
+
+    /// How the background maintenance is doing: `'ok'`, `'degraded'` (a seal or merge failed 3 times in a row; it is retried) or `'failed'`
+    /// (the maintenance cannot run).
+    #[napi]
+    pub fn health(&self) -> Result<&'static str> {
+        not_in_filter(&self.inner)?;
+        Ok(match self.inner.health() {
+            Health::Ok => "ok",
+            Health::Degraded => "degraded",
+            Health::Failed => "failed",
+        })
+    }
+
+    /// The failure text of the last background step that failed, or null.
+    #[napi]
+    pub fn last_error(&self) -> Result<Option<String>> {
+        not_in_filter(&self.inner)?;
+        Ok(self.inner.last_error())
+    }
+
+    /// Waits up to `timeoutMs` milliseconds until no seal, change of layout or merge is due; resolves to true when the tier is idle. The wait
+    /// runs on the thread pool, so the event loop goes on.
+    #[napi(ts_return_type = "Promise<boolean>")]
+    pub fn await_idle(&self, timeout_ms: f64) -> Result<AsyncTask<Wait>> {
+        not_in_filter(&self.inner)?;
+        Ok(AsyncTask::new(Wait {
+            tier: Arc::clone(&self.inner),
+            timeout: timeout_of(timeout_ms)?,
+            for_room: false,
+        }))
+    }
+
+    /// Waits up to `timeoutMs` milliseconds until the active tail has room for a write; resolves to true when it has. Runs on the thread pool.
+    #[napi(ts_return_type = "Promise<boolean>")]
+    pub fn await_capacity(&self, timeout_ms: f64) -> Result<AsyncTask<Wait>> {
+        not_in_filter(&self.inner)?;
+        Ok(AsyncTask::new(Wait {
+            tier: Arc::clone(&self.inner),
+            timeout: timeout_of(timeout_ms)?,
+            for_room: true,
+        }))
+    }
+
+    /// Looks for due maintenance now and asks the worker to do it; it does not wait (use `awaitIdle` for that).
+    #[napi]
+    pub fn maintain(&self) -> Result<()> {
+        not_in_filter(&self.inner)?;
+        self.inner.maintain();
+        Ok(())
+    }
+
+    /// The counters and gauges of the tier as an object of the names of the Java build (`'tiervec.seals'`) to numbers.
+    #[napi]
+    pub fn metrics(&self) -> Result<HashMap<String, f64>> {
+        not_in_filter(&self.inner)?;
+        Ok(self
+            .inner
+            .metrics()
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value as f64))
+            .collect())
     }
 
     /// Closes the tier and releases the lock of its directory; later calls throw.

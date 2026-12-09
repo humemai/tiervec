@@ -22,6 +22,7 @@ The next release, `0.2.0`, is cut only when the release gates of [#321](https://
 - A GitHub release whose notes are that section.
 - A documentation version `<version>` with the alias `latest` at <https://docs.humem.ai/tiervec/>. The tag push publishes it (workflow `deploy-docs.yml`). A push to `main` publishes only `dev`.
 - The artifact `ai.humem:tiervec:<version>` on Maven Central: the jar, a sources jar and a javadoc jar, each signed. Publishing the GitHub release starts everything (workflow `release-central.yml`): the upload, the publication by the Central Portal, and a check of the result on `repo1.maven.org`. Nobody presses a button in the portal. The details are in the section "Maven Central" below ([#62](https://github.com/humemai/tiervec/issues/62)).
+- The crate `tiervec` on crates.io, from `rust/`. The same tag starts it (workflow `release-crate.yml`), and it waits for the maintainer's approval. The section "Rust crate" below has the steps ([#71](https://github.com/humemai/tiervec/issues/71)).
 
 ## The changelog
 
@@ -199,3 +200,25 @@ Done once, before the first tag. None of it is done by the workflow.
 1. Create the GitHub environments `pypi` and `npm` (repository Settings, Environments). In each: add the maintainer as required reviewer, and limit deployment to tags that match `0.*`.
 2. PyPI: at <https://pypi.org/manage/account/publishing/> add a pending publisher with project `tiervec`, owner `humemai`, repository `tiervec`, workflow file `release-bindings.yml`, environment `pypi`. The project is created by the first publish.
 3. npm: trusted publishing is set per package and only for a package that exists. Publish the placeholder version `0.0.0-dev.0` of each of these eight packages once from a laptop (`npm login`, then `npm publish --access public --tag dev` in a folder (npm 11 refuses a prerelease version without a tag; `dev` keeps `latest` free for the first real release) with a `package.json` that has the name and that version, `0.0.0-dev.0`): `tiervec`, `tiervec-linux-x64-gnu`, `tiervec-linux-arm64-gnu`, `tiervec-linux-x64-musl`, `tiervec-linux-arm64-musl`, `tiervec-darwin-arm64`, `tiervec-darwin-x64`, `tiervec-win32-x64-msvc`. Then in each package's Settings on npmjs.com, "Trusted Publisher", add GitHub Actions with organization `humemai`, repository `tiervec`, workflow `release-bindings.yml`, environment `npm`. Check the exact package names with `npx napi create-npm-dirs` in `rust/node` (it writes `npm/*/package.json`). The name `tiervec` on npm must be free; if not, the main package needs a scope (`@humemai/tiervec`) and `rust/node/package.json` changes with it.
+
+## Rust crate
+
+The workflow `release-crate.yml` publishes the core crate `rust/` to crates.io as `tiervec`. It starts on the same bare version tag as the bindings, checks that the version fields are the tag, runs `cargo publish --dry-run`, then stops at the approval gate: the GitHub environment `crates-io`. Nothing is published before the maintainer approves it, and there is no token in the repository: crates.io trusted publishing (OIDC) gives the job a token that lives for 30 minutes (`rust-lang/crates-io-auth-action`, which needs `id-token: write`). The same release bar applies: no tag before the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. A pull request that changes the workflow, `scripts/check_release_version.py` or `rust/Cargo.toml` runs the check and the dry run and publishes nothing.
+
+Only the core crate is published. `tiervec-py` and `tiervec-node` reach users as the PyPI wheels and the npm packages, and `tiervec-c` (the C interface for a SQLite extension) is not published as a crate. All three have `publish = false`. The package holds `src/`, `README.md`, `LICENSE` and `Cargo.toml` (the `include` list in `rust/Cargo.toml`), about 170 KiB compressed: no tests, data or results. `rust/LICENSE` is a copy of the file at the root, because a package cannot hold `../LICENSE`.
+
+Steps, in the release pull request of [Steps](#steps), before the tag:
+
+1. The version of `rust/Cargo.toml` is one of the five places of [Python and Node bindings](#python-and-node-bindings), so setting them there covers the crate. Check the package by hand if you like: `cd rust && cargo publish --dry-run --locked -p tiervec`.
+2. After the tag push, open the run of `Release crate`, check that `Package the crate` is green, and approve `crates-io`.
+3. Check the result: `cargo add tiervec` in a fresh project (`cargo new check && cd check && cargo add tiervec && cargo build`).
+
+A published version cannot be changed, only yanked: a mistake is fixed by the next PATCH release. Remove the line "It is not published" from `rust/README.md` in the release pull request.
+
+### One-time steps of the maintainer, crate
+
+Done once, before the first tag. None of it is done by the workflow. The name `tiervec` is free on crates.io (checked 2026-12-09).
+
+1. Create the GitHub environment `crates-io` (repository Settings, Environments). Add the maintainer as required reviewer, and limit deployment to tags that match `0.*`.
+2. crates.io accepts a trusted publisher only for a crate that already exists, so a placeholder is published by hand with an API token, as for the npm packages. At <https://crates.io/settings/tokens> create a token with the scope `publish-new` and a short expiry. Then in an empty folder outside the repository: `cargo init --lib --vcs none tiervec-placeholder` (no git repository, so nothing of it is committed by accident), in its `Cargo.toml` set `name = "tiervec"`, `version = "0.0.0-dev.0"`, `license = "Apache-2.0"`, `description = "Placeholder, see https://github.com/humemai/tiervec"` and `repository = "https://github.com/humemai/tiervec"`, then `cargo login` (it asks for the token and stores it in `~/.cargo/credentials.toml`, not in a repository) and `cargo publish`. Then revoke the token on crates.io and run `cargo logout`. The placeholder is a pre-release, so `cargo add tiervec` does not pick it.
+3. At <https://crates.io/crates/tiervec/settings>, section "Trusted Publishing", click "Add", choose GitHub, and fill in: repository owner `humemai`, repository name `tiervec`, workflow filename `release-crate.yml`, environment `crates-io`. Save.

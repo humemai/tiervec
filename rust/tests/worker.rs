@@ -167,6 +167,10 @@ fn close_cuts_a_paced_merge_short_and_leaves_no_file() {
     t.seal_now().unwrap();
     w.wake();
     until("the merge is running", || t.activity() == 2);
+    // the marker is set before the worker has taken the write lock: give it time to pass the admission and start the build, which at one row a
+    // second is then asleep in its pacing for seconds. A merge that ended instead (closed early, or not paced) would no longer be at 2.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.activity(), 2, "the merge ended before it was paced");
     let before = files_of(&dir);
     let started = Instant::now();
     t.close();

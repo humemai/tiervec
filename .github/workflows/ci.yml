@@ -413,6 +413,9 @@ jobs:
           run --shapes smoke --variants 'ivf-fp32 ivf quant=NONE overlap=2 nprobe=4; ivf-sq8 ivf quant=SQ8 overlap=2 nprobe=4; graph1 tier maxSegments=1' --dim 64 --latent 16 --checkpoints 3 --out target/agent-memory/ivf
           grep -q -E '^COUNTERS shape=smoke variant=ivf-fp32 nlist=[1-9][0-9]* trainings=([2-9]|[1-9][0-9]+) ' target/agent-memory/ivf/result.txt
           grep -q -E '^RESULT shape=smoke variant=ivf-sq8 .* quantizedPerSearch=[1-9][0-9.]* distancesPerRowWritten=[1-9]' target/agent-memory/ivf/result.txt
+          # a restart replaces the arm; the checkpoint numbers go on and the training count never falls (issue #510)
+          run --shapes smoke --variants 'ivf-fp32 ivf quant=NONE overlap=2 nprobe=4' --dim 64 --latent 16 --checkpoints 3 --restarts 1 --out target/agent-memory/ivf-restart
+          grep -E '^COUNTERS shape=smoke variant=ivf-fp32 ' target/agent-memory/ivf-restart/result.txt | tr ' ' '\n' | awk -F= '/^trainingsAtCheckpoint[0-9]+=/ { n = substr($1, 22) + 0; if (n != seen++ || $2 + 0 < last) bad = 1; last = $2 + 0 } END { exit !(seen >= 4 && !bad) }'
           # the exact scan of the tail is counted apart: the tier has one, IVF has none
           grep -q -E '^RESULT shape=smoke variant=graph1 .* tailPerSearch=[1-9]' target/agent-memory/ivf/result.txt
           # a sweep must change the work of a search, the SQ8 graph too (its walk reads compactEfSearch): the distances differ between two beams

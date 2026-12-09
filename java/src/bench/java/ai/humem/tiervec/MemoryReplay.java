@@ -473,8 +473,10 @@ final class MemoryReplay {
                 rebuilt = arm.rowsRebuilt() - rebuilt;
             } else {
                 tally(r, arm, collection);
-                arm.close();
+                MemoryArm old = arm;
                 arm = open.get();
+                arm.replaces(old);
+                old.close();
                 from = DistanceCount.soFar();
                 for (long id : live.ids()) {
                     arm.put(id, live.vector(id));

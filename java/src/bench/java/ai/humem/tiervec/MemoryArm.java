@@ -50,6 +50,9 @@ interface MemoryArm extends AutoCloseable {
     /** the search of a checkpoint, with or without a filter, which an arm may answer from what it built for the checkpoint */
     default Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return search(q, k, allow); }
 
+    /** called on the arm that takes the place of {@code previous} at a restart, so that what it counts per checkpoint goes on from there */
+    default void replaces(MemoryArm previous) {}
+
     /**
      * Whether a filtered search returns {@code k} ids whenever {@code k} allowed rows are live. On an arm that does not promise it, the
      * shorter answers are counted ({@code filterShortfall}) and do not fail the run.
@@ -582,6 +585,9 @@ interface MemoryArm extends AutoCloseable {
         private final IvfIndex.Params params;
         /** the trainings so far at each checkpoint, so that a result says between which checkpoints the lists were trained again */
         private final Map<String, Long> atCheckpoint = new LinkedHashMap<>();
+        /** the checkpoints and the trainings of the arms that this one replaced at restarts, so that both numbers go on across them */
+        private int checkpointsBefore;
+        private long trainingsBefore;
 
         Ivf(int dim, IvfIndex.Params params) {
             this.index = new IvfIndex(dim, Metric.COSINE, params);
@@ -596,7 +602,16 @@ interface MemoryArm extends AutoCloseable {
             index.retrainIfNeeded();
         }
 
-        @Override public void beforeCheckpoint() { atCheckpoint.put("trainingsAtCheckpoint" + atCheckpoint.size(), (long) index.rebuildCount()); }
+        @Override public void beforeCheckpoint() {
+            atCheckpoint.put("trainingsAtCheckpoint" + (checkpointsBefore + atCheckpoint.size()), trainingsBefore + index.rebuildCount());
+        }
+
+        @Override public void replaces(MemoryArm previous) {
+            if (previous instanceof Ivf p) {
+                checkpointsBefore = p.checkpointsBefore + p.atCheckpoint.size();
+                trainingsBefore = p.trainingsBefore + p.index.rebuildCount();
+            }
+        }
         @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
         @Override public Map<String, Long> counters() {
             Map<String, Long> own = new LinkedHashMap<>();

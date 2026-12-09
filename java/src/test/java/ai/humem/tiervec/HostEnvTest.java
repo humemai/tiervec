@@ -266,6 +266,43 @@ class HostEnvTest {
         assertTrue(t.stats().seals() > 0, "the timer ran the work");
     }
 
+    /** issue #486 review: the one cut retry belongs to its own callback: an age callback or an older retry does not free it for a second one */
+    @Test
+    void onlyTheCutRetryThatOwnsTheFlagFreesIt() {
+        float[][] data = vectors(150, DIM, 25);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(new TieredIndex.Config(20, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1), host);
+        fill(t, data, 0, 150); // a seal is due; timers[0] is the age callback
+        assertEquals(1, host.timers.size());
+        Runnable age = host.timers.get(0);
+        cutWait(t, exec);
+        assertEquals(2, host.timers.size(), "the first cut arms a retry");
+        Runnable cut1 = host.timers.get(1);
+        fire(age, exec); // an age callback runs while the retry is pending
+        cutWait(t, exec);
+        assertEquals(2, host.timers.size(), "the age callback did not free the flag");
+        fire(cut1, exec); // the retry that owns the flag
+        cutWait(t, exec);
+        assertEquals(3, host.timers.size(), "the owner freed it, the next cut arms a new retry");
+        fire(cut1, exec); // the older retry again: not the owner of the new token
+        cutWait(t, exec);
+        assertEquals(3, host.timers.size(), "an older retry did not free the newer token");
+        assertEquals(0, t.stats().seals());
+    }
+
+    /** a wait that cuts the inline task at its deadline */
+    private static void cutWait(TieredIndex t, Switch exec) {
+        exec.inline = true;
+        assertFalse(t.awaitIdle(20));
+    }
+
+    /** a timer callback of a host whose executor refuses the task */
+    private static void fire(Runnable timer, Switch exec) {
+        exec.inline = false;
+        timer.run();
+    }
+
     /** issue #486 review: an interrupted caller still makes the room on a same-thread host, and keeps its interrupt flag */
     @Test
     void anInterruptedAwaitCapacityStillRunsTheSealOnASameThreadHost() {

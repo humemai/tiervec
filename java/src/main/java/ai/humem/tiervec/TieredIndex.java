@@ -770,7 +770,8 @@ public final class TieredIndex implements VecIndex {
     /** hosted only: a maintenance task is with the executor or running */
     private final AtomicBoolean queued = new AtomicBoolean();
     /** a timer task for work that a cut task left is armed (at most one): see {@link #maintenanceTask} */
-    private final AtomicBoolean cutTimer = new AtomicBoolean();
+    private final AtomicLong cutTimer = new AtomicLong(); // the number of that timer task, 0 when none: only the task with this number frees it
+    private final AtomicLong cutSeq = new AtomicLong();
     private static final long CUT_RETRY_NS = 1_000_000L;
     private volatile boolean rejected; // hosted only: the executor refused the last task
     /** per {@link HostEnv.BuildKind}: the System.nanoTime() before which a refused or failed background build is not tried again, or {@link #NOW} */
@@ -1083,15 +1084,22 @@ public final class TieredIndex implements VecIndex {
     private static final class MaintainTask implements Runnable {
         private final WeakReference<TieredIndex> tier;
 
+        private final long cutToken; // not 0: the cut retry that owns TieredIndex.cutTimer
+
         MaintainTask(TieredIndex t) {
+            this(t, 0L);
+        }
+
+        MaintainTask(TieredIndex t, long cutToken) {
             tier = new WeakReference<>(t);
+            this.cutToken = cutToken;
         }
 
         @Override
         public void run() {
             TieredIndex t = tier.get();
             if (t == null) return;
-            t.cutTimer.set(false);
+            if (cutToken != 0L) t.cutTimer.compareAndSet(cutToken, 0L); // an older callback or another kind of timer task leaves a newer token alone
             t.maintain();
         }
     }
@@ -1151,6 +1159,15 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
+    /** arms the one timer task for work that a cut task left: false when one is armed already or the host has no timer */
+    private boolean armCutTimer() {
+        long token = cutSeq.incrementAndGet();
+        if (!cutTimer.compareAndSet(0L, token)) return false;
+        if (env.schedule(new MaintainTask(this, token), CUT_RETRY_NS)) return true;
+        cutTimer.compareAndSet(token, 0L);
+        return false;
+    }
+
     private void maintenanceTask() {
         boolean cut = false;
         try {
@@ -1188,11 +1205,9 @@ public final class TieredIndex implements VecIndex {
         }
         if (closed || !due()) return;
         if (!cut) submit(); // what became due after the last look, while the task still held its place
-        else if (cutTimer.compareAndSet(false, true) && !env.schedule(new MaintainTask(this), CUT_RETRY_NS)) {
-            // A task that a waiting thread cut at its deadline gives the work (also a request that a write coalesced while the task held its
-            // place) to the host's timer, which runs it on its own thread. A host without a timer returns false: the next write or maintain() takes it up.
-            cutTimer.set(false);
-        }
+        else armCutTimer();
+        // A task that a waiting thread cut at its deadline gives the work (also a request that a write coalesced while the task held its
+        // place) to the host's timer, which runs it on its own thread. A host without a timer returns false: the next write or maintain() takes it up.
     }
 
     /** under the work lock: one background seal, change of layout, or merge, when one is due and not waiting for a retry; true when it ran */

@@ -34,8 +34,8 @@ use crate::tail::TailWriter;
 use crate::view::{SealedPart, View, stored_form};
 use crate::writer::{built_image, segment_of};
 use layout::Layout;
-use maintain::Maint;
 pub use maintain::{Health, Work};
+use maintain::{Maint, Turn};
 use merge::MergeOutcome;
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
@@ -895,23 +895,19 @@ impl TieredIndex {
     /// of more rows than one segment may hold becomes several segments, published together. When the build fails the frozen tail stays and
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
-        let turn = lock(&self.work);
+        let turn = self.lock_work();
         self.seal_locked(turn)
     }
 
     /// the seal, with the work lock held by the caller
-    pub(super) fn seal_locked(&self, turn: MutexGuard<'_, ()>) -> Result<bool, Error> {
+    pub(super) fn seal_locked(&self, turn: Turn<'_>) -> Result<bool, Error> {
         Ok(self.seal_gated(turn, false)? == Sealed::Ran)
     }
 
     /// `seal_locked`; with `automatic` (a maintenance step) the seal is admitted only under the write lock, where the tail is the one that
     /// the step looks at: a seal that is no longer due, or that an inline caller's wait has passed, starts nothing. An explicit seal and the
     /// retry of a frozen tail are always admitted.
-    pub(super) fn seal_gated(
-        &self,
-        _turn: MutexGuard<'_, ()>,
-        automatic: bool,
-    ) -> Result<Sealed, Error> {
+    pub(super) fn seal_gated(&self, _turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
         let started = std::time::Instant::now();
         let (rows, cfg, how, _permit) = match self.freeze_gated(automatic)? {
             Frozen::Ready(Some(p)) => p,

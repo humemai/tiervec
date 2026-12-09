@@ -140,16 +140,12 @@ impl TieredIndex {
     }
 
     pub(super) fn merge(&self, force: bool) -> Result<MergeOutcome, Error> {
-        let turn = lock(&self.work);
+        let turn = self.lock_work();
         self.merge_locked(force, turn)
     }
 
     /// `merge` with the work lock held by the caller
-    pub(super) fn merge_locked(
-        &self,
-        force: bool,
-        _turn: MutexGuard<'_, ()>,
-    ) -> Result<MergeOutcome, Error> {
+    pub(super) fn merge_locked(&self, force: bool, _turn: Turn<'_>) -> Result<MergeOutcome, Error> {
         let started = std::time::Instant::now();
         let _busy = self.busy(2);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)

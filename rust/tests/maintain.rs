@@ -167,8 +167,18 @@ fn the_worker_seals_a_full_tail_and_health_follows_it() {
 #[test]
 fn a_tier_without_maintenance_does_not_wait_for_capacity() {
     let t = TieredIndex::create_with(DIM, Metric::L2, config(), SumOrder::Scalar).unwrap();
-    fill(&t, 0, 40);
+    fill(&t, 0, 160); // the hard limit: 4 * 40 rows
     assert!(t.seal_due());
+    let started = Instant::now();
+    assert!(
+        !t.await_capacity(Duration::from_secs(10)),
+        "nothing makes room"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "it does not wait for a maintenance that is not there: {:?}",
+        started.elapsed()
+    );
     assert!(!t.await_idle(Duration::from_millis(50)), "nothing seals it");
     t.seal_now().unwrap();
     assert!(t.await_idle(Duration::from_millis(50)));

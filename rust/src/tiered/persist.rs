@@ -153,7 +153,7 @@ impl TieredIndex {
         hook: &dyn Fn(Step) -> io::Result<()>,
     ) -> Result<(), Error> {
         let dir = dir.as_ref();
-        let _turn = lock(&self.work);
+        let _turn = self.lock_work();
         let mut w = lock(&self.write);
         self.check_open()?;
         if !manifest::has_manifest(dir) {

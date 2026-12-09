@@ -151,13 +151,13 @@ impl TieredIndex {
     /// mapped; one that comes back to the heap is read from its file. The rows that are hidden go with it, and a search that runs keeps the old
     /// one. True when a segment was changed.
     pub fn relayout_now(&self) -> Result<bool, Error> {
-        let turn = lock(&self.work);
+        let turn = self.lock_work();
         Ok(self.relayout_locked(turn)?.unwrap_or(false))
     }
 
     /// `relayout_now` with the work lock held by the caller
     /// `None`: the wait of an inline caller was over once the write lock was held, and nothing started.
-    pub(super) fn relayout_locked(&self, _turn: MutexGuard<'_, ()>) -> Result<Option<bool>, Error> {
+    pub(super) fn relayout_locked(&self, _turn: Turn<'_>) -> Result<Option<bool>, Error> {
         let (part, compact, spill, cfg, _permit) = {
             let w = lock(&self.write);
             self.check_open()?;

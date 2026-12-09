@@ -183,7 +183,8 @@ def main(root):
     name = lambda a: f"{a[0]} overlap {a[1][1]}"
     passed = [a for a in arms if all(all(j["bars"].values()) for j in verdicts[a])]
     rabitq = [a for a in arms if all(j["bars"][1] and j["bars"][2] and j["bars"][3] and j["w"] <= CHEAPER and j["b"] > DEARER for j in verdicts[a])]
-    lire = [a for a in arms if all(j["bars"][1] and j["bars"][2] and (not j["bars"][3] or j["w"] > CHEAPER) for j in verdicts[a])]
+    lire = [a for a in arms if all(j["bars"][1] and j["bars"][2] for j in verdicts[a])
+            and any(not j["bars"][3] or j["w"] > CHEAPER for j in verdicts[a])]
     print("VERDICT passed (a code passes if either overlap does): " + (", ".join(name(a) for a in passed) or "none"))
     print("VERDICT second batch, 1-bit codes admitted by: " + (", ".join(name(a) for a in rabitq) or "none"))
     print("VERDICT second batch, split and merge admitted by: " + (", ".join(name(a) for a in lire) or "none"))

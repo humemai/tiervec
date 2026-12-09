@@ -78,6 +78,8 @@ const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
 const NO_KIND: u32 = u32::MAX;
+/// the owner of a `last_error` that the executor's refusal wrote (cleared when a later submission is accepted)
+const EXECUTOR_KIND: u32 = 3;
 
 #[derive(Default, Clone, Copy)]
 struct Backoff {
@@ -290,7 +292,9 @@ impl TieredIndex {
     fn executor_refused(&self) {
         let mut last = lock(&self.maint.last_error);
         *last = Some("the executor of the host refused a task".into());
-        self.maint.error_kind.store(NO_KIND, Ordering::Release);
+        self.maint
+            .error_kind
+            .store(EXECUTOR_KIND, Ordering::Release);
     }
 
     fn note_success(&self, kind: usize) {
@@ -428,11 +432,19 @@ impl TieredIndex {
         if generation > *last {
             *last = generation;
             self.maint.rejected.store(rejected, Ordering::Release);
+            if !rejected {
+                // the executor works again: its refusal is not the last error any more (a build error stays)
+                let mut text = lock(&self.maint.last_error);
+                if self.maint.error_kind.load(Ordering::Acquire) == EXECUTOR_KIND {
+                    *text = None;
+                    self.maint.error_kind.store(NO_KIND, Ordering::Release);
+                }
+            }
         }
     }
 
     fn submit(&self) {
-        let Some(me) = self.maint.me.get().and_then(Weak::upgrade) else {
+        let Some(me) = self.maint.me.get().cloned() else {
             return; // a tier that is not shared cannot hand itself to a task
         };
         if self
@@ -443,16 +455,27 @@ impl TieredIndex {
         {
             return; // the task that is queued or running looks again when it ends
         }
-        let task = Box::new(move || me.maintenance_task());
+        // the task holds the tier weakly, as the timer callback does: a host that keeps accepted tasks does not keep the tier (and the lock of
+        // its directory) alive after its caller dropped it
+        let task = Box::new(move || {
+            if let Some(tier) = me.upgrade() {
+                tier.maintenance_task();
+            }
+        });
+        let mut slot = Slot(Some(&self.maint.queued)); // a host that panics in `try_spawn` does not leave the place taken
         let generation = self.maint.submit_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        match self.env.try_spawn(task) {
+        let spawned = self.env.try_spawn(task);
+        if spawned.is_ok() {
+            slot.0 = None; // the task has the place now (and frees it itself)
+        }
+        match spawned {
             Ok(()) => self.record_outcome(generation, false),
             Err(_refused) => {
                 // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores its outcome last
                 self.record_outcome(generation, true);
                 self.executor_refused();
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
-                self.maint.queued.store(false, Ordering::Release);
+                slot.release(); // here, not by the guard later: by then a newer submission may hold the place
             }
         }
     }
@@ -465,6 +488,8 @@ impl TieredIndex {
     }
 
     fn maintenance_task(&self) {
+        // the place of this task: freed when the task ends, also by an unwind (a host that panics in a permit and a caller that catches it)
+        let mut slot = Slot(Some(&self.maint.queued));
         let mut cut = false;
         while !self.closed.load(Ordering::Acquire) {
             if self.inline_stop() {
@@ -476,7 +501,7 @@ impl TieredIndex {
                 Ok(None) | Err(_) => break,
             }
         }
-        self.maint.queued.store(false, Ordering::Release);
+        slot.release(); // before the look for more work: a task that is submitted now has its own place
         if !cut && !self.closed.load(Ordering::Acquire) && self.due() {
             self.submit(); // what became due after the last look, while the task still held its place
         }
@@ -691,6 +716,23 @@ impl TieredIndex {
     pub(super) fn busy(&self, kind: u32) -> Busy<'_> {
         self.maint.activity.store(kind, Ordering::Release);
         Busy(&self.maint.activity)
+    }
+}
+
+/// the place of the maintenance task (`queued`): freed once, by `release` or by the drop of the guard
+struct Slot<'a>(Option<&'a AtomicBool>);
+
+impl Slot<'_> {
+    fn release(&mut self) {
+        if let Some(queued) = self.0.take() {
+            queued.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -1088,7 +1130,7 @@ mod tests {
             let kind = t.maint.error_kind.load(Ordering::Acquire);
             assert_eq!(
                 text.contains("executor"),
-                kind == NO_KIND,
+                kind == EXECUTOR_KIND,
                 "{text:?} with kind {kind}: a later success of the seal could not clear it"
             );
         }
@@ -1346,5 +1388,71 @@ mod tests {
             Health::Failed,
             "the refusal of the later submission stays: the older call that returned late did not clear it"
         );
+    }
+
+    #[test]
+    fn a_host_that_panics_in_a_permit_does_not_keep_the_place_of_the_task() {
+        struct Panics(crate::sync::AtomicBool);
+        impl crate::HostEnv for Panics {
+            fn spawn(&self, task: crate::Task) {
+                task();
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                if self.0.load(Ordering::Acquire) {
+                    panic!("the host failed in a permit");
+                }
+                Some(crate::Permit::granted())
+            }
+        }
+        let env = Arc::new(Panics(true.into()));
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for id in 0..4 {
+                t.add(id, &[id as f32, 1.0]).unwrap(); // the fourth row makes a seal due, run inline
+            }
+        }));
+        assert!(caught.is_err(), "the panic of the host came through");
+        assert!(
+            !t.maint.queued.load(Ordering::Acquire),
+            "the place of the task is free again"
+        );
+        env.0.store(false, Ordering::Release);
+        t.maintain();
+        assert_eq!(t.segment_count(), 1, "a later submission works");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "files: Miri's isolation refuses the file system; the age seal is not a memory-safety test"
+    )]
+    fn a_host_that_keeps_its_tasks_does_not_keep_the_tier_or_its_directory() {
+        let dir = std::env::temp_dir().join(format!("tiervec-weak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = TieredIndex::create_with(2, Metric::L2, quick(), SumOrder::Scalar).unwrap();
+        t.add(0, &[0.0, 1.0]).unwrap();
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        drop(t);
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        let env = Switch::new();
+        let t = TieredIndex::open_in_with(&dir, cfg.clone(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for id in 1..5 {
+            t.add(id, &[id as f32, 1.0]).unwrap(); // a seal is due: a task is submitted and kept by the host
+        }
+        assert_eq!(env.queued.lock().unwrap().len(), 1);
+        drop(t);
+        let again = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar);
+        assert!(again.is_ok(), "the directory is free: {:?}", again.err());
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,6 +117,10 @@ fn a_refusing_executor_is_failed_until_it_accepts_again() {
     host.refuse_tasks.store(false, Ordering::SeqCst);
     fill(&t, 100, 1);
     assert_eq!(t.health(), Health::Ok);
+    assert!(
+        t.last_error().is_none(),
+        "the refusal is not the last error once the executor works"
+    );
     assert!(t.segment_count() >= 1);
 }
 

@@ -113,7 +113,7 @@ Tracked, not scheduled.
 - [#19](https://github.com/humemai/tiervec/issues/19): Later: work that waits until the host contract holds (milestone: after 0.2.0)
 - [#67](https://github.com/humemai/tiervec/issues/67): Evidence page: how the tiervec measurements are published (milestone: paper)
 - [#69](https://github.com/humemai/tiervec/issues/69): JOSS submission: a short software paper, not before 2027-05-08 (milestone: JOSS submission (not before 2027-05-08))
-- [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract (milestone: after 0.2.0)
+- [#71](https://github.com/humemai/tiervec/issues/71): Rust implementation: pilot, scope and a shared file format as the contract (milestone: integration and upkeep). Full parity with the Java build, writes included; it does not wait for a host or for the 0.2.0 gates (decided 2026-12-08)
 - [#72](https://github.com/humemai/tiervec/issues/72): Quantization: screen SQ8 on the graph tier at 100k and 1M, JVM and native image (milestone: after 0.2.0)
 - [#73](https://github.com/humemai/tiervec/issues/73): Binary quantization: recall at 1M and the re-rank policy (milestone: after 0.2.0)
 - [#74](https://github.com/humemai/tiervec/issues/74): Product quantization: scope and a decision (milestone: after 0.2.0)

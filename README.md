@@ -133,6 +133,7 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 **The research**
 
 - [docs/RELATED-WORK.md](docs/RELATED-WORK.md): each design choice compared with published research and current systems, with where tiervec is behind or unproven.
+- [docs/VEC1-INTERNALS.md](docs/VEC1-INTERNALS.md): how SQLite's `vec1` extension stores, indexes, searches, and commits vectors, read from its source, and what a tiervec index inside a SQLite file must match or can do better.
 - [docs/RESEARCH-2026-11-30.md](docs/RESEARCH-2026-11-30.md): what research and shipping software add for an index whose rows change all the time, with a ranked list of experiments.
 - [docs/CREDIBILITY-2026-11-30.md](docs/CREDIBILITY-2026-11-30.md): how far the sources of that research can be trusted, and which conclusions rest on a weak one.
 - [docs/TIER-POLICY.md](docs/TIER-POLICY.md): which algorithm and which vector codes each tier uses and why, the candidates for each, a proposed configuration per tier, and the studies that would decide its defaults. A proposal; it changes no default.

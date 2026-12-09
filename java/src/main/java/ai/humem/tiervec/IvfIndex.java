@@ -90,7 +90,7 @@ public final class IvfIndex implements VecIndex {
         public int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
         /** needsRetrain: mean squared distance to the assigned centroid of the vectors added since the build, relative to the build value */
         public double driftRatio = 1.5;
-        /** needsRetrain: largest list over the mean list size */
+        /** needsRetrain: largest list over the mean list size (and worse than right after the build by driftRatio) */
         public double skewRatio = 8.0;
         /** needsRetrain: live count over the live count at the last build */
         public double growthRatio = 4.0;
@@ -319,6 +319,8 @@ public final class IvfIndex implements VecIndex {
         final boolean codes;
         final double meanDist0;
         final int builtN;
+        /** largest list over the mean list size right after the build: what k-means gives on this data, the reference for the skew trigger */
+        volatile double skew0 = 1.0;
         final DoubleAdder distSum = new DoubleAdder();
         final LongAdder distCnt = new LongAdder();
 
@@ -901,7 +903,7 @@ public final class IvfIndex implements VecIndex {
         return live + dead == 0 ? 0.0 : (double) dead / (live + dead);
     }
 
-    /** the drift trigger: untrained and past trainAt; or grown by growthRatio since the build; or drift above driftRatio; or one list above skewRatio times the mean */
+    /** the drift trigger: untrained and past trainAt; or grown by growthRatio since the build; or drift above driftRatio; or one list above skewRatio times the mean and driftRatio times worse than right after the build */
     public boolean needsRetrain() {
         Model m = model;
         long n = size.sum();
@@ -911,7 +913,9 @@ public final class IvfIndex implements VecIndex {
         if (n >= 4L * m.nlist) {
             int max = 0;
             for (Lst l : m.lists) max = Math.max(max, l.liveN);
-            if (max >= 64 && max > p.skewRatio * ((double) n / m.nlist)) return true;
+            double mean = (double) n / m.nlist;
+            // skew counts only when the lists are worse than the build left them: k-means can leave a list above skewRatio on some data, and a rebuild would give the same skew again
+            if (max >= 64 && max > p.skewRatio * mean && max / mean > p.driftRatio * m.skew0) return true;
         }
         return false;
     }
@@ -1326,6 +1330,10 @@ public final class IvfIndex implements VecIndex {
                     lists[a.sec[i]].append(id, data, i * dim);
                 }
             }
+            int max = 0;
+            for (Lst l : lists) max = Math.max(max, l.liveN);
+            // an empty build (train on a sample) keeps the baseline 1.0
+            if (n > 0) m.skew0 = max / ((double) n / nl);
             return m;
         } finally {
             closePool(pool);

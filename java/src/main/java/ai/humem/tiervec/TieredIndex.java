@@ -768,7 +768,9 @@ public final class TieredIndex implements VecIndex {
     private final HostEnv env;
     private final boolean hosted; // the host runs the tasks and grants the builds; there is no worker thread
     /** hosted only: a maintenance task is with the executor or running */
-    private final AtomicBoolean queued = new AtomicBoolean();
+    /** the number of the submission whose task is queued or running, 0 when none: only that submission frees it */
+    private final AtomicLong queued = new AtomicLong();
+    private final AtomicLong queuedSeq = new AtomicLong();
     /** a timer task for work that a cut task left is armed (at most one): see {@link #maintenanceTask} */
     private final AtomicLong cutTimer = new AtomicLong(); // the number of that timer task, 0 when none: only the task with this number frees it
     private final AtomicLong cutSeq = new AtomicLong();
@@ -1123,12 +1125,14 @@ public final class TieredIndex implements VecIndex {
 
     private void submit() {
         if (work.isHeldByCurrentThread()) return; // inside a build of this thread (a same-thread executor): the work is looked at again later
-        if (!queued.compareAndSet(false, true)) return; // the task that is queued or running looks again when it ends
+        long claim = queuedSeq.incrementAndGet();
+        if (!queued.compareAndSet(0L, claim)) return; // the task that is queued or running looks again when it ends
         try {
-            env.executor().execute(this::maintenanceTask);
+            env.executor().execute(() -> maintenanceTask(claim));
             rejected = false;
         } catch (RuntimeException refused) {
-            queued.set(false);
+            queued.compareAndSet(claim, 0L); // an inline task has freed its claim already, and another submitter may hold a new one: that one stays
+
             rejected = true;
             lastError = refused;
             count(failures, C_FAILURES, 1);
@@ -1163,12 +1167,19 @@ public final class TieredIndex implements VecIndex {
     private boolean armCutTimer() {
         long token = cutSeq.incrementAndGet();
         if (!cutTimer.compareAndSet(0L, token)) return false;
-        if (env.schedule(new MaintainTask(this, token), CUT_RETRY_NS)) return true;
-        cutTimer.compareAndSet(token, 0L);
-        return false;
+        boolean accepted = false;
+        try {
+            accepted = env.schedule(new MaintainTask(this, token), CUT_RETRY_NS);
+        } catch (RuntimeException broken) { // a timer that throws is a failure of the host: recorded, and the token is free for the next cut
+            lastError = broken;
+            count(failures, C_FAILURES, 1);
+        } finally {
+            if (!accepted) cutTimer.compareAndSet(token, 0L);
+        }
+        return accepted;
     }
 
-    private void maintenanceTask() {
+    private void maintenanceTask(long claim) {
         boolean cut = false;
         try {
             while (!closed) {
@@ -1201,7 +1212,7 @@ public final class TieredIndex implements VecIndex {
                 count(failures, C_FAILURES, 1);
             }
         } finally {
-            queued.set(false);
+            queued.compareAndSet(claim, 0L);
         }
         if (closed || !due()) return;
         if (!cut) submit(); // what became due after the last look, while the task still held its place

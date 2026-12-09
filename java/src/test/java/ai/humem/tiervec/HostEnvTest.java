@@ -51,6 +51,7 @@ class HostEnvTest {
         final AtomicInteger held = new AtomicInteger();
         final List<Runnable> timers = new ArrayList<>();
         final List<Long> delays = new ArrayList<>();
+        volatile boolean throwOnSchedule;
 
         Host(Executor executor) {
             this.executor = executor;
@@ -77,6 +78,7 @@ class HostEnvTest {
 
         @Override
         public synchronized boolean schedule(Runnable task, long delayNanos) {
+            if (throwOnSchedule) throw new IllegalStateException("timer is down");
             timers.add(task);
             delays.add(delayNanos);
             return true;
@@ -289,6 +291,57 @@ class HostEnvTest {
         cutWait(t, exec);
         assertEquals(3, host.timers.size(), "an older retry did not free the newer token");
         assertEquals(0, t.stats().seals());
+    }
+
+    /** issue #486 review: a timer that throws does not keep the cut retry token, so the next cut arms a retry once the timer is back */
+    @Test
+    void aTimerThatThrowsFreesTheCutRetryToken() {
+        float[][] data = vectors(150, DIM, 26);
+        Switch exec = new Switch();
+        Host host = new Host(exec);
+        TieredIndex t = tier(cfg(20, 8, 1), host);
+        fill(t, data, 0, 150);
+        host.throwOnSchedule = true;
+        cutWait(t, exec);
+        assertEquals(0, host.timers.size());
+        host.throwOnSchedule = false;
+        cutWait(t, exec);
+        assertEquals(1, host.timers.size(), "the token of the failed arming was freed");
+    }
+
+    /** issue #486 review: an exception that reaches submit() after an inline task freed its claim does not free the claim of a successor */
+    @Test
+    void aLateExceptionFromTheExecutorLeavesTheClaimOfASuccessor() {
+        float[][] data = vectors(400, DIM, 27);
+        List<Runnable> parked = new ArrayList<>();
+        TieredIndex[] self = new TieredIndex[1];
+        boolean[] mode = new boolean[2]; // 0: throw after the inline run, 1: park every task
+        int[] depth = new int[1];
+        Executor exec = r -> {
+            if (mode[1] || depth[0] > 0) {
+                parked.add(r);
+                return;
+            }
+            if (!mode[0]) throw new RejectedExecutionException("held by the test");
+            depth[0]++;
+            try {
+                r.run(); // the seal runs, and the task frees its claim
+                mode[0] = false;
+                fill(self[0], data, 200, 260); // the first write past the limit submits a successor, which parks and holds the claim
+                assertEquals(1, parked.size());
+            } finally {
+                depth[0]--;
+            }
+            throw new RejectedExecutionException("late");
+        };
+        TieredIndex t = tier(cfg(20, 8, 1), new Host(exec));
+        self[0] = t;
+        fill(t, data, 0, 150); // a seal is due
+        mode[0] = true;
+        t.maintain();
+        mode[1] = true;
+        t.maintain(); // the claim of the successor stands: this call coalesces
+        assertEquals(1, parked.size(), "a late exception freed the claim of the successor");
     }
 
     /** a wait that cuts the inline task at its deadline */

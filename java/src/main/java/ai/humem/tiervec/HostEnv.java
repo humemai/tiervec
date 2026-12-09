@@ -82,6 +82,10 @@ public interface HostEnv {
     /**
      * Runs a task of the tier after a delay, for a retry or a seal by age. The task is short: it submits work to the executor.
      *
+     * <p>The task calls {@code maintain()}, which submits to {@link #executor()}. With an executor that runs tasks on the calling thread, the
+     * maintenance then runs on the thread of the timer, which can wait for a lock of the index (a checkpoint) and run a build. A host whose timer thread
+     * is shared with callbacks that must not wait pairs it with an executor that runs tasks on other threads.
+     *
      * @param task the task
      * @param delayNanos how long to wait, in nanoseconds
      * @return true when the task was scheduled; false (the default) when the host has no timer for it

@@ -290,8 +290,7 @@ impl TieredIndex {
     /// The seal threshold in force: `tail_limit`, or less when the budget of the host is small, about an eighth of it for the tail
     /// (`effectiveTailLimit`). A tier that runs on its own keeps `tail_limit`.
     pub fn effective_tail_limit(&self) -> usize {
-        let limit = lock(&self.write).cfg.tail_limit as usize;
-        self.tail_limit_of(limit)
+        self.tail_limit_of(self.fixed.tail_limit as usize)
     }
 
     /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it)

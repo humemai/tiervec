@@ -43,14 +43,14 @@ pub enum Work {
 thread_local! {
     /// While a thread waits with a deadline (`await_idle`, `await_capacity`), a task that the host runs on that thread (`HostEnv::spawn` may run
     /// it inline) starts no step after this moment, so that the wait is not stretched by the work it asked for.
-    static INLINE_UNTIL: LocalCell<Option<(Instant, bool)>> = const { LocalCell::new(None) };
+    static INLINE_UNTIL: LocalCell<Option<(Option<Instant>, bool)>> = const { LocalCell::new(None) };
 }
 
 /// sets `INLINE_UNTIL` for the thread until it is dropped; `for_room`: the wait is for room in the tail, so a task stops as soon as it is there
-struct InlineLimit(Option<(Instant, bool)>);
+struct InlineLimit(Option<(Option<Instant>, bool)>);
 
 impl InlineLimit {
-    fn set(until: Instant, for_room: bool) -> InlineLimit {
+    fn set(until: Option<Instant>, for_room: bool) -> InlineLimit {
         InlineLimit(INLINE_UNTIL.with(|c| c.replace(Some((until, for_room)))))
     }
 }
@@ -62,7 +62,10 @@ impl Drop for InlineLimit {
 }
 
 fn inline_limit_passed() -> bool {
-    INLINE_UNTIL.with(|c| c.get().is_some_and(|(until, _)| Instant::now() >= until))
+    INLINE_UNTIL.with(|c| {
+        c.get()
+            .is_some_and(|(until, _)| until.is_some_and(|until| Instant::now() >= until))
+    })
 }
 
 /// whether this thread waits for room in the tail (`await_capacity`)
@@ -94,6 +97,10 @@ pub(super) struct Maint {
     /// newest is the one that counts)
     #[cfg(not(any(loom, shuttle)))]
     worker_token: AtomicU64,
+    /// the number of the last submission that was handed to the executor, and the one whose outcome `rejected` shows (only a newer outcome
+    /// replaces an older one: a call that returns late does not undo what a later call found)
+    submit_gen: AtomicU64,
+    outcome_gen: SyncMutex<u64>,
     /// test hook: a worker that ends has reached the lock of the registration
     #[cfg(all(test, not(any(loom, shuttle))))]
     pub(super) at_registration_lock: AtomicBool,
@@ -142,6 +149,8 @@ impl Maint {
             worker_alive: AtomicBool::new(false),
             #[cfg(not(any(loom, shuttle)))]
             worker_token: AtomicU64::new(0),
+            submit_gen: AtomicU64::new(0),
+            outcome_gen: SyncMutex::new(0),
             #[cfg(all(test, not(any(loom, shuttle))))]
             at_registration_lock: AtomicBool::new(false),
             waker: SyncMutex::new(None),
@@ -412,6 +421,16 @@ impl TieredIndex {
         self.ask_timer(left.saturating_add(Duration::from_millis(1))); // a tail that is old already is due now
     }
 
+    /// the outcome of submission `generation` (`rejected`: the executor refused it), unless a later submission has recorded its own already: an
+    /// inline task frees `queued` before `try_spawn` returns, so a later submission can be refused before an earlier call reports that it worked
+    fn record_outcome(&self, generation: u64, rejected: bool) {
+        let mut last = lock(&self.maint.outcome_gen);
+        if generation > *last {
+            *last = generation;
+            self.maint.rejected.store(rejected, Ordering::Release);
+        }
+    }
+
     fn submit(&self) {
         let Some(me) = self.maint.me.get().and_then(Weak::upgrade) else {
             return; // a tier that is not shared cannot hand itself to a task
@@ -425,11 +444,12 @@ impl TieredIndex {
             return; // the task that is queued or running looks again when it ends
         }
         let task = Box::new(move || me.maintenance_task());
+        let generation = self.maint.submit_gen.fetch_add(1, Ordering::AcqRel) + 1;
         match self.env.try_spawn(task) {
-            Ok(()) => self.maint.rejected.store(false, Ordering::Release),
+            Ok(()) => self.record_outcome(generation, false),
             Err(_refused) => {
-                // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores `rejected = false` last
-                self.maint.rejected.store(true, Ordering::Release);
+                // the refusal is recorded before `queued` is let go: a submission that passes the CAS after that stores its outcome last
+                self.record_outcome(generation, true);
                 self.executor_refused();
                 self.maint.counters.failures.fetch_add(1, Ordering::AcqRel);
                 self.maint.queued.store(false, Ordering::Release);
@@ -437,20 +457,23 @@ impl TieredIndex {
         }
     }
 
+    /// a task that the host runs on a thread that waits (`await_idle`, `await_capacity`) starts no step when the wait is over: its deadline has
+    /// passed, or it waited for room and the tail has it
+    fn inline_stop(&self) -> bool {
+        inline_limit_passed()
+            || (inline_waits_for_room() && self.view.load().tail.rows() < self.hard_tail())
+    }
+
     fn maintenance_task(&self) {
         let mut cut = false;
         while !self.closed.load(Ordering::Acquire) {
-            if inline_limit_passed() {
-                cut = true; // run inline by a thread that waits with a deadline: the next write or the host's timer takes it up
+            if self.inline_stop() {
+                cut = true; // run inline by a thread that waits: past its deadline, or it has its room: the rest is for the next write or the timer
                 break;
             }
             match self.maintain_step() {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
-            }
-            if inline_waits_for_room() && self.view.load().tail.rows() < self.hard_tail() {
-                cut = true; // the writer that waits has its room: the rest of the work is not its to do
-                break;
             }
         }
         self.maint.queued.store(false, Ordering::Release);
@@ -472,6 +495,9 @@ impl TieredIndex {
         for kind in [SEAL, RELAYOUT, MERGE] {
             if !self.ready(kind) {
                 continue;
+            }
+            if self.inline_stop() {
+                break; // on a wait that is over: not even a kind after a refusal (a refused seal has freed the tail already)
             }
             let out = match kind {
                 SEAL if self.seal_due() => {
@@ -543,8 +569,8 @@ impl TieredIndex {
     /// tier that is closed, or a standalone tier whose worker has ended, is not idle. The wait runs no maintenance on its own thread, even for a
     /// host that runs its tasks inline: the work comes from the writes, the host's timer or the worker, and the deadline stands.
     pub fn await_idle(&self, timeout: Duration) -> bool {
-        let end = Instant::now() + timeout;
-        while Instant::now() < end {
+        let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
+        while end.is_none_or(|end| Instant::now() < end) {
             if self.closed.load(Ordering::Acquire) {
                 return false;
             }
@@ -556,7 +582,7 @@ impl TieredIndex {
                     && !self.merge_is_due()
                 {
                     // the checks above can wait for a writer that holds the write lock: the deadline stands after them
-                    return Instant::now() < end;
+                    return end.is_none_or(|end| Instant::now() < end);
                 }
             }
             let down = if self.hosted {
@@ -569,7 +595,7 @@ impl TieredIndex {
             }
             {
                 // a host may run the task on this thread: not past the deadline, and not at all here, so a wait is for the work of others
-                let _limit = InlineLimit::set(Instant::now(), false);
+                let _limit = InlineLimit::set(Some(Instant::now()), false);
                 self.maintain(); // a standalone tier ignores it
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -588,14 +614,14 @@ impl TieredIndex {
     /// not call this from the only thread of its executor. False when the tier is closed, has no maintenance, or the deadline passed. A host
     /// that runs its tasks inline makes the room on this thread: no step starts after the deadline, but one that started finishes.
     pub fn await_capacity(&self, timeout: Duration) -> bool {
-        let end = Instant::now() + timeout;
+        let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
         while self.view.load().tail.rows() >= self.hard_tail() {
             if self.closed.load(Ordering::Acquire)
                 || !self.has_maintenance()
-                || Instant::now() >= end
+                || end.is_some_and(|end| Instant::now() >= end)
             {
                 return false;
             }
@@ -633,7 +659,7 @@ impl TieredIndex {
 
     /// `after_write` for a call that must not wait for maintenance (`apply`): a task that the host runs on this thread starts no step
     pub(super) fn after_write_off_the_commit_path(&self) {
-        let _limit = InlineLimit::set(Instant::now(), false);
+        let _limit = InlineLimit::set(Some(Instant::now()), false);
         self.after_write(false);
     }
 
@@ -1228,5 +1254,97 @@ mod tests {
         });
         assert!(failed.is_err());
         assert!(!t.worker_alive(), "no worker is claimed");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
+    )]
+    fn a_wait_for_room_does_not_go_on_to_a_merge_after_a_refused_seal() {
+        let env = Switch::new();
+        let mut cfg = quick();
+        cfg.tail_limit = 4;
+        cfg.hard_tail_factor = 2;
+        cfg.max_segments = 1;
+        cfg.merge_rate_per_sec = 1; // the merge of two segments of 4 rows takes about 8 s
+        let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        for round in 0..2 {
+            for id in 0..4 {
+                t.add(round * 10 + id, &[id as f32, 1.0]).unwrap();
+            }
+            t.seal_now().unwrap();
+        }
+        for id in 100..108 {
+            t.add(id, &[id as f32, 1.0]).unwrap(); // the tail is at its hard limit of 8
+        }
+        env.queued.lock().unwrap().clear();
+        t.maint.queued.store(false, Ordering::Release);
+        env.refuse_seal.store(true, Ordering::Release);
+        env.inline.store(true, Ordering::Release);
+        let started = Instant::now();
+        assert!(t.await_capacity(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the refused seal freed the tail, and the wait did not run the merge: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(t.segment_count(), 2, "the merge did not run");
+    }
+
+    #[test]
+    fn a_deadline_that_is_too_far_away_is_no_deadline() {
+        let closed =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        closed.close();
+        assert!(!closed.await_idle(Duration::MAX));
+        assert!(!closed.await_capacity(Duration::MAX));
+        let ready =
+            TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
+        assert!(ready.await_idle(Duration::MAX));
+        assert!(ready.await_capacity(Duration::MAX));
+    }
+
+    #[test]
+    fn a_late_success_does_not_undo_a_later_refusal() {
+        /// runs the task of the first submission inline, and while that call has not returned a second submission is made and refused
+        struct Reentrant {
+            tier: std::sync::OnceLock<std::sync::Weak<TieredIndex>>,
+            calls: crate::sync::AtomicU32,
+        }
+        impl crate::HostEnv for Reentrant {
+            fn spawn(&self, _: crate::Task) {}
+            fn try_spawn(&self, task: crate::Task) -> Result<(), crate::Task> {
+                match self.calls.fetch_add(1, Ordering::AcqRel) {
+                    0 => {
+                        task(); // frees `queued`
+                        let t = self.tier.get().unwrap().upgrade().unwrap();
+                        t.submit(); // a later submission, refused, before this call returns
+                        Ok(())
+                    }
+                    _ => Err(task),
+                }
+            }
+            fn acquire_build(&self, _: crate::BuildKind, _: u64) -> Option<crate::Permit> {
+                Some(crate::Permit::granted())
+            }
+        }
+        let env = Arc::new(Reentrant {
+            tier: std::sync::OnceLock::new(),
+            calls: 0.into(),
+        });
+        let t = TieredIndex::create_in_with(2, Metric::L2, quick(), SumOrder::Scalar, env.clone())
+            .unwrap()
+            .shared();
+        env.tier.set(Arc::downgrade(&t)).unwrap();
+        t.submit();
+        assert_eq!(env.calls.load(Ordering::Acquire), 2);
+        assert_eq!(
+            t.health(),
+            Health::Failed,
+            "the refusal of the later submission stays: the older call that returned late did not clear it"
+        );
     }
 }

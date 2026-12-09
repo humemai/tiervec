@@ -4,7 +4,9 @@
 
 Every folder under the argument that holds a results.tsv, curve.tsv, and result.txt is one run of one shape; its data (generated or real) and
 seed come from the OPTIONS and POOL lines of result.txt. The variants are those of java/src/bench/ivf-screen.variants:
-hnsw-<code>-ef<n> and ivf-<code>-p<n>, with the code fp32 or sq8. A pair is the two sweeps of one code.
+hnsw-<code>-ef<n> and ivf-<code>-o<overlap>-p<n>, with the code fp32 or sq8. An arm is the IVF sweep of one code and one overlap, judged against
+the graph sweep of the same code. The distances that decide are those of the segment: the distances per search minus the exact scan of the tail
+(tailPerSearch), which the graph arm has and IVF has not. The totals are reported and not judged.
 """
 
 import csv
@@ -15,6 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 
 CODES = ("fp32", "sq8")
+OVERLAPS = ("o1", "o2")
 BUDGETS = (0.5, 1.0, 2.0)  # times the distances per search of the graph at its default beam, ef 100
 DEFAULT_EF = "ef100"
 RECALL_SLACK = 0.02  # bar 1
@@ -50,8 +53,8 @@ def load(root):
 
 
 def cost(row):
-    """distance computations per search: float32 and on codes"""
-    return float(row["distancesPerSearch"]) + float(row["quantizedPerSearch"])
+    """distance computations per search in the segment: float32 and on codes (distancesPerSearch holds both), without the scan of the tail"""
+    return float(row["distancesPerSearch"]) - float(row["tailPerSearch"])
 
 
 def at_budget(points, budget):
@@ -65,6 +68,15 @@ def at_budget(points, budget):
     return points[-1][1]
 
 
+def fall(recall):
+    """the largest fall from any checkpoint after the load to a later one; the same measure for every arm (bar 3)"""
+    worst, high = 0.0, recall[1]
+    for r in recall[1:]:
+        high = max(high, r)
+        worst = max(worst, high - r)
+    return worst
+
+
 def drop(recall, trainings):
     """the largest fall of recall inside a stretch with no training: from the first checkpoint of the stretch (the load is checkpoint 0) to its lowest"""
     worst, start = 0.0, 1
@@ -75,10 +87,10 @@ def drop(recall, trainings):
     return worst
 
 
-def judge(cell, code):
+def judge(cell, code, overlap):
     rows = cell["rows"]
     graph = {v: r for v, r in rows.items() if v.startswith(f"hnsw-{code}-")}
-    ivf = {v: r for v, r in rows.items() if v.startswith(f"ivf-{code}-")}
+    ivf = {v: r for v, r in rows.items() if v.startswith(f"ivf-{code}-{overlap}-")}
     anchor = graph[f"hnsw-{code}-{DEFAULT_EF}"]
     base = cost(anchor)
     g_points = [(cost(r), float(r["recallChurnMean"])) for r in graph.values()]
@@ -90,8 +102,8 @@ def judge(cell, code):
     near = min(ivf, key=lambda v: abs(math.log(cost(ivf[v])) - math.log(base)))
     gname = f"hnsw-{code}-{DEFAULT_EF}"
     lost = float(ivf[near]["lostShareMax"]) - float(anchor["lostShareMax"])
-    d_ivf = drop(cell["recall"][near], cell["trainings"].get(near))
-    d_graph = drop(cell["recall"][gname], None)
+    d_ivf, d_graph = fall(cell["recall"][near]), fall(cell["recall"][gname])
+    stretch = drop(cell["recall"][near], cell["trainings"].get(near))
     w = float(ivf[near]["distancesPerRowWritten"]) / float(anchor["distancesPerRowWritten"])
     b = float(ivf[near]["bytesHeldPerRow"]) / float(anchor["bytesHeldPerRow"])
     bars = {
@@ -100,7 +112,7 @@ def judge(cell, code):
         3: d_ivf - d_graph <= DRIFT_SLACK,
         4: (w <= CHEAPER and b <= DEARER) or (b <= CHEAPER and w <= DEARER),
     }
-    return {"near": near, "deltas": deltas, "lost": lost, "drift": (d_ivf, d_graph), "w": w, "b": b, "bars": bars,
+    return {"near": near, "deltas": deltas, "lost": lost, "drift": (d_ivf, d_graph), "stretch": stretch, "total": (float(ivf[near]["distancesPerSearch"]), float(anchor["distancesPerSearch"])), "w": w, "b": b, "bars": bars,
             "trainings": (cell["trainings"].get(near) or [0])[-1], "base": base}
 
 
@@ -112,30 +124,32 @@ def main(root):
     cells = load(root)
     if not cells:
         sys.exit(f"no run under {root}")
-    verdicts = {code: [] for code in CODES}
-    print("Recall at matched distance computations: the IVF sweep minus the graph sweep, both read at 0.5, 1, and 2 times the distances per search of the graph at ef 100.\n")
-    print("| Data | Seed | Shape | Code | Graph, distances per search | IVF point of bars 2 to 4 | Recall difference at 0.5 / 1 / 2 (bar 1) | Lost rows, IVF minus graph (bar 2) | Fall of recall inside a stretch, IVF / graph (bar 3) | Trainings | Write distances, IVF / graph | Bytes per row, IVF / graph | Bars held |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    arms = [(c, o) for c in CODES for o in OVERLAPS]
+    verdicts = {arm: [] for arm in arms}
+    print("Recall at matched distance computations of the segment: the IVF sweep minus the graph sweep, both read at 0.5, 1, and 2 times the segment distances per search of the graph at ef 100 (the scan of the tail left out). Drift is the largest fall of recall from any checkpoint after the load to a later one.\n")
+    print("| Data | Seed | Shape | Code | Overlap | Graph, segment distances per search | IVF point of bars 2 to 4 | Recall difference at 0.5 / 1 / 2 (bar 1) | Lost rows, IVF minus graph (bar 2) | Fall of recall over the run, IVF / graph (bar 3) | Fall inside a stretch with no training, IVF (reported) | Trainings | Write distances, IVF / graph | Bytes per row, IVF / graph | Total distances per search, IVF / graph (reported) | Bars held |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for key in sorted(cells):
-        for code in CODES:
-            j = judge(cells[key], code)
-            verdicts[code].append(j)
+        for arm in arms:
+            j = judge(cells[key], *arm)
+            verdicts[arm].append(j)
             held = ",".join(str(n) for n, ok in j["bars"].items() if ok) or "none"
-            print(f"| {key[0]} | {key[1]} | {key[2]} | {code} | {j['base']:.0f} | {j['near']} | {' / '.join(fmt(x) for x in j['deltas'])} | {j['lost']:+.4f} | "
-                  f"{j['drift'][0]:.4f} / {j['drift'][1]:.4f} | {j['trainings']} | {j['w']:.3f} | {j['b']:.3f} | {held} |")
+            print(f"| {key[0]} | {key[1]} | {key[2]} | {arm[0]} | {arm[1][1]} | {j['base']:.0f} | {j['near']} | {' / '.join(fmt(x) for x in j['deltas'])} | {j['lost']:+.4f} | "
+                  f"{j['drift'][0]:.4f} / {j['drift'][1]:.4f} | {j['stretch']:.4f} | {j['trainings']} | {j['w']:.3f} | {j['b']:.3f} | {j['total'][0]:.0f} / {j['total'][1]:.0f} | {held} |")
     print()
-    for code in CODES:
-        js = verdicts[code]
-        print(f"{code}: {len(js)} cells; bars 1 to 4 held in " + ", ".join(f"{n}: {sum(j['bars'][n] for j in js)}" for n in (1, 2, 3, 4)))
+    for arm in arms:
+        js = verdicts[arm]
+        print(f"{arm[0]} overlap {arm[1][1]}: {len(js)} cells; bars 1 to 4 held in " + ", ".join(f"{n}: {sum(j['bars'][n] for j in js)}" for n in (1, 2, 3, 4)))
     print()
-    passed = [c for c in CODES if all(all(j["bars"].values()) for j in verdicts[c])]
-    rabitq = [c for c in CODES if all(j["bars"][1] and j["bars"][2] and j["bars"][3] and j["w"] <= CHEAPER and j["b"] > DEARER for j in verdicts[c])]
-    lire = [c for c in CODES if all(j["bars"][1] and j["bars"][2] and (not j["bars"][3] or j["w"] > CHEAPER) for j in verdicts[c])]
-    print("VERDICT passed: " + (", ".join(passed) or "none"))
-    print("VERDICT second batch, 1-bit codes admitted by: " + (", ".join(rabitq) or "none"))
-    print("VERDICT second batch, split and merge admitted by: " + (", ".join(lire) or "none"))
+    name = lambda a: f"{a[0]} overlap {a[1][1]}"
+    passed = [a for a in arms if all(all(j["bars"].values()) for j in verdicts[a])]
+    rabitq = [a for a in arms if all(j["bars"][1] and j["bars"][2] and j["bars"][3] and j["w"] <= CHEAPER and j["b"] > DEARER for j in verdicts[a])]
+    lire = [a for a in arms if all(j["bars"][1] and j["bars"][2] and (not j["bars"][3] or j["w"] > CHEAPER) for j in verdicts[a])]
+    print("VERDICT passed (a code passes if either overlap does): " + (", ".join(name(a) for a in passed) or "none"))
+    print("VERDICT second batch, 1-bit codes admitted by: " + (", ".join(name(a) for a in rabitq) or "none"))
+    print("VERDICT second batch, split and merge admitted by: " + (", ".join(name(a) for a in lire) or "none"))
     if not (passed or rabitq or lire):
-        print("VERDICT parked: no pair holds bars 1 and 2 on every cell")
+        print("VERDICT parked: no arm holds bars 1 and 2 on every cell")
 
 
 if __name__ == "__main__":

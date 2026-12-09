@@ -163,7 +163,7 @@ public final class AgentMemory {
         // the columns of issue #250 come after those of the runs before it, so that a column keeps its place
         run.table.add(String.join("\t", "shape", "variant", "arm", "settings", "atomicBatches", "violations", "writeNotSeen", "deletedReturned", "oldScore",
                 "partOfBatch", "tooFewHits", "recallFinal", "recallLowest", "recallChurnMean", "distancesPerSearch", "quantizedPerSearch", "distancesPerRowWritten",
-                "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow", FINDABILITY));
+                "rowsBuiltPerRowWritten", "rowsRebuiltPerRowWritten", "bytesHeldPerRow", "heapBytesPerRow", FINDABILITY, "tailPerSearch"));
         run.curve.add(String.join("\t", "shape", "variant", "checkpoint", "recall", "selfQueried", "lost", "lostShare", "shareBelow90", "recallWorst5pct",
                 "recallWorst1pct", "recallMinQuery"));
         run.findable.add(String.join("\t", "shape", "variant", FINDABILITY));
@@ -353,13 +353,14 @@ public final class AgentMemory {
         line("RESULT " + who + " violations=" + failing + counts + " added=" + r.added + " deleted=" + r.deleted + " batches=" + r.batches
                 + " searches=" + r.searches + " probes=" + r.probes + " recallFinal=" + recallFinal + " recallLowest=" + recallLowest
                 + " recallChurnMean=" + recallChurnMean + " rowsBuiltPerWrite=" + built + " rowsRebuiltPerWrite=" + rebuilt + " bytesHeldPerRow=" + held + " distancesPerSearch=" + perSearch
-                + " quantizedPerSearch=" + quantized + " distancesPerRowWritten=" + perWrite + " heapBytesPerRow=" + heap);
+                + " quantizedPerSearch=" + quantized + " distancesPerRowWritten=" + perWrite + " heapBytesPerRow=" + heap
+                + " tailPerSearch=" + per(r.searchTail, r.checkpointSearches));
         String[] fa = findability.split("\t");
         line("FINDABILITY " + who + " lostShareFinal=" + fa[0] + " lostShareMax=" + fa[1] + " shareBelow90Max=" + fa[2] + " recallWorst5pctLowest=" + fa[3]
                 + " recallWorst1pctLowest=" + fa[4] + " recallMinQuery=" + fa[5]);
         findable.add(shape + "\t" + v.name() + "\t" + findability);
         table.add(String.join("\t", shape, v.name(), v.arm(), v.describe(), String.valueOf(r.atomicBatches), String.valueOf(failing)) + cells + "\t"
-                + String.join("\t", recallFinal, recallLowest, recallChurnMean, perSearch, quantized, perWrite, built, rebuilt, held, heap) + "\t" + findability);
+                + String.join("\t", recallFinal, recallLowest, recallChurnMean, perSearch, quantized, perWrite, built, rebuilt, held, heap) + "\t" + findability + "\t" + per(r.searchTail, r.checkpointSearches));
         summary.add("| " + String.join(" | ", v.name() + (r.atomicBatches ? "" : " \\*") + (r.fullAnswers ? "" : " †"), String.valueOf(failing),
                 String.valueOf(r.violations.count(Violations.Kind.PART_OF_BATCH)), recallLowest, recallChurnMean, recallFinal, perSearch, built, perWrite,
                 held, heap) + " |");

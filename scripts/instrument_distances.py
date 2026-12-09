@@ -10,6 +10,9 @@ library calls a kernel method that the script does not know, so that a count can
 It also makes the neighbor selection of GraphIndex.java count what it examines and keeps, into ai.humem.tiervec.PruneCount (java/src/bench): one
 call before the fill of select(), and the caller named at each of its three call sites. A line that is not there exactly once fails the script.
 
+It also makes the exact scan of the tail of TieredIndex.java report the distances it computed into ai.humem.tiervec.DistanceCount.tail, so that
+the distances of the segments of a search are the total minus the tail (issue #404).
+
 usage: instrument_distances.py SRC OUT
     SRC is java/src/main/java. OUT is a new directory, or one that an earlier run of this script made, which is replaced.
 """
@@ -48,6 +51,16 @@ SELECTION = {
         "PruneCount.selected(s.taken, s.later, n, m, maxM, fill); if (fill) for (int i = 0; i < n && m < maxM; i++) if (!s.taken[i]) out[m++] = cn[i];"
     ),
 }
+# The exact scan of the tail of a tier, for ai.humem.tiervec.DistanceCount.tail (src/bench, issue #404): the distances it computes are the ones that
+# the kernels count too, and are also added to a count of their own, so that the distances of the segments are the difference. The line -> what replaces it.
+TAIL = {
+    "Hit[] h = vw.active.flat.searchAt(q, k, allow, poll, vw.activeSlots, vw.activeRows, vw.at);": (
+        "long tailBefore = DistanceCount.soFar(); Hit[] h = vw.active.flat.searchAt(q, k, allow, poll, vw.activeSlots, vw.activeRows, vw.at); DistanceCount.tail(DistanceCount.soFar() - tailBefore);"
+    ),
+    "Hit[] h = vw.frozen.flat.searchAt(q, k, allow, poll, vw.frozenSlots, vw.frozenRows, vw.at);": (
+        "long tailBefore = DistanceCount.soFar(); Hit[] h = vw.frozen.flat.searchAt(q, k, allow, poll, vw.frozenSlots, vw.frozenRows, vw.at); DistanceCount.tail(DistanceCount.soFar() - tailBefore);"
+    ),
+}
 # methods of Kern and Kernels that the rest of the library may call and that are not distances
 NOT_DISTANCES = {"sum", "lanes", "normalized"}
 # the files below the two counted ones: no other file of the library may call them
@@ -83,9 +96,9 @@ def instrument(path: Path, kernels: dict[str, str]) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def instrument_selection(path: Path) -> None:
+def instrument_selection(path: Path, replacements: dict[str, str]) -> None:
     lines = path.read_text(encoding="utf-8").split("\n")
-    for line, replacement in SELECTION.items():
+    for line, replacement in replacements.items():
         at = [i for i, text in enumerate(lines) if text.strip() == line]
         if len(at) != 1:
             sys.exit(f"{path.name}: expected the line {line!r} once, found it {len(at)} times")
@@ -117,7 +130,11 @@ def main(argv: list[str]) -> None:
     graph = sorted(out.rglob("GraphIndex.java"))
     if len(graph) != 1:
         sys.exit(f"expected one file GraphIndex.java in {source}, found {len(graph)}")
-    instrument_selection(graph[0])
+    instrument_selection(graph[0], SELECTION)
+    tier = sorted(out.rglob("TieredIndex.java"))
+    if len(tier) != 1:
+        sys.exit(f"expected one file TieredIndex.java in {source}, found {len(tier)}")
+    instrument_selection(tier[0], TAIL)
     print(f"instrumented {sum(len(k) for k in KERNELS.values())} kernels and the neighbor selection in {out}")
 
 

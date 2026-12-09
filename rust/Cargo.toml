@@ -1,13 +1,18 @@
 [package]
 name = "tiervec"
 version = "0.0.0"
-description = "Pilot: read and search the sealed segments that the Java library tiervec writes"
+description = "Tiered vector index: read, search and write the segment files that the Java library tiervec shares"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/humemai/tiervec"
-# The pilot is not published (issue #71).
-publish = false
+readme = "README.md"
+keywords = ["vector-search", "ann", "embeddings", "database", "mmap"]
+categories = ["database-implementations", "algorithms"]
+# Only the sources go to crates.io. The tests read ../conformance and ../results, which a package does not have; the members c, py and node
+# are not published (publish = false in each; the wheels and the npm packages carry py and node). Nothing is published before a release tag
+# (docs/RELEASING.md, "Rust crate").
+include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 
 # The workspace: this crate (the core), and the layers over it (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout"). A bare `cargo test` in
 # this directory builds the members of `default-members`; the Python extension needs a Python to link against and is built by maturin.

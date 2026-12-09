@@ -1,0 +1,95 @@
+# Release of the Rust crate (crates.io `tiervec`, the core crate in rust/). Issue #71, docs/RELEASING.md, "Rust crate".
+#
+# Pushing a tag that is the bare version (0.MINOR.PATCH, no "v") packages the crate and runs `cargo publish --dry-run`, and then waits for the
+# owner: the job `crates-io` runs in the GitHub environment of the same name, which has him as the required reviewer. Nothing is published before
+# he approves, and nothing here stores a token: crates.io trusted publishing (OIDC) gives the job a token that lives for 30 minutes, and only
+# that job has `id-token: write`. Only the core crate goes to crates.io: the members c, py and node have `publish = false` (the wheels and the npm
+# packages carry py and node).
+#
+# This is its own workflow and not a job of release-bindings.yml, because that one is about the bindings and a trusted publisher on crates.io
+# is keyed on the workflow FILENAME and the environment name: do not rename either without changing the publisher on crates.io. The tag is the
+# version of the whole repository, so the same tag also starts release-bindings.yml and deploy-docs.yml.
+#
+# A pull request that changes this workflow, the version check or rust/Cargo.toml runs the same check and the dry run and publishes nothing
+# (the publish job runs for a tag only).
+name: Release crate
+
+on:
+  push:
+    tags:
+      - "0.[0-9]+.[0-9]+"
+  pull_request:
+    paths:
+      - ".github/workflows/release-crate.yml"
+      - "scripts/check_release_version.py"
+      - "rust/Cargo.toml"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of the older one. A release is never cancelled half way.
+concurrency:
+  group: release-crate-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The five version fields are the tag, as in release-bindings.yml. Without a tag (a pull request) they must agree.
+  version:
+    name: Versions agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Check the versions
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: uv run --no-project python -I scripts/check_release_version.py $TAG
+
+  # Packages the crate and builds it from the package, as crates.io will. It uploads nothing.
+  package:
+    name: Package the crate
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dry run
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo publish --dry-run --locked -p tiervec
+          cargo package --list --locked -p tiervec
+
+  # The owner approves here (environment `crates-io`).
+  crates-io:
+    name: Publish to crates.io
+    if: ${{ github.ref_type == 'tag' }}
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo publish --locked -p tiervec

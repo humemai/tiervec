@@ -1332,7 +1332,8 @@ public final class IvfIndex implements VecIndex {
             }
             int max = 0;
             for (Lst l : lists) max = Math.max(max, l.liveN);
-            m.skew0 = max / ((double) n / nl);
+            // an empty build (train on a sample) keeps the baseline 1.0
+            if (n > 0) m.skew0 = max / ((double) n / nl);
             return m;
         } finally {
             closePool(pool);

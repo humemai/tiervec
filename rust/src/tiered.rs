@@ -1238,11 +1238,13 @@ mod tests {
     }
 
     /// issue #501: a close that arrives at a batch boundary stops an unpaced build (`rate = 0`) at that boundary, not at the swap at its end
+    #[cfg(not(any(loom, shuttle)))] // the hook counters it reads do not exist under loom and shuttle
     #[test]
     fn a_close_at_a_batch_boundary_stops_an_unpaced_seal_and_merge() {
         let mut c = cfg();
         c.max_segments = 1;
         c.small_limit = 0;
+        c.merge_rate_per_sec = 0; // unpaced: the default is 50,000 rows a second, which `batch_done` paces
         for merge in [false, true] {
             let t = TieredIndex::create_with(2, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
             let row = |id: i64| [id as f32, 1.0];

@@ -1,0 +1,8 @@
+AGE-SEAL step=load rows=150 segments=[100] tail=50
+AGE-SEAL step=pause segments=[150] tail=0
+AGE-SEAL step=row1 segments=[150, 1] tail=0
+AGE-SEAL step=row2 segments=[150, 2] tail=0
+AGE-SEAL step=row3 segments=[150, 3] tail=0
+AGE-SEAL step=row4 segments=[150, 4] tail=0
+AGE-SEAL step=row5 segments=[150, 5] tail=0
+AGE-SEAL result=DIFFERENT seals=7 merges=5 sealedVectors=155 expected=the 150 rows of the load, then 5 segments of 1 row

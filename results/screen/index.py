@@ -131,8 +131,7 @@ BELONGS = {
 # artifacts that carry input data between the jobs of a run, or are not a result of the screen: not kept here
 INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB",
               "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB",
-              "in-place-pool": "the DBpedia pool of the in-place delete screen S25 (screen.yml), 1.5 GB",
-              "size-screen-age-seal-check": "a fixed count of rows that screen.yml checks in every run, not a result of the screen; kept in the runs before S32"}
+              "in-place-pool": "the DBpedia pool of the in-place delete screen S25 (screen.yml), 1.5 GB"}
 
 # runs that uploaded no artifact, so there is no result file to keep. All of them ran on GitHub Actions; none was made locally.
 NO_FILES = {

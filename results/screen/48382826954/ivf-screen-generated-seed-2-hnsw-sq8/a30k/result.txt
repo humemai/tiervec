@@ -1,0 +1,169 @@
+AGENT-MEMORY format=1
+RUN started=2026-12-09T22:45:39.830800607Z commit=22a00ca148ecab8808a44d115e82bef274ce9867 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=a30k, variants=@target/ivf/part.variants, seed=2, dim=768, latent=768, clusters=8, mix=write, turnover=3, checkpoints=10, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/ivf/out/a30k}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+SHAPE name=a30k probeEvery=100 runbookSha256=31c54255ec094aafea2e51d00d795f9cb54de0e33b16f2819f653297aa028210 seed=2 dim=768 rows=30000 collections=1 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=100 maxBatch=50 latent=768
+DATA shape=a30k queries=1100 intrinsicDimension=120.5 dimensionNeighbours=100 contrast10=1.607
+VARIANT shape=a30k variant=hnsw-sq8-ef10 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=10,compactEfSearch=10
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=0 recall=0.2960
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=0 selfQueried=10000 lost=3586 lostShare=0.3586 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=1 recall=0.3830
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=1 selfQueried=10000 lost=2456 lostShare=0.2456 shareBelow90=0.9700 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=2 recall=0.4260
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=2 selfQueried=10000 lost=2140 lostShare=0.2140 shareBelow90=1.0000 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=3 recall=0.3790
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=3 selfQueried=10000 lost=2434 lostShare=0.2434 shareBelow90=0.9800 recallWorst5pct=0.0200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=4 recall=0.4080
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=4 selfQueried=10000 lost=1853 lostShare=0.1853 shareBelow90=0.9800 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=5 recall=0.4050
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=5 selfQueried=10000 lost=2258 lostShare=0.2258 shareBelow90=0.9900 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=6 recall=0.4380
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=6 selfQueried=10000 lost=2047 lostShare=0.2047 shareBelow90=0.9700 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=7 recall=0.4400
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=7 selfQueried=10000 lost=2152 lostShare=0.2152 shareBelow90=1.0000 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=8 recall=0.4070
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=8 selfQueried=10000 lost=2063 lostShare=0.2063 shareBelow90=0.9900 recallWorst5pct=0.0600 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=9 recall=0.3840
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=9 selfQueried=10000 lost=2216 lostShare=0.2216 shareBelow90=1.0000 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef10 n=10 recall=0.4260
+FINDABLE shape=a30k variant=hnsw-sq8-ef10 n=10 selfQueried=10000 lost=2027 lostShare=0.2027 shareBelow90=0.9800 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a30k variant=hnsw-sq8-ef10 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.4260 recallLowest=0.2960 recallChurnMean=0.4096 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=1486.4 quantizedPerSearch=429.2 distancesPerRowWritten=59022.8 heapBytesPerRow=4302 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef10 lostShareFinal=0.2027 lostShareMax=0.3586 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+PRUNE shape=a30k variant=hnsw-sq8-ef10 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef10 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+VARIANT shape=a30k variant=hnsw-sq8-ef20 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=20,compactEfSearch=20
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=0 recall=0.4240
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=0 selfQueried=10000 lost=2464 lostShare=0.2464 shareBelow90=0.9900 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=1 recall=0.5070
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=1 selfQueried=10000 lost=1515 lostShare=0.1515 shareBelow90=0.9600 recallWorst5pct=0.1600 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=2 recall=0.5760
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=2 selfQueried=10000 lost=1280 lostShare=0.1280 shareBelow90=0.9100 recallWorst5pct=0.1400 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=3 recall=0.5250
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=3 selfQueried=10000 lost=1527 lostShare=0.1527 shareBelow90=0.9500 recallWorst5pct=0.1400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=4 recall=0.5520
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=4 selfQueried=10000 lost=1055 lostShare=0.1055 shareBelow90=0.9400 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=5 recall=0.5650
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=5 selfQueried=10000 lost=1327 lostShare=0.1327 shareBelow90=0.9700 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=6 recall=0.5730
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=6 selfQueried=10000 lost=1159 lostShare=0.1159 shareBelow90=0.9100 recallWorst5pct=0.1600 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=7 recall=0.5750
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=7 selfQueried=10000 lost=1215 lostShare=0.1215 shareBelow90=0.9600 recallWorst5pct=0.1800 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=8 recall=0.5570
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=8 selfQueried=10000 lost=1233 lostShare=0.1233 shareBelow90=0.9900 recallWorst5pct=0.2200 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=9 recall=0.5340
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=9 selfQueried=10000 lost=1303 lostShare=0.1303 shareBelow90=0.9500 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef20 n=10 recall=0.5840
+FINDABLE shape=a30k variant=hnsw-sq8-ef20 n=10 selfQueried=10000 lost=1162 lostShare=0.1162 shareBelow90=0.9300 recallWorst5pct=0.2400 recallWorst1pct=0.2000 recallMinQuery=0.2000
+RESULT shape=a30k variant=hnsw-sq8-ef20 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.5840 recallLowest=0.4240 recallChurnMean=0.5548 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=1716.6 quantizedPerSearch=649.5 distancesPerRowWritten=59022.8 heapBytesPerRow=4268 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef20 lostShareFinal=0.1162 lostShareMax=0.2464 shareBelow90Max=0.9900 recallWorst5pctLowest=0.0400 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+PRUNE shape=a30k variant=hnsw-sq8-ef20 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef20 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+VARIANT shape=a30k variant=hnsw-sq8-ef50 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=50,compactEfSearch=50
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=0 recall=0.6550
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=0 selfQueried=10000 lost=1179 lostShare=0.1179 shareBelow90=0.8800 recallWorst5pct=0.3400 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=1 recall=0.7210
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=1 selfQueried=10000 lost=600 lostShare=0.0600 shareBelow90=0.7800 recallWorst5pct=0.4200 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=2 recall=0.7720
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=2 selfQueried=10000 lost=523 lostShare=0.0523 shareBelow90=0.6200 recallWorst5pct=0.3400 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=3 recall=0.7390
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=3 selfQueried=10000 lost=642 lostShare=0.0642 shareBelow90=0.7400 recallWorst5pct=0.4600 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=4 recall=0.7900
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=4 selfQueried=10000 lost=374 lostShare=0.0374 shareBelow90=0.6300 recallWorst5pct=0.4200 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=5 recall=0.7750
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=5 selfQueried=10000 lost=544 lostShare=0.0544 shareBelow90=0.6900 recallWorst5pct=0.4000 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=6 recall=0.7820
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=6 selfQueried=10000 lost=454 lostShare=0.0454 shareBelow90=0.6400 recallWorst5pct=0.5000 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=7 recall=0.7760
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=7 selfQueried=10000 lost=444 lostShare=0.0444 shareBelow90=0.6300 recallWorst5pct=0.4600 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=8 recall=0.7600
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=8 selfQueried=10000 lost=429 lostShare=0.0429 shareBelow90=0.7200 recallWorst5pct=0.4400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=9 recall=0.7590
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=9 selfQueried=10000 lost=467 lostShare=0.0467 shareBelow90=0.7100 recallWorst5pct=0.4400 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef50 n=10 recall=0.7760
+FINDABLE shape=a30k variant=hnsw-sq8-ef50 n=10 selfQueried=10000 lost=414 lostShare=0.0414 shareBelow90=0.6400 recallWorst5pct=0.4600 recallWorst1pct=0.4000 recallMinQuery=0.4000
+RESULT shape=a30k variant=hnsw-sq8-ef50 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.7760 recallLowest=0.6550 recallChurnMean=0.7650 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=2270.3 quantizedPerSearch=1173.1 distancesPerRowWritten=59022.8 heapBytesPerRow=4305 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef50 lostShareFinal=0.0414 lostShareMax=0.1179 shareBelow90Max=0.8800 recallWorst5pctLowest=0.3400 recallWorst1pctLowest=0.2000 recallMinQuery=0.2000
+PRUNE shape=a30k variant=hnsw-sq8-ef50 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef50 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+VARIANT shape=a30k variant=hnsw-sq8-ef100 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=100,compactEfSearch=100
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=0 recall=0.8100
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=0 selfQueried=10000 lost=561 lostShare=0.0561 shareBelow90=0.5700 recallWorst5pct=0.5800 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=1 recall=0.8790
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=1 selfQueried=10000 lost=229 lostShare=0.0229 shareBelow90=0.3400 recallWorst5pct=0.5800 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=2 recall=0.9050
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=2 selfQueried=10000 lost=204 lostShare=0.0204 shareBelow90=0.2600 recallWorst5pct=0.6400 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=3 recall=0.8800
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=3 selfQueried=10000 lost=252 lostShare=0.0252 shareBelow90=0.3200 recallWorst5pct=0.5400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=4 recall=0.9110
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=4 selfQueried=10000 lost=127 lostShare=0.0127 shareBelow90=0.2500 recallWorst5pct=0.6800 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=5 recall=0.8990
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=5 selfQueried=10000 lost=213 lostShare=0.0213 shareBelow90=0.2400 recallWorst5pct=0.6400 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=6 recall=0.9000
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=6 selfQueried=10000 lost=177 lostShare=0.0177 shareBelow90=0.2700 recallWorst5pct=0.6600 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=7 recall=0.9020
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=7 selfQueried=10000 lost=151 lostShare=0.0151 shareBelow90=0.2900 recallWorst5pct=0.7000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=8 recall=0.8960
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=8 selfQueried=10000 lost=153 lostShare=0.0153 shareBelow90=0.3100 recallWorst5pct=0.6600 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=9 recall=0.9040
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=9 selfQueried=10000 lost=184 lostShare=0.0184 shareBelow90=0.3000 recallWorst5pct=0.7000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef100 n=10 recall=0.9050
+FINDABLE shape=a30k variant=hnsw-sq8-ef100 n=10 selfQueried=10000 lost=151 lostShare=0.0151 shareBelow90=0.2800 recallWorst5pct=0.7000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+RESULT shape=a30k variant=hnsw-sq8-ef100 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.9050 recallLowest=0.8100 recallChurnMean=0.8981 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=2956.5 quantizedPerSearch=1809.3 distancesPerRowWritten=59022.8 heapBytesPerRow=4312 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef100 lostShareFinal=0.0151 lostShareMax=0.0561 shareBelow90Max=0.5700 recallWorst5pctLowest=0.5400 recallWorst1pctLowest=0.4000 recallMinQuery=0.4000
+PRUNE shape=a30k variant=hnsw-sq8-ef100 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef100 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+VARIANT shape=a30k variant=hnsw-sq8-ef200 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=200,compactEfSearch=200
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=0 recall=0.9150
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=0 selfQueried=10000 lost=198 lostShare=0.0198 shareBelow90=0.2200 recallWorst5pct=0.7000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=1 recall=0.9540
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=1 selfQueried=10000 lost=75 lostShare=0.0075 shareBelow90=0.0800 recallWorst5pct=0.7400 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=2 recall=0.9720
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=2 selfQueried=10000 lost=50 lostShare=0.0050 shareBelow90=0.0400 recallWorst5pct=0.8000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=3 recall=0.9610
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=3 selfQueried=10000 lost=87 lostShare=0.0087 shareBelow90=0.0700 recallWorst5pct=0.7600 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=4 recall=0.9740
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=4 selfQueried=10000 lost=30 lostShare=0.0030 shareBelow90=0.0500 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=5 recall=0.9700
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=5 selfQueried=10000 lost=67 lostShare=0.0067 shareBelow90=0.0500 recallWorst5pct=0.7400 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=6 recall=0.9700
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=6 selfQueried=10000 lost=52 lostShare=0.0052 shareBelow90=0.0600 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=7 recall=0.9780
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=7 selfQueried=10000 lost=44 lostShare=0.0044 shareBelow90=0.0400 recallWorst5pct=0.8000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=8 recall=0.9590
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=8 selfQueried=10000 lost=40 lostShare=0.0040 shareBelow90=0.0800 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=9 recall=0.9700
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=9 selfQueried=10000 lost=44 lostShare=0.0044 shareBelow90=0.0500 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef200 n=10 recall=0.9680
+FINDABLE shape=a30k variant=hnsw-sq8-ef200 n=10 selfQueried=10000 lost=43 lostShare=0.0043 shareBelow90=0.0600 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+RESULT shape=a30k variant=hnsw-sq8-ef200 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.9680 recallLowest=0.9150 recallChurnMean=0.9676 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=3863.7 quantizedPerSearch=2616.5 distancesPerRowWritten=59022.8 heapBytesPerRow=4310 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef200 lostShareFinal=0.0043 lostShareMax=0.0198 shareBelow90Max=0.2200 recallWorst5pctLowest=0.7000 recallWorst1pctLowest=0.7000 recallMinQuery=0.7000
+PRUNE shape=a30k variant=hnsw-sq8-ef200 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef200 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+VARIANT shape=a30k variant=hnsw-sq8-ef400 arm=tier atomicBatches=true fullAnswers=true settings=maxSegments=1,graph.sq8=true,graph.efSearch=400,compactEfSearch=400
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=0 recall=0.9710
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=0 selfQueried=10000 lost=57 lostShare=0.0057 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=1 recall=0.9920
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=1 selfQueried=10000 lost=27 lostShare=0.0027 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=2 recall=0.9930
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=2 selfQueried=10000 lost=12 lostShare=0.0012 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=3 recall=0.9890
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=3 selfQueried=10000 lost=26 lostShare=0.0026 shareBelow90=0.0100 recallWorst5pct=0.8800 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=4 recall=0.9920
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=4 selfQueried=10000 lost=11 lostShare=0.0011 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=5 recall=0.9890
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=5 selfQueried=10000 lost=21 lostShare=0.0021 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=6 recall=0.9950
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=6 selfQueried=10000 lost=14 lostShare=0.0014 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=7 recall=0.9960
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=7 selfQueried=10000 lost=6 lostShare=0.0006 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=8 recall=0.9910
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=8 selfQueried=10000 lost=10 lostShare=0.0010 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=9 recall=0.9950
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=9 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0100 recallWorst5pct=0.9000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=hnsw-sq8-ef400 n=10 recall=0.9920
+FINDABLE shape=a30k variant=hnsw-sq8-ef400 n=10 selfQueried=10000 lost=11 lostShare=0.0011 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a30k variant=hnsw-sq8-ef400 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=120000 deleted=63000 batches=3130 searches=22875 probes=4179 recallFinal=0.9920 recallLowest=0.9710 recallChurnMean=0.9924 rowsBuiltPerWrite=13.930 rowsRebuiltPerWrite=12.945 bytesHeldPerRow=4189 distancesPerSearch=4893.4 quantizedPerSearch=3446.2 distancesPerRowWritten=59022.8 heapBytesPerRow=4296 tailPerSearch=1047.2
+FINDABILITY shape=a30k variant=hnsw-sq8-ef400 lostShareFinal=0.0011 lostShareMax=0.0057 shareBelow90Max=0.0300 recallWorst5pctLowest=0.8400 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+PRUNE shape=a30k variant=hnsw-sq8-ef400 site=insert calls=1784001 candidates=351345211 examined=210884844 keptByRule=23364283 keptByFill=0 stoppedAtLimit=960628
+PRUNE shape=a30k variant=hnsw-sq8-ef400 site=reverse calls=8987193 candidates=287868969 examined=284385234 keptByRule=243975428 keptByFill=34906348 stoppedAtLimit=3483735
+SUMMARY status=OK failures=0

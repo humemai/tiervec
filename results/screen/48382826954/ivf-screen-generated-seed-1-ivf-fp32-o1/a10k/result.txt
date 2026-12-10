@@ -1,0 +1,287 @@
+AGENT-MEMORY format=1
+RUN started=2026-12-09T20:30:55.569747928Z commit=22a00ca148ecab8808a44d115e82bef274ce9867 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {preset=screen, shapes=a10k, variants=@target/ivf/part.variants, seed=1, dim=768, latent=768, clusters=8, mix=write, turnover=15, checkpoints=15, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/ivf/out/a10k}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+SHAPE name=a10k probeEvery=10 runbookSha256=fe44f195f0e610266db88121c65e021e5ce17966848f28b21d7a633867de4881 seed=1 dim=768 rows=10000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+DATA shape=a10k queries=1600 intrinsicDimension=101.9 dimensionNeighbours=100 contrast10=1.605
+VARIANT shape=a10k variant=ivf-fp32-o1-p1 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=1
+ABOUT shape=a10k variant=ivf-fp32-o1-p1 quant=NONE overlap=1 nprobe=1 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p1 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=0 recall=0.1490
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=1 recall=0.1680
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=2 recall=0.1390
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=3 recall=0.1480
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=4 recall=0.1200
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=5 recall=0.1880
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=6 recall=0.1880
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=7 recall=0.1290
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=8 recall=0.1560
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=9 recall=0.1570
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=10 recall=0.1570
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=11 recall=0.1900
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=12 recall=0.1880
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=13 recall=0.1720
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=14 recall=0.1320
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p1 n=15 recall=0.1640
+FINDABLE shape=a10k variant=ivf-fp32-o1-p1 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a10k variant=ivf-fp32-o1-p1 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.1640 recallLowest=0.1200 recallChurnMean=0.1597 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=548.1 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6390 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p1 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p1 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p1 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p1 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p2 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=2
+ABOUT shape=a10k variant=ivf-fp32-o1-p2 quant=NONE overlap=1 nprobe=2 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p2 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=0 recall=0.2800
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=1 recall=0.2990
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=2 recall=0.2520
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=3 recall=0.2550
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=4 recall=0.2290
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=5 recall=0.3360
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=6 recall=0.3020
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=7 recall=0.2260
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=8 recall=0.2630
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=9 recall=0.2880
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=10 recall=0.2600
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=11 recall=0.3140
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=12 recall=0.3330
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=13 recall=0.2760
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=14 recall=0.2280
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p2 n=15 recall=0.2950
+FINDABLE shape=a10k variant=ivf-fp32-o1-p2 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a10k variant=ivf-fp32-o1-p2 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.2950 recallLowest=0.2260 recallChurnMean=0.2771 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=685.6 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6368 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p2 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p2 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p2 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p2 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p4 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=4
+ABOUT shape=a10k variant=ivf-fp32-o1-p4 quant=NONE overlap=1 nprobe=4 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p4 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=0 recall=0.4870
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9700 recallWorst5pct=0.1400 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=1 recall=0.4850
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=2 recall=0.4030
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=3 recall=0.3960
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0600 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=4 recall=0.3900
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=5 recall=0.5270
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9500 recallWorst5pct=0.1200 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=6 recall=0.4530
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9700 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=7 recall=0.3850
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=8 recall=0.4310
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=9 recall=0.5010
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.1600 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=10 recall=0.4340
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.1000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=11 recall=0.4770
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9700 recallWorst5pct=0.1800 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=12 recall=0.5500
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9100 recallWorst5pct=0.1600 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=13 recall=0.4410
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0600 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=14 recall=0.3700
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p4 n=15 recall=0.4590
+FINDABLE shape=a10k variant=ivf-fp32-o1-p4 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9700 recallWorst5pct=0.1000 recallWorst1pct=0.1000 recallMinQuery=0.1000
+RESULT shape=a10k variant=ivf-fp32-o1-p4 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.4590 recallLowest=0.3700 recallChurnMean=0.4468 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=901.8 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6420 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p4 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0400 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p4 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p4 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p4 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p8 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=8
+ABOUT shape=a10k variant=ivf-fp32-o1-p8 quant=NONE overlap=1 nprobe=8 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p8 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=0 recall=0.7000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7700 recallWorst5pct=0.2800 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=1 recall=0.6920
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7700 recallWorst5pct=0.3200 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=2 recall=0.6020
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9300 recallWorst5pct=0.2000 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=3 recall=0.5790
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9500 recallWorst5pct=0.1600 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=4 recall=0.5900
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9400 recallWorst5pct=0.2800 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=5 recall=0.7370
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.6500 recallWorst5pct=0.3800 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=6 recall=0.6180
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8800 recallWorst5pct=0.3000 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=7 recall=0.5810
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9600 recallWorst5pct=0.1800 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=8 recall=0.6670
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8300 recallWorst5pct=0.2400 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=9 recall=0.7270
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7400 recallWorst5pct=0.3800 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=10 recall=0.6580
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8900 recallWorst5pct=0.2800 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=11 recall=0.6790
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8600 recallWorst5pct=0.3000 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=12 recall=0.7620
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.6400 recallWorst5pct=0.4400 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=13 recall=0.6630
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8900 recallWorst5pct=0.3000 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=14 recall=0.5880
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9300 recallWorst5pct=0.2400 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p8 n=15 recall=0.6550
+FINDABLE shape=a10k variant=ivf-fp32-o1-p8 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8900 recallWorst5pct=0.3000 recallWorst1pct=0.2000 recallMinQuery=0.2000
+RESULT shape=a10k variant=ivf-fp32-o1-p8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.6550 recallLowest=0.5790 recallChurnMean=0.6532 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=1193.6 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6368 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p8 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.9600 recallWorst5pctLowest=0.1600 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p8 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p8 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p8 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p16 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=16
+ABOUT shape=a10k variant=ivf-fp32-o1-p16 quant=NONE overlap=1 nprobe=16 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p16 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=0 recall=0.8930
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3300 recallWorst5pct=0.6600 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=1 recall=0.8470
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4600 recallWorst5pct=0.6000 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=2 recall=0.8110
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5400 recallWorst5pct=0.5200 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=3 recall=0.8070
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5900 recallWorst5pct=0.4600 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=4 recall=0.8260
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4700 recallWorst5pct=0.5400 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=5 recall=0.8850
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3200 recallWorst5pct=0.5400 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=6 recall=0.8040
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5200 recallWorst5pct=0.4600 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=7 recall=0.7830
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.6200 recallWorst5pct=0.4200 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=8 recall=0.8560
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3800 recallWorst5pct=0.5000 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=9 recall=0.8930
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3000 recallWorst5pct=0.5800 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=10 recall=0.8560
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4300 recallWorst5pct=0.5800 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=11 recall=0.8330
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4600 recallWorst5pct=0.4400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=12 recall=0.9050
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.2500 recallWorst5pct=0.6000 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=13 recall=0.8410
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4800 recallWorst5pct=0.5400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=14 recall=0.8150
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5100 recallWorst5pct=0.3800 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p16 n=15 recall=0.8350
+FINDABLE shape=a10k variant=ivf-fp32-o1-p16 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.4400 recallWorst5pct=0.4600 recallWorst1pct=0.3000 recallMinQuery=0.3000
+RESULT shape=a10k variant=ivf-fp32-o1-p16 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.8350 recallLowest=0.7830 recallChurnMean=0.8398 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=1492.2 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6368 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p16 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.6200 recallWorst5pctLowest=0.3800 recallWorst1pctLowest=0.2000 recallMinQuery=0.2000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p16 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p16 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p16 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p32 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=32
+ABOUT shape=a10k variant=ivf-fp32-o1-p32 quant=NONE overlap=1 nprobe=32 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p32 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=0 recall=0.9780
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=1 recall=0.9500
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1100 recallWorst5pct=0.7400 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=2 recall=0.9580
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1000 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=3 recall=0.9690
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0400 recallWorst5pct=0.8200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=4 recall=0.9610
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1100 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=5 recall=0.9730
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0500 recallWorst5pct=0.7600 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=6 recall=0.9600
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1000 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=7 recall=0.9520
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1000 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=8 recall=0.9650
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0700 recallWorst5pct=0.7400 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=9 recall=0.9810
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0500 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=10 recall=0.9770
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0400 recallWorst5pct=0.8200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=11 recall=0.9710
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=12 recall=0.9930
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=13 recall=0.9610
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1000 recallWorst5pct=0.7600 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=14 recall=0.9620
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0600 recallWorst5pct=0.7400 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p32 n=15 recall=0.9720
+FINDABLE shape=a10k variant=ivf-fp32-o1-p32 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0600 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+RESULT shape=a10k variant=ivf-fp32-o1-p32 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=0.9720 recallLowest=0.9500 recallChurnMean=0.9670 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=1754.5 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6368 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p32 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.1100 recallWorst5pctLowest=0.7400 recallWorst1pctLowest=0.6000 recallMinQuery=0.6000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p32 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p32 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p32 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+VARIANT shape=a10k variant=ivf-fp32-o1-p64 arm=ivf atomicBatches=false fullAnswers=true settings=quant=NONE,overlap=1,nprobe=64
+ABOUT shape=a10k variant=ivf-fp32-o1-p64 quant=NONE overlap=1 nprobe=64 nlist=0
+COUNTERS shape=a10k variant=ivf-fp32-o1-p64 nlist=399 trainings=107 trainingsAtCheckpoint0=4 trainingsAtCheckpoint1=13 trainingsAtCheckpoint2=21 trainingsAtCheckpoint3=28 trainingsAtCheckpoint4=33 trainingsAtCheckpoint5=39 trainingsAtCheckpoint6=45 trainingsAtCheckpoint7=58 trainingsAtCheckpoint8=67 trainingsAtCheckpoint9=70 trainingsAtCheckpoint10=77 trainingsAtCheckpoint11=84 trainingsAtCheckpoint12=91 trainingsAtCheckpoint13=97 trainingsAtCheckpoint14=103 trainingsAtCheckpoint15=107
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=0 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=1 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=2 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=3 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=4 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=5 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=6 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=7 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=8 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=9 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=10 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=11 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=12 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=13 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=14 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=ivf-fp32-o1-p64 n=15 recall=1.0000
+FINDABLE shape=a10k variant=ivf-fp32-o1-p64 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=ivf-fp32-o1-p64 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5118 tooFewHits=0 added=160000 deleted=105000 batches=5235 searches=33125 probes=18977 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6369 distancesPerSearch=2565.7 quantizedPerSearch=0.0 distancesPerRowWritten=22924.7 heapBytesPerRow=6368 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=ivf-fp32-o1-p64 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p64 partOfBatch: collection 0 operation 11284 (BATCH) of 4 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p64 partOfBatch: collection 0 operation 11315 (BATCH) of 49 writes was seen in part
+EXAMPLE shape=a10k variant=ivf-fp32-o1-p64 partOfBatch: collection 0 operation 11323 (BATCH) of 47 writes was seen in part
+SUMMARY status=OK failures=0

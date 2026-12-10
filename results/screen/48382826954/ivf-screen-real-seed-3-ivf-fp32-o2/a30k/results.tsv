@@ -1,0 +1,8 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery	tailPerSearch
+a30k	ivf-fp32-o2-p1	ivf	quant=NONE,overlap=2,nprobe=1	false	0	0	0	0	3036	0	0.5490	0.4500	0.5513	625.0	0.0	635.5	0.000	0.000	9852	10478	0.0000	0.0000	0.8500	0.0000	0.0000	0.0000	0.0
+a30k	ivf-fp32-o2-p2	ivf	quant=NONE,overlap=2,nprobe=2	false	0	0	0	0	3036	0	0.6600	0.6110	0.6700	897.8	0.0	635.5	0.000	0.000	9852	10477	0.0000	0.0000	0.7200	0.0000	0.0000	0.0000	0.0
+a30k	ivf-fp32-o2-p4	ivf	quant=NONE,overlap=2,nprobe=4	false	0	0	0	0	3036	0	0.7710	0.7320	0.7765	1432.3	0.0	635.5	0.000	0.000	9852	10503	0.0000	0.0000	0.6200	0.1600	0.0000	0.0000	0.0
+a30k	ivf-fp32-o2-p8	ivf	quant=NONE,overlap=2,nprobe=8	false	0	0	0	0	3036	0	0.8540	0.8350	0.8578	2469.7	0.0	635.5	0.000	0.000	9852	10489	0.0000	0.0000	0.4500	0.2800	0.1000	0.1000	0.0
+a30k	ivf-fp32-o2-p16	ivf	quant=NONE,overlap=2,nprobe=16	false	0	0	0	0	3036	0	0.9120	0.8950	0.9206	4503.1	0.0	635.5	0.000	0.000	9852	10488	0.0000	0.0000	0.3100	0.4800	0.1000	0.1000	0.0
+a30k	ivf-fp32-o2-p32	ivf	quant=NONE,overlap=2,nprobe=32	false	0	0	0	0	3036	0	0.9530	0.9530	0.9613	8385.2	0.0	635.5	0.000	0.000	9852	10487	0.0000	0.0000	0.1200	0.6800	0.5000	0.5000	0.0
+a30k	ivf-fp32-o2-p64	ivf	quant=NONE,overlap=2,nprobe=64	false	0	0	0	0	3036	0	0.9760	0.9760	0.9851	15703.9	0.0	635.5	0.000	0.000	9852	10487	0.0000	0.0000	0.0400	0.8000	0.6000	0.6000	0.0

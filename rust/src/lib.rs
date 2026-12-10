@@ -79,8 +79,8 @@ pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
 pub use host::{
-    BuildKind, CONTRACT_VERSION, Capability, ContractVersion, HostEnv, MetricSink, Permit, Task,
-    capabilities, standalone,
+    BuildKind, CONTRACT_VERSION, Capability, ContractVersion, HostEnv, MetricSink, Permit,
+    RecordSource, Task, capabilities, standalone,
 };
 pub use index::SealedIndex;
 pub use ivf::{IvfIndex, IvfParams};
@@ -89,5 +89,5 @@ pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;
-pub use tiered::{Batch, Health, IdVector, TieredIndex, Work};
+pub use tiered::{Batch, Health, IdVector, Snapshot, TieredIndex, Work};
 pub use view::View;

@@ -51,13 +51,7 @@ public final class OpenProbe {
     }
 
     static Path dir(String name) throws IOException {
-        Path d = base.resolve(name);
-        if (Files.exists(d)) {
-            try (Stream<Path> w = Files.walk(d)) {
-                for (Path p : w.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
-            }
-        }
-        return d;
+        return base.resolve(name); // the base is a fresh directory of this run: nothing is there
     }
 
     /** a host with its records, an epoch, and a log of what the library asked */
@@ -81,6 +75,16 @@ public final class OpenProbe {
 
         Host put(long from, long to, long salt) {
             for (long id = from; id <= to; id++) records.put(id, vec(id, salt, dim));
+            return this;
+        }
+
+        /** vectors that no two ids share (the others repeat after 97 ids), so that a swap of two payloads is seen */
+        Host putDistinct(long from, long to) {
+            for (long id = from; id <= to; id++) {
+                float[] v = new float[dim];
+                for (int d = 0; d < dim; d++) v[d] = id * 13f + d;
+                records.put(id, v);
+            }
             return this;
         }
 
@@ -172,12 +176,32 @@ public final class OpenProbe {
     static void calls(String key, Host h) {
         List<Long> sorted = new ArrayList<>(h.asked);
         sorted.sort(null);
-        // the ids that were asked about: how many, the first and the last, and their sum
-        obs(key + ".asked", sorted.isEmpty() ? "0" : sorted.size() + ":" + sorted.get(0) + ".." + sorted.get(sorted.size() - 1) + ":" + sorted.stream().mapToLong(x -> x).sum());
+        obs(key + ".asked", sorted.size() + ":" + list(sorted)); // the ids that isLive got, sorted, a repeated one repeated
         obs(key + ".above", list(h.above));
         obs(key + ".allLive", h.allLive);
         obs(key + ".recoveredMax", h.recoveredCalls);
         h.forget();
+    }
+
+    /** the directory as it was persisted, read without a record source: what the files hold, whatever the host holds now */
+    static void raw(String key, Path d, Map<Long, float[]> expected, long maxId) throws IOException {
+        try (TieredIndex t = TieredIndex.open(d, config())) {
+            tier(key, t, expected, maxId);
+        }
+    }
+
+    static Map<Long, float[]> upTo(Map<Long, float[]> m, long max) {
+        return new TreeMap<>(((TreeMap<Long, float[]>) m).headMap(max, true));
+    }
+
+    /** the vectors of some ids, each against its own: '=' the same, '!' another vector, '.' not held */
+    static void spot(String key, TieredIndex t, Map<Long, float[]> expected, long... ids) {
+        StringBuilder s = new StringBuilder();
+        for (long id : ids) {
+            Hit[] r = t.search(expected.get(id), 1, x -> x == id);
+            s.append(id).append(r.length == 0 ? '.' : Math.abs(r[0].score()) < 1e-6f ? '=' : '!').append(',');
+        }
+        obs(key + ".spot", s);
     }
 
     static TieredIndex open(Path d, Host h) {
@@ -268,6 +292,7 @@ public final class OpenProbe {
         tier("O5.dropTail", t, h.records, 40);
         calls("O5.dropTail", h);
         t.close();
+        raw("O5.raw", d, upTo(h.records, 32), 40); // the rows above 32 are gone from the files, not only from memory
         h.del(33, 34);
         t = open(d, h);
         tier("O5.durable", t, h.records, 40);
@@ -281,6 +306,7 @@ public final class OpenProbe {
         tier("O6.dropSegment", t, h.records, 40);
         calls("O6.dropSegment", h);
         t.close();
+        raw("O6.raw", d, upTo(h.records, 27), 40);
         h.del(28, 29);
         t = open(d, h);
         tier("O6.durable", t, h.records, 40);
@@ -382,19 +408,19 @@ public final class OpenProbe {
         // (the lock of the directory is not compared here: the tiers of one process share it in Java and exclude each other in this crate, row directory-lock)
         // a hidden row above the recovered maximum counts too: it must not stay in a segment under an id that the host may mint again
         d = dir("o-hidden");
-        h = new Host(7).put(1, 30);
+        h = new Host(7).put(1, 28);
         persist(d, h);
         h.del(28, 28);
         t = open(d, h);
         t.checkpoint(d);
         t.close();
         h.forget();
-        h.del(29, 30);
-        h.pinned = 27L;
+        h.pinned = 27L; // the hidden row 28 is the only one above it
         t = open(d, h);
         tier("O17.hiddenAbove", t, h.records, 40);
         calls("O17.hiddenAbove", h);
         t.close();
+        raw("O17.raw", d, upTo(h.records, 27), 40);
         t = open(d, h);
         tier("O17.durable", t, h.records, 40);
         calls("O17.durable", h);
@@ -443,16 +469,19 @@ public final class OpenProbe {
         obs("O15.isNull", t == null);
         // a replay of more than one batch of 1024
         d = dir("o-batches");
-        h = new Host(7).put(1, 30);
+        h = new Host(7).putDistinct(1, 30);
         persist(d, h);
-        h.put(31, 2600);
+        h.putDistinct(31, 2600);
+        // the replay goes in batches of 1024 above id 30: 31 to 1054, 1055 to 2078, 2079 to 2600
         t = open(d, h);
         tier("O16.batches", t, null, 0);
+        spot("O16.batches", t, h.records, 1, 30, 31, 1054, 1055, 2078, 2079, 2600);
         calls("O16.batches", h);
         t.checkpoint(d);
         t.close();
         t = open(d, h);
         tier("O16.again", t, null, 0);
+        spot("O16.again", t, h.records, 1, 30, 31, 1054, 1055, 2078, 2079, 2600);
         calls("O16.again", h);
         t.close();
     }
@@ -496,7 +525,9 @@ public final class OpenProbe {
     static void rebuilds() throws Exception {
         TieredIndex t = new TieredIndex(DIM, Metric.L2, config());
         for (long id = 1; id <= 20; id++) t.add(id, vec(id, 0));
-        // the one-argument form: a later duplicate replaces an earlier one; the epoch stays
+        // the one-argument form: a later duplicate replaces an earlier one; the epoch that the tier had stays
+        t.rebuildFrom(recs(1, 20, 0), 3, 20);
+        tier("R1.epochSet", t, null, 0);
         List<TieredIndex.IdVector> in = recs(1, 40, 0);
         in.add(rec(3, 5));
         t.rebuildFrom(in);
@@ -654,10 +685,17 @@ public final class OpenProbe {
     }
 
     public static void main(String[] a) throws Exception {
-        base = Path.of(a[0]);
-        Files.createDirectories(base);
-        opens();
-        rebuilds();
+        Path parent = Path.of(a[0]);
+        Files.createDirectories(parent);
+        base = Files.createTempDirectory(parent, "open-probe-"); // a fresh child: nothing that was there before is touched or deleted
+        try {
+            opens();
+            rebuilds();
+        } finally {
+            try (Stream<Path> w = Files.walk(base)) {
+                for (Path p : w.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
         System.out.print(OUT);
     }
 }

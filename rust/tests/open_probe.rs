@@ -94,6 +94,18 @@ impl Host {
         self
     }
 
+    /// vectors that no two ids share (the others repeat after 97 ids), so that a swap of two payloads is seen
+    fn put_distinct(&self, from: i64, to: i64) -> &Host {
+        let mut r = self.records.lock().unwrap();
+        for id in from..=to {
+            r.insert(
+                id,
+                (0..self.dim).map(|d| id as f32 * 13.0 + d as f32).collect(),
+            );
+        }
+        self
+    }
+
     fn del(&self, from: i64, to: i64) -> &Host {
         let mut r = self.records.lock().unwrap();
         for id in from..=to {
@@ -265,20 +277,10 @@ fn tier(o: &mut Out, key: &str, t: &TieredIndex, expected: Option<&Records>, max
 fn calls(o: &mut Out, key: &str, h: &Host) {
     let mut sorted = h.asked.lock().unwrap().clone();
     sorted.sort_unstable();
-    // the ids that were asked about: how many, the first and the last, and their sum
+    // the ids that is_live got, sorted, a repeated one repeated
     o.obs(
         &format!("{key}.asked"),
-        if sorted.is_empty() {
-            "0".to_string()
-        } else {
-            format!(
-                "{}:{}..{}:{}",
-                sorted.len(),
-                sorted[0],
-                sorted[sorted.len() - 1],
-                sorted.iter().sum::<i64>()
-            )
-        },
+        format!("{}:{}", sorted.len(), list(&sorted)),
     );
     o.obs(&format!("{key}.above"), list(&h.above.lock().unwrap()));
     o.obs(&format!("{key}.allLive"), *h.all_live.lock().unwrap());
@@ -287,6 +289,36 @@ fn calls(o: &mut Out, key: &str, h: &Host) {
         *h.recovered_calls.lock().unwrap(),
     );
     h.forget();
+}
+
+/// the directory as it was persisted, read without a record source: what the files hold, whatever the host holds now
+fn raw(o: &mut Out, key: &str, d: &Path, expected: &Records, max_id: i64) {
+    let t = TieredIndex::open(d, config()).unwrap();
+    tier(o, key, &t, Some(expected), max_id);
+    t.close();
+}
+
+fn up_to(m: &Records, max: i64) -> Records {
+    m.range(..=max).map(|(k, v)| (*k, v.clone())).collect()
+}
+
+/// the vectors of some ids, each against its own: '=' the same, '!' another vector, '.' not held
+fn spot(o: &mut Out, key: &str, t: &TieredIndex, expected: &Records, ids: &[i64]) {
+    let mut s = String::new();
+    let mut scratch = Scratch::new();
+    for &id in ids {
+        let only = move |x: i64| x == id;
+        let params = SearchParams::new(1, 200).filter(&only);
+        let hits = t.search(&expected[&id], &params, &mut scratch).unwrap();
+        s.push_str(&id.to_string());
+        s.push(match hits.first() {
+            None => '.',
+            Some(h) if h.score.abs() < 1e-6 => '=',
+            Some(_) => '!',
+        });
+        s.push(',');
+    }
+    o.obs(&format!("{key}.spot"), s);
 }
 
 fn open(d: &Path, h: &Host) -> TieredIndex {
@@ -351,9 +383,7 @@ fn file(d: &Path, prefix: &str) -> PathBuf {
 }
 
 fn dir(base: &Path, name: &str) -> PathBuf {
-    let d = base.join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    d
+    base.join(name) // the base is a directory of this run only: nothing is there
 }
 
 fn opens(o: &mut Out, base: &Path) {
@@ -396,6 +426,7 @@ fn opens(o: &mut Out, base: &Path) {
     tier(o, "O5.dropTail", &t, Some(&h.snapshot()), 40);
     calls(o, "O5.dropTail", &h);
     t.close();
+    raw(o, "O5.raw", &d, &up_to(&h.snapshot(), 32), 40); // the rows above 32 are gone from the files, not only from memory
     h.del(33, 34);
     t = open(&d, &h);
     tier(o, "O5.durable", &t, Some(&h.snapshot()), 40);
@@ -409,6 +440,7 @@ fn opens(o: &mut Out, base: &Path) {
     tier(o, "O6.dropSegment", &t, Some(&h.snapshot()), 40);
     calls(o, "O6.dropSegment", &h);
     t.close();
+    raw(o, "O6.raw", &d, &up_to(&h.snapshot(), 27), 40);
     h.del(28, 29);
     t = open(&d, &h);
     tier(o, "O6.durable", &t, Some(&h.snapshot()), 40);
@@ -522,19 +554,19 @@ fn opens(o: &mut Out, base: &Path) {
     // a hidden row above the recovered maximum counts too: it must not stay in a segment under an id that the host may mint again
     let d = dir(base, "o-hidden");
     h = Host::new(7);
-    h.put(1, 30, 0);
+    h.put(1, 28, 0);
     persist(&d, &h);
     h.del(28, 28);
     t = open(&d, &h);
     t.checkpoint(&d).unwrap();
     t.close();
     h.forget();
-    h.del(29, 30);
-    h.pin(Some(27));
+    h.pin(Some(27)); // the hidden row 28 is the only one above it
     t = open(&d, &h);
     tier(o, "O17.hiddenAbove", &t, Some(&h.snapshot()), 40);
     calls(o, "O17.hiddenAbove", &h);
     t.close();
+    raw(o, "O17.raw", &d, &up_to(&h.snapshot(), 27), 40);
     t = open(&d, &h);
     tier(o, "O17.durable", &t, Some(&h.snapshot()), 40);
     calls(o, "O17.durable", &h);
@@ -598,16 +630,20 @@ fn opens(o: &mut Out, base: &Path) {
     // a replay of more than one batch of 1024
     let d = dir(base, "o-batches");
     h = Host::new(7);
-    h.put(1, 30, 0);
+    h.put_distinct(1, 30);
     persist(&d, &h);
-    h.put(31, 2600, 0);
+    h.put_distinct(31, 2600);
+    // the replay goes in batches of 1024 above id 30: 31 to 1054, 1055 to 2078, 2079 to 2600
+    let spots = [1, 30, 31, 1054, 1055, 2078, 2079, 2600];
     t = open(&d, &h);
     tier(o, "O16.batches", &t, None, 0);
+    spot(o, "O16.batches", &t, &h.snapshot(), &spots);
     calls(o, "O16.batches", &h);
     t.checkpoint(&d).unwrap();
     t.close();
     t = open(&d, &h);
     tier(o, "O16.again", &t, None, 0);
+    spot(o, "O16.again", &t, &h.snapshot(), &spots);
     calls(o, "O16.again", &h);
     t.close();
 }
@@ -668,7 +704,9 @@ fn filled() -> TieredIndex {
 
 fn rebuilds(o: &mut Out, base: &Path) {
     let t = filled();
-    // the one-argument form: a later duplicate replaces an earlier one; the epoch stays
+    // the one-argument form: a later duplicate replaces an earlier one; the epoch that the tier had stays
+    t.rebuild_from_at(recs(1, 20, 0), 3, 20).unwrap();
+    tier(o, "R1.epochSet", &t, None, 0);
     let mut input = recs(1, 40, 0);
     input.push(rec(3, 5));
     t.rebuild_from(input.clone()).unwrap();
@@ -882,6 +920,7 @@ fn rebuilds(o: &mut Out, base: &Path) {
 fn script() -> Vec<(String, String)> {
     let base =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("open-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base); // a leftover of an earlier process of this id, in the target directory of this build
     std::fs::create_dir_all(&base).unwrap();
     let mut o = Out(Vec::new());
     opens(&mut o, &base);

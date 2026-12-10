@@ -1,0 +1,217 @@
+AGENT-MEMORY format=1
+RUN started=2026-12-10T01:19:29.933264059Z commit=22a00ca148ecab8808a44d115e82bef274ce9867 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=8
+OPTIONS {preset=screen, shapes=a30k, variants=@target/ivf/part.variants, seed=3, dim=768, latent=768, clusters=8, mix=write, turnover=3, checkpoints=10, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/ivf/out/a30k}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+SHAPE name=a30k probeEvery=100 runbookSha256=86c20fb05b95cc7cdf704987f611db36fb0bf256cc0bb2bd2bda90d7f74a7cdb seed=3 dim=768 rows=30000 collections=1 turnover=3.0 clusters=8 searchesPerWrite=0.125 checkpoints=10 queries=100 maxBatch=50 latent=768
+DATA shape=a30k queries=1100 intrinsicDimension=120.7 dimensionNeighbours=100 contrast10=1.605
+VARIANT shape=a30k variant=ivf-sq8-o2-p1 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=1
+ABOUT shape=a30k variant=ivf-sq8-o2-p1 quant=SQ8 overlap=2 nprobe=1 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p1 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=0 recall=0.3370
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=1 recall=0.1370
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=2 recall=0.1700
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=3 recall=0.1960
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9800 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=4 recall=0.2470
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=5 recall=0.2060
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=6 recall=0.1820
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=7 recall=0.1480
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=8 recall=0.1670
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=9 recall=0.1760
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p1 n=10 recall=0.1620
+FINDABLE shape=a30k variant=ivf-sq8-o2-p1 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a30k variant=ivf-sq8-o2-p1 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=0.1620 recallLowest=0.1370 recallChurnMean=0.1791 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=1380.5 quantizedPerSearch=667.1 distancesPerRowWritten=17868.5 heapBytesPerRow=13114 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p1 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p1 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p1 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p1 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p2 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=2
+ABOUT shape=a30k variant=ivf-sq8-o2-p2 quant=SQ8 overlap=2 nprobe=2 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p2 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=0 recall=0.5630
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9400 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=1 recall=0.2810
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=2 recall=0.2790
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=3 recall=0.3490
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9800 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=4 recall=0.3930
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9400 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=5 recall=0.3170
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=6 recall=0.3430
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=7 recall=0.2960
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=8 recall=0.3440
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=9 recall=0.3300
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p2 n=10 recall=0.3240
+FINDABLE shape=a30k variant=ivf-sq8-o2-p2 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=1.0000 recallWorst5pct=0.0000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a30k variant=ivf-sq8-o2-p2 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=0.3240 recallLowest=0.2790 recallChurnMean=0.3256 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=2024.4 quantizedPerSearch=1310.7 distancesPerRowWritten=17868.5 heapBytesPerRow=13104 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p2 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=1.0000 recallWorst5pctLowest=0.0000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p2 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p2 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p2 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p4 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=4
+ABOUT shape=a30k variant=ivf-sq8-o2-p4 quant=SQ8 overlap=2 nprobe=4 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p4 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=0 recall=0.7980
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5800 recallWorst5pct=0.4600 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=1 recall=0.4690
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.1400 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=2 recall=0.4690
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9600 recallWorst5pct=0.1400 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=3 recall=0.5220
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.8700 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=4 recall=0.6050
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7900 recallWorst5pct=0.0800 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=5 recall=0.5240
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9700 recallWorst5pct=0.1400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=6 recall=0.5380
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9600 recallWorst5pct=0.1600 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=7 recall=0.5190
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9900 recallWorst5pct=0.1800 recallWorst1pct=0.1000 recallMinQuery=0.1000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=8 recall=0.5520
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9300 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=9 recall=0.5460
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9500 recallWorst5pct=0.1200 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p4 n=10 recall=0.5460
+FINDABLE shape=a30k variant=ivf-sq8-o2-p4 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.9300 recallWorst5pct=0.1400 recallWorst1pct=0.0000 recallMinQuery=0.0000
+RESULT shape=a30k variant=ivf-sq8-o2-p4 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=0.5460 recallLowest=0.4690 recallChurnMean=0.5290 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=3181.5 quantizedPerSearch=2467.7 distancesPerRowWritten=17868.5 heapBytesPerRow=13099 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p4 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.9900 recallWorst5pctLowest=0.0800 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p4 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p4 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p4 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p8 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=8
+ABOUT shape=a30k variant=ivf-sq8-o2-p8 quant=SQ8 overlap=2 nprobe=8 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p8 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=0 recall=0.9520
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1100 recallWorst5pct=0.7400 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=1 recall=0.6810
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7900 recallWorst5pct=0.3400 recallWorst1pct=0.2000 recallMinQuery=0.2000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=2 recall=0.6910
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7400 recallWorst5pct=0.3000 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=3 recall=0.7350
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.6200 recallWorst5pct=0.3000 recallWorst1pct=0.0000 recallMinQuery=0.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=4 recall=0.7870
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5600 recallWorst5pct=0.3400 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=5 recall=0.7600
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7200 recallWorst5pct=0.4400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=6 recall=0.7850
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.7000 recallWorst5pct=0.4200 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=7 recall=0.7890
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5900 recallWorst5pct=0.4200 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=8 recall=0.7970
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5900 recallWorst5pct=0.5000 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=9 recall=0.7990
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.6100 recallWorst5pct=0.4600 recallWorst1pct=0.3000 recallMinQuery=0.3000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p8 n=10 recall=0.7960
+FINDABLE shape=a30k variant=ivf-sq8-o2-p8 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.5800 recallWorst5pct=0.4000 recallWorst1pct=0.3000 recallMinQuery=0.3000
+RESULT shape=a30k variant=ivf-sq8-o2-p8 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=0.7960 recallLowest=0.6810 recallChurnMean=0.7620 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=5017.8 quantizedPerSearch=4304.1 distancesPerRowWritten=17868.5 heapBytesPerRow=13119 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p8 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.7900 recallWorst5pctLowest=0.3000 recallWorst1pctLowest=0.0000 recallMinQuery=0.0000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p8 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p8 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p8 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p16 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=16
+ABOUT shape=a30k variant=ivf-sq8-o2-p16 quant=SQ8 overlap=2 nprobe=16 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p16 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=0 recall=0.9980
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=1 recall=0.8700
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3300 recallWorst5pct=0.5600 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=2 recall=0.8890
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.3800 recallWorst5pct=0.6200 recallWorst1pct=0.5000 recallMinQuery=0.5000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=3 recall=0.9050
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.2600 recallWorst5pct=0.5400 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=4 recall=0.9350
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1600 recallWorst5pct=0.5800 recallWorst1pct=0.4000 recallMinQuery=0.4000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=5 recall=0.9430
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.1100 recallWorst5pct=0.7200 recallWorst1pct=0.6000 recallMinQuery=0.6000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=6 recall=0.9540
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0700 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=7 recall=0.9770
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0300 recallWorst5pct=0.8400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=8 recall=0.9660
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0700 recallWorst5pct=0.7800 recallWorst1pct=0.7000 recallMinQuery=0.7000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=9 recall=0.9650
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0500 recallWorst5pct=0.8000 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p16 n=10 recall=0.9710
+FINDABLE shape=a30k variant=ivf-sq8-o2-p16 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0400 recallWorst5pct=0.8000 recallWorst1pct=0.7000 recallMinQuery=0.7000
+RESULT shape=a30k variant=ivf-sq8-o2-p16 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=0.9710 recallLowest=0.8700 recallChurnMean=0.9375 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=7297.5 quantizedPerSearch=6583.7 distancesPerRowWritten=17868.5 heapBytesPerRow=13135 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p16 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.3800 recallWorst5pctLowest=0.5400 recallWorst1pctLowest=0.4000 recallMinQuery=0.4000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p16 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p16 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p16 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p32 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=32
+ABOUT shape=a30k variant=ivf-sq8-o2-p32 quant=SQ8 overlap=2 nprobe=32 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p32 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=0 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=1 recall=0.9860
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0200 recallWorst5pct=0.8600 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=2 recall=0.9880
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=3 recall=0.9890
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0100 recallWorst5pct=0.8800 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=4 recall=0.9960
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=5 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=6 recall=0.9960
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=7 recall=0.9990
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=8 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=9 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p32 n=10 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p32 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a30k variant=ivf-sq8-o2-p32 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=1.0000 recallLowest=0.9860 recallChurnMean=0.9954 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=9150.5 quantizedPerSearch=8436.8 distancesPerRowWritten=17868.5 heapBytesPerRow=13112 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p32 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0200 recallWorst5pctLowest=0.8600 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p32 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p32 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p32 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+VARIANT shape=a30k variant=ivf-sq8-o2-p64 arm=ivf atomicBatches=false fullAnswers=true settings=quant=SQ8,overlap=2,nprobe=64
+ABOUT shape=a30k variant=ivf-sq8-o2-p64 quant=SQ8 overlap=2 nprobe=64 nlist=0
+COUNTERS shape=a30k variant=ivf-sq8-o2-p64 nlist=692 trainings=11 trainingsAtCheckpoint0=2 trainingsAtCheckpoint1=5 trainingsAtCheckpoint2=8 trainingsAtCheckpoint3=9 trainingsAtCheckpoint4=10 trainingsAtCheckpoint5=11 trainingsAtCheckpoint6=11 trainingsAtCheckpoint7=11 trainingsAtCheckpoint8=11 trainingsAtCheckpoint9=11 trainingsAtCheckpoint10=11
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=0 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=1 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=2 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=3 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=4 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=5 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=6 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=7 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=8 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=9 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a30k variant=ivf-sq8-o2-p64 n=10 recall=1.0000
+FINDABLE shape=a30k variant=ivf-sq8-o2-p64 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a30k variant=ivf-sq8-o2-p64 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=3048 tooFewHits=0 added=120000 deleted=63000 batches=3110 searches=22875 probes=4159 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=12338 distancesPerSearch=10187.3 quantizedPerSearch=9473.6 distancesPerRowWritten=17868.5 heapBytesPerRow=13196 tailPerSearch=0.0
+FINDABILITY shape=a30k variant=ivf-sq8-o2-p64 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p64 partOfBatch: collection 0 operation 33776 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p64 partOfBatch: collection 0 operation 33838 (BATCH) of 13 writes was seen in part
+EXAMPLE shape=a30k variant=ivf-sq8-o2-p64 partOfBatch: collection 0 operation 33867 (BATCH) of 21 writes was seen in part
+SUMMARY status=OK failures=0

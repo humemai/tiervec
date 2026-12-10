@@ -118,6 +118,9 @@ BELONGS = {
     "46578539373": "S31, the smoke of the patch repair of INSERT merges at 3,000 rows, which decides nothing (#318, results/283)",
     "46578747271": "S31, the patch repair of INSERT merges, the DBpedia pool (#318, results/283)",
     "46581050812": "S31, the patch repair of INSERT merges, 1,000,000 generated rows (#318, results/283)",
+    "48272612531": "S32, the first run of the IVF screen, which gave no result: the jobs hit the 6 hour limit, and only the three jobs of the real pool left files (#404, results/404)",
+    "48382826954": "S32, the IVF screen, after the skew-trigger fix (#515) and the six-part jobs (#517) (#404, results/404)",
+    "48382826954": "S32, the IVF screen, after the skew-trigger fix (#515) and the six-part jobs (#517) (#404, results/404)",
     "42391333521": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",
     "42391577161": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",
     "42423445625": "A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen",
@@ -125,7 +128,7 @@ BELONGS = {
     "42425287804": "A run of the read-your-writes probe branch cited by research/earlier-studies/tiervec-measure-20261112; not a screen",
 }
 
-# artifacts that carry input data between the jobs of a run, not results: not kept here
+# artifacts that carry input data between the jobs of a run, or are not a result of the screen: not kept here
 INPUT_DATA = {"cm-pool": "the DBpedia pool of compactor-merges.yml, 1.5 GB",
               "size-screen-pool": "the DBpedia pool of the size-threshold screen (screen.yml), 1.5 GB",
               "in-place-pool": "the DBpedia pool of the in-place delete screen S25 (screen.yml), 1.5 GB"}
@@ -225,11 +228,16 @@ def read_run(row: dict, problems: list) -> dict:
         if artifact in INPUT_DATA:
             continue
         folder = HERE / row["run"] / artifact
-        files = sorted(folder.glob("result.txt")) or sorted(folder.glob("*.txt"))
+        files = sorted(folder.glob("result.txt")) or sorted(folder.glob("*/result.txt")) or sorted(folder.glob("*.txt"))
         if not files:
             problems.append(f"{row['run']}: no result file in {artifact}/")
             continue
         text = files[0].read_text(encoding="utf-8")
+        # an artifact with one folder per size: every size names the commit, so each is checked; seed and settings come from the first
+        for size in files[1:] if files[0].parent != folder and files[0].name == "result.txt" else []:
+            for commit in re.findall(r"\bcommit=([0-9a-f]{40})", size.read_text(encoding="utf-8")):
+                if commit != row["commit"]:
+                    problems.append(f"{row['run']}: {size.relative_to(HERE / row['run'])} is of commit {commit}, runs.tsv says {row['commit']}")
         head = [line for line in text.splitlines() if line.startswith(("RUN ", "OPTIONS ", "MAPPEDROWS-ENV "))]
         joined = "\n".join(head)
         for commit in re.findall(r"\bcommit=([0-9a-f]{40})", joined):

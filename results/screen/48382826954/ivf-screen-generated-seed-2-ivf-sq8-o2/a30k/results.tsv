@@ -1,0 +1,8 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery	tailPerSearch
+a30k	ivf-sq8-o2-p1	ivf	quant=SQ8,overlap=2,nprobe=1	false	0	0	0	0	3076	0	0.1860	0.1500	0.1779	1315.3	602.3	38725.8	0.000	0.000	11136	11434	0.0000	0.0000	1.0000	0.0000	0.0000	0.0000	0.0
+a30k	ivf-sq8-o2-p2	ivf	quant=SQ8,overlap=2,nprobe=2	false	0	0	0	0	3076	0	0.3440	0.2680	0.3107	1914.3	1201.0	38725.8	0.000	0.000	11136	11434	0.0000	0.0000	1.0000	0.0000	0.0000	0.0000	0.0
+a30k	ivf-sq8-o2-p4	ivf	quant=SQ8,overlap=2,nprobe=4	false	0	0	0	0	3076	0	0.5400	0.4330	0.5059	2999.4	2286.1	38725.8	0.000	0.000	11136	11447	0.0000	0.0000	0.9800	0.0800	0.0000	0.0000	0.0
+a30k	ivf-sq8-o2-p8	ivf	quant=SQ8,overlap=2,nprobe=8	false	0	0	0	0	3076	0	0.7810	0.6800	0.7438	4777.4	4064.1	38725.8	0.000	0.000	11136	11516	0.0000	0.0000	0.8100	0.2600	0.1000	0.1000	0.0
+a30k	ivf-sq8-o2-p16	ivf	quant=SQ8,overlap=2,nprobe=16	false	0	0	0	0	3076	0	0.9330	0.8930	0.9304	7110.9	6397.6	38725.8	0.000	0.000	11136	11476	0.0000	0.0000	0.2500	0.4800	0.3000	0.3000	0.0
+a30k	ivf-sq8-o2-p32	ivf	quant=SQ8,overlap=2,nprobe=32	false	0	0	0	0	3076	0	0.9940	0.9900	0.9959	9058.3	8345.0	38725.8	0.000	0.000	11136	11510	0.0000	0.0000	0.0100	0.9000	0.8000	0.8000	0.0
+a30k	ivf-sq8-o2-p64	ivf	quant=SQ8,overlap=2,nprobe=64	false	0	0	0	0	3076	0	1.0000	1.0000	1.0000	10285.1	9571.8	38725.8	0.000	0.000	11136	11434	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	0.0

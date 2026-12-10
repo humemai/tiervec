@@ -1,0 +1,8 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery	tailPerSearch
+a30k	exact	exact	defaults	false	0	0	0	0	3076	0	1.0000	1.0000	1.0000	30000.0	0.0	0.0	0.000	0.000	4664	6131	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	0.0
+a30k	hnsw-fp32-ef10	tier	maxSegments=1,graph.efSearch=10	true	0	0	0	0	0	0	0.4250	0.2940	0.4084	1474.4	0.0	59022.9	13.930	12.945	3413	3461	0.2047	0.3551	1.0000	0.0000	0.0000	0.0000	1047.2
+a30k	hnsw-fp32-ef20	tier	maxSegments=1,graph.efSearch=20	true	0	0	0	0	0	0	0.5840	0.4240	0.5557	1696.2	0.0	59022.9	13.930	12.945	3413	3456	0.1157	0.2477	0.9900	0.0400	0.0000	0.0000	1047.2
+a30k	hnsw-fp32-ef50	tier	maxSegments=1,graph.efSearch=50	true	0	0	0	0	0	0	0.7720	0.6520	0.7643	2218.5	0.0	59022.9	13.930	12.945	3413	3459	0.0409	0.1193	0.8700	0.3000	0.2000	0.2000	1047.2
+a30k	hnsw-fp32-ef100	tier	maxSegments=1,graph.efSearch=100	true	0	0	0	0	0	0	0.9030	0.8100	0.8974	2855.5	0.0	59022.9	13.930	12.945	3413	3457	0.0153	0.0565	0.5600	0.5400	0.4000	0.4000	1047.2
+a30k	hnsw-fp32-ef200	tier	maxSegments=1,graph.efSearch=200	true	0	0	0	0	0	0	0.9670	0.9160	0.9673	3663.7	0.0	59022.9	13.930	12.945	3413	3457	0.0042	0.0199	0.2100	0.7000	0.6000	0.6000	1047.2
+a30k	hnsw-fp32-ef400	tier	maxSegments=1,graph.efSearch=400	true	0	0	0	0	0	0	0.9930	0.9700	0.9923	4493.0	0.0	59022.9	13.930	12.945	3413	3413	0.0011	0.0057	0.0300	0.8400	0.8000	0.8000	1047.2

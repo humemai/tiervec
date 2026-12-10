@@ -487,11 +487,6 @@ fn probe_script() -> Vec<(String, String)> {
             );
             let now = delays(&refusing);
             obs("D", &format!("retry{round}.delays"), list(&now));
-            obs(
-                "D",
-                &format!("retry{round}.queued"),
-                refusing.queued().to_string(),
-            );
             // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
             std::thread::sleep(Duration::from_millis(now.last().copied().unwrap() + 10));
             let task = refusing.timer.lock().unwrap().pop().expect("a timer task");

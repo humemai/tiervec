@@ -232,9 +232,11 @@ struct TaskLog {
 
 /// the nanoseconds since the first call in this process: the stamps of the task log, as `System.nanoTime()` is the origin of Java's
 fn clock_ns() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
     EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
+
+/// the origin of `clock_ns`; `Maint::new` sets it, so that it is before the start of every task of a tier
+static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// The statistics of a tier (`TieredIndex.Stats`, 26 fields in the order of Java's record). The task log holds one slot per finished seal or
 /// merge, in the order they finished (`task_kinds`: 1 seal, 2 merge); its stamps are nanoseconds from an origin of this process and are not
@@ -324,6 +326,7 @@ type Increment = Box<dyn Fn(u64) + Send + Sync>;
 
 impl Maint {
     pub(super) fn new() -> Maint {
+        clock_ns(); // sets the origin of the task log before any task times itself
         Maint {
             me: OnceLock::new(),
             queued: AtomicU64::new(0),
@@ -1206,10 +1209,12 @@ impl TieredIndex {
     /// the work of a seal, counted at its swap
     pub(super) fn count_seal(&self, rows: u64, took: Duration) {
         let c = &self.maint.counters;
+        // the end of the task is read before any callback of the sink: a slow sink does not move it
+        let end = clock_ns();
+        let ns = took.as_nanos() as u64;
+        self.log_task(1, end, ns, rows);
         self.bump(C_SEALS, 1);
         self.bump(C_SEALED, rows);
-        let ns = took.as_nanos() as u64;
-        self.log_task(1, ns, rows);
         c.seal_nanos.fetch_add(ns, Ordering::AcqRel);
         max_to(&c.max_seal_nanos, ns);
     }
@@ -1217,26 +1222,26 @@ impl TieredIndex {
     /// the work of a merge, counted at its swap; `big` when it rewrote the segment with the most live rows
     pub(super) fn count_merge(&self, rows: u64, big: bool, took: Duration) {
         let c = &self.maint.counters;
+        let end = clock_ns(); // before any callback of the sink, as in `count_seal`
+        let ns = took.as_nanos() as u64;
+        self.log_task(2, end, ns, rows);
         self.bump(C_MERGES, 1);
         self.bump(C_MERGED, rows);
         if big {
             self.bump(C_BIG, 1);
             self.bump(C_BIG_MERGED, rows);
         }
-        let ns = took.as_nanos() as u64;
-        self.log_task(2, ns, rows);
         c.merge_nanos.fetch_add(ns, Ordering::AcqRel);
         max_to(&c.max_merge_nanos, ns);
     }
 
     /// one finished task (kind 1 seal, 2 merge) into the log; the slots are 4096, and a task that does not fit is counted as dropped
-    fn log_task(&self, kind: i32, took_ns: u64, rows: u64) {
+    fn log_task(&self, kind: i32, end: u64, took_ns: u64, rows: u64) {
         let mut log = self.maint.tasks.lock().unwrap_or_else(|e| e.into_inner());
         if log.kinds.len() >= TASK_LOG_CAP {
             log.dropped += 1;
             return;
         }
-        let end = clock_ns();
         log.kinds.push(kind);
         log.start_ns.push(end.saturating_sub(took_ns));
         log.end_ns.push(end);

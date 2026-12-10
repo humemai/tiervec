@@ -472,6 +472,43 @@ fn a_failure_callback_that_calls_maintain_does_not_resubmit() {
     );
 }
 
+/// a sink whose counters take 300 ms
+struct Slow;
+
+impl MetricSink for Slow {
+    fn counter(&self, _name: &str) -> Box<dyn Fn(u64) + Send + Sync> {
+        Box::new(|_| std::thread::sleep(Duration::from_millis(300)))
+    }
+    fn gauge(&self, _name: &str, _value: Box<dyn Fn() -> u64 + Send + Sync>) {}
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs and sleeps")]
+fn a_slow_sink_does_not_move_the_task_log() {
+    let t = TieredIndex::create_in_with(
+        DIM,
+        Metric::L2,
+        config(),
+        SumOrder::Scalar,
+        Arc::new(Host(Arc::new(Slow))),
+    )
+    .unwrap()
+    .shared();
+    for id in 0..50 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    assert!(t.seal_now().unwrap());
+    let s = t.stats();
+    assert_eq!(s.task_kinds, vec![1]);
+    let (start, end) = (s.task_start_ns[0], s.task_end_ns[0]);
+    assert!(
+        end - start < 250_000_000,
+        "the callbacks of the sink (2 x 300 ms) are not in the interval: {} ms",
+        (end - start) / 1_000_000
+    );
+    assert!(start > 0, "the origin is set before the task starts");
+}
+
 // ---- the comparison with Java (`MetricsProbe.java`, rust/interop) ----
 
 use std::collections::BTreeSet;

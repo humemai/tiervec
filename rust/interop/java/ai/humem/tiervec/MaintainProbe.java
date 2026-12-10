@@ -227,7 +227,6 @@ public final class MaintainProbe {
                 for (int round = 0; round < 4; round++) {
                     obs("D", "retry" + round + ".ran", refusing.runOne());
                     obs("D", "retry" + round + ".delays", String.join(",", refusing.delaysMs.stream().map(String::valueOf).toList()));
-                    obs("D", "retry" + round + ".queued", refusing.queue.size());
                     // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
                     Thread.sleep(refusing.delaysMs.get(refusing.delaysMs.size() - 1) + 10);
                     refusing.timer.get(refusing.timer.size() - 1).run();

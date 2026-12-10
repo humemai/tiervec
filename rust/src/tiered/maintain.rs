@@ -192,6 +192,11 @@ pub(super) struct Maint {
     /// test hook: a worker that ends has reached the lock of the registration
     #[cfg(all(test, not(any(loom, shuttle))))]
     pub(super) at_registration_lock: AtomicBool,
+    /// test hook: the batches that builds have ended, and the number of the batch after which `batch_done` closes the tier (0: never)
+    #[cfg(all(test, not(any(loom, shuttle))))]
+    pub(super) batches: AtomicU64,
+    #[cfg(all(test, not(any(loom, shuttle))))]
+    pub(super) close_at_batch: AtomicU64,
     /// wakes the standalone worker, when there is one
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// the counters of the bound sink, in the order of `COUNTER_NAMES`; empty when none is bound
@@ -273,6 +278,10 @@ impl Maint {
             outcome_gen: SyncMutex::new(0),
             #[cfg(all(test, not(any(loom, shuttle))))]
             at_registration_lock: AtomicBool::new(false),
+            #[cfg(all(test, not(any(loom, shuttle))))]
+            batches: AtomicU64::new(0),
+            #[cfg(all(test, not(any(loom, shuttle))))]
+            close_at_batch: AtomicU64::new(0),
             waker: SyncMutex::new(None),
             sink: Cell::new(Arc::new(Vec::new())),
             fails: Default::default(),

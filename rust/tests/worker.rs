@@ -191,7 +191,8 @@ fn close_cuts_a_paced_merge_short_and_leaves_no_file() {
     assert_eq!(failures, 0, "a close is not a failure");
     assert_eq!(t.health(), tiervec::Health::Ok);
     assert!(t.last_error().is_none());
+    // reopen while the closed tier is still alive: only `close` can have released the lock of the directory (a drop would release it too)
+    TieredIndex::open(&dir, cfg).unwrap().close();
     drop(t);
-    TieredIndex::open(&dir, cfg).unwrap().close(); // the lock was released
     let _ = std::fs::remove_dir_all(&dir);
 }

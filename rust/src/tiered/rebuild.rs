@@ -191,7 +191,7 @@ impl TieredIndex {
                     let needed = Self::held_by(&w)
                         + input
                         + self.smallest_bytes_of(&w, n as u64, 0, n as u64, true);
-                    let room = self.memory_budget();
+                    let room = self.memory_room();
                     if needed > room {
                         return Err(Error::BuildRefused {
                             what: format!("a rebuild of {n} rows"),

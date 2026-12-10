@@ -219,7 +219,7 @@ test('tier: health, waits, maintain and metrics', async () => {
   assert.ok(Object.values(m).every((v) => typeof v === 'number'));
   assert.throws(() => tier.awaitIdle(-1), /timeout/);
   tier.close();
-  assert.equal(await tier.awaitIdle(100), false); // a closed tier is not idle
+  assert.equal(await tier.awaitIdle(100), true); // a closed tier with nothing due is idle, as in Java
   assert.throws(() => tier.add(1, vec(1, 1, 8)));
 });
 

@@ -280,6 +280,10 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
+    /// what this tier reports to `heap_share` (`HeapShare.Part`)
+    share: crate::heap_share::Part,
+    /// whether the segments are the ones that the last report counted (`sharedSegs` of Java), so that a change of segments is always reported
+    shared_segs: Mutex<usize>,
     /// the settings that no call changes after the tier exists (`reconfigure` takes only search knobs): the tail, the age and the maintenance
     /// read them without the write lock, so a timed wait never waits for a writer that is busy with a batch
     fixed: Config,
@@ -425,7 +429,10 @@ impl TieredIndex {
     ) -> Result<(Start, Manifest), Error> {
         let dim_of = |m: &Manifest| m.dim as usize;
         let automatic = Self::automatic(cfg);
-        let budget = env.as_ref().map_or(u64::MAX, |e| e.memory_budget_bytes());
+        let budget = crate::heap_share::room_beside(
+            env.as_ref().map_or(u64::MAX, |e| e.memory_budget_bytes()),
+            crate::heap_share::total(),
+        );
         // AUTO: the layout that the rows of the directory need in the room that is free now (`restore` of Java): compact when they do not fit
         // in fp32 on the heap, which reads every segment mapped
         let compact = std::cell::Cell::new(false);
@@ -575,6 +582,8 @@ impl TieredIndex {
             hosted: !env.is_standalone(),
             env,
             limit_held: AtomicU64::new(0),
+            share: crate::heap_share::Part::new(),
+            shared_segs: Mutex::new(0),
             fixed,
             frozen_held: AtomicBool::new(false),
             maint: Maint::new(),
@@ -584,6 +593,8 @@ impl TieredIndex {
             Self::limit_held_by(&lock(&index.write), dim),
             Ordering::Release,
         );
+        // what a directory restored is held from now on: the others must leave room for it before the first write
+        index.report_held(&lock(&index.write));
         // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
         index.maint.note_tail(index.view.load().tail.rows() == 0);
         Ok(index)
@@ -726,30 +737,32 @@ impl TieredIndex {
         } else {
             self.estimate_in(rows, cfg, how)
         };
-        let budget = self.memory_budget();
-        if budget == u64::MAX {
+        let (budget, room) = (self.memory_budget(), self.memory_room());
+        if room == u64::MAX {
             return Ok(extra);
         }
-        let refuse = |needed: u64| Error::BuildRefused {
+        let refuse = |needed: u64, room: u64| Error::BuildRefused {
             what: format!("{what} of {rows} rows"),
             needed,
-            room: budget,
+            room,
         };
         if Self::automatic(cfg) {
             let Build::Merge { force, whole } = kind else {
                 return Ok(extra); // a seal frees memory: it is never refused
             };
+            // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused
             let smallest = self.smallest_bytes(w, rows as u64, whole);
-            if smallest > budget {
-                return Err(refuse(smallest));
+            if smallest > room {
+                return Err(refuse(smallest, room));
             }
             if force {
                 return Ok(extra);
             }
         }
+        // the budget of the host stands for the permit (`env.memoryBudgetBytes` in `doMerge`)
         let needed = Self::held_by(w) + extra;
         if needed > budget {
-            return Err(refuse(needed));
+            return Err(refuse(needed, budget));
         }
         Ok(extra)
     }
@@ -766,7 +779,7 @@ impl TieredIndex {
         self.env
             .acquire_build(kind, extra)
             .ok_or_else(|| Error::BuildRefused {
-                what: format!("{what} of {rows} rows (the host refused the permit)"),
+                what: format!("{what} of {rows} rows{}", crate::error::HOST_REFUSED),
                 needed: extra,
                 room: self.memory_budget(),
             })
@@ -838,6 +851,7 @@ impl TieredIndex {
             .store(Self::limit_held_by(w, self.dim), Ordering::Release);
         self.frozen_held
             .store(w.frozen.is_some(), Ordering::Release);
+        self.report_held(w);
         self.view.store(Arc::new(View {
             at: w.counter,
             segs: Arc::clone(&w.segs),
@@ -852,6 +866,31 @@ impl TieredIndex {
             kernel: self.kernel,
             split_beam: w.cfg.split_beam,
         }));
+    }
+
+    /// Tells `heap_share` what this tier holds, when its segments are others or its figure has moved by a step (`reportHeld` of Java). Called under
+    /// the write lock.
+    fn report_held(&self, w: &Writer) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let held = Self::limit_held_by(w, self.dim);
+        let segs = Arc::as_ptr(&w.segs) as usize;
+        let mut seen = lock(&self.shared_segs);
+        let changed = *seen != segs;
+        *seen = segs;
+        if changed || held.abs_diff(self.share.bytes()) >= crate::heap_share::SHARE_STEP {
+            self.share.report(held);
+        }
+    }
+
+    /// The room of this tier: the budget of its host, or what the limit of the process leaves beside the other tiers, the smaller (`memoryRoom` of
+    /// Java). The same as `memory_budget` while no limit of the process is set.
+    pub fn memory_room(&self) -> u64 {
+        crate::heap_share::room_beside(
+            self.memory_budget(),
+            crate::heap_share::total().saturating_sub(self.share.bytes()),
+        )
     }
 
     /// Adds a vector. An id that is live already is replaced: every visible copy of it is hidden at the version of this write, and a search
@@ -1012,22 +1051,28 @@ impl TieredIndex {
                 return Ok(Frozen::NotDue);
             }
         }
+        // the rows that the build takes: those of the frozen tail that a failed seal left, or those of the active tail
+        let rows = w
+            .frozen
+            .as_ref()
+            .map_or_else(|| w.tail.live(), TailWriter::live);
+        if w.frozen.is_none() && rows == 0 {
+            return Ok(Frozen::Ready(None));
+        }
+        // The budget and the permit come before the tail is frozen, as in `doSeal` of Java: a seal that the host refuses leaves the tail as it
+        // is, so that the retry seals every row that came meanwhile. The cap is read once, here: the estimate is sized from it and the build
+        // gets the same configuration, so a budget that the host changes while it grants the permit cannot make the build larger than the
+        // permit covered.
+        let how = self.layout_of(&w);
+        let pinned = self.pinned(&w.cfg, how);
+        let extra = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        let permit = self.permit(BuildKind::Seal, extra, "a seal", rows)?;
         if w.frozen.is_none() {
-            if w.tail.live() == 0 {
-                return Ok(Frozen::Ready(None));
-            }
             let fresh = TailWriter::new(self.dim);
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
             self.publish(&w);
         }
         let frozen = w.frozen.as_ref().expect("frozen above");
-        // the budget before the copy; a refusal leaves the frozen tail in place for the next call
-        let how = self.layout_of(&w);
-        // the cap is read once, here: the estimate is sized from it and the build gets the same configuration, so a budget that the host
-        // changes while it grants the permit cannot make the build larger than the permit covered
-        let pinned = self.pinned(&w.cfg, how);
-        let extra = self.check_budget(&w, frozen.live(), &pinned, how, "a seal", Build::Seal)?;
-        let permit = self.permit(BuildKind::Seal, extra, "a seal", frozen.live())?;
         Ok(Frozen::Ready(Some((
             frozen.live_rows(),
             pinned,
@@ -1061,7 +1106,7 @@ impl TieredIndex {
     fn row_cap(&self, cfg: &Config, how: Layout) -> usize {
         match cfg.max_segment_rows {
             0 => self.automatic_row_cap(
-                self.memory_budget(),
+                self.memory_room(),
                 self.limit_held.load(Ordering::Acquire),
                 how,
                 cfg,
@@ -1223,6 +1268,8 @@ impl TieredIndex {
         self.closed.store(true, Ordering::Release);
         let _turn = (!self.owns_work()).then(|| self.lock_work());
         let mut w = lock(&self.write);
+        // under the write lock: a writer that passed the check of `closed` has reported before this point, and none reports after it
+        self.share.drop_part(); // a closed tier holds no room that the others must leave
         w.persist = None;
     }
 

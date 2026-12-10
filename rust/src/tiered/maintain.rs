@@ -25,8 +25,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// merge or a change of layout has failed 3 times in a row; it is retried, `last_error` holds the failure, and writes and searches go on (the
 /// tail grows while seals fail). FAILED: the maintenance cannot run (the worker thread has ended, or the host's executor refuses the task), so
 /// nothing is sealed or merged. A worker that has ended is final: the index is rebuilt in a new object. An executor that refuses is not: the
-/// next task that it accepts on the same tier clears FAILED (and the refusal from `last_error`, which then shows a build error that is still
-/// there), with no rebuild.
+/// next task that it accepts on the same tier clears FAILED, with no rebuild. `last_error` is never cleared, as in Java: it stays the last failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
     Ok,
@@ -158,10 +157,9 @@ enum Done {
 const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
-const NO_KIND: u32 = u32::MAX;
 /// the value of `queued` between the claim of the place and the number of the submission
 const CLAIMING: u64 = u64::MAX;
-/// what `last_error` says while the host's executor refuses tasks (the build diagnostic is kept apart and shows again once a task is accepted)
+/// what `last_error` says when the host's executor has refused a task
 const EXECUTOR_REFUSED: &str = "the executor of the host refused a task";
 
 #[derive(Default, Clone, Copy)]
@@ -205,8 +203,6 @@ pub(super) struct Maint {
     backoff: SyncMutex<[Backoff; 3]>,
     /// the diagnostic of the last build step that failed or was refused (the refusal of the executor is not in it: it is `rejected`)
     pub(super) last_error: SyncMutex<Option<String>>,
-    /// the kind (`SEAL`, `MERGE`, `RELAYOUT`) whose failure `last_error` holds, `NO_KIND` for none
-    error_kind: AtomicU32,
     /// the number of the newest work turn whose outcome was recorded, per kind: an outcome of an older turn that comes in late is dropped
     step_turn: SyncMutex<[u64; 3]>,
     /// the number of the work turns taken (under `work`, so it follows the order of the lock)
@@ -287,7 +283,6 @@ impl Maint {
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
             last_error: SyncMutex::new(None),
-            error_kind: AtomicU32::new(NO_KIND),
             step_turn: SyncMutex::new([0; 3]),
             turns: AtomicU64::new(0),
             activity: AtomicU32::new(0),
@@ -390,13 +385,9 @@ impl TieredIndex {
         }
     }
 
-    /// the failure of the last background step that failed, cleared when a step of that kind works again (`lastError` of Java). While the host's
-    /// executor refuses tasks (`Health::Failed`) it is the refusal; an accepted task takes the refusal away and shows the build failure again,
-    /// if a build step is still failing.
+    /// the last failure of a background step, or the last refusal of the host's executor (`lastError` of Java). A step that works again does not take
+    /// it away: it stays beside `Health::Ok`, as in Java.
     pub fn last_error(&self) -> Option<String> {
-        if self.hosted && self.maint.rejected.load(Ordering::Acquire) {
-            return Some(EXECUTOR_REFUSED.into());
-        }
         lock(&self.maint.last_error).clone()
     }
 
@@ -434,21 +425,13 @@ impl TieredIndex {
         self.set_error(kind, e);
     }
 
-    /// `last_error` is the failure of `kind` until a step of that kind works again
-    fn set_error(&self, kind: usize, e: &Error) {
-        let mut last = lock(&self.maint.last_error);
-        *last = Some(e.to_string());
-        self.maint.error_kind.store(kind as u32, Ordering::Release);
+    /// `last_error` is the last failure, and no success takes it away (`lastError` of Java)
+    fn set_error(&self, _kind: usize, e: &Error) {
+        *lock(&self.maint.last_error) = Some(e.to_string());
     }
 
     fn note_success(&self, kind: usize) {
-        {
-            let mut last = lock(&self.maint.last_error);
-            if self.maint.error_kind.load(Ordering::Acquire) == kind as u32 {
-                *last = None;
-                self.maint.error_kind.store(NO_KIND, Ordering::Release);
-            }
-        }
+        // `last_error` stays, as Java's `lastError` does: it is the last failure there was, also after a step of that kind works again
         self.maint.fails[kind].store(0, Ordering::Release);
         lock(&self.maint.backoff)[kind] = Backoff::default();
     }
@@ -608,7 +591,10 @@ impl TieredIndex {
         let mut last = lock(&self.maint.outcome_gen);
         if generation > *last {
             *last = generation;
-            self.maint.rejected.store(rejected, Ordering::Release); // the refusal is shown by `last_error` while it is set, apart from a build error
+            self.maint.rejected.store(rejected, Ordering::Release);
+            if rejected {
+                *lock(&self.maint.last_error) = Some(EXECUTOR_REFUSED.into()); // as `lastError = refused` in `submit` of Java
+            }
         }
     }
 
@@ -902,8 +888,11 @@ impl TieredIndex {
             }
             Err(Error::Closed) => (Ok(None), None, None),
             Err(e @ Error::BuildRefused { .. }) => {
-                // the budget or the host said no: a deferral, retried later
-                self.set_error(kind, &e);
+                // the budget or the host said no: a deferral, retried later. Only the budget is kept as the last error: Java does not keep the
+                // refusal of a permit (`permit`)
+                if !e.refused_by_host() {
+                    self.set_error(kind, &e);
+                }
                 (Err(e), Some(self.back_off(kind)), Some(C_DEFERRALS))
             }
             Err(e) => {
@@ -922,12 +911,12 @@ impl TieredIndex {
     }
 
     /// Waits until nothing is due (no seal, no change of layout, no merge) or the timeout ends (`awaitIdle`); true when the tier is idle. A
-    /// tier that is closed, or a standalone tier whose worker has ended, is not idle. The wait runs no maintenance on its own thread, even for a
+    /// standalone tier whose worker has ended by itself is not idle; a tier that is closed is idle when nothing is due, as in Java. The wait runs no maintenance on its own thread, even for a
     /// host that runs its tasks inline: the work comes from the writes, the host's timer or the worker, and the deadline stands.
     pub fn await_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
         while end.is_none_or(|end| Instant::now() < end) {
-            if self.closed.load(Ordering::Acquire) || self.worker_died() {
+            if !self.closed.load(Ordering::Acquire) && self.worker_died() {
                 return false;
             }
             if self.idle_now() {
@@ -972,13 +961,10 @@ impl TieredIndex {
     }
 
     /// Waits until the active tail has room, or the deadline passes (`awaitCapacity`). A writer that waits needs the seal to run, so a host does
-    /// not call this from the only thread of its executor. False when the tier is closed, has no maintenance, or the deadline passed. A host
+    /// not call this from the only thread of its executor. False when the tier is closed or has no maintenance while the tail has no room, or the deadline passed; true at once when there is room, also in a closed tier, as in Java. A host
     /// that runs its tasks inline makes the room on this thread: no step starts after the deadline, but one that started finishes.
     pub fn await_capacity(&self, timeout: Duration) -> bool {
         let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
         while self.view.load().tail.rows() >= self.hard_tail() {
             if self.closed.load(Ordering::Acquire)
                 || !self.has_maintenance()
@@ -994,7 +980,7 @@ impl TieredIndex {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
-        !self.closed.load(Ordering::Acquire) // a seal that ended while a close came in has made room in a tier that takes no more writes
+        true
     }
 
     /// back pressure on `add`: a tier that has a maintenance waits, up to ten seconds, for the seal to make room
@@ -1486,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn the_error_of_a_refused_seal_is_cleared_when_the_seal_works() {
+    fn the_error_of_a_refused_seal_stays_when_the_seal_works() {
         let t =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         t.set_error(SEAL, &Error::Closed);
@@ -1496,7 +1482,7 @@ mod tests {
             "a merge that works does not clear the error of a seal"
         );
         t.note_success(SEAL);
-        assert!(t.last_error().is_none());
+        assert!(t.last_error().is_some(), "as in Java, it stays");
     }
 
     #[test]
@@ -1597,14 +1583,15 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_tier_is_not_idle_and_has_no_capacity() {
+    fn a_closed_tier_is_idle_with_room_and_not_idle_with_a_seal_due() {
         let t =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         assert!(t.await_idle(Duration::from_millis(50)));
         assert!(t.await_capacity(Duration::from_millis(50)));
         t.close();
-        assert!(!t.await_idle(Duration::from_millis(50)));
-        assert!(!t.await_capacity(Duration::from_millis(50)));
+        // as in Java: nothing due and room in the tail
+        assert!(t.await_idle(Duration::from_millis(50)));
+        assert!(t.await_capacity(Duration::from_millis(50)));
     }
 
     #[test]
@@ -1933,7 +1920,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_the_executor_does_not_hide_a_build_error_that_is_still_there() {
+    fn a_refusal_of_the_executor_stays_the_last_error_after_it_accepts_again() {
         struct Refuses(crate::sync::AtomicBool);
         impl crate::HostEnv for Refuses {
             fn spawn(&self, _: crate::Task) {}
@@ -1961,11 +1948,11 @@ mod tests {
         assert_eq!(t.health(), Health::Ok);
         assert_eq!(
             t.last_error().as_deref(),
-            Some(Error::Closed.to_string().as_str()),
-            "the seal has not retried: its error stays"
+            Some(EXECUTOR_REFUSED),
+            "as in Java the last error stays, beside Ok"
         );
         t.note_success(SEAL);
-        assert!(t.last_error().is_none());
+        assert!(t.last_error().is_some());
     }
 
     #[test]
@@ -2002,13 +1989,12 @@ mod tests {
         miri,
         ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
     )]
-    fn a_wait_for_room_does_not_go_on_to_a_merge_after_a_refused_seal() {
+    fn a_wait_for_room_after_a_refused_seal_ends_at_its_deadline() {
         let env = Switch::new();
         let mut cfg = quick();
         cfg.tail_limit = 4;
         cfg.hard_tail_factor = 2;
-        cfg.max_segments = 1;
-        cfg.merge_rate_per_sec = 1; // the merge of two segments of 4 rows takes about 8 s
+        cfg.max_segments = 64; // no merge is due: the wait ends at its deadline and starts nothing else
         let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
             .unwrap()
             .shared();
@@ -2026,13 +2012,18 @@ mod tests {
         env.refuse_seal.store(true, Ordering::Release);
         env.inline.store(true, Ordering::Release);
         let started = Instant::now();
-        assert!(t.await_capacity(Duration::from_secs(5)));
+        // as in Java the tail is not frozen before the permit: a refused seal makes no room, and the wait ends at its deadline
+        assert!(!t.await_capacity(Duration::from_millis(300)));
         assert!(
             started.elapsed() < Duration::from_secs(2),
-            "the refused seal freed the tail, and the wait did not run the merge: {:?}",
+            "the wait ended at its deadline: {:?}",
             started.elapsed()
         );
-        assert_eq!(t.segment_count(), 2, "the merge did not run");
+        assert_eq!(
+            t.view.load().tail.rows(),
+            8,
+            "the refused seal made no room"
+        );
     }
 
     #[test]
@@ -2040,8 +2031,8 @@ mod tests {
         let closed =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         closed.close();
-        assert!(!closed.await_idle(Duration::MAX));
-        assert!(!closed.await_capacity(Duration::MAX));
+        assert!(closed.await_idle(Duration::MAX), "nothing is due");
+        assert!(closed.await_capacity(Duration::MAX), "the tail has room");
         let ready =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         assert!(ready.await_idle(Duration::MAX));
@@ -2632,13 +2623,11 @@ mod tests {
         // a seal that failed on its frozen tail is retried whatever the size
         t.add(10, &[1.0, 1.0]).unwrap();
         t.delete(1).unwrap();
-        env.refuse_seal.store(true, Ordering::Release);
-        assert!(
-            t.seal_now().is_err(),
-            "the explicit seal is not gated, and the host refuses it"
-        );
+        {
+            let _turn = t.lock_work();
+            t.freeze().unwrap().expect("a tail"); // no swap: the build failed
+        }
         assert!(t.frozen_waits());
-        env.refuse_seal.store(false, Ordering::Release);
         t.delete(2).unwrap();
         assert_eq!(t.seal_gated(t.lock_work(), true).unwrap(), Sealed::Ran);
         // the explicit seal takes a tail below small_limit
@@ -2651,7 +2640,7 @@ mod tests {
         miri,
         ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
     )]
-    fn a_tier_that_closes_during_an_inline_seal_has_no_capacity() {
+    fn a_tier_that_closes_during_an_inline_seal_has_the_room_that_the_seal_made() {
         let env = Switch::new();
         let mut cfg = quick();
         cfg.tail_limit = 4;
@@ -2675,8 +2664,8 @@ mod tests {
         }));
         env.inline.store(true, Ordering::Release);
         assert!(
-            !t.await_capacity(Duration::from_secs(5)),
-            "the seal made room, but the tier is closed"
+            t.await_capacity(Duration::from_secs(5)),
+            "the seal made room: as in Java, the wait ends when the tail has room, closed or not"
         );
         assert!(t.view.load().tail.rows() < t.hard_tail());
     }

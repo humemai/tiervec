@@ -113,7 +113,7 @@ impl TieredIndex {
             cfg,
             self.dim,
             Self::rows_of(w),
-            self.memory_budget(),
+            self.memory_room(),
             mapped_now,
         ) {
             Layout::COMPACT

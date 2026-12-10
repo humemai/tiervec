@@ -10,6 +10,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::tiered::IdVector;
+
 /// A task that the tier hands to its host.
 pub type Task = Box<dyn FnOnce() + Send + 'static>;
 
@@ -64,6 +66,29 @@ pub trait MetricSink: Send + Sync {
 
     /// A value that the host reads when it wants it, from any thread.
     fn gauge(&self, name: &str, value: Box<dyn Fn() -> u64 + Send + Sync>);
+}
+
+/// What a host offers to the library so that it can reconcile its persisted state with the host's records after a restart (`RecordSource`,
+/// docs/ID-EPOCH-AND-REPLAY.md, steps 2 to 7, and `TieredIndex::open_records`). The host's records are the truth. Every method is called on the
+/// thread that calls `open_records`, after the host finished its own recovery.
+pub trait RecordSource {
+    /// The epoch of the host's current numbering of ids. The library compares epochs for equality only. `i64::MIN` stands for no epoch and is
+    /// not a valid one (`open_records` refuses it with `Error::Argument`).
+    fn epoch(&self) -> i64;
+
+    /// The highest id the host itself found after its own recovery, or `None` when it holds no record. Held ids above it are dropped.
+    fn recovered_max(&self) -> Option<i64>;
+
+    /// Whether the host holds a live record with this id. Called once for every id that a persisted segment holds a visible copy of (an id
+    /// whose copies were all hidden at the checkpoint is not asked about) and for every id of the persisted tail.
+    fn is_live(&self, id: i64) -> bool;
+
+    /// Every live record with an id above `id`, in increasing id order. Called with the high-water id of the persisted state; `i64::MIN` when
+    /// that holds no row, which is every record.
+    fn live_above(&self, id: i64) -> Box<dyn Iterator<Item = IdVector> + '_>;
+
+    /// Every live record, for the cold build when the persisted state cannot be used.
+    fn all_live(&self) -> Box<dyn Iterator<Item = IdVector> + '_>;
 }
 
 /// What a host gives each tier (`HostEnv`).
@@ -175,7 +200,8 @@ pub enum Capability {
     SearchContext,
     /// `checkpoint` and `open`: segments and their hidden rows
     Persistence,
-    /// a rebuild from a snapshot of the records while writes go on
+    /// a rebuild from a snapshot of the records while writes go on (`TieredIndex::rebuild_from_snapshot`, and `open_records`, which builds from
+    /// the host's records when the persisted state cannot be used)
     SnapshotRebuild,
     /// the host gives the threads, the build permits and the memory budget (`HostEnv`)
     HostEnvironment,
@@ -214,6 +240,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::DeferredApply,
         Capability::SearchContext,
         Capability::Persistence,
+        Capability::SnapshotRebuild,
         Capability::HostEnvironment,
         Capability::SelectivePlan,
         Capability::MappedVectors,

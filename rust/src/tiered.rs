@@ -37,6 +37,7 @@ use layout::Layout;
 pub use maintain::{Health, Work};
 use maintain::{Maint, Turn};
 use merge::MergeOutcome;
+pub use rebuild::Snapshot;
 
 /// One raw vector with its id (`TieredIndex.IdVector`).
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +114,7 @@ mod layout;
 mod maintain;
 mod merge;
 mod persist;
+mod rebuild;
 #[cfg(not(any(loom, shuttle)))]
 mod worker;
 #[cfg(not(any(loom, shuttle)))]
@@ -175,6 +177,14 @@ struct Writer {
     epoch: i64,
     /// the directory of the tier: its lock and the generation that it last wrote or read (see `persist.rs`)
     persist: Option<persist::Persist>,
+    /// the writes that arrive while a snapshot rebuild runs, in arrival order, or `None` when none runs (see `rebuild.rs`)
+    capture: Option<Vec<Change>>,
+}
+
+/// one write that arrived during a rebuild: the adds with their vectors in stored form, and the deletes
+struct Change {
+    adds: Vec<(i64, Vec<f32>)>,
+    deletes: Vec<i64>,
 }
 
 impl Writer {
@@ -256,6 +266,8 @@ pub struct TieredIndex {
     frozen_held: AtomicBool,
     /// the background maintenance: its state, counters and retries (see `maintain.rs`)
     maint: Maint,
+    /// why `open` with a record source built the tier from the records instead of reading files (see `rebuild.rs`)
+    fallback: Option<Error>,
 }
 
 impl TieredIndex {
@@ -376,8 +388,22 @@ impl TieredIndex {
             });
         }
         let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
+        let (mut from, m) = Self::read_start(dir, &cfg, order, env)?;
+        let (dim, metric) = (m.dim as usize, m.metric);
+        from.persist = Some(persist::Persist::opened(lock, m));
+        TieredIndex::start(dim, metric, cfg, order, from)
+    }
+
+    /// reads the newest valid generation of a directory into what `start` takes over, the lock of the directory aside (the caller holds it):
+    /// the rows and hidden rows of the segments, the tail, and the manifest that it read
+    fn read_start(
+        dir: &Path,
+        cfg: &Config,
+        order: SumOrder,
+        env: Option<std::sync::Arc<dyn HostEnv>>,
+    ) -> Result<(Start, Manifest), Error> {
         let dim_of = |m: &Manifest| m.dim as usize;
-        let automatic = Self::automatic(&cfg);
+        let automatic = Self::automatic(cfg);
         let budget = env.as_ref().map_or(u64::MAX, |e| e.memory_budget_bytes());
         // AUTO: the layout that the rows of the directory need in the room that is free now (`restore` of Java): compact when they do not fit
         // in fp32 on the heap, which reads every segment mapped
@@ -388,7 +414,7 @@ impl TieredIndex {
         } = index::read_generation(dir, order, &|m| {
             if automatic {
                 let rows: u64 = m.tail_rows + m.entries.iter().map(|e| e.n).sum::<u64>();
-                compact.set(layout::wants_compact(&cfg, dim_of(m), rows, budget, false));
+                compact.set(layout::wants_compact(cfg, dim_of(m), rows, budget, false));
                 compact.get()
             } else {
                 cfg.vector_storage == VectorStorage::Mapped
@@ -441,24 +467,19 @@ impl TieredIndex {
             })
             .sum::<usize>()
             + tail.len();
-        let (dim, metric) = (m.dim as usize, m.metric);
         let epoch = m.epoch;
-        let persist = persist::Persist::opened(lock, m);
-        TieredIndex::start(
-            dim,
-            metric,
-            cfg,
-            order,
+        Ok((
             Start {
                 parts: parts.into_iter().map(SealedPart::restored).collect(),
                 tail,
                 live,
                 counter,
                 epoch,
-                persist: Some(persist),
+                persist: None,
                 env,
             },
-        )
+            m,
+        ))
     }
 
     fn start(
@@ -507,6 +528,7 @@ impl TieredIndex {
             cfg,
             epoch,
             persist,
+            capture: None,
         };
         let index = TieredIndex {
             dim,
@@ -534,6 +556,7 @@ impl TieredIndex {
             fixed,
             frozen_held: AtomicBool::new(false),
             maint: Maint::new(),
+            fallback: None,
         };
         index.limit_held.store(
             Self::limit_held_by(&lock(&index.write), dim),
@@ -818,6 +841,12 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         w.add(id, &stored);
+        if let Some(c) = w.capture.as_mut() {
+            c.push(Change {
+                adds: vec![(id, stored)],
+                deletes: Vec::new(),
+            });
+        }
         self.maint.counters.adds.fetch_add(1, Ordering::AcqRel);
         self.publish(&w);
         drop(w);
@@ -830,6 +859,12 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         let was = w.delete(id);
+        if let Some(c) = w.capture.as_mut() {
+            c.push(Change {
+                adds: Vec::new(),
+                deletes: vec![id], // recorded also when the id is absent: the snapshot may hold it
+            });
+        }
         if was {
             self.publish(&w);
         }
@@ -859,6 +894,12 @@ impl TieredIndex {
         }
         for &id in &batch.deletes {
             w.delete(id);
+        }
+        if let Some(c) = w.capture.as_mut() {
+            c.push(Change {
+                adds: batch.adds.iter().map(|a| a.id).zip(stored).collect(),
+                deletes: batch.deletes.clone(),
+            });
         }
         self.maint
             .counters

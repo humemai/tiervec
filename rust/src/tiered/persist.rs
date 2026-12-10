@@ -25,7 +25,9 @@ pub(super) struct Persist {
     /// held for as long as the tier uses the directory
     #[allow(dead_code)]
     lock: DirectoryLock,
-    manifest: Manifest,
+    /// `None` for a tier that was built cold from the host's records in this directory (`open` with a record source): it holds the lock and
+    /// no generation has been written or read yet
+    manifest: Option<Manifest>,
     /// whether the manifest, the tombstone file, the tail file and the directory of `manifest` are known to be flushed: true after our own
     /// publish, false for a generation that `open` read (its writer may have been killed before its last flush)
     flushed: bool,
@@ -34,16 +36,34 @@ pub(super) struct Persist {
 impl Persist {
     /// the directory of the tier and the first segment id that no manifest of it names (`spillDir` of Java)
     pub(super) fn spill(&self) -> (PathBuf, i64) {
-        (self.dir.clone(), self.manifest.next_seg)
+        (
+            self.dir.clone(),
+            self.manifest.as_ref().map_or(1, |m| m.next_seg),
+        )
     }
 
     pub(super) fn opened(lock: DirectoryLock, manifest: Manifest) -> Persist {
         Persist {
             dir: lock.dir().to_path_buf(),
             lock,
-            manifest,
+            manifest: Some(manifest),
             flushed: false,
         }
+    }
+
+    /// the directory of a tier that was built from the host's records and has written nothing there yet
+    pub(super) fn cold(lock: DirectoryLock) -> Persist {
+        Persist {
+            dir: lock.dir().to_path_buf(),
+            lock,
+            manifest: None,
+            flushed: false,
+        }
+    }
+
+    /// gives the lock of the directory back, for the open that goes cold after it read a generation
+    pub(super) fn into_lock(self) -> DirectoryLock {
+        self.lock
     }
 }
 
@@ -64,7 +84,7 @@ fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
 
 impl Writer {
     /// the rows of the tails (the frozen one that a failed seal left behind, and the active one) in the order of their versions
-    fn tail_rows(&self) -> TailRows {
+    pub(super) fn tail_rows(&self) -> TailRows {
         let mut rows = self
             .frozen
             .as_ref()
@@ -84,7 +104,7 @@ impl Writer {
     }
 
     /// the largest id that a segment (hidden copies included) or a tail holds; `NONE` when there is none, and always `NONE` outside an epoch
-    fn high_water(&self, tail: &TailRows) -> i64 {
+    pub(super) fn high_water(&self, tail: &TailRows) -> i64 {
         if self.epoch == NONE {
             return NONE;
         }
@@ -161,8 +181,9 @@ impl TieredIndex {
         }
         let real = dir.canonicalize().map_err(io_error(dir))?;
         let mut old = w.persist.take();
+        let same = old.as_ref().is_some_and(|p| p.dir == real);
         let (claim, cur, flushed, other) = match old.take() {
-            Some(p) if p.dir == real => (p.lock, Some(p.manifest), p.flushed, None),
+            Some(p) if p.dir == real => (p.lock, p.manifest, p.flushed, None),
             kept => match DirectoryLock::try_acquire(&real) {
                 Ok(claim) => (claim, None, false, kept),
                 Err(e) => {
@@ -180,14 +201,15 @@ impl TieredIndex {
             }
             Err(e) => {
                 // the tier keeps what it knew: the old directory, or this one as it was
-                w.persist = match cur {
-                    Some(manifest) => Some(Persist {
+                w.persist = if same {
+                    Some(Persist {
                         dir: real,
                         lock: claim,
-                        manifest,
+                        manifest: cur,
                         flushed,
-                    }),
-                    None => other,
+                    })
+                } else {
+                    other
                 };
                 return Err(e);
             }
@@ -202,11 +224,15 @@ impl TieredIndex {
         w.persist = Some(Persist {
             dir: real.clone(),
             lock: claim,
-            manifest,
+            manifest: Some(manifest),
             flushed,
         });
         drop(other); // the lock of the directory that the tier leaves
-        let live = &w.persist.as_ref().expect("set above").manifest;
+        let live = w
+            .persist
+            .as_ref()
+            .and_then(|p| p.manifest.as_ref())
+            .expect("set above");
         manifest::gc(fs, &real, live, published)?;
         Ok(())
     }
@@ -216,7 +242,8 @@ impl TieredIndex {
         lock(&self.write)
             .persist
             .as_ref()
-            .map(|p| p.manifest.generation)
+            .and_then(|p| p.manifest.as_ref())
+            .map(|m| m.generation)
     }
 }
 

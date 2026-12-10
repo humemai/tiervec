@@ -6,6 +6,7 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
 
 ### Fixed
 
+- `TieredIndex.awaitIdle` returns `false` for a standalone tier whose worker thread ended by itself (`health()` is `FAILED`), as the Rust port does ([#490](https://github.com/humemai/tiervec/issues/490)); a tier with a host and a tier closed on purpose stay idle when nothing is due. `HostEnv.executor()` now states the contract: an accepted task must run, a refusal must throw, and a host closes the index before it shuts its executor down.
 - A timed wait on a hosted tier no longer runs a build past its deadline on a host whose executor runs tasks on the calling thread ([#486](https://github.com/humemai/tiervec/issues/486)): `TieredIndex.awaitIdle` runs no maintenance on its own thread (the work comes from the writes, the host's timer and `maintain()`), and `awaitCapacity` starts no step after its deadline (a step that started finishes). Same behavior as the Rust port ([#481](https://github.com/humemai/tiervec/pull/481)).
 
 ### Added

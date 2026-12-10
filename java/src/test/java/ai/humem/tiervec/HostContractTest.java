@@ -292,6 +292,18 @@ class HostContractTest {
         assertEquals(2L, t.metrics().get("tiervec.health"));
     }
 
+    @Test
+    void awaitIdleIsFalseWhenTheWorkerEndedByItselfAndTrueWhenItWasStoppedOnPurpose() throws Exception {
+        TieredIndex t = tier(quiet());
+        assertTrue(t.awaitIdle(50), "a live worker and nothing due");
+        t.interruptWorker();
+        await(() -> t.health() == TieredIndex.Health.FAILED, "the worker ended");
+        assertFalse(t.awaitIdle(50), "a worker that ended by itself is not idle");
+        TieredIndex u = tier(quiet());
+        u.close();
+        assertTrue(u.awaitIdle(50), "a worker stopped by close is not a failure");
+    }
+
     // ---- after close ----
 
     @Test

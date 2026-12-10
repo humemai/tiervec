@@ -564,6 +564,25 @@ class HostEnvTest {
     }
 
     @Test
+    void aRefusedTaskFreesTheClaimSoTheNextWriteSubmitsAgain() {
+        float[][] data = vectors(300, DIM, 19);
+        Queue queue = new Queue();
+        boolean[] refuse = {true};
+        TieredIndex t = tier(cfg(100, 8, 1), new Host(task -> {
+            if (refuse[0]) throw new RejectedExecutionException("full");
+            queue.execute(task);
+        }));
+        assertTrue(t.awaitIdle(50), "a tier with a host never had a worker");
+        fill(t, data, 0, 150);
+        assertEquals(TieredIndex.Health.FAILED, t.health());
+        assertEquals(0, queue.size());
+        refuse[0] = false;
+        fill(t, data, 150, 160);
+        assertEquals(1, queue.size(), "the refused task left no claim behind");
+        assertEquals(TieredIndex.Health.OK, t.health());
+    }
+
+    @Test
     void aReopenedTierRunsOnTheHostToo() throws Exception {
         float[][] data = vectors(200, DIM, 18);
         Host host = new Host(Runnable::run);

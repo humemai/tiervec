@@ -118,8 +118,8 @@ fn a_refusing_executor_is_failed_until_it_accepts_again() {
     fill(&t, 100, 1);
     assert_eq!(t.health(), Health::Ok);
     assert!(
-        t.last_error().is_none(),
-        "the refusal is not the last error once the executor works"
+        t.last_error().is_some(),
+        "as in Java the refusal stays the last error beside Ok"
     );
     assert!(t.segment_count() >= 1);
 }
@@ -533,8 +533,7 @@ fn java_maintenance_is_equal() {
         .collect();
     let rust = probe_script();
     let mut wrong = Vec::new();
-    // Java never clears `lastError`; this crate clears it when a step of that kind works again (a decision for the owner, issue of this PR)
-    let known = ["A\tacceptedAgain.hasError"];
+    let known: [&str; 0] = [];
     // the gauges that this crate does not keep yet (row `metrics`)
     let missing_gauges = [
         "tiervec.floorEntries",

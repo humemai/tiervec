@@ -25,8 +25,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// merge or a change of layout has failed 3 times in a row; it is retried, `last_error` holds the failure, and writes and searches go on (the
 /// tail grows while seals fail). FAILED: the maintenance cannot run (the worker thread has ended, or the host's executor refuses the task), so
 /// nothing is sealed or merged. A worker that has ended is final: the index is rebuilt in a new object. An executor that refuses is not: the
-/// next task that it accepts on the same tier clears FAILED (and the refusal from `last_error`, which then shows a build error that is still
-/// there), with no rebuild.
+/// next task that it accepts on the same tier clears FAILED, with no rebuild. `last_error` is never cleared, as in Java: it stays the last failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
     Ok,
@@ -158,10 +157,9 @@ enum Done {
 const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
-const NO_KIND: u32 = u32::MAX;
 /// the value of `queued` between the claim of the place and the number of the submission
 const CLAIMING: u64 = u64::MAX;
-/// what `last_error` says while the host's executor refuses tasks (the build diagnostic is kept apart and shows again once a task is accepted)
+/// what `last_error` says when the host's executor has refused a task
 const EXECUTOR_REFUSED: &str = "the executor of the host refused a task";
 
 #[derive(Default, Clone, Copy)]
@@ -205,8 +203,6 @@ pub(super) struct Maint {
     backoff: SyncMutex<[Backoff; 3]>,
     /// the diagnostic of the last build step that failed or was refused (the refusal of the executor is not in it: it is `rejected`)
     pub(super) last_error: SyncMutex<Option<String>>,
-    /// the kind (`SEAL`, `MERGE`, `RELAYOUT`) whose failure `last_error` holds, `NO_KIND` for none
-    error_kind: AtomicU32,
     /// the number of the newest work turn whose outcome was recorded, per kind: an outcome of an older turn that comes in late is dropped
     step_turn: SyncMutex<[u64; 3]>,
     /// the number of the work turns taken (under `work`, so it follows the order of the lock)
@@ -287,7 +283,6 @@ impl Maint {
             fails: Default::default(),
             backoff: SyncMutex::new([Backoff::default(); 3]),
             last_error: SyncMutex::new(None),
-            error_kind: AtomicU32::new(NO_KIND),
             step_turn: SyncMutex::new([0; 3]),
             turns: AtomicU64::new(0),
             activity: AtomicU32::new(0),
@@ -390,13 +385,9 @@ impl TieredIndex {
         }
     }
 
-    /// the failure of the last background step that failed, cleared when a step of that kind works again (`lastError` of Java). While the host's
-    /// executor refuses tasks (`Health::Failed`) it is the refusal; an accepted task takes the refusal away and shows the build failure again,
-    /// if a build step is still failing.
+    /// the last failure of a background step, or the last refusal of the host's executor (`lastError` of Java). A step that works again does not take
+    /// it away: it stays beside `Health::Ok`, as in Java.
     pub fn last_error(&self) -> Option<String> {
-        if self.hosted && self.maint.rejected.load(Ordering::Acquire) {
-            return Some(EXECUTOR_REFUSED.into());
-        }
         lock(&self.maint.last_error).clone()
     }
 
@@ -434,21 +425,13 @@ impl TieredIndex {
         self.set_error(kind, e);
     }
 
-    /// `last_error` is the failure of `kind` until a step of that kind works again
-    fn set_error(&self, kind: usize, e: &Error) {
-        let mut last = lock(&self.maint.last_error);
-        *last = Some(e.to_string());
-        self.maint.error_kind.store(kind as u32, Ordering::Release);
+    /// `last_error` is the last failure, and no success takes it away (`lastError` of Java)
+    fn set_error(&self, _kind: usize, e: &Error) {
+        *lock(&self.maint.last_error) = Some(e.to_string());
     }
 
     fn note_success(&self, kind: usize) {
-        {
-            let mut last = lock(&self.maint.last_error);
-            if self.maint.error_kind.load(Ordering::Acquire) == kind as u32 {
-                *last = None;
-                self.maint.error_kind.store(NO_KIND, Ordering::Release);
-            }
-        }
+        // `last_error` stays, as Java's `lastError` does: it is the last failure there was, also after a step of that kind works again
         self.maint.fails[kind].store(0, Ordering::Release);
         lock(&self.maint.backoff)[kind] = Backoff::default();
     }
@@ -608,7 +591,10 @@ impl TieredIndex {
         let mut last = lock(&self.maint.outcome_gen);
         if generation > *last {
             *last = generation;
-            self.maint.rejected.store(rejected, Ordering::Release); // the refusal is shown by `last_error` while it is set, apart from a build error
+            self.maint.rejected.store(rejected, Ordering::Release);
+            if rejected {
+                *lock(&self.maint.last_error) = Some(EXECUTOR_REFUSED.into()); // as `lastError = refused` in `submit` of Java
+            }
         }
     }
 
@@ -1486,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn the_error_of_a_refused_seal_is_cleared_when_the_seal_works() {
+    fn the_error_of_a_refused_seal_stays_when_the_seal_works() {
         let t =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         t.set_error(SEAL, &Error::Closed);
@@ -1496,7 +1482,7 @@ mod tests {
             "a merge that works does not clear the error of a seal"
         );
         t.note_success(SEAL);
-        assert!(t.last_error().is_none());
+        assert!(t.last_error().is_some(), "as in Java, it stays");
     }
 
     #[test]
@@ -1934,7 +1920,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_the_executor_does_not_hide_a_build_error_that_is_still_there() {
+    fn a_refusal_of_the_executor_stays_the_last_error_after_it_accepts_again() {
         struct Refuses(crate::sync::AtomicBool);
         impl crate::HostEnv for Refuses {
             fn spawn(&self, _: crate::Task) {}
@@ -1962,11 +1948,11 @@ mod tests {
         assert_eq!(t.health(), Health::Ok);
         assert_eq!(
             t.last_error().as_deref(),
-            Some(Error::Closed.to_string().as_str()),
-            "the seal has not retried: its error stays"
+            Some(EXECUTOR_REFUSED),
+            "as in Java the last error stays, beside Ok"
         );
         t.note_success(SEAL);
-        assert!(t.last_error().is_none());
+        assert!(t.last_error().is_some());
     }
 
     #[test]

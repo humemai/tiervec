@@ -40,7 +40,13 @@ public interface HostEnv {
         void close();
     }
 
-    /** @return the executor that runs the tasks of the tier */
+    /**
+     * @return the executor that runs the tasks of the tier. An executor that accepts a task must run it. To refuse a task it must throw from
+     *     {@code execute} (for example {@link java.util.concurrent.RejectedExecutionException}): the tier then frees its claim, reports
+     *     {@code Health.FAILED} and tries again at the next write or timer tick. A task that is accepted and then dropped without running keeps
+     *     the claim for good, so no later task is submitted and the background work stops (a {@code Runnable} has no drop hook, and the tier has
+     *     no watchdog). A host that shuts down its executor while tasks are queued must close the index first.
+     */
     Executor executor();
 
     /**

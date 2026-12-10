@@ -2882,18 +2882,19 @@ public final class TieredIndex implements VecIndex {
     }
 
     /**
-     * waits until no seal, change of layout, or merge is due or running (for a quiet writer); false on timeout. Searches that are running do not delay it.
+     * waits until no seal, change of layout, or merge is due or running (for a quiet writer); false on timeout. False also when the worker of a standalone tier has ended by itself (health is FAILED); a tier whose worker was stopped by close is idle when nothing is due. Searches that are running do not delay it.
      * The wait runs no maintenance on its own thread, even for a host whose executor runs tasks on the calling thread: the work comes from the writes,
      * the host's timer or the worker, and the deadline stands.
      */
     public boolean awaitIdle(long timeoutMs) {
         long end = System.nanoTime() + timeoutMs * 1_000_000L;
         while (System.nanoTime() < end) {
+            if (!hosted && !closed && !worker.isAlive()) return false; // the worker ended by itself: nothing will do the work that is due (health is FAILED)
             if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null && work.tryLock()) {
                 work.unlock();
                 if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null) return true;
             }
-            if (hosted ? closed : !worker.isAlive()) return false;
+            if (closed || (!hosted && !worker.isAlive())) return false;
             Long outer = INLINE_UNTIL.get();
             INLINE_UNTIL.set(System.nanoTime()); // a host may run the task on this thread: not at all here
             try {

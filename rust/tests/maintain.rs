@@ -249,6 +249,18 @@ impl ProbeHost {
         self.queue.lock().unwrap().len()
     }
 
+    /// runs the oldest queued task and no other: what it queues meanwhile stays queued
+    fn run_one(&self) -> bool {
+        let next = self.queue.lock().unwrap().pop_front();
+        match next {
+            Some(task) => {
+                task();
+                true
+            }
+            None => false,
+        }
+    }
+
     fn run_queued(&self) {
         loop {
             // the lock is let go before the task runs: a task may queue another
@@ -459,18 +471,31 @@ fn probe_script() -> Vec<(String, String)> {
         let refusing = ProbeHost::new(false);
         refusing.timed.store(true, Ordering::SeqCst);
         refusing.refuse_builds.store(true, Ordering::SeqCst);
+        refusing.queueing.store(true, Ordering::SeqCst);
         let t = make(&refusing);
-        // the fill stops at the row that makes the tail full: that row is the one refused attempt that it causes. A write after it, a pause longer
-        // than the back-off later, would be a second one, so every further attempt is driven below, one for each round
+        // the executor only queues: the row that makes the tail full queues one task, and nothing runs until the script runs it, one task for each
+        // attempt, so that no pause can add an attempt. What a run queues stays queued (the timer task of the retry, below)
         fill(&t, 0, 40);
+        obs("D", "fill.queued", refusing.queued().to_string());
+        let list = |now: &[u64]| now.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        obs("D", "fill.delays", list(&delays(&refusing)));
         for round in 0..4 {
+            obs(
+                "D",
+                &format!("retry{round}.ran"),
+                refusing.run_one().to_string(),
+            );
             let now = delays(&refusing);
-            let list: Vec<String> = now.iter().map(u64::to_string).collect();
-            obs("D", &format!("retry{round}.delays"), list.join(","));
+            obs("D", &format!("retry{round}.delays"), list(&now));
             // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
             std::thread::sleep(Duration::from_millis(now.last().copied().unwrap() + 10));
             let task = refusing.timer.lock().unwrap().pop().expect("a timer task");
             task();
+            obs(
+                "D",
+                &format!("retry{round}.timerQueued"),
+                refusing.queued().to_string(),
+            );
         }
         let m: std::collections::HashMap<&str, u64> = t.metrics().into_iter().collect();
         obs(
@@ -544,25 +569,10 @@ fn java_maintenance_is_equal() {
     let rust = probe_script();
     let mut wrong = Vec::new();
     let known: [&str; 0] = [];
-    // the gauges that this crate does not keep yet (row `metrics`)
-    let missing_gauges = [
-        "tiervec.floorEntries",
-        "tiervec.fp32RowsRead",
-        "tiervec.scanJobsOnHelpers",
-        "tiervec.searchesWithParallelScan",
-    ];
     assert_eq!(java.len(), rust.len(), "the scripts have the same steps");
     for ((jk, jv), (rk, rv)) in java.iter().zip(&rust) {
         assert_eq!(jk, rk, "the same line");
-        let jv = if jk == "E\tgauges" {
-            jv.split(',')
-                .filter(|g| !missing_gauges.contains(g))
-                .collect::<Vec<_>>()
-                .join(",")
-        } else {
-            jv.clone()
-        };
-        if &jv != rv && !known.contains(&jk.as_str()) {
+        if jv != rv && !known.contains(&jk.as_str()) {
             wrong.push(format!("{jk}: java {jv}, rust {rv}"));
         }
     }

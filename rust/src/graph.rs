@@ -235,6 +235,10 @@ pub struct Scratch {
     /// the candidates that may be looked at before the context is asked again, and whether it said stop (`Poll`)
     poll_left: usize,
     poll_stopped: bool,
+    /// the rows whose fp32 vector the last search, scan or rescore on this scratch read, one per distance in fp32 (`Sc.fp32` of Java)
+    pub(crate) fp32: u64,
+    /// the exact scans that the last search of one segment ran (at most one): what a hosted tier counts for `searchesWithParallelScan`
+    pub(crate) scans: u32,
 }
 
 impl Scratch {
@@ -313,6 +317,8 @@ struct Search<'a> {
     query_norm: f32,
     q8: bool,
     context: Option<&'a dyn SearchContext>,
+    /// the fp32 distances of this search, handed to the scratch when the search ends
+    fp32: std::cell::Cell<u64>,
 }
 
 impl Search<'_> {
@@ -328,6 +334,7 @@ impl Search<'_> {
 
     /// the fp32 distance; smaller is nearer
     fn exact(&self, query: &[f32], row: usize) -> f32 {
+        self.fp32.set(self.fp32.get() + 1);
         let k = &self.seg.kernel;
         let v = self.seg.row_vector(row);
         match self.seg.info.metric {
@@ -527,6 +534,7 @@ impl Search<'_> {
     /// the exact top `k` of the rows that pass, without a walk. With codes it ranks the passing rows on the codes and rescores the best
     /// `SCAN_RESCORE` (at least `k`) in fp32; with `defer` it stops before the rescoring and hands the rows over (`SealedGraph.scanExact`).
     fn scan(&self, s: &mut Scratch, k: usize, defer: bool) -> Found {
+        s.scans += 1;
         let on_codes = self.q8;
         let keep = if on_codes { k.max(SCAN_RESCORE) } else { k };
         s.results.clear();
@@ -610,6 +618,8 @@ fn prepare<'a>(
     hidden: Option<Hidden<'a>>,
     s: &mut Scratch,
 ) -> Search<'a> {
+    s.fp32 = 0;
+    s.scans = 0;
     s.query.clear();
     s.query.extend_from_slice(query);
     if seg.info.metric == Metric::Cosine {
@@ -632,6 +642,7 @@ fn prepare<'a>(
         query_norm: (seg.kernel.dot)(&s.query, &s.query),
         q8: seg.sq8.is_some() && seg.info.sq8,
         context,
+        fp32: std::cell::Cell::new(0),
     }
 }
 
@@ -662,7 +673,10 @@ pub(crate) fn scan_found(
     if params.k == 0 || seg.info.n == 0 {
         return Found::Hits(Vec::new());
     }
-    prepare(seg, query, params.filter, params.context, hidden, s).scan(s, params.k, defer)
+    let search = prepare(seg, query, params.filter, params.context, hidden, s);
+    let found = search.scan(s, params.k, defer);
+    s.fp32 = search.fp32.get();
+    found
 }
 
 /// whether a walk of this segment runs on SQ8 codes and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)
@@ -683,7 +697,9 @@ pub(crate) fn rescore(
     let search = prepare(seg, query, None, context, hidden, s);
     s.out.clear();
     s.out.extend(rows.iter().map(|&row| (0.0, row)));
-    search.collect(s, rows.len(), true)
+    let hits = search.collect(s, rows.len(), true);
+    s.fp32 = search.fp32.get();
+    hits
 }
 
 /// `SealedGraph.search`: down the upper layers, then a beam on layer 0, and an exact scan where the walk cannot be trusted. The caller has
@@ -718,6 +734,22 @@ pub(crate) fn search_found(
         return Found::Hits(Vec::new());
     }
     let search = prepare(seg, query, params.filter, params.context, hidden, s);
+    let found = search_with(&search, seg, params, ef, s, defer);
+    s.fp32 = search.fp32.get();
+    found
+}
+
+/// the plan of `search_found` on a prepared search
+fn search_with(
+    search: &Search<'_>,
+    seg: &Segment,
+    params: &SearchParams<'_>,
+    ef: usize,
+    s: &mut Scratch,
+    defer: bool,
+) -> Found {
+    let (k, n) = (params.k, seg.info.n);
+    let hidden = search.hidden;
     if small_by_hint(params.filter, ef) {
         return search.scan(s, k, defer);
     }

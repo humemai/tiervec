@@ -133,7 +133,7 @@ jobs:
         run: |
           mvn -B -ntp -q -f java/pom.xml compile
           mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java rust/interop/java/ai/humem/tiervec/HostProbe.java rust/interop/java/ai/humem/tiervec/MaintainProbe.java rust/interop/java/ai/humem/tiervec/OpenProbe.java rust/interop/java/ai/humem/tiervec/SearchProbe.java
+          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java rust/interop/java/ai/humem/tiervec/HostProbe.java rust/interop/java/ai/humem/tiervec/MaintainProbe.java rust/interop/java/ai/humem/tiervec/OpenProbe.java rust/interop/java/ai/humem/tiervec/MetricsProbe.java rust/interop/java/ai/humem/tiervec/SearchProbe.java
       # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
       # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
       # the bits of the kernels of this crate.
@@ -189,6 +189,18 @@ jobs:
           java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.OpenProbe "$PWD/target/open-probe-dir" > "$file"
           echo "== $(wc -l < "$file") lines"
           (cd rust && TIERVEC_OPEN_PROBE="$file" cargo test --release --locked --test open_probe -- --nocapture)
+      # Issue #418, phase 6 (metrics). What a tier reports about itself over a fixed script of writes, deletes, replaces, seals, searches, merges, a
+      # checkpoint and a reopen, on two tiers (heap fp32, and SQ8 codes with mapped vectors): `metrics()`, the 26 fields of `Stats`, `segmentLayouts()`
+      # and what a bound sink receives. Java runs in the scalar JVM (graphs of one build thread are equal there). The times, the bytes held and the
+      # row limit of a segment are compared as present only.
+      - name: Metrics probe
+        run: |
+          set -euo pipefail
+          file="$PWD/target/metrics-probe.tsv"
+          rm -rf "$PWD/target/metrics-probe-dir"
+          java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.MetricsProbe "$PWD/target/metrics-probe-dir" > "$file"
+          echo "== $(wc -l < "$file") lines"
+          (cd rust && TIERVEC_METRICS_PROBE="$file" cargo test --release --locked --test metrics -- --nocapture)
       # Issue #418, phase 6. A search with a context: the results, the polls and the partial hits of a context that stops at the Nth poll, from Java in
       # the scalar JVM (graphs of one build thread are equal there) and from this crate, over three metrics, with and without SQ8 codes.
       - name: Search context probe

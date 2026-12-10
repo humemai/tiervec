@@ -471,3 +471,411 @@ fn a_failure_callback_that_calls_maintain_does_not_resubmit() {
         "the callback submitted the refused work again inside itself"
     );
 }
+
+/// a sink whose counters take 300 ms
+struct Slow;
+
+impl MetricSink for Slow {
+    fn counter(&self, _name: &str) -> Box<dyn Fn(u64) + Send + Sync> {
+        Box::new(|_| std::thread::sleep(Duration::from_millis(300)))
+    }
+    fn gauge(&self, _name: &str, _value: Box<dyn Fn() -> u64 + Send + Sync>) {}
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs and sleeps")]
+fn a_slow_sink_does_not_move_the_task_log() {
+    let t = TieredIndex::create_in_with(
+        DIM,
+        Metric::L2,
+        config(),
+        SumOrder::Scalar,
+        Arc::new(Host(Arc::new(Slow))),
+    )
+    .unwrap()
+    .shared();
+    for id in 0..50 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    assert!(t.seal_now().unwrap());
+    let s = t.stats();
+    assert_eq!(s.task_kinds, vec![1]);
+    let (start, end) = (s.task_start_ns[0], s.task_end_ns[0]);
+    assert!(
+        end - start < 250_000_000,
+        "the callbacks of the sink (2 x 300 ms) are not in the interval: {} ms",
+        (end - start) / 1_000_000
+    );
+    assert!(start > 0, "the origin is set before the task starts");
+}
+
+// ---- the comparison with Java (`MetricsProbe.java`, rust/interop) ----
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::Path;
+use tiervec::{Freshness, IdFilter, Scratch, SegmentLayout, Stats};
+
+const PROBE_DIM: usize = 16;
+
+fn probe_vector(seed: i64, id: i64) -> Vec<f32> {
+    fn mix(z: u64) -> u64 {
+        let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let mut state = ((seed as u64) << 32).wrapping_add(id as u64);
+    (0..PROBE_DIM)
+        .map(|_| {
+            state = mix(state);
+            ((state >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+        })
+        .collect()
+}
+
+fn probe_config(sq8: bool) -> Config {
+    let mut c = Config::defaults();
+    c.tail_limit = 40;
+    c.tail_age_ms = 0;
+    c.small_limit = 0;
+    c.max_segments = 64;
+    c.merge_fan = 64;
+    c.dead_fraction = 0.3;
+    c.merge_rate_per_sec = 0;
+    c.hard_tail_factor = 4;
+    c.graph.m = 8;
+    c.graph.ef_construction = 48;
+    c.graph.sq8 = sq8;
+    c.build_threads = 1;
+    c.split_beam = false;
+    c.merge_trigger_ratio = 0.0;
+    c.merge_mode = MergeMode::Rebuild;
+    c.vector_storage = if sq8 {
+        tiervec::VectorStorage::Mapped
+    } else {
+        tiervec::VectorStorage::Heap
+    };
+    c
+}
+
+type Gauge = Box<dyn Fn() -> u64 + Send + Sync>;
+
+/// a host whose tasks run on the calling thread, with a sink that writes down what it is given (the host of `MetricsProbe.java`)
+#[derive(Default)]
+struct ProbeHost {
+    counter_names: Mutex<Vec<String>>,
+    increments: Arc<Mutex<Vec<String>>>,
+    gauges: Mutex<Vec<(String, Gauge)>>,
+}
+
+struct ProbeSink(Arc<ProbeHost>);
+
+impl MetricSink for ProbeSink {
+    fn counter(&self, name: &str) -> Box<dyn Fn(u64) + Send + Sync> {
+        self.0.counter_names.lock().unwrap().push(name.to_string());
+        let (log, name) = (Arc::clone(&self.0.increments), name.to_string());
+        Box::new(move |n| log.lock().unwrap().push(format!("{name}+{n}")))
+    }
+    fn gauge(&self, name: &str, value: Box<dyn Fn() -> u64 + Send + Sync>) {
+        let mut g = self.0.gauges.lock().unwrap();
+        match g.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = value,
+            None => g.push((name.to_string(), value)),
+        }
+    }
+}
+
+impl HostEnv for ProbeHost {
+    fn spawn(&self, task: Task) {
+        task();
+    }
+    fn acquire_build(&self, _kind: BuildKind, _bytes: u64) -> Option<Permit> {
+        Some(Permit::with_release(|| {}))
+    }
+    fn schedule(&self, _task: Task, _delay: Duration) -> bool {
+        false
+    }
+}
+
+/// a host and the sink that it hands to the tier
+struct SinkHost(Arc<ProbeHost>);
+
+impl HostEnv for SinkHost {
+    fn spawn(&self, task: Task) {
+        task();
+    }
+    fn acquire_build(&self, kind: BuildKind, bytes: u64) -> Option<Permit> {
+        self.0.acquire_build(kind, bytes)
+    }
+    fn metrics(&self) -> Option<Arc<dyn MetricSink>> {
+        Some(Arc::new(ProbeSink(Arc::clone(&self.0))))
+    }
+    fn schedule(&self, _task: Task, _delay: Duration) -> bool {
+        false
+    }
+}
+
+struct Probe(Vec<(String, String)>);
+
+impl Probe {
+    fn obs(&mut self, step: &str, key: &str, value: impl std::fmt::Display) {
+        self.0.push((format!("{step}\t{key}"), value.to_string()));
+    }
+}
+
+/// the figures that depend on timing or on the JVM are written as their presence only
+fn shown(name: &str, v: u64) -> String {
+    match name {
+        "tiervec.sealMillis"
+        | "tiervec.mergeMillis"
+        | "tiervec.maxSealMillis"
+        | "tiervec.maxMergeMillis" => "ms:present".to_string(),
+        "tiervec.bytesHeld" => "bytes".to_string(),
+        "tiervec.segmentRowLimit" => if v > 0 { "positive" } else { "zero" }.to_string(),
+        _ => v.to_string(),
+    }
+}
+
+fn join<T: std::fmt::Display>(v: &[T]) -> String {
+    v.iter().map(T::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn probe_dump(p: &mut Probe, step: &str, t: &TieredIndex, host: &ProbeHost) {
+    let m = t.metrics();
+    p.obs(
+        step,
+        "metrics.names",
+        m.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","),
+    );
+    for (n, v) in &m {
+        p.obs(step, &format!("metric.{n}"), shown(n, *v));
+    }
+    let s: Stats = t.stats();
+    p.obs(step, "stats.seals", s.seals);
+    p.obs(step, "stats.merges", s.merges);
+    p.obs(step, "stats.tailSize", s.tail_size);
+    p.obs(step, "stats.segments", s.segments);
+    p.obs(step, "stats.bytesHeld", "bytes");
+    p.obs(step, "stats.sealMillis", "ms:present");
+    p.obs(step, "stats.mergeMillis", "ms:present");
+    p.obs(step, "stats.floorEntries", s.floor_entries);
+    p.obs(step, "stats.failures", s.failures);
+    p.obs(step, "stats.live", s.live);
+    p.obs(step, "stats.backpressureWaits", s.backpressure_waits);
+    p.obs(step, "stats.sealedVectors", s.sealed_vectors);
+    p.obs(step, "stats.mergedVectors", s.merged_vectors);
+    p.obs(step, "stats.segmentSizes", join(&s.segment_sizes));
+    p.obs(step, "stats.adds", s.adds);
+    p.obs(
+        step,
+        "stats.mergeWriteAmp",
+        format!("{:x}", s.merge_write_amp.to_bits()),
+    );
+    p.obs(
+        step,
+        "stats.totalWriteAmp",
+        format!("{:x}", s.total_write_amp.to_bits()),
+    );
+    p.obs(step, "stats.maxSealMillis", "ms:present");
+    p.obs(step, "stats.maxMergeMillis", "ms:present");
+    p.obs(step, "stats.taskKinds", join(&s.task_kinds));
+    let n = s.task_kinds.len();
+    let stamps = s.task_start_ns.len() == n
+        && s.task_end_ns.len() == n
+        && s.task_start_ns
+            .iter()
+            .zip(&s.task_end_ns)
+            .all(|(a, b)| b >= a);
+    p.obs(
+        step,
+        "stats.taskStamps",
+        if stamps {
+            format!("ordered:{n}")
+        } else {
+            "broken".to_string()
+        },
+    );
+    p.obs(step, "stats.taskRows", join(&s.task_rows));
+    p.obs(step, "stats.taskDropped", s.task_dropped);
+    p.obs(step, "stats.bigMerges", s.big_merges);
+    p.obs(step, "stats.bigMergedVectors", s.big_merged_vectors);
+    let lay: Vec<String> = t
+        .segment_layouts()
+        .iter()
+        .map(|l: &SegmentLayout| format!("{}/{}/{}/{}", l.rows, l.hidden, l.mapped, l.sq8))
+        .collect();
+    p.obs(step, "layouts", lay.join(";"));
+    p.obs(
+        step,
+        "sink.counters",
+        host.counter_names.lock().unwrap().join(","),
+    );
+    let g = host.gauges.lock().unwrap();
+    p.obs(
+        step,
+        "sink.gaugeNames",
+        g.iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    p.obs(
+        step,
+        "sink.increments",
+        host.increments.lock().unwrap().join(","),
+    );
+    let mut line = String::new();
+    for (n, f) in g.iter() {
+        if !line.is_empty() {
+            line.push(',');
+        }
+        let _ = write!(line, "{n}={}", shown(n, f()));
+    }
+    p.obs(step, "sink.gauges", line);
+}
+
+struct Sized(BTreeSet<i64>);
+
+impl IdFilter for Sized {
+    fn allows(&self, id: i64) -> bool {
+        self.0.contains(&id)
+    }
+    fn allowed_count(&self) -> Option<u64> {
+        Some(self.0.len() as u64)
+    }
+}
+
+fn probe_searches(p: &mut Probe, step: &str, t: &TieredIndex, host: &ProbeHost) {
+    let few = Sized((0..140).step_by(14).collect());
+    let third = |id: i64| id % 3 == 0;
+    let rare = |id: i64| id % 97 == 0;
+    let none: Option<&dyn IdFilter> = None;
+    let filters: [(&str, Option<&dyn IdFilter>); 4] = [
+        ("none", none),
+        ("third", Some(&third)),
+        ("rare", Some(&rare)),
+        ("sized", Some(&few)),
+    ];
+    let mut scratch = Scratch::new();
+    for (name, filter) in filters {
+        for qi in 0..3 {
+            let q = probe_vector(9, 100 + qi);
+            for fresh in [Freshness::Fresh, Freshness::SealedOnly] {
+                let mut params = t.default_params(10).freshness(fresh);
+                if let Some(f) = filter {
+                    params = params.filter(f);
+                }
+                t.search_result(&q, &params, &mut scratch).unwrap();
+            }
+        }
+        probe_dump(p, &format!("{step}.{name}"), t, host);
+    }
+}
+
+fn probe_tier(p: &mut Probe, name: &str, sq8: bool, dir: &Path) {
+    let host = Arc::new(ProbeHost::default());
+    let env = Arc::new(SinkHost(Arc::clone(&host)));
+    let t = TieredIndex::create_in_with(
+        PROBE_DIM,
+        Metric::L2,
+        probe_config(sq8),
+        SumOrder::Scalar,
+        env,
+    )
+    .unwrap()
+    .shared();
+    probe_dump(p, &format!("{name}.empty"), &t, &host);
+    for id in 0..100 {
+        t.add(id, &probe_vector(1, id)).unwrap();
+    }
+    probe_dump(p, &format!("{name}.filled"), &t, &host);
+    t.delete(5).unwrap();
+    t.delete(45).unwrap();
+    t.add(7, &probe_vector(2, 7)).unwrap(); // a replace: the copy in the first segment is hidden
+    t.delete(95).unwrap(); // a row of the tail
+    probe_dump(p, &format!("{name}.deleted"), &t, &host);
+    probe_searches(p, &format!("{name}.searched"), &t, &host);
+    t.merge_now().unwrap();
+    probe_dump(p, &format!("{name}.merged"), &t, &host);
+    for id in 100..140 {
+        t.add(id, &probe_vector(1, id)).unwrap();
+    }
+    t.delete(60).unwrap();
+    probe_dump(p, &format!("{name}.sealedAgain"), &t, &host);
+    t.merge_now().unwrap();
+    probe_searches(p, &format!("{name}.searchedAgain"), &t, &host);
+    t.checkpoint(dir).unwrap();
+    t.close();
+    probe_dump(p, &format!("{name}.closed"), &t, &host);
+    drop(t);
+    let again = Arc::new(ProbeHost::default());
+    let t = TieredIndex::open_in_with(
+        dir,
+        probe_config(sq8),
+        SumOrder::Scalar,
+        Arc::new(SinkHost(Arc::clone(&again))),
+    )
+    .unwrap()
+    .shared();
+    probe_dump(p, &format!("{name}.reopened"), &t, &again);
+    t.add(500, &probe_vector(1, 500)).unwrap();
+    t.delete(3).unwrap();
+    probe_searches(p, &format!("{name}.reopenSearched"), &t, &again);
+    t.close();
+}
+
+/// `MetricsProbe.java` runs the script on the Java build in the scalar JVM, and this crate runs the same script: `metrics()` (names, order,
+/// values), the 26 fields of `Stats`, `segment_layouts()` and what a bound sink receives must be equal line by line. The times, the bytes held
+/// and the row limit of a segment depend on the clock or on the JVM, and are compared as present or positive only. CI sets
+/// `TIERVEC_METRICS_PROBE` to the file of the JVM.
+#[test]
+#[cfg_attr(miri, ignore = "writes files and builds graphs")]
+fn java_metrics_are_equal() {
+    let Ok(path) = std::env::var("TIERVEC_METRICS_PROBE") else {
+        return;
+    };
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("metrics-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut p = Probe(Vec::new());
+    for (name, sq8, sub) in [("S", false, "plain"), ("Q", true, "sq8")] {
+        let dir = base.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        probe_tier(&mut p, name, sq8, &dir);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    let java: Vec<(String, String)> = std::fs::read_to_string(&path)
+        .expect("the probe file of the JVM")
+        .lines()
+        .map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let (a, b, v) = (f.next().unwrap(), f.next().unwrap(), f.next().unwrap_or(""));
+            (format!("{a}\t{b}"), v.to_string())
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    for (i, ((jk, jv), (rk, rv))) in java.iter().zip(&p.0).enumerate() {
+        if jk != rk {
+            wrong.push(format!("line {i}: java {jk}, rust {rk}"));
+            break;
+        }
+        if jv != rv {
+            wrong.push(format!("{jk}: java {jv}, rust {rv}"));
+        }
+    }
+    if java.len() != p.0.len() {
+        wrong.push(format!("java has {} lines, rust {}", java.len(), p.0.len()));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} lines differ:\n{}",
+        wrong.len(),
+        wrong
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}

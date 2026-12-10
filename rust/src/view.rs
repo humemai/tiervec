@@ -199,6 +199,21 @@ pub struct View {
     pub(crate) metric: Metric,
     pub(crate) kernel: Kernel,
     pub(crate) split_beam: bool,
+    /// a tier with a host environment: its searches count the ones that had two or more exact scans (`later` of `searchView`)
+    pub(crate) hosted: bool,
+    /// the counters of the searches of the tier, shared by its views
+    pub(crate) stats: std::sync::Arc<SearchStats>,
+}
+
+/// The counters that the searches of a tier add to (`fp32Rows` and `searchesWithParallelScan` of Java). A search adds them when it
+/// has answered; one that its context stopped adds nothing. They are plain atomics, whatever `sync` selects: a statistic is no part of the
+/// protocols that loom and shuttle check, and an access of theirs would only multiply the interleavings.
+#[derive(Default)]
+pub(crate) struct SearchStats {
+    /// the fp32 rows that searches read from the segments
+    pub(crate) fp32_rows: std::sync::atomic::AtomicU64,
+    /// the searches of a hosted tier with two or more exact scans to run together
+    pub(crate) parallel_scans: std::sync::atomic::AtomicU64,
 }
 
 /// the vector in stored form: normalized for cosine (`Kernels.normalized` of Java), as it is
@@ -341,6 +356,14 @@ impl View {
             return Err(index::cancelled(lists, params));
         }
         let small = crate::graph::small_by_hint(params.filter, ef);
+        self.stats
+            .fp32_rows
+            .fetch_add(searched.fp32, Ordering::Relaxed);
+        // issue #321: a hosted search without a context and over two or more segments runs its exact scans together when it has two or more;
+        // this build runs them on the calling thread, one after the other, and counts the searches
+        if self.hosted && params.context.is_none() && self.segs.len() > 1 && searched.scans >= 2 {
+            self.stats.parallel_scans.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(SearchResult {
             hits: index::merge(lists, k),
             exact: (searched.segments == 0 || small) && !searched.codes_scanned,

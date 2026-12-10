@@ -593,6 +593,8 @@ impl TieredIndex {
             Self::limit_held_by(&lock(&index.write), dim),
             Ordering::Release,
         );
+        // what a directory restored is held from now on: the others must leave room for it before the first write
+        index.report_held(&lock(&index.write));
         // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
         index.maint.note_tail(index.view.load().tail.rows() == 0);
         Ok(index)
@@ -1264,9 +1266,10 @@ impl TieredIndex {
     /// wait: that build is the caller, and it stops at its next look at the flag.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        self.share.drop_part(); // a closed tier holds no room that the others must leave
         let _turn = (!self.owns_work()).then(|| self.lock_work());
         let mut w = lock(&self.write);
+        // under the write lock: a writer that passed the check of `closed` has reported before this point, and none reports after it
+        self.share.drop_part(); // a closed tier holds no room that the others must leave
         w.persist = None;
     }
 

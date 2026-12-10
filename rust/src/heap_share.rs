@@ -34,7 +34,11 @@ pub fn process_limit() -> u64 {
 
 /// the budget of the host, or what the limit of the process leaves beside `others` bytes of other tiers, the smaller (`roomBeside`)
 pub(crate) fn room_beside(budget: u64, others: u64) -> u64 {
-    budget.min(process_limit().saturating_sub(others))
+    let limit = process_limit();
+    if limit == u64::MAX {
+        return budget; // no limit: the bytes of other tiers take nothing from "none"
+    }
+    budget.min(limit.saturating_sub(others))
 }
 
 /// the part of one tier in the sum

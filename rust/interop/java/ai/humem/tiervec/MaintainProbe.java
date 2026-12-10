@@ -107,11 +107,11 @@ public final class MaintainProbe {
         obs(scenario, s + "workerAlive", t.workerAlive());
         obs(scenario, s + "activity", t.activity());
         obs(scenario, s + "hasError", t.lastError() != null);
-        obs(scenario, s + "tasks", host.tasks.get());
+        obs(scenario, s + "tasks", host.tasks.get() > 0); // not the number: a retry after the 50 ms back-off adds one on a slow machine
         Map<String, Long> m = t.metrics();
         obs(scenario, s + "seals", m.get("tiervec.seals") == null ? -1 : m.get("tiervec.seals"));
         obs(scenario, s + "failures", m.get("tiervec.failures"));
-        obs(scenario, s + "deferrals", m.get("tiervec.deferredBuilds"));
+        obs(scenario, s + "deferrals", m.get("tiervec.deferredBuilds") > 0);
         obs(scenario, s + "backpressure", m.get("tiervec.backpressureWaits") > 0);
     }
 

@@ -274,7 +274,7 @@ def test_tier_maintenance_and_metrics():
         assert m["tiervec.adds"] == 300 and m["tiervec.seals"] == 1
         with pytest.raises(ValueError):
             tier.await_idle(-1)
-    assert tier.await_idle(0.01) is False  # a closed tier is not idle
+    assert tier.await_idle(0.01) is True  # a closed tier with nothing due is idle, as in Java
     with pytest.raises(ClosedError):
         tier.add(1, vec(1, 1, 8))
 

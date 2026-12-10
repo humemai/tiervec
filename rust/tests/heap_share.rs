@@ -82,6 +82,22 @@ fn script() -> Vec<(&'static str, bool)> {
 
 #[test]
 fn the_room_of_a_tier_is_what_the_limit_leaves_beside_the_others() {
+    // no limit of the process: the bytes of the other tiers take nothing from "none", and the room is the budget exactly
+    assert_eq!(tiervec::process_limit(), u64::MAX);
+    let none = Arc::new(Host(u64::MAX));
+    let a = TieredIndex::create_in(DIM, Metric::L2, config(), none.clone())
+        .unwrap()
+        .shared();
+    let b = TieredIndex::create_in(DIM, Metric::L2, config(), none)
+        .unwrap()
+        .shared();
+    fill(&a, 45);
+    assert!(tiervec::heap_total() > 0, "tier A holds bytes");
+    assert_eq!(b.memory_room(), u64::MAX);
+    let small = TieredIndex::create_in(DIM, Metric::L2, config(), Arc::new(Host(1000))).unwrap();
+    assert_eq!(small.memory_room(), 1000);
+    a.close();
+    drop((a, b, small));
     let rust = script();
     assert!(rust.iter().all(|(_, ok)| *ok), "{rust:?}");
     // the same lines from the Java build

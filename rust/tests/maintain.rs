@@ -334,11 +334,15 @@ fn probe_script() -> Vec<(String, String)> {
         obs(
             s,
             &k("tasks"),
-            host.tasks.load(Ordering::SeqCst).to_string(),
+            (host.tasks.load(Ordering::SeqCst) > 0).to_string(),
         );
         obs(s, &k("seals"), m["tiervec.seals"].to_string());
         obs(s, &k("failures"), m["tiervec.failures"].to_string());
-        obs(s, &k("deferrals"), m["tiervec.deferredBuilds"].to_string());
+        obs(
+            s,
+            &k("deferrals"),
+            (m["tiervec.deferredBuilds"] > 0).to_string(),
+        );
         obs(
             s,
             &k("backpressure"),

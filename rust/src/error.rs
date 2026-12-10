@@ -51,6 +51,17 @@ impl Error {
     }
 }
 
+/// the end of the `what` of a `BuildRefused` that the host's permit caused (the budget did not): such a refusal is a deferral with no `last_error`,
+/// as in Java (`permit`)
+pub(crate) const HOST_REFUSED: &str = " (the host refused the permit)";
+
+impl Error {
+    /// whether this is a refusal by the host's permit
+    pub(crate) fn refused_by_host(&self) -> bool {
+        matches!(self, Error::BuildRefused { what, .. } if what.ends_with(HOST_REFUSED))
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

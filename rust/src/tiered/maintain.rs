@@ -902,8 +902,11 @@ impl TieredIndex {
             }
             Err(Error::Closed) => (Ok(None), None, None),
             Err(e @ Error::BuildRefused { .. }) => {
-                // the budget or the host said no: a deferral, retried later
-                self.set_error(kind, &e);
+                // the budget or the host said no: a deferral, retried later. Only the budget is kept as the last error: Java does not keep the
+                // refusal of a permit (`permit`)
+                if !e.refused_by_host() {
+                    self.set_error(kind, &e);
+                }
                 (Err(e), Some(self.back_off(kind)), Some(C_DEFERRALS))
             }
             Err(e) => {
@@ -922,12 +925,12 @@ impl TieredIndex {
     }
 
     /// Waits until nothing is due (no seal, no change of layout, no merge) or the timeout ends (`awaitIdle`); true when the tier is idle. A
-    /// tier that is closed, or a standalone tier whose worker has ended, is not idle. The wait runs no maintenance on its own thread, even for a
+    /// standalone tier whose worker has ended by itself is not idle; a tier that is closed is idle when nothing is due, as in Java. The wait runs no maintenance on its own thread, even for a
     /// host that runs its tasks inline: the work comes from the writes, the host's timer or the worker, and the deadline stands.
     pub fn await_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
         while end.is_none_or(|end| Instant::now() < end) {
-            if self.closed.load(Ordering::Acquire) || self.worker_died() {
+            if !self.closed.load(Ordering::Acquire) && self.worker_died() {
                 return false;
             }
             if self.idle_now() {
@@ -972,13 +975,10 @@ impl TieredIndex {
     }
 
     /// Waits until the active tail has room, or the deadline passes (`awaitCapacity`). A writer that waits needs the seal to run, so a host does
-    /// not call this from the only thread of its executor. False when the tier is closed, has no maintenance, or the deadline passed. A host
+    /// not call this from the only thread of its executor. False when the tier is closed or has no maintenance while the tail has no room, or the deadline passed; true at once when there is room, also in a closed tier, as in Java. A host
     /// that runs its tasks inline makes the room on this thread: no step starts after the deadline, but one that started finishes.
     pub fn await_capacity(&self, timeout: Duration) -> bool {
         let end = Instant::now().checked_add(timeout); // too far away to count: no deadline
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
         while self.view.load().tail.rows() >= self.hard_tail() {
             if self.closed.load(Ordering::Acquire)
                 || !self.has_maintenance()
@@ -994,7 +994,7 @@ impl TieredIndex {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
-        !self.closed.load(Ordering::Acquire) // a seal that ended while a close came in has made room in a tier that takes no more writes
+        true
     }
 
     /// back pressure on `add`: a tier that has a maintenance waits, up to ten seconds, for the seal to make room
@@ -1597,14 +1597,15 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_tier_is_not_idle_and_has_no_capacity() {
+    fn a_closed_tier_is_idle_with_room_and_not_idle_with_a_seal_due() {
         let t =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         assert!(t.await_idle(Duration::from_millis(50)));
         assert!(t.await_capacity(Duration::from_millis(50)));
         t.close();
-        assert!(!t.await_idle(Duration::from_millis(50)));
-        assert!(!t.await_capacity(Duration::from_millis(50)));
+        // as in Java: nothing due and room in the tail
+        assert!(t.await_idle(Duration::from_millis(50)));
+        assert!(t.await_capacity(Duration::from_millis(50)));
     }
 
     #[test]
@@ -2002,13 +2003,12 @@ mod tests {
         miri,
         ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
     )]
-    fn a_wait_for_room_does_not_go_on_to_a_merge_after_a_refused_seal() {
+    fn a_wait_for_room_after_a_refused_seal_ends_at_its_deadline() {
         let env = Switch::new();
         let mut cfg = quick();
         cfg.tail_limit = 4;
         cfg.hard_tail_factor = 2;
-        cfg.max_segments = 1;
-        cfg.merge_rate_per_sec = 1; // the merge of two segments of 4 rows takes about 8 s
+        cfg.max_segments = 64; // no merge is due: the wait ends at its deadline and starts nothing else
         let t = TieredIndex::create_in_with(2, Metric::L2, cfg, SumOrder::Scalar, env.clone())
             .unwrap()
             .shared();
@@ -2026,13 +2026,18 @@ mod tests {
         env.refuse_seal.store(true, Ordering::Release);
         env.inline.store(true, Ordering::Release);
         let started = Instant::now();
-        assert!(t.await_capacity(Duration::from_secs(5)));
+        // as in Java the tail is not frozen before the permit: a refused seal makes no room, and the wait ends at its deadline
+        assert!(!t.await_capacity(Duration::from_millis(300)));
         assert!(
             started.elapsed() < Duration::from_secs(2),
-            "the refused seal freed the tail, and the wait did not run the merge: {:?}",
+            "the wait ended at its deadline: {:?}",
             started.elapsed()
         );
-        assert_eq!(t.segment_count(), 2, "the merge did not run");
+        assert_eq!(
+            t.view.load().tail.rows(),
+            8,
+            "the refused seal made no room"
+        );
     }
 
     #[test]
@@ -2040,8 +2045,8 @@ mod tests {
         let closed =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         closed.close();
-        assert!(!closed.await_idle(Duration::MAX));
-        assert!(!closed.await_capacity(Duration::MAX));
+        assert!(closed.await_idle(Duration::MAX), "nothing is due");
+        assert!(closed.await_capacity(Duration::MAX), "the tail has room");
         let ready =
             TieredIndex::create_with(4, Metric::L2, Config::defaults(), SumOrder::Scalar).unwrap();
         assert!(ready.await_idle(Duration::MAX));
@@ -2632,13 +2637,11 @@ mod tests {
         // a seal that failed on its frozen tail is retried whatever the size
         t.add(10, &[1.0, 1.0]).unwrap();
         t.delete(1).unwrap();
-        env.refuse_seal.store(true, Ordering::Release);
-        assert!(
-            t.seal_now().is_err(),
-            "the explicit seal is not gated, and the host refuses it"
-        );
+        {
+            let _turn = t.lock_work();
+            t.freeze().unwrap().expect("a tail"); // no swap: the build failed
+        }
         assert!(t.frozen_waits());
-        env.refuse_seal.store(false, Ordering::Release);
         t.delete(2).unwrap();
         assert_eq!(t.seal_gated(t.lock_work(), true).unwrap(), Sealed::Ran);
         // the explicit seal takes a tail below small_limit
@@ -2651,7 +2654,7 @@ mod tests {
         miri,
         ignore = "the graph build and the checksums of a segment image are slow under Miri; loom, shuttle and the model test run the seal"
     )]
-    fn a_tier_that_closes_during_an_inline_seal_has_no_capacity() {
+    fn a_tier_that_closes_during_an_inline_seal_has_the_room_that_the_seal_made() {
         let env = Switch::new();
         let mut cfg = quick();
         cfg.tail_limit = 4;
@@ -2675,8 +2678,8 @@ mod tests {
         }));
         env.inline.store(true, Ordering::Release);
         assert!(
-            !t.await_capacity(Duration::from_secs(5)),
-            "the seal made room, but the tier is closed"
+            t.await_capacity(Duration::from_secs(5)),
+            "the seal made room: as in Java, the wait ends when the tail has room, closed or not"
         );
         assert!(t.view.load().tail.rows() < t.hard_tail());
     }

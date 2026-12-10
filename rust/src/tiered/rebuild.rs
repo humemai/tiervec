@@ -432,7 +432,9 @@ impl TieredIndex {
         host: &dyn RecordSource,
         persisted_high_water: i64,
     ) -> Result<(), Error> {
-        let recovered = host.recovered_max().unwrap_or(NONE);
+        // `None`, no record that the host recovered, is not a recovered maximum of `i64::MIN`: then every held id is above it
+        let recovered = host.recovered_max();
+        let above_recovered = |id: i64| recovered.is_none_or(|r| id > r);
         // the held ids: the tail first (a row only moves from the tail into a segment), then the rows of the segments with whether they are hidden
         let (tail_ids, seg_rows): (Vec<i64>, Vec<(i64, bool)>) = {
             let w = lock(&self.write);
@@ -449,7 +451,7 @@ impl TieredIndex {
         let mut dropped = false;
         let mut gone = Vec::new();
         for id in tail_ids {
-            if id > recovered {
+            if above_recovered(id) {
                 dropped = true;
                 gone.push(id);
             } else if !host.is_live(id) {
@@ -457,7 +459,7 @@ impl TieredIndex {
             }
         }
         for (id, hidden) in seg_rows {
-            if id > recovered {
+            if above_recovered(id) {
                 // a hidden row counts too: it must not stay in a segment under an id that the host may mint again
                 dropped = true;
                 gone.push(id);
@@ -481,7 +483,7 @@ impl TieredIndex {
                 .iter()
                 .filter_map(|s| s.segment.ids.iter().copied().max())
                 .max();
-            if top.is_some_and(|t| t > recovered) {
+            if top.is_some_and(above_recovered) {
                 self.merge_now()?;
                 // a merge that did not run (a deadline that was over) leaves the dropped row in its segment: no generation is written with it, and
                 // the tier goes cold
@@ -490,7 +492,7 @@ impl TieredIndex {
                     .iter()
                     .filter_map(|s| s.segment.ids.iter().copied().max())
                     .max();
-                if left.is_some_and(|t| t > recovered) {
+                if left.is_some_and(above_recovered) {
                     return Err(Error::Mismatch(
                         "a segment still holds ids above the recovered maximum".into(),
                     ));
@@ -563,6 +565,56 @@ mod tests {
         c
     }
 
+    /// the second of two rebuilds that are called one after the other: the first holds the work lock, the second has installed its recording and
+    /// waits. A write that comes then is in the second rebuild, which takes its snapshot at position 50 after the first is done
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the graph build is slow under Miri; the recording is the same without it"
+    )]
+    fn a_write_released_while_the_rebuild_waits_for_its_turn_is_kept() {
+        use std::sync::mpsc::channel;
+        let host = fixed(50);
+        let t = std::sync::Arc::new(TieredIndex::create(4, Metric::L2, cfg()).unwrap());
+        let (started_tx, started_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let first = {
+            let t = std::sync::Arc::clone(&t);
+            std::thread::spawn(move || {
+                t.rebuild_from_snapshot(
+                    move || {
+                        started_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                        Snapshot::new(0, Vec::new())
+                    },
+                    3,
+                )
+                .unwrap();
+            })
+        };
+        started_rx.recv().unwrap(); // the first rebuild holds the work lock
+        let records: Vec<IdVector> = host.all_live().collect();
+        let second = {
+            let t = std::sync::Arc::clone(&t);
+            std::thread::spawn(move || t.rebuild_from_at(records, 3, 50).unwrap())
+        };
+        // the recording of the second call is installed: two logs are open
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while lock(&t.write).capture.len() < 2 {
+            assert!(
+                std::time::Instant::now() < until,
+                "the second call never recorded"
+            );
+            std::thread::yield_now();
+        }
+        t.add(51, &[51.0, 1.0, 0.0, 0.0]).unwrap();
+        go_tx.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(t.len(), 51);
+        assert!(lock(&t.write).capture.is_empty());
+    }
+
     #[test]
     fn a_panic_in_the_snapshot_source_stops_the_recording() {
         let t = TieredIndex::create(4, Metric::L2, cfg()).unwrap();
@@ -580,6 +632,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "files: the isolation of Miri refuses the file system")]
     fn a_cold_tier_over_files_of_a_newer_format_holds_the_lock_and_writes_nothing() {
         let dir = std::env::temp_dir().join(format!("tiervec-newer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

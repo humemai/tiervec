@@ -873,47 +873,6 @@ impl HostEnv for Inline {
 }
 
 #[test]
-fn a_write_released_while_the_rebuild_waits_for_its_turn_is_kept() {
-    // the host took its snapshot at position 50 and hands it over with the call; it resumes its writes as the call starts. A rebuild that is
-    // running holds the work lock, so this call waits for it, and the write that comes meanwhile must be in the rebuild that waited
-    let h = FakeHost::new(EPOCH);
-    h.commit(50, &[]);
-    let t = Arc::new(create());
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-    let first = {
-        let t = Arc::clone(&t);
-        std::thread::spawn(move || {
-            t.rebuild_from_snapshot(
-                move || {
-                    started_tx.send(()).unwrap();
-                    go_rx.recv().unwrap();
-                    Snapshot::new(0, Vec::new())
-                },
-                EPOCH,
-            )
-            .unwrap();
-        })
-    };
-    started_rx.recv().unwrap(); // the first rebuild holds the work lock
-    let (position, records): (i64, Vec<IdVector>) = {
-        let s = h.snapshot();
-        (s.position, s.records.collect())
-    };
-    let second = {
-        let t = Arc::clone(&t);
-        std::thread::spawn(move || t.rebuild_from_at(records, EPOCH, position).unwrap())
-    };
-    std::thread::sleep(Duration::from_millis(500)); // the second call has started and waits
-    let late = h.commit(1, &[]);
-    t.apply(&late.batch()).unwrap();
-    go_tx.send(()).unwrap();
-    first.join().unwrap();
-    second.join().unwrap();
-    assert_matches(&t, &h, "the write that came while the call waited");
-}
-
-#[test]
 fn a_writer_that_reaches_the_seal_threshold_does_not_wait_for_the_rebuild_it_is_joined_by() {
     let mut cfg = config();
     cfg.tail_limit = 64;
@@ -1058,4 +1017,56 @@ fn a_forced_merge_that_is_refused_ends_the_open_that_drops_rows() {
     let refused = TieredIndex::open_records_in(&dir, DIM, METRIC, config(), &h, Arc::new(Refusing));
     assert!(matches!(refused, Err(Error::BuildRefused { .. })));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// a host with the records that it is given
+struct Lone(Vec<IdVector>);
+
+impl RecordSource for Lone {
+    fn epoch(&self) -> i64 {
+        EPOCH
+    }
+
+    fn recovered_max(&self) -> Option<i64> {
+        self.0.iter().map(|r| r.id).max()
+    }
+
+    fn is_live(&self, id: i64) -> bool {
+        self.0.iter().any(|r| r.id == id)
+    }
+
+    fn live_above(&self, id: i64) -> Box<dyn Iterator<Item = IdVector> + '_> {
+        Box::new(self.0.iter().filter(move |r| r.id > id).cloned())
+    }
+
+    fn all_live(&self) -> Box<dyn Iterator<Item = IdVector> + '_> {
+        Box::new(self.0.iter().cloned())
+    }
+}
+
+#[test]
+fn a_host_that_recovered_no_record_drops_a_persisted_row_of_the_lowest_id_for_good() {
+    let dir = temp("lowest");
+    let had = Lone(vec![IdVector {
+        id: i64::MIN,
+        v: vector(1),
+    }]);
+    let t = TieredIndex::open_records_with(&dir, DIM, METRIC, config(), SumOrder::Scalar, &had)
+        .unwrap();
+    assert_eq!(t.len(), 1);
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    // the host lost the record and recovered nothing: the row goes, durably, and no reader of the directory finds it
+    let lost = Lone(Vec::new());
+    let u = open_lone(&lost, &dir);
+    assert!(u.open_fallback_cause().is_none());
+    assert_eq!(u.len(), 0);
+    u.close();
+    let raw = TieredIndex::open(&dir, config()).unwrap();
+    assert_eq!(raw.len(), 0, "the row of the lowest id came back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn open_lone(h: &Lone, dir: &std::path::Path) -> TieredIndex {
+    TieredIndex::open_records_with(dir, DIM, METRIC, config(), SumOrder::Scalar, h).unwrap()
 }

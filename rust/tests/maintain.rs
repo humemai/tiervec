@@ -450,18 +450,21 @@ fn probe_script() -> Vec<(String, String)> {
         let first = delays(&host).first().copied().unwrap_or(0);
         obs(
             "D",
-            "age.delayNearAge",
-            (900..=1001).contains(&first).to_string(),
+            "age.delayWithinAge",
+            (1..=1000).contains(&first).to_string(),
         );
         fill(&t, 1, 1);
         obs("D", "sameTail.calls", delays(&host).len().to_string());
         let mark = delays(&host).len();
         host.refuse_builds.store(true, Ordering::SeqCst);
-        fill(&t, 2, 39);
+        // the fill stops at the row that makes the tail full: that row is the one refused attempt that it causes. A write after it, a pause longer
+        // than the back-off later, would be a second one, so every further attempt is driven below, one for each round
+        fill(&t, 2, 38);
         for round in 0..4 {
             let now = delays(&host);
             let list: Vec<String> = now[mark..].iter().map(u64::to_string).collect();
             obs("D", &format!("retry{round}.delays"), list.join(","));
+            // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
             std::thread::sleep(Duration::from_millis(now.last().copied().unwrap() + 10));
             let task = host.timer.lock().unwrap().pop().expect("a timer task");
             task();

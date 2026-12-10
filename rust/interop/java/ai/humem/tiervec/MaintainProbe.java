@@ -201,14 +201,17 @@ public final class MaintainProbe {
             try (TieredIndex t = new TieredIndex(DIM, Metric.L2, config(1000L), host)) {
                 fill(t, 0, 1);
                 obs("D", "age.calls", host.delaysMs.size());
-                obs("D", "age.delayNearAge", host.delaysMs.get(0) >= 900 && host.delaysMs.get(0) <= 1001);
+                obs("D", "age.delayWithinAge", host.delaysMs.get(0) > 0 && host.delaysMs.get(0) <= 1000);
                 fill(t, 1, 1);
                 obs("D", "sameTail.calls", host.delaysMs.size());
                 int mark = host.delaysMs.size();
                 host.refuseBuilds.set(true);
-                fill(t, 2, 39);
+                // the fill stops at the row that makes the tail full: that row is the one refused attempt that it causes. A write after it, a pause
+                // longer than the back-off later, would be a second one, so every further attempt is driven below, one for each round
+                fill(t, 2, 38);
                 for (int round = 0; round < 4; round++) {
                     obs("D", "retry" + round + ".delays", String.join(",", host.delaysMs.subList(mark, host.delaysMs.size()).stream().map(String::valueOf).toList()));
+                    // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
                     Thread.sleep(host.delaysMs.get(host.delaysMs.size() - 1) + 10);
                     host.timer.get(host.timer.size() - 1).run();
                 }

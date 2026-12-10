@@ -1173,6 +1173,14 @@ impl TieredIndex {
         inserted: u64,
         rate: u32,
     ) -> Result<(), Error> {
+        #[cfg(all(test, not(any(loom, shuttle))))]
+        {
+            // test hook: the close arrives at a batch boundary, from inside the build, which the next look at the flag must then see
+            let n = self.maint.batches.fetch_add(1, Ordering::AcqRel) + 1;
+            if n == self.maint.close_at_batch.load(Ordering::Acquire) {
+                self.close();
+            }
+        }
         self.check_open()?;
         if rate > 0 {
             self.pace(started, inserted, rate)?;
@@ -1227,6 +1235,51 @@ mod tests {
             (1, 3),
             "a delete of an absent id takes no version"
         );
+    }
+
+    /// issue #501: a close that arrives at a batch boundary stops an unpaced build (`rate = 0`) at that boundary, not at the swap at its end
+    #[cfg(not(any(loom, shuttle)))] // the hook counters it reads do not exist under loom and shuttle
+    #[test]
+    fn a_close_at_a_batch_boundary_stops_an_unpaced_seal_and_merge() {
+        let mut c = cfg();
+        c.max_segments = 1;
+        c.small_limit = 0;
+        c.merge_rate_per_sec = 0; // unpaced: the default is 50,000 rows a second, which `batch_done` paces
+        for merge in [false, true] {
+            let t = TieredIndex::create_with(2, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+            let row = |id: i64| [id as f32, 1.0];
+            let mut next = 0;
+            let mut fill = |t: &TieredIndex, n: i64| {
+                for _ in 0..n {
+                    t.add(next, &row(next)).unwrap();
+                    next += 1;
+                }
+            };
+            if merge {
+                for _ in 0..2 {
+                    fill(&t, 200);
+                    t.seal_now().unwrap(); // two segments: a merge is due
+                }
+            } else {
+                fill(&t, 200); // seven batches of 32 inserts (the last partial) if the build runs to its end
+            }
+            let before = t.maint.batches.load(Ordering::Acquire);
+            t.maint.close_at_batch.store(before + 2, Ordering::Release);
+            let stopped = if merge {
+                t.merge_now().map(|_| ())
+            } else {
+                t.seal_now().map(|_| ())
+            };
+            assert!(
+                matches!(stopped, Err(Error::Closed)),
+                "merge {merge}: {stopped:?}"
+            );
+            assert_eq!(
+                t.maint.batches.load(Ordering::Acquire),
+                before + 2,
+                "merge {merge}: the build went on after the close"
+            );
+        }
     }
 
     #[test]

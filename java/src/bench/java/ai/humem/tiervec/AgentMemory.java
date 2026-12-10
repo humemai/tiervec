@@ -174,8 +174,9 @@ public final class AgentMemory {
                 "distances", "recallBefore", "recallAfter", "violations"));
         run.summary.add("## Agent-memory benchmark, preset " + o.get("preset"));
         run.summary.add("");
-        run.summary.add("Seed " + o.get("seed") + ", " + o.get("dim") + " dimensions, " + o.get("mix") + " mix, generated data with latent "
-                + o.get("latent") + ". " + machine.replace(" ", ", ")
+        String data = pool == null ? "generated data with latent " + o.get("latent") : "real vectors of the pool " + pool.getFileName();
+        run.summary.add("Seed " + o.get("seed") + ", " + o.get("dim") + " dimensions, " + o.get("mix") + " mix, " + data + ". "
+                + machine.replace(" ", ", ")
                 + ". No timing. A `*` marks an arm without atomic batches, whose batches in part do not fail the run. A `†` marks an arm that does not"
                 + " promise `k` ids, whose shorter answers do not fail the run.");
         for (int i = 0; i < shapes.size(); i++) run.shape(shapes.get(i), params.get(i), variants, floor, out);

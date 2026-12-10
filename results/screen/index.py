@@ -233,6 +233,11 @@ def read_run(row: dict, problems: list) -> dict:
             problems.append(f"{row['run']}: no result file in {artifact}/")
             continue
         text = files[0].read_text(encoding="utf-8")
+        # an artifact with one folder per size: every size names the commit, so each is checked; seed and settings come from the first
+        for size in files[1:] if files[0].parent != folder and files[0].name == "result.txt" else []:
+            for commit in re.findall(r"\bcommit=([0-9a-f]{40})", size.read_text(encoding="utf-8")):
+                if commit != row["commit"]:
+                    problems.append(f"{row['run']}: {size.relative_to(HERE / row['run'])} is of commit {commit}, runs.tsv says {row['commit']}")
         head = [line for line in text.splitlines() if line.startswith(("RUN ", "OPTIONS ", "MAPPEDROWS-ENV "))]
         joined = "\n".join(head)
         for commit in re.findall(r"\bcommit=([0-9a-f]{40})", joined):

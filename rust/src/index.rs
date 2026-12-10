@@ -215,6 +215,10 @@ pub(crate) fn cancelled(lists: Vec<Vec<Hit>>, params: &SearchParams<'_>) -> Erro
 pub(crate) struct Searched {
     pub(crate) segments: usize,
     pub(crate) codes_scanned: bool,
+    /// the fp32 rows that the search read (`reads` of `searchView`)
+    pub(crate) fp32: u64,
+    /// the exact scans of the search, one per segment that ran one
+    pub(crate) scans: u32,
 }
 
 /// The search of `TieredIndex.searchView` over its segments: `sources` are newest first. Each list that a segment gives is pushed on
@@ -238,6 +242,8 @@ pub(crate) fn search_sources<'a>(
     let mut out = Searched {
         segments: 0,
         codes_scanned: false,
+        fp32: 0,
+        scans: 0,
     };
     for source in sources {
         if scratch.poll_now(params.context) {
@@ -252,6 +258,8 @@ pub(crate) fn search_sources<'a>(
             } else {
                 graph::search_found(segment, query, params, efc, hidden, scratch, true)
             };
+            out.fp32 += scratch.fp32;
+            out.scans += scratch.scans;
             if scratch.poll_stopped() {
                 return out;
             }
@@ -279,6 +287,8 @@ pub(crate) fn search_sources<'a>(
         } else {
             graph::search(segment, query, params, source.ef, hidden, scratch)
         };
+        out.fp32 += scratch.fp32;
+        out.scans += scratch.scans;
         if scratch.poll_stopped() {
             return out;
         }
@@ -286,7 +296,7 @@ pub(crate) fn search_sources<'a>(
             lists.push(hits);
         }
     }
-    rescore_once(&pending, query, efc, params.context, lists, scratch);
+    out.fp32 += rescore_once(&pending, query, efc, params.context, lists, scratch);
     out
 }
 
@@ -318,7 +328,8 @@ fn rescore_once(
     context: Option<&dyn SearchContext>,
     lists: &mut [Vec<Hit>],
     scratch: &mut Scratch,
-) {
+) -> u64 {
+    let mut reads = 0;
     let total: usize = pending.iter().map(|p| p.rows.len()).sum();
     let mut keys: Vec<(i32, usize, usize)> = Vec::with_capacity(total);
     for (j, p) in pending.iter().enumerate() {
@@ -332,12 +343,14 @@ fn rescore_once(
     for (p, rows) in pending.iter().zip(&picked) {
         if !rows.is_empty() {
             let hits = graph::rescore(p.segment, query, rows, p.hidden, context, scratch);
+            reads += scratch.fp32;
             if scratch.poll_stopped() {
-                return; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result
+                return reads; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result
             }
             lists[p.slot] = hits;
         }
     }
+    reads
 }
 
 /// `Float.compare` of Java: -0.0 is below 0.0, and every NaN is above everything.

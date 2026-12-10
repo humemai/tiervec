@@ -31,10 +31,10 @@ use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, MutexGuard, Ordering, lock, try_lock};
 use crate::tail::TailWriter;
-use crate::view::{SealedPart, View, stored_form};
+use crate::view::{SealedPart, SearchStats, View, stored_form};
 use crate::writer::{built_image, segment_of};
 use layout::Layout;
-pub use maintain::{Health, Work};
+pub use maintain::{Health, SegmentLayout, Stats, Work};
 use maintain::{Maint, Turn};
 use merge::MergeOutcome;
 pub use rebuild::Snapshot;
@@ -277,6 +277,8 @@ pub struct TieredIndex {
     env: std::sync::Arc<dyn HostEnv>,
     /// whether a host runs the tier (it creates no thread of its own); false for the standalone environment
     hosted: bool,
+    /// the counters that the searches of this tier add to
+    search_stats: std::sync::Arc<SearchStats>,
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
@@ -559,6 +561,8 @@ impl TieredIndex {
             capture: Vec::new(),
             capture_next: 0,
         };
+        let hosted = !env.is_standalone();
+        let search_stats = std::sync::Arc::new(SearchStats::default());
         let index = TieredIndex {
             dim,
             metric,
@@ -574,12 +578,15 @@ impl TieredIndex {
                 metric,
                 kernel: Kernel::of(order),
                 split_beam: writer.cfg.split_beam,
+                hosted,
+                stats: std::sync::Arc::clone(&search_stats),
             })),
             write: Mutex::new(writer),
             work: Mutex::new(()),
             closed: AtomicBool::new(false),
             budget: AtomicU64::new(u64::MAX),
-            hosted: !env.is_standalone(),
+            hosted,
+            search_stats,
             env,
             limit_held: AtomicU64::new(0),
             share: crate::heap_share::Part::new(),
@@ -865,6 +872,8 @@ impl TieredIndex {
             metric: self.metric,
             kernel: self.kernel,
             split_beam: w.cfg.split_beam,
+            hosted: self.hosted,
+            stats: std::sync::Arc::clone(&self.search_stats),
         }));
     }
 

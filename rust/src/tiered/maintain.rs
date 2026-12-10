@@ -214,6 +214,69 @@ pub(super) struct Maint {
     /// asked of the timer already for the tail whose first row came at this time
     age_asked: AtomicU64,
     pub(super) counters: Counters,
+    /// the log of the finished seals and merges (`logTask` of Java)
+    tasks: std::sync::Mutex<TaskLog>,
+}
+
+/// the slots of the task log, as in Java (`TASK_LOG_CAP`)
+const TASK_LOG_CAP: usize = 4096;
+
+#[derive(Default)]
+struct TaskLog {
+    kinds: Vec<i32>,
+    start_ns: Vec<u64>,
+    end_ns: Vec<u64>,
+    rows: Vec<i32>,
+    dropped: u64,
+}
+
+/// the nanoseconds since the first call in this process: the stamps of the task log, as `System.nanoTime()` is the origin of Java's
+fn clock_ns() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// The statistics of a tier (`TieredIndex.Stats`, 26 fields in the order of Java's record). The task log holds one slot per finished seal or
+/// merge, in the order they finished (`task_kinds`: 1 seal, 2 merge); its stamps are nanoseconds from an origin of this process and are not
+/// comparable with Java's `System.nanoTime()`, the same as the millisecond fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stats {
+    pub seals: u64,
+    pub merges: u64,
+    pub tail_size: usize,
+    pub segments: usize,
+    pub bytes_held: u64,
+    pub seal_millis: u64,
+    pub merge_millis: u64,
+    pub floor_entries: usize,
+    pub failures: u64,
+    pub live: usize,
+    pub backpressure_waits: u64,
+    pub sealed_vectors: u64,
+    pub merged_vectors: u64,
+    pub segment_sizes: Vec<usize>,
+    pub adds: u64,
+    pub merge_write_amp: f64,
+    pub total_write_amp: f64,
+    pub max_seal_millis: u64,
+    pub max_merge_millis: u64,
+    pub task_kinds: Vec<i32>,
+    pub task_start_ns: Vec<u64>,
+    pub task_end_ns: Vec<u64>,
+    pub task_rows: Vec<i32>,
+    pub task_dropped: u64,
+    pub big_merges: u64,
+    pub big_merged_vectors: u64,
+}
+
+/// The layout of one segment (`TieredIndex.SegmentLayout`): its rows, the rows hidden by deletes and replaces, whether its fp32 vectors are
+/// mapped from a file, and whether it has SQ8 codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentLayout {
+    pub rows: usize,
+    pub hidden: usize,
+    pub mapped: bool,
+    pub sq8: bool,
 }
 
 /// The counters of a tier (`COUNTERS` of Java, and the sums behind `Stats`).
@@ -290,6 +353,7 @@ impl Maint {
             base: Instant::now(),
             age_asked: AtomicU64::new(u64::MAX),
             counters: Counters::default(),
+            tasks: std::sync::Mutex::new(TaskLog::default()),
         }
     }
 
@@ -1026,9 +1090,7 @@ impl TieredIndex {
     }
 
     /// The numbers of the tier as names and values, in a fixed order (`metrics` of Java): the counters since the tier was made, then the gauges.
-    /// A write amplification is in thousandths and `tiervec.health` is 0 for `Ok`, 1 for `Degraded` and 2 for `Failed`. Not reported yet, because
-    /// the Rust build has no such figure: `tiervec.floorEntries`, `tiervec.fp32RowsRead`, `tiervec.scanJobsOnHelpers`,
-    /// `tiervec.searchesWithParallelScan`.
+    /// A write amplification is in thousandths and `tiervec.health` is 0 for `Ok`, 1 for `Degraded` and 2 for `Failed`.
     pub fn metrics(&self) -> Vec<(&'static str, u64)> {
         let mut m: Vec<(&'static str, u64)> = (0..COUNTER_NAMES.len())
             .map(|i| (COUNTER_NAMES[i], self.counter(i).load(Ordering::Acquire)))
@@ -1050,6 +1112,9 @@ impl TieredIndex {
             ("tiervec.tailSize", |t| t.pending_tail() as u64),
             ("tiervec.segments", |t| t.segment_count() as u64),
             ("tiervec.bytesHeld", |t| t.bytes_held()),
+            ("tiervec.floorEntries", |t| {
+                t.view.load().segs.iter().map(|p| p.dead() as u64).sum()
+            }),
             ("tiervec.sealMillis", |t| ms(&t.maint.counters.seal_nanos)),
             ("tiervec.mergeMillis", |t| ms(&t.maint.counters.merge_nanos)),
             ("tiervec.maxSealMillis", |t| {
@@ -1087,6 +1152,14 @@ impl TieredIndex {
             }),
             ("tiervec.segmentRowLimit", |t| t.segment_row_cap() as u64),
             ("tiervec.tailLimit", |t| t.effective_tail_limit() as u64),
+            ("tiervec.fp32RowsRead", |t| {
+                t.search_stats.fp32_rows.load(Ordering::Relaxed)
+            }),
+            // this build runs the exact scans of a search on the calling thread, so no scan runs on a helper
+            ("tiervec.scanJobsOnHelpers", |_| 0),
+            ("tiervec.searchesWithParallelScan", |t| {
+                t.search_stats.parallel_scans.load(Ordering::Relaxed)
+            }),
         ]
     }
 
@@ -1136,6 +1209,7 @@ impl TieredIndex {
         self.bump(C_SEALS, 1);
         self.bump(C_SEALED, rows);
         let ns = took.as_nanos() as u64;
+        self.log_task(1, ns, rows);
         c.seal_nanos.fetch_add(ns, Ordering::AcqRel);
         max_to(&c.max_seal_nanos, ns);
     }
@@ -1150,8 +1224,86 @@ impl TieredIndex {
             self.bump(C_BIG_MERGED, rows);
         }
         let ns = took.as_nanos() as u64;
+        self.log_task(2, ns, rows);
         c.merge_nanos.fetch_add(ns, Ordering::AcqRel);
         max_to(&c.max_merge_nanos, ns);
+    }
+
+    /// one finished task (kind 1 seal, 2 merge) into the log; the slots are 4096, and a task that does not fit is counted as dropped
+    fn log_task(&self, kind: i32, took_ns: u64, rows: u64) {
+        let mut log = self.maint.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if log.kinds.len() >= TASK_LOG_CAP {
+            log.dropped += 1;
+            return;
+        }
+        let end = clock_ns();
+        log.kinds.push(kind);
+        log.start_ns.push(end.saturating_sub(took_ns));
+        log.end_ns.push(end);
+        log.rows.push(rows as i32);
+    }
+
+    /// The statistics as one record (`stats` of Java).
+    pub fn stats(&self) -> Stats {
+        let view = self.view.load();
+        let c = &self.maint.counters;
+        let adds = c.adds.load(Ordering::Acquire);
+        let (sealed, merged) = (
+            c.sealed_vectors.load(Ordering::Acquire),
+            c.merged_vectors.load(Ordering::Acquire),
+        );
+        let ms = |a: &AtomicU64| a.load(Ordering::Acquire) / 1_000_000;
+        let ratio = |rows: u64| {
+            if adds > 0 {
+                rows as f64 / adds as f64
+            } else {
+                0.0
+            }
+        };
+        let log = self.maint.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        Stats {
+            seals: c.seals.load(Ordering::Acquire),
+            merges: c.merges.load(Ordering::Acquire),
+            tail_size: self.pending_tail(),
+            segments: view.segs.len(),
+            bytes_held: self.bytes_held(),
+            seal_millis: ms(&c.seal_nanos),
+            merge_millis: ms(&c.merge_nanos),
+            floor_entries: view.segs.iter().map(|p| p.dead()).sum(),
+            failures: c.failures.load(Ordering::Acquire),
+            live: self.len(),
+            backpressure_waits: c.backpressure.load(Ordering::Acquire),
+            sealed_vectors: sealed,
+            merged_vectors: merged,
+            segment_sizes: view.segs.iter().map(|p| p.rows()).collect(),
+            adds,
+            merge_write_amp: ratio(merged),
+            total_write_amp: ratio(sealed + merged),
+            max_seal_millis: ms(&c.max_seal_nanos),
+            max_merge_millis: ms(&c.max_merge_nanos),
+            task_kinds: log.kinds.clone(),
+            task_start_ns: log.start_ns.clone(),
+            task_end_ns: log.end_ns.clone(),
+            task_rows: log.rows.clone(),
+            task_dropped: log.dropped,
+            big_merges: c.big_merges.load(Ordering::Acquire),
+            big_merged_vectors: c.big_merged_vectors.load(Ordering::Acquire),
+        }
+    }
+
+    /// The layout of each segment of the current view, oldest first (`segmentLayouts` of Java).
+    pub fn segment_layouts(&self) -> Vec<SegmentLayout> {
+        self.view
+            .load()
+            .segs
+            .iter()
+            .map(|p| SegmentLayout {
+                rows: p.rows(),
+                hidden: p.dead(),
+                mapped: p.segment.is_mapped(),
+                sq8: p.segment.sq8.is_some(),
+            })
+            .collect()
     }
 
     /// marks the tier busy with a seal (1) or a merge (2) until the guard is dropped

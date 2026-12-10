@@ -411,6 +411,7 @@ public final class OpenProbe {
         h = new Host(7).put(1, 28);
         persist(d, h);
         h.del(28, 28);
+        h.pinned = 28L; // the recovered maximum would be 27 now: pinned at 28, the open that hides row 28 keeps it as a hidden row
         t = open(d, h);
         t.checkpoint(d);
         t.close();

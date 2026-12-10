@@ -88,6 +88,14 @@ public final class MaintainProbe {
             };
         }
 
+        /** runs the oldest queued task and no other: what it queues meanwhile stays queued */
+        boolean runOne() {
+            Runnable r = queue.poll();
+            if (r == null) return false;
+            r.run();
+            return true;
+        }
+
         void runQueued() {
             Runnable r;
             while ((r = queue.poll()) != null) r.run();
@@ -209,15 +217,21 @@ public final class MaintainProbe {
             Host refusing = new Host();
             refusing.timed.set(true);
             refusing.refuseBuilds.set(true);
+            refusing.queueing.set(true);
             try (TieredIndex t = new TieredIndex(DIM, Metric.L2, config(), refusing)) {
-                // the fill stops at the row that makes the tail full: that row is the one refused attempt that it causes. A write after it, a pause
-                // longer than the back-off later, would be a second one, so every further attempt is driven below, one for each round
+                // the executor only queues: the row that makes the tail full queues one task, and nothing runs until the script runs it, one task for
+                // each attempt, so that no pause can add an attempt. What a run queues stays queued (the timer task of the retry, below)
                 fill(t, 0, 40);
+                obs("D", "fill.queued", refusing.queue.size());
+                obs("D", "fill.delays", String.join(",", refusing.delaysMs.stream().map(String::valueOf).toList()));
                 for (int round = 0; round < 4; round++) {
+                    obs("D", "retry" + round + ".ran", refusing.runOne());
                     obs("D", "retry" + round + ".delays", String.join(",", refusing.delaysMs.stream().map(String::valueOf).toList()));
+                    obs("D", "retry" + round + ".queued", refusing.queue.size());
                     // the host's timer calls the task when the delay is over: a wait of at least the delay opens the back-off, and a longer one changes nothing
                     Thread.sleep(refusing.delaysMs.get(refusing.delaysMs.size() - 1) + 10);
                     refusing.timer.get(refusing.timer.size() - 1).run();
+                    obs("D", "retry" + round + ".timerQueued", refusing.queue.size());
                 }
                 obs("D", "deferrals", t.metrics().get("tiervec.deferredBuilds") >= 3);
             }

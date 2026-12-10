@@ -557,6 +557,7 @@ fn opens(o: &mut Out, base: &Path) {
     h.put(1, 28, 0);
     persist(&d, &h);
     h.del(28, 28);
+    h.pin(Some(28)); // the recovered maximum would be 27 now: pinned at 28, the open that hides row 28 keeps it as a hidden row
     t = open(&d, &h);
     t.checkpoint(&d).unwrap();
     t.close();

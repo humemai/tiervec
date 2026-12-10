@@ -178,7 +178,9 @@ struct Writer {
     /// the directory of the tier: its lock and the generation that it last wrote or read (see `persist.rs`)
     persist: Option<persist::Persist>,
     /// the writes that arrive while a snapshot rebuild runs, in arrival order, or `None` when none runs (see `rebuild.rs`)
-    capture: Option<Vec<Change>>,
+    capture: Vec<(u64, Vec<Change>)>,
+    /// the token of the next recording
+    capture_next: u64,
 }
 
 /// one write that arrived during a rebuild: the adds with their vectors in stored form, and the deletes
@@ -188,6 +190,25 @@ struct Change {
 }
 
 impl Writer {
+    /// remembers a write for every rebuild that is recording; true when one is
+    fn record(&mut self, adds: Vec<(i64, Vec<f32>)>, deletes: Vec<i64>) -> bool {
+        if let Some((_, last)) = self.capture.split_last_mut() {
+            for (_, log) in last {
+                log.push(Change {
+                    adds: adds.clone(),
+                    deletes: deletes.clone(),
+                });
+            }
+            self.capture
+                .last_mut()
+                .expect("one at least")
+                .1
+                .push(Change { adds, deletes });
+            return true;
+        }
+        false
+    }
+
     /// the body of `add` (`stored` is the tier's own copy of the vector, in stored form); no search sees it before the caller publishes
     fn add(&mut self, id: i64, stored: &[f32]) {
         self.counter += 1;
@@ -528,7 +549,8 @@ impl TieredIndex {
             cfg,
             epoch,
             persist,
-            capture: None,
+            capture: Vec::new(),
+            capture_next: 0,
         };
         let index = TieredIndex {
             dim,
@@ -841,16 +863,13 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         w.add(id, &stored);
-        if let Some(c) = w.capture.as_mut() {
-            c.push(Change {
-                adds: vec![(id, stored)],
-                deletes: Vec::new(),
-            });
-        }
+        let recording = w.record(vec![(id, stored)], Vec::new());
         self.maint.counters.adds.fetch_add(1, Ordering::AcqRel);
         self.publish(&w);
         drop(w);
-        self.after_write(false);
+        if !recording {
+            self.after_write(false); // a rebuild that records runs maintenance itself when it is done, and may be waiting for this thread
+        }
         Ok(())
     }
 
@@ -859,17 +878,14 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         let was = w.delete(id);
-        if let Some(c) = w.capture.as_mut() {
-            c.push(Change {
-                adds: Vec::new(),
-                deletes: vec![id], // recorded also when the id is absent: the snapshot may hold it
-            });
-        }
+        let recording = w.record(Vec::new(), vec![id]); // also when the id is absent: the snapshot may hold it
         if was {
             self.publish(&w);
         }
         drop(w);
-        self.after_write(false);
+        if !recording {
+            self.after_write(false);
+        }
         Ok(was)
     }
 
@@ -895,12 +911,10 @@ impl TieredIndex {
         for &id in &batch.deletes {
             w.delete(id);
         }
-        if let Some(c) = w.capture.as_mut() {
-            c.push(Change {
-                adds: batch.adds.iter().map(|a| a.id).zip(stored).collect(),
-                deletes: batch.deletes.clone(),
-            });
-        }
+        w.record(
+            batch.adds.iter().map(|a| a.id).zip(stored).collect(),
+            batch.deletes.clone(),
+        );
         self.maint
             .counters
             .adds
@@ -1086,7 +1100,10 @@ impl TieredIndex {
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
         // without a directory keeps the segment on the heap (nothing can be mapped without a file)
         let spill = if how.mapped {
-            lock(&self.write).persist.as_ref().map(|p| p.spill())
+            {
+                let w = lock(&self.write);
+                w.persist.as_ref().filter(|_| w.spills()).map(|p| p.spill())
+            }
         } else {
             None
         };
@@ -1163,7 +1180,10 @@ impl TieredIndex {
         let built = b.finish();
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
         let spill = if how.mapped {
-            lock(&self.write).persist.as_ref().map(|p| p.spill())
+            {
+                let w = lock(&self.write);
+                w.persist.as_ref().filter(|_| w.spills()).map(|p| p.spill())
+            }
         } else {
             None
         };

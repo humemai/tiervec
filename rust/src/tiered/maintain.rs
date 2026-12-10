@@ -533,7 +533,7 @@ impl TieredIndex {
 
     /// `relayout_due` for a caller that holds the write lock
     fn relayout_due_in(&self, w: &Writer) -> bool {
-        if !Self::automatic(&w.cfg) || w.persist.is_none() {
+        if !Self::automatic(&w.cfg) || !w.spills() {
             return false;
         }
         let compact = self.layout_of(w).mapped;

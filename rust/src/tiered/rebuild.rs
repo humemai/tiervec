@@ -37,6 +37,19 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+/// a rebuild that records the writes it accepts: the log is dropped when this is, on every way out of the rebuild
+struct Recording<'t> {
+    tier: &'t TieredIndex,
+    token: u64,
+}
+
+impl Drop for Recording<'_> {
+    fn drop(&mut self) {
+        let token = self.token;
+        lock(&self.tier.write).capture.retain(|c| c.0 != token);
+    }
+}
+
 /// `NONE` is the value that stands for no epoch: it is not one a host may give
 fn check_epoch(epoch: i64) -> Result<(), Error> {
     if epoch == NONE {
@@ -79,7 +92,7 @@ impl TieredIndex {
     /// above the size limit of a segment. A search that started before answers from the old state; a later duplicate id replaces an earlier one.
     /// The epoch stays as it is; a host that renumbers uses [`rebuild_from_snapshot`](Self::rebuild_from_snapshot).
     pub fn rebuild_from(&self, records: impl IntoIterator<Item = IdVector>) -> Result<(), Error> {
-        self.rebuild(move || Snapshot::new(NONE, records), None)
+        self.rebuild(move || Snapshot::new(NONE, records), None, false)
     }
 
     /// Rebuilds while the host keeps writing (docs/ID-EPOCH-AND-REPLAY.md, "Rebuild while the host keeps writing"). The tier starts to record every
@@ -96,7 +109,7 @@ impl TieredIndex {
         epoch: i64,
     ) -> Result<(), Error> {
         check_epoch(epoch)?;
-        self.rebuild(source, Some(epoch))
+        self.rebuild(source, Some(epoch), true)
     }
 
     /// `rebuild_from_snapshot` for a host that hands over its records and the snapshot position, and that holds back its own writes from the moment
@@ -110,23 +123,31 @@ impl TieredIndex {
         self.rebuild_from_snapshot(move || Snapshot::new(snapshot_position, records), epoch)
     }
 
+    /// `positioned` is false for a rebuild whose snapshot has no position: every recorded add is applied, whatever its id
     fn rebuild<'a>(
         &self,
         source: impl FnOnce() -> Snapshot<'a>,
         epoch: Option<i64>,
+        positioned: bool,
     ) -> Result<(), Error> {
+        // recording starts when the call does, before it waits for the work lock: a host that holds its writes until the call has started
+        // loses none that it releases then
+        let recording = self.start_recording()?;
         let turn = self.lock_work();
-        {
-            let mut w = lock(&self.write);
-            self.check_open()?;
-            w.capture = Some(Vec::new());
-        }
-        let result = self.rebuild_recording(source, epoch);
-        lock(&self.write).capture = None; // a failed rebuild stops recording too
+        let result = self.rebuild_recording(source, epoch, positioned, recording.token);
+        drop(recording); // a failed or unwinding rebuild stops recording too, before the work lock goes
         drop(turn); // the maintenance after a write takes the work lock
-        result?;
-        self.after_write(false);
-        Ok(())
+        self.after_write(false); // the writes that skipped it while recording, also after a failure
+        result
+    }
+
+    fn start_recording(&self) -> Result<Recording<'_>, Error> {
+        let mut w = lock(&self.write);
+        self.check_open()?;
+        let token = w.capture_next;
+        w.capture_next += 1;
+        w.capture.push((token, Vec::new()));
+        Ok(Recording { tier: self, token })
     }
 
     /// under the work lock, with the recording on: reads the snapshot, builds off the write lock, and swaps
@@ -134,6 +155,8 @@ impl TieredIndex {
         &self,
         source: impl FnOnce() -> Snapshot<'a>,
         epoch: Option<i64>,
+        positioned: bool,
+        token: u64,
     ) -> Result<(), Error> {
         let snapshot = source();
         let position = snapshot.position;
@@ -141,6 +164,7 @@ impl TieredIndex {
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut rows: Vec<(i64, Vec<f32>)> = Vec::new();
         for iv in snapshot.records {
+            self.check_open()?; // a close that arrives while a long snapshot is read ends the rebuild between two records
             self.check_dim(&iv.v)?;
             let stored = stored_form(&self.kernel, self.metric, &iv.v);
             match at.entry(iv.id) {
@@ -154,17 +178,19 @@ impl TieredIndex {
         drop(at);
         let n = rows.len();
         let mut built: Vec<Built> = Vec::new();
+        let mut reserved = 0; // the last version of the rows of a build
         if n > 0 && n >= self.fixed.small_limit as usize {
             let (cfg, how, permit, base) = {
-                let mut w = lock(&self.write);
+                let w = lock(&self.write);
                 self.check_open()?;
                 let how = self.layout_of(&w);
                 let pinned = self.pinned(&w.cfg, how);
                 let input = 4 * self.dim as u64 * n as u64; // the rows that the build reads, beside the old state that is held until the swap
                 if Self::automatic(&pinned) {
-                    // the old state, the input and the smallest layout of the new one have to fit in the budget
-                    let needed =
-                        Self::held_by(&w) + input + self.smallest_bytes(&w, n as u64, true);
+                    // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
+                    let needed = Self::held_by(&w)
+                        + input
+                        + self.smallest_bytes_of(&w, n as u64, 0, n as u64, true);
                     let room = self.memory_budget();
                     if needed > room {
                         return Err(Error::BuildRefused {
@@ -176,10 +202,8 @@ impl TieredIndex {
                 }
                 let extra = self.estimate_in(n, &pinned, how) + input;
                 let permit = self.permit(BuildKind::Rebuild, extra, "a rebuild", n)?;
-                // the versions of the rows are taken now, below those of the writes that are recorded from here on and applied at the swap
-                let base = w.counter;
-                w.counter += n as u64;
-                (pinned, how, permit, base)
+                // the versions of the rows lie above the counter of now and are taken at the swap, so a rebuild that fails leaves the counter alone
+                (pinned, how, permit, w.counter)
             };
             let refs: Vec<RowRef<'_>> = rows
                 .iter()
@@ -187,11 +211,13 @@ impl TieredIndex {
                 .map(|(i, (id, v))| (*id, base + 1 + i as u64, v.as_slice()))
                 .collect();
             built = self.build_segments(&refs, &cfg, how, 0)?;
+            reserved = base + n as u64;
             drop(permit);
         }
         // the swap, under the write lock
         let mut w = lock(&self.write);
         self.check_open()?;
+        w.counter = w.counter.max(reserved); // below the versions of the recorded writes that are applied now
         let mut tail = TailWriter::new(self.dim);
         if built.is_empty() {
             for (id, v) in &rows {
@@ -211,9 +237,15 @@ impl TieredIndex {
         if let Some(epoch) = epoch {
             w.epoch = epoch;
         }
-        for change in w.capture.take().unwrap_or_default() {
+        let log = w
+            .capture
+            .iter_mut()
+            .find(|c| c.0 == token)
+            .map(|c| std::mem::take(&mut c.1))
+            .unwrap_or_default();
+        for change in log {
             for (id, v) in change.adds {
-                if id > position {
+                if !positioned || id > position {
                     w.add(id, &v);
                 }
             }
@@ -320,7 +352,12 @@ impl TieredIndex {
         } else {
             None
         };
-        let read = Self::read_for(dir, dim, metric, &cfg, order, env.clone(), epoch);
+        // a generation is read only under the lock: a directory that was not there when the lock was taken may be written by another tier now
+        let read = if claim.is_some() {
+            Self::read_for(dir, dim, metric, &cfg, order, env.clone(), epoch)
+        } else {
+            Err(Error::NoManifest(dir.to_path_buf()))
+        };
         let cause = match read {
             Ok((mut from, m)) => {
                 let persisted_hwm = m.hwm;
@@ -344,12 +381,12 @@ impl TieredIndex {
         // cold: the persisted state is not used. Files of a newer format are not written into, so such a tier maps nothing until it has built
         let newer = matches!(cause, Error::Unsupported(_));
         let from = Start {
-            persist: claim.take().filter(|_| !newer).map(persist::Persist::cold),
+            persist: claim.take().map(|l| persist::Persist::cold(l, !newer)),
             env,
             ..Start::default()
         };
         let mut tier = TieredIndex::start(dim, metric, cfg, order, from)?;
-        tier.rebuild(|| Snapshot::new(NONE, host.all_live()), Some(epoch))?;
+        tier.rebuild(|| Snapshot::new(NONE, host.all_live()), Some(epoch), false)?;
         tier.fallback = Some(cause);
         Ok(tier)
     }
@@ -446,6 +483,18 @@ impl TieredIndex {
                 .max();
             if top.is_some_and(|t| t > recovered) {
                 self.merge_now()?;
+                // a merge that did not run (a deadline that was over) leaves the dropped row in its segment: no generation is written with it, and
+                // the tier goes cold
+                let left = lock(&self.write)
+                    .segs
+                    .iter()
+                    .filter_map(|s| s.segment.ids.iter().copied().max())
+                    .max();
+                if left.is_some_and(|t| t > recovered) {
+                    return Err(Error::Mismatch(
+                        "a segment still holds ids above the recovered maximum".into(),
+                    ));
+                }
             }
             self.checkpoint(dir)?; // the drop is durable before the tier is ready
             let w = lock(&self.write);
@@ -462,5 +511,138 @@ impl TieredIndex {
             self.apply(&Batch::new(chunk, Vec::new()))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod tests {
+    use super::*;
+
+    /// a host with a fixed set of records
+    struct Fixed {
+        records: Vec<IdVector>,
+    }
+
+    impl RecordSource for Fixed {
+        fn epoch(&self) -> i64 {
+            3
+        }
+
+        fn recovered_max(&self) -> Option<i64> {
+            self.records.iter().map(|r| r.id).max()
+        }
+
+        fn is_live(&self, id: i64) -> bool {
+            self.records.iter().any(|r| r.id == id)
+        }
+
+        fn live_above(&self, id: i64) -> Box<dyn Iterator<Item = IdVector> + '_> {
+            Box::new(self.records.iter().filter(move |r| r.id > id).cloned())
+        }
+
+        fn all_live(&self) -> Box<dyn Iterator<Item = IdVector> + '_> {
+            Box::new(self.records.iter().cloned())
+        }
+    }
+
+    fn fixed(n: i64) -> Fixed {
+        Fixed {
+            records: (1..=n)
+                .map(|id| IdVector {
+                    id,
+                    v: vec![id as f32, 1.0, 0.0, 0.0],
+                })
+                .collect(),
+        }
+    }
+
+    fn cfg() -> Config {
+        let mut c = Config::defaults();
+        c.small_limit = 10;
+        c.build_threads = 1;
+        c
+    }
+
+    #[test]
+    fn a_panic_in_the_snapshot_source_stops_the_recording() {
+        let t = TieredIndex::create(4, Metric::L2, cfg()).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = t.rebuild_from_snapshot(|| panic!("the host failed"), 3);
+        }));
+        assert!(caught.is_err());
+        assert!(lock(&t.write).capture.is_empty());
+        t.add(1, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!(
+            lock(&t.write).capture.is_empty(),
+            "a write is not kept for a rebuild that is gone"
+        );
+        assert_eq!(t.epoch(), None);
+    }
+
+    #[test]
+    fn a_cold_tier_over_files_of_a_newer_format_holds_the_lock_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("tiervec-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host = fixed(30);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = TieredIndex::open_records(&dir, 4, Metric::L2, cfg(), &host).unwrap();
+        first.checkpoint(&dir).unwrap();
+        drop(first);
+        // the manifest of a major version that this reader does not know, with its checksum made again
+        let path = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("manifest-"))
+            })
+            .unwrap();
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[8..10].copy_from_slice(&99u16.to_le_bytes());
+        let body = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+        let crc = crate::crc32c::crc32c(&raw[..body]);
+        raw[body..body + 4].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&path, &raw).unwrap();
+        let listing = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+
+        let mut mapped = cfg();
+        mapped.vector_storage = VectorStorage::Mapped;
+        let t = TieredIndex::open_records(&dir, 4, Metric::L2, mapped, &host).unwrap();
+        assert!(matches!(
+            t.open_fallback_cause(),
+            Some(Error::Unsupported(_))
+        ));
+        assert_eq!(t.len(), 30);
+        assert_eq!(
+            t.segments_mapped(),
+            vec![false],
+            "nothing is written into the directory"
+        );
+        assert!(matches!(
+            TieredIndex::open_records(&dir, 4, Metric::L2, cfg(), &host),
+            Err(Error::Locked(_))
+        ));
+        assert!(matches!(t.checkpoint(&dir), Err(Error::Unsupported(_))));
+        assert!(
+            matches!(
+                TieredIndex::open_records(&dir, 4, Metric::L2, cfg(), &host),
+                Err(Error::Locked(_))
+            ),
+            "a refused checkpoint keeps the lock"
+        );
+        assert_eq!(listing(), before);
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

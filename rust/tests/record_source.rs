@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tiervec::{
     BuildKind, Capability, Config, Error, HostEnv, IdVector, Metric, Permit, RecordSource, Scratch,
@@ -233,6 +234,10 @@ fn assert_matches(t: &TieredIndex, h: &FakeHost, what: &str) {
     for (id, v) in &live {
         let hits = t.search(v, &params, &mut scratch).unwrap();
         assert_eq!(hits.first().map(|x| x.id), Some(*id), "{what}: id {id}");
+        assert_eq!(
+            hits[0].score, 0.0,
+            "{what}: id {id} is not the host's vector"
+        );
     }
 }
 
@@ -852,4 +857,205 @@ fn the_epoch_that_stands_for_none_is_refused_at_open() {
         TieredIndex::open_records(&dir, DIM, METRIC, config(), &h),
         Err(Error::Argument(_))
     ));
+}
+
+/// a host that runs a task on the thread that asks, as an executor that is shut off from other threads does
+struct Inline;
+
+impl HostEnv for Inline {
+    fn spawn(&self, task: Task) {
+        task();
+    }
+
+    fn acquire_build(&self, _kind: BuildKind, _estimated_peak_bytes: u64) -> Option<Permit> {
+        Some(Permit::granted())
+    }
+}
+
+#[test]
+fn a_write_released_while_the_rebuild_waits_for_its_turn_is_kept() {
+    // the host took its snapshot at position 50 and hands it over with the call; it resumes its writes as the call starts. A rebuild that is
+    // running holds the work lock, so this call waits for it, and the write that comes meanwhile must be in the rebuild that waited
+    let h = FakeHost::new(EPOCH);
+    h.commit(50, &[]);
+    let t = Arc::new(create());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let t = Arc::clone(&t);
+        std::thread::spawn(move || {
+            t.rebuild_from_snapshot(
+                move || {
+                    started_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    Snapshot::new(0, Vec::new())
+                },
+                EPOCH,
+            )
+            .unwrap();
+        })
+    };
+    started_rx.recv().unwrap(); // the first rebuild holds the work lock
+    let (position, records): (i64, Vec<IdVector>) = {
+        let s = h.snapshot();
+        (s.position, s.records.collect())
+    };
+    let second = {
+        let t = Arc::clone(&t);
+        std::thread::spawn(move || t.rebuild_from_at(records, EPOCH, position).unwrap())
+    };
+    std::thread::sleep(Duration::from_millis(500)); // the second call has started and waits
+    let late = h.commit(1, &[]);
+    t.apply(&late.batch()).unwrap();
+    go_tx.send(()).unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
+    assert_matches(&t, &h, "the write that came while the call waited");
+}
+
+#[test]
+fn a_writer_that_reaches_the_seal_threshold_does_not_wait_for_the_rebuild_it_is_joined_by() {
+    let mut cfg = config();
+    cfg.tail_limit = 64;
+    let t = TieredIndex::create_in_with(DIM, METRIC, cfg, SumOrder::Scalar, Arc::new(Inline))
+        .unwrap()
+        .shared();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let during = {
+        let t = Arc::clone(&t);
+        move || {
+            let writer = std::thread::spawn(move || {
+                for id in 1000..1100 {
+                    t.add(id, &vector(id as u64)).unwrap();
+                }
+            });
+            // the writer must get through while this thread, which holds the work lock, waits for it
+            done_tx.send(writer.join().is_ok()).unwrap();
+        }
+    };
+    let rebuilt = {
+        let t = Arc::clone(&t);
+        std::thread::spawn(move || {
+            t.rebuild_from_snapshot(
+                move || Snapshot::new(0, while_reading(Box::new(Vec::new().into_iter()), during)),
+                EPOCH,
+            )
+        })
+    };
+    // a writer that waits for the work lock, which the rebuild holds while it waits for the writer, never returns
+    assert_eq!(done_rx.recv_timeout(Duration::from_secs(20)), Ok(true));
+    rebuilt.join().unwrap().unwrap();
+    assert_eq!(t.len(), 100);
+}
+
+#[test]
+fn a_close_that_arrives_while_the_snapshot_is_read_ends_the_rebuild() {
+    let h = FakeHost::new(EPOCH);
+    h.commit(50, &[]);
+    let t = Arc::new(create());
+    let closer = Arc::clone(&t);
+    let s = h.snapshot();
+    let result = t.rebuild_from_snapshot(
+        move || Snapshot::new(s.position, while_reading(s.records, move || closer.close())),
+        EPOCH,
+    );
+    assert!(matches!(result, Err(Error::Closed)));
+}
+
+#[test]
+fn a_failed_rebuild_leaves_the_version_counter_alone() {
+    let mut cfg = config();
+    cfg.graph.outside_draws = 1; // a graph with it is not built yet: the build fails after the rows were read
+    let t = TieredIndex::create_with(DIM, METRIC, cfg, SumOrder::Scalar).unwrap();
+    t.add(1, &vector(1)).unwrap();
+    let version = t.version();
+    let h = FakeHost::new(EPOCH);
+    h.commit(30, &[]);
+    let s = h.snapshot();
+    let failed = t.rebuild_from_at(s.records, EPOCH, s.position);
+    assert!(matches!(failed, Err(Error::Unsupported(_))), "{failed:?}");
+    assert_eq!(t.version(), version);
+    assert_eq!(t.epoch(), None);
+    assert_eq!(t.len(), 1);
+}
+
+#[test]
+fn an_add_of_the_lowest_id_during_a_rebuild_without_a_position_is_kept() {
+    let h = FakeHost::new(EPOCH);
+    h.commit(30, &[]);
+    let t = Arc::new(create());
+    let writer = Arc::clone(&t);
+    let low = vector(9000);
+    let expect = low.clone();
+    t.rebuild_from(while_reading(h.all_live(), move || {
+        writer.add(i64::MIN, &low).unwrap();
+    }))
+    .unwrap();
+    assert_eq!(t.len(), 31);
+    let mut scratch = Scratch::new();
+    let hits = t
+        .search(&expect, &SearchParams::new(1, 200), &mut scratch)
+        .unwrap();
+    assert_eq!(hits[0].id, i64::MIN);
+}
+
+#[test]
+fn a_rebuild_is_sized_by_its_replacement_and_not_by_the_old_rows_again() {
+    // AUTO, no directory: the old rows are held once. 10,000 rows in the tail, and a budget with 100,000 bytes beside them: a rebuild to
+    // 10 rows needs far less than that
+    let t = create();
+    let batch: Vec<IdVector> = (0..10_000)
+        .map(|i| IdVector {
+            id: i,
+            v: vector(i as u64),
+        })
+        .collect();
+    t.apply(&tiervec::Batch::new(batch, Vec::new())).unwrap();
+    t.set_memory_budget(t.bytes_held() + 100_000);
+    let h = FakeHost::new(EPOCH);
+    h.commit(10, &[]);
+    let s = h.snapshot();
+    t.rebuild_from_at(s.records, EPOCH, s.position).unwrap();
+    assert_matches(&t, &h, "after the rebuild under the budget");
+}
+
+#[test]
+fn a_mapped_segment_that_a_renamed_manifest_names_survives_a_failure_after_the_rename() {
+    let dir = temp("renamed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let h = FakeHost::new(EPOCH);
+    h.commit(60, &[]);
+    let mut cfg = config();
+    cfg.vector_storage = VectorStorage::Mapped;
+    let t = TieredIndex::open_records_with(&dir, DIM, METRIC, cfg, SumOrder::Scalar, &h).unwrap();
+    let cut = t.checkpoint_with(&dir, &StdFs, &|step| {
+        if step == Step::DirSyncedAfterRename {
+            Err(std::io::Error::other("crash after the rename"))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(cut.is_err());
+    drop(t); // the segment that the manifest names must not be removed with the tier
+    let raw = TieredIndex::open(&dir, config()).unwrap();
+    assert_eq!(raw.len(), 60);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_forced_merge_that_is_refused_ends_the_open_that_drops_rows() {
+    let dir = temp("refused-merge");
+    let h = FakeHost::new(EPOCH);
+    h.commit(60, &[]);
+    h.flush();
+    let t = open(&h, &dir);
+    let lost = h.commit(20, &[]);
+    t.apply(&lost.batch()).unwrap();
+    t.seal_now().unwrap();
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    h.crash(); // ids 61 to 80 are in a segment and the host forgot them
+    let refused = TieredIndex::open_records_in(&dir, DIM, METRIC, config(), &h, Arc::new(Refusing));
+    assert!(matches!(refused, Err(Error::BuildRefused { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
 }

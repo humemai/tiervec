@@ -28,6 +28,9 @@ pub(super) struct Persist {
     /// `None` for a tier that was built cold from the host's records in this directory (`open` with a record source): it holds the lock and
     /// no generation has been written or read yet
     manifest: Option<Manifest>,
+    /// whether the tier may write segment files into the directory: false for a cold tier whose directory holds a newer format, which it
+    /// owns (the lock) and does not write into
+    spills: bool,
     /// whether the manifest, the tombstone file, the tail file and the directory of `manifest` are known to be flushed: true after our own
     /// publish, false for a generation that `open` read (its writer may have been killed before its last flush)
     flushed: bool,
@@ -47,16 +50,19 @@ impl Persist {
             dir: lock.dir().to_path_buf(),
             lock,
             manifest: Some(manifest),
+            spills: true,
             flushed: false,
         }
     }
 
-    /// the directory of a tier that was built from the host's records and has written nothing there yet
-    pub(super) fn cold(lock: DirectoryLock) -> Persist {
+    /// the directory of a tier that was built from the host's records and has written nothing there yet; `spills` false when the directory
+    /// holds files of a newer format
+    pub(super) fn cold(lock: DirectoryLock, spills: bool) -> Persist {
         Persist {
             dir: lock.dir().to_path_buf(),
             lock,
             manifest: None,
+            spills,
             flushed: false,
         }
     }
@@ -83,6 +89,12 @@ fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
 }
 
 impl Writer {
+    /// whether a build may write its segment into the directory of the tier (a tier without a directory, or one that must not write there,
+    /// builds on the heap)
+    pub(super) fn spills(&self) -> bool {
+        self.persist.as_ref().is_some_and(|p| p.spills)
+    }
+
     /// the rows of the tails (the frozen one that a failed seal left behind, and the active one) in the order of their versions
     pub(super) fn tail_rows(&self) -> TailRows {
         let mut rows = self
@@ -182,6 +194,7 @@ impl TieredIndex {
         let real = dir.canonicalize().map_err(io_error(dir))?;
         let mut old = w.persist.take();
         let same = old.as_ref().is_some_and(|p| p.dir == real);
+        let spills = old.as_ref().is_none_or(|p| p.spills || p.dir != real);
         let (claim, cur, flushed, other) = match old.take() {
             Some(p) if p.dir == real => (p.lock, p.manifest, p.flushed, None),
             kept => match DirectoryLock::try_acquire(&real) {
@@ -200,12 +213,23 @@ impl TieredIndex {
                 (cur.expect("unchanged has a generation"), flushed, None)
             }
             Err(e) => {
+                // a manifest that was renamed names the files that a build wrote ahead (a mapped segment): they stay, whatever fails after the rename
+                if let Ok((named, _)) = manifest::read_latest(&real) {
+                    for part in w.segs.iter() {
+                        if part.pending_in(&real)
+                            && named.entries.iter().any(|x| x.segment_id == part.file_id())
+                        {
+                            part.name_pending();
+                        }
+                    }
+                }
                 // the tier keeps what it knew: the old directory, or this one as it was
                 w.persist = if same {
                     Some(Persist {
                         dir: real,
                         lock: claim,
                         manifest: cur,
+                        spills,
                         flushed,
                     })
                 } else {
@@ -225,6 +249,7 @@ impl TieredIndex {
             dir: real.clone(),
             lock: claim,
             manifest: Some(manifest),
+            spills: true,
             flushed,
         });
         drop(other); // the lock of the directory that the tier leaves

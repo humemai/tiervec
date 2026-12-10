@@ -102,10 +102,10 @@ impl TieredIndex {
         if !Self::automatic(cfg) {
             return Layout {
                 sq8: cfg.graph.sq8,
-                mapped: cfg.vector_storage == VectorStorage::Mapped && w.persist.is_some(),
+                mapped: cfg.vector_storage == VectorStorage::Mapped && w.spills(),
             };
         }
-        if w.persist.is_none() {
+        if !w.spills() {
             return Layout::on_heap(cfg);
         }
         let mapped_now = w.segs.iter().any(|p| p.segment.is_mapped());
@@ -132,14 +132,27 @@ impl TieredIndex {
     /// `smallestBytes`: the heap that the rows need in the smallest layout there is (compact, or fp32 on the heap without a directory), and one
     /// build of at most `part` rows beside them; the tail holds each vector once
     pub(super) fn smallest_bytes(&self, w: &Writer, part: u64, whole: bool) -> u64 {
-        let small = if w.persist.is_some() {
+        let tails = (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64;
+        let segs: u64 = w.segs.iter().map(|p| p.rows() as u64).sum();
+        self.smallest_bytes_of(w, segs, tails, part, whole)
+    }
+
+    /// `smallest_bytes` for `segs` rows in segments and `tails` rows in a tail, which are not those of `w` when a rebuild sizes its
+    /// replacement; `w` gives the settings and whether the tier may map
+    pub(super) fn smallest_bytes_of(
+        &self,
+        w: &Writer,
+        segs: u64,
+        tails: u64,
+        part: u64,
+        whole: bool,
+    ) -> u64 {
+        let small = if w.spills() {
             Layout::COMPACT
         } else {
             Layout::on_heap(&w.cfg)
         };
         let (dim, m) = (self.dim as u64, u64::from(w.cfg.graph.m));
-        let tails = (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64;
-        let segs: u64 = w.segs.iter().map(|p| p.rows() as u64).sum();
         let cap = self.row_cap(&w.cfg, small) as u64;
         segs * small.row_bytes(dim, m)
             + tails * (4 * dim + 64)
@@ -167,7 +180,7 @@ impl TieredIndex {
             if !Self::automatic(&w.cfg) {
                 return Ok(Some(false));
             }
-            let Some(persist) = w.persist.as_ref() else {
+            let Some(persist) = w.persist.as_ref().filter(|_| w.spills()) else {
                 return Ok(Some(false)); // nothing is mapped without a directory, and nothing can be
             };
             let compact = self.layout_of(&w).mapped;

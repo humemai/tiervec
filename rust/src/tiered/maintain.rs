@@ -104,11 +104,17 @@ thread_local! {
 /// permit, which can write to the tier) must not run maintenance inline on this thread, which would wait for the lock that it holds.
 pub(crate) struct Turn<'a> {
     key: usize,
+    tier: &'a TieredIndex,
     _guard: MutexGuard<'a, ()>,
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
+        // a `close` from a callback of the build that this turn ran left the directory locked, so that the files of the build (which the
+        // build removes when it ends) go while the directory is still this tier's, as `close` of Java does (it discards the unnamed spills
+        // before it closes the lock of the directory). The build's own values are dropped before this turn: they are locals of the function
+        // that owns it. No caller holds the write lock when its turn ends.
+        self.tier.release_directory_after_turn();
         OWNED_WORK.with(|o| {
             let mut o = o.borrow_mut();
             if let Some(at) = o.iter().rposition(|&k| k == self.key) {
@@ -753,7 +759,11 @@ impl TieredIndex {
         let key = self as *const Self as usize;
         let guard = lock(&self.work);
         self.note_turn(key);
-        Turn { key, _guard: guard }
+        Turn {
+            key,
+            tier: self,
+            _guard: guard,
+        }
     }
 
     /// the work lock if it is free
@@ -761,7 +771,11 @@ impl TieredIndex {
         let key = self as *const Self as usize;
         let guard = try_lock(&self.work)?;
         self.note_turn(key);
-        Some(Turn { key, _guard: guard })
+        Some(Turn {
+            key,
+            tier: self,
+            _guard: guard,
+        })
     }
 
     /// the thread has the work lock: it takes the next number of a turn (under the lock, so the numbers follow the order of the lock) and remembers it

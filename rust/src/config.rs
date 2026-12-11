@@ -579,6 +579,9 @@ fn java_text(s: &str) -> Option<String> {
         b'-' => ("-", &t[1..]),
         _ => ("", t),
     };
+    if body.starts_with(['+', '-']) {
+        return None; // a second sign
+    }
     match body {
         "NaN" => return Some("NaN".into()),
         "Infinity" => return Some(format!("{sign}inf")),
@@ -742,12 +745,13 @@ mod tests {
             java_text(s).and_then(|t| t.parse::<f64>().ok()).is_some()
         }
         for ok in [
-            " 0.5 ", "1d", "1F", "+7", "-1e-4", "Infinity", ".5", "5.", "1E3",
+            " 0.5 ", "1d", "1F", "+7", "-1e-4", "Infinity", ".5", "5.", "1E3", "1e+3",
         ] {
             assert!(reads(ok), "{ok:?}");
         }
         for no in [
-            "inf", "infinity", "nan", "", "e5", "1_0", "0x10", "1 0", "-",
+            "inf", "infinity", "nan", "", "e5", "1_0", "0x10", "1 0", "-", "++1", "+-1", "--1",
+            "-+1",
         ] {
             assert!(!reads(no), "{no:?}");
         }

@@ -299,6 +299,8 @@ pub struct TieredIndex {
     fallback: Option<Error>,
     /// the most rows per second that the graph build of a seal or a rebuild inserts, 0 for no cap (`sealRate` of Java)
     seal_rate: AtomicU32,
+    /// a `close` that a callback of a build made left the lock of the directory to the end of that build (see `Turn`)
+    release_at_turn_end: AtomicBool,
     /// the hooks of a seal (`setSealHooks`), see [`TieredIndex::set_seal_hooks`]
     seal_hooks: Mutex<(Option<SealHook>, Option<SealHook>)>,
 }
@@ -605,6 +607,7 @@ impl TieredIndex {
             maint: Maint::new(),
             fallback: None,
             seal_rate: AtomicU32::new(0),
+            release_at_turn_end: AtomicBool::new(false),
             seal_hooks: Mutex::new((None, None)),
         };
         index.limit_held.store(
@@ -1068,12 +1071,13 @@ impl TieredIndex {
         };
         let busy = self.busy(1);
         let parts = self.build_segments(&refs(&rows), &cfg, how, self.seal_rate_per_sec())?; // off the lock
-        let (before, after) = self.seal_hook_pair();
-        if let Some(hook) = before {
+        // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
+        // it does not run for this seal
+        if let Some(hook) = self.seal_hook_pair().0 {
             hook(); // the segments are built and not yet published
         }
         self.publish_sealed(parts)?;
-        if let Some(hook) = after {
+        if let Some(hook) = self.seal_hook_pair().1 {
             hook(); // right after the swap, on no write lock
         }
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
@@ -1317,14 +1321,29 @@ impl TieredIndex {
     /// A build that is running sees the flag, stops with [`Error::Closed`] and removes its partial file; `close` waits for it (the work lock,
     /// not under the write lock, which the build takes for its swap) and only then releases the lock of the directory, so that no build can
     /// write into a directory that another process now owns. Called from a callback of a build (this thread holds the work lock) it does not
-    /// wait: that build is the caller, and it stops at its next look at the flag.
+    /// wait: that build is the caller, and it stops at its next look at the flag; the directory stays locked until that build ends, so that no
+    /// other process can name a segment of the number of a file that the build still removes.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _turn = (!self.owns_work()).then(|| self.lock_work());
+        let in_build = self.owns_work();
+        let _turn = (!in_build).then(|| self.lock_work());
         let mut w = lock(&self.write);
         // under the write lock: a writer that passed the check of `closed` has reported before this point, and none reports after it
         self.share.drop_part(); // a closed tier holds no room that the others must leave
-        w.persist = None;
+        if in_build {
+            // the build that is the caller still holds files that no manifest names, and removes them when it stops: the directory stays
+            // locked until its turn ends, or another process could name a segment of the same number and the build would remove that file
+            self.release_at_turn_end.store(true, Ordering::Release);
+        } else {
+            w.persist = None;
+        }
+    }
+
+    /// the end of a turn of the work lock: releases the directory that a `close` from inside the build left locked
+    fn release_directory_after_turn(&self) {
+        if self.release_at_turn_end.swap(false, Ordering::AcqRel) {
+            lock(&self.write).persist = None;
+        }
     }
 
     /// the end of a batch of 32 inserts (or of the last, partial one): stops with [`Error::Closed`] after a `close`, paced or not, then keeps

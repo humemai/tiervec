@@ -4,7 +4,11 @@
 
 #![cfg(not(any(loom, shuttle)))]
 
-use tiervec::{Config, Metric, Quant, SumOrder, TieredIndex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use tiervec::{Config, Freshness, Metric, Quant, SealHook, SearchParams, SumOrder, TieredIndex};
 
 struct Lines(Vec<(String, String)>);
 
@@ -48,6 +52,120 @@ fn changed(change: impl FnOnce(&mut Config)) -> Config {
 
 fn created(cfg: Config) -> String {
     msg(TieredIndex::create_with(8, Metric::L2, cfg, SumOrder::Scalar).map(|_| String::new()))
+}
+
+fn svec(id: i64) -> Vec<f32> {
+    (0..8)
+        .map(|j| ((id * 31 + j * 7) % 97) as f32 / 97.0)
+        .collect()
+}
+
+fn misses(t: &TieredIndex, n: i64, freshness: Freshness) -> usize {
+    let mut scratch = tiervec::Scratch::new();
+    (0..n)
+        .filter(|&id| {
+            let p = SearchParams::new(3, 50).freshness(freshness);
+            let hits = t.search(&svec(id), &p, &mut scratch).unwrap();
+            !hits.iter().any(|h| h.id == id)
+        })
+        .count()
+}
+
+fn small(d: &Config, tail_limit: u32) -> Config {
+    let mut c = d.clone();
+    c.tail_limit = tail_limit;
+    c.small_limit = 50;
+    c.graph.m = 8;
+    c.graph.ef_construction = 48;
+    c.build_threads = 1;
+    c
+}
+
+/// the seal hooks and the seal rate: `sealOptions` of `ConfigProbe.java`
+fn seal_options(p: &mut Lines, d: &Config) {
+    let t = Arc::new(
+        TieredIndex::create_with(8, Metric::Cosine, small(d, 100), SumOrder::Scalar).unwrap(),
+    );
+    for id in 0..60 {
+        t.add(id, &svec(id)).unwrap();
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ran = Arc::new(AtomicUsize::new(0));
+    let look = |weak: Weak<TieredIndex>| {
+        let (seen, ran) = (Arc::clone(&seen), Arc::clone(&ran));
+        Arc::new(move || {
+            let t = weak.upgrade().unwrap();
+            seen.lock().unwrap().push(format!(
+                "{},{},{}",
+                t.pending_tail(),
+                t.segment_count(),
+                misses(&t, 60, Freshness::Fresh)
+            ));
+            ran.fetch_add(1, Ordering::SeqCst);
+        }) as SealHook
+    };
+    t.set_seal_hooks(
+        Some(look(Arc::downgrade(&t))),
+        Some(look(Arc::downgrade(&t))),
+    );
+    t.seal_now().unwrap();
+    p.line("seal hooks ran", ran.load(Ordering::SeqCst).to_string());
+    p.line("seal hooks seen", seen.lock().unwrap().join(";"));
+    p.line("seal hooks segments", t.segment_count().to_string());
+    p.line(
+        "seal hooks sealed-only misses",
+        misses(&t, 60, Freshness::SealedOnly).to_string(),
+    );
+    t.set_seal_hooks(None, None);
+    for id in 100..160 {
+        t.add(id, &svec(id)).unwrap();
+    }
+    t.seal_now().unwrap();
+    p.line(
+        "seal hooks taken away, ran",
+        ran.load(Ordering::SeqCst).to_string(),
+    );
+    let (before, after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, a, weak) = (Arc::clone(&before), Arc::clone(&after), Arc::downgrade(&t));
+    t.set_seal_hooks(
+        Some(Arc::new(move || {
+            b.fetch_add(1, Ordering::SeqCst);
+            weak.upgrade().unwrap().set_seal_hooks(None, None);
+        })),
+        Some(Arc::new(move || {
+            a.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    for id in 200..260 {
+        t.add(id, &svec(id)).unwrap();
+    }
+    t.seal_now().unwrap();
+    p.line(
+        "seal hooks removed in before",
+        format!(
+            "{} {}",
+            before.load(Ordering::SeqCst),
+            after.load(Ordering::SeqCst)
+        ),
+    );
+    t.close();
+
+    let r = TieredIndex::create_with(8, Metric::Cosine, small(d, 1000), SumOrder::Scalar).unwrap();
+    p.line("seal rate default", r.seal_rate_per_sec().to_string());
+    r.set_seal_rate_per_sec(-5);
+    p.line("seal rate negative", r.seal_rate_per_sec().to_string());
+    for id in 0..500 {
+        r.add(id, &svec(id)).unwrap();
+    }
+    r.set_seal_rate_per_sec(1000);
+    p.line("seal rate set", r.seal_rate_per_sec().to_string());
+    let started = Instant::now();
+    r.seal_now().unwrap();
+    p.line(
+        "seal rate capped, 350 ms or more",
+        (started.elapsed().as_millis() >= 350).to_string(),
+    );
+    r.close();
 }
 
 fn script() -> Lines {
@@ -102,6 +220,9 @@ fn script() -> Lines {
         "0.00099",
         "1e400",
         "123456.789e3",
+        "++1",
+        "+-1",
+        "1e+3",
     ] {
         p.line(
             format!("double deadFraction={v}"),
@@ -141,6 +262,8 @@ fn script() -> Lines {
         "Infinity",
         "-Infinity",
         "inf",
+        "++1",
+        "1e+3",
         "true",
         "TRUE",
         "NONE",
@@ -306,6 +429,7 @@ fn script() -> Lines {
             .reconfigure([("splitBeam", "true")])
             .map(|_| String::new())),
     );
+    seal_options(&mut p, &d);
     p
 }
 

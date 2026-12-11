@@ -203,7 +203,7 @@ jobs:
           (cd rust && TIERVEC_METRICS_PROBE="$file" cargo test --release --locked --test metrics -- --nocapture)
       # Issue #418, row config-defaults. `Config`: the defaults, the text form (`toMap`, `fromMap`, `fromStoredMap`) with every number written and read as
       # Java does, a refusal for every key and a set of bad values, the fingerprint (text and SHA-256), what a tier refuses at its creation, and
-      # `reconfigure`. About 660 lines, which must be equal.
+      # `reconfigure`, seal hooks and seal rate. About 730 lines, which must be equal.
       - name: Config probe
         run: |
           set -euo pipefail

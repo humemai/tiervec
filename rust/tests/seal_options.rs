@@ -105,14 +105,91 @@ fn the_seal_rate_caps_the_graph_build_of_a_seal() {
         "the seal took {:?}",
         started.elapsed()
     );
+    // pacing is off when the rate is 0 (`batch_done`); a time limit on an uncapped seal would depend on the machine
     t.set_seal_rate_per_sec(0);
+    assert_eq!(t.seal_rate_per_sec(), 0);
     for id in 200..400 {
         t.add(id, &vector(id)).unwrap();
     }
-    let started = Instant::now();
     assert!(t.seal_now().unwrap());
-    assert!(
-        started.elapsed() < Duration::from_millis(190),
-        "an uncapped seal of 200 rows"
+}
+
+#[test]
+fn a_hook_that_takes_the_hooks_away_stops_the_one_after_it() {
+    let t = tier();
+    for id in 0..60 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    let (before, after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, a, weak) = (Arc::clone(&before), Arc::clone(&after), Arc::downgrade(&t));
+    t.set_seal_hooks(
+        Some(Arc::new(move || {
+            b.fetch_add(1, Ordering::SeqCst);
+            weak.upgrade().unwrap().set_seal_hooks(None, None);
+        })),
+        Some(Arc::new(move || {
+            a.fetch_add(1, Ordering::SeqCst);
+        })),
     );
+    assert!(t.seal_now().unwrap());
+    // as Java: it reads the hook after the swap (`TieredIndex.java:2357`)
+    assert_eq!(
+        (before.load(Ordering::SeqCst), after.load(Ordering::SeqCst)),
+        (1, 0)
+    );
+}
+
+/// A `close` from a callback of a seal (a host's hook) does not release the directory before the seal ends: the build still holds files that
+/// no manifest names and removes them when it stops, so another process that took the directory at once could name a segment of the same
+/// number and lose it (`close` of Java discards the unnamed spills before it closes the lock, `TieredIndex.java:4197`).
+#[test]
+fn a_close_inside_a_hook_keeps_the_directory_locked_until_the_seal_ends() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("seal-options-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = config();
+    cfg.vector_storage = tiervec::VectorStorage::Mapped;
+    let t = Arc::new(
+        TieredIndex::create_with(DIM, Metric::Cosine, cfg.clone(), SumOrder::Scalar).unwrap(),
+    );
+    for id in 0..60 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    t.checkpoint(&dir).unwrap(); // the tier holds the lock of the directory from here
+    for id in 100..160 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    let (closed_tx, closed_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    let weak = Arc::downgrade(&t);
+    t.set_seal_hooks(
+        Some(Arc::new(move || {
+            weak.upgrade().unwrap().close();
+            closed_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap(); // the build waits here, with its files
+        })),
+        None,
+    );
+    let sealer = {
+        let t = Arc::clone(&t);
+        std::thread::spawn(move || t.seal_now())
+    };
+    closed_rx.recv().unwrap();
+    let during = TieredIndex::open(&dir, cfg.clone());
+    assert!(
+        matches!(during, Err(tiervec::Error::Locked(_))),
+        "the directory is still locked while the build ends"
+    );
+    go_tx.send(()).unwrap();
+    assert!(matches!(
+        sealer.join().unwrap(),
+        Err(tiervec::Error::Closed)
+    ));
+    let after =
+        TieredIndex::open(&dir, cfg).expect("the directory is free when the seal has ended");
+    assert_eq!(after.len(), 60, "the checkpointed rows");
+    drop(after);
+    let _ = std::fs::remove_dir_all(&dir);
 }

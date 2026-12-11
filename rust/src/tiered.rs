@@ -1355,6 +1355,10 @@ impl TieredIndex {
             let n = self.maint.batches.fetch_add(1, Ordering::AcqRel) + 1;
             if n == self.maint.close_at_batch.load(Ordering::Acquire) {
                 self.close();
+                let hook = lock(&self.maint.after_test_close).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
             }
         }
         self.check_open()?;
@@ -1457,6 +1461,99 @@ mod tests {
                 "merge {merge}: the build went on after the close"
             );
         }
+    }
+
+    /// issue #535 (the seal path is `a_close_inside_a_hook_keeps_the_directory_locked_until_the_seal_ends`, tests/seal_options.rs): a `close`
+    /// from inside a merge or a rebuild leaves the directory locked until the build's turn ends. The close arrives at a batch boundary, on the
+    /// thread of the build, which the test then holds there; another handle must find the directory locked, and free once the build has ended.
+    #[cfg(not(any(loom, shuttle)))]
+    fn close_inside_a_build_keeps_the_directory_locked(merge: bool) {
+        use std::sync::mpsc::channel;
+        let mut c = cfg();
+        c.max_segments = 1;
+        c.small_limit = 0;
+        c.merge_rate_per_sec = 0;
+        c.tail_limit = 1000;
+        {
+            let dir = std::env::temp_dir().join(format!(
+                "tiervec-close-in-build-{merge}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let t = Arc::new(
+                TieredIndex::create_with(2, Metric::L2, c.clone(), SumOrder::Scalar).unwrap(),
+            );
+            let row = |id: i64| [id as f32, 1.0];
+            for part in 0..2 {
+                for id in part * 100..part * 100 + 64 {
+                    t.add(id, &row(id)).unwrap();
+                }
+                assert!(t.seal_now().unwrap()); // two segments: a merge is due
+            }
+            assert_eq!(t.segment_count(), 2);
+            t.checkpoint(&dir).unwrap(); // the tier holds the lock of the directory from here
+            let (closed_tx, closed_rx) = channel::<()>();
+            let (go_tx, go_rx) = channel::<()>();
+            let (closed_tx, go_rx) = (Mutex::new(closed_tx), Mutex::new(go_rx));
+            *lock(&t.maint.after_test_close) = Some(Arc::new(move || {
+                closed_tx.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap(); // the build waits here, closed, with its files
+            }));
+            let before = t.maint.batches.load(Ordering::Acquire);
+            t.maint.close_at_batch.store(before + 1, Ordering::Release);
+            let builder = {
+                let t = Arc::clone(&t);
+                std::thread::spawn(move || {
+                    if merge {
+                        t.merge_now().map(|_| ())
+                    } else {
+                        t.rebuild_from((500..564).map(|id| IdVector {
+                            id,
+                            v: row(id).to_vec(),
+                        }))
+                    }
+                })
+            };
+            closed_rx.recv().unwrap();
+            let during = TieredIndex::open_with(&dir, c.clone(), SumOrder::Scalar);
+            assert!(
+                matches!(during, Err(Error::Locked(_))),
+                "merge {merge}: the directory is still locked while the build ends"
+            );
+            drop(during);
+            go_tx.send(()).unwrap();
+            let ended = builder.join().unwrap();
+            assert!(
+                matches!(ended, Err(Error::Closed)),
+                "merge {merge}: {ended:?}"
+            );
+            let after = TieredIndex::open_with(&dir, c.clone(), SumOrder::Scalar)
+                .expect("the directory is free when the build has ended");
+            assert_eq!(after.len(), 128, "merge {merge}: the checkpointed rows");
+            drop(after);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(not(any(loom, shuttle)))]
+    #[cfg_attr(
+        miri,
+        ignore = "files and threads: Miri's isolation refuses the file system; the lock is not a memory-safety test"
+    )]
+    #[test]
+    fn a_close_inside_a_merge_keeps_the_directory_locked_until_the_merge_ends() {
+        close_inside_a_build_keeps_the_directory_locked(true);
+    }
+
+    #[cfg(not(any(loom, shuttle)))]
+    #[cfg_attr(
+        miri,
+        ignore = "files and threads: Miri's isolation refuses the file system; the lock is not a memory-safety test"
+    )]
+    #[test]
+    fn a_close_inside_a_rebuild_keeps_the_directory_locked_until_the_rebuild_ends() {
+        close_inside_a_build_keeps_the_directory_locked(false);
     }
 
     #[test]

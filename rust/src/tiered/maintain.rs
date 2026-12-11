@@ -201,6 +201,9 @@ pub(super) struct Maint {
     pub(super) batches: AtomicU64,
     #[cfg(all(test, not(any(loom, shuttle))))]
     pub(super) close_at_batch: AtomicU64,
+    /// test hook: runs on the thread of the build right after `batch_done` has closed the tier (a test holds the build there)
+    #[cfg(all(test, not(any(loom, shuttle))))]
+    pub(super) after_test_close: SyncMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// wakes the standalone worker, when there is one
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// the counters of the bound sink, in the order of `COUNTER_NAMES`; empty when none is bound
@@ -350,6 +353,8 @@ impl Maint {
             batches: AtomicU64::new(0),
             #[cfg(all(test, not(any(loom, shuttle))))]
             close_at_batch: AtomicU64::new(0),
+            #[cfg(all(test, not(any(loom, shuttle))))]
+            after_test_close: SyncMutex::new(None),
             waker: SyncMutex::new(None),
             sink: Cell::new(Arc::new(Vec::new())),
             fails: Default::default(),

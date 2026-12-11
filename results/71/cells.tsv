@@ -1,0 +1,28 @@
+1-sift-fp32	cell.properties	{"format": "1", "metric": "l2", "dim": "128", "rows": "100000", "hidden": "0", "live": "100000", "queries": "1000", "k": "10", "ef": "100", "codes": "fp32", "layout": "one", "segments": "1", "source": "data /home/tk/humem-drill/kit-data/tv71/sift rows 100000 queries 1000"}
+1-sift-fp32	queries.f32	bd4faea0cbb6d80054ef3b7554cef8298001ee9c15ce798352b86bc1a206d598
+1-sift-fp32	exact.tsv	19973cc1e345649b42b8b5fd00971062f4e38e9f60e61305b873954966313490
+1-sift-fp32	index/LOCK	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+1-sift-fp32	index/manifest-00000000000000000001.tvm	bfe00cf628af8ccb35ecab625860351c146aa00dd6994bc51819eae975dc8e26
+1-sift-fp32	index/seg-000001.tvs	53dbf0fc50ec4c7d66caed3d65e7d29b473170d598eca81a8cab2b61a711916b
+1-sift-fp32	index/tomb-00000000000000000001.tvd	87e7ef5c942b6d7e6379ed7abcd56e39dbcb5677aa25bf32acb252b3f5966f3a
+2-dbpedia-fp32	cell.properties	{"format": "1", "metric": "cosine", "dim": "1536", "rows": "100000", "hidden": "0", "live": "100000", "queries": "1000", "k": "10", "ef": "100", "codes": "fp32", "layout": "one", "segments": "1", "source": "data /home/tk/humem-drill/kit-data/tv71/dbpedia rows 100000 queries 1000"}
+2-dbpedia-fp32	queries.f32	473e2c86050c649075f32bf2a40bbf39906a4f5ba63a3c0e3702b33ebbb53b9b
+2-dbpedia-fp32	exact.tsv	6e3e4dec611d0141bf044c3eec6f4282f8e66084fe497139ab235e6cb2c11c34
+2-dbpedia-fp32	index/LOCK	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+2-dbpedia-fp32	index/manifest-00000000000000000001.tvm	1607f3f6d2528e561dbf0d2c388099400544fb58af4bb1ea4d8ec318e37a9eda
+2-dbpedia-fp32	index/seg-000001.tvs	56af773b49fad8f360e2b20274bdf2ba45ba5d806d44284d78c8bc8f4adc9d67
+2-dbpedia-fp32	index/tomb-00000000000000000001.tvd	87e7ef5c942b6d7e6379ed7abcd56e39dbcb5677aa25bf32acb252b3f5966f3a
+3-dbpedia-sq8	cell.properties	{"format": "1", "metric": "cosine", "dim": "1536", "rows": "100000", "hidden": "0", "live": "100000", "queries": "1000", "k": "10", "ef": "100", "codes": "sq8", "layout": "one", "segments": "1", "source": "data /home/tk/humem-drill/kit-data/tv71/dbpedia rows 100000 queries 1000"}
+3-dbpedia-sq8	queries.f32	473e2c86050c649075f32bf2a40bbf39906a4f5ba63a3c0e3702b33ebbb53b9b
+3-dbpedia-sq8	exact.tsv	6e3e4dec611d0141bf044c3eec6f4282f8e66084fe497139ab235e6cb2c11c34
+3-dbpedia-sq8	index/LOCK	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+3-dbpedia-sq8	index/manifest-00000000000000000001.tvm	aa5bbb90b3cddc5f11299648b049b9af9a914ea0b8e9d1e44d65be42a7ffb3d5
+3-dbpedia-sq8	index/seg-000001.tvs	2bb491500f5f8cb2ad3659ee060ae92c5ff3808534606d8035391330801d7cad
+3-dbpedia-sq8	index/tomb-00000000000000000001.tvd	87e7ef5c942b6d7e6379ed7abcd56e39dbcb5677aa25bf32acb252b3f5966f3a
+4-dbpedia-hidden	cell.properties	{"format": "1", "metric": "cosine", "dim": "1536", "rows": "100000", "hidden": "9991", "live": "90009", "queries": "1000", "k": "10", "ef": "100", "codes": "fp32", "layout": "default", "segments": "1", "source": "data /home/tk/humem-drill/kit-data/tv71/dbpedia rows 100000 queries 1000"}
+4-dbpedia-hidden	queries.f32	473e2c86050c649075f32bf2a40bbf39906a4f5ba63a3c0e3702b33ebbb53b9b
+4-dbpedia-hidden	exact.tsv	8cc9bb84fc050b7538ca81e61804005cfaa9a991c9599b07fcac26924e939ae7
+4-dbpedia-hidden	index/LOCK	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+4-dbpedia-hidden	index/manifest-00000000000000000001.tvm	0fd35fdd329fed027ffd43a6ddeb3761d191237814714e4fe9b4f524277d9fda
+4-dbpedia-hidden	index/seg-000001.tvs	11e194c5892d5dbf6e5b2f13e8d274054bb9e77a0c5d4fea244a6c015252b748
+4-dbpedia-hidden	index/tomb-00000000000000000001.tvd	ea696b199eab3dc074622db9874cc5bbd1f46e7d77fba4f76f3364d23b6d3fdf

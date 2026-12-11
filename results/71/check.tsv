@@ -1,0 +1,84 @@
+1-sift-fp32	N opens the directory and answers	exit 0	pass
+1-sift-fp32	N repeats its answers	0 queries differ	pass
+1-sift-fp32	N rows	100000 of 100000 live	pass
+1-sift-fp32	R opens the directory and answers	exit 0	pass
+1-sift-fp32	R repeats its answers	0 queries differ	pass
+1-sift-fp32	R rows	100000 of 100000 live	pass
+1-sift-fp32	Z opens the directory and answers	exit 0	pass
+1-sift-fp32	Z repeats its answers	0 queries differ	pass
+1-sift-fp32	Z rows	100000 of 100000 live	pass
+1-sift-fp32	J opens the directory and answers	exit 0	pass
+1-sift-fp32	J repeats its answers	0 queries differ	pass
+1-sift-fp32	J rows	100000 of 100000 live	pass
+1-sift-fp32	N kernels	native-vector	pass
+1-sift-fp32	J kernels	jvm-vector	pass
+1-sift-fp32	N recall@10	0.9954	pass
+1-sift-fp32	N recall within 0.001 of R	+0.0000	pass
+1-sift-fp32	R recall@10	0.9954	pass
+1-sift-fp32	Z recall@10	0.9954	pass
+1-sift-fp32	J recall@10	0.9954	pass
+1-sift-fp32	J ids and score bits equal to R	0 of 1000 queries differ	pass
+1-sift-fp32	Z ids and score bits equal to R	0 of 1000 queries differ	pass
+2-dbpedia-fp32	N opens the directory and answers	exit 0	pass
+2-dbpedia-fp32	N repeats its answers	0 queries differ	pass
+2-dbpedia-fp32	N rows	100000 of 100000 live	pass
+2-dbpedia-fp32	R opens the directory and answers	exit 0	pass
+2-dbpedia-fp32	R repeats its answers	0 queries differ	pass
+2-dbpedia-fp32	R rows	100000 of 100000 live	pass
+2-dbpedia-fp32	Z opens the directory and answers	exit 0	pass
+2-dbpedia-fp32	Z repeats its answers	0 queries differ	pass
+2-dbpedia-fp32	Z rows	100000 of 100000 live	pass
+2-dbpedia-fp32	J opens the directory and answers	exit 0	pass
+2-dbpedia-fp32	J repeats its answers	0 queries differ	pass
+2-dbpedia-fp32	J rows	100000 of 100000 live	pass
+2-dbpedia-fp32	N kernels	native-vector	pass
+2-dbpedia-fp32	J kernels	jvm-vector	pass
+2-dbpedia-fp32	N recall@10	0.9818	pass
+2-dbpedia-fp32	N recall within 0.001 of R	+0.0000	pass
+2-dbpedia-fp32	R recall@10	0.9818	pass
+2-dbpedia-fp32	Z recall@10	0.9818	pass
+2-dbpedia-fp32	J recall@10	0.9818	pass
+2-dbpedia-fp32	J ids and score bits equal to R	0 of 1000 queries differ	pass
+2-dbpedia-fp32	Z ids and score bits equal to R	0 of 1000 queries differ	pass
+3-dbpedia-sq8	N opens the directory and answers	exit 0	pass
+3-dbpedia-sq8	N repeats its answers	0 queries differ	pass
+3-dbpedia-sq8	N rows	100000 of 100000 live	pass
+3-dbpedia-sq8	R opens the directory and answers	exit 0	pass
+3-dbpedia-sq8	R repeats its answers	0 queries differ	pass
+3-dbpedia-sq8	R rows	100000 of 100000 live	pass
+3-dbpedia-sq8	Z opens the directory and answers	exit 0	pass
+3-dbpedia-sq8	Z repeats its answers	0 queries differ	pass
+3-dbpedia-sq8	Z rows	100000 of 100000 live	pass
+3-dbpedia-sq8	J opens the directory and answers	exit 0	pass
+3-dbpedia-sq8	J repeats its answers	0 queries differ	pass
+3-dbpedia-sq8	J rows	100000 of 100000 live	pass
+3-dbpedia-sq8	N kernels	native-vector	pass
+3-dbpedia-sq8	J kernels	jvm-vector	pass
+3-dbpedia-sq8	N recall@10	0.9826	pass
+3-dbpedia-sq8	N recall within 0.001 of R	+0.0000	pass
+3-dbpedia-sq8	R recall@10	0.9826	pass
+3-dbpedia-sq8	Z recall@10	0.9826	pass
+3-dbpedia-sq8	J recall@10	0.9826	pass
+3-dbpedia-sq8	J ids and score bits equal to R	0 of 1000 queries differ	pass
+3-dbpedia-sq8	Z ids and score bits equal to R	0 of 1000 queries differ	pass
+4-dbpedia-hidden	N opens the directory and answers	exit 0	pass
+4-dbpedia-hidden	N repeats its answers	0 queries differ	pass
+4-dbpedia-hidden	N rows	90009 of 90009 live	pass
+4-dbpedia-hidden	R opens the directory and answers	exit 0	pass
+4-dbpedia-hidden	R repeats its answers	0 queries differ	pass
+4-dbpedia-hidden	R rows	90009 of 90009 live	pass
+4-dbpedia-hidden	Z opens the directory and answers	exit 0	pass
+4-dbpedia-hidden	Z repeats its answers	0 queries differ	pass
+4-dbpedia-hidden	Z rows	90009 of 90009 live	pass
+4-dbpedia-hidden	J opens the directory and answers	exit 0	pass
+4-dbpedia-hidden	J repeats its answers	0 queries differ	pass
+4-dbpedia-hidden	J rows	90009 of 90009 live	pass
+4-dbpedia-hidden	N kernels	native-vector	pass
+4-dbpedia-hidden	J kernels	jvm-vector	pass
+4-dbpedia-hidden	N recall@10	0.9870	pass
+4-dbpedia-hidden	N recall within 0.001 of R	+0.0000	pass
+4-dbpedia-hidden	R recall@10	0.9870	pass
+4-dbpedia-hidden	Z recall@10	0.9870	pass
+4-dbpedia-hidden	J recall@10	0.9870	pass
+4-dbpedia-hidden	J ids and score bits equal to R	0 of 1000 queries differ	pass
+4-dbpedia-hidden	Z ids and score bits equal to R	0 of 1000 queries differ	pass

@@ -72,15 +72,29 @@ Ratios of `R / N`. For qps1 and qpsN, higher is better, so a ratio above 1 favou
 | `pilot71-native` | 14747904 | `445150cc7545c3c38e6f64e9a48cf293d02fae2aa2570d503c3cbb93b538bbda` |
 | `pilot71-rust` | 7883024 | `557977430e667d369f824b3367ba0d4dfe9192fc80d77c223eab09c4c49faab7` |
 
-Files here: `verdict.tsv`, `check.tsv`, `cells.tsv`, `build.tsv`, `host.json`, `runs.jsonl`, and `config.env` of the attempt `attempt-20261209T175414Z-WWvs` (Tower claim `timed`, done 2026-12-09 18:36Z, 0.71 h). The 176 per-query latency files of the run (1.4 MB) stay on the mini under `~/humem-drill/repros/tiervec-rust-pilot-20261209-mini/timed/attempt-20261209T175414Z-WWvs/run/runs/`; every figure comes from `runs.jsonl` and the tsv files.
+Files here: `verdict.tsv`, `check.tsv`, `cells.tsv`, `build.tsv`, `host.json`, `runs.jsonl`, `config.env`, `lane-evidence.json`, `lane-usage.json`, `co-runner-history.tsv`, and the 176 per-query latency files under `runs/<cell>/<NN>-<arm>.lat` (1.4 MB) of the attempt `attempt-20261209T175414Z-WWvs` (Tower claim `timed`, done 2026-12-09 18:36Z, 0.71 h). `lane-samples.jsonl` (68 KB, one sample about every 7 s) stays on the mini.
 
 </details>
 
+**Other jobs on the host (PLAN.md rule 1)**
+
+The Worker wrote `lane-evidence.json` and `lane-usage.json` for the claim (files here). The jobs that overlapped the run, as recorded:
+
+| Job | Lane | Overlap with the run |
+|---|---|---|
+| `vec-lane-par-small-20261208@calibrate` | solo | 2556.67 s of 2556.7 s wall |
+
+The Tower history (`co-runner-history.tsv`) has that job running from 2026-12-09T03:23:49Z to 2026-12-10T08:46:33Z, so it was running at the start (2026-12-09T18:06:32Z) and at the end of this run. The overlap is the whole run, so the recorded evidence does not split it into a start list and an end list; it is the same single job at both. Only this one job is recorded as overlapping; we did not recover any other from the Tower history beyond the Worker's own list.
+
+Lane evidence of the claim: lane `bulk` (beside the other lanes), cores 12-17, governor `powersave`, throttle 0 ms, `foreign_cpu_max` 0.903, `no_turbo` 1, package 74.0 C at the start and 72.0 C at the end, cores busy 2.815 on average. The job on the solo lane was a calibration block of another study, so the run shared the host with it for its whole length, as PLAN.md rule 1 allows; it refused nothing.
+
 **What this does not cover**
 
-- The host is not the one the plan names. Rule 1 puts the run on the laptop `bulk` lane (cores 12-15, turbo off) and says the mini is not used; the kit was ported to the mini `bulk` lane (cores 12-17) and ran there. These are figures of that one host and its cores, and we have not repeated them on another. Whether other lanes ran beside the job is not in the run files, so we do not report co-runners; the `Z / R` check is the noise check.
+- The host is not the one the plan names. Rule 1 puts the run on the laptop `bulk` lane (cores 12-15, turbo off) and says the mini is not used; the kit was ported to the mini `bulk` lane (cores 12-17) and ran there. These are figures of that one host and its cores, and we have not repeated them on another. Co-runners are in the section below; the `Z / R` check is the noise check.
 - Read path only: sealed segments, one thread for the gating figures, k = 10, ef = 100, 100,000 rows. Seal, merge, compaction, writes, the tail, concurrency, and arm64 were not timed.
 - `R` keeps the fixed summation order of the JVM and `N` does not, so a lat50 difference contains that choice (the plan's caveat, #169). `rss` is that of a reader process holding sealed segments only.
 - A ratio is the median over 10 rounds of one build of each arm, so it does not separate the arms from the build.
 
 Inferred, not measured: since `Z / R` sits within 1 percent here in every cell, we read the gap between `R` and `N` as larger than the noise of this run. we did not test why `R` is faster.
+
+**Recomputed from the latency files.** `gen.py` reads the 176 `.lat` files, takes lat50 (median), lat95 and lat99 (nearest rank) of each clean run after round 0, forms the per-round ratios, and draws the bootstrap of `pilot71.py` (10,000 resamples, seed 71). All 36 lat50, lat95, and lat99 rows of `verdict.tsv` (R/N, Z/R, J/N; median, lower, and upper end) match to four decimals, and `gen.py` stops if one does not. This includes the lat50 A/A control.

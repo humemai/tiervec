@@ -87,16 +87,53 @@ P("|---|---|---|")
 for n in ('pilot71.jar','pilot71-native','pilot71-rust'):
     P(f"| `{n}` | {b['bytes '+n]} | `{b['sha256 '+n]}` |")
 P("")
-P("Files here: `verdict.tsv`, `check.tsv`, `cells.tsv`, `build.tsv`, `host.json`, `runs.jsonl`, and `config.env` of the attempt `attempt-20261209T175414Z-WWvs` (Tower claim `timed`, done 2026-12-09 18:36Z, 0.71 h). The 176 per-query latency files of the run (1.4 MB) stay on the mini under `~/humem-drill/repros/tiervec-rust-pilot-20261209-mini/timed/attempt-20261209T175414Z-WWvs/run/runs/`; every figure comes from `runs.jsonl` and the tsv files.")
+P("Files here: `verdict.tsv`, `check.tsv`, `cells.tsv`, `build.tsv`, `host.json`, `runs.jsonl`, `config.env`, `lane-evidence.json`, `lane-usage.json`, `co-runner-history.tsv`, and the 176 per-query latency files under `runs/<cell>/<NN>-<arm>.lat` (1.4 MB) of the attempt `attempt-20261209T175414Z-WWvs` (Tower claim `timed`, done 2026-12-09 18:36Z, 0.71 h). `lane-samples.jsonl` (68 KB, one sample about every 7 s) stays on the mini.")
 P("")
 P("</details>")
 P("")
+le=json.load(open(R+'lane-evidence.json')); lu=json.load(open(R+'lane-usage.json'))
+ch=[dict(zip(("job","host","lane","from","to","at","run_h"),l.split("\t"))) for l in open(R+'co-runner-history.tsv').read().splitlines()[1:]]
+P("**Other jobs on the host (PLAN.md rule 1)**")
+P("")
+P("The Worker wrote `lane-evidence.json` and `lane-usage.json` for the claim (files here). The jobs that overlapped the run, as recorded:")
+P("")
+P("| Job | Lane | Overlap with the run |")
+P("|---|---|---|")
+for j in le['host_co_runners']:
+    P(f"| `{j['job']}` | {j['host_lane']} | {j['overlap_s']} s of {lu['wall_s']} s wall |")
+if ch:
+    st=next(x for x in ch if x['to']=='running'); en=next(x for x in ch if x['to']=='done')
+    P("")
+    P(f"The Tower history (`co-runner-history.tsv`) has that job running from {st['at']} to {en['at']}, so it was running at the start ({host['started_utc']}) and at the end of this run. The overlap is the whole run, so the recorded evidence does not split it into a start list and an end list; it is the same single job at both. Only this one job is recorded as overlapping; I did not recover any other from the Tower history beyond the Worker's own list.".replace("I did not","we did not"))
+P("")
+P(f"Lane evidence of the claim: lane `{le['host_lane']}` ({le['host_lane_mode']} the other lanes), cores {le['cpus_allowed']}, governor `{le['governor']}`, throttle {le['throttle_ms']} ms, `foreign_cpu_max` {le['foreign_cpu_max']}, `no_turbo` {le['no_turbo']}, package {le['pkg_c_start']} C at the start and {le['pkg_c_end']} C at the end, cores busy {lu['cores_busy']} on average. The job on the solo lane was a calibration block of another study, so the run shared the host with it for its whole length, as PLAN.md rule 1 allows; it refused nothing.")
+P("")
 P("**What this does not cover**")
 P("")
-P("- The host is not the one the plan names. Rule 1 puts the run on the laptop `bulk` lane (cores 12-15, turbo off) and says the mini is not used; the kit was ported to the mini `bulk` lane (cores 12-17) and ran there. These are figures of that one host and its cores, and we have not repeated them on another. Whether other lanes ran beside the job is not in the run files, so we do not report co-runners; the `Z / R` check is the noise check.")
+P("- The host is not the one the plan names. Rule 1 puts the run on the laptop `bulk` lane (cores 12-15, turbo off) and says the mini is not used; the kit was ported to the mini `bulk` lane (cores 12-17) and ran there. These are figures of that one host and its cores, and we have not repeated them on another. Co-runners are in the section below; the `Z / R` check is the noise check.")
 P("- Read path only: sealed segments, one thread for the gating figures, k = 10, ef = 100, 100,000 rows. Seal, merge, compaction, writes, the tail, concurrency, and arm64 were not timed.")
 P("- `R` keeps the fixed summation order of the JVM and `N` does not, so a lat50 difference contains that choice (the plan's caveat, #169). `rss` is that of a reader process holding sealed segments only.")
 P("- A ratio is the median over 10 rounds of one build of each arm, so it does not separate the arms from the build.")
 P("")
 P("Inferred, not measured: since `Z / R` sits within 1 percent here in every cell, we read the gap between `R` and `N` as larger than the noise of this run. we did not test why `R` is faster.")
+import math, random, statistics
+def pct(v,p): return v[max(0,math.ceil(p*len(v))-1)]
+def lf(r):
+    v=sorted(int(x) for x in open(R+r['lat_file']).read().split())
+    return {"lat50":statistics.median(v),"lat95":pct(v,0.95),"lat99":pct(v,0.99)}
+by={(r['cell'],r['round'],r['arm']):lf(r) for r in runs if r['round']>0 and r['clean']}
+def interval(rs):
+    rng=random.Random(71); n=len(rs)
+    m=sorted(statistics.median(rng.choices(rs,k=n)) for _ in range(10000))
+    return statistics.median(rs), m[int(0.025*10000)], m[int(0.975*10000)-1]
+nchk=0
+for r in V:
+    if r['figure'] not in ('lat50','lat95','lat99'): continue
+    a,bb=r['pair'].split('/')
+    rs=[by[(r['cell'],k,a)][r['figure']]/by[(r['cell'],k,bb)][r['figure']] for k in range(1,11)]
+    got=["%.4f"%x for x in interval(rs)]
+    assert got==[r['median'],r['lo95'],r['hi95']], (r, got)
+    nchk+=1
+P("")
+P(f"**Recomputed from the latency files.** `gen.py` reads the 176 `.lat` files, takes lat50 (median), lat95 and lat99 (nearest rank) of each clean run after round 0, forms the per-round ratios, and draws the bootstrap of `pilot71.py` (10,000 resamples, seed 71). All {nchk} lat50, lat95, and lat99 rows of `verdict.tsv` (R/N, Z/R, J/N; median, lower, and upper end) match to four decimals, and `gen.py` stops if one does not. This includes the lat50 A/A control.")
 print("\n".join(o))

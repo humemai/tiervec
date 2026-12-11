@@ -29,7 +29,9 @@ use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
-use crate::sync::{Arc, AtomicBool, AtomicU64, Cell, Mutex, MutexGuard, Ordering, lock, try_lock};
+use crate::sync::{
+    Arc, AtomicBool, AtomicU32, AtomicU64, Cell, Mutex, MutexGuard, Ordering, lock, try_lock,
+};
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, SearchStats, View, stored_form};
 use crate::writer::{built_image, segment_of};
@@ -295,7 +297,14 @@ pub struct TieredIndex {
     maint: Maint,
     /// why `open` with a record source built the tier from the records instead of reading files (see `rebuild.rs`)
     fallback: Option<Error>,
+    /// the most rows per second that the graph build of a seal or a rebuild inserts, 0 for no cap (`sealRate` of Java)
+    seal_rate: AtomicU32,
+    /// the hooks of a seal (`setSealHooks`), see [`TieredIndex::set_seal_hooks`]
+    seal_hooks: Mutex<(Option<SealHook>, Option<SealHook>)>,
 }
+
+/// a function that a test of a host runs at a step of a seal
+pub type SealHook = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 impl TieredIndex {
     /// An empty tier with the summation order of a default JVM on this CPU.
@@ -595,6 +604,8 @@ impl TieredIndex {
             frozen_held: AtomicBool::new(false),
             maint: Maint::new(),
             fallback: None,
+            seal_rate: AtomicU32::new(0),
+            seal_hooks: Mutex::new((None, None)),
         };
         index.limit_held.store(
             Self::limit_held_by(&lock(&index.write), dim),
@@ -1000,6 +1011,33 @@ impl TieredIndex {
         self.view()?.search(query, params, scratch)
     }
 
+    /// The most rows per second that the graph build of a seal or of a rebuild inserts; 0, the default, is no cap (`sealRatePerSec`). A merge
+    /// has its own cap, `merge_rate_per_sec`.
+    pub fn seal_rate_per_sec(&self) -> u32 {
+        self.seal_rate.load(Ordering::Acquire)
+    }
+
+    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Java paces a build thread at
+    /// every 128th insert and divides the rate between its threads; this build has one thread and paces at every 32nd insert, as it does a merge.
+    pub fn set_seal_rate_per_sec(&self, per_sec: i32) {
+        self.seal_rate
+            .store(per_sec.max(0) as u32, Ordering::Release);
+    }
+
+    /// `setSealHooks`: two functions that run on the thread of a seal, `before_publish` after the segments are built and before the swap, and
+    /// `after_publish` right after it; `None` takes a hook away. They exist for tests of a host.
+    pub fn set_seal_hooks(
+        &self,
+        before_publish: Option<SealHook>,
+        after_publish: Option<SealHook>,
+    ) {
+        *lock(&self.seal_hooks) = (before_publish, after_publish);
+    }
+
+    fn seal_hook_pair(&self) -> (Option<SealHook>, Option<SealHook>) {
+        lock(&self.seal_hooks).clone()
+    }
+
     /// Seals the active tail now, on the calling thread, even below `small_limit` (`sealNow`): the live rows of the tail become a graph and a
     /// segment, and one swap publishes it. True when a tail was sealed; false when there was nothing to seal.
     ///
@@ -1029,8 +1067,15 @@ impl TieredIndex {
             Frozen::Cut => return Ok(Sealed::Cut),
         };
         let busy = self.busy(1);
-        let parts = self.build_segments(&refs(&rows), &cfg, how, 0)?; // off the lock
+        let parts = self.build_segments(&refs(&rows), &cfg, how, self.seal_rate_per_sec())?; // off the lock
+        let (before, after) = self.seal_hook_pair();
+        if let Some(hook) = before {
+            hook(); // the segments are built and not yet published
+        }
         self.publish_sealed(parts)?;
+        if let Some(hook) = after {
+            hook(); // right after the swap, on no write lock
+        }
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         self.count_seal(rows.len() as u64, started.elapsed());

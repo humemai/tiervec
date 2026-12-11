@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::Error;
+use crate::segment::Metric;
 
 /// The code kind of a flat tail (`Quant`). A tail takes `None` or `Sq8`; `Binary` exists for the flat index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,14 +139,38 @@ impl Config {
 
     /// The rules of the compact constructor of the Java record: a setting out of range is refused.
     pub fn validate(&self) -> Result<(), Error> {
+        // `GraphIndex.Params` refuses an outside slot out of range when it is made, before the `Config` that holds it
+        let draws = self.graph.outside_draws;
+        if draws > GraphParams::MAX_OUTSIDE_DRAWS {
+            return Err(Error::Argument(format!(
+                "outsideDraws is {draws}, it must be from 0 to {}",
+                GraphParams::MAX_OUTSIDE_DRAWS
+            )));
+        }
+        // every count is an `int` in Java: a value above `i32::MAX` has no Java form
+        let int = i32::MAX as u32;
         let ok = self.tail_limit >= 1
             && self.max_segments >= 1
             && self.merge_fan >= 2
             && self.hard_tail_factor >= 2
             && self.build_threads >= 1
+            && [
+                self.tail_limit,
+                self.small_limit,
+                self.max_segments,
+                self.merge_fan,
+                self.hard_tail_factor,
+                self.build_threads,
+                self.max_segment_rows,
+                self.compact_ef_search,
+                self.graph.m,
+                self.graph.ef_construction,
+                self.graph.ef_search,
+            ]
+            .iter()
+            .all(|&n| n <= int)
             && self.merge_trigger_ratio >= 0.0
-            && self.merge_trigger_ratio.is_finite()
-            && self.graph.outside_draws <= GraphParams::MAX_OUTSIDE_DRAWS;
+            && self.merge_trigger_ratio.is_finite();
         if !ok {
             return Err(Error::Argument("bad config".into()));
         }
@@ -156,18 +181,16 @@ impl Config {
     }
 
     /// The text form (`Config.toMap`): the Java keys and values. `from_map` of the result equals this configuration.
-    pub fn to_map(&self) -> BTreeMap<String, String> {
+    pub fn to_map(&self) -> Vec<(&'static str, String)> {
         let g = &self.graph;
-        let mut m = BTreeMap::new();
-        let mut put = |k: &str, v: String| {
-            m.insert(k.to_string(), v);
-        };
+        let mut m = Vec::with_capacity(23);
+        let mut put = |k: &'static str, v: String| m.push((k, v));
         put("tailLimit", self.tail_limit.to_string());
         put("tailAgeMs", self.tail_age_ms.to_string());
         put("smallLimit", self.small_limit.to_string());
         put("maxSegments", self.max_segments.to_string());
         put("mergeFan", self.merge_fan.to_string());
-        put("deadFraction", format!("{:?}", self.dead_fraction));
+        put("deadFraction", java_double(self.dead_fraction));
         put("mergeRatePerSec", self.merge_rate_per_sec.to_string());
         put("hardTailFactor", self.hard_tail_factor.to_string());
         put(
@@ -182,16 +205,13 @@ impl Config {
         put("graph.M", g.m.to_string());
         put("graph.efConstruction", g.ef_construction.to_string());
         put(EF_SEARCH, g.ef_search.to_string());
-        put("graph.alpha", format!("{:?}", g.alpha));
+        put("graph.alpha", java_float(g.alpha));
         put("graph.sq8", g.sq8.to_string());
         put("graph.seed", g.seed.to_string());
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("buildThreads", self.build_threads.to_string());
         put(SPLIT_BEAM, self.split_beam.to_string());
-        put(
-            "mergeTriggerRatio",
-            format!("{:?}", self.merge_trigger_ratio),
-        );
+        put("mergeTriggerRatio", java_double(self.merge_trigger_ratio));
         put(
             "mergeMode",
             match self.merge_mode {
@@ -212,6 +232,31 @@ impl Config {
         put("maxSegmentRows", self.max_segment_rows.to_string());
         put(COMPACT_EF, self.compact_ef_search.to_string());
         m
+    }
+
+    /// The fingerprint of an index with this configuration (`Config.fingerprint`): what decides the data of the graphs and their files. The
+    /// search-time knobs, the settings of the tail, the maintenance policy, `vectorStorage` and `graph.seed` are not in it; `graph.outsideDraws`
+    /// is, only when it is not 0.
+    pub fn fingerprint(&self, dim: usize, metric: Metric) -> Result<Fingerprint, Error> {
+        if dim < 1 {
+            return Err(Error::Argument("dim".into()));
+        }
+        let g = &self.graph;
+        let text = format!(
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{};layer0=csr",
+            metric_name(metric),
+            g.m,
+            g.ef_construction,
+            java_float(g.alpha),
+            g.sq8,
+            if g.outside_draws == 0 {
+                String::new()
+            } else {
+                format!(";graph.outsideDraws={}", g.outside_draws)
+            },
+        );
+        let sha256 = crate::sha256::hex(text.as_bytes());
+        Ok(Fingerprint { text, sha256 })
     }
 
     /// The configuration that the map describes: the defaults, with the keys of the map on top (`Config.fromMap`). A value that cannot be
@@ -254,14 +299,14 @@ impl Config {
         &self,
         changes: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Config, Error> {
-        let now = self.to_map();
+        let now: BTreeMap<&str, String> = self.to_map().into_iter().collect();
         let sorted: BTreeMap<String, String> = changes
             .into_iter()
             .map(|(k, v)| (k.as_ref().to_string(), v.as_ref().to_string()))
             .collect();
         let mut next = self.clone();
         for (k, v) in &sorted {
-            let Some(current) = now.get(k) else {
+            let Some(current) = now.get(k.as_str()) else {
                 return Err(Error::Argument(format!("unknown configuration key '{k}'")));
             };
             if current != v {
@@ -276,7 +321,11 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
     map: impl IntoIterator<Item = (K, V)>,
     mut ignored: Option<&mut dyn FnMut(&str)>,
 ) -> Result<Config, Error> {
-    let mut m = Config::defaults().to_map();
+    let mut m: BTreeMap<String, String> = Config::defaults()
+        .to_map()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
     // sorted: the first refusal and the warnings do not depend on the order of the map
     let given: BTreeMap<String, String> = map
         .into_iter()
@@ -366,8 +415,8 @@ fn whole(m: &BTreeMap<String, String>, key: &str, min: i64, max: i64) -> Result<
 
 /// any number but NaN
 fn number(m: &BTreeMap<String, String>, key: &str) -> Result<f64, Error> {
-    match m[key].parse::<f64>() {
-        Ok(v) if !v.is_nan() => Ok(v),
+    match java_text(&m[key]).and_then(|t| t.parse::<f64>().ok()) {
+        Some(v) if !v.is_nan() => Ok(v),
         _ => Err(bad(m, key, "a number")),
     }
 }
@@ -383,8 +432,8 @@ fn ratio(m: &BTreeMap<String, String>, key: &str) -> Result<f64, Error> {
 }
 
 fn alpha(m: &BTreeMap<String, String>) -> Result<f32, Error> {
-    match m["graph.alpha"].parse::<f32>() {
-        Ok(v) if v > 0.0 && v.is_finite() => Ok(v),
+    match java_text(&m["graph.alpha"]).and_then(|t| t.parse::<f32>().ok()) {
+        Some(v) if v > 0.0 && v.is_finite() => Ok(v),
         _ => Err(bad(m, "graph.alpha", "a finite number above 0")),
     }
 }
@@ -395,6 +444,146 @@ fn flag(m: &BTreeMap<String, String>, key: &str) -> Result<bool, Error> {
         "false" => Ok(false),
         _ => Err(bad(m, key, "true or false")),
     }
+}
+
+/// the width of an id in a segment file (`SegmentFormat.ID_WIDTH`), a part of the fingerprint text
+const ID_WIDTH: u32 = 8;
+
+/// The fingerprint of an index definition (`TieredIndex.Fingerprint`), see [`Config::fingerprint`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fingerprint {
+    /// the canonical text, `key=value` parts joined by `;`
+    pub text: String,
+    /// the SHA-256 of the text in UTF-8, 64 hex digits
+    pub sha256: String,
+}
+
+/// `Metric.name()` of the Java build
+fn metric_name(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Cosine => "COSINE",
+        Metric::Dot => "DOT",
+        Metric::L2 => "L2",
+    }
+}
+
+/// `Double.toString`: the shortest digits that read back to the same number (when one digit is enough, the closest of two digits, which only
+/// differs for numbers next to the smallest: `4.9E-324`), in decimal for 10^-3 up to 10^7 and as `d.dddE<exp>` outside (`1.0E-4`, `1.0E10`),
+/// always with a digit after the point.
+fn java_double(v: f64) -> String {
+    let shortest = format!("{:e}", v.abs());
+    let two = format!("{:.1e}", v.abs());
+    let text = {
+        let back = two_ok(&two, v.abs());
+        two_digits(shortest, two, back)
+    };
+    java_number(
+        v.is_nan(),
+        v.is_infinite(),
+        v.is_sign_negative(),
+        v == 0.0,
+        &text,
+    )
+}
+
+/// the two-digit form, when the shortest has one digit and the two-digit one reads back to the same number
+fn two_digits(shortest: String, two: String, reads_back: bool) -> String {
+    let one_digit = shortest
+        .split_once('e')
+        .is_some_and(|(m, _)| !m.contains('.'));
+    if one_digit && reads_back {
+        two
+    } else {
+        shortest
+    }
+}
+
+/// whether the text reads back to `v`
+fn two_ok<T: std::str::FromStr + PartialEq>(text: &str, v: T) -> bool {
+    text.parse::<T>().is_ok_and(|r| r == v)
+}
+
+/// `Float.toString`, as `java_double` is `Double.toString`
+fn java_float(v: f32) -> String {
+    let shortest = format!("{:e}", v.abs());
+    let two = format!("{:.1e}", v.abs());
+    let text = {
+        let back = two_ok(&two, v.abs());
+        two_digits(shortest, two, back)
+    };
+    java_number(
+        v.is_nan(),
+        v.is_infinite(),
+        v.is_sign_negative(),
+        v == 0.0,
+        &text,
+    )
+}
+
+/// `shortest` is the `{:e}` form of the absolute value, such as `1.2345e-4`
+fn java_number(nan: bool, inf: bool, neg: bool, zero: bool, shortest: &str) -> String {
+    if nan {
+        return "NaN".into();
+    }
+    let sign = if neg { "-" } else { "" };
+    if inf {
+        return format!("{sign}Infinity");
+    }
+    if zero {
+        return format!("{sign}0.0");
+    }
+    let (mantissa, exp) = shortest.split_once('e').expect("a {:e} form");
+    let exp: i32 = exp.parse().expect("an exponent");
+    let all: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = match all.trim_end_matches('0') {
+        "" => "0",
+        d => d,
+    }
+    .to_string();
+    if (-3..7).contains(&exp) {
+        let point = exp + 1; // digits before the point
+        let body = if point <= 0 {
+            format!("0.{}{digits}", "0".repeat((-point) as usize))
+        } else if digits.len() as i32 <= point {
+            format!(
+                "{digits}{}.0",
+                "0".repeat((point - digits.len() as i32) as usize)
+            )
+        } else {
+            format!(
+                "{}.{}",
+                &digits[..point as usize],
+                &digits[point as usize..]
+            )
+        };
+        format!("{sign}{body}")
+    } else {
+        let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
+        format!("{sign}{}.{rest}E{exp}", &digits[..1])
+    }
+}
+
+/// The text of a number as `Double.parseDouble` and `Float.parseFloat` read it, in a form that Rust reads: spaces and control characters
+/// are trimmed at both ends, a trailing `f`, `F`, `d` or `D` is dropped, `NaN` and `Infinity` are the names of Java (not `inf`), and nothing
+/// that is not a decimal number is taken. A hexadecimal floating-point number is not read.
+fn java_text(s: &str) -> Option<String> {
+    let t = s.trim_matches(|c: char| c <= ' ');
+    let (sign, body) = match t.as_bytes().first()? {
+        b'+' => ("", &t[1..]),
+        b'-' => ("-", &t[1..]),
+        _ => ("", t),
+    };
+    match body {
+        "NaN" => return Some("NaN".into()),
+        "Infinity" => return Some(format!("{sign}inf")),
+        _ => {}
+    }
+    let body = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
+    let numeric = body
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
+        && body.bytes().any(|b| b.is_ascii_digit());
+    numeric.then(|| format!("{sign}{body}"))
 }
 
 #[cfg(test)]
@@ -426,7 +615,13 @@ mod tests {
     #[test]
     fn the_text_form_round_trips_and_has_the_java_keys() {
         let c = Config::defaults();
-        let m = c.to_map();
+        let ordered = c.to_map();
+        assert_eq!(
+            ordered.iter().map(|(k, _)| *k).take(4).collect::<Vec<_>>(),
+            ["tailLimit", "tailAgeMs", "smallLimit", "maxSegments"],
+            "the order of Java, not a sorted one"
+        );
+        let m: BTreeMap<&str, String> = ordered.into_iter().collect();
         assert_eq!(m.len(), 23, "the 17 components, the graph as 7 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
@@ -501,5 +696,96 @@ mod tests {
         assert!(both.is_err(), "one refusal refuses all");
         assert!(c.with_changes([("nope", "1")]).is_err());
         assert!(c.with_changes([("graph.efSearch", "-1")]).is_err());
+    }
+
+    #[test]
+    fn numbers_are_written_as_java_writes_them() {
+        for (v, text) in [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (0.3, "0.3"),
+            (0.001, "0.001"),
+            (0.0001, "1.0E-4"),
+            (1234567.0, "1234567.0"),
+            (1.0e7, "1.0E7"),
+            (12345678.5, "1.23456785E7"),
+            (1.0e21, "1.0E21"),
+            (123.456, "123.456"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (f64::NAN, "NaN"),
+        ] {
+            assert_eq!(java_double(v), text);
+        }
+        assert_eq!(java_float(0.1), "0.1");
+        assert_eq!(java_float(1.5e-5), "1.5E-5");
+        assert_eq!(java_float(16777216.0), "1.6777216E7");
+        assert_eq!(
+            java_float(1e-45),
+            "1.4E-45",
+            "the closest of two digits, as Java"
+        );
+        assert_eq!(java_double(5e-324), "4.9E-324");
+        assert_eq!(java_double(0.3), "0.3");
+    }
+
+    #[test]
+    fn numbers_are_read_as_java_reads_them() {
+        fn reads(s: &str) -> bool {
+            java_text(s).and_then(|t| t.parse::<f64>().ok()).is_some()
+        }
+        for ok in [
+            " 0.5 ", "1d", "1F", "+7", "-1e-4", "Infinity", ".5", "5.", "1E3",
+        ] {
+            assert!(reads(ok), "{ok:?}");
+        }
+        for no in [
+            "inf", "infinity", "nan", "", "e5", "1_0", "0x10", "1 0", "-",
+        ] {
+            assert!(!reads(no), "{no:?}");
+        }
+        let e = Config::from_map([("deadFraction", "inf")]).unwrap_err();
+        assert!(e.to_string().contains("'deadFraction' is 'inf'"), "{e}");
+    }
+
+    #[test]
+    fn the_fingerprint_is_the_text_and_its_sha256() {
+        let fp = Config::defaults().fingerprint(8, Metric::L2).unwrap();
+        assert_eq!(
+            fp.text,
+            "tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr"
+        );
+        assert_eq!(fp.sha256, crate::sha256::hex(fp.text.as_bytes()));
+        let mut c = Config::defaults();
+        c.graph.outside_draws = 3;
+        c.graph.seed = 7;
+        c.tail_limit = 5;
+        let with = c.fingerprint(8, Metric::L2).unwrap();
+        assert!(
+            with.text
+                .ends_with("graph.sq8=false;graph.outsideDraws=3;layer0=csr")
+        );
+        c.graph.outside_draws = 0;
+        assert_eq!(
+            c.fingerprint(8, Metric::L2).unwrap(),
+            fp,
+            "seed and tail are not in it"
+        );
+        assert!(c.fingerprint(0, Metric::L2).is_err());
+    }
+
+    #[test]
+    fn a_count_above_an_int_and_an_outside_slot_out_of_range_are_refused() {
+        let mut c = Config::defaults();
+        c.tail_limit = i32::MAX as u32 + 1;
+        assert!(c.validate().is_err());
+        let mut c = Config::defaults();
+        c.graph.outside_draws = 65;
+        let e = c.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("outsideDraws is 65, it must be from 0 to 64"),
+            "{e}"
+        );
     }
 }

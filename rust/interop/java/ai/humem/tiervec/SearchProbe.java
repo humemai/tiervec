@@ -8,7 +8,9 @@ import java.util.function.LongPredicate;
  * result of a search without a context ({@code result}: ids and score bits, {@code exact}, tail rows scanned, segments), the number of polls of
  * a search that never stops ({@code polls}), and the outcome of a search whose context stops at the Nth poll for every N up to that number
  * ({@code stop}: the status and the partial hits that a context that wants them gets). Equal numbers of polls and equal partial hits mean that
- * both builds ask the context at the same places. The arguments are the dimension, the metric, and {@code sq8} or {@code plain}.
+ * both builds ask the context at the same places. The arguments are the dimension, the metric, {@code sq8} or {@code plain}, and optionally
+ * {@code tailsq8}: the tail then holds SQ8 codes ({@code tailQuant} SQ8), a scan of the codes with an fp32 rescore of 5 x k candidates, and a
+ * second tier of 40 rows is searched with k 5 (codes) and k 10 (fp32 scan, as 5 x k reaches the rows) and its results are written ({@code small}).
  */
 public final class SearchProbe {
     static long mix(long z) {
@@ -76,9 +78,11 @@ public final class SearchProbe {
         int dim = Integer.parseInt(a[0]);
         Metric metric = Metric.valueOf(a[1]);
         boolean sq8 = a[2].equals("sq8");
+        boolean tailSq8 = a.length > 3 && a[3].equals("tailsq8");
         TieredIndex.Config cfg = TieredIndex.Config.defaults().withBuildThreads(1).withTail(100_000, 0).withMaxSegments(10)
                 .withMergeTriggerRatio(0) // no size-ratio merge: the worker must not change the segments between two searches
                 .withGraph(GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(sq8));
+        if (tailSq8) cfg = cfg.withTailQuant(Quant.SQ8);
         StringBuilder sb = new StringBuilder();
         try (TieredIndex t = new TieredIndex(dim, metric, cfg)) {
             for (long id = 0; id < 4000; id++) t.add(id, vec(1, id, dim));
@@ -117,6 +121,20 @@ public final class SearchProbe {
                             }
                             sb.append("stop\t").append(key).append('\t').append(n).append('\t').append(out).append('\n');
                         }
+                    }
+                }
+            }
+        }
+        if (tailSq8) {
+            try (TieredIndex t = new TieredIndex(dim, metric, cfg)) {
+                for (long id = 0; id < 40; id++) t.add(id, vec(3, id, dim));
+                t.delete(3);
+                t.add(8, vec(4, 8, dim));
+                for (int qi = 0; qi < 3; qi++) {
+                    for (int k : new int[] {5, 10}) {
+                        TieredIndex.SearchResult r = t.search(vec(9, 200 + qi, dim), k, null, TieredIndex.Freshness.FRESH);
+                        sb.append("small\t").append(qi).append('\t').append(k).append('\t').append(r.exact()).append('\t').append(r.tailScanned()).append('\t')
+                                .append(hits(r.hits())).append('\n');
                     }
                 }
             }

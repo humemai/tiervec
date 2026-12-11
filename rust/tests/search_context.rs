@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tiervec::{
-    Config, Error, Freshness, IdFilter, Metric, Scratch, SearchContext, SearchParams, SumOrder,
-    TieredIndex,
+    Config, Error, Freshness, IdFilter, Metric, Quant, Scratch, SearchContext, SearchParams,
+    SumOrder, TieredIndex,
 };
 
 fn vector(seed: i64, id: i64, dim: usize) -> Vec<f32> {
@@ -91,8 +91,11 @@ fn hits(h: &[tiervec::Hit]) -> String {
 }
 
 /// the tier of `SearchProbe.java`: two segments and a tail, a delete and a replace
-fn tier(dim: usize, metric: Metric, sq8: bool) -> TieredIndex {
+fn tier(dim: usize, metric: Metric, sq8: bool, tail_sq8: bool) -> TieredIndex {
     let mut cfg = Config::defaults();
+    if tail_sq8 {
+        cfg.tail_quant = Quant::Sq8;
+    }
     cfg.build_threads = 1;
     cfg.tail_limit = 100_000;
     cfg.small_limit = 0;
@@ -121,7 +124,7 @@ fn tier(dim: usize, metric: Metric, sq8: bool) -> TieredIndex {
 
 #[test]
 fn a_context_that_says_stop_ends_the_search_and_a_partial_result_has_the_sources_that_were_read() {
-    let t = tier(13, Metric::L2, false);
+    let t = tier(13, Metric::L2, false, false);
     let q = vector(9, 100, 13);
     let mut s = Scratch::new();
     let whole = t.search_result(&q, &t.default_params(10), &mut s).unwrap();
@@ -169,7 +172,7 @@ fn a_context_that_says_stop_ends_the_search_and_a_partial_result_has_the_sources
 
 #[test]
 fn sealed_only_leaves_the_tails_out_and_the_result_says_how_exact_it_is() {
-    let t = tier(13, Metric::L2, false);
+    let t = tier(13, Metric::L2, false, false);
     let q = vector(9, 101, 13);
     let mut s = Scratch::new();
     let fresh = t.search_result(&q, &t.default_params(10), &mut s).unwrap();
@@ -203,8 +206,8 @@ fn sealed_only_leaves_the_tails_out_and_the_result_says_how_exact_it_is() {
     assert!(none.exact && none.hits.is_empty());
 }
 
-fn probe(dim: usize, metric: Metric, sq8: bool) -> String {
-    let t = tier(dim, metric, sq8);
+fn probe(dim: usize, metric: Metric, sq8: bool, tail_sq8: bool) -> String {
+    let t = tier(dim, metric, sq8, tail_sq8);
     let mut s = Scratch::new();
     let few = Sized(
         (0..4000)
@@ -265,6 +268,46 @@ fn probe(dim: usize, metric: Metric, sq8: bool) -> String {
             }
         }
     }
+    if tail_sq8 {
+        out.push_str(&small_tail(dim, metric));
+    }
+    out
+}
+
+/// the second tier of `SearchProbe.java` with a tail that holds SQ8 codes: 40 rows, a delete and a replace, searched with k 5 (a scan of the
+/// codes, 25 candidates for 39 rows) and with k 10 (50 candidates reach the rows, so the tail is scanned in fp32)
+fn small_tail(dim: usize, metric: Metric) -> String {
+    let mut cfg = Config::defaults();
+    cfg.build_threads = 1;
+    cfg.tail_limit = 100_000;
+    cfg.max_segments = 10;
+    cfg.merge_trigger_ratio = 0.0;
+    cfg.tail_age_ms = 0;
+    cfg.graph.m = 8;
+    cfg.graph.ef_construction = 48;
+    cfg.tail_quant = Quant::Sq8;
+    let t = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
+    for id in 0..40 {
+        t.add(id, &vector(3, id, dim)).unwrap();
+    }
+    t.delete(3).unwrap();
+    t.add(8, &vector(4, 8, dim)).unwrap();
+    let mut s = Scratch::new();
+    let mut out = String::new();
+    for qi in 0..3 {
+        for k in [5, 10] {
+            let q = vector(9, 200 + qi, dim);
+            let r = t.search_result(&q, &t.default_params(k), &mut s).unwrap();
+            writeln!(
+                out,
+                "small\t{qi}\t{k}\t{}\t{}\t{}",
+                r.exact,
+                r.tail_scanned,
+                hits(&r.hits)
+            )
+            .unwrap();
+        }
+    }
     out
 }
 
@@ -275,14 +318,17 @@ fn java_search_contexts_give_equal_results() {
     let Ok(dir) = std::env::var("TIERVEC_SEARCH_PROBE") else {
         return;
     };
-    for (metric, name, sq8) in [
-        (Metric::L2, "L2-plain", false),
-        (Metric::Cosine, "COSINE-sq8", true),
-        (Metric::Dot, "DOT-plain", false),
+    for (metric, name, sq8, tail_sq8) in [
+        (Metric::L2, "L2-plain", false, false),
+        (Metric::Cosine, "COSINE-sq8", true, false),
+        (Metric::Dot, "DOT-plain", false, false),
+        (Metric::L2, "L2-plain-tailsq8", false, true),
+        (Metric::Cosine, "COSINE-sq8-tailsq8", true, true),
+        (Metric::Dot, "DOT-plain-tailsq8", false, true),
     ] {
         let want = std::fs::read_to_string(format!("{dir}/search-probe-{name}.tsv"))
             .expect("the probe file of the JVM");
-        let got = probe(13, metric, sq8);
+        let got = probe(13, metric, sq8, tail_sq8);
         let (w, g): (Vec<&str>, Vec<&str>) = (want.lines().collect(), got.lines().collect());
         assert_eq!(w.len(), g.len(), "{name}: the number of lines");
         for (a, b) in w.iter().zip(&g) {
@@ -295,7 +341,7 @@ fn java_search_contexts_give_equal_results() {
 /// the search is a cancel, not an answer (issue #418; `SealedGraph.rescore` polls before each row). Without a stop the answer is the same.
 #[test]
 fn a_cancel_during_deferred_rescoring_ends_the_search() {
-    let t = tier(13, Metric::L2, true);
+    let t = tier(13, Metric::L2, true, false);
     let q = vector(9, 100, 13);
     let mut s = Scratch::new();
     let big = |ctx: Option<&'static dyn SearchContext>| {
@@ -335,4 +381,34 @@ fn a_cancel_during_deferred_rescoring_ends_the_search() {
         partial.iter().all(|h| h.id >= 10_000 || h.id == 7),
         "{text}"
     );
+}
+
+/// A tail with SQ8 codes survives a checkpoint and an open (the tail file holds the fp32 vectors, and `open` encodes the codes again) and a
+/// seal (it reads the fp32 rows): the same hits before and after, and the tail is still scanned on codes.
+#[test]
+fn an_sq8_tail_is_encoded_again_at_open_and_sealed_from_its_fp32_rows() {
+    let dim = 13;
+    let t = tier(dim, Metric::Cosine, false, true);
+    let q = vector(9, 300, dim);
+    let mut s = Scratch::new();
+    let before = t.search_result(&q, &t.default_params(10), &mut s).unwrap();
+    assert!(!before.exact && before.tail_scanned == 3001);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sq8-tail-open");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    let mut cfg = Config::defaults();
+    cfg.tail_quant = Quant::Sq8;
+    cfg.small_limit = 0;
+    cfg.merge_trigger_ratio = 0.0;
+    cfg.tail_age_ms = 0;
+    cfg.tail_limit = 100_000;
+    let t = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).unwrap();
+    let after = t.search_result(&q, &t.default_params(10), &mut s).unwrap();
+    assert_eq!(hits(&after.hits), hits(&before.hits));
+    assert!(!after.exact);
+    t.seal_now().unwrap();
+    let sealed = t.search_result(&q, &t.default_params(10), &mut s).unwrap();
+    assert_eq!(sealed.tail_scanned, 0);
 }

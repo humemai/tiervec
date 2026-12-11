@@ -1,0 +1,59 @@
+{
+ "smoke": false,
+ "node": "mini",
+ "kernel": "7.0.0-44-generic",
+ "machine": "x86_64",
+ "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900HK",
+ "cpusAllowedList": "12-17",
+ "governor": "powersave",
+ "started_utc": "2026-12-09T18:06:32Z",
+ "min_pairs": 10,
+ "max_rounds": 20,
+ "threads": 6,
+ "warmup": {
+  "N": 1,
+  "O": 1,
+  "R": 1,
+  "Z": 1,
+  "J": 10
+ },
+ "arms": {
+  "N": [
+   "/home/tk/build-scratch/tiervec-rust-pilot-work-20261209-mini/timed.20261209T175415Z.UZSS/w/build/pilot71-native",
+   "-Xmx3g"
+  ],
+  "R": [
+   "/home/tk/build-scratch/tiervec-rust-pilot-work-20261209-mini/timed.20261209T175415Z.UZSS/w/build/pilot71-rust"
+  ],
+  "Z": [
+   "/home/tk/build-scratch/tiervec-rust-pilot-work-20261209-mini/timed.20261209T175415Z.UZSS/w/build/pilot71-rust"
+  ],
+  "J": [
+   "/home/tk/humem-drill/kit-data/tv71/jdk25/bin/java",
+   "-Xmx3g",
+   "--add-modules",
+   "jdk.incubator.vector",
+   "-cp",
+   "/home/tk/build-scratch/tiervec-rust-pilot-work-20261209-mini/timed.20261209T175415Z.UZSS/w/build/pilot71.jar",
+   "ai.humem.tiervec.Pilot71Driver"
+  ]
+ },
+ "build": {
+  "git_commit": "2838d21b1dcf3fdf1246efcda3e25b4aff21ba1e",
+  "git_changed_files": "0",
+  "built_utc": "2026-12-09T17:56:40Z",
+  "machine": "x86_64",
+  "java_bin": "/home/tk/humem-drill/kit-data/tv71/jdk25/bin/java",
+  "temurin": "openjdk version \"25.0.5\" 2026-10-20 LTS OpenJDK Runtime Environment Temurin-25.0.5+8 (build 25.0.5+8-LTS) OpenJDK 64-Bit Server VM Temurin-25.0.5+8 (build 25.0.5+8-LTS, mixed mode, sharing) ",
+  "graalvm": "native-image 25.0.5.1 2026-11-17 GraalVM Runtime Environment GraalVM CE 25.6.5.1+2.1 (build 25.0.5.1+2-jvmci-25.6-b29) Substrate VM GraalVM CE 25.6.5.1+2.1 (build 25.0.5.1+2, serial gc, compressed references) ",
+  "native_image_flags": "--no-fallback --add-modules jdk.incubator.vector -H:+VectorAPISupport",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo_profile": "release (rust/Cargo.toml), no RUSTFLAGS",
+  "sha256 pilot71.jar": "20c9b4706a422d3a7fe10d71ae3c0db36b2e959ce354846945830b2940deed57",
+  "bytes pilot71.jar": "261389",
+  "sha256 pilot71-native": "445150cc7545c3c38e6f64e9a48cf293d02fae2aa2570d503c3cbb93b538bbda",
+  "bytes pilot71-native": "14747904",
+  "sha256 pilot71-rust": "557977430e667d369f824b3367ba0d4dfe9192fc80d77c223eab09c4c49faab7",
+  "bytes pilot71-rust": "7883024"
+ }
+}

@@ -1431,6 +1431,8 @@ mod tests {
         // one thread: the test hook closes the tier from inside the build, which only the thread that owns the turn can do (a merge of 400 rows
         // would use two threads, and the batches are counted by thread)
         c.build_threads = 1;
+        // Miri runs the builds a hundred times slower: 100 rows still make four batches, and the close comes at the second
+        let rows = if cfg!(miri) { 100 } else { 200 };
         for merge in [false, true] {
             let t = TieredIndex::create_with(2, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
             let row = |id: i64| [id as f32, 1.0];
@@ -1443,11 +1445,11 @@ mod tests {
             };
             if merge {
                 for _ in 0..2 {
-                    fill(&t, 200);
+                    fill(&t, rows);
                     t.seal_now().unwrap(); // two segments: a merge is due
                 }
             } else {
-                fill(&t, 200); // seven batches of 32 inserts (the last partial) if the build runs to its end
+                fill(&t, rows); // seven batches of 32 inserts (the last partial) if the build runs to its end
             }
             let before = t.maint.batches.load(Ordering::Acquire);
             t.maint.close_at_batch.store(before + 2, Ordering::Release);

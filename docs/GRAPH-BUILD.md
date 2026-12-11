@@ -40,7 +40,7 @@ Row `o` with level `L` is inserted into a graph that holds rows `0 .. o - 1`. A 
 2. Otherwise, `cur` is the entry point and `curD` its distance to the new row. For each layer from the level of the entry point down to `L + 1`, `cur = greedy(cur, curD, layer)`; `curD` is not updated between layers.
 3. For each layer `l` from `min(L, level of the entry point)` down to 0: take the distance `d0` from the new row to `cur`, run `beam(cur, d0, efConstruction, l)`, drop the new row itself from the result (it is not in the graph yet, so this removes nothing here), which leaves the candidates in ascending order of distance; if there is a candidate, the nearest becomes `cur` for the next layer; `select(candidates, M, fill = false)` gives the neighbors of the new row at layer `l`. At layer 0 the first 8 candidates are remembered as `first0`.
 4. The lists of the new row are set, layer 0 with its `indeg` update (below).
-5. For each layer `l` from 0 up, and for each neighbor `x` of the new row at that layer, in the order of the list: `addReverse(x, l, o)`.
+5. For each layer `l` from 0 up, and for each neighbor `x` of the new row at that layer, in the order of the selected neighbors: `addReverse(x, l, o)`. With the outside slot, the outside entry of the new row is not one of them: no reverse link goes to it.
 6. If no layer 0 list holds the new row (`indeg` is 0), the first row of `first0` gets a forced link to it (`forceInto`).
 7. If `L` is above the level of the entry point, the new row is the entry point.
 
@@ -60,16 +60,16 @@ Row `o` with level `L` is inserted into a graph that holds rows `0 .. o - 1`. A 
 
 ## The outside slot
 
-With `outsideDraws` above 0 (DESIGN.md, [The outside slot](DESIGN.md#the-outside-slot)) every row has a slot for one more layer 0 entry, the outside entry, empty at first (a row copied from a segment starts with it empty). The entry sits at the end of the list, beyond the cap `2 * M`, and the segment file holds it as an ordinary neighbor.
+With `outsideDraws` above 0 (DESIGN.md, [The outside slot](DESIGN.md#the-outside-slot)) every row has a slot for one more layer 0 entry, the outside entry, empty at first (a row copied from a segment starts with it empty). The entry is beyond the cap `2 * M`: a new row has it at the end of its list, and a reverse link that finds room leaves it where it is, and the segment file holds it as an ordinary neighbor.
 
 `pickOutside(x, list)`: let `hi` be the number of rows allocated so far (the new row included). Make up to `64 * outsideDraws` tries; every try takes the next number `n` of a counter that starts at 0 and counts every try of the build, rejected or not: `z = (seed ^ 0x5851F42D4C957F2D) + n * 0x9E3779B97F4A7C15`, then the mixing of the level hash (steps 2 of [Level of a row](#level-of-a-row)), and the row `floorMod(z, hi)` with `z` as a signed 64-bit number. A row that is `x`, is deleted, or was drawn already in this call is skipped; any other is drawn, and the call stops after `outsideDraws` draws. Of the drawn rows that `list` does not hold, the nearest to `x` is the result (the first of equal distances), or none.
 
 - Insert: after the selection of layer 0 and before the lists are set, the result of `pickOutside(o, fwd[0])` is appended to the list of the new row and recorded as its outside entry. A row that becomes the entry point of an empty or fully deleted graph gets none.
-- Reverse link: the outside entry of `x` is taken out of the list before the list is counted against the cap and before the selection, and put back at the end of the new list (dropped when its row has been removed). The test for room is on the list without it.
+- Reverse link: the outside entry of `x` is taken out of the list before the list is counted against the cap and before the selection, and put back at the end of the new list (dropped when its row has been removed). The test for room is on the list without it. When there is room, `o` is appended to the whole list and the outside entry stays where it was (`[a, outside]` becomes `[a, outside, o]`); only the selection moves it to the end.
 - Forced link: the room test ignores the outside entry, and the entry is never the one that is replaced.
 - Repair of a list with a deleted row (layer 0 only): when the outside entry is live it is kept and the candidates exclude it. When it is empty or deleted and no other entry of the list is deleted, the list stays as it is and gets a new `pickOutside(x, list)` entry. Otherwise the list is repaired as without the slot, and the outside entry is the kept one, or, when there is none, the result of `pickOutside(x, new list)`, appended.
 
-With several build threads the counter is shared (an atomic that every try takes the next number of, as Java's `outsideSeq`), `hi` is the number of inserts that have started (Java: `nextOrd`), a row whose insert has not published it is not drawn, and the outside entry of a row is written only under the lock of that row, together with its list. So the draws depend on the schedule, as the rest of the graph does; with one thread nothing changes and the graph is the one of Java.
+With several build threads the counter is shared (an atomic that every try takes the next number of, as Java's `outsideSeq`), `hi` is the highest ordinal whose insert has started, plus one (Rust: an atomic `fetch_max`; Java: `nextOrd`), a row whose insert has not published it is not drawn, and the outside entry of a row is written only under the lock of that row, together with its list. So the draws depend on the schedule, as the rest of the graph does; with one thread nothing changes and the graph is the one of Java.
 
 ## End of the build
 

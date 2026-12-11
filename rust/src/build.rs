@@ -140,7 +140,8 @@ pub(crate) struct GraphBuilder {
     /// per row, whether the insert has published it (Java: state `LIVE`; a row that is being inserted is `INIT` and is not drawn). Only read
     /// when `outside_draws` is above 0
     live: Vec<AtomicBool>,
-    /// the rows whose insert has started, with the rows copied from a segment (Java: `nextOrd`, what `pickOutside` draws below)
+    /// the highest ordinal whose insert has started, plus one, with the rows copied from a segment (Java: `nextOrd`, what `pickOutside` draws
+    /// below). Not a count: a parallel range starts high while few inserts have started
     started: AtomicUsize,
     /// the entry point and its layer (Java: `entry`, set under `entryLock`)
     entry: Mutex<Option<(u32, usize)>>,
@@ -573,7 +574,7 @@ impl GraphBuilder {
     /// during the insert and the entry point never changes under it; with several, another thread can set the entry point while this walk runs,
     /// and the walks look at lists that other inserts are changing.
     fn insert(&self, work: &mut Work, o: u32, level: usize) {
-        self.started.fetch_add(1, Ordering::Relaxed);
+        self.started.fetch_max(o as usize + 1, Ordering::Relaxed);
         let mut e = {
             let mut entry = self.entry();
             match *entry {
@@ -1385,6 +1386,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pace.inserted, 700);
+    }
+
+    #[test]
+    fn the_outside_draw_reaches_rows_of_a_range_that_starts_high() {
+        // the draw is bounded by the highest ordinal whose insert has started plus one, not by the number of started inserts: in a parallel
+        // add_many the range of ordinals 750.. starts while only a few inserts have started, and a count would never draw its published rows
+        // (CodeRabbit on #540). The inserts here go in the order that two ranges of a parallel build interleave them.
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let mut p = GraphParams::defaults();
+        p.m = 4;
+        p.ef_construction = 24;
+        p.outside_draws = 3;
+        let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
+        let n = 1600usize;
+        let todo: Vec<(u32, usize)> = (0..n as u64)
+            .map(|i| {
+                let (o, level, _) = b.prepare_row(i as i64, graph_form(Metric::L2, &vec_of(i)));
+                (o, level)
+            })
+            .collect();
+        let mut work = Work::new();
+        for k in 0..100 {
+            b.insert(&mut work, todo[k].0, todo[k].1);
+            b.insert(&mut work, todo[750 + k].0, todo[750 + k].1);
+        }
+        // 200 inserts have started, the highest ordinal is 849: a row of a later range draws from 0..850, and finds rows 750..850
+        let mut high = 0;
+        for _ in 0..200 {
+            let y = b.pick_outside(1500, &[]);
+            if y != NO_ROW && y >= 750 {
+                high += 1;
+            }
+        }
+        assert!(
+            high > 0,
+            "no draw reached the published rows of the high range"
+        );
     }
 
     #[test]

@@ -604,13 +604,15 @@ mod tests {
 
     #[test]
     fn an_sq8_tail_returns_fp32_scores_and_finds_the_best_rows() {
+        // miri runs about a thousand times slower: fewer rows and queries keep the job inside its time limit
+        let (rows, queries): (i64, i64) = if cfg!(miri) { (100, 2) } else { (500, 20) };
         for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
             let dim = 16;
-            let (coded, kernel) = filled(Quant::Sq8, metric, 500, dim);
-            let (plain, _) = filled(Quant::None, metric, 500, dim);
+            let (coded, kernel) = filled(Quant::Sq8, metric, rows, dim);
+            let (plain, _) = filled(Quant::None, metric, rows, dim);
             let scan = scan_of(&kernel, metric, dim, 1000);
             let mut hit = 0;
-            for qi in 0..20 {
+            for qi in 0..queries {
                 let q = crate::view::stored_form(&kernel, metric, &row(10_000 + qi, dim));
                 let got = coded
                     .snapshot()
@@ -621,10 +623,12 @@ mod tests {
                         .search(&scan, &q, 10, &mut crate::graph::Scratch::new());
                 assert_eq!(got.len(), 10);
                 // a score is the fp32 score of its row, whatever the codes said
-                let exact =
-                    plain
-                        .snapshot()
-                        .search(&scan, &q, 500, &mut crate::graph::Scratch::new());
+                let exact = plain.snapshot().search(
+                    &scan,
+                    &q,
+                    rows as usize,
+                    &mut crate::graph::Scratch::new(),
+                );
                 for h in &got {
                     let e = exact.iter().find(|x| x.id == h.id).unwrap();
                     assert_eq!(h.score.to_bits(), e.score.to_bits());
@@ -634,7 +638,11 @@ mod tests {
                     .filter(|h| want.iter().any(|w| w.id == h.id))
                     .count();
             }
-            assert!(hit >= 190, "{metric:?}: recall {hit}/200");
+            assert!(
+                hit as i64 >= queries * 19 / 2,
+                "{metric:?}: recall {hit}/{}",
+                queries * 10
+            );
         }
     }
 

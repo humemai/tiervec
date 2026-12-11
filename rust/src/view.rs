@@ -369,7 +369,7 @@ impl View {
             hits: index::merge(lists, k),
             exact: (searched.segments == 0 || small)
                 && !searched.codes_scanned
-                && (self.tail.quant() == Quant::None || RERANK * k >= tail_scanned),
+                && (self.tail.quant() == Quant::None || RERANK.saturating_mul(k) >= tail_scanned),
             tail_scanned,
             segments: searched.segments,
         })

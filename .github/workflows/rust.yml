@@ -219,9 +219,13 @@ jobs:
           dir="$PWD/target/search-probe"
           mkdir -p "$dir"
           probe() { java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.SearchProbe 13 "$1" "$2" > "$dir/search-probe-$1-$2.tsv"; }
+          probe_tail() { java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.SearchProbe 13 "$1" "$2" tailsq8 > "$dir/search-probe-$1-$2-tailsq8.tsv"; }
           probe L2 plain
           probe COSINE sq8
           probe DOT plain
+          probe_tail L2 plain
+          probe_tail COSINE sq8
+          probe_tail DOT plain
           (cd rust && TIERVEC_SEARCH_PROBE="$dir" cargo test --release --locked --test search_context -- --nocapture)
       # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
       - name: Java writes, Rust reads

@@ -218,7 +218,7 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         w.counter = w.counter.max(reserved); // below the versions of the recorded writes that are applied now
-        let mut tail = TailWriter::new(self.dim);
+        let mut tail = TailWriter::new(self.dim, self.metric, w.cfg.tail_quant, self.kernel);
         if built.is_empty() {
             for (id, v) in &rows {
                 w.counter += 1;

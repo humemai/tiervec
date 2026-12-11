@@ -3,7 +3,7 @@
 //! configuration that one build wrote is read by the other.
 //!
 //! In this phase the tier keeps everything in memory, so only the settings of the tail and the search-time knobs act:
-//! `tail_quant` (`Quant::None` only), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
+//! `tail_quant` (NONE or SQ8), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
 //! rest is held, validated and written out, for the phases that seal, merge and checkpoint.
 
 use std::collections::BTreeMap;

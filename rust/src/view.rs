@@ -12,6 +12,7 @@
 //!   most `at`. A mark that a later write set has a version above `at`, so a search of an older view ignores it, whether or not it sees it.
 //! - the slots of the tail, below the count that the view holds (see `tail.rs`).
 
+use crate::config::Quant;
 use crate::context::{Freshness, SearchResult};
 use crate::error::Error;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -20,7 +21,7 @@ use crate::kernel::Kernel;
 use crate::pending::PendingFile;
 use crate::segment::{Metric, Segment};
 use crate::sync::{Arc, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use crate::tail::{Scan, TailRef};
+use crate::tail::{RERANK, Scan, TailRef};
 
 /// the mark of a row that `open` reads as hidden: below every version that a write takes, so hidden at all of them
 pub(crate) const RESTORED: u64 = 1;
@@ -366,7 +367,9 @@ impl View {
         }
         Ok(SearchResult {
             hits: index::merge(lists, k),
-            exact: (searched.segments == 0 || small) && !searched.codes_scanned,
+            exact: (searched.segments == 0 || small)
+                && !searched.codes_scanned
+                && (self.tail.quant() == Quant::None || RERANK.saturating_mul(k) >= tail_scanned),
             tail_scanned,
             segments: searched.segments,
         })

@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::build::GraphBuilder;
-use crate::config::{Config, GraphParams, Quant, VectorStorage};
+use crate::config::{Config, GraphParams, VectorStorage};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -541,13 +541,8 @@ impl TieredIndex {
         } = from;
         let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
-        if cfg.tail_quant != Quant::None {
-            return Err(Error::Unsupported(
-                "a tail with SQ8 codes is not written yet (docs/RUST-PARITY.md, row `sq8-build`): use tail_quant NONE".into(),
-            ));
-        }
         let kernel = Kernel::of(order);
-        let mut tail = TailWriter::new(dim);
+        let mut tail = TailWriter::new(dim, metric, cfg.tail_quant, kernel);
         for (r, (&id, &ver)) in rows.ids.iter().zip(&rows.vers).enumerate() {
             let v = &rows.vecs[r * dim..(r + 1) * dim];
             // a file of minor 0 holds the vector as the host passed it, and `open` normalizes it
@@ -1126,7 +1121,7 @@ impl TieredIndex {
         let extra = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", rows)?;
         if w.frozen.is_none() {
-            let fresh = TailWriter::new(self.dim);
+            let fresh = TailWriter::new(self.dim, self.metric, w.cfg.tail_quant, self.kernel);
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
             self.publish(&w);
         }
@@ -1388,6 +1383,7 @@ impl TieredIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Quant;
 
     fn cfg() -> Config {
         Config::defaults()
@@ -1565,11 +1561,11 @@ mod tests {
         let mut s = Scratch::new();
         assert!(t.search(&[1.0], &SearchParams::new(1, 1), &mut s).is_err());
         assert!(TieredIndex::create(0, Metric::L2, cfg()).is_err());
-        let mut sq8 = cfg();
-        sq8.tail_quant = Quant::Sq8;
+        let mut bin = cfg();
+        bin.tail_quant = Quant::Binary;
         assert!(matches!(
-            TieredIndex::create(2, Metric::L2, sq8),
-            Err(Error::Unsupported(_))
+            TieredIndex::create(2, Metric::L2, bin),
+            Err(Error::Argument(_))
         ));
         t.close();
         assert!(matches!(t.add(1, &[0.0, 0.0]), Err(Error::Closed)));

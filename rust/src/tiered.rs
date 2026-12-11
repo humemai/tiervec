@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::build::GraphBuilder;
+use crate::build::{GraphBuilder, Pace};
 use crate::config::{Config, GraphParams, VectorStorage};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
@@ -1193,8 +1193,8 @@ impl TieredIndex {
         rate: u32,
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
-        let started = std::time::Instant::now();
-        let mut inserted = 0u64;
+        let mut pace = Pace::new();
+        let threads = cfg.build_threads as usize;
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
         // without a directory keeps the segment on the heap (nothing can be mapped without a file)
         let spill = if how.mapped {
@@ -1209,16 +1209,15 @@ impl TieredIndex {
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
-            for (id, _, v) in part {
-                builder.add(*id, v)?;
-                inserted += 1;
-                if inserted.is_multiple_of(32) {
-                    self.batch_done(started, inserted, rate)?;
-                }
-            }
-            if !inserted.is_multiple_of(32) {
-                self.batch_done(started, inserted, rate)?; // the last partial batch, so that a small merge is capped too
-            }
+            // up to `build_threads` threads insert ranges of the rows (`GraphBuilder::add_many`); each is capped at its share of the rate, and
+            // the last partial batch is looked at too, so that a small merge is capped
+            builder.add_many(
+                part.len(),
+                &|i| (part[i].0, part[i].2),
+                threads,
+                &mut pace,
+                &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
+            )?;
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
             let Some(spill) = &spill else {
@@ -1244,6 +1243,7 @@ impl TieredIndex {
         params: GraphParams,
         how: Layout,
         rate: u32,
+        threads: usize,
     ) -> Result<Built, Error> {
         let seg = &largest.segment;
         let mut b = GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?;
@@ -1255,9 +1255,7 @@ impl TieredIndex {
                 vers.insert(seg.ids[row], seg.versions.as_ref().map_or(0, |v| v[row]));
             }
         }
-        let started = std::time::Instant::now();
-        let mut inserted = 0u64;
-        for (id, ver, v) in others {
+        for (id, ver, _) in others {
             if vers.contains_key(id) {
                 // ordinary writes hide the older copy of an id, so this is a directory that is not consistent: the rebuild would keep the newer one
                 return Err(Error::corrupt(
@@ -1265,16 +1263,15 @@ impl TieredIndex {
                     format!("id {id} is visible in two inputs"),
                 ));
             }
-            b.add(*id, v)?;
             vers.insert(*id, *ver as i64);
-            inserted += 1;
-            if inserted.is_multiple_of(32) {
-                self.batch_done(started, inserted, rate)?;
-            }
         }
-        if !inserted.is_multiple_of(32) {
-            self.batch_done(started, inserted, rate)?;
-        }
+        b.add_many(
+            others.len(),
+            &|i| (others[i].0, others[i].2),
+            threads,
+            &mut Pace::new(),
+            &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
+        )?;
         let built = b.finish();
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
         let spill = if how.mapped {
@@ -1338,6 +1335,15 @@ impl TieredIndex {
     fn release_directory_after_turn(&self) {
         if self.release_at_turn_end.swap(false, Ordering::AcqRel) {
             lock(&self.write).persist = None;
+        }
+    }
+
+    /// the rate that one of `threads` build threads keeps, a share of the cap of the build (`insertAll` of Java: `max(1, rate / th)`)
+    fn share_of(rate: u32, threads: usize) -> u32 {
+        if rate == 0 {
+            0
+        } else {
+            (rate / threads as u32).max(1)
         }
     }
 
@@ -1426,6 +1432,11 @@ mod tests {
         c.max_segments = 1;
         c.small_limit = 0;
         c.merge_rate_per_sec = 0; // unpaced: the default is 50,000 rows a second, which `batch_done` paces
+        // one thread: the test hook closes the tier from inside the build, which only the thread that owns the turn can do (a merge of 400 rows
+        // would use two threads, and the batches are counted by thread)
+        c.build_threads = 1;
+        // Miri runs the builds a hundred times slower: 100 rows still make four batches, and the close comes at the second
+        let rows = if cfg!(miri) { 100 } else { 200 };
         for merge in [false, true] {
             let t = TieredIndex::create_with(2, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
             let row = |id: i64| [id as f32, 1.0];
@@ -1438,11 +1449,11 @@ mod tests {
             };
             if merge {
                 for _ in 0..2 {
-                    fill(&t, 200);
+                    fill(&t, rows);
                     t.seal_now().unwrap(); // two segments: a merge is due
                 }
             } else {
-                fill(&t, 200); // seven batches of 32 inserts (the last partial) if the build runs to its end
+                fill(&t, rows); // seven batches of 32 inserts (the last partial) if the build runs to its end
             }
             let before = t.maint.batches.load(Ordering::Acquire);
             t.maint.close_at_batch.store(before + 2, Ordering::Release);

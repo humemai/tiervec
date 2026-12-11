@@ -295,7 +295,15 @@ impl TieredIndex {
                     seed: info.seed,
                     outside_draws: cfg.graph.outside_draws,
                 };
-                vec![self.build_inserted(&picked[at], &seen[at], &rows, params, how, rate)?]
+                vec![self.build_inserted(
+                    &picked[at],
+                    &seen[at],
+                    &rows,
+                    params,
+                    how,
+                    rate,
+                    cfg.build_threads as usize,
+                )?]
             }
             None => self.build_segments(&rows, &cfg, how, rate)?,
         };

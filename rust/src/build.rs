@@ -4,7 +4,8 @@
 //! row, the beam search of the insert, the neighbor selection with the alpha prune, the reverse links with their prune, the repair of a row
 //! that no list leads to. Every choice that the specification leaves to the order of events is made as Java makes it, down to the order of
 //! equal keys in the heap, so that one thread gives the graph that Java gives with `buildThreads` 1, bit for bit. (Java uses more threads for
-//! a build above 256 rows; then its graph depends on thread scheduling and no build can reproduce it, only its recall: `docs/CONFORMANCE.md`.)
+//! a build above 256 rows, and so does `add_many` with `buildThreads` above 1; then the graph depends on thread scheduling and no build can
+//! reproduce it, only its recall: `docs/CONFORMANCE.md`.)
 
 use crate::config::GraphParams;
 use crate::error::Error;
@@ -12,6 +13,8 @@ use crate::graph::Heap;
 use crate::kernel::Kernel;
 use crate::segment::{Metric, Segment, Sq8};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
@@ -31,6 +34,21 @@ pub(crate) struct Built {
     pub(crate) max_level: usize,
 }
 
+/// The pace of one range of inserts: when it began and how many rows it has inserted (`TieredIndex::batch_done` caps the rate by them).
+pub(crate) struct Pace {
+    pub(crate) started: std::time::Instant,
+    pub(crate) inserted: u64,
+}
+
+impl Pace {
+    pub(crate) fn new() -> Pace {
+        Pace {
+            started: std::time::Instant::now(),
+            inserted: 0,
+        }
+    }
+}
+
 /// the working memory of one thread
 struct Work {
     stamp: Vec<u32>,
@@ -44,6 +62,8 @@ struct Work {
     sel: Vec<u32>,
     taken: Vec<bool>,
     later: Vec<bool>,
+    /// a copy of one list, taken under its lock
+    nb: Vec<u32>,
 }
 
 impl Work {
@@ -60,6 +80,7 @@ impl Work {
             sel: Vec::new(),
             taken: Vec::new(),
             later: Vec::new(),
+            nb: Vec::new(),
         }
     }
 
@@ -85,7 +106,9 @@ impl Work {
     }
 }
 
-/// A graph under construction. One thread; rows are numbered in the order of `add`.
+/// A graph under construction. Rows are numbered in the order of `add`. `add` inserts on one thread; `add_many` can insert ranges of rows on
+/// several (`buildThreads`), through `&self`: the vectors, the codes and the deleted marks do not change while rows are inserted, the lists
+/// and the in-degrees do, under the locks and atomics above.
 pub(crate) struct GraphBuilder {
     dim: usize,
     metric: Metric,
@@ -103,11 +126,13 @@ pub(crate) struct GraphBuilder {
     qbase: Vec<f32>,
     qdelta: Vec<f32>,
     qnorm: Vec<f32>,
-    /// per row, per layer, the neighbors in the order in which they were chosen
-    links: Vec<Vec<Vec<u32>>>,
+    /// per row, per layer, the neighbors in the order in which they were chosen. One lock per row (Java: a striped monitor of the owning node,
+    /// taken by one writer at a time and never nested); a reader copies a list under the read lock, so it always sees a whole list
+    links: Vec<RwLock<Vec<Vec<u32>>>>,
     /// how many layer 0 lists hold a row
-    indeg: Vec<i32>,
-    entry: Option<(u32, usize)>,
+    indeg: Vec<AtomicI32>,
+    /// the entry point and its layer (Java: `entry`, set under `entryLock`)
+    entry: Mutex<Option<(u32, usize)>>,
     /// the number of rows added, the counter of the level hash
     seq: u64,
     work: Work,
@@ -210,7 +235,7 @@ impl GraphBuilder {
             qnorm: Vec::new(),
             links: Vec::new(),
             indeg: Vec::new(),
-            entry: None,
+            entry: Mutex::new(None),
             seq: 0,
             work: Work::new(),
             dead: Vec::new(),
@@ -276,19 +301,19 @@ impl GraphBuilder {
                     layers.push(seg.up_edges.get(from..to).ok_or_else(bad)?.to_vec());
                 }
             }
-            b.links.push(layers);
-            b.indeg.push(0);
+            b.links.push(RwLock::new(layers));
+            b.indeg.push(AtomicI32::new(0));
             b.dead.push(false);
         }
         for r in 0..n {
-            for i in 0..b.links[r][0].len() {
-                let v = b.links[r][0][i];
-                b.indeg[v as usize] += 1;
+            for &v in &b.links[r].get_mut().unwrap_or_else(PoisonError::into_inner)[0] {
+                *b.indeg[v as usize].get_mut() += 1;
             }
         }
         if n > 0 {
             let e = seg.info().entry_row;
-            b.entry = Some((e as u32, seg.level[e] as usize));
+            *b.entry.get_mut().unwrap_or_else(PoisonError::into_inner) =
+                Some((e as u32, seg.level[e] as usize));
         }
         b.id_map = Some(map);
         Ok(b)
@@ -328,10 +353,37 @@ impl GraphBuilder {
         self.dist(self.vec(a), self.vec(b))
     }
 
-    fn list(&self, row: u32, layer: usize) -> &[u32] {
+    fn read(&self, row: u32) -> RwLockReadGuard<'_, Vec<Vec<u32>>> {
         self.links[row as usize]
-            .get(layer)
-            .map_or(&[][..], Vec::as_slice)
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, row: u32) -> RwLockWriteGuard<'_, Vec<Vec<u32>>> {
+        self.links[row as usize]
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn entry(&self) -> MutexGuard<'_, Option<(u32, usize)>> {
+        self.entry.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn indeg(&self, row: u32) -> i32 {
+        self.indeg[row as usize].load(Ordering::Relaxed)
+    }
+
+    /// a copy of one list (empty above the layers of the row)
+    fn list(&self, row: u32, layer: usize) -> Vec<u32> {
+        self.read(row).get(layer).cloned().unwrap_or_default()
+    }
+
+    /// the list of a row copied into `out`, under the read lock of the row
+    fn list_into(&self, row: u32, layer: usize, out: &mut Vec<u32>) {
+        out.clear();
+        if let Some(l) = self.read(row).get(layer) {
+            out.extend_from_slice(l);
+        }
     }
 
     /// the layer of the next row: a hash of the seed and the number of the row, then the usual exponential draw
@@ -345,19 +397,27 @@ impl GraphBuilder {
         ((-u.ln() * self.ml) as usize).min(MAX_LEVEL)
     }
 
-    /// Adds a row (`GraphIndex.add`). The vector has the dimension of the graph; an id that is in the graph already is refused (a seal and a merge
-    /// build from rows that hold each id once).
+    /// Adds a row (`GraphIndex.add`), on this thread. The vector has the dimension of the graph.
+    #[cfg(test)]
     pub(crate) fn add(&mut self, id: i64, v: &[f32]) -> Result<(), Error> {
-        if v.len() != self.dim {
-            return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
-        }
-        let stored = graph_form(self.metric, v);
-        self.push_row(id, stored);
-        Ok(())
+        self.add_many(1, &|_| (id, v), 1, &mut Pace::new(), &|_, _| Ok(()))
     }
 
-    /// a row whose vector is in the form of the graph already
+    /// a row whose vector is in the form of the graph already, inserted on this thread
+    #[cfg(test)]
     pub(crate) fn push_row(&mut self, id: i64, stored: Vec<f32>) {
+        let (o, level, replaced) = self.prepare_row(id, stored);
+        let mut work = std::mem::replace(&mut self.work, Work::new());
+        self.insert(&mut work, o, level);
+        self.work = work;
+        if let Some(old) = replaced {
+            self.tombstone(old);
+        }
+    }
+
+    /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number, its layer, and the
+    /// row of the same id that it replaces (`GraphIndex.add`: the old row is deleted once the new one is in).
+    fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize, Option<u32>) {
         let o = self.ids.len() as u32;
         self.ids.push(id);
         self.vectors.extend_from_slice(&stored);
@@ -370,105 +430,245 @@ impl GraphBuilder {
             self.qnorm.push(n);
         }
         let level = self.level_for();
-        self.links.push(vec![Vec::new(); level + 1]);
-        self.indeg.push(0);
+        self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
+        self.indeg.push(AtomicI32::new(0));
         self.dead.push(false);
-        self.insert(o, level);
-        // an id that the graph holds already is replaced: its old row is deleted (`GraphIndex.add`)
-        if let Some(old) = self.id_map.as_mut().and_then(|m| m.insert(id, o)) {
-            self.tombstone(old);
-        }
+        let replaced = self.id_map.as_mut().and_then(|m| m.insert(id, o));
+        (o, level, replaced)
     }
 
-    /// `GraphIndex.insert`, one thread: nothing is deleted, so every row is live and the entry point never changes under the insert
-    fn insert(&mut self, o: u32, level: usize) {
-        let Some((entry, entry_level)) = self.entry else {
-            self.entry = Some((o, level));
-            return;
-        };
-        let q = self.vec(o).to_vec();
-        let mut work = std::mem::replace(&mut self.work, Work::new());
-        let mut cur = entry;
-        let cur_d = self.dist(&q, self.vec(cur));
-        for l in (level + 1..=entry_level).rev() {
-            cur = self.greedy(&q, cur, cur_d, l);
+    /// Adds `n` rows, `row(i)` giving the id and the vector of the i-th, and inserts them with up to `threads` threads, as Java's `insertAll`
+    /// does: `min(threads, n / 256 + 1)` threads, each with one range of `ceil(n / th)` rows, in order. With one thread the rows go in one after
+    /// another and the graph is the one that `add` makes; with more, the links that a row finds depend on the schedule of the threads, so
+    /// two runs give two graphs (`docs/CONFORMANCE.md`, "Graphs that no build reproduces"). `tick` is called after every 32 inserts of a range
+    /// and after its last partial batch, with the pace of the range and the number of threads; an error from it stops every range and is
+    /// returned (the first one). `pace` is the pace of the one range of a single-threaded build, so that its count runs across calls.
+    pub(crate) fn add_many<'r>(
+        &mut self,
+        n: usize,
+        row: &(dyn Fn(usize) -> (i64, &'r [f32]) + Sync),
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        let mut replaced = Vec::new();
+        for i in 0..n {
+            let (_, v) = row(i);
+            if v.len() != self.dim {
+                return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
+            }
         }
-        let top = level.min(entry_level);
-        let mut fwd: Vec<Vec<u32>> = vec![Vec::new(); level + 1];
-        let mut first_cand0: Vec<u32> = Vec::new();
-        for l in (0..=top).rev() {
-            let d0 = self.dist(&q, self.vec(cur));
-            self.beam(&mut work, &q, cur, d0, self.p.ef_construction as usize, l);
-            work.cn.clear();
-            work.cd.clear();
-            for i in 0..work.out_n.len() {
-                if work.out_n[i] != o {
-                    work.cn.push(work.out_n[i]);
-                    work.cd.push(work.out_d[i]);
+        for i in 0..n {
+            let (id, v) = row(i);
+            let (o, level, old) = self.prepare_row(id, graph_form(self.metric, v));
+            todo.push((o, level));
+            replaced.extend(old);
+        }
+        let th = threads.clamp(1, n / 256 + 1);
+        let result = if th == 1 {
+            let mut work = std::mem::replace(&mut self.work, Work::new());
+            let r = self.insert_range(&mut work, &todo, pace, 1, tick, &AtomicBool::new(false));
+            self.work = work;
+            r
+        } else {
+            let per = n.div_ceil(th);
+            let stop = AtomicBool::new(false);
+            let me = &*self;
+            let (first, rest) = todo.split_at(per.min(n));
+            let ranges: Vec<&[(u32, usize)]> = rest.chunks(per).collect();
+            let results: Vec<Result<(), Error>> = std::thread::scope(|s| {
+                let stop = &stop;
+                let handles: Vec<_> = ranges
+                    .iter()
+                    .map(|r| {
+                        s.spawn(move || {
+                            let mut work = Work::new();
+                            me.insert_range(&mut work, r, &mut Pace::new(), th, tick, stop)
+                        })
+                    })
+                    .collect();
+                let mut out = vec![me.insert_range(
+                    &mut Work::new(),
+                    first,
+                    &mut Pace::new(),
+                    th,
+                    tick,
+                    stop,
+                )];
+                for h in handles {
+                    out.push(h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+                }
+                out
+            });
+            results.into_iter().collect()
+        };
+        // an id that the graph held already is replaced: its old row is deleted (`GraphIndex.add`)
+        for old in replaced {
+            self.tombstone(old);
+        }
+        result
+    }
+
+    /// the inserts of one range of rows, on the calling thread; an error (or a stop that another range raised) ends it
+    fn insert_range(
+        &self,
+        work: &mut Work,
+        rows: &[(u32, usize)],
+        pace: &mut Pace,
+        threads: usize,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), Error> {
+        let fail = |e: Error| {
+            stop.store(true, Ordering::Relaxed);
+            Err(e)
+        };
+        for &(o, level) in rows {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            self.insert(work, o, level);
+            pace.inserted += 1;
+            if pace.inserted.is_multiple_of(32)
+                && let Err(e) = tick(pace, threads)
+            {
+                return fail(e);
+            }
+        }
+        if !pace.inserted.is_multiple_of(32)
+            && let Err(e) = tick(pace, threads)
+        {
+            return fail(e);
+        }
+        Ok(())
+    }
+
+    /// `GraphIndex.insert`: the row `o` (its lists empty, its vector in place) is linked into the graph. With one thread nothing is deleted
+    /// during the insert and the entry point never changes under it; with several, another thread can set the entry point while this walk runs,
+    /// and the walks look at lists that other inserts are changing.
+    fn insert(&self, work: &mut Work, o: u32, level: usize) {
+        let mut e = {
+            let mut entry = self.entry();
+            match *entry {
+                Some(e) => e,
+                None => {
+                    *entry = Some((o, level));
+                    return;
                 }
             }
-            let n = work.cn.len();
-            if n > 0 {
-                cur = work.cn[0];
+        };
+        let q = self.vec(o).to_vec();
+        let mut fwd: Vec<Vec<u32>>;
+        let mut first_cand0: Vec<u32>;
+        loop {
+            let (entry, entry_level) = e;
+            let mut cur = entry;
+            let cur_d = self.dist(&q, self.vec(cur));
+            for l in (level + 1..=entry_level).rev() {
+                cur = self.greedy(work, &q, cur, cur_d, l);
             }
-            let k = self.select(&mut work, n, self.m, false);
-            fwd[l] = work.sel[..k].to_vec();
-            if l == 0 {
-                first_cand0 = work.cn[..n.min(8)].to_vec();
+            let top = level.min(entry_level);
+            fwd = vec![Vec::new(); level + 1];
+            first_cand0 = Vec::new();
+            for l in (0..=top).rev() {
+                let d0 = self.dist(&q, self.vec(cur));
+                self.beam(work, &q, cur, d0, self.p.ef_construction as usize, l);
+                work.cn.clear();
+                work.cd.clear();
+                for i in 0..work.out_n.len() {
+                    if work.out_n[i] != o {
+                        work.cn.push(work.out_n[i]);
+                        work.cd.push(work.out_d[i]);
+                    }
+                }
+                let n = work.cn.len();
+                if n > 0 {
+                    cur = work.cn[0];
+                }
+                let k = self.select(work, n, self.m, false);
+                fwd[l] = work.sel[..k].to_vec();
+                if l == 0 {
+                    first_cand0 = work.cn[..n.min(8)].to_vec();
+                }
+            }
+            if !first_cand0.is_empty() {
+                break;
+            }
+            // the walk reached no live row (only after deletes): while the entry point that this walk began from is deleted, the new row takes its
+            // place, as the first row of an empty graph does, and gets no link. An entry point that another insert has set meanwhile may lead to
+            // live rows: walk from there; else go on without a candidate (the loop of `GraphIndex.insert`)
+            let mut entry = self.entry();
+            match *entry {
+                None => {
+                    *entry = Some((o, level));
+                    return;
+                }
+                Some(cu) if cu == e && self.dead[e.0 as usize] => {
+                    *entry = Some((o, level));
+                    return;
+                }
+                Some(cu) if cu == e => break,
+                Some(cu) => e = cu,
             }
         }
-        // the walk reached no live row (only after deletes): while the entry point is deleted, the new row takes its place, as the first row of an
-        // empty graph does, and gets no link; else it goes on without a candidate (the loop of `GraphIndex.insert`, with one thread)
-        if first_cand0.is_empty() && self.dead[entry as usize] {
-            self.entry = Some((o, level));
-            self.work = work;
-            return;
-        }
-        for (l, list) in fwd.iter().enumerate() {
-            self.set_list(o, l, list.clone());
+        {
+            let mut own = self.write(o);
+            for (l, list) in fwd.iter().enumerate() {
+                self.set_list(&mut own, l, list.clone());
+            }
         }
         for (l, list) in fwd.iter().enumerate() {
             for &x in list {
-                self.add_reverse(&mut work, x, l, o);
+                self.add_reverse(work, x, l, o);
             }
         }
-        if self.indeg[o as usize] <= 0
+        if self.indeg(o) <= 0
             && let Some(&x) = first_cand0.iter().find(|&&x| x != o)
         {
             self.force_into(x, o);
         }
-        if level > entry_level {
-            self.entry = Some((o, level));
+        if level > e.1 {
+            let mut entry = self.entry();
+            if entry.is_none_or(|cu| level > cu.1) {
+                *entry = Some((o, level));
+            }
         }
-        self.work = work;
     }
 
-    /// replaces a list; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
-    fn set_list(&mut self, row: u32, layer: usize, new: Vec<u32>) {
+    /// replaces a list, which the caller holds the lock of; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
+    fn set_list(&self, lists: &mut [Vec<u32>], layer: usize, new: Vec<u32>) {
         if layer == 0 {
-            let old = std::mem::take(&mut self.links[row as usize][0]);
+            let old = std::mem::take(&mut lists[0]);
             for &v in &old {
                 if !contains(&new, v) {
-                    self.indeg[v as usize] -= 1;
+                    self.indeg[v as usize].fetch_sub(1, Ordering::Relaxed);
                 }
             }
             for &v in &new {
                 if !contains(&old, v) {
-                    self.indeg[v as usize] += 1;
+                    self.indeg[v as usize].fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
-        self.links[row as usize][layer] = new;
+        lists[layer] = new;
     }
 
-    fn greedy(&self, q: &[f32], mut cur: u32, mut cur_d: f32, layer: usize) -> u32 {
+    fn greedy(
+        &self,
+        work: &mut Work,
+        q: &[f32],
+        mut cur: u32,
+        mut cur_d: f32,
+        layer: usize,
+    ) -> u32 {
         let mut moved = true;
         while moved {
             moved = false;
             // the list of the row where the pass began: a move inside the pass does not change what the pass walks over
-            let list = self.list(cur, layer);
+            self.list_into(cur, layer, &mut work.nb);
             let mut next = cur;
-            for &x in list {
+            for &x in &work.nb {
                 if self.removed && self.dead[x as usize] {
                     continue;
                 }
@@ -491,6 +691,7 @@ impl GraphBuilder {
         work.res.clear();
         work.visit(entry);
         work.cand.push(entry_d, entry);
+        let mut nb = std::mem::take(&mut work.nb);
         if !self.dead[entry as usize] {
             work.res.push(-entry_d, entry);
         }
@@ -499,7 +700,8 @@ impl GraphBuilder {
             if work.res.len() >= ef && cdist > -work.res.top().map_or(0.0, |t| t.0) {
                 break;
             }
-            for &x in self.list(cn, layer) {
+            self.list_into(cn, layer, &mut nb);
+            for &x in &nb {
                 if !work.visit(x) {
                     continue;
                 }
@@ -521,6 +723,7 @@ impl GraphBuilder {
                 }
             }
         }
+        work.nb = nb;
         let n = work.res.len();
         work.out_n.clear();
         work.out_n.resize(n, 0);
@@ -605,19 +808,22 @@ impl GraphBuilder {
     }
 
     /// the link from `x` to the new row `o` at one layer, with the prune of a full list (`GraphIndex.addReverse`)
-    fn add_reverse(&mut self, work: &mut Work, x: u32, layer: usize, o: u32) {
+    fn add_reverse(&self, work: &mut Work, x: u32, layer: usize, o: u32) {
         let max_deg = if layer == 0 { self.max_deg0 } else { self.m };
-        if layer >= self.links[x as usize].len() {
+        // the lock of `x` is held from the read of its list to the write of the new one, and no other row's lock is taken meanwhile (Java: the
+        // stripe monitor of `x`, never nested)
+        let mut lists = self.write(x);
+        if layer >= lists.len() {
             return;
         }
-        let cur = self.links[x as usize][layer].clone();
+        let cur = lists[layer].clone();
         if contains(&cur, o) {
             return;
         }
         if cur.len() < max_deg {
             let mut nu = cur;
             nu.push(o);
-            self.set_list(x, layer, nu);
+            self.set_list(&mut lists, layer, nu);
             return;
         }
         work.cn.clear();
@@ -643,17 +849,17 @@ impl GraphBuilder {
             self.protect(work, &cur, m);
         }
         let nu = work.sel[..m].to_vec();
-        self.set_list(x, layer, nu);
+        self.set_list(&mut lists, layer, nu);
     }
 
     /// keeps an old neighbor that has no other in-edge, by swapping it for a selected neighbor with in-degree above 1
     fn protect(&self, work: &mut Work, old: &[u32], m: usize) {
         for &d in old {
-            if work.sel[..m].contains(&d) || self.indeg[d as usize] > 1 {
+            if work.sel[..m].contains(&d) || self.indeg(d) > 1 {
                 continue;
             }
             for j in (0..m).rev() {
-                if self.indeg[work.sel[j] as usize] > 1 {
+                if self.indeg(work.sel[j]) > 1 {
                     work.sel[j] = d;
                     break;
                 }
@@ -662,8 +868,9 @@ impl GraphBuilder {
     }
 
     /// makes `o` reachable through the layer 0 list of `x`: replaces an entry whose target has other in-edges, else exceeds the cap by one
-    fn force_into(&mut self, x: u32, o: u32) {
-        let cur = self.links[x as usize][0].clone();
+    fn force_into(&self, x: u32, o: u32) {
+        let mut lists = self.write(x);
+        let cur = lists[0].clone();
         if contains(&cur, o) {
             return;
         }
@@ -672,10 +879,7 @@ impl GraphBuilder {
             nu.push(o);
             nu
         } else {
-            match (0..cur.len())
-                .rev()
-                .find(|&j| self.indeg[cur[j] as usize] > 1)
-            {
+            match (0..cur.len()).rev().find(|&j| self.indeg(cur[j]) > 1) {
                 Some(r) => {
                     let mut nu = cur;
                     nu[r] = o;
@@ -688,12 +892,12 @@ impl GraphBuilder {
                 }
             }
         };
-        self.set_list(x, 0, nu);
+        self.set_list(&mut lists, 0, nu);
     }
 
     /// `GraphIndex.repairOrphans`: a row that no layer 0 list leads to, from the entry point, is linked from the nearest rows that are reached
     fn repair_orphans(&mut self) {
-        let Some((entry, entry_level)) = self.entry else {
+        let Some((entry, entry_level)) = *self.entry() else {
             return;
         };
         let hi = self.ids.len();
@@ -707,7 +911,7 @@ impl GraphBuilder {
             if self.removed && self.dead[u as usize] {
                 continue;
             }
-            for &v in self.list(u, 0) {
+            for v in self.list(u, 0) {
                 if !seen[v as usize] {
                     seen[v as usize] = true;
                     queue.push(v);
@@ -723,7 +927,7 @@ impl GraphBuilder {
             let d0 = self.dist(&q, self.vec(entry));
             let mut cur = entry;
             for l in (1..=entry_level).rev() {
-                cur = self.greedy(&q, cur, d0, l);
+                cur = self.greedy(&mut work, &q, cur, d0, l);
             }
             let d = self.dist(&q, self.vec(cur));
             self.beam(
@@ -758,32 +962,33 @@ impl GraphBuilder {
             if self.dead[o] {
                 continue;
             }
-            for layer in 0..self.links[o].len() {
+            let layers = self.read(o as u32).len();
+            for layer in 0..layers {
                 self.repair_node(&mut work, o as u32, layer);
             }
         }
         self.work = work;
-        if let Some((e, _)) = self.entry
+        let entry = *self.entry();
+        if let Some((e, _)) = entry
             && self.dead[e as usize]
         {
             // the live row of the highest layer, the first of them
             let mut best: Option<(u32, usize)> = None;
             for o in 0..hi {
-                let lv = self.links[o].len() - 1;
+                let lv = self.read(o as u32).len() - 1;
                 if !self.dead[o] && best.is_none_or(|(_, bl)| lv > bl) {
                     best = Some((o as u32, lv));
                 }
             }
-            self.entry = best;
+            *self.entry() = best;
         }
         self.removed = true;
         // the edges of the deleted rows no longer count on the rows they lead to, so that `force_into` of the orphan repair does not trust a row
         // whose only live link it is about to cut (#465; Java does this where it marks the rows removed)
         for o in 0..hi {
             if self.dead[o] {
-                for i in 0..self.links[o][0].len() {
-                    let v = self.links[o][0][i];
-                    self.indeg[v as usize] -= 1;
+                for v in self.list(o as u32, 0) {
+                    self.indeg[v as usize].fetch_sub(1, Ordering::Relaxed);
                 }
             }
         }
@@ -792,9 +997,9 @@ impl GraphBuilder {
 
     /// `GraphIndex.repairNode`: the list of `x` at one layer, when it holds a deleted row, is the live rows of the list and of the lists of its
     /// deleted rows, chosen again by the neighbor rule when they are more than the cap
-    fn repair_node(&mut self, work: &mut Work, x: u32, layer: usize) {
+    fn repair_node(&self, work: &mut Work, x: u32, layer: usize) {
         let max_deg = if layer == 0 { self.max_deg0 } else { self.m };
-        let cur = self.links[x as usize][layer].clone();
+        let cur = self.list(x, layer);
         if !cur.iter().any(|&v| self.dead[v as usize]) {
             return;
         }
@@ -809,7 +1014,7 @@ impl GraphBuilder {
                 }
                 continue;
             }
-            for &w in self.list(v, layer) {
+            for w in self.list(v, layer) {
                 if !self.dead[w as usize] && work.visit(w) {
                     work.cn.push(w);
                 }
@@ -838,7 +1043,7 @@ impl GraphBuilder {
             let m = self.select(work, n, max_deg, true);
             work.sel[..m].to_vec()
         };
-        self.set_list(x, layer, new);
+        self.set_list(&mut self.write(x), layer, new);
     }
 
     /// `GraphIndex.seal`: the arrays of a segment
@@ -871,11 +1076,14 @@ impl GraphBuilder {
                 continue;
             }
             let r = r as usize;
-            let lv = self.links[o].len() - 1;
+            let lists = self.links[o]
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            let lv = lists.len() - 1;
             level[r] = lv as u8;
             off0[r] = edges0.len() as u32;
             edges0.extend(
-                self.links[o][0]
+                lists[0]
                     .iter()
                     .filter(|&&v| map[v as usize] != u32::MAX)
                     .map(|&v| map[v as usize]),
@@ -883,7 +1091,7 @@ impl GraphBuilder {
             if lv >= 1 {
                 up_idx[r] = up_off.len() as i32;
                 up_off.push(up_edges.len() as u32);
-                for list in &self.links[o][1..=lv] {
+                for list in &lists[1..=lv] {
                     up_edges.extend(
                         list.iter()
                             .filter(|&&v| map[v as usize] != u32::MAX)
@@ -894,7 +1102,8 @@ impl GraphBuilder {
             }
         }
         off0[n] = edges0.len() as u32;
-        let (entry_row, max_level) = match self.entry {
+        let entry = *self.entry();
+        let (entry_row, max_level) = match entry {
             Some((e, _)) if map[e as usize] != u32::MAX => (
                 map[e as usize] as usize,
                 level[map[e as usize] as usize] as usize,
@@ -1068,13 +1277,13 @@ mod tests {
             let mut count = vec![0i32; n];
             for o in 0..n {
                 if !g.dead[o] {
-                    for &v in g.list(o as u32, 0) {
+                    for v in g.list(o as u32, 0) {
                         count[v as usize] += 1;
                     }
                 }
             }
             for o in (0..n).filter(|o| !g.dead[*o]) {
-                assert_eq!(g.indeg[o], count[o], "seed {seed}, row {o}");
+                assert_eq!(g.indeg(o as u32), count[o], "seed {seed}, row {o}");
             }
         }
     }

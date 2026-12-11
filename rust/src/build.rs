@@ -501,6 +501,9 @@ impl GraphBuilder {
                 }
                 out
             });
+            // the ranges paced themselves, each at its share of the rate from its own start; the caller's pace counts the rows too, so that
+            // a later single-threaded call on the same pace (the last, smaller segment of a merge) waits for the whole of them, not only its own
+            pace.inserted += n as u64;
             results.into_iter().collect()
         };
         // an id that the graph held already is replaced: its old row is deleted (`GraphIndex.add`)
@@ -1211,6 +1214,36 @@ mod tests {
             }
         }
         seen.iter().filter(|s| **s).count()
+    }
+
+    #[test]
+    fn a_parallel_add_many_counts_its_rows_in_the_callers_pace() {
+        // a multi-threaded call leaves the caller's pace with every row it inserted, so that a later single-threaded call on the same pace
+        // (a merge's last segment) is held to the rate of the whole build (CodeRabbit on #537)
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let p = GraphParams::defaults();
+        let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
+        let rows: Vec<Vec<f32>> = (0..600).map(vec_of).collect();
+        let mut pace = Pace::new();
+        b.add_many(
+            rows.len(),
+            &|i| (i as i64, rows[i].as_slice()),
+            3,
+            &mut pace,
+            &|_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(pace.inserted, 600);
+        let more: Vec<Vec<f32>> = (600..700).map(vec_of).collect();
+        b.add_many(
+            more.len(),
+            &|i| (600 + i as i64, more[i].as_slice()),
+            3,
+            &mut pace,
+            &|_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(pace.inserted, 700);
     }
 
     #[test]

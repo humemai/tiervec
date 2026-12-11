@@ -2826,4 +2826,83 @@ mod tests {
         );
         assert!(t.view.load().tail.rows() < t.hard_tail());
     }
+
+    /// the counters of `tiervec.seals` and `tiervec.merges` record the clock when they are entered, and take 30 ms
+    #[derive(Default)]
+    struct Stamps(Arc<std::sync::Mutex<Vec<(String, u64)>>>);
+
+    impl crate::MetricSink for Stamps {
+        fn counter(&self, name: &str) -> Box<dyn Fn(u64) + Send + Sync> {
+            let name = name.to_string();
+            let log = self.0.clone();
+            Box::new(move |_| {
+                log.lock().unwrap().push((name.clone(), clock_ns()));
+                std::thread::sleep(Duration::from_millis(30));
+            })
+        }
+        fn gauge(&self, _name: &str, _value: Box<dyn Fn() -> u64 + Send + Sync>) {}
+    }
+
+    struct SinkHost(Arc<Stamps>);
+
+    impl crate::HostEnv for SinkHost {
+        fn spawn(&self, task: crate::Task) {
+            task();
+        }
+        fn acquire_build(&self, _kind: crate::BuildKind, _bytes: u64) -> Option<crate::Permit> {
+            Some(crate::Permit::with_release(|| {}))
+        }
+        fn metrics(&self) -> Option<Arc<dyn crate::MetricSink>> {
+            Some(self.0.clone())
+        }
+        fn schedule(&self, _task: crate::Task, _delay: Duration) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs and sleeps")]
+    fn the_task_log_ends_before_the_first_callback_of_the_sink() {
+        // A slow callback shifts both stamps of a task by the same amount when the end is read after it, so the length of the interval cannot
+        // tell the orders apart (the interval test of tests/metrics.rs passes on both). The clock read when the sink is entered can: the logged
+        // end is at or before it.
+        let sink = Arc::new(Stamps::default());
+        let t = TieredIndex::create_in_with(
+            4,
+            Metric::L2,
+            quick(),
+            SumOrder::Scalar,
+            Arc::new(SinkHost(sink.clone())),
+        )
+        .unwrap()
+        .shared();
+        for round in 0..2 {
+            for id in 0..50 {
+                t.add(round * 1000 + id, &[id as f32, 1.0, 2.0, 3.0])
+                    .unwrap();
+            }
+            assert!(t.seal_now().unwrap());
+        }
+        assert!(t.merge_now().unwrap());
+        let s = t.stats();
+        assert_eq!(s.task_kinds, vec![1, 1, 2], "two seals and a merge");
+        let stamps = sink.0.lock().unwrap().clone();
+        for (slot, name) in [
+            (0, "tiervec.seals"),
+            (1, "tiervec.seals"),
+            (2, "tiervec.merges"),
+        ] {
+            let entered = stamps
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, at)| *at)
+                .nth(if slot == 1 { 1 } else { 0 })
+                .expect("the sink was entered");
+            assert!(
+                s.task_end_ns[slot] <= entered,
+                "task {slot} ends at {} ns, the sink was entered at {entered} ns",
+                s.task_end_ns[slot]
+            );
+        }
+    }
 }

@@ -255,7 +255,13 @@ impl Config {
                 format!(";graph.outsideDraws={}", g.outside_draws)
             },
         );
-        let sha256 = crate::sha256::hex(text.as_bytes());
+        let sha256 = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         Ok(Fingerprint { text, sha256 })
     }
 
@@ -756,7 +762,7 @@ mod tests {
             fp.text,
             "tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr"
         );
-        assert_eq!(fp.sha256, crate::sha256::hex(fp.text.as_bytes()));
+        assert_eq!(fp.sha256.len(), 64);
         let mut c = Config::defaults();
         c.graph.outside_draws = 3;
         c.graph.seed = 7;

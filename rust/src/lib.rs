@@ -67,7 +67,6 @@ mod manifest;
 mod mapped;
 mod pending;
 mod segment;
-mod sha256;
 mod sync;
 mod tail;
 mod tiered;

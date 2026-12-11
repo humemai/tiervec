@@ -23,6 +23,7 @@ resolver = "3"
 
 [dependencies]
 memmap2 = "0.9.12"
+sha2 = "0.11.3"
 
 # loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
 [lints.rust]

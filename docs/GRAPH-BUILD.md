@@ -10,7 +10,7 @@ A build with more than one thread is not: `buildThreads` threads each insert a r
 
 ## Input
 
-- `dim`, `metric` and the parameters `M`, `efConstruction`, `alpha`, `seed`, `sq8` ([DESIGN.md](DESIGN.md#graph-index), and the `GraphIndex.Params` defaults in [Config](DESIGN.md)). `outsideDraws` is 0 (off) in this page; the outside slot is not specified here yet.
+- `dim`, `metric` and the parameters `M`, `efConstruction`, `alpha`, `seed`, `sq8` ([DESIGN.md](DESIGN.md#graph-index), and the `GraphIndex.Params` defaults in [Config](DESIGN.md)). `outsideDraws` is 0 (off) except in [The outside slot](#the-outside-slot).
 - The rows, in the order of the build. A seal takes the live rows of the frozen tail in the order of their versions, which is the order in which they arrived. A merge takes the live rows of its inputs in the order that `TieredIndex.merge` gives. Each id occurs once.
 - The float kernels `dot` and `l2` (squared) in the summation order of the process (the scalar twins, or the lanes of the JVM: [DESIGN.md](DESIGN.md)). The build and the search of one segment use the same order. The files of the conformance set are built with the scalar twins.
 
@@ -57,6 +57,19 @@ Row `o` with level `L` is inserted into a graph that holds rows `0 .. o - 1`. A 
 **addReverse(x, l, o).** The link from `x` to the new row `o` at layer `l`; the limit is `2 * M` at layer 0 and `M` above. If `x` has no layer `l`, or its list holds `o`, nothing happens. If the list is shorter than the limit, `o` is appended. Otherwise the candidates are the list of `x` and `o`, each with its distance to `x`, ordered by insertion sort that puts an entry after those with an equal or smaller distance. `select(candidates, limit, fill = true)` gives the new list. At layer 0, `protect` runs on it first: for each row `d` of the old list, in order, that the selection does not hold and whose `indeg` is 1 or less, the last selected row with `indeg` above 1 is replaced by `d`.
 
 **forceInto(x, o).** If the layer 0 list of `x` holds `o`, nothing. If it has fewer than `2 * M` rows, append `o`. Otherwise replace the last row whose `indeg` is above 1 by `o`, and when there is none append `o` (the list is then `2 * M + 1` long).
+
+## The outside slot
+
+With `outsideDraws` above 0 (DESIGN.md, [The outside slot](DESIGN.md#the-outside-slot)) every row has a slot for one more layer 0 entry, the outside entry, empty at first (a row copied from a segment starts with it empty). The entry sits at the end of the list, beyond the cap `2 * M`, and the segment file holds it as an ordinary neighbor.
+
+`pickOutside(x, list)`: let `hi` be the number of rows allocated so far (the new row included). Make up to `64 * outsideDraws` tries; every try takes the next number `n` of a counter that starts at 0 and counts every try of the build, rejected or not: `z = (seed ^ 0x5851F42D4C957F2D) + n * 0x9E3779B97F4A7C15`, then the mixing of the level hash (steps 2 of [Level of a row](#level-of-a-row)), and the row `floorMod(z, hi)` with `z` as a signed 64-bit number. A row that is `x`, is deleted, or was drawn already in this call is skipped; any other is drawn, and the call stops after `outsideDraws` draws. Of the drawn rows that `list` does not hold, the nearest to `x` is the result (the first of equal distances), or none.
+
+- Insert: after the selection of layer 0 and before the lists are set, the result of `pickOutside(o, fwd[0])` is appended to the list of the new row and recorded as its outside entry. A row that becomes the entry point of an empty or fully deleted graph gets none.
+- Reverse link: the outside entry of `x` is taken out of the list before the list is counted against the cap and before the selection, and put back at the end of the new list (dropped when its row has been removed). The test for room is on the list without it.
+- Forced link: the room test ignores the outside entry, and the entry is never the one that is replaced.
+- Repair of a list with a deleted row (layer 0 only): when the outside entry is live it is kept and the candidates exclude it. When it is empty or deleted and no other entry of the list is deleted, the list stays as it is and gets a new `pickOutside(x, list)` entry. Otherwise the list is repaired as without the slot, and the outside entry is the kept one, or, when there is none, the result of `pickOutside(x, new list)`, appended.
+
+With several build threads the counter is shared (an atomic that every try takes the next number of, as Java's `outsideSeq`), `hi` is the number of inserts that have started (Java: `nextOrd`), a row whose insert has not published it is not drawn, and the outside entry of a row is written only under the lock of that row, together with its list. So the draws depend on the schedule, as the rest of the graph does; with one thread nothing changes and the graph is the one of Java.
 
 ## End of the build
 

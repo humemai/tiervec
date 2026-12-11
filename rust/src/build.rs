@@ -13,7 +13,7 @@ use crate::graph::Heap;
 use crate::kernel::Kernel;
 use crate::segment::{Metric, Segment, Sq8};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// the highest layer of a row
@@ -131,6 +131,17 @@ pub(crate) struct GraphBuilder {
     links: Vec<RwLock<Vec<Vec<u32>>>>,
     /// how many layer 0 lists hold a row
     indeg: Vec<AtomicI32>,
+    /// the outside slot (`GraphIndex.Chunk.outside`): per row, the target of the outside entry of its layer 0 list, or `NO_ROW`; empty when
+    /// `outside_draws` is 0. Written only while the lock of the row is held (Java: the stripe monitor; the insert of a row writes its own before
+    /// the row is published), so it always agrees with the list
+    outside: Vec<AtomicU32>,
+    /// the number of draws of the outside slot made so far, every try counted (Java: `outsideSeq`, an `AtomicLong` with `getAndIncrement`)
+    outside_seq: AtomicU64,
+    /// per row, whether the insert has published it (Java: state `LIVE`; a row that is being inserted is `INIT` and is not drawn). Only read
+    /// when `outside_draws` is above 0
+    live: Vec<AtomicBool>,
+    /// the rows whose insert has started, with the rows copied from a segment (Java: `nextOrd`, what `pickOutside` draws below)
+    started: AtomicUsize,
     /// the entry point and its layer (Java: `entry`, set under `entryLock`)
     entry: Mutex<Option<(u32, usize)>>,
     /// the number of rows added, the counter of the level hash
@@ -144,6 +155,9 @@ pub(crate) struct GraphBuilder {
     /// the row of each id, for a builder that takes deletes and replaces (`from_segment`); `None` for a plain build
     id_map: Option<HashMap<i64, u32>>,
 }
+
+/// no row: an empty outside slot
+const NO_ROW: u32 = u32::MAX;
 
 fn contains(a: &[u32], v: u32) -> bool {
     a.contains(&v)
@@ -205,11 +219,6 @@ impl GraphBuilder {
         kernel: Kernel,
         p: &GraphParams,
     ) -> Result<GraphBuilder, Error> {
-        if p.outside_draws > 0 {
-            return Err(Error::Unsupported(
-                "graph.outsideDraws above 0 is not built yet (docs/RUST-PARITY.md, row `graph-build`)".into(),
-            ));
-        }
         if p.m < 1 {
             return Err(Error::Argument("graph.M must be at least 1".into()));
         }
@@ -235,6 +244,10 @@ impl GraphBuilder {
             qnorm: Vec::new(),
             links: Vec::new(),
             indeg: Vec::new(),
+            outside: Vec::new(),
+            outside_seq: AtomicU64::new(0),
+            live: Vec::new(),
+            started: AtomicUsize::new(0),
             entry: Mutex::new(None),
             seq: 0,
             work: Work::new(),
@@ -303,8 +316,13 @@ impl GraphBuilder {
             }
             b.links.push(RwLock::new(layers));
             b.indeg.push(AtomicI32::new(0));
+            if p.outside_draws > 0 {
+                b.outside.push(AtomicU32::new(NO_ROW));
+            }
+            b.live.push(AtomicBool::new(true));
             b.dead.push(false);
         }
+        *b.started.get_mut() = n;
         for r in 0..n {
             for &v in &b.links[r].get_mut().unwrap_or_else(PoisonError::into_inner)[0] {
                 *b.indeg[v as usize].get_mut() += 1;
@@ -432,6 +450,10 @@ impl GraphBuilder {
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
         self.indeg.push(AtomicI32::new(0));
+        if self.p.outside_draws > 0 {
+            self.outside.push(AtomicU32::new(NO_ROW));
+        }
+        self.live.push(AtomicBool::new(false));
         self.dead.push(false);
         let replaced = self.id_map.as_mut().and_then(|m| m.insert(id, o));
         (o, level, replaced)
@@ -551,12 +573,14 @@ impl GraphBuilder {
     /// during the insert and the entry point never changes under it; with several, another thread can set the entry point while this walk runs,
     /// and the walks look at lists that other inserts are changing.
     fn insert(&self, work: &mut Work, o: u32, level: usize) {
+        self.started.fetch_add(1, Ordering::Relaxed);
         let mut e = {
             let mut entry = self.entry();
             match *entry {
                 Some(e) => e,
                 None => {
                     *entry = Some((o, level));
+                    self.live[o as usize].store(true, Ordering::Release);
                     return;
                 }
             }
@@ -605,22 +629,37 @@ impl GraphBuilder {
             match *entry {
                 None => {
                     *entry = Some((o, level));
+                    self.live[o as usize].store(true, Ordering::Release);
                     return;
                 }
                 Some(cu) if cu == e && self.dead[e.0 as usize] => {
                     *entry = Some((o, level));
+                    self.live[o as usize].store(true, Ordering::Release);
                     return;
                 }
                 Some(cu) if cu == e => break,
                 Some(cu) => e = cu,
             }
         }
+        // the outside entry is a link of the new row only: no reverse link goes to it. The draw takes no lock; the entry and the list are
+        // written together under the lock of the new row, which is the only one held
+        let y = if self.p.outside_draws > 0 {
+            self.pick_outside(o, &fwd[0])
+        } else {
+            NO_ROW
+        };
         {
             let mut own = self.write(o);
             for (l, list) in fwd.iter().enumerate() {
-                self.set_list(&mut own, l, list.clone());
+                let mut list = list.clone();
+                if l == 0 && y != NO_ROW {
+                    list.push(y);
+                    self.outside[o as usize].store(y, Ordering::Relaxed);
+                }
+                self.set_list(&mut own, l, list);
             }
         }
+        self.live[o as usize].store(true, Ordering::Release);
         for (l, list) in fwd.iter().enumerate() {
             for &x in list {
                 self.add_reverse(work, x, l, o);
@@ -819,12 +858,23 @@ impl GraphBuilder {
         if layer >= lists.len() {
             return;
         }
-        let cur = lists[layer].clone();
-        if contains(&cur, o) {
+        let cur_all = lists[layer].clone();
+        if contains(&cur_all, o) {
             return;
         }
+        // the outside entry is beyond the cap and the selection
+        let out = if layer == 0 {
+            self.outside_of(x)
+        } else {
+            NO_ROW
+        };
+        let cur: Vec<u32> = if out == NO_ROW {
+            cur_all.clone()
+        } else {
+            cur_all.iter().copied().filter(|&v| v != out).collect()
+        };
         if cur.len() < max_deg {
-            let mut nu = cur;
+            let mut nu = cur_all;
             nu.push(o);
             self.set_list(&mut lists, layer, nu);
             return;
@@ -851,8 +901,60 @@ impl GraphBuilder {
         if layer == 0 {
             self.protect(work, &cur, m);
         }
-        let nu = work.sel[..m].to_vec();
+        let mut nu = work.sel[..m].to_vec();
+        if out != NO_ROW {
+            if self.removed && self.dead[out as usize] {
+                self.outside[x as usize].store(NO_ROW, Ordering::Relaxed);
+            } else {
+                nu.push(out);
+            }
+        }
         self.set_list(&mut lists, layer, nu);
+    }
+
+    /// the target of the outside entry of a row, or `NO_ROW`; the caller holds the lock of the row, or no insert is running
+    fn outside_of(&self, x: u32) -> u32 {
+        self.outside
+            .get(x as usize)
+            .map_or(NO_ROW, |a| a.load(Ordering::Relaxed))
+    }
+
+    /// `GraphIndex.pickOutside`: of `outside_draws` distinct live rows other than `x`, drawn uniformly at random, the nearest to `x` that is not
+    /// in `list`; `NO_ROW` when there is none. Takes no lock: it reads vectors and the marks of rows that are published
+    fn pick_outside(&self, x: u32, list: &[u32]) -> u32 {
+        let hi = self.started.load(Ordering::Relaxed) as i64;
+        let want = self.p.outside_draws as usize;
+        let mut drawn: Vec<u32> = Vec::with_capacity(want);
+        let mut best = NO_ROW;
+        let mut best_d = 0.0f32;
+        let mut tries = 0;
+        while drawn.len() < want && tries < 64 * want {
+            tries += 1;
+            let n = self.outside_seq.fetch_add(1, Ordering::Relaxed);
+            let mut z = ((self.p.seed as u64) ^ 0x5851_F42D_4C95_7F2D)
+                .wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let v = (z as i64).rem_euclid(hi) as u32;
+            if v == x
+                || self.dead[v as usize]
+                || !self.live[v as usize].load(Ordering::Acquire)
+                || drawn.contains(&v)
+            {
+                continue;
+            }
+            drawn.push(v);
+            if contains(list, v) {
+                continue;
+            }
+            let d = self.dist_nodes(x, v);
+            if best == NO_ROW || d < best_d {
+                best = v;
+                best_d = d;
+            }
+        }
+        best
     }
 
     /// keeps an old neighbor that has no other in-edge, by swapping it for a selected neighbor with in-degree above 1
@@ -877,12 +979,16 @@ impl GraphBuilder {
         if contains(&cur, o) {
             return;
         }
-        let nu = if cur.len() < self.max_deg0 {
+        let out = self.outside_of(x);
+        let nu = if cur.len().saturating_sub(usize::from(out != NO_ROW)) < self.max_deg0 {
             let mut nu = cur;
             nu.push(o);
             nu
         } else {
-            match (0..cur.len()).rev().find(|&j| self.indeg(cur[j]) > 1) {
+            match (0..cur.len())
+                .rev()
+                .find(|&j| cur[j] != out && self.indeg(cur[j]) > 1)
+            {
                 Some(r) => {
                     let mut nu = cur;
                     nu[r] = o;
@@ -1006,11 +1112,34 @@ impl GraphBuilder {
         if !cur.iter().any(|&v| self.dead[v as usize]) {
             return;
         }
+        let slot = layer == 0 && self.p.outside_draws > 0;
+        let out = if slot { self.outside_of(x) } else { NO_ROW };
+        let regular: Vec<u32> = if out == NO_ROW {
+            cur.clone()
+        } else {
+            cur.iter().copied().filter(|&v| v != out).collect()
+        };
+        let keep = out != NO_ROW && !self.dead[out as usize];
+        if slot && !keep && !regular.iter().any(|&v| self.dead[v as usize]) {
+            // only the outside entry is deleted: the rest of the list stays as it is
+            let y = self.pick_outside(x, &regular);
+            let mut lists = self.write(x);
+            self.outside[x as usize].store(y, Ordering::Relaxed);
+            let mut nu = regular;
+            if y != NO_ROW {
+                nu.push(y);
+            }
+            self.set_list(&mut lists, layer, nu);
+            return;
+        }
         work.new_generation();
         work.visit(x);
+        if keep {
+            work.visit(out);
+        }
         work.cn.clear();
         work.cd.clear();
-        for &v in &cur {
+        for &v in &regular {
             if !self.dead[v as usize] {
                 if work.visit(v) {
                     work.cn.push(v);
@@ -1040,13 +1169,25 @@ impl GraphBuilder {
             work.cd[j] = d;
             work.cn[j] = v;
         }
-        let new = if n <= max_deg {
+        let mut new = if n <= max_deg {
             work.cn[..n].to_vec()
         } else {
             let m = self.select(work, n, max_deg, true);
             work.sel[..m].to_vec()
         };
-        self.set_list(&mut self.write(x), layer, new);
+        let mut lists = self.write(x);
+        if slot {
+            let y = if keep {
+                out
+            } else {
+                self.pick_outside(x, &new)
+            };
+            self.outside[x as usize].store(y, Ordering::Relaxed);
+            if y != NO_ROW {
+                new.push(y);
+            }
+        }
+        self.set_list(&mut lists, layer, new);
     }
 
     /// `GraphIndex.seal`: the arrays of a segment
@@ -1283,6 +1424,43 @@ mod tests {
             unreached += out.ids.len() - reached(&out);
         }
         assert_eq!(unreached, 0, "rows that no walk from the entry row reaches");
+    }
+
+    #[test]
+    fn the_outside_slot_gives_every_row_one_entry_beyond_the_cap_and_keeps_it_through_deletes() {
+        let kernel = Kernel::of(SumOrder::Scalar);
+        for seed in 0..6u64 {
+            let mut p = GraphParams::defaults();
+            p.m = 4;
+            p.ef_construction = 24;
+            p.seed = seed as i64;
+            p.outside_draws = 3;
+            let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
+            let n = 200usize;
+            for id in 0..n {
+                b.add(id as i64, &vec_of(seed * 10_000 + id as u64))
+                    .unwrap();
+            }
+            // nearly every row has an entry (not the first rows, which may find no row outside their list), and it is in its list
+            let with = (0..n).filter(|&o| b.outside_of(o as u32) != NO_ROW).count();
+            assert!(with >= n * 9 / 10, "seed {seed}: {with} entries");
+            for o in (0..n).filter(|&o| b.outside_of(o as u32) != NO_ROW) {
+                assert!(b.list(o as u32, 0).contains(&b.outside_of(o as u32)));
+            }
+            let built = b.finish();
+            let seg =
+                segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            for id in (0..n).filter(|id| id % 3 == 0) {
+                assert!(g.delete(id as i64));
+            }
+            for id in n..n + 20 {
+                g.add(id as i64, &vec_of(seed * 10_000 + id as u64))
+                    .unwrap();
+            }
+            let out = g.finish();
+            assert_eq!(out.ids.len() - reached(&out), 0, "seed {seed}");
+        }
     }
 
     #[test]

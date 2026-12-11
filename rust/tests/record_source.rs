@@ -924,7 +924,7 @@ fn a_close_that_arrives_while_the_snapshot_is_read_ends_the_rebuild() {
 #[test]
 fn a_failed_rebuild_leaves_the_version_counter_alone() {
     let mut cfg = config();
-    cfg.graph.outside_draws = 1; // a graph with it is not built yet: the build fails after the rows were read
+    cfg.graph.m = 0; // a graph without neighbors is refused by the build, after the rows were read
     let t = TieredIndex::create_with(DIM, METRIC, cfg, SumOrder::Scalar).unwrap();
     t.add(1, &vector(1)).unwrap();
     let version = t.version();
@@ -932,7 +932,7 @@ fn a_failed_rebuild_leaves_the_version_counter_alone() {
     h.commit(30, &[]);
     let s = h.snapshot();
     let failed = t.rebuild_from_at(s.records, EPOCH, s.position);
-    assert!(matches!(failed, Err(Error::Unsupported(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::Argument(_))), "{failed:?}");
     assert_eq!(t.version(), version);
     assert_eq!(t.epoch(), None);
     assert_eq!(t.len(), 1);

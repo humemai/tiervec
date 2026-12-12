@@ -157,7 +157,7 @@ final class RidReuseRig {
             "a merge does not carry the marks that were set while it ran onto its segment");
     static final Mutation M4 = new Mutation(
             "M4",
-            "for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran",
+            "seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran",
             ";",
             "a seal does not mark the rows of its segment that were hidden while it ran");
 

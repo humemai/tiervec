@@ -166,7 +166,7 @@ The file format keeps the fp32 vectors of a segment as one section of at most ab
 |---|---:|---:|---:|---:|
 | Most rows in one segment | 5,592,405 | 2,796,202 | 2,097,151 | 1,398,101 |
 
-Below `2 * graph.M` dimensions the array of the layer 0 edges sets the bound instead.
+Below `2 * graph.M` dimensions (`2 * graph.M + 1` with `graph.outsideDraws` above 0, which adds one layer 0 link per row) the array of the layer 0 edges sets the bound instead.
 
 The limit that the tier builds to needs no setting:
 

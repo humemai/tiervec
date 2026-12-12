@@ -669,7 +669,7 @@ impl TieredIndex {
     }
 
     /// An upper bound of the bytes that a build of `rows` rows adds to what the tier owns while it runs: the rows that it reads, the copy of the
-    /// vectors in the builder, the arrays that it makes (at most `2 * M` links per row at layer 0, a slack for the upper layers, the codes when
+    /// vectors in the builder, the arrays that it makes (at most `2 * M` links per row at layer 0 (`2 * M + 1` with the outside slot), a slack for the upper layers, the codes when
     /// the graph has them, the vectors unless `MAPPED`), and the bytes of the file that it writes, which are held as long as the arrays are.
     pub fn estimate_build_bytes(&self, rows: usize, cfg: &Config) -> u64 {
         let how = Layout {
@@ -1178,9 +1178,10 @@ impl TieredIndex {
         pinned
     }
 
-    /// the most rows that a sealed graph of this dimension and `M` can hold (`GraphIndex.maxSealedRows`)
+    /// the most rows that a sealed graph of this dimension and `M` can hold (`GraphIndex.maxSealedRows`: a row holds `2 * M` layer 0 links, one more with the outside slot on)
     fn most_rows(&self, cfg: &Config) -> usize {
-        ((i32::MAX as usize - 8) / self.dim.max(2 * cfg.graph.m as usize)).max(1)
+        let links = 2 * cfg.graph.m as usize + usize::from(cfg.graph.outside_draws > 0);
+        ((i32::MAX as usize - 8) / self.dim.max(links)).max(1)
     }
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
@@ -1397,6 +1398,42 @@ mod tests {
 
     fn cfg() -> Config {
         Config::defaults()
+    }
+
+    /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one
+    #[test]
+    fn the_row_cap_counts_the_outside_slot() {
+        let mut c = cfg();
+        let m = c.graph.m as usize;
+        let t = TieredIndex::create_with(4, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+        assert_eq!(t.most_rows(&c), (i32::MAX as usize - 8) / (2 * m));
+        c.graph.outside_draws = 1;
+        assert_eq!(t.most_rows(&c), (i32::MAX as usize - 8) / (2 * m + 1));
+        c.max_segment_rows = i32::MAX as _;
+        let how = t.layout_of(&lock(&t.write));
+        assert_eq!(t.row_cap(&c, how), (i32::MAX as usize - 8) / (2 * m + 1));
+        let wide = TieredIndex::create_with(4096, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+        assert_eq!(
+            wide.most_rows(&c),
+            (i32::MAX as usize - 8) / 4096,
+            "the vectors set it above 2 * M + 1 dimensions"
+        );
+    }
+
+    /// issue #542: a real seal with the outside slot on, a dimension below `2 * M`, and a small limit splits into several segments
+    #[test]
+    fn a_seal_with_the_outside_slot_splits_at_the_limit() {
+        let mut c = cfg();
+        c.graph.outside_draws = 1;
+        c.max_segment_rows = 100;
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for id in 0..350i64 {
+            let f = id as f32;
+            t.add(id, &[f, (f * 0.37).sin(), (f * 0.11).cos(), 1.0])
+                .unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        assert_eq!((t.segment_count(), t.pending_tail(), t.len()), (4, 0, 350));
     }
 
     #[test]

@@ -1509,7 +1509,7 @@ public final class TieredIndex implements VecIndex {
     /** {@link #segmentRowCap()} for a build in a layout whose caller holds {@code besideBytes} that the tier does not count */
     private int segmentRowCap(Layout how, long besideBytes) {
         int set = cfg.maxSegmentRows();
-        if (set != 0) return Math.min(set, GraphIndex.maxSealedRows(dim, cfg.graph().M()));
+        if (set != 0) return Math.min(set, GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0));
         return automaticRowCap(memoryRoom(), heldBytesForLimit() + besideBytes, how);
     }
 
@@ -1525,7 +1525,7 @@ public final class TieredIndex implements VecIndex {
     private int automaticRowCap(long budgetBytes, long heldBytes, Layout how) {
         long forBuild = Math.max(budgetBytes / 8, Math.max(0L, budgetBytes - heldBytes) / 7 * 4);
         long rows = Math.max(0L, forBuild - how.buildBlockBytes(dim)) / how.buildBytesPerRow(dim, cfg.graph().M());
-        return (int) Math.min(GraphIndex.maxSealedRows(dim, cfg.graph().M()), Math.max(LEAST_AUTOMATIC_ROWS, rows));
+        return (int) Math.min(GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0), Math.max(LEAST_AUTOMATIC_ROWS, rows));
     }
 
     /** what the segments and the tail rows hold on the heap, by arithmetic and without a lock (a pick of a merge asks often) */

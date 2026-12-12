@@ -876,14 +876,18 @@ public final class ScaleGate {
                 lat.add(System.nanoTime() - a);
                 if (Bench.malformed(h, k) != null) bad++;
                 if (System.nanoTime() - lastWin >= 60_000_000_000L) {
-                    say(window(t, lat, winFrom, System.nanoTime() - t0));
+                    long winEnd = System.nanoTime();
+                    say(window(t, lat, winFrom, winEnd - t0, lastWin, winEnd));
                     winFrom = lat.n;
-                    lastWin = System.nanoTime();
+                    lastWin = winEnd;
                 }
             }
+            // the stream's duration ends with its last search: the TASK lines below are not part of it
+            double seconds = (System.nanoTime() - t0) / 1e9;
+            taskLines(t, t0, ScaleGate::say);
             long[] sorted = Arrays.copyOf(lat.a, lat.n);
             Arrays.sort(sorted);
-            return new Paced(sorted, bad, (System.nanoTime() - t0) / 1e9);
+            return new Paced(sorted, bad, seconds);
         }
 
         // ---- reopen: a fresh JVM, the index files out of the page cache
@@ -1067,8 +1071,9 @@ public final class ScaleGate {
      * and 10.61 ms beside the writes, with no row in the log that says why): the searches of the last minute (count, p50, p99), the segments that
      * the tier holds and the seals and merges that have ended, the collections of the JVM (count and milliseconds, all collectors), and the major
      * faults of the process, cumulative (seals, merges, collections, faults) except the searches, p50 and p99 of the minute and the segments and tail now. Two lines give the change over a minute.
+     * Appended fields: endUtc (the UTC wall time of the window's end), maxSealDoneMs and maxMergeDoneMs (the longest seal and merge that finished in the window), droppedTasks.
      */
-    static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs) {
+    static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs, long windowStartNs, long windowEndNs) {
         long[] w = Arrays.copyOfRange(lat.a, from, lat.n);
         Arrays.sort(w);
         long gcCount = 0, gcMs = 0;
@@ -1077,9 +1082,35 @@ public final class ScaleGate {
             gcMs += Math.max(0, b.getCollectionTime());
         }
         TieredIndex.Stats st = t.stats();
-        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d",
+        // appended fields (issue #321): the UTC wall time of the window's end, the longest seal and the longest merge that FINISHED in the window
+        // (a task is logged when it ends, so one that is still running is not in the window it spans; it is in the window where it ends, and in its
+        // TASK line after the series), and the tasks that did not fit the 4096 slots of the task log (their windows are short by those)
+        long sealMs = 0, mergeMs = 0;
+        for (int i = 0; i < st.taskKinds().length; i++) {
+            if (st.taskEndNs()[i] - windowStartNs < 0 || st.taskEndNs()[i] - windowEndNs > 0) continue;
+            long ms = (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L;
+            if (st.taskKinds()[i] == 1) sealMs = Math.max(sealMs, ms);
+            else mergeMs = Math.max(mergeMs, ms);
+        }
+        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d endUtc=%s maxSealDoneMs=%d maxMergeDoneMs=%d droppedTasks=%d",
                 phase, sinceStartNs / 1e9, w.length, Bench.pct(w, .5) / 1e6, Bench.pct(w, .99) / 1e6, st.segments(), st.tailSize(), st.seals(), st.merges(),
-                gcCount, gcMs, majorFaults());
+                gcCount, gcMs, majorFaults(), utc(windowEndNs), sealMs, mergeMs, st.taskDropped());
+    }
+
+    /** the UTC wall time (ISO 8601, milliseconds) of a System.nanoTime() value of this JVM */
+    static String utc(long nanoTime) {
+        return java.time.Instant.now().minusNanos(System.nanoTime() - nanoTime).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+    }
+
+    /** after a paced series: one TASK line per seal or merge that ended after the series began, so that a slow minute is matched to the task that ran in it, still running or not */
+    static void taskLines(TieredIndex t, long fromNs, java.util.function.Consumer<String> say) {
+        TieredIndex.Stats st = t.stats();
+        for (int i = 0; i < st.taskKinds().length; i++) {
+            if (st.taskEndNs()[i] - fromNs < 0) continue;
+            say.accept(f("TASK phase=%s kind=%s startUtc=%s endUtc=%s ms=%d rows=%d", phase, st.taskKinds()[i] == 1 ? "seal" : "merge", utc(st.taskStartNs()[i]), utc(st.taskEndNs()[i]),
+                    (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L, st.taskRows()[i]));
+        }
+        if (st.taskDropped() > 0) say.accept(f("TASK phase=%s dropped=%d (the task log holds 4096)", phase, st.taskDropped()));
     }
 
     record Paced(long[] lat, int bad, double seconds) {

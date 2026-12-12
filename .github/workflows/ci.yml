@@ -563,7 +563,7 @@ jobs:
           grep -q '^MATCHED mode=sq8 ' target/bench/m-tier-sq8.txt
           grep -q '^PROPS newIds=1500 newMissedByNextSearch=0 ' target/bench/m-tier-fp32.txt
           grep -q '^PROPS newIds=1500 newMissedByNextSearch=0 ' target/bench/m-tier-sq8.txt
-          grep -q '^JVECTOR jar=jvector-4.1.0-rc.1.jar .* quant=int8 ' target/bench/m-jv-int8.txt
+          grep -q '^JVECTOR jar=jvector-4.1.0-rc.[0-9]*.jar .* quant=int8 ' target/bench/m-jv-int8.txt
           grep -q '^MATCHED mode=int8 ' target/bench/m-jv-int8.txt
           grep -q '^MATCHED mode=int8-rerank ' target/bench/m-jv-int8.txt
           grep -q '^SEARCH kind=filtered .* mode=int8-rerank$' target/bench/m-jv-int8.txt

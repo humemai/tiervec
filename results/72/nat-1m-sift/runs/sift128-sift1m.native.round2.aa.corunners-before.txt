@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 962425  176       3 /home/tk/.cache/uv/builds-v0/.tmpF5aFHA/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 821767  100     693 /home/tk/.cache/uv/builds-v0/.tmpQJpIM0/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 938537 95.5     140 /home/tk/build-scratch/jdk21/jdk-21.0.13.1+2/bin/java -classpath /home/tk/.m2/wrapper/dists/apache-maven-3.10.2/56124771/boot/plexus-classw
+ 957074 56.3      24 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_inboxstream_refresh_952.py tests/test_
+ 851149 33.7     423 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 879200 28.7     327 /home/tk/build-scratch/ho954/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 851146 28.0     423 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 879307 26.8     327 /home/tk/build-scratch/ho954/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 851158 24.7     423 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 851152 24.7     423 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 879274 24.2     327 /home/tk/build-scratch/ho954/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 879240 20.0     327 /home/tk/build-scratch/ho954/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))

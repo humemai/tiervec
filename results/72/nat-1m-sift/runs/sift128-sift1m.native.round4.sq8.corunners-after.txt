@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1954021  101     327 /home/tk/.cache/uv/builds-v0/.tmpDG7xkX/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+2028817 99.8       7 /home/tk/.cache/uv/builds-v0/.tmpoiS1Gx/bin/python uniq.py --arm after --rows 1000000 --kind unique --shape shuffled
+1966364 50.9     181 /home/tk/build-scratch/ho-962/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2030959 50.0       0 /home/tk/build-scratch/ho-962/.venv/bin/python -I -c import sys import controlplane.worker.wear banned = {'smtplib', 'requests', 'starlette
+1966371 47.3     181 /home/tk/build-scratch/ho-962/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1966377 40.8     180 /home/tk/build-scratch/ho-962/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2030910 31.2       0 /opt/google/chrome/chrome --type=renderer --top-chrome-webui --crashpad-handler-pid=2029587 --enable-crash-reporter=, --noerrdialogs --user
+1966374 23.0     181 /home/tk/build-scratch/ho-962/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2029572 20.4       5 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2029881 20.1       4 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2030850 20.0       0 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=2024745 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/play
+2030836 17.4       0 /opt/google/chrome/chrome --type=renderer --top-chrome-webui --crashpad-handler-pid=2024745 --enable-crash-reporter=, --noerrdialogs --user

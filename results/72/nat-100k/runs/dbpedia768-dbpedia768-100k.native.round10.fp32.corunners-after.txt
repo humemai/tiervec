@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 562611  190       5 /home/tk/build-scratch/tvq-165/jdk25/bin/java -Xms3g -Xmx3g -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError --add-modules jdk.incubator.vec
+ 546045  101     317 /home/tk/.cache/uv/builds-v0/.tmpXssGlR/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 562841  100       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+ 562116 99.5      25 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name humemdb_cypher --edition=2024 crates/humemdb-cypher/src
+3238470  2.7   34733 /opt/google/chrome/chrome
+  17235  1.8  117344 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.6   34712 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5  104774 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.4  117345 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.1  117349 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+3238545  1.1   34732 /opt/google/chrome/chrome --type=gpu-process --gpu-recent-crash-count=0 --ozone-platform=wayland --render-node-override=/dev/dri/renderD128
+3238980  1.0   34729 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch

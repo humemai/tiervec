@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 351089  195      24 /home/tk/build-scratch/tiervec72-sq8-20261211/bench-native-03a3b46ca28fa91304e4d3ddc36c1180140dd460 -Xmx4g --data /home/tk/build-scratch/ti
+ 351334  164      14 /home/tk/.cache/uv/builds-v0/.tmpjX400a/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/wrapper-vs-dsl-load-laptop-20
+ 350711  100      42 /home/tk/.cache/uv/builds-v0/.tmpsq6HZf/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 350459 99.7      53 /home/tk/build-scratch/hdb160-main-target/release/build/humemdb/96d55ae9ad2498ce/out/filtered_vector_timing-96d55ae9ad2498ce --ignored --no
+ 351662 23.6       0 gh pr checks 540 -R humemai/tiervec --json name,bucket
+ 351654 14.0       0 gh pr checks 537 -R humemai/tiervec --json name,bucket
+3238470  3.0   27406 /opt/google/chrome/chrome
+  17235  1.7  110018 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.7   27386 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5   97447 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.5  110018 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+3238545  1.3   27406 /opt/google/chrome/chrome --type=gpu-process --gpu-recent-crash-count=0 --ozone-platform=wayland --render-node-override=/dev/dri/renderD128

@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 536636  166     213 /home/tk/build-scratch/tiervec72-sq8-20261211/bench-native-03a3b46ca28fa91304e4d3ddc36c1180140dd460 -Xmx4g --data /home/tk/build-scratch/ti
+ 501250  100     763 /home/tk/.cache/uv/builds-v0/.tmpILXAgw/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 542955  100       1 /home/tk/build-scratch/hdb-525-node/target/release/build/humemdb/4e7427dd5feb026d/out/filtered_vector_recall-4e7427dd5feb026d --ignored --n
+3238470  2.7   34296 /opt/google/chrome/chrome
+  17235  1.7  116908 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.5   34276 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5  104337 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.4  116909 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.1  116912 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+3238545  1.1   34296 /opt/google/chrome/chrome --type=gpu-process --gpu-recent-crash-count=0 --ozone-platform=wayland --render-node-override=/dev/dri/renderD128
+3238980  1.1   34293 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+3245078  1.0   34207 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -

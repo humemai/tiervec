@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 654710  184       4 /home/tk/.cache/uv/builds-v0/.tmpEmtjOg/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 653862  108      34 /home/tk/.cache/uv/builds-v0/.tmp1ByW5l/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 654830  9.3       0 /home/tk/.local/share/uv/python/cpython-3.15-linux-x86_64-gnu/bin/python3.15 -I /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/resour
+  17235  1.9  119023 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+ 979435  1.5  106452 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.3  119024 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.2  119027 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+  16471  0.9  119025 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+1059719  0.9  103723 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+ 654815  0.8       1 ssh -o BatchMode=yes -o ConnectTimeout=20 mini rsync --server -logDtpre.iLsfxCIvu . tower/snapshots/
+  21228  0.8  118978 btop
+  16774  0.6  119024 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

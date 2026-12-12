@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 475032  171       2 /home/tk/build-scratch/tvq-165/jdk25/bin/java -Xms4g -Xmx4g -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError --add-modules jdk.incubator.vec
+ 474103  110      26 /home/tk/.cache/uv/builds-v0/.tmptYRASj/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 475156  100       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+ 474891 99.6       8 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name humemdb_cypher --edition=2024 crates/humemdb-cypher/src
+ 474721 98.0      11 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name decypher --edition=2024 /home/tk/.cargo/registry/src/in
+ 474716 96.7      11 /usr/libexec/gcc/x86_64-linux-gnu/15/cc1 -quiet -imultiarch x86_64-linux-gnu -D SQLITE_CORE -D SQLITE_DEFAULT_FOREIGN_KEYS=1 -D SQLITE_ENAB
+3238470  2.7   32582 /opt/google/chrome/chrome
+  17235  1.7  115193 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.5   32561 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5  102623 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.4  115194 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.1  115198 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --

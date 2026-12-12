@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1117215  190       8 /home/tk/.cache/uv/builds-v0/.tmpdvoe0J/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 985120  100     566 /home/tk/.cache/uv/builds-v0/.tmpb1R92m/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+1117344 70.4       7 /home/tk/.cache/uv/builds-v0/.tmp0OSBy4/bin/python -I -B /home/tk/build-scratch/kit273/rep.py arcadedb_e2 W 1 0 0 /home/tk/build-scratch/ki
+1118593 50.0       0 /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3/bin/python /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3/bin/no-commit-to-b
+1067124 41.6     186 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1067133 39.0     186 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1067144 38.2     186 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1038578 34.2     283 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1038573 29.7     283 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1038583 29.0     283 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1038586 26.4     283 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1067139 24.4     186 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))

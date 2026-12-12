@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1733859  111     145 /home/tk/.cache/uv/builds-v0/.tmpLio7tX/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+1756695  100       1 /home/tk/build-scratch/hdb-target/debug/build/humemdb-conformance/e673edb22d181f8a/out/compiler-e673edb22d181f8a
+1756417  100       7 /home/tk/.cache/uv/builds-v0/.tmpG9e1xY/bin/python uniq.py --arm after --rows 1000000 --kind unique --shape int
+1700339 57.3     256 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1700325 47.2     256 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1700352 43.0     256 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1700328 23.5     256 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1756644  5.3       3 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -I -c import json, os, signal, sys, threading from controlplane.worker.cli import main
+1700276  3.0     257 /home/tk/build-scratch/ho-pool-wire/.venv/bin/python -m pytest -q -n 4 --dist loadscope
+  17235  2.1  124765 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+ 979435  1.5  112195 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.3  124766 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

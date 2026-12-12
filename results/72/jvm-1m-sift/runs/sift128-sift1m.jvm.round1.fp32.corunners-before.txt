@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2643401  200       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+2643228  100       2 /home/tk/repos/humemai/mmdbbench/.venv/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/unique-index-load-laptop-20261
+2642651 99.6      26 /home/tk/.cache/uv/builds-v0/.tmpRd4cLy/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/colp-lists-laptop-20261211-26
+2643285  3.2       0 /usr/bin/bash ./run_ab.sh
+  17235  2.0  129072 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+ 979435  1.5  116501 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.3  129073 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.2  129076 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+1059719  1.0  113772 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  16471  1.0  129074 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  21228  0.8  129027 btop
+  16774  0.6  129073 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

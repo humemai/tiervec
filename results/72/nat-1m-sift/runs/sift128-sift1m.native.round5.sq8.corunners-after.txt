@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2372905  171       9 /home/tk/.cache/uv/builds-v0/.tmpY4xbkB/bin/python uniq.py --arm after --rows 1000000 --kind unique --shape int
+2376829 63.1       0 /home/tk/build-scratch/ho-961/.venv/bin/python -I -c import os, signal, sys, threading from controlplane.worker.cli import main threading.T
+2337324 56.5      98 /home/tk/build-scratch/ho-961/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2337327 48.4      98 /home/tk/build-scratch/ho-961/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2337305 46.2      98 /home/tk/build-scratch/ho-961/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2376778 40.5       0 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=2369885 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/play
+2376758 39.0       0 /opt/google/chrome/chrome --type=renderer --top-chrome-webui --crashpad-handler-pid=2369885 --enable-crash-reporter=, --noerrdialogs --user
+2369801 36.4      14 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2370479 36.0      14 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2337308 35.3      98 /home/tk/build-scratch/ho-961/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2369805 34.7      14 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2370374 34.2      14 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back

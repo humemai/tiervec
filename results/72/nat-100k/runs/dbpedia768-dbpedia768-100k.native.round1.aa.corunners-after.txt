@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 345560  195      16 /home/tk/build-scratch/tvq-165/jdk25/bin/java -Xms4g -Xmx4g -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError --add-modules jdk.incubator.vec
+ 345412  160      20 /home/tk/.cache/uv/builds-v0/.tmplzgmOA/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/wrapper-vs-dsl-load-laptop-20
+ 345736  119      12 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name tiervec --edition=2024 src/lib.rs --error-format=json -
+ 342224  100     141 /home/tk/.cache/uv/builds-v0/.tmpm5ddoi/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 345732 91.7      12 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name syn --edition=2021 /home/tk/.cargo/registry/src/index.c
+ 345735 91.2      12 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name tiervec --edition=2024 src/lib.rs --error-format=json -
+ 345889 84.4       6 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name cbindgen --edition=2021 /home/tk/.cargo/registry/src/in
+3238470  3.0   27188 /opt/google/chrome/chrome
+  17235  1.7  109800 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.7   27168 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5   97229 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.5  109800 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

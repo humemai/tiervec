@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1854811  120       0 /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/python /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/check-me
+1854813  120       0 /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/python /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/check-me
+1854814  120       0 /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/python /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/check-me
+1789848  101     475 /home/tk/.cache/uv/builds-v0/.tmpFPkv5o/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+1852809  100      12 /home/tk/repos/humemai/mmdbbench/.venv/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/unique-index-load-laptop-20261
+1854782  100       0 /home/tk/build-scratch/hops-964/.venv/bin/python -c import sys; from controlplane import main; sys.exit(main(sys.argv[1:])) worker lanes qu
+1854812  100       0 /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/python /home/tk/.cache/pre-commit/repoj7gu4xnc/py_env-python3.15/bin/check-me
+1806954 63.9     186 /home/tk/build-scratch/hops-964/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1806945 61.9     186 /home/tk/build-scratch/hops-964/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1806942 54.8     186 /home/tk/build-scratch/hops-964/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1806939 46.3     186 /home/tk/build-scratch/hops-964/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1854673 27.2       0 /home/tk/.cache/uv/archive-v0/RyJKtgqBKSO0PPMx/bin/python /home/tk/.cache/uv/archive-v0/RyJKtgqBKSO0PPMx/bin/pre-commit run --all-files --s

@@ -882,10 +882,12 @@ public final class ScaleGate {
                     lastWin = winEnd;
                 }
             }
+            // the stream's duration ends with its last search: the TASK lines below are not part of it
+            double seconds = (System.nanoTime() - t0) / 1e9;
             taskLines(t, t0, ScaleGate::say);
             long[] sorted = Arrays.copyOf(lat.a, lat.n);
             Arrays.sort(sorted);
-            return new Paced(sorted, bad, (System.nanoTime() - t0) / 1e9);
+            return new Paced(sorted, bad, seconds);
         }
 
         // ---- reopen: a fresh JVM, the index files out of the page cache

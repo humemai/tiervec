@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 597508  185       4 /home/tk/.cache/uv/builds-v0/.tmpm4Yudo/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 577316  105     316 /home/tk/.cache/uv/builds-v0/.tmp7ofFkG/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 597667  100       1 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name dir_interop --edition=2024 tests/dir_interop.rs --error
+ 597408 99.5       7 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name cbindgen --edition=2021 /home/tk/.cargo/registry/src/in
+ 597223 99.4      12 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name syn --edition=2021 /home/tk/.cargo/registry/src/index.c
+ 597301 99.0       9 /home/tk/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name tiervec --edition=2024 src/lib.rs --error-format=json -
+3238470  2.6   35612 /opt/google/chrome/chrome
+ 597621  1.8       2 /home/tk/.local/share/uv/python/cpython-3.15-linux-x86_64-gnu/bin/python3.15 -I /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/resour
+  17235  1.8  118224 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.5   35592 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5  105653 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.4  118224 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

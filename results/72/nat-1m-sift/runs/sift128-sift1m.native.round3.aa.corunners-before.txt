@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1307773  200       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+1303748  189       9 /home/tk/.cache/uv/builds-v0/.tmpJ3TpWS/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+1301462  146      17 /home/tk/.cache/uv/builds-v0/.tmpffKjdt/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+1306953 38.2       1 /home/tk/build-scratch/ho-953/.venv/bin/python -c import sys; from controlplane import main; sys.exit(main(sys.argv[1:])) serve --snapshots
+1185731 32.0     334 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1185746 30.5     334 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1222520 27.2     219 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1229222 26.4     188 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1222613 24.8     219 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1222502 24.5     219 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1185755 24.2     334 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1185768 24.1     334 /home/tk/build-scratch/ho-951/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))

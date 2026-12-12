@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2755392  149      20 /home/tk/.cache/uv/builds-v0/.tmpdWPurA/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/first-rep-273-laptop-20261212
+2755956  118       0 /home/tk/.cache/uv/builds-v0/.tmpvENp0p/bin/python uhash.py --arm after --rows 1000000 --kind unique_hash --shape int
+2755939  6.3       0 uv run --no-project --python 3.12 --with numpy==2.5.4 --with JPype1==1.7.1 --with pandas==3.1.0 --with polars==2.1.0 --with pyarrow==26.0.0
+  17235  2.0  133617 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+2688611  1.8    2680 /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/python /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/controlplane
+  16801  1.2  133618 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.2  133622 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+1059719  1.0  118317 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  16471  1.0  133619 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+2755637  0.9      14 [python3.15] <defunct>
+  21228  0.8  133573 btop
+  16774  0.6  133618 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

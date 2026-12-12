@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2808112  415      22 /opt/java/openjdk/bin/java -XX:HeapDumpPath=/home/arcadedb/log -Darcadedb.server.rootPassword=dbbenchpass -Darcadedb.server.defaultDatabase
+2808895  117       1 /home/tk/.cache/uv/builds-v0/.tmpUss4uL/bin/python uhash.py --arm before --rows 1000000 --kind unique_hash --shape string
+2808365 41.9      20 /home/tk/.cache/uv/builds-v0/.tmpmT4SMa/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/first-rep-273-laptop-20261212
+2808898  4.5       1 /home/tk/.local/share/uv/python/cpython-3.15-linux-x86_64-gnu/bin/python3.15 -I /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/resour
+2808178  2.2      22 /usr/bin/docker-proxy -proto tcp -host-ip 127.0.0.1 -host-port 2480 -container-ip 172.17.0.2 -container-port 2480 -use-listen-fd
+2808878  2.1       1 uv run --no-project --python 3.12 --with numpy==2.5.4 --with JPype1==1.7.1 --with pandas==3.1.0 --with polars==2.1.0 --with pyarrow==26.0.0
+  17235  2.0  135590 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+2688611  1.7    4652 /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/python /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/controlplane
+  16801  1.2  135590 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.1  135594 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+1059719  1.0  120290 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  16471  1.0  135592 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

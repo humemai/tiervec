@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 681963  189       8 /home/tk/.cache/uv/builds-v0/.tmpXjk48q/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 670291  101     204 /home/tk/.cache/uv/builds-v0/.tmpgoWsnG/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 682595  100       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+ 682554 93.7       0 /home/tk/.cache/pre-commit/repof70_k2dg/py_env-python3/bin/python /home/tk/.cache/pre-commit/repof70_k2dg/py_env-python3/bin/detect-secrets
+ 682404 12.5       1 /home/tk/.cache/uv/archive-v0/pC0Xj06lBzTiA8HG/bin/python -mpre_commit hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --
+  17235  1.9  119731 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+ 979435  1.5  107161 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.3  119732 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.2  119735 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+  16471  0.9  119733 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+1059719  0.9  104431 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  21228  0.8  119686 btop

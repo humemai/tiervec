@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 605012  191      15 /home/tk/.cache/uv/builds-v0/.tmpnZ7XX3/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 604314 99.7      32 /home/tk/.cache/uv/builds-v0/.tmp6jDmBs/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 605553 17.0       0 gh issue list -R tae898/humem-ops --state open --search Tower down OR timed out OR inbox --json number,title --jq .[]|"\(.number) \(.title)
+ 605535 11.7       0 gh api repos/humemai/arcadedb/actions/jobs/149854904801/logs
+ 605523 10.9       0 gh pr checks 529 -R humemai/humemdb --json name,bucket
+ 605308  7.1       6 /home/tk/build-scratch/tv-outside/rust/target/release/build/tiervec/599feabb30e60101/out/model-599feabb30e60101
+ 605561  2.7       0 /usr/bin/bash ./run_ab.sh
+3238470  2.7   35698 /opt/google/chrome/chrome
+ 605416  2.4       3 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ex
+ 605410  2.1       3 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ex
+  17235  1.8  118309 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.5   35677 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch

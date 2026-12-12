@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 814041  178       1 /home/tk/.cache/uv/builds-v0/.tmpVJGvZw/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+ 778074  144     150 /home/tk/build-scratch/jdk21/jdk-21.0.13.1+2/bin/java -classpath /home/tk/.m2/wrapper/dists/apache-maven-3.10.2/56124771/boot/plexus-classw
+ 772259  107     197 /home/tk/.cache/uv/builds-v0/.tmpXSOU96/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 810233 56.3      13 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -m pytest -q -p no:cacheprovider -k idle or docs or changelog
+ 775033 54.1     167 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 775090 45.3     167 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 775071 41.5     167 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 775047 27.4     167 /home/tk/build-scratch/ho342/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+ 773873  4.4     170 /home/tk/build-scratch/ho342/.venv/bin/python -m pytest -q -n 4 --dist loadscope
+ 814190  3.5       1 /home/tk/.local/share/uv/python/cpython-3.15-linux-x86_64-gnu/bin/python3.15 -I /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/resour
+  17235  2.0  120450 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+ 979435  1.5  107880 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane

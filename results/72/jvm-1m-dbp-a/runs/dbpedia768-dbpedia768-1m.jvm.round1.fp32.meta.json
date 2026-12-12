@@ -1,0 +1,1 @@
+{"data":"dbpedia768","set":"dbpedia768-1m","kind":"jvm","round":1,"arm":"fp32","rc":0,"seconds":1714,"throttle_core_ms":0,"throttle_package_ms":0,"cpus":"10-11","cpus_end":"10-11","rows":999000}

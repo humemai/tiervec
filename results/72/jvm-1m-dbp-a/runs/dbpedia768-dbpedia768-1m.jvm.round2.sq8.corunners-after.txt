@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+  16801  2.0  149883 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  17235  1.8  149883 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+2688611  1.5   18945 /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/python /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/controlplane
+  16036  1.1  149887 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+1059719  1.0  134582 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  16471  0.9  149885 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  21228  0.8  149838 btop
+  16774  0.6  149884 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16090  0.5  149887 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+  11733  0.5  149907 sway
+   7192  0.4  149913 /usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=41641
+   6932  0.4  149914 /usr/sbin/NetworkManager --no-daemon

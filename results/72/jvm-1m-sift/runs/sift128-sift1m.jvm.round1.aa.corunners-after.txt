@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2691536  100       0 git checkout -q 547321dd
+2691445 99.3       3 /home/tk/.cache/uv/builds-v0/.tmpws19GL/bin/python uhash.py --arm before --rows 1000000 --kind unique_hash --shape int
+2688611  4.3     108 /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/python /home/tk/.local/share/controlplane/app/eadcfe722b/.venv/bin/controlplane
+  17235  2.0  131045 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+  16801  1.2  131046 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  16036  1.2  131050 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --
+1059719  1.0  115745 /home/tk/.vscode/extensions/anthropic.claude-code-2.1.340-linux-x64/resources/native-binary/claude --output-format stream-json --verbose --
+  16471  1.0  131048 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+2691425  0.9       3 uv run --no-project --python 3.12 --with numpy==2.5.4 --with pandas==3.1.0 --with polars==2.1.0 --with pyarrow==26.0.0 --with psutil==7.2.2
+  21228  0.8  131001 btop
+2690928  0.7      19 [python3.15] <defunct>
+  16774  0.6  131047 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri

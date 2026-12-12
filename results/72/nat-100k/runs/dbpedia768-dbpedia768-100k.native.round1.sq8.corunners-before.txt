@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 322178  125      64 /home/tk/.cache/uv/builds-v0/.tmpcbI6qN/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/wrapper-vs-dsl-load-laptop-20
+ 289808  101     638 /home/tk/.cache/uv/builds-v0/.tmpTMTitQ/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 328237  100       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+ 260712 98.2    1267 /home/tk/.rustup/toolchains/nightly-2026-12-01-x86_64-unknown-linux-gnu/bin/miri --sysroot /home/tk/.cache/miri/nightly-2026-12-01-x86_64-u
+ 327913  7.1      12 /home/tk/build-scratch/tvo-target/release/build/tiervec/599feabb30e60101/out/model-599feabb30e60101
+ 328178  3.8       2 gh pr create -R humemai/humemdb --head fix-fvt-blob-tests --base main -t Filtered-vector tests: store vectors as float32 blobs, run on libr
+3238470  3.0   26723 /opt/google/chrome/chrome
+  17235  1.7  109334 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.7   26702 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5   96764 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+  16801  1.5  109335 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+  79628  1.3    3769 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch

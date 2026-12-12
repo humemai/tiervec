@@ -1,0 +1,57 @@
+BENCH-RESULT format=1 harness=ai.humem.tiervec.Bench
+RUN started=2026-12-11T13:09:52.464729008Z host=laptop-cores-4-5
+COMMIT sha=ef4eee53b6dfbcb91332843e87008d6e9924095a modifiedFiles=177
+SEED seed=42 data=file filter=hash-uniform queryIdBase=1125899906842624
+CPU model="Intel(R) Core(TM) Ultra X9 388H" logicalCpus=16 cpusAllowedList=4-5 availableProcessors=2 flagsOfCpu=4
+CPUFLAGS fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdt_a rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni lam wbnoinvd dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid bus_lock_detect movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities
+CPUFREQ governor=powersave noTurbo=1 cpuMaxKHz=1700000
+RAM totalKiB=31825324 availableKiB=15906932
+OS name=Linux version=7.0.0-48-generic arch=amd64
+JDK version=25.0.4.1.1 vendor=GraalVM Community runtime=25.0.4.1.1+1-jvmci-25.4-b23 vm="Substrate VM" vmVersion=25.0.4.1.1+1
+JVM maxHeapMiB=3072 collectors=young generation scavenger,complete scavenger args=[]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS build-threads=2 build-timeout-s=14400 clusters=100 conc-seconds=0 conc-window-s=30 data=/home/tk/build-scratch/tiervec72-sq8-20261211/data/sift100k delete-rate=100 dim=128 disk= ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 ef-sweep=20,50,200,400 efc=200 engine=tiervec final-queries=100 host-label=laptop-cores-4-5 jvector-alpha=1.2 jvector-overflow=1.2 k=10 load=rebuild m=16 max-segments=8 merge-fan=4 min-recall=0 min-scan-recall=0 n=100000 out=/home/tk/repos/humemai/mmdbbench/.notes/bench/repros/tiervec72-sq8-timing-laptop-20261211/nat-100k/runs/sift128-sift100k.native.round4.sq8.txt.tmp props=0 quant=sq8 queries=1000 repo=. reps=5 scan-below=0,1 searchers=2 seed=42 settle=none shares= sigma=0.4 small-limit=1000 tail-limit=2000 targets=0.95,0.99 threads=0 walk-first=0 write-rate=500 writers=2
+DATASET path=/home/tk/build-scratch/tiervec72-sq8-20261211/data/sift100k count=100000 created=2026-12-11T11:27:05Z dim=128 format=1 heldout=test-set-of-the-file metric=cosine normalized=true prep-script=study-106 prep_set.py subset over scripts/prep_real_dataset.py sha256 4c6b1cf2041d5d55f6ae501666dec53b3fd61e016f76202398c2ff9054c821e3 queries=1000 rule=every vector and query scaled to length 1 and scored by the cosine (the harness scores only the cosine); the exact answers are those of the cosine, not the file's Euclidean neighbors source=sift-128-euclidean.hdf5 source-norm-max=511.35310696 source-norm-min=506.31709432 subset-of=sift1m subset-rule=a uniform random subset of the rows of the source file (numpy default_rng(seed).choice without replacement, rows kept in file order); the queries are the source queries, none is in the source index subset-seed=42 subset-source-count=1000000 subset-source-meta-sha256=6869b9bca0839a9ed9d2274cc00afbe250296f4affdc56ad62acfd9361e9be4e truth-k=10
+PHASE data at=2026-12-11T13:09:52.653635083Z
+DATA source=file n=100000 dim=128 queries=1000 checksumFirst1000AndQuery0=85aef752 loadSeconds=0.1 exactScanSeconds=0.0 exactScanThreads=2 gcCount=1 gcMillis=36
+TRUTH unfiltered:minTruthSize=10
+MEMORY beforeBuild heapUsedMB=53 heapCommittedMB=3221 rssMB=123 rssPeakMB=123
+PHASE build at=2026-12-11T13:09:52.798657113Z
+CONFIG Config[tailLimit=2000, tailAgeMs=60000, smallLimit=1000, maxSegments=8, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=true, seed=42, outsideDraws=0], buildThreads=2, splitBeam=true, mergeTriggerRatio=0.1, mergeMode=REBUILD, vectorStorage=AUTO, maxSegmentRows=0, compactEfSearch=60]
+BUILD load=rebuild addSeconds=38.7 settledSeconds=38.7 insertsPerSecondSettled=2582 size=100000 gcCount=7 gcMillis=241
+BUILD-STATS seals=0 merges=0 tail=0 segments=1 segmentSizes=[100000] bytesHeldMB=79.1 sealMs=0 mergeMs=0 maxSealMs=0 maxMergeMs=0 backpressureWaits=0 failures=0 live=100000 floorEntries=0 totalWriteAmp=0.00
+MEMORY afterBuild heapUsedMB=134 heapCommittedMB=3221 rssMB=154 rssPeakMB=269
+MEMORY-INDEX searchBytes=79112388
+LAYOUT segments=[SegmentLayout[rows=100000, hidden=0, mapped=false, sq8=true]]
+PHASE search at=2026-12-11T13:10:31.573063251Z
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=100 recall=0.9948 recallMin=0.70 p50us=371 p99us=455 p999us=480 meanUs=360 maxUs=698 opsPerSecond=2778.4 samples=5000 badAnswers=0 maxScoreError=2.98e-07 gcCount=0 gcMillis=0
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=20 recall=0.9046 recallMin=0.20 p50us=97 p99us=134 p999us=149 meanUs=98 maxUs=2627 opsPerSecond=10252.1 samples=5000 badAnswers=0 maxScoreError=2.98e-07 gcCount=1 gcMillis=2
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=50 recall=0.9783 recallMin=0.60 p50us=206 p99us=258 p999us=279 meanUs=201 maxUs=490 opsPerSecond=4963.8 samples=5000 badAnswers=0 maxScoreError=2.98e-07 gcCount=0 gcMillis=0
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=200 recall=0.9988 recallMin=0.70 p50us=674 p99us=837 p999us=893 meanUs=658 maxUs=2578 opsPerSecond=1519.7 samples=5000 badAnswers=0 maxScoreError=2.98e-07 gcCount=2 gcMillis=4
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=400 recall=0.9998 recallMin=0.90 p50us=1194 p99us=1493 p999us=1580 meanUs=1170 maxUs=2387 opsPerSecond=854.4 samples=5000 badAnswers=0 maxScoreError=2.98e-07 gcCount=2 gcMillis=2
+PHASE matched at=2026-12-11T13:10:46.535197003Z
+MATCH-SWEEP mode=sq8 ef=10 recall=0.79460
+MATCH-SWEEP mode=sq8 ef=12 recall=0.83110
+MATCH-SWEEP mode=sq8 ef=14 recall=0.85270
+MATCH-SWEEP mode=sq8 ef=16 recall=0.87130
+MATCH-SWEEP mode=sq8 ef=18 recall=0.89120
+MATCH-SWEEP mode=sq8 ef=20 recall=0.90460
+MATCH-SWEEP mode=sq8 ef=23 recall=0.91960
+MATCH-SWEEP mode=sq8 ef=26 recall=0.93190
+MATCH-SWEEP mode=sq8 ef=30 recall=0.94520
+MATCH-SWEEP mode=sq8 ef=35 recall=0.95750
+MATCH-SWEEP mode=sq8 ef=40 recall=0.96800
+MATCH-SWEEP mode=sq8 ef=46 recall=0.97480
+MATCH-SWEEP mode=sq8 ef=53 recall=0.98080
+MATCH-SWEEP mode=sq8 ef=60 recall=0.98490
+MATCH-SWEEP mode=sq8 ef=70 recall=0.98890
+MATCH-SWEEP mode=sq8 ef=80 recall=0.99180
+MATCH-TIMED mode=sq8 ef=30 recall=0.94520 p50us=130.575 p99us=166.081 meanUs=128.389 samples=5000 gcCount=0 gcMillis=0
+MATCH-TIMED mode=sq8 ef=35 recall=0.95750 p50us=146.282 p99us=183.589 meanUs=143.089 samples=5000 gcCount=0 gcMillis=0
+MATCH-TIMED mode=sq8 ef=70 recall=0.98890 p50us=267.715 p99us=328.968 meanUs=260.506 samples=5000 gcCount=1 gcMillis=1
+MATCH-TIMED mode=sq8 ef=80 recall=0.99180 p50us=300.063 p99us=367.107 meanUs=291.625 samples=5000 gcCount=1 gcMillis=0
+MATCHED mode=sq8 target=0.95 status=ok efLo=30 efHi=35 recallLo=0.94520 recallHi=0.95750 p50us=136.705 p99us=172.913 meanUs=134.125 qps=7455.7
+MATCHED mode=sq8 target=0.99 status=ok efLo=70 efHi=80 recallLo=0.98890 recallHi=0.99180 p50us=279.985 p99us=343.435 meanUs=272.310 qps=3672.3
+MEMORY end rssPeakMB=269
+BENCH-SUMMARY status=OK failures=0 wallSeconds=61 ended=2026-12-11T13:10:53.747630736Z
+BENCH-END

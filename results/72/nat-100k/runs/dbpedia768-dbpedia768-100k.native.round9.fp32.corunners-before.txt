@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+ 504209  171     208 /home/tk/build-scratch/tvq-165/jdk25/bin/java -Xms4g -Xmx4g -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError --add-modules jdk.incubator.vec
+ 501250  101     312 /home/tk/.cache/uv/builds-v0/.tmpILXAgw/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+ 518433  6.7       1 gh run view 48658558440 -R humemai/humemdb --log-failed
+3238470  2.7   33845 /opt/google/chrome/chrome
+  17235  1.7  116456 /usr/share/code/code --type=renderer --crashpad-handler-pid=16014 --enable-crash-reporter=5e26de1e-ec4f-4ca1-a7a2-0346f94b8c51,no_channel -
+3240230  1.5   33824 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=3238485 --enable-crash-reporter=fc9f9db7-ccaa-4187-862a-7bd45684f595, --ch
+ 979435  1.5  103886 /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/python /home/tk/.local/share/controlplane/app/a5b3a2d415/.venv/bin/controlplane
+ 513429  1.4      29 [kworker/u65:17-events_unbound]
+  16801  1.4  116457 /usr/share/code/code --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --render-node-overri
+ 513425  1.4      29 [kworker/u65:12-kcryptd-252:0-1]
+ 513428  1.2      29 [kworker/u65:15-kcryptd-252:0-1]
+  16036  1.1  116461 /usr/share/code/code --type=gpu-process --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=16014 --

@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+1478445  200       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+1476614  183       5 /home/tk/.cache/uv/builds-v0/.tmp9CfwiV/bin/python /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/jvm-aot-default-laptop-20261209-261
+1467463  134      31 /home/tk/.cache/uv/builds-v0/.tmp9poNA4/bin/python -I -B /home/tk/build-scratch/kit273/rep.py arcadedb_e2 E 1 1 1 /home/tk/build-scratch/ki
+1464149  126      44 /home/tk/.cache/uv/builds-v0/.tmp86XGvx/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/vector-wheels-laptop-20261208
+1459430 44.4      85 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1459416 40.9      85 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1394935 39.1     369 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1478334 37.8       0 /home/tk/.cache/uv/archive-v0/RyJKtgqBKSO0PPMx/bin/python /home/tk/.cache/uv/archive-v0/RyJKtgqBKSO0PPMx/bin/pre-commit run --all-files --s
+1459459 37.3      85 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1394963 34.7     368 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1394955 30.3     368 /home/tk/build-scratch/952-idle-timeout/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+1459443 27.6      85 /home/tk/build-scratch/ho-953/.venv/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))

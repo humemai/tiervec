@@ -1,0 +1,13 @@
+    PID %CPU ELAPSED COMMAND
+2640123  200       0 ps -eo pid,pcpu,etimes,args --sort=-pcpu
+2636973  100      16 /home/tk/repos/humemai/mmdbbench/.venv/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/unique-index-load-laptop-20261
+2640054  100       0 /home/tk/.cache/uv/archive-v0/cxON7aU_a1CRIPdC/lib/python3.12/site-packages/playwright/driver/node /home/tk/.cache/uv/archive-v0/cxON7aU_a1
+2638518 99.6       7 /home/tk/.cache/uv/builds-v0/.tmpd0bgl8/bin/python -I -B /home/tk/repos/humemai/mmdbbench/.notes/bench/repros/colp-lists-laptop-20261211-26
+2640045 97.6       0 /home/tk/.cache/uv/archive-v0/cxON7aU_a1CRIPdC/lib/python3.12/site-packages/playwright/driver/node /home/tk/.cache/uv/archive-v0/cxON7aU_a1
+2640076 57.1       0 /opt/google/chrome/chrome --type=renderer --top-chrome-webui --crashpad-handler-pid=2639478 --enable-crash-reporter=, --noerrdialogs --user
+2640086 40.0       0 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=2639478 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/play
+2639462 21.7       3 /opt/google/chrome/chrome --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-back
+2640085 20.0       0 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=2639478 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/play
+2639316 16.3       3 /home/tk/.cache/uv/archive-v0/cxON7aU_a1CRIPdC/lib/python3.12/site-packages/playwright/driver/node /home/tk/.cache/uv/archive-v0/cxON7aU_a1
+2608228  7.9     158 /home/tk/.cache/uv/builds-v0/.tmp4LJq9h/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))
+2608231  7.0     158 /home/tk/.cache/uv/builds-v0/.tmp4LJq9h/bin/python -u -c import sys;exec(eval(sys.stdin.readline()))

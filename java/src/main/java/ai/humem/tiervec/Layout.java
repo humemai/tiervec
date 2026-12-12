@@ -31,9 +31,10 @@ record Layout(boolean sq8, boolean mapped) {
     }
 
     /**
-     * the estimate of a build of {@code rows} rows; no rows, no build. It counts rows only: the visited-stamp array that each extra build
-     * thread holds ({@code int[] stamp} of the builder's scratch, 4 bytes per row per thread) is not in it, as in the Rust build. At 768
-     * dimensions and M 16 that is about 0.06 percent per thread; it matters only at small dimensions.
+     * the estimate of a build of {@code rows} rows; no rows, no build. It counts rows only: the visited-stamp array that every build thread
+     * holds, the single one too ({@code int[] stamp} of the builder's scratch, 1,024 entries at the start and doubled as it grows, so up to
+     * about 8 bytes per row per thread), is not in it, as in the Rust build. At 768 dimensions and M 16 that is at most about 0.12 percent
+     * per thread; it matters only at small dimensions and for builds of a few hundred rows.
      */
     long buildBytes(long rows, int dim, int m) {
         return rows <= 0 ? 0L : rows * buildBytesPerRow(dim, m) + buildBlockBytes(dim);

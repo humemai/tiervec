@@ -18,7 +18,8 @@ import java.util.stream.IntStream;
  * built in fp32, is walked with different distances: fp32, the SQ8 codes of the library, sign bits against a threshold with the Hamming
  * distance, and sign bits of a rotated residual with a distance estimate in the way of RaBitQ. A walk over codes is followed by an exact fp32
  * rerank of its results. The codes with a shared parameter are also made with that parameter taken from a part of the rows only, and every row
- * is then encoded with it. It counts recall, distances on codes, fp32 rows read, and bytes per row. Nothing is timed, and nothing in the
+ * is then encoded with it. The arm {@code sq8-only} (S33, issue #518) walks the SQ8 codes of the library and ranks and scores its hits by the code distance, with
+ * no fp32 rerank; it also reports the largest error of a returned score. It counts recall, distances on codes, fp32 rows read, and bytes per row. Nothing is timed, and nothing in the
  * library changes.
  *
  * <p>The walk is a copy of the walk of {@link SealedGraph} for a search without a filter, so that any distance can drive it. The program fails
@@ -70,6 +71,8 @@ public final class OneBitScreen {
         float[] outD = new float[64];
         int outCount;
         long codes, reads;
+        /** the largest difference of a returned score to the exact fp32 score, in a walk that returns the code distance */
+        float scoreError;
 
         Scratch(int n) {
             stamp = new int[n];
@@ -88,7 +91,7 @@ public final class OneBitScreen {
         }
     }
 
-    private enum Rerank { NONE, ALL, BOUND }
+    private enum Rerank { NONE, ALL, BOUND, CODES }
 
     /** a variant: how the distance of a query is made, how the results of the walk are reranked, and its bytes */
     private record Variant(String name, java.util.function.IntFunction<Code> codes, Rerank rerank, long codeBytesPerRow, long sharedBytes) {}
@@ -303,6 +306,13 @@ public final class OneBitScreen {
             s.reads += s.codes - before; // every distance of this walk read an fp32 row
             s.codes = before;
             for (int i = 0; i < want; i++) ids[i] = sq8.ids[s.outN[i]];
+        } else if (how == Rerank.CODES) {
+            // no fp32 row is read for the answer: the hits are ranked and scored by the code distance. The exact score of each returned hit is
+            // computed only to measure the error of the returned score, and is not counted as a read
+            for (int i = 0; i < want; i++) {
+                ids[i] = sq8.ids[s.outN[i]];
+                s.scoreError = Math.max(s.scoreError, Math.abs(s.outD[i] - exact(q, s.outN[i])));
+            }
         } else if (how == Rerank.ALL) {
             for (int i = 0; i < m; i++) {
                 int r = s.outN[i];
@@ -548,6 +558,12 @@ public final class OneBitScreen {
             float sum = Kern.sum(u, dim);
             return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
         }, Rerank.ALL, dim + 12L, 0));
+        // S33 (#518): the same codes and walk as sq8, no rerank: the hits are ranked and scored by the code distance
+        variants.add(new Variant("sq8-only", q -> {
+            float[] u = unitQueries[q];
+            float sum = Kern.sum(u, dim);
+            return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
+        }, Rerank.CODES, dim + 12L, 0));
         variants.add(new Variant("ham", q -> ham.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
         variants.add(new Variant("ham-a", q -> hamA.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
         variants.add(new Variant("ham-one", q -> hamOne.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
@@ -580,11 +596,11 @@ public final class OneBitScreen {
         }
         line("CHECK searches=" + (2 * CHECKED.length * queries) + " differ=" + differ);
 
-        curve.add("variant\tef\tsubset\tqueries\trecall\tcodeDistances\tfp32Reads");
+        curve.add("variant\tef\tsubset\tqueries\trecall\tcodeDistances\tfp32Reads\tscoreError");
         memory.add("variant\tbytesWithoutCodes\tcodeBytesPerRow\tsharedBytes\tbytesPerRow");
         double[] bytesPerRow = new double[variants.size()];
         // recall, code distances and fp32 reads by variant, subset and beam width
-        double[][][][] at = new double[variants.size()][SUBSETS.length][GRID.length][3];
+        double[][][][] at = new double[variants.size()][SUBSETS.length][GRID.length][4];
         ThreadLocal<Scratch> scratch = ThreadLocal.withInitial(() -> new Scratch(rows));
         for (int v = 0; v < variants.size(); v++) {
             Variant variant = variants.get(v);
@@ -594,29 +610,34 @@ public final class OneBitScreen {
             for (int g = 0; g < GRID.length; g++) {
                 int ef = GRID[g];
                 long[][] per = new long[queries][3];
+                float[] error = new float[queries];
                 IntStream.range(0, queries).parallel().forEach(q -> {
                     Scratch s = scratch.get();
                     s.codes = 0;
                     s.reads = 0;
+                    s.scoreError = 0;
                     long[] hits = search(unitQueries[q], variant.codes().apply(q), variant.rerank(), ef, s);
                     int found = 0;
                     for (long h : hits) for (long t : truth[q]) if (h == t) found++;
                     per[q][0] = found;
                     per[q][1] = s.codes;
                     per[q][2] = s.reads;
+                    error[q] = s.scoreError;
                 });
                 for (int sub = 0; sub < SUBSETS.length; sub++) {
                     long found = 0, codes = 0, reads = 0;
+                    double worst = 0;
                     for (int q = 0; q < queries; q++) {
                         if (!inSubset[sub][q]) continue;
                         found += per[q][0];
                         codes += per[q][1];
                         reads += per[q][2];
+                        worst = Math.max(worst, error[q]);
                     }
                     double n = Math.max(1, members[sub]);
-                    at[v][sub][g] = new double[]{found / (n * K), codes / n, reads / n};
+                    at[v][sub][g] = new double[]{found / (n * K), codes / n, reads / n, worst};
                     curve.add(variant.name() + "\t" + ef + "\t" + SUBSETS[sub] + "\t" + members[sub] + "\t" + f(at[v][sub][g][0], 5) + "\t"
-                            + f(at[v][sub][g][1], 2) + "\t" + f(at[v][sub][g][2], 2));
+                            + f(at[v][sub][g][1], 2) + "\t" + f(at[v][sub][g][2], 2) + "\t" + f(at[v][sub][g][3], 6));
                 }
             }
             line("VARIANT " + variant.name() + " bytesPerRow=" + f(bytesPerRow[v], 2) + " recallAt100=" + f(at[v][0][6][0], 5));
@@ -662,6 +683,12 @@ public final class OneBitScreen {
         summary.add("| Arm | Bar | Target | Value | Bound | Holds |");
         summary.add("|---|---|---|---|---|---|");
         int full = index(variants, "fp32"), control = index(variants, "sq8");
+        int only = index(variants, "sq8-only");
+        for (double target : TARGETS) {
+            double[] mine = matchedAt(at[only][0], target), theirs = matchedAt(at[control][0], target);
+            bar("sq8-only", "1 reach", f(target, 2), mine == null ? "not reached" : "ef " + GRID[(int) mine[0]], "an ef of the grid", mine != null);
+            ratio("sq8-only", "2 code distances over sq8", target, mine, theirs, 1, 1.5);
+        }
         for (String name : new String[]{"rabitq", "rabitq-bound"}) {
             int v = index(variants, name);
             double[] top = matchedAt(at[v][0], 0.99);

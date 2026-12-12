@@ -416,7 +416,17 @@ mod tests {
                 alpha: i.alpha,
                 sq8: i.sq8,
                 seed: i.seed,
-                outside_draws: 0,
+                // the segment file does not record the outside slot: the case says it (`outsideDraws`, only when it is set)
+                outside_draws: f
+                    .parent()
+                    .and_then(|d| d.parent())
+                    .and_then(|d| fs::read_to_string(d.join("case.tsv")).ok())
+                    .and_then(|t| {
+                        t.lines()
+                            .find_map(|l| l.strip_prefix("outsideDraws\t"))
+                            .and_then(|v| v.parse().ok())
+                    })
+                    .unwrap_or(0),
             };
             let mut b =
                 GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();

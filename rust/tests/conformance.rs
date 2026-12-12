@@ -122,6 +122,8 @@ struct Case {
     qseed: i64,
     dim: usize,
     sq8: bool,
+    /// `graph.outsideDraws`; 0 when the case has no such line
+    outside_draws: u32,
     /// `flatQuant`: the codes of a `flat` case
     flat_quant: Quant,
 }
@@ -155,6 +157,7 @@ fn read_case(dir: &Path) -> Case {
         bound: vec![],
         dir: dir.to_path_buf(),
         sq8: false,
+        outside_draws: 0,
         flat_quant: Quant::None,
         qseed: 0,
         dim: 0,
@@ -183,6 +186,7 @@ fn read_case(dir: &Path) -> Case {
             ["mergeMaxSegmentRows", v] => case.merge_rows = v.parse().expect("mergeMaxSegmentRows"),
             ["dim", v] => case.dim = v.parse().expect("dim"),
             ["sq8", v] => case.sq8 = *v == "true",
+            ["outsideDraws", v] => case.outside_draws = v.parse().expect("outsideDraws"),
             ["flatQuant", v] => {
                 case.flat_quant = match *v {
                     "NONE" => Quant::None,
@@ -321,6 +325,7 @@ fn tier_config(case: &Case) -> Config {
     cfg.graph.m = 8;
     cfg.graph.ef_construction = 48;
     cfg.graph.sq8 = case.sq8;
+    cfg.graph.outside_draws = case.outside_draws;
     cfg.build_threads = 1;
     cfg
 }

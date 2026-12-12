@@ -31,11 +31,17 @@ fn l2(a: &[f32], b: &[f32]) -> f32 {
 
 /// a tier that holds `n` rows in one sealed segment, built with `threads` build threads
 fn sealed(n: i64, threads: u32) -> TieredIndex {
+    sealed_with(n, threads, 0)
+}
+
+/// the same with `draws` for `graph.outsideDraws`
+fn sealed_with(n: i64, threads: u32, draws: u32) -> TieredIndex {
     let mut c = Config::defaults();
     c.tail_limit = 1_000_000;
     c.graph.m = 12;
     c.graph.ef_construction = 80;
     c.build_threads = threads;
+    c.graph.outside_draws = draws;
     let t = TieredIndex::create_with(DIM, Metric::L2, c, SumOrder::Scalar).unwrap();
     for id in 0..n {
         t.add(id, &vector(id)).unwrap();
@@ -114,4 +120,31 @@ fn every_row_of_a_parallel_build_is_found_by_its_own_vector() {
         })
         .count();
     assert_eq!(missed, 0, "rows that their own vector does not find");
+}
+
+#[test]
+fn a_parallel_build_with_the_outside_slot_reaches_the_recall_of_one_thread_and_finds_every_row() {
+    // the draw takes the next number of one counter on every thread and the entry of a row is written under its lock, so the build with
+    // several threads must give a sound graph: the recall of the build with one thread, and no row that its own vector misses
+    let (n, queries) = (3000, 60);
+    let single = recall(&sealed_with(n, 1, 3), n, queries);
+    assert!(single >= 0.9, "one thread, 3 draws: recall {single}");
+    for run in 0..3 {
+        let t = sealed_with(n, 4, 3);
+        let parallel = recall(&t, n, queries);
+        assert!(
+            parallel >= single - 0.02 && parallel >= 0.9,
+            "run {run}: recall {parallel} with 4 threads and 3 draws, {single} with 1"
+        );
+        let mut scratch = Scratch::new();
+        let missed = (0..n)
+            .filter(|&id| {
+                let hits = t
+                    .search(&vector(id), &SearchParams::new(1, EF), &mut scratch)
+                    .unwrap();
+                hits.first().map(|h| h.id) != Some(id)
+            })
+            .count();
+        assert_eq!(missed, 0, "run {run}: rows that their own vector misses");
+    }
 }

@@ -71,6 +71,7 @@ final class Conformance {
         int dim = 16;
         Metric metric = Metric.L2;
         boolean sq8;
+        int outsideDraws;
         Quant tailQuant = Quant.NONE;
         Quant flatQuant = Quant.NONE;
         int mergeMaxSegmentRows;
@@ -88,6 +89,7 @@ final class Conformance {
         Case dim(int d) { dim = d; return this; }
         Case metric(Metric m) { metric = m; return this; }
         Case sq8() { sq8 = true; return this; }
+        Case outsideDraws(int n) { outsideDraws = n; return this; }
         Case tailQuant(Quant q) { tailQuant = q; return this; }
         Case replay(Replay r) { replay = r; return this; }
         Case queries(Queries q) { queries = q; return this; }
@@ -164,6 +166,10 @@ final class Conformance {
         c.add(new Case("seal-two-segments-l2", "segment-write").dim(9).ops("add 0 150 1 71", "seal", "add 150 150 1 72", "seal", "checkpoint"));
         c.add(new Case("seal-between-writes-dot", "seal-now").metric(Metric.DOT)
                 .ops("add 0 120 1 73", "seal", "add 100 60 1 74", "delete 3 20 5", "seal", "apply 300 20 1 75 | 0 10 3", "seal", "checkpoint"));
+        // the outside slot (graph.outsideDraws above 0): the entry of each layer 0 list that pruning never removes
+        c.add(new Case("build-outside-slot", "graph-outside-slot").dim(12).outsideDraws(3).ops("add 0 500 1 76", "seal", "delete 10 40 7", "checkpoint"));
+        c.add(new Case("build-outside-slot-sq8", "graph-outside-slot").dim(12).metric(Metric.COSINE).sq8().outsideDraws(8)
+                .ops("add 0 400 1 77", "seal", "add 400 150 1 78", "seal", "checkpoint"));
         long q = 9000;
         for (Case k : c) k.qseed = q++;
         return c;
@@ -285,7 +291,7 @@ final class Conformance {
     }
 
     static TieredIndex.Config config(Case c, boolean merging) {
-        GraphIndex.Params p = GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(c.sq8);
+        GraphIndex.Params p = GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(c.sq8).withOutsideDraws(c.outsideDraws);
         // no seal and no merge but the ones asked for: the age rule is off, the limits are far away, and no share of hidden rows compacts
         TieredIndex.Config cfg = new TieredIndex.Config(1_000_000, 0L, 0, 100, 4, 2.0, 0, 4, c.tailQuant, p, 1);
         return merging ? cfg.withMaxSegmentRows(c.mergeMaxSegmentRows) : cfg;
@@ -448,6 +454,7 @@ final class Conformance {
                 head.add("dim\t" + c.dim);
                 head.add("metric\t" + c.metric);
                 head.add("sq8\t" + c.sq8);
+                if (c.outsideDraws > 0) head.add("outsideDraws\t" + c.outsideDraws); // written only when set, so that the other cases keep their bytes
                 head.add("tailQuant\t" + c.tailQuant);
                 head.add("flatQuant\t" + c.flatQuant);
                 head.add("mergeMaxSegmentRows\t" + c.mergeMaxSegmentRows);

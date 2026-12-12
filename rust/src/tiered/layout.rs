@@ -46,7 +46,8 @@ impl Layout {
         2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - if self.mapped { 4 * dim } else { 0 }
     }
 
-    /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build
+    /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build. It counts rows only: the visited-stamp array of every
+    /// build thread, the single one too (up to about 8 bytes per row each), is not in it, on both sides (see `estimate_build_bytes`)
     pub(crate) fn build_bytes(&self, rows: u64, dim: u64, m: u64) -> u64 {
         if rows == 0 {
             return 0;

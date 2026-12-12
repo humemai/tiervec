@@ -671,6 +671,12 @@ impl TieredIndex {
     /// An upper bound of the bytes that a build of `rows` rows adds to what the tier owns while it runs: the rows that it reads, the copy of the
     /// vectors in the builder, the arrays that it makes (at most `2 * M` links per row at layer 0 (`2 * M + 1` with the outside slot), a slack for the upper layers, the codes when
     /// the graph has them, the vectors unless `MAPPED`), and the bytes of the file that it writes, which are held as long as the arrays are.
+    /// The bound counts rows, not scratch: every build `Work` (the single build thread too, and each extra thread of a parallel build with
+    /// `buildThreads` above 1) holds a visited-stamp array that grows to about twice the largest row index it visited (4 bytes per entry), so
+    /// up to about 8 bytes per row per thread, and the estimate leaves all of them out, as Java's `estimatedBuildBytes` does (its `GraphIndex`
+    /// scratch has an `int[] stamp` per thread, 1,024 entries at the start, doubled as it grows). At 768 dimensions and `M` 16 that is at most
+    /// about 0.12 percent of the estimate per thread; it matters only at small dimensions (about 4 to 5 percent at 4 threads for 8 dimensions
+    /// and `M` 4, and a small build is dominated by the starting size).
     pub fn estimate_build_bytes(&self, rows: usize, cfg: &Config) -> u64 {
         let how = Layout {
             sq8: cfg.graph.sq8,

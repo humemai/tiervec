@@ -111,6 +111,13 @@ pub trait HostEnv: Send + Sync {
     /// Asks to run one build. The estimate is arithmetic over the number of rows, the dimension and the graph parameters (the same figures as
     /// Java's, so that one host serves both builds). `None` refuses: a background build is asked for again later, and a call that builds on its
     /// own thread (`seal_now`, `merge_now`) returns `Error::BuildRefused`.
+    ///
+    /// The tier calls this while it holds its write lock (a seal in `permit`, a merge or a change of layout in the merge step). So an
+    /// implementation must answer at once and refuse with `None` instead of waiting for a free slot: a wait blocks every writer of the tier,
+    /// and `close()`, for as long as it lasts. It must not call back into the same tier (for example `close()` or `add`): that deadlocks.
+    /// Java's `acquireBuild` runs under the work lock, which writers do not take, except in `rebuildFrom(Iterable)`, which holds the work lock and
+    /// `mu` (the lock of `add` and `delete`) at that call, so a wait there blocks writers in Java too. The Rust build has one lock, so the rule is
+    /// stricter here.
     fn acquire_build(&self, kind: BuildKind, estimated_peak_bytes: u64) -> Option<Permit>;
 
     /// The bytes that the tier should stay below, read at each decision. Under `vectorStorage AUTO` the tier picks its layout and its segment

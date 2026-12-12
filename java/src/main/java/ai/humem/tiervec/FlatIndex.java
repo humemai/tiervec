@@ -17,10 +17,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.LongPredicate;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedInputStream;
 import java.util.zip.CheckedOutputStream;
-import java.util.function.LongPredicate;
 
 /**
  * Flat tier: exact or quantized scan over every live vector, no graph.
@@ -56,10 +56,12 @@ public final class FlatIndex implements VecIndex {
     private static final VarHandle RETIRED = MethodHandles.arrayElementVarHandle(long[].class);
     /** the version of a search of the index as it is now (see {@link #searchAt}) */
     private static final long NOW = Long.MAX_VALUE;
+
     private static final Hit[] EMPTY = new Hit[0];
     static final int STRIPES = 64;
     /** live vectors needed before the binary thresholds are fixed */
     static final int CALIB = 512;
+
     private static final int FIRST_SHIFT = 3; // the first chunk holds 1 << FIRST_SHIFT = 8 slots
     private static final int GEO_CHUNKS = 10; // chunks 0..9 hold 8..4096 slots
     private static final int GEO_TOTAL = 8 * ((1 << GEO_CHUNKS) - 1); // 8184
@@ -109,7 +111,12 @@ public final class FlatIndex implements VecIndex {
         this.rerank = rerankFactor > 0 ? rerankFactor : (quant == Quant.BINARY ? 10 : 5);
         this.words = (dim + 63) >>> 6;
         this.sq8 = sq8;
-        this.sq8Mode = switch (sq8) { case I8 -> 1; case F8 -> 3; case F8X4 -> 4; case BLOCK -> 5; };
+        this.sq8Mode = switch (sq8) {
+            case I8 -> 1;
+            case F8 -> 3;
+            case F8X4 -> 4;
+            case BLOCK -> 5;
+        };
         for (int i = 0; i < STRIPES; i++) maps[i] = new LongIntMap();
         calibrated = quant != Quant.BINARY;
     }
@@ -121,6 +128,7 @@ public final class FlatIndex implements VecIndex {
         final long[] ids;
         /** vers[off]: the version the row was added at (0 when it was added without one) */
         final long[] vers;
+
         final float[] f;
         final byte[] q;
         final float[] sc;
@@ -196,7 +204,8 @@ public final class FlatIndex implements VecIndex {
         long bit = 1L << (off & 63);
         while (true) {
             long cur = (long) LIVE.getVolatile(c.liveBits, w);
-            if (LIVE.compareAndSet(c.liveBits, w, cur, cur | bit)) return; // CAS is a release; neighbours in the word may race
+            if (LIVE.compareAndSet(c.liveBits, w, cur, cur | bit))
+                return; // CAS is a release; neighbours in the word may race
         }
     }
 
@@ -429,7 +438,8 @@ public final class FlatIndex implements VecIndex {
                 int rem = lim - (w << 6);
                 if (rem < 64) bits &= (1L << rem) - 1;
                 for (; bits != 0; bits &= bits - 1) {
-                    if (n == out.length) throw new IllegalStateException("more live slots than the live count " + out.length);
+                    if (n == out.length)
+                        throw new IllegalStateException("more live slots than the live count " + out.length);
                     out[n++] = c.start + (w << 6) + Long.numberOfTrailingZeros(bits);
                 }
             }
@@ -513,7 +523,8 @@ public final class FlatIndex implements VecIndex {
             Store old = store;
             Store ns = new Store();
             int cnt = old.next.get();
-            for (LongIntMap m : maps) m.clear(); // refilled below; no other thread touches the maps under the write lock
+            for (LongIntMap m : maps)
+                m.clear(); // refilled below; no other thread touches the maps under the write lock
             for (int ci = 0; ci < old.chunks.length; ci++) {
                 Chunk c = old.chunks[ci];
                 if (c == null || c.start >= cnt) break;
@@ -584,13 +595,17 @@ public final class FlatIndex implements VecIndex {
             return t;
         });
         ex.setRemoveOnCancelPolicy(true);
-        ex.scheduleWithFixedDelay(() -> {
-            try {
-                compactIfNeeded();
-            } catch (Throwable t) {
-                autoError = t;
-            }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        ex.scheduleWithFixedDelay(
+                () -> {
+                    try {
+                        compactIfNeeded();
+                    } catch (Throwable t) {
+                        autoError = t;
+                    }
+                },
+                periodMillis,
+                periodMillis,
+                TimeUnit.MILLISECONDS);
         auto = ex;
     }
 
@@ -677,8 +692,17 @@ public final class FlatIndex implements VecIndex {
         int dim = in.readInt(), mo = in.readInt(), qo = in.readInt(), rerank = in.readInt(), ko = in.readInt();
         int cal = in.readUnsignedByte();
         int n = in.readInt();
-        if (dim < 1 || dim > (1 << 20) || mo < 0 || mo >= Metric.values().length || qo < 0 || qo >= Quant.values().length || rerank < 1
-                || ko < 0 || ko >= Sq8Kernel.values().length || cal > 1 || n < 0) {
+        if (dim < 1
+                || dim > (1 << 20)
+                || mo < 0
+                || mo >= Metric.values().length
+                || qo < 0
+                || qo >= Quant.values().length
+                || rerank < 1
+                || ko < 0
+                || ko >= Sq8Kernel.values().length
+                || cal > 1
+                || n < 0) {
             throw new IOException("bad FlatIndex header");
         }
         FlatIndex idx = new FlatIndex(dim, Metric.values()[mo], Quant.values()[qo], rerank, Sq8Kernel.values()[ko]);
@@ -700,7 +724,8 @@ public final class FlatIndex implements VecIndex {
             bb.asFloatBuffer().get(v);
             idx.addStored(id, v, 0L);
         }
-        if (idx.size() != n) throw new IOException("duplicate ids in file: " + n + " records, " + idx.size() + " distinct");
+        if (idx.size() != n)
+            throw new IOException("duplicate ids in file: " + n + " records, " + idx.size() + " distinct");
         long expected = crc.getValue();
         long stored;
         try {
@@ -789,7 +814,11 @@ public final class FlatIndex implements VecIndex {
         for (int i = 0; i < r.length; i++) ids[i] = r[i].id();
         Arrays.sort(ids);
         boolean dup = false;
-        for (int i = 1; i < ids.length; i++) if (ids[i] == ids[i - 1]) { dup = true; break; }
+        for (int i = 1; i < ids.length; i++)
+            if (ids[i] == ids[i - 1]) {
+                dup = true;
+                break;
+            }
         if (!dup) return r;
         Hit[] out = new Hit[r.length];
         int n = 0;
@@ -808,8 +837,11 @@ public final class FlatIndex implements VecIndex {
             int slot = cand.slot[i];
             Chunk c = cs[chunkOf(slot)];
             int off = slot - c.start;
-            if (at == NOW && !isLive(c, off)) continue; // a search as of a version keeps what its scan found: that stays true
-            float s = metric == Metric.L2 ? -Kernels.l2sq(qq, 0, c.f, off * dim, dim) : Kernels.dot(qq, 0, c.f, off * dim, dim);
+            if (at == NOW && !isLive(c, off))
+                continue; // a search as of a version keeps what its scan found: that stays true
+            float s = metric == Metric.L2
+                    ? -Kernels.l2sq(qq, 0, c.f, off * dim, dim)
+                    : Kernels.dot(qq, 0, c.f, off * dim, dim);
             out.offer(s, c.ids[off], slot);
         }
     }
@@ -872,7 +904,8 @@ public final class FlatIndex implements VecIndex {
                 long bits = word(c, w, at);
                 int rem = lim - (w << 6);
                 if (rem < 64) bits &= (1L << rem) - 1;
-                if (poll != null) poll.before(Long.bitCount(bits)); // the slots of this word that the search looks at, at most 64
+                if (poll != null)
+                    poll.before(Long.bitCount(bits)); // the slots of this word that the search looks at, at most 64
                 while (bits != 0) {
                     int off = (w << 6) + Long.numberOfTrailingZeros(bits);
                     bits &= bits - 1;
@@ -885,7 +918,10 @@ public final class FlatIndex implements VecIndex {
                         float a = Kernels.dotI8(c.q, off * d, qc, 0, d) * c.sc[off] * qs;
                         s = l2 ? -(qn2 - 2f * a + c.nn[off]) : a;
                     } else if (mode == 3 || mode == 4) {
-                        float a = (mode == 3 ? Kernels.dotF8(qq, 0, c.q, off * d, d) : Kernels.dotF8x4(qq, 0, c.q, off * d, d)) * c.sc[off];
+                        float a = (mode == 3
+                                        ? Kernels.dotF8(qq, 0, c.q, off * d, d)
+                                        : Kernels.dotF8x4(qq, 0, c.q, off * d, d))
+                                * c.sc[off];
                         s = l2 ? -(qn2 - 2f * a + c.nn[off]) : a;
                     } else {
                         s = -Kernels.hamming(qb, 0, c.bits, off * words, words);

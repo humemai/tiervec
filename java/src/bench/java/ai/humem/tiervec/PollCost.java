@@ -36,9 +36,20 @@ public final class PollCost {
         SplittableRandom r = new SplittableRandom(42);
         float[][] queries = new float[QUERIES][];
         for (int i = 0; i < QUERIES; i++) queries[i] = vector(r);
-        TieredIndex.Config manual = new TieredIndex.Config(1 << 28, 0L, 1000, 1000, 4, 1.01, 0, 4, Quant.NONE, GraphIndex.Params.defaults(),
+        TieredIndex.Config manual = new TieredIndex.Config(
+                1 << 28,
+                0L,
+                1000,
+                1000,
+                4,
+                1.01,
+                0,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults(),
                 Math.max(1, Runtime.getRuntime().availableProcessors()));
-        try (TieredIndex tail = new TieredIndex(DIM, Metric.COSINE, manual); TieredIndex segment = new TieredIndex(DIM, Metric.COSINE, manual)) {
+        try (TieredIndex tail = new TieredIndex(DIM, Metric.COSINE, manual);
+                TieredIndex segment = new TieredIndex(DIM, Metric.COSINE, manual)) {
             SplittableRandom data = new SplittableRandom(7);
             for (int i = 0; i < N; i++) {
                 float[] v = vector(data);
@@ -46,13 +57,18 @@ public final class PollCost {
                 segment.add(i, v);
             }
             segment.sealNow();
-            if (tail.stats().segments() != 0 || segment.stats().segments() != 1 || segment.stats().tailSize() != 0)
+            if (tail.stats().segments() != 0
+                    || segment.stats().segments() != 1
+                    || segment.stats().tailSize() != 0)
                 throw new IllegalStateException("the two tiers are not a tail and one segment");
-            System.out.println("POLLCOST-ENV java=" + Runtime.version() + " processors=" + Runtime.getRuntime().availableProcessors() + " vector=" + Kernels.VECTOR);
+            System.out.println("POLLCOST-ENV java=" + Runtime.version() + " processors="
+                    + Runtime.getRuntime().availableProcessors() + " vector=" + Kernels.VECTOR);
             cell("tail", tail, queries, null);
             cell("walk", segment, queries, null);
             segment.filterScanBelow(1.0);
-            FilterPlan.walkFirst = false; // the scan from the start, without the walk first of issue #298, as this cell has always timed it
+            FilterPlan.walkFirst =
+                    false; // the scan from the start, without the walk first of issue #298, as this cell has always
+            // timed it
             cell("scan", segment, queries, id -> id % 10 == 3);
         }
         if (sink == 42) System.out.println();
@@ -72,7 +88,9 @@ public final class PollCost {
         SearchContext counting = () -> polls.incrementAndGet() < 0;
         for (float[] q : queries) {
             Hit[] without = ix.search(q, K, allow, (SearchContext) null);
-            if (without.length != K || !Arrays.equals(without, ix.search(q, K, allow, context)) || !Arrays.equals(without, ix.search(q, K, allow, counting))) {
+            if (without.length != K
+                    || !Arrays.equals(without, ix.search(q, K, allow, context))
+                    || !Arrays.equals(without, ix.search(q, K, allow, counting))) {
                 System.out.println("POLLCOST-FAILURE cell=" + name + " the arms answer differently");
                 System.exit(1);
             }
@@ -92,8 +110,19 @@ public final class PollCost {
             }
             ratio[i] = with[i] / none[i];
         }
-        System.out.println(String.format(Locale.ROOT, "POLLCOST cell=%s n=%d dim=%d queries=%d rounds=%d interval=%d pollsPerQuery=%.1f noneMs=%.3f contextMs=%.3f ratio=%.4f",
-                name, N, DIM, QUERIES, ROUNDS, Poll.INTERVAL, (double) polls.get() / QUERIES, median(none), median(with), median(ratio)));
+        System.out.println(String.format(
+                Locale.ROOT,
+                "POLLCOST cell=%s n=%d dim=%d queries=%d rounds=%d interval=%d pollsPerQuery=%.1f noneMs=%.3f contextMs=%.3f ratio=%.4f",
+                name,
+                N,
+                DIM,
+                QUERIES,
+                ROUNDS,
+                Poll.INTERVAL,
+                (double) polls.get() / QUERIES,
+                median(none),
+                median(with),
+                median(ratio)));
     }
 
     /** milliseconds of one pass over the queries */
@@ -125,9 +154,17 @@ public final class PollCost {
             double[] ratio = column(e.getValue(), "ratio");
             double[] sorted = ratio.clone();
             Arrays.sort(sorted);
-            System.out.println(String.format(Locale.ROOT, "POLLCOST-SUMMARY cell=%s jvms=%d pollsPerQuery=%.1f noneMs=%.3f contextMs=%.3f ratioMedian=%.4f ratioMin=%.4f ratioMax=%.4f",
-                    e.getKey(), ratio.length, median(column(e.getValue(), "pollsPerQuery")), median(column(e.getValue(), "noneMs")),
-                    median(column(e.getValue(), "contextMs")), median(ratio), sorted[0], sorted[sorted.length - 1]));
+            System.out.println(String.format(
+                    Locale.ROOT,
+                    "POLLCOST-SUMMARY cell=%s jvms=%d pollsPerQuery=%.1f noneMs=%.3f contextMs=%.3f ratioMedian=%.4f ratioMin=%.4f ratioMax=%.4f",
+                    e.getKey(),
+                    ratio.length,
+                    median(column(e.getValue(), "pollsPerQuery")),
+                    median(column(e.getValue(), "noneMs")),
+                    median(column(e.getValue(), "contextMs")),
+                    median(ratio),
+                    sorted[0],
+                    sorted[sorted.length - 1]));
         }
     }
 

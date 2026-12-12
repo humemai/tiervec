@@ -37,9 +37,34 @@ final class RidReuseRig {
     private RidReuseRig() {}
 
     static final String TIER_SOURCE = "src/main/java/ai/humem/tiervec/TieredIndex.java";
-    static final String[] EXACT = {"lostDeletes", "staleHits", "wrongScore", "oldRank1", "dups", "unsorted", "phantoms", "sizeMismatch", "badDeleteReturn"};
-    static final String[] HARD = {"lostDeletes", "staleHits", "wrongScore", "oldRank1", "dups", "unsorted", "phantoms", "sizeMismatch", "badDeleteReturn", "floorLeft",
-        "tierFailures", "coverageFail", "timeouts", "readerErrors", "rateFail"};
+    static final String[] EXACT = {
+        "lostDeletes",
+        "staleHits",
+        "wrongScore",
+        "oldRank1",
+        "dups",
+        "unsorted",
+        "phantoms",
+        "sizeMismatch",
+        "badDeleteReturn"
+    };
+    static final String[] HARD = {
+        "lostDeletes",
+        "staleHits",
+        "wrongScore",
+        "oldRank1",
+        "dups",
+        "unsorted",
+        "phantoms",
+        "sizeMismatch",
+        "badDeleteReturn",
+        "floorLeft",
+        "tierFailures",
+        "coverageFail",
+        "timeouts",
+        "readerErrors",
+        "rateFail"
+    };
 
     // ------------------------------------------------------------------------------------------------------------------
     // reading and checking a result
@@ -53,7 +78,8 @@ final class RidReuseRig {
     @SuppressWarnings("unchecked")
     static String describe(Map<String, Object> r) {
         StringBuilder sb = new StringBuilder();
-        for (String k : HARD) if (n(r, k) != 0) sb.append(' ').append(k).append('=').append(n(r, k));
+        for (String k : HARD)
+            if (n(r, k) != 0) sb.append(' ').append(k).append('=').append(n(r, k));
         sb.append("\n").append(r.get("line"));
         for (String s : (List<String>) r.get("notes")) sb.append("\n  ").append(s);
         return sb.toString();
@@ -67,12 +93,20 @@ final class RidReuseRig {
         for (String cs : cases) n(r, "case_" + cs);
         long bad = 0;
         for (String k : HARD) bad += n(r, k);
-        assertTrue(bad == 0 && Boolean.TRUE.equals(r.get("pass")), () -> what + ": the probe reports violations:" + describe(r));
+        assertTrue(
+                bad == 0 && Boolean.TRUE.equals(r.get("pass")),
+                () -> what + ": the probe reports violations:" + describe(r));
         assertTrue(n(r, "idsChecked") >= 1000, () -> what + ": only " + n(r, "idsChecked") + " ids were checked");
         assertTrue(n(r, "hitsChecked") >= 10_000, () -> what + ": only " + n(r, "hitsChecked") + " hits were checked");
         int groups = RidReuseProbe.expectedWindowGroups(cases);
-        assertEquals(groups, n(r, "windowGroups"), () -> what + ": operation groups run inside a merge window" + describe(r));
-        assertEquals(groups, n(r, "windowGroupsConfirmed"), () -> what + ": operation groups confirmed inside the running merge" + describe(r));
+        assertEquals(
+                groups,
+                n(r, "windowGroups"),
+                () -> what + ": operation groups run inside a merge window" + describe(r));
+        assertEquals(
+                groups,
+                n(r, "windowGroupsConfirmed"),
+                () -> what + ": operation groups confirmed inside the running merge" + describe(r));
     }
 
     /**
@@ -81,12 +115,22 @@ final class RidReuseRig {
      * legitimately miss the precondition of the floor-chain case, which asks for floor entries.
      */
     static void assertReachedAndSound(String what, Map<String, Object> r, List<String> cases, boolean strict) {
-        if (strict) assertEquals(0, n(r, "coverageFail"), () -> what + ": a window or precondition was not reached (void run, not a catch)" + describe(r));
+        if (strict)
+            assertEquals(
+                    0,
+                    n(r, "coverageFail"),
+                    () -> what + ": a window or precondition was not reached (void run, not a catch)" + describe(r));
         for (String cs : cases) n(r, "case_" + cs);
         assertTrue(n(r, "idsChecked") >= 1000, () -> what + ": only " + n(r, "idsChecked") + " ids were checked");
         int groups = RidReuseProbe.expectedWindowGroups(cases);
-        assertEquals(groups, n(r, "windowGroups"), () -> what + ": operation groups run inside a merge window" + describe(r));
-        assertEquals(groups, n(r, "windowGroupsConfirmed"), () -> what + ": operation groups confirmed inside the running merge" + describe(r));
+        assertEquals(
+                groups,
+                n(r, "windowGroups"),
+                () -> what + ": operation groups run inside a merge window" + describe(r));
+        assertEquals(
+                groups,
+                n(r, "windowGroupsConfirmed"),
+                () -> what + ": operation groups confirmed inside the running merge" + describe(r));
     }
 
     // ------------------------------------------------------------------------------------------------------------------
@@ -96,19 +140,32 @@ final class RidReuseRig {
     record Mutation(String name, String anchor, String replacement, String what) {}
 
     static final Mutation X0 = new Mutation("X0", null, null, "no change: the control, must pass like the real class");
-    static final Mutation M1 = new Mutation("M1", "boolean inSegment = hideInSegments(vw, id, ver);", "boolean inSegment = visibleInSegments(vw, id);",
+    static final Mutation M1 = new Mutation(
+            "M1",
+            "boolean inSegment = hideInSegments(vw, id, ver);",
+            "boolean inSegment = visibleInSegments(vw, id);",
             "add leaves the older copies in the segments visible");
-    static final Mutation M2 = new Mutation("M2", "hideInSegments(vw, id, ver); // a delete hides every copy in the segments", ";",
+    static final Mutation M2 = new Mutation(
+            "M2",
+            "hideInSegments(vw, id, ver); // a delete hides every copy in the segments",
+            ";",
             "delete takes a version but marks no copy in a segment");
-    static final Mutation M3 = new Mutation("M3", "carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran", ";",
+    static final Mutation M3 = new Mutation(
+            "M3",
+            "carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran",
+            ";",
             "a merge does not carry the marks that were set while it ran onto its segment");
-    static final Mutation M4 = new Mutation("M4", "for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran", ";",
+    static final Mutation M4 = new Mutation(
+            "M4",
+            "for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran",
+            ";",
             "a seal does not mark the rows of its segment that were hidden while it ran");
 
     /** with no compiler (a JRE) the mutant tests cannot run: skip with a message, except on CI, where a JDK is a given and a skip would hide a broken setup */
     static void requireCompiler() {
         if (ToolProvider.getSystemJavaCompiler() != null) return;
-        String msg = "no system Java compiler: the mutant tests compile a copy of TieredIndex.java and need a JDK, not a JRE";
+        String msg =
+                "no system Java compiler: the mutant tests compile a copy of TieredIndex.java and need a JDK, not a JRE";
         if (System.getenv("CI") != null) fail(msg + " (CI is set, so this is not skipped)");
         Assumptions.assumeTrue(false, msg);
     }
@@ -130,13 +187,20 @@ final class RidReuseRig {
     /** write the mutated copy and compile it into root/NAME/classes; returns that directory */
     static Path compile(Mutation mu, Path root) throws Exception {
         Path src = projectDir().resolve(TIER_SOURCE);
-        assertTrue(Files.isRegularFile(src), "the project source " + src + " was not found (basedir " + projectDir() + ")");
+        assertTrue(
+                Files.isRegularFile(src),
+                "the project source " + src + " was not found (basedir " + projectDir() + ")");
         String text = Files.readString(src, StandardCharsets.UTF_8);
         String mutated = text;
         if (mu.anchor() != null) {
-            assertEquals(1, countOf(text, mu.anchor()), mu.name() + ": the anchor must occur exactly once in " + TIER_SOURCE + ": " + mu.anchor());
+            assertEquals(
+                    1,
+                    countOf(text, mu.anchor()),
+                    mu.name() + ": the anchor must occur exactly once in " + TIER_SOURCE + ": " + mu.anchor());
             int at = text.indexOf(mu.anchor());
-            mutated = text.substring(0, at) + mu.replacement() + text.substring(at + mu.anchor().length());
+            mutated = text.substring(0, at)
+                    + mu.replacement()
+                    + text.substring(at + mu.anchor().length());
         }
         String[] a = text.split("\n", -1);
         String[] b = mutated.split("\n", -1);
@@ -153,10 +217,25 @@ final class RidReuseRig {
         JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
         assertNotNull(jc, "no system Java compiler");
         ByteArrayOutputStream log = new ByteArrayOutputStream();
-        int rc = jc.run(null, log, log, "-d", classes.toString(), "--add-modules", "jdk.incubator.vector", "-cp", Path.of(locationOf(TieredIndex.class).toURI()).toString(),
-                "-proc:none", "-nowarn", "-encoding", "UTF-8", out.toString());
+        int rc = jc.run(
+                null,
+                log,
+                log,
+                "-d",
+                classes.toString(),
+                "--add-modules",
+                "jdk.incubator.vector",
+                "-cp",
+                Path.of(locationOf(TieredIndex.class).toURI()).toString(),
+                "-proc:none",
+                "-nowarn",
+                "-encoding",
+                "UTF-8",
+                out.toString());
         assertEquals(0, rc, mu.name() + ": the mutated copy did not compile:\n" + log.toString(StandardCharsets.UTF_8));
-        assertTrue(Files.isRegularFile(classes.resolve("ai/humem/tiervec/TieredIndex.class")), mu.name() + ": TieredIndex.class was not written");
+        assertTrue(
+                Files.isRegularFile(classes.resolve("ai/humem/tiervec/TieredIndex.class")),
+                mu.name() + ": TieredIndex.class was not written");
         return classes;
     }
 
@@ -195,9 +274,14 @@ final class RidReuseRig {
 
     /** run the probe class of the given loader; proves that the probe and the index class came from that loader, and from the mutant directory when given */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> runOn(ClassLoader loader, Path expectedTierDir, String cfg, long seed, List<String> cases, boolean reader) throws Exception {
+    static Map<String, Object> runOn(
+            ClassLoader loader, Path expectedTierDir, String cfg, long seed, List<String> cases, boolean reader)
+            throws Exception {
         Class<?> probe = Class.forName("ai.humem.tiervec.RidReuseProbe", true, loader);
-        assertSame(loader, probe.getClassLoader(), "the probe class must be defined by the mutant loader, not by the application loader");
+        assertSame(
+                loader,
+                probe.getClassLoader(),
+                "the probe class must be defined by the mutant loader, not by the application loader");
         Method run = probe.getDeclaredMethod("runOneMap", String.class, long.class, List.class, boolean.class);
         run.setAccessible(true);
         Map<String, Object> r;
@@ -211,7 +295,9 @@ final class RidReuseRig {
         String tier = String.valueOf(r.get("tierClass"));
         if (expectedTierDir != null) {
             Path loaded = Path.of(URI.create(tier)).toRealPath();
-            assertTrue(loaded.startsWith(expectedTierDir.toRealPath()), "TieredIndex was loaded from " + tier + ", not from the mutant directory " + expectedTierDir);
+            assertTrue(
+                    loaded.startsWith(expectedTierDir.toRealPath()),
+                    "TieredIndex was loaded from " + tier + ", not from the mutant directory " + expectedTierDir);
         }
         return r;
     }
@@ -244,7 +330,8 @@ final class RidReuseRig {
             return l;
         }
 
-        Map<String, Object> run(Mutation mu, String cfg, long seed, List<String> cases, boolean reader) throws Exception {
+        Map<String, Object> run(Mutation mu, String cfg, long seed, List<String> cases, boolean reader)
+                throws Exception {
             return runOn(loader(mu), dir(mu), cfg, seed, cases, reader);
         }
 
@@ -264,25 +351,39 @@ final class RidReuseRig {
 
     static void assertCaughtM1(String what, Map<String, Object> r, List<String> cases, boolean strict) {
         assertReachedAndSound(what, r, cases, strict);
-        assertTrue(n(r, "staleHits") > 0, () -> what + ": M1 (" + M1.what() + ") must give staleHits above 0, the probe did not see it" + describe(r));
+        assertTrue(
+                n(r, "staleHits") > 0,
+                () -> what + ": M1 (" + M1.what() + ") must give staleHits above 0, the probe did not see it"
+                        + describe(r));
         assertTrue(n(r, "case_b_sealed") > 0, () -> what + ": M1 must give a violation in case b_sealed" + describe(r));
     }
 
     static void assertCaughtM2(String what, Map<String, Object> r, List<String> cases, boolean strict) {
         assertReachedAndSound(what, r, cases, strict);
-        assertTrue(n(r, "lostDeletes") > 0, () -> what + ": M2 (" + M2.what() + ") must give lostDeletes above 0, the probe did not see it" + describe(r));
+        assertTrue(
+                n(r, "lostDeletes") > 0,
+                () -> what + ": M2 (" + M2.what() + ") must give lostDeletes above 0, the probe did not see it"
+                        + describe(r));
         assertTrue(n(r, "case_b_sealed") > 0, () -> what + ": M2 must give a violation in case b_sealed" + describe(r));
     }
 
     static void assertCaughtM3(String what, Map<String, Object> r, List<String> cases, boolean strict) {
         assertReachedAndSound(what, r, cases, strict);
-        assertTrue(n(r, "case_c2_delete_in_merge") > 0, () -> what + ": M3 (" + M3.what() + ") must give a violation in case c2_delete_in_merge" + describe(r));
-        assertTrue(n(r, "exact") > 0, () -> what + ": M3 must show a wrong answer, not only a coverage or worker counter" + describe(r));
+        assertTrue(
+                n(r, "case_c2_delete_in_merge") > 0,
+                () -> what + ": M3 (" + M3.what() + ") must give a violation in case c2_delete_in_merge" + describe(r));
+        assertTrue(
+                n(r, "exact") > 0,
+                () -> what + ": M3 must show a wrong answer, not only a coverage or worker counter" + describe(r));
     }
 
     static void assertCaughtM4(String what, Map<String, Object> r, List<String> cases, boolean strict) {
         assertReachedAndSound(what, r, cases, strict);
-        assertTrue(n(r, "case_s_seal_window") > 0, () -> what + ": M4 (" + M4.what() + ") must give a violation in case s_seal_window" + describe(r));
-        assertTrue(n(r, "exact") > 0, () -> what + ": M4 must show a wrong answer, not only a coverage or worker counter" + describe(r));
+        assertTrue(
+                n(r, "case_s_seal_window") > 0,
+                () -> what + ": M4 (" + M4.what() + ") must give a violation in case s_seal_window" + describe(r));
+        assertTrue(
+                n(r, "exact") > 0,
+                () -> what + ": M4 must show a wrong answer, not only a coverage or worker counter" + describe(r));
     }
 }

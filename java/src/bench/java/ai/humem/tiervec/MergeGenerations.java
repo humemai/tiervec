@@ -52,29 +52,30 @@ public final class MergeGenerations {
     static final double MAX_DELETE_PCT = 25;
     /** how many exact answers are kept for each query; deletes shorten a list, and a list shorter than k is computed again */
     static final int KEEP = 100;
+
     static final int BLOCK = 64;
 
     static Map<String, String> defaults() {
         Map<String, String> d = new LinkedHashMap<>();
-        d.put("data", "");              // required: a prepared real data set, see RealData
-        d.put("base", "100000");        // rows of the first segment
-        d.put("add-pct", "10");         // rows added per generation, percent of the base
-        d.put("delete-pct", "0");       // rows deleted per generation, percent of the rows live at its start (at most 25)
+        d.put("data", ""); // required: a prepared real data set, see RealData
+        d.put("base", "100000"); // rows of the first segment
+        d.put("add-pct", "10"); // rows added per generation, percent of the base
+        d.put("delete-pct", "0"); // rows deleted per generation, percent of the rows live at its start (at most 25)
         d.put("generations", "10");
         d.put("merge-mode", "rebuild"); // rebuild or insert
-        d.put("seed", "42");            // the order of the rows and the choice of the deletes
+        d.put("seed", "42"); // the order of the rows and the choice of the deletes
         d.put("queries", "200");
         d.put("k", "10");
         d.put("ef", "100");
         d.put("efc", "200");
         d.put("m", "16");
-        d.put("build-threads", "2");    // threads of the first build, of a seal and of a merge
-        d.put("reps", "5");             // timed passes over the queries at the end, after one warm-up pass
-        d.put("threads", "0");          // threads of the exact scans; 0 is availableProcessors
-        d.put("min-recall", "0");       // floor of the recall of every generation; 0 is no floor
-        d.put("host-label", "");        // label of the machine in the file; empty is the host name
-        d.put("repo", ".");             // directory for git rev-parse
-        d.put("out", "");               // result file; empty is standard output only
+        d.put("build-threads", "2"); // threads of the first build, of a seal and of a merge
+        d.put("reps", "5"); // timed passes over the queries at the end, after one warm-up pass
+        d.put("threads", "0"); // threads of the exact scans; 0 is availableProcessors
+        d.put("min-recall", "0"); // floor of the recall of every generation; 0 is no floor
+        d.put("host-label", ""); // label of the machine in the file; empty is the host name
+        d.put("repo", "."); // directory for git rev-parse
+        d.put("out", ""); // result file; empty is standard output only
         return d;
     }
 
@@ -82,7 +83,8 @@ public final class MergeGenerations {
         Map<String, String> m = defaults();
         for (int i = 0; i < a.length; i += 2) {
             if (!a[i].startsWith("--") || !m.containsKey(a[i].substring(2)) || i + 1 >= a.length)
-                throw new IllegalArgumentException("bad option " + a[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
+                throw new IllegalArgumentException("bad option " + a[i] + " (options are --key value pairs: "
+                        + defaults().keySet() + ")");
             m.put(a[i].substring(2), a[i + 1]);
         }
         return m;
@@ -125,26 +127,39 @@ public final class MergeGenerations {
 
     /** the lines at the head of a result file about the run, the machine, the JVM, the options, and the data set; {@link PacedWrites} writes them too */
     static void machine(Bench.Out out, Map<String, String> o, RealData real) {
-        String label = o.get("host-label").isEmpty() ? Bench.firstLine("/proc/sys/kernel/hostname") : o.get("host-label");
+        String label =
+                o.get("host-label").isEmpty() ? Bench.firstLine("/proc/sys/kernel/hostname") : o.get("host-label");
         out.line("RUN started=" + Instant.now() + " host=" + label);
         String sha = Bench.sh("git", "-C", o.get("repo"), "rev-parse", "HEAD");
         out.line("COMMIT sha=" + (sha == null ? "unknown" : sha));
         String allowed = "unknown";
-        for (String l : Bench.readLines("/proc/self/status")) if (l.startsWith("Cpus_allowed_list:")) allowed = l.substring(18).trim();
+        for (String l : Bench.readLines("/proc/self/status"))
+            if (l.startsWith("Cpus_allowed_list:")) allowed = l.substring(18).trim();
         String first = allowed.split("[-,]")[0];
         int cpu = first.matches("[0-9]+") ? Integer.parseInt(first) : 0;
-        out.line("CPU model=\"" + Bench.cpuinfoOf(cpu)[0] + "\" cpusAllowedList=" + allowed + " availableProcessors=" + Runtime.getRuntime().availableProcessors());
-        out.line("CPUFREQ governor=" + Bench.firstLine("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/scaling_governor") + " noTurbo="
-                + Bench.firstLine("/sys/devices/system/cpu/intel_pstate/no_turbo"));
+        out.line("CPU model=\"" + Bench.cpuinfoOf(cpu)[0] + "\" cpusAllowedList=" + allowed + " availableProcessors="
+                + Runtime.getRuntime().availableProcessors());
+        out.line(
+                "CPUFREQ governor=" + Bench.firstLine("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/scaling_governor")
+                        + " noTurbo=" + Bench.firstLine("/sys/devices/system/cpu/intel_pstate/no_turbo"));
         out.line("RAM totalKiB=" + Bench.meminfoKb("MemTotal") + " availableKiB=" + Bench.meminfoKb("MemAvailable"));
-        out.line("JDK version=" + System.getProperty("java.version") + " vendor=" + System.getProperty("java.vendor") + " runtime=" + System.getProperty("java.runtime.version"));
+        out.line("JDK version=" + System.getProperty("java.version") + " vendor=" + System.getProperty("java.vendor")
+                + " runtime=" + System.getProperty("java.runtime.version"));
         StringBuilder gcs = new StringBuilder();
-        for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) gcs.append(gcs.length() == 0 ? "" : ",").append(b.getName());
-        out.line("JVM maxHeapMiB=" + Runtime.getRuntime().maxMemory() / (1 << 20) + " collectors=" + gcs + " args=" + ManagementFactory.getRuntimeMXBean().getInputArguments());
-        out.line("VECTORAPI module=" + ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar")
-                + " lanes=" + Kern.lanes() + " scalarProperty=" + System.getProperty("ai.humem.tiervec.scalar"));
+        for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans())
+            gcs.append(gcs.length() == 0 ? "" : ",").append(b.getName());
+        out.line("JVM maxHeapMiB=" + Runtime.getRuntime().maxMemory() / (1 << 20) + " collectors=" + gcs + " args="
+                + ManagementFactory.getRuntimeMXBean().getInputArguments());
+        out.line("VECTORAPI module="
+                + ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent() + " kernels="
+                + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes() + " scalarProperty="
+                + System.getProperty("ai.humem.tiervec.scalar"));
         StringBuilder ps = new StringBuilder();
-        for (Map.Entry<String, String> e : new TreeMap<>(o).entrySet()) ps.append(ps.length() == 0 ? "" : " ").append(e.getKey()).append('=').append(e.getValue());
+        for (Map.Entry<String, String> e : new TreeMap<>(o).entrySet())
+            ps.append(ps.length() == 0 ? "" : " ")
+                    .append(e.getKey())
+                    .append('=')
+                    .append(e.getValue());
         out.line("PARAMS " + ps);
         if (real != null) out.line("DATASET " + real.describe());
     }
@@ -170,7 +185,8 @@ public final class MergeGenerations {
                     dst.position(s * rowBytes);
                     long at = (long) order[s] * rowBytes;
                     while (dst.hasRemaining()) {
-                        if (ch.read(dst, at + dst.position() - (long) s * rowBytes) < 0) throw new EOFException(file + " ends early at row " + order[s]);
+                        if (ch.read(dst, at + dst.position() - (long) s * rowBytes) < 0)
+                            throw new EOFException(file + " ends early at row " + order[s]);
                     }
                 }
             }
@@ -266,11 +282,16 @@ public final class MergeGenerations {
 
         Run(Map<String, String> o) throws IOException {
             this.o = o;
-            if (o.get("data").isEmpty()) throw new IllegalArgumentException("--data is required: the directory of a prepared real data set (docs/BENCHMARKS.md, \"Real data\")");
+            if (o.get("data").isEmpty())
+                throw new IllegalArgumentException(
+                        "--data is required: the directory of a prepared real data set (docs/BENCHMARKS.md, \"Real data\")");
             real = RealData.open(Path.of(o.get("data")));
-            if (real.metric() != Metric.COSINE) throw new IllegalArgumentException("--data " + o.get("data") + " is an l2 set; this program scores by the cosine");
+            if (real.metric() != Metric.COSINE)
+                throw new IllegalArgumentException(
+                        "--data " + o.get("data") + " is an l2 set; this program scores by the cosine");
             String m = o.get("merge-mode");
-            if (!m.equals("rebuild") && !m.equals("insert")) throw new IllegalArgumentException("--merge-mode is rebuild or insert, not " + m);
+            if (!m.equals("rebuild") && !m.equals("insert"))
+                throw new IllegalArgumentException("--merge-mode is rebuild or insert, not " + m);
             mode = m.equals("insert") ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD;
             base = num("base");
             generations = num("generations");
@@ -284,13 +305,27 @@ public final class MergeGenerations {
             deletePct = Double.parseDouble(o.get("delete-pct"));
             minRecall = Double.parseDouble(o.get("min-recall"));
             add = (int) Math.round(base * Double.parseDouble(o.get("add-pct")) / 100);
-            if (base < TieredIndex.Config.defaults().smallLimit() || generations < 1 || add < 1 || reps < 1 || ef < 1 || buildThreads < 1 || k < 1 || k > KEEP)
-                throw new IllegalArgumentException("--base is at least smallLimit, --generations, --reps, --ef and --build-threads at least 1, --add-pct gives at least one row, and --k is 1 to " + KEEP);
-            if (!(deletePct >= 0 && deletePct <= MAX_DELETE_PCT)) throw new IllegalArgumentException("--delete-pct is 0 to " + MAX_DELETE_PCT + ", not " + deletePct);
-            if (nq < 1 || nq > real.queries) throw new IllegalArgumentException("--queries is 1 to " + real.queries + " (what the data set holds), not " + nq);
+            if (base < TieredIndex.Config.defaults().smallLimit()
+                    || generations < 1
+                    || add < 1
+                    || reps < 1
+                    || ef < 1
+                    || buildThreads < 1
+                    || k < 1
+                    || k > KEEP)
+                throw new IllegalArgumentException(
+                        "--base is at least smallLimit, --generations, --reps, --ef and --build-threads at least 1, --add-pct gives at least one row, and --k is 1 to "
+                                + KEEP);
+            if (!(deletePct >= 0 && deletePct <= MAX_DELETE_PCT))
+                throw new IllegalArgumentException("--delete-pct is 0 to " + MAX_DELETE_PCT + ", not " + deletePct);
+            if (nq < 1 || nq > real.queries)
+                throw new IllegalArgumentException(
+                        "--queries is 1 to " + real.queries + " (what the data set holds), not " + nq);
             long need = base + (long) generations * add;
-            if (need > real.count) throw new IllegalArgumentException("the run needs " + need + " rows, the data set holds " + real.count);
-            if (need * real.dim * 4 > Integer.MAX_VALUE) throw new IllegalArgumentException("the rows of the run do not fit one buffer of 2 GiB");
+            if (need > real.count)
+                throw new IllegalArgumentException("the run needs " + need + " rows, the data set holds " + real.count);
+            if (need * real.dim * 4 > Integer.MAX_VALUE)
+                throw new IllegalArgumentException("the rows of the run do not fit one buffer of 2 GiB");
             rows = (int) need;
         }
 
@@ -326,7 +361,9 @@ public final class MergeGenerations {
                 if (tier != null) tier.close();
             }
             for (String why : failures) out.line("GEN-FAILURE " + why);
-            out.line(Bench.f("GEN-SUMMARY status=%s failures=%d wallSeconds=%.1f", failures.isEmpty() ? "OK" : "FAIL", failures.size(), (System.nanoTime() - t0) / 1e9));
+            out.line(Bench.f(
+                    "GEN-SUMMARY status=%s failures=%d wallSeconds=%.1f",
+                    failures.isEmpty() ? "OK" : "FAIL", failures.size(), (System.nanoTime() - t0) / 1e9));
             out.line("GEN-END");
             out.close();
             return failures.isEmpty() ? 0 : 1;
@@ -340,17 +377,41 @@ public final class MergeGenerations {
             CRC32 orderCrc = new CRC32();
             for (int row : order) crc(orderCrc, row);
             CRC32 firstCrc = new CRC32();
-            for (int s = 0; s < Math.min(1000, rows); s++) for (float x : data.row(s)) crc(firstCrc, Float.floatToIntBits(x));
-            out.line(Bench.f("DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d orderCrc=%08x first1000Crc=%08x loadSeconds=%.1f", rows, base, add, nq, real.dim,
-                    orderCrc.getValue(), firstCrc.getValue(), (System.nanoTime() - t0) / 1e9));
+            for (int s = 0; s < Math.min(1000, rows); s++)
+                for (float x : data.row(s)) crc(firstCrc, Float.floatToIntBits(x));
+            out.line(Bench.f(
+                    "DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d orderCrc=%08x first1000Crc=%08x loadSeconds=%.1f",
+                    rows,
+                    base,
+                    add,
+                    nq,
+                    real.dim,
+                    orderCrc.getValue(),
+                    firstCrc.getValue(),
+                    (System.nanoTime() - t0) / 1e9));
         }
 
         private void build() throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(num("m")).withEfConstruction(num("efc"));
-            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), false, gp0.seed(), gp0.outsideDraws());
+            GraphIndex.Params gp = new GraphIndex.Params(
+                    gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), false, gp0.seed(), gp0.outsideDraws());
             TieredIndex.Config d = TieredIndex.Config.defaults();
-            TieredIndex.Config cfg = new TieredIndex.Config(TAIL_LIMIT, 0L, d.smallLimit(), MAX_SEGMENTS, d.mergeFan(), d.deadFraction(), 0, d.hardTailFactor(), Quant.NONE, gp,
-                    buildThreads, false, 0.0, mode).withMaxSegmentRows(Integer.MAX_VALUE); // the method needs one graph after a merge
+            TieredIndex.Config cfg = new TieredIndex.Config(
+                            TAIL_LIMIT,
+                            0L,
+                            d.smallLimit(),
+                            MAX_SEGMENTS,
+                            d.mergeFan(),
+                            d.deadFraction(),
+                            0,
+                            d.hardTailFactor(),
+                            Quant.NONE,
+                            gp,
+                            buildThreads,
+                            false,
+                            0.0,
+                            mode)
+                    .withMaxSegmentRows(Integer.MAX_VALUE); // the method needs one graph after a merge
             out.line("CONFIG " + cfg);
             tier = new TieredIndex(real.dim, Metric.COSINE, cfg);
             List<TieredIndex.IdVector> src = new AbstractList<>() {
@@ -371,7 +432,11 @@ public final class MergeGenerations {
             for (int i = 0; i < base; i++) live[i] = i;
             liveCount = base;
             TieredIndex.Stats s = tier.stats();
-            check(s.segments() == 1 && s.tailSize() == 0 && tier.size() == base, 0, "after the first build: segments " + s.segments() + ", tail " + s.tailSize() + ", size " + tier.size());
+            check(
+                    s.segments() == 1 && s.tailSize() == 0 && tier.size() == base,
+                    0,
+                    "after the first build: segments " + s.segments() + ", tail " + s.tailSize() + ", size "
+                            + tier.size());
             out.line(Bench.f("BASE rows=%d seconds=%.3f segments=%d", base, seconds, s.segments()));
             best = newLists();
             fromScratch(allQueries());
@@ -398,8 +463,11 @@ public final class MergeGenerations {
             double sealSeconds = (System.nanoTime() - a) / 1e9;
             TieredIndex.Stats s0 = tier.stats();
             int[] sizes = s0.segmentSizes();
-            check(s0.tailSize() == 0 && sizes.length == 2 && sizes[0] == before && sizes[1] == add, g,
-                    "before the merge: tail " + s0.tailSize() + ", segments " + Arrays.toString(sizes) + ", expected [" + before + ", " + add + "]");
+            check(
+                    s0.tailSize() == 0 && sizes.length == 2 && sizes[0] == before && sizes[1] == add,
+                    g,
+                    "before the merge: tail " + s0.tailSize() + ", segments " + Arrays.toString(sizes) + ", expected ["
+                            + before + ", " + add + "]");
 
             long gcBefore = uptimeMs();
             System.gc();
@@ -416,11 +484,20 @@ public final class MergeGenerations {
             TieredIndex.Stats s1 = tier.stats();
             long built = s1.mergedVectors() - s0.mergedVectors();
             long expected = mode == TieredIndex.MergeMode.INSERT ? add : liveCount;
-            check(s1.merges() - s0.merges() == 1 && s1.bigMerges() - s0.bigMerges() == 1, g, "mergeNow ran " + (s1.merges() - s0.merges()) + " merges");
-            check(s1.segments() == 1 && s1.segmentSizes()[0] == liveCount, g, "after the merge: segments " + Arrays.toString(s1.segmentSizes()) + ", live " + liveCount);
+            check(
+                    s1.merges() - s0.merges() == 1 && s1.bigMerges() - s0.bigMerges() == 1,
+                    g,
+                    "mergeNow ran " + (s1.merges() - s0.merges()) + " merges");
+            check(
+                    s1.segments() == 1 && s1.segmentSizes()[0] == liveCount,
+                    g,
+                    "after the merge: segments " + Arrays.toString(s1.segmentSizes()) + ", live " + liveCount);
             check(built == expected, g, "the merge built " + built + " rows, " + mode + " builds " + expected);
             check(tier.size() == liveCount, g, "size " + tier.size() + ", expected " + liveCount);
-            check(s1.failures() == 0 && tier.lastError() == null && tier.health() == TieredIndex.Health.OK, g, "failures " + s1.failures() + ", " + tier.lastError());
+            check(
+                    s1.failures() == 0 && tier.lastError() == null && tier.health() == TieredIndex.Health.OK,
+                    g,
+                    "failures " + s1.failures() + ", " + tier.lastError());
 
             updateTruth(from, from + add);
             double sum = 0, min = 1;
@@ -434,9 +511,26 @@ public final class MergeGenerations {
             }
             check(bad == 0, g, bad + " bad answers");
             check(sum / nq >= minRecall, g, Bench.f("recall %.5f is below the floor %.5f", sum / nq, minRecall));
-            out.line(Bench.f("GEN g=%d deleted=%d added=%d live=%d rowsBefore=%d built=%d sealSeconds=%.3f mergeSeconds=%.3f uptimeGcBeforeMs=%d uptimeStartMs=%d uptimeEndMs=%d"
-                            + " uptimeGcAfterMs=%d gcCount=%d gcMillis=%d bytesHeld=%d recall=%.5f recallMin=%.2f", g, deletes, add, liveCount, before + add, built, sealSeconds,
-                    (t1 - t0) / 1e9, gcBefore, start, end, gcAfter, c1.count() - c0.count(), c1.millis() - c0.millis(), s1.bytesHeld(), sum / nq, min));
+            out.line(Bench.f(
+                    "GEN g=%d deleted=%d added=%d live=%d rowsBefore=%d built=%d sealSeconds=%.3f mergeSeconds=%.3f uptimeGcBeforeMs=%d uptimeStartMs=%d uptimeEndMs=%d"
+                            + " uptimeGcAfterMs=%d gcCount=%d gcMillis=%d bytesHeld=%d recall=%.5f recallMin=%.2f",
+                    g,
+                    deletes,
+                    add,
+                    liveCount,
+                    before + add,
+                    built,
+                    sealSeconds,
+                    (t1 - t0) / 1e9,
+                    gcBefore,
+                    start,
+                    end,
+                    gcAfter,
+                    c1.count() - c0.count(),
+                    c1.millis() - c0.millis(),
+                    s1.bytesHeld(),
+                    sum / nq,
+                    min));
         }
 
         /** malformed answers, ids that no add has used, and deleted ids */
@@ -469,7 +563,11 @@ public final class MergeGenerations {
             int[] added = new int[to - from];
             for (int i = 0; i < added.length; i++) added[i] = from + i;
             for (Best b : best) b.drop(gone);
-            scan(added, added.length, Arrays.stream(allQueries()).filter(q -> best[q].n > 0).toArray(), true);
+            scan(
+                    added,
+                    added.length,
+                    Arrays.stream(allQueries()).filter(q -> best[q].n > 0).toArray(),
+                    true);
             int[] again = Arrays.stream(allQueries()).filter(q -> best[q].n < k).toArray();
             rescans += again.length;
             fromScratch(again);
@@ -497,7 +595,8 @@ public final class MergeGenerations {
                         int q = queries[x];
                         for (int i = 0; i < m; i++) {
                             float sc = Bench.dot(qs[q], block[i], dim);
-                            if (!aboveLast || Best.better(sc, ids[s + i], lastScore[x - lo], lastId[x - lo])) best[q].offer(sc, ids[s + i]);
+                            if (!aboveLast || Best.better(sc, ids[s + i], lastScore[x - lo], lastId[x - lo]))
+                                best[q].offer(sc, ids[s + i]);
                         }
                     }
                 }
@@ -512,7 +611,8 @@ public final class MergeGenerations {
             int wrong = 0;
             for (int q = 0; q < nq; q++) if (!Arrays.equals(kept[q].top(k), best[q].top(k))) wrong++;
             out.line(Bench.f("TRUTH-CHECK mismatchedQueries=%d rescans=%d queries=%d", wrong, rescans, nq));
-            if (wrong > 0) fail("the exact answers that were kept up to date differ from a full scan for " + wrong + " queries");
+            if (wrong > 0)
+                fail("the exact answers that were kept up to date differ from a full scan for " + wrong + " queries");
         }
 
         private void search() {
@@ -536,8 +636,17 @@ public final class MergeGenerations {
             }
             Arrays.sort(lat);
             if (bad > 0) fail("final search: " + bad + " bad answers");
-            out.line(Bench.f("SEARCH-FINAL k=%d ef=%d live=%d segments=%d recall=%.5f p50us=%.1f p99us=%.1f meanUs=%.1f samples=%d", k, ef, liveCount, tier.segmentCount(), sum / nq,
-                    Bench.pct(lat, .5) / 1e3, Bench.pct(lat, .99) / 1e3, total / n / 1e3, n));
+            out.line(Bench.f(
+                    "SEARCH-FINAL k=%d ef=%d live=%d segments=%d recall=%.5f p50us=%.1f p99us=%.1f meanUs=%.1f samples=%d",
+                    k,
+                    ef,
+                    liveCount,
+                    tier.segmentCount(),
+                    sum / nq,
+                    Bench.pct(lat, .5) / 1e3,
+                    Bench.pct(lat, .99) / 1e3,
+                    total / n / 1e3,
+                    n));
         }
     }
 }

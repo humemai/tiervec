@@ -34,7 +34,9 @@ def test_inclusive_limits_take_rounding():
 
 
 def test_a_sweep_that_does_not_sweep_is_refused():
-    row = lambda d: {"distancesPerSearch": str(d), "tailPerSearch": "0.0"}
+    def row(d):
+        return {"distancesPerSearch": str(d), "tailPerSearch": "0.0"}
+
     ok = {"rows": {"hnsw-sq8-ef10": row(100), "hnsw-sq8-ef20": row(200)}}
     report.check_sweeps(ok)
     flat = {"rows": {"hnsw-sq8-ef10": row(100), "hnsw-sq8-ef20": row(100)}}

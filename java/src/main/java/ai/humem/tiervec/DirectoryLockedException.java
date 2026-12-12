@@ -13,7 +13,8 @@ public final class DirectoryLockedException extends IllegalStateException {
     private final String directory;
 
     DirectoryLockedException(Path directory) {
-        super("the index directory " + directory + " is in use by another process, which holds the lock on its " + DirectoryLock.FILE + " file");
+        super("the index directory " + directory + " is in use by another process, which holds the lock on its "
+                + DirectoryLock.FILE + " file");
         this.directory = directory.toString();
     }
 

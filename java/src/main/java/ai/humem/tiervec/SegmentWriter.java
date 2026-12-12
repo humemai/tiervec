@@ -37,14 +37,21 @@ public final class SegmentWriter {
         return write(g, vers, file, MAJOR, MINOR, List.of());
     }
 
-    static SegmentInfo write(SealedGraph g, long[] vers, Path file, int major, int minor, List<Extra> extras) throws IOException {
+    static SegmentInfo write(SealedGraph g, long[] vers, Path file, int major, int minor, List<Extra> extras)
+            throws IOException {
         final int n = g.n;
         final int dim = g.dim;
-        if (vers != null && vers.length != n) throw new IllegalArgumentException("vers has " + vers.length + " entries for " + n + " rows");
-        if (g.size() != n) throw new IllegalStateException("the graph has deleted rows; this version does not store tombstones in a segment");
-        if (g.vectors.length() != n * dim) throw new IllegalStateException("vector array has " + g.vectors.length() + " floats, expected " + (long) n * dim);
+        if (vers != null && vers.length != n)
+            throw new IllegalArgumentException("vers has " + vers.length + " entries for " + n + " rows");
+        if (g.size() != n)
+            throw new IllegalStateException(
+                    "the graph has deleted rows; this version does not store tombstones in a segment");
+        if (g.vectors.length() != n * dim)
+            throw new IllegalStateException(
+                    "vector array has " + g.vectors.length() + " floats, expected " + (long) n * dim);
         final boolean sq8 = g.codes != null;
-        if (sq8 && (g.qbase == null || g.qdelta == null || g.qnorm == null)) throw new IllegalStateException("SQ8 codes without their parameters");
+        if (sq8 && (g.qbase == null || g.qdelta == null || g.qnorm == null))
+            throw new IllegalStateException("SQ8 codes without their parameters");
         final GraphIndex.Params p = g.params;
         long verMin = 0, verMax = 0;
         if (vers != null && n > 0) {
@@ -61,7 +68,8 @@ public final class SegmentWriter {
             Sink s = new Sink(ch);
             byte[] head = headerBlock(major, minor, dim, n, g.metric);
             s.raw(head, 0, head.length);
-            final int headerCrc = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(HEADER_LEN - 4);
+            final int headerCrc =
+                    ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(HEADER_LEN - 4);
 
             s.begin();
             s.longs(g.ids, n);
@@ -113,28 +121,59 @@ public final class SegmentWriter {
 
             // footer, then the locator: the last bytes of the file
             final long footerOff = s.pos;
-            ByteBuffer f = ByteBuffer.allocate(F_META_LEN + ENTRY_LEN * s.sections.size()).order(ByteOrder.LITTLE_ENDIAN);
-            f.putInt(g.entryRow).putInt(g.maxLevel).putInt(p.M()).putInt(p.efConstruction()).putInt(p.efSearch()).putFloat(p.alpha());
+            ByteBuffer f = ByteBuffer.allocate(F_META_LEN + ENTRY_LEN * s.sections.size())
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            f.putInt(g.entryRow)
+                    .putInt(g.maxLevel)
+                    .putInt(p.M())
+                    .putInt(p.efConstruction())
+                    .putInt(p.efSearch())
+                    .putFloat(p.alpha());
             f.putLong(p.seed()).putLong(verMin).putLong(verMax);
-            f.putInt(p.sq8() ? 1 : 0).putInt(s.sections.size()).putInt(F_META_LEN).putInt(0);
+            f.putInt(p.sq8() ? 1 : 0)
+                    .putInt(s.sections.size())
+                    .putInt(F_META_LEN)
+                    .putInt(0);
             for (SegmentInfo.Section sec : s.sections) {
-                f.putShort((short) sec.id()).putShort((short) sec.flags()).putInt(sec.width()).putLong(sec.count());
+                f.putShort((short) sec.id())
+                        .putShort((short) sec.flags())
+                        .putInt(sec.width())
+                        .putLong(sec.count());
                 f.putLong(sec.offset()).putLong(sec.length()).putInt(sec.crc()).putInt(0);
             }
-            if (f.position() != f.capacity()) throw new IllegalStateException("footer size " + f.position() + " != " + f.capacity());
+            if (f.position() != f.capacity())
+                throw new IllegalStateException("footer size " + f.position() + " != " + f.capacity());
             byte[] footer = f.array();
             final int footerCrc = crc32c(footer, 0, footer.length);
             s.raw(footer, 0, footer.length);
             final long fileLength = footerOff + footer.length + LOCATOR_LEN;
             ByteBuffer loc = ByteBuffer.allocate(LOCATOR_LEN).order(ByteOrder.LITTLE_ENDIAN);
-            loc.put(LOCATOR_MAGIC).putLong(footerOff).putInt(footer.length).putInt(footerCrc).putLong(fileLength);
+            loc.put(LOCATOR_MAGIC)
+                    .putLong(footerOff)
+                    .putInt(footer.length)
+                    .putInt(footerCrc)
+                    .putLong(fileLength);
             s.raw(loc.array(), 0, LOCATOR_LEN);
             if (s.pos != fileLength) throw new IllegalStateException("file length " + s.pos + " != " + fileLength);
             ch.force(true);
-            return new SegmentInfo(major, minor, dim, g.metric, n, fileLength, headerCrc, verMin, verMax, p, g.entryRow, g.maxLevel, s.sections);
+            return new SegmentInfo(
+                    major,
+                    minor,
+                    dim,
+                    g.metric,
+                    n,
+                    fileLength,
+                    headerCrc,
+                    verMin,
+                    verMax,
+                    p,
+                    g.entryRow,
+                    g.maxLevel,
+                    s.sections);
         } catch (IOException | RuntimeException e) {
             try {
-                Files.deleteIfExists(file); // a half-written file is never useful; a crash (no catch) leaves it for a later cleanup
+                Files.deleteIfExists(
+                        file); // a half-written file is never useful; a crash (no catch) leaves it for a later cleanup
             } catch (IOException suppressed) {
                 e.addSuppressed(suppressed);
             }
@@ -153,7 +192,10 @@ public final class SegmentWriter {
         h.putInt(dim);
         h.putInt(dim); // stride_floats: rows are not padded in this version
         h.putLong(n);
-        h.put((byte) metricCode(metric)).put((byte) ID_WIDTH).put((byte) LAYOUT_CSR).put((byte) 0);
+        h.put((byte) metricCode(metric))
+                .put((byte) ID_WIDTH)
+                .put((byte) LAYOUT_CSR)
+                .put((byte) 0);
         h.putInt(ALIGN);
         if (h.position() != HEADER_LEN - 4) throw new IllegalStateException("header fields end at " + h.position());
         h.putInt(crc32c(b, 0, HEADER_LEN - 4));

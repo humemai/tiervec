@@ -23,7 +23,11 @@ final class FilterWalk {
      * {@link #ACORN}: after Lucene's FilteredHnswGraphSearcher (S7). {@link #NAVIX}: the adaptive-local rule of NaviX (S8).
      * {@link #SHIPPED}: the walk of {@link SealedGraph}, every neighbor scored, with the scan after a walk that its budget stops (S15).
      */
-    enum Rule { ACORN, NAVIX, SHIPPED }
+    enum Rule {
+        ACORN,
+        NAVIX,
+        SHIPPED
+    }
 
     /** the hits, and whether an exact scan answered */
     record Result(Hit[] hits, boolean scanned) {}
@@ -34,6 +38,7 @@ final class FilterWalk {
     private static final float ACORN_EXPAND_ABOVE = 0.10f;
     /** NaviX: at this local share or above, only the passing neighbors are scored */
     private static final float NAVIX_ONE_HOP = 0.5f;
+
     private static final int NAVIX_LENIENCY = 3;
     private static final double PHI = 0.6180339887498949;
 
@@ -43,12 +48,12 @@ final class FilterWalk {
     private final float[] scratch;
     private final Heap cand = new Heap(), res = new Heap();
     // per walk, valid where the stamp equals gen
-    private final int[] seen;       // ACORN: looked at. NAVIX: scored and offered
-    private final int[] askedAt;    // the predicate was asked about the row
+    private final int[] seen; // ACORN: looked at. NAVIX: scored and offered
+    private final int[] askedAt; // the predicate was asked about the row
     private final boolean[] passed; // and this was its answer
-    private final int[] distAt;     // the distance of the row was computed
+    private final int[] distAt; // the distance of the row was computed
     private final float[] distOf;
-    private final int[] lookedAt;   // the row is counted in rowsLooked
+    private final int[] lookedAt; // the row is counted in rowsLooked
     private int gen;
 
     private float[] q;
@@ -63,6 +68,7 @@ final class FilterWalk {
 
     /** of the last search: the rows of layer 0 that its walk looked at, each once, and the list entries of layer 0 that it read */
     int rowsLooked;
+
     long entriesRead;
 
     private FilterWalk copy; // the shipped walk of an ACORN search of a high share, S16
@@ -88,7 +94,8 @@ final class FilterWalk {
         }
         this.scanWhenStopped = scanWhenStopped;
         this.beamFactor = beamFactor;
-        if (g.codes != null && g.params.sq8()) throw new IllegalArgumentException("the filter-aware walks read fp32 graphs only");
+        if (g.codes != null && g.params.sq8())
+            throw new IllegalArgumentException("the filter-aware walks read fp32 graphs only");
         this.g = g;
         this.rule = rule;
         this.m = g.params.M();
@@ -102,7 +109,8 @@ final class FilterWalk {
         lookedAt = new int[g.n];
         int widest = 0;
         for (int r = 0; r < g.n; r++) widest = Math.max(widest, g.off0[r + 1] - g.off0[r]);
-        if (widest > d) throw new IllegalStateException("a layer-0 list of " + widest + " entries is longer than the limit " + d);
+        if (widest > d)
+            throw new IllegalStateException("a layer-0 list of " + widest + " entries is longer than the limit " + d);
         selected = new int[d];
         order = new int[d];
         orderD = new float[d];
@@ -115,7 +123,8 @@ final class FilterWalk {
 
     /** the same with hidden rows: {@code visible} says which rows may be returned (null: all); {@code filter} may be null when it is not */
     Result search(float[] query, int k, LongPredicate filter, IntPredicate visible, int beam) {
-        if (filter == null && visible == null) throw new IllegalArgumentException("a filtered walk needs a filter or hidden rows");
+        if (filter == null && visible == null)
+            throw new IllegalArgumentException("a filtered walk needs a filter or hidden rows");
         if (query.length != g.dim) throw new IllegalArgumentException("dim");
         rowsLooked = 0;
         entriesRead = 0;
@@ -161,10 +170,15 @@ final class FilterWalk {
             return result;
         }
         long[] calls = new long[1];
-        Hit[] hits = g.search(query, k, id -> {
-            calls[0]++;
-            return filter.test(id);
-        }, need, 0.0);
+        Hit[] hits = g.search(
+                query,
+                k,
+                id -> {
+                    calls[0]++;
+                    return filter.test(id);
+                },
+                need,
+                0.0);
         return new Result(hits, calls[0] >= g.size()); // only a scan asks the predicate about every row
     }
 
@@ -185,7 +199,7 @@ final class FilterWalk {
         int cur = g.entryRow;
         float curD = distance(cur);
         for (int l = g.maxLevel; l >= 1; l--) {
-            for (boolean moved = true; moved;) {
+            for (boolean moved = true; moved; ) {
                 moved = false;
                 int b = g.upIdx[cur];
                 if (b < 0) break;

@@ -43,111 +43,129 @@ public final class FlatConcurrencyTest {
         ArrayDeque<Long>[] recents = new ArrayDeque[W];
 
         AtomicInteger compactions = new AtomicInteger();
-        Thread compactor = new Thread(() -> { // background compaction while writers and readers run
-            try {
-                while (!stop.get() && System.nanoTime() < deadline) {
-                    Thread.sleep(500);
-                    if (idx.deadFraction() > 0.5 && idx.slotsUsed() > 20000) {
-                        idx.compact();
-                        compactions.incrementAndGet();
+        Thread compactor = new Thread(
+                () -> { // background compaction while writers and readers run
+                    try {
+                        while (!stop.get() && System.nanoTime() < deadline) {
+                            Thread.sleep(500);
+                            if (idx.deadFraction() > 0.5 && idx.slotsUsed() > 20000) {
+                                idx.compact();
+                                compactions.incrementAndGet();
+                            }
+                        }
+                    } catch (Throwable t) {
+                        errors.add("compactor: " + t);
+                        stop.set(true);
                     }
-                }
-            } catch (Throwable t) {
-                errors.add("compactor: " + t);
-                stop.set(true);
-            }
-        }, "compactor");
+                },
+                "compactor");
         Thread[] ts = new Thread[W + R + 1];
         ts[W + R] = compactor;
         for (int w = 0; w < W; w++) {
             final int wi = w;
             models[w] = new HashMap<>();
             recents[w] = new ArrayDeque<>();
-            ts[w] = new Thread(() -> {
-                try {
-                    Random r = new Random(1000 + wi);
-                    Map<Long, float[]> model = models[wi];
-                    ArrayDeque<Long> recent = recents[wi];
-                    ArrayList<Long> liveIds = new ArrayList<>();
-                    long base = (long) (wi + 1) * 1_000_000_000L, next = 1;
-                    long ops = 0;
-                    while (!stop.get() && System.nanoTime() < deadline) {
-                        boolean full = idx.size() >= MAXN;
-                        int x = r.nextInt(100);
-                        int kind; // 0 add, 1 replace, 2 delete
-                        if (full) kind = x < 65 ? 2 : 1;
-                        else kind = (x < 70 || liveIds.isEmpty()) ? 0 : (x < 85 ? 1 : 2);
-                        if (liveIds.isEmpty()) kind = 0;
-                        long id;
-                        float[] v;
-                        if (kind == 0) {
-                            id = base + next++;
-                            v = FlatCorrectnessTest.unit(r, DIM);
-                            idx.add(id, v);
-                            model.put(id, v);
-                            liveIds.add(id);
-                            recent.addLast(id);
-                            if (recent.size() > 100) recent.removeFirst();
-                        } else if (kind == 1) {
-                            id = liveIds.get(r.nextInt(liveIds.size()));
-                            v = FlatCorrectnessTest.unit(r, DIM);
-                            idx.add(id, v);
-                            model.put(id, v);
-                        } else {
-                            int pos = r.nextInt(liveIds.size());
-                            id = liveIds.get(pos);
-                            if (recent.contains(id)) continue;
-                            if (!idx.delete(id)) errors.add("writer " + wi + ": delete of own live id returned false");
-                            model.remove(id);
-                            liveIds.set(pos, liveIds.get(liveIds.size() - 1));
-                            liveIds.remove(liveIds.size() - 1);
-                            deletedAt.put(id, dseq.getAndIncrement());
-                            writes.incrementAndGet();
-                            ops++;
-                            continue;
+            ts[w] = new Thread(
+                    () -> {
+                        try {
+                            Random r = new Random(1000 + wi);
+                            Map<Long, float[]> model = models[wi];
+                            ArrayDeque<Long> recent = recents[wi];
+                            ArrayList<Long> liveIds = new ArrayList<>();
+                            long base = (long) (wi + 1) * 1_000_000_000L, next = 1;
+                            long ops = 0;
+                            while (!stop.get() && System.nanoTime() < deadline) {
+                                boolean full = idx.size() >= MAXN;
+                                int x = r.nextInt(100);
+                                int kind; // 0 add, 1 replace, 2 delete
+                                if (full) kind = x < 65 ? 2 : 1;
+                                else kind = (x < 70 || liveIds.isEmpty()) ? 0 : (x < 85 ? 1 : 2);
+                                if (liveIds.isEmpty()) kind = 0;
+                                long id;
+                                float[] v;
+                                if (kind == 0) {
+                                    id = base + next++;
+                                    v = FlatCorrectnessTest.unit(r, DIM);
+                                    idx.add(id, v);
+                                    model.put(id, v);
+                                    liveIds.add(id);
+                                    recent.addLast(id);
+                                    if (recent.size() > 100) recent.removeFirst();
+                                } else if (kind == 1) {
+                                    id = liveIds.get(r.nextInt(liveIds.size()));
+                                    v = FlatCorrectnessTest.unit(r, DIM);
+                                    idx.add(id, v);
+                                    model.put(id, v);
+                                } else {
+                                    int pos = r.nextInt(liveIds.size());
+                                    id = liveIds.get(pos);
+                                    if (recent.contains(id)) continue;
+                                    if (!idx.delete(id))
+                                        errors.add("writer " + wi + ": delete of own live id returned false");
+                                    model.remove(id);
+                                    liveIds.set(pos, liveIds.get(liveIds.size() - 1));
+                                    liveIds.remove(liveIds.size() - 1);
+                                    deletedAt.put(id, dseq.getAndIncrement());
+                                    writes.incrementAndGet();
+                                    ops++;
+                                    continue;
+                                }
+                                writes.incrementAndGet();
+                                if (++ops % 25 == 0) { // read-your-writes
+                                    Hit[] h = idx.search(v, 1, null);
+                                    if (h.length != 1 || h[0].id() != id)
+                                        errors.add("writer " + wi + ": read-your-writes failed for id " + id + " got "
+                                                + (h.length == 0 ? "none" : h[0].id()));
+                                }
+                            }
+                        } catch (Throwable t) {
+                            errors.add("writer " + wi + ": " + t);
+                            stop.set(true);
                         }
-                        writes.incrementAndGet();
-                        if (++ops % 25 == 0) { // read-your-writes
-                            Hit[] h = idx.search(v, 1, null);
-                            if (h.length != 1 || h[0].id() != id) errors.add("writer " + wi + ": read-your-writes failed for id " + id + " got " + (h.length == 0 ? "none" : h[0].id()));
-                        }
-                    }
-                } catch (Throwable t) {
-                    errors.add("writer " + wi + ": " + t);
-                    stop.set(true);
-                }
-            }, "writer-" + w);
+                    },
+                    "writer-" + w);
         }
         for (int rd = 0; rd < R; rd++) {
             final int ri = rd;
-            ts[W + rd] = new Thread(() -> {
-                try {
-                    Random r = new Random(5000 + ri);
-                    while (!stop.get() && System.nanoTime() < deadline) {
-                        float[] q = FlatCorrectnessTest.unit(r, DIM);
-                        int c = dseq.get();
-                        int sizeBefore = idx.size(); // the short-result check below needs the index to be large for the whole search, not only after it
-                        Hit[] h = idx.search(q, 10, null);
-                        reads.incrementAndGet();
-                        Set<Long> seen = new HashSet<>();
-                        for (int i = 0; i < h.length; i++) {
-                            if (!seen.add(h[i].id())) errors.add("reader " + ri + ": duplicate id " + h[i].id());
-                            if (i > 0 && h[i - 1].score() < h[i].score()) errors.add("reader " + ri + ": not sorted");
-                            Integer d = deletedAt.get(h[i].id());
-                            if (d != null && d < c) errors.add("reader " + ri + ": returned id " + h[i].id() + " deleted before the search began");
+            ts[W + rd] = new Thread(
+                    () -> {
+                        try {
+                            Random r = new Random(5000 + ri);
+                            while (!stop.get() && System.nanoTime() < deadline) {
+                                float[] q = FlatCorrectnessTest.unit(r, DIM);
+                                int c = dseq.get();
+                                int sizeBefore =
+                                        idx.size(); // the short-result check below needs the index to be large for the
+                                // whole search, not only after it
+                                Hit[] h = idx.search(q, 10, null);
+                                reads.incrementAndGet();
+                                Set<Long> seen = new HashSet<>();
+                                for (int i = 0; i < h.length; i++) {
+                                    if (!seen.add(h[i].id()))
+                                        errors.add("reader " + ri + ": duplicate id " + h[i].id());
+                                    if (i > 0 && h[i - 1].score() < h[i].score())
+                                        errors.add("reader " + ri + ": not sorted");
+                                    Integer d = deletedAt.get(h[i].id());
+                                    if (d != null && d < c)
+                                        errors.add("reader " + ri + ": returned id " + h[i].id()
+                                                + " deleted before the search began");
+                                }
+                                // At startup the writers fill an empty index: a search that began with 4 vectors
+                                // correctly returns 4 hits, and size() read after the
+                                // search can already be above 100. A short result is a violation only when the index
+                                // held more than 100 vectors both before and after.
+                                int sizeAfter = idx.size();
+                                if (sizeBefore > 100 && sizeAfter > 100 && h.length < 10) {
+                                    errors.add("reader " + ri + ": short result " + h.length + " with size "
+                                            + sizeBefore + " before and " + sizeAfter + " after the search");
+                                }
+                            }
+                        } catch (Throwable t) {
+                            errors.add("reader " + ri + ": " + t);
+                            stop.set(true);
                         }
-                        // At startup the writers fill an empty index: a search that began with 4 vectors correctly returns 4 hits, and size() read after the
-                        // search can already be above 100. A short result is a violation only when the index held more than 100 vectors both before and after.
-                        int sizeAfter = idx.size();
-                        if (sizeBefore > 100 && sizeAfter > 100 && h.length < 10) {
-                            errors.add("reader " + ri + ": short result " + h.length + " with size " + sizeBefore + " before and " + sizeAfter + " after the search");
-                        }
-                    }
-                } catch (Throwable t) {
-                    errors.add("reader " + ri + ": " + t);
-                    stop.set(true);
-                }
-            }, "reader-" + rd);
+                    },
+                    "reader-" + rd);
         }
         long t0 = System.nanoTime();
         for (Thread t : ts) {
@@ -164,8 +182,11 @@ public final class FlatConcurrencyTest {
             return;
         }
         double secs = (System.nanoTime() - t0) / 1e9;
-        System.out.println("  quant=" + quant + " ran " + String.format("%.1f", secs) + " s: " + writes.get() + " writes (" + (long) (writes.get() / secs) + "/s), "
-                + reads.get() + " reads (" + (long) (reads.get() / secs) + "/s), size " + idx.size() + ", deletes " + dseq.get() + ", explicit compactions " + compactions.get() + ", total compactions " + idx.compactions() + ", daemon error " + idx.lastCompactionError() + ", bytesHeld " + idx.bytesHeld());
+        System.out.println("  quant=" + quant + " ran " + String.format("%.1f", secs) + " s: " + writes.get()
+                + " writes (" + (long) (writes.get() / secs) + "/s), " + reads.get() + " reads ("
+                + (long) (reads.get() / secs) + "/s), size " + idx.size() + ", deletes " + dseq.get()
+                + ", explicit compactions " + compactions.get() + ", total compactions " + idx.compactions()
+                + ", daemon error " + idx.lastCompactionError() + ", bytesHeld " + idx.bytesHeld());
         int shown = 0;
         for (String e : errors) {
             if (shown++ < 10) System.out.println("  error: " + e);
@@ -186,7 +207,9 @@ public final class FlatConcurrencyTest {
                 if (h.length == 1 && h[0].id() == id) found++;
             }
         }
-        T.check(wanted >= W * 90 && found == wanted, "every writer finds its own last 100 inserts: " + found + "/" + wanted);
+        T.check(
+                wanted >= W * 90 && found == wanted,
+                "every writer finds its own last 100 inserts: " + found + "/" + wanted);
         Map<Long, float[]> all = new HashMap<>();
         for (Map<Long, float[]> m : models) all.putAll(m);
         Random r = new Random(7);
@@ -204,7 +227,9 @@ public final class FlatConcurrencyTest {
             }
         }
         if (quant == Quant.NONE) T.check(eq, "100 queries equal brute force after the run");
-        else System.out.println("  recall@10 vs brute force after the run (" + quant + ", random data): " + recallHit / 1000.0);
+        else
+            System.out.println(
+                    "  recall@10 vs brute force after the run (" + quant + ", random data): " + recallHit / 1000.0);
         T.check(noDel, "only live ids returned after the run");
         idx.close();
         T.check(idx.lastCompactionError() == null, "built-in compaction daemon raised no error");

@@ -11,7 +11,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -45,6 +44,7 @@ final class SegmentForge {
     byte[] body;
     /** the footer metadata that precedes the section entries */
     byte[] meta;
+
     final List<Entry> entries = new ArrayList<>();
     /** recompute the header CRC (at header length minus 4) in {@link #build} */
     boolean fixHeaderCrc = true;
@@ -142,10 +142,16 @@ final class SegmentForge {
             metaBuf().putInt(F_COUNT, entries.size());
             metaBuf().putInt(F_ENTRIES_OFF, meta.length);
         }
-        ByteBuffer f = ByteBuffer.allocate(meta.length + SegmentFormat.ENTRY_LEN * entries.size()).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer f = ByteBuffer.allocate(meta.length + SegmentFormat.ENTRY_LEN * entries.size())
+                .order(ByteOrder.LITTLE_ENDIAN);
         f.put(meta);
         for (Entry e : entries) {
-            f.putShort((short) e.id).putShort((short) e.flags).putInt((int) e.width).putLong(e.count).putLong(e.offset).putLong(e.length);
+            f.putShort((short) e.id)
+                    .putShort((short) e.flags)
+                    .putInt((int) e.width)
+                    .putLong(e.count)
+                    .putLong(e.offset)
+                    .putLong(e.length);
             f.putInt(e.crc).putInt(0);
         }
         byte[] footer = f.array();
@@ -153,7 +159,9 @@ final class SegmentForge {
         final long fileLen = footerOff + footer.length + LOCATOR_LEN;
         ByteBuffer out = ByteBuffer.allocate((int) fileLen).order(ByteOrder.LITTLE_ENDIAN);
         out.put(head).put(body).put(footer);
-        out.put(LOCATOR_MAGIC).putLong(locFooterOff != null ? locFooterOff : footerOff).putInt((int) (locFooterLen != null ? locFooterLen : footer.length));
+        out.put(LOCATOR_MAGIC)
+                .putLong(locFooterOff != null ? locFooterOff : footerOff)
+                .putInt((int) (locFooterLen != null ? locFooterLen : footer.length));
         out.putInt(crc32c(footer, 0, footer.length)).putLong(locFileLen != null ? locFileLen : fileLen);
         return out.array();
     }

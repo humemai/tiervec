@@ -78,9 +78,24 @@ public final class ScanBelow {
 
     public static void main(String[] args) throws IOException {
         Map<String, String> o = new LinkedHashMap<>();
-        String[][] defaults = {{"index", ""}, {"data", ""}, {"metric", ""}, {"rows", "0"}, {"dim", "0"}, {"queries", "100"}, {"passes", "2"},
-            {"shares", "0.001,0.01,0.02,0.05,0.5"}, {"kinds", "random,positive,negative"}, {"seed", "1"}, {"below", "0.02"}, {"round", "1"},
-            {"label", ""}, {"out", ""}, {"warmup", "2"}, {"walk-first", "0"}};
+        String[][] defaults = {
+            {"index", ""},
+            {"data", ""},
+            {"metric", ""},
+            {"rows", "0"},
+            {"dim", "0"},
+            {"queries", "100"},
+            {"passes", "2"},
+            {"shares", "0.001,0.01,0.02,0.05,0.5"},
+            {"kinds", "random,positive,negative"},
+            {"seed", "1"},
+            {"below", "0.02"},
+            {"round", "1"},
+            {"label", ""},
+            {"out", ""},
+            {"warmup", "2"},
+            {"walk-first", "0"}
+        };
         for (String[] kv : defaults) o.put(kv[0], kv[1]);
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -120,35 +135,55 @@ public final class ScanBelow {
             warmup = Integer.parseInt(o.get("warmup"));
             seed = Long.parseLong(o.get("seed"));
             below = Double.parseDouble(o.get("below"));
-            shares = Arrays.stream(o.get("shares").split(",")).mapToDouble(Double::parseDouble).toArray();
+            shares = Arrays.stream(o.get("shares").split(","))
+                    .mapToDouble(Double::parseDouble)
+                    .toArray();
         } catch (NumberFormatException e) {
             return usage("a number option is not a number: " + e.getMessage());
         }
         String[] kinds = o.get("kinds").split(",");
         String metricName = o.get("metric"), label = o.get("label");
-        if (o.get("index").isEmpty() || o.get("data").isEmpty() || o.get("out").isEmpty() || label.isEmpty() || rows < 1) {
+        if (o.get("index").isEmpty()
+                || o.get("data").isEmpty()
+                || o.get("out").isEmpty()
+                || label.isEmpty()
+                || rows < 1) {
             return usage("--index, --data, --rows, --label and --out are required");
         }
-        if (passes < 1 || nq < 1 || round < 0 || warmup < 0 || dim < 0 || !(below >= 0 && below <= 1)
-                || Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1)) || !KINDS.containsAll(List.of(kinds))
+        if (passes < 1
+                || nq < 1
+                || round < 0
+                || warmup < 0
+                || dim < 0
+                || !(below >= 0 && below <= 1)
+                || Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1))
+                || !KINDS.containsAll(List.of(kinds))
                 || !(metricName.equals("l2") || metricName.equals("dot"))) {
-            return usage("--passes and --queries are at least 1, --shares above 0 and at most 1, --below from 0 to 1, --kinds of " + KINDS
-                    + ", --metric l2 or dot");
+            return usage(
+                    "--passes and --queries are at least 1, --shares above 0 and at most 1, --below from 0 to 1, --kinds of "
+                            + KINDS + ", --metric l2 or dot");
         }
         RealData set = RealData.open(Path.of(o.get("data")));
         Metric metric = set.metric();
-        if ((metric == Metric.L2) != metricName.equals("l2")) return usage("--metric " + metricName + " for a set of the metric " + metric);
-        if (rows > set.count || nq > set.queries) return usage(rows + " rows and " + nq + " queries asked, the set holds " + set.count + " and " + set.queries);
+        if ((metric == Metric.L2) != metricName.equals("l2"))
+            return usage("--metric " + metricName + " for a set of the metric " + metric);
+        if (rows > set.count || nq > set.queries)
+            return usage(
+                    rows + " rows and " + nq + " queries asked, the set holds " + set.count + " and " + set.queries);
         float[][] data = set.readVectors(rows), asked = set.readQueries(nq);
         if (dim != 0 && dim != set.dim) {
-            if (dim > set.dim || metric != Metric.COSINE) return usage("--dim cuts a cosine set only, to fewer dimensions than " + set.dim);
+            if (dim > set.dim || metric != Metric.COSINE)
+                return usage("--dim cuts a cosine set only, to fewer dimensions than " + set.dim);
             cut(data, dim);
             cut(asked, dim);
         }
         int d = data[0].length;
-        System.out.println("RUN label=" + label + " round=" + round + " jdk=" + System.getProperty("java.runtime.version") + " vm="
-                + System.getProperty("java.vm.name") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes()
-                + " processors=" + Runtime.getRuntime().availableProcessors() + " maxHeapMiB=" + (Runtime.getRuntime().maxMemory() >> 20));
+        System.out.println(
+                "RUN label=" + label + " round=" + round + " jdk=" + System.getProperty("java.runtime.version") + " vm="
+                        + System.getProperty("java.vm.name") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar")
+                        + " lanes=" + Kern.lanes()
+                        + " processors=" + Runtime.getRuntime().availableProcessors() + " maxHeapMiB="
+                        + (Runtime.getRuntime().maxMemory() >> 20));
         System.out.println("DATASET " + set.describe() + " rows=" + rows + " dim=" + d);
 
         String wf = o.get("walk-first");
@@ -160,16 +195,19 @@ public final class ScanBelow {
         Index index;
         TieredIndex tier = null;
         if (Files.isDirectory(p)) {
-            // the configuration of FilterRange when it built the tier: no seal by size or age, no merge, one build thread
-            TieredIndex.Config cfg = new TieredIndex.Config(rows + 1, 0L, 1000, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
+            // the configuration of FilterRange when it built the tier: no seal by size or age, no merge, one build
+            // thread
+            TieredIndex.Config cfg = new TieredIndex.Config(
+                    rows + 1, 0L, 1000, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
             TieredIndex many = TieredIndex.open(p, cfg);
             TieredIndex.Stats st = many.stats();
             if (many.dim() != d || st.tailSize() != 0 || st.segments() < 1) {
                 many.close();
-                throw new IllegalStateException(p + " holds " + st.segments() + " segments of dimension " + many.dim() + " and " + st.tailSize()
-                        + " rows in the tail");
+                throw new IllegalStateException(p + " holds " + st.segments() + " segments of dimension " + many.dim()
+                        + " and " + st.tailSize() + " rows in the tail");
             }
-            System.out.println("INDEX tier=" + p + " segments=" + st.segments() + " tail=" + st.tailSize() + " bytesHeld=" + st.bytesHeld());
+            System.out.println("INDEX tier=" + p + " segments=" + st.segments() + " tail=" + st.tailSize()
+                    + " bytesHeld=" + st.bytesHeld());
             tier = many;
             index = (q, allow, scanBelow) -> {
                 many.filterScanBelow(scanBelow);
@@ -178,9 +216,11 @@ public final class ScanBelow {
         } else {
             SealedGraph one = SealedGraph.load(p);
             if (one.size() != rows || one.dim != d || one.metric != metric) {
-                throw new IllegalStateException(p + " holds " + one.size() + " rows of dimension " + one.dim + " and the metric " + one.metric);
+                throw new IllegalStateException(
+                        p + " holds " + one.size() + " rows of dimension " + one.dim + " and the metric " + one.metric);
             }
-            System.out.println("INDEX graph=" + p + " rows=" + one.size() + " M=" + one.params.M() + " bytesHeld=" + one.bytesHeld());
+            System.out.println("INDEX graph=" + p + " rows=" + one.size() + " M=" + one.params.M() + " bytesHeld="
+                    + one.bytesHeld());
             index = (q, allow, scanBelow) -> one.search(q, K, allow, EF, scanBelow);
         }
         long loadMs = (System.nanoTime() - t) / 1_000_000;
@@ -201,12 +241,15 @@ public final class ScanBelow {
             }
         }
         int cells = 0;
-        try (PrintWriter out = new PrintWriter(Files.newBufferedWriter(Path.of(o.get("out")), StandardCharsets.UTF_8))) {
-            out.println("label\tround\trows\tkind\tshare\tallowed\tarm\tpass\tp50_us\tmean_us\tp95_us\trecall\tscanned\tcalls_per_search");
+        try (PrintWriter out =
+                new PrintWriter(Files.newBufferedWriter(Path.of(o.get("out")), StandardCharsets.UTF_8))) {
+            out.println(
+                    "label\tround\trows\tkind\tshare\tallowed\tarm\tpass\tp50_us\tmean_us\tp95_us\trecall\tscanned\tcalls_per_search");
             for (int ki = 0; ki < kinds.length; ki++) {
                 for (int si = 0; si < shares.length; si++) {
                     Cell c = cell(kinds[ki], ki, si, shares[si], rows, order, seed);
-                    String head = label + "\t" + round + "\t" + rows + "\t" + kinds[ki] + "\t" + shares[si] + "\t" + c.m();
+                    String head =
+                            label + "\t" + round + "\t" + rows + "\t" + kinds[ki] + "\t" + shares[si] + "\t" + c.m();
                     pass(index, c, arms[0], asked, rows, null, null, 0);
                     for (int pass = 1; pass <= passes; pass++) {
                         int turn = round + pass;
@@ -222,8 +265,9 @@ public final class ScanBelow {
         } finally {
             if (tier != null) tier.close();
         }
-        System.out.println("DONE label=" + label + " round=" + round + " rows=" + rows + " dim=" + d + " cells=" + cells + " load_ms=" + loadMs
-                + " exact_ms=" + exactMs + " wall_ms=" + (System.nanoTime() - started) / 1_000_000);
+        System.out.println("DONE label=" + label + " round=" + round + " rows=" + rows + " dim=" + d + " cells=" + cells
+                + " load_ms=" + loadMs + " exact_ms=" + exactMs + " wall_ms="
+                + (System.nanoTime() - started) / 1_000_000);
         return 0;
     }
 
@@ -301,7 +345,8 @@ public final class ScanBelow {
     }
 
     /** one pass of an arm over every query; with {@code out}, one line of the output */
-    private static void pass(Index index, Cell c, Arm arm, float[][] asked, int n, PrintWriter out, String head, int pass) {
+    private static void pass(
+            Index index, Cell c, Arm arm, float[][] asked, int n, PrintWriter out, String head, int pass) {
         int nq = asked.length, scanned = 0;
         FilterPlan.walkFirst = arm.walkFirst();
         long[] ns = new long[nq];
@@ -317,7 +362,8 @@ public final class ScanBelow {
             int found = 0;
             for (Hit h : hits) {
                 if (!f.ok[(int) h.id()]) {
-                    throw new IllegalStateException("arm " + arm.name() + " returned a row that the filter does not allow (" + c.kind() + " " + c.share() + ")");
+                    throw new IllegalStateException("arm " + arm.name()
+                            + " returned a row that the filter does not allow (" + c.kind() + " " + c.share() + ")");
                 }
                 for (long id : want) {
                     if (id == h.id()) {
@@ -333,8 +379,18 @@ public final class ScanBelow {
         if (out == null) return;
         double mean = Arrays.stream(ns).asDoubleStream().sum() / nq / 1e3;
         Arrays.sort(ns);
-        out.println(String.format(Locale.ROOT, "%s\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.1f", head, arm.name(), pass, quantile(ns, 0.5) / 1e3, mean,
-                quantile(ns, 0.95) / 1e3, recall / nq, (double) scanned / nq, (double) calls / nq));
+        out.println(String.format(
+                Locale.ROOT,
+                "%s\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.1f",
+                head,
+                arm.name(),
+                pass,
+                quantile(ns, 0.5) / 1e3,
+                mean,
+                quantile(ns, 0.95) / 1e3,
+                recall / nq,
+                (double) scanned / nq,
+                (double) calls / nq));
     }
 
     /** the quantile of the Rust program: the value at the rounded position */

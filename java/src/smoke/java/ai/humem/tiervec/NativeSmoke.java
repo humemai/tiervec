@@ -160,15 +160,20 @@ public final class NativeSmoke {
                 check(seen.add(x.id()), label + ": id " + x.id() + " is returned twice");
                 double tol = tolerance(metric, d.vec[row], q, sc[row]);
                 if (checkScores) {
-                    check(Math.abs(x.score() - sc[row]) <= tol, label + ": id " + x.id() + " has score " + x.score() + ", exact " + sc[row] + ", tolerance " + tol);
+                    check(
+                            Math.abs(x.score() - sc[row]) <= tol,
+                            label + ": id " + x.id() + " has score " + x.score() + ", exact " + sc[row] + ", tolerance "
+                                    + tol);
                 }
-                if (h > 0) check(hits[h - 1].score() + tol >= x.score(), label + ": hits are not in score order at rank " + h);
+                if (h > 0)
+                    check(hits[h - 1].score() + tol >= x.score(), label + ": hits are not in score order at rank " + h);
                 if (sc[row] >= kth - tol) good++;
             }
             sum += (double) good / K;
         }
         double recall = sum / d.queries.length;
-        System.out.println(label + ": recall@" + K + " " + Math.round(recall * 10000) / 10000.0 + " over " + d.queries.length + " queries, " + liveN + " live rows");
+        System.out.println(label + ": recall@" + K + " " + Math.round(recall * 10000) / 10000.0 + " over "
+                + d.queries.length + " queries, " + liveN + " live rows");
         check(recall >= minRecall, label + ": recall@" + K + " " + recall + " is below " + minRecall);
         return recall;
     }
@@ -205,22 +210,34 @@ public final class NativeSmoke {
         boolean nat = mode.startsWith("native");
         boolean vec = mode.endsWith("-vector");
         String image = System.getProperty("org.graalvm.nativeimage.imagecode");
-        System.out.println("imagecode=" + image + ", Kernels.VECTOR=" + Kernels.VECTOR + ", Kernels.JVM_VECTOR=" + Kernels.JVM_VECTOR + ", scalarReason=" + Kernels.scalarReason + ", os.arch=" + System.getProperty("os.arch"));
-        if (!nat && vec) System.out.println("JVM int8, SQ8 and block kernels: JVM_QUANT_VK=" + Kernels.JVM_QUANT_VK + ", JVM_NARROW=" + Kernels.JVM_NARROW + ", JVM_QUANT_SCALAR=" + Kernels.JVM_QUANT_SCALAR + ", quantReason=" + Kernels.quantReason);
-        if (nat) check("runtime".equals(image), "the program is not running as a native image (imagecode " + image + ")");
+        System.out.println("imagecode=" + image + ", Kernels.VECTOR=" + Kernels.VECTOR + ", Kernels.JVM_VECTOR="
+                + Kernels.JVM_VECTOR + ", scalarReason=" + Kernels.scalarReason + ", os.arch="
+                + System.getProperty("os.arch"));
+        if (!nat && vec)
+            System.out.println("JVM int8, SQ8 and block kernels: JVM_QUANT_VK=" + Kernels.JVM_QUANT_VK + ", JVM_NARROW="
+                    + Kernels.JVM_NARROW + ", JVM_QUANT_SCALAR=" + Kernels.JVM_QUANT_SCALAR + ", quantReason="
+                    + Kernels.quantReason);
+        if (nat)
+            check("runtime".equals(image), "the program is not running as a native image (imagecode " + image + ")");
         else check(image == null, "the control run is inside a native image");
         if (!vec) {
             check(!Kernels.VECTOR, "the Vector API kernels are in use, the scalar twins must be");
             if (nat) {
-                check(Kernels.scalarReason != null && Kernels.scalarReason.startsWith("native image without the Vector API"), "scalarReason is " + Kernels.scalarReason + ", expected native image without the Vector API");
+                check(
+                        Kernels.scalarReason != null
+                                && Kernels.scalarReason.startsWith("native image without the Vector API"),
+                        "scalarReason is " + Kernels.scalarReason + ", expected native image without the Vector API");
             } else {
-                check(Kernels.scalarReason != null && Kernels.scalarReason.startsWith("Vector API unavailable"), "scalarReason is " + Kernels.scalarReason + ", expected Vector API unavailable");
+                check(
+                        Kernels.scalarReason != null && Kernels.scalarReason.startsWith("Vector API unavailable"),
+                        "scalarReason is " + Kernels.scalarReason + ", expected Vector API unavailable");
             }
             try {
                 Class.forName("jdk.incubator.vector.FloatVector");
                 fail("the class jdk.incubator.vector.FloatVector is present, the Vector API must not be");
             } catch (ClassNotFoundException | LinkageError e) {
-                System.out.println("jdk.incubator.vector.FloatVector is not present: " + e.getClass().getSimpleName());
+                System.out.println("jdk.incubator.vector.FloatVector is not present: "
+                        + e.getClass().getSimpleName());
             }
             return;
         }
@@ -235,17 +252,32 @@ public final class NativeSmoke {
         if (nat) {
             String arch = System.getProperty("os.arch", "");
             int lanes = arch.equals("aarch64") || arch.equals("arm64") ? 4 : 8;
-            check(!Kernels.JVM_VECTOR, "Kernels.JVM_VECTOR is true in an image, the kernels of VKernels must not be in use there");
-            check(Kernels.NATIVE_VECTOR, "Kernels.NATIVE_VECTOR is false in an image with the Vector API, the kernels of NKernels must be in use");
-            check("buildtime".equals(NKernels.INIT_IMAGECODE), "NKernels was initialized at " + NKernels.INIT_IMAGECODE + ", expected buildtime (is native-image.properties on the class path?)");
-            check(NKernels.L == lanes, "NKernels has " + NKernels.L + " lanes, expected " + lanes + " for os.arch " + arch);
+            check(
+                    !Kernels.JVM_VECTOR,
+                    "Kernels.JVM_VECTOR is true in an image, the kernels of VKernels must not be in use there");
+            check(
+                    Kernels.NATIVE_VECTOR,
+                    "Kernels.NATIVE_VECTOR is false in an image with the Vector API, the kernels of NKernels must be in use");
+            check(
+                    "buildtime".equals(NKernels.INIT_IMAGECODE),
+                    "NKernels was initialized at " + NKernels.INIT_IMAGECODE
+                            + ", expected buildtime (is native-image.properties on the class path?)");
+            check(
+                    NKernels.L == lanes,
+                    "NKernels has " + NKernels.L + " lanes, expected " + lanes + " for os.arch " + arch);
             check(NKernels.WIDE == (lanes == 8), "NKernels.WIDE is " + NKernels.WIDE + " for os.arch " + arch);
-            System.out.println("NKernels: species " + NKernels.S + ", lanes " + NKernels.L + ", wide " + NKernels.WIDE + ", initialized at " + NKernels.INIT_IMAGECODE);
+            System.out.println("NKernels: species " + NKernels.S + ", lanes " + NKernels.L + ", wide " + NKernels.WIDE
+                    + ", initialized at " + NKernels.INIT_IMAGECODE);
         } else {
             check(Kernels.JVM_VECTOR, "Kernels.JVM_VECTOR is false on a JVM with the module");
             check(!Kernels.NATIVE_VECTOR, "Kernels.NATIVE_VECTOR is true on a JVM");
-            // issue #52: on an aarch64 JVM the int8, SQ8 and block kernels must not be the 256-bit forms of VKernels (unless the JVM has 8 or more float lanes, as with SVE) nor the scalar twins
-            if (isArm()) check(Kernels.JVM_NARROW || Kernels.JVM_QUANT_VK, "on aarch64 the int8, SQ8 and block kernels are neither the narrow forms nor VKernels with wide lanes, quantReason " + Kernels.quantReason);
+            // issue #52: on an aarch64 JVM the int8, SQ8 and block kernels must not be the 256-bit forms of VKernels
+            // (unless the JVM has 8 or more float lanes, as with SVE) nor the scalar twins
+            if (isArm())
+                check(
+                        Kernels.JVM_NARROW || Kernels.JVM_QUANT_VK,
+                        "on aarch64 the int8, SQ8 and block kernels are neither the narrow forms nor VKernels with wide lanes, quantReason "
+                                + Kernels.quantReason);
         }
     }
 
@@ -272,9 +304,15 @@ public final class NativeSmoke {
             for (int i = 0; i < a.length; i++) a[i] = (byte) (r.nextInt(255) - 127);
             for (int i = 0; i < b.length; i++) b[i] = (byte) (r.nextInt(255) - 127);
             for (int i = 0; i < blk.length; i++) blk[i] = (byte) (r.nextInt(255) - 127);
-            check(Kernels.dotI8(a, 3, b, 5, n) == Kernels.dotI8Scalar(a, 3, b, 5, n), "dotI8 against the scalar twin" + m);
-            if (nat) check(Kernels.dotI8(a, 3, b, 5, n) == NKernels.dotI8(a, 3, b, 5, n), "dotI8 is not NKernels.dotI8" + m);
-            if (narrow) check(Kernels.dotI8(a, 3, b, 5, n) == NKernels.dotI8N(a, 3, b, 5, n), "dotI8 is not NKernels.dotI8N" + m);
+            check(
+                    Kernels.dotI8(a, 3, b, 5, n) == Kernels.dotI8Scalar(a, 3, b, 5, n),
+                    "dotI8 against the scalar twin" + m);
+            if (nat)
+                check(Kernels.dotI8(a, 3, b, 5, n) == NKernels.dotI8(a, 3, b, 5, n), "dotI8 is not NKernels.dotI8" + m);
+            if (narrow)
+                check(
+                        Kernels.dotI8(a, 3, b, 5, n) == NKernels.dotI8N(a, 3, b, 5, n),
+                        "dotI8 is not NKernels.dotI8N" + m);
             double dq = 0, dqAbs = 0, dd = 0, ddAbs = 0;
             for (int i = 0; i < n; i++) {
                 dq += (double) q[i] * a[3 + i];
@@ -282,12 +320,20 @@ public final class NativeSmoke {
                 dd += (double) c[i] * d[i];
                 ddAbs += Math.abs((double) c[i] * d[i]);
             }
-            float f8 = Kernels.dotF8(q, 0, a, 3, n), f84 = Kernels.dotF8x4(q, 0, a, 3, n), f8s = Kernels.dotF8Scalar(q, 0, a, 3, n);
+            float f8 = Kernels.dotF8(q, 0, a, 3, n),
+                    f84 = Kernels.dotF8x4(q, 0, a, 3, n),
+                    f8s = Kernels.dotF8Scalar(q, 0, a, 3, n);
             float kd = Kernels.dot(c, 0, d, 0, n), kdS = Kernels.dotScalar(c, 0, d, 0, n);
             double tolQ = 1e-4 * dqAbs + 1e-6, tolD = 1e-4 * ddAbs + 1e-6;
-            check(Math.abs(f8 - f8s) <= tolQ && Math.abs(f8 - dq) <= tolQ, "dotF8 against the scalar twin and the exact value" + m);
-            check(Math.abs(f84 - f8s) <= tolQ && Math.abs(f84 - dq) <= tolQ, "dotF8x4 against the scalar twin and the exact value" + m);
-            check(Math.abs(kd - kdS) <= tolD && Math.abs(kd - dd) <= tolD, "dot against the scalar twin and the exact value" + m);
+            check(
+                    Math.abs(f8 - f8s) <= tolQ && Math.abs(f8 - dq) <= tolQ,
+                    "dotF8 against the scalar twin and the exact value" + m);
+            check(
+                    Math.abs(f84 - f8s) <= tolQ && Math.abs(f84 - dq) <= tolQ,
+                    "dotF8x4 against the scalar twin and the exact value" + m);
+            check(
+                    Math.abs(kd - kdS) <= tolD && Math.abs(kd - dd) <= tolD,
+                    "dot against the scalar twin and the exact value" + m);
             float[] out = new float[16], outS = new float[16];
             Kernels.block16(q, 0, blk, 5, n, out);
             Kernels.block16Scalar(q, 0, blk, 5, n, outS);
@@ -298,27 +344,54 @@ public final class NativeSmoke {
                     exAbs += Math.abs((double) q[j] * blk[5 + j * 16 + l]);
                 }
                 double tol = 1e-4 * exAbs + 1e-6;
-                check(Math.abs(out[l] - outS[l]) <= tol && Math.abs(out[l] - ex) <= tol, "block16 lane " + l + " against the scalar twin and the exact value" + m);
+                check(
+                        Math.abs(out[l] - outS[l]) <= tol && Math.abs(out[l] - ex) <= tol,
+                        "block16 lane " + l + " against the scalar twin and the exact value" + m);
             }
             if (narrow) {
-                check(Float.floatToIntBits(f8) == Float.floatToIntBits(NKernels.dotF8N(q, 0, a, 3, n)), "dotF8 is not NKernels.dotF8N" + m);
-                check(Float.floatToIntBits(f84) == Float.floatToIntBits(NKernels.dotF8x4N(q, 0, a, 3, n)), "dotF8x4 is not NKernels.dotF8x4N" + m);
+                check(
+                        Float.floatToIntBits(f8) == Float.floatToIntBits(NKernels.dotF8N(q, 0, a, 3, n)),
+                        "dotF8 is not NKernels.dotF8N" + m);
+                check(
+                        Float.floatToIntBits(f84) == Float.floatToIntBits(NKernels.dotF8x4N(q, 0, a, 3, n)),
+                        "dotF8x4 is not NKernels.dotF8x4N" + m);
                 float[] outN = new float[16];
                 NKernels.block16N(q, 0, blk, 5, n, outN);
-                for (int l = 0; l < 16; l++) check(Float.floatToIntBits(out[l]) == Float.floatToIntBits(outN[l]), "block16 lane " + l + " is not NKernels.block16N" + m);
-                check(Float.floatToIntBits(Kern.dotQ8(q, a, 3, n)) == Float.floatToIntBits(NKernels.dotF8N(q, 0, a, 3, n)), "Kern.dotQ8 is not NKernels.dotF8N" + m);
+                for (int l = 0; l < 16; l++)
+                    check(
+                            Float.floatToIntBits(out[l]) == Float.floatToIntBits(outN[l]),
+                            "block16 lane " + l + " is not NKernels.block16N" + m);
+                check(
+                        Float.floatToIntBits(Kern.dotQ8(q, a, 3, n))
+                                == Float.floatToIntBits(NKernels.dotF8N(q, 0, a, 3, n)),
+                        "Kern.dotQ8 is not NKernels.dotF8N" + m);
             }
             if (nat) {
-                check(Float.floatToIntBits(f8) == Float.floatToIntBits(NKernels.dotF8(q, 0, a, 3, n)), "dotF8 is not NKernels.dotF8" + m);
-                check(Float.floatToIntBits(f84) == Float.floatToIntBits(NKernels.dotF8x4(q, 0, a, 3, n)), "dotF8x4 is not NKernels.dotF8x4" + m);
-                check(Float.floatToIntBits(kd) == Float.floatToIntBits(NKernels.dot(c, 0, d, 0, n)), "dot is not NKernels.dot" + m);
+                check(
+                        Float.floatToIntBits(f8) == Float.floatToIntBits(NKernels.dotF8(q, 0, a, 3, n)),
+                        "dotF8 is not NKernels.dotF8" + m);
+                check(
+                        Float.floatToIntBits(f84) == Float.floatToIntBits(NKernels.dotF8x4(q, 0, a, 3, n)),
+                        "dotF8x4 is not NKernels.dotF8x4" + m);
+                check(
+                        Float.floatToIntBits(kd) == Float.floatToIntBits(NKernels.dot(c, 0, d, 0, n)),
+                        "dot is not NKernels.dot" + m);
                 float[] outN = new float[16];
                 NKernels.block16(q, 0, blk, 5, n, outN);
-                for (int l = 0; l < 16; l++) check(Float.floatToIntBits(out[l]) == Float.floatToIntBits(outN[l]), "block16 lane " + l + " is not NKernels.block16" + m);
-                check(Float.floatToIntBits(Kern.dotQ8(q, a, 3, n)) == Float.floatToIntBits(NKernels.dotF8(q, 0, a, 3, n)), "Kern.dotQ8 is not NKernels.dotF8" + m);
+                for (int l = 0; l < 16; l++)
+                    check(
+                            Float.floatToIntBits(out[l]) == Float.floatToIntBits(outN[l]),
+                            "block16 lane " + l + " is not NKernels.block16" + m);
+                check(
+                        Float.floatToIntBits(Kern.dotQ8(q, a, 3, n))
+                                == Float.floatToIntBits(NKernels.dotF8(q, 0, a, 3, n)),
+                        "Kern.dotQ8 is not NKernels.dotF8" + m);
             }
         }
-        System.out.println("kernels agree with their scalar twins at " + dims.length + " lengths" + (nat ? ", and are the NKernels methods" : narrow ? ", and the int8, SQ8 and block kernels are the narrow NKernels methods" : ""));
+        System.out.println("kernels agree with their scalar twins at " + dims.length + " lengths"
+                + (nat
+                        ? ", and are the NKernels methods"
+                        : narrow ? ", and the int8, SQ8 and block kernels are the narrow NKernels methods" : ""));
     }
 
     /**
@@ -353,8 +426,10 @@ public final class NativeSmoke {
         Arrays.sort(kern);
         Arrays.sort(scal);
         double mk = kern[reps / 2], ms = scal[reps / 2];
-        System.out.println("SPEED (informational) mode " + mode + ", dot " + dim + " dims, median of " + reps + " runs of " + calls + " calls: Kernels.dot "
-                + Math.round(mk * 10) / 10.0 + " ns, scalar twin " + Math.round(ms * 10) / 10.0 + " ns, scalar twin / Kernels.dot " + Math.round(ms / mk * 100) / 100.0 + ", VECTOR "
+        System.out.println("SPEED (informational) mode " + mode + ", dot " + dim + " dims, median of " + reps
+                + " runs of " + calls + " calls: Kernels.dot "
+                + Math.round(mk * 10) / 10.0 + " ns, scalar twin " + Math.round(ms * 10) / 10.0
+                + " ns, scalar twin / Kernels.dot " + Math.round(ms / mk * 100) / 100.0 + ", VECTOR "
                 + Kernels.VECTOR + ", sink " + sink);
     }
 
@@ -419,12 +494,20 @@ public final class NativeSmoke {
             Arrays.sort(kern);
             Arrays.sort(scal);
             double mk = kern[reps / 2], ms = scal[reps / 2];
-            System.out.println("SPEED (informational) mode " + mode + ", " + names[k] + " " + dim + " dims" + (k == 3 ? " (per call, a block of 16 vectors)" : "")
-                    + ", median of " + reps + " runs of " + calls + " calls: Kernels." + names[k] + " " + Math.round(mk * 10) / 10.0 + " ns, scalar twin "
-                    + Math.round(ms * 10) / 10.0 + " ns, scalar twin / Kernels." + names[k] + " " + Math.round(ms / mk * 100) / 100.0 + ", VECTOR " + Kernels.VECTOR
+            System.out.println("SPEED (informational) mode " + mode + ", " + names[k] + " " + dim + " dims"
+                    + (k == 3 ? " (per call, a block of 16 vectors)" : "")
+                    + ", median of " + reps + " runs of " + calls + " calls: Kernels." + names[k] + " "
+                    + Math.round(mk * 10) / 10.0 + " ns, scalar twin "
+                    + Math.round(ms * 10) / 10.0 + " ns, scalar twin / Kernels." + names[k] + " "
+                    + Math.round(ms / mk * 100) / 100.0 + ", VECTOR " + Kernels.VECTOR
                     + ", sink " + sink);
-            // the one bar (issue #52), a loose one so that the 138 times of the 256-bit form on NEON fails and a noisy VM does not: dotI8 on an aarch64 JVM, at most 10 times the scalar twin
-            if (k == 0 && mode.equals("jvm-vector") && isArm()) check(mk <= 10 * ms, "dotI8 on an aarch64 JVM takes " + Math.round(mk * 10) / 10.0 + " ns, more than 10 times the " + Math.round(ms * 10) / 10.0 + " ns of the scalar twin");
+            // the one bar (issue #52), a loose one so that the 138 times of the 256-bit form on NEON fails and a noisy
+            // VM does not: dotI8 on an aarch64 JVM, at most 10 times the scalar twin
+            if (k == 0 && mode.equals("jvm-vector") && isArm())
+                check(
+                        mk <= 10 * ms,
+                        "dotI8 on an aarch64 JVM takes " + Math.round(mk * 10) / 10.0 + " ns, more than 10 times the "
+                                + Math.round(ms * 10) / 10.0 + " ns of the scalar twin");
         }
     }
 
@@ -501,7 +584,10 @@ public final class NativeSmoke {
         String label = "graph " + (sq8 ? "sq8" : "fp32");
         double minRecall = sq8 ? MIN_RECALL_SQ8 : MIN_RECALL;
         Data d = new Data();
-        GraphIndex g = new GraphIndex(DIM, Metric.COSINE, GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8));
+        GraphIndex g = new GraphIndex(
+                DIM,
+                Metric.COSINE,
+                GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8));
         Searcher s = q -> g.search(q, K, null, 100);
         for (int i = 0; i < N; i++) addRow(g, d, i);
         checkSize(label, g, d);
@@ -526,8 +612,18 @@ public final class NativeSmoke {
         double minRecall = sq8 ? MIN_RECALL_SQ8 : MIN_RECALL;
         boolean scores = !sq8;
         Data d = new Data();
-        TieredIndex.Config cfg = new TieredIndex.Config(500, 0L, 300, 8, 4, 0.3, 0, 4, sq8 ? Quant.SQ8 : Quant.NONE,
-                GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8), 2);
+        TieredIndex.Config cfg = new TieredIndex.Config(
+                500,
+                0L,
+                300,
+                8,
+                4,
+                0.3,
+                0,
+                4,
+                sq8 ? Quant.SQ8 : Quant.NONE,
+                GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8),
+                2);
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, cfg);
         try {
             Searcher s = q -> ix.search(q, K, null, 200);
@@ -590,7 +686,8 @@ public final class NativeSmoke {
 
     static void describe(String label, TieredIndex ix) {
         TieredIndex.Stats st = ix.stats();
-        System.out.println(label + ": segments " + st.segments() + " " + Arrays.toString(st.segmentSizes()) + ", tail " + st.tailSize() + ", seals " + st.seals() + ", merges " + st.merges());
+        System.out.println(label + ": segments " + st.segments() + " " + Arrays.toString(st.segmentSizes()) + ", tail "
+                + st.tailSize() + ", seals " + st.seals() + ", merges " + st.merges());
     }
 
     // ---- main ----
@@ -611,13 +708,18 @@ public final class NativeSmoke {
 
     public static void main(String[] args) {
         final String mode = args.length > 0 ? args[0] : "";
-        if (!mode.equals("native") && !mode.equals("native-vector") && !mode.equals("jvm") && !mode.equals("jvm-vector")) {
+        if (!mode.equals("native")
+                && !mode.equals("native-vector")
+                && !mode.equals("jvm")
+                && !mode.equals("jvm-vector")) {
             System.out.println("usage: NativeSmoke native|native-vector|jvm|jvm-vector");
             System.exit(2);
         }
         long t0 = System.nanoTime();
-        System.out.println("tiervec smoke program, mode " + mode + ", dim " + DIM + ", n " + N + ", k " + K + ", " + QUERIES + " queries, cpus " + Runtime.getRuntime().availableProcessors());
-        System.out.println("covered: flat, ivf, graph, tier (seal, merge, delete, id reuse); not covered: segment files (checkpoint, open), rebuildFrom, threaded writers");
+        System.out.println("tiervec smoke program, mode " + mode + ", dim " + DIM + ", n " + N + ", k " + K + ", "
+                + QUERIES + " queries, cpus " + Runtime.getRuntime().availableProcessors());
+        System.out.println(
+                "covered: flat, ivf, graph, tier (seal, merge, delete, id reuse); not covered: segment files (checkpoint, open), rebuildFrom, threaded writers");
         phase("kernels", () -> kernels(mode));
         phase("speed", () -> {
             speed(mode);

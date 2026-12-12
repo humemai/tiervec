@@ -48,7 +48,18 @@ class SizedIdFilterTest {
     }
 
     private static TieredIndex.Config cfg() {
-        return new TieredIndex.Config(1_000_000, 0L, 50, 8, 4, 0.9, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1);
+        return new TieredIndex.Config(
+                1_000_000,
+                0L,
+                50,
+                8,
+                4,
+                0.9,
+                0,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults().withEfConstruction(64),
+                1);
     }
 
     /** three segments with replaced and deleted ids, and a tail; {@code live} receives the current vector of every live id */
@@ -59,7 +70,9 @@ class SizedIdFilterTest {
             live.put((long) i, data[i]);
             if (i == 499 || i == 999 || i == 1399) t.sealNow();
         }
-        for (int i = 0; i < 200; i += 4) { // replaced: the old copy stays hidden in the first segment, the new one is in the tail
+        for (int i = 0;
+                i < 200;
+                i += 4) { // replaced: the old copy stays hidden in the first segment, the new one is in the tail
             t.add(i, data[N + i]);
             live.put((long) i, data[N + i]);
         }
@@ -83,7 +96,10 @@ class SizedIdFilterTest {
             }
             dist.put(e.getKey(), d);
         }
-        return dist.keySet().stream().sorted(Comparator.comparing((Long id) -> dist.get(id))).limit(k).toList();
+        return dist.keySet().stream()
+                .sorted(Comparator.comparing((Long id) -> dist.get(id)))
+                .limit(k)
+                .toList();
     }
 
     private static List<Long> ids(Hit[] hits) {
@@ -98,7 +114,8 @@ class SizedIdFilterTest {
         Map<Long, float[]> live = new HashMap<>();
         try (TieredIndex t = tier(data, live)) {
             assertEquals(live.size(), t.liveCount());
-            Set<Long> allowed = LongStream.range(0, N).filter(i -> i % 25 == 0).boxed().collect(Collectors.toSet());
+            Set<Long> allowed =
+                    LongStream.range(0, N).filter(i -> i % 25 == 0).boxed().collect(Collectors.toSet());
             for (int qi = 0; qi < 20; qi++) {
                 float[] q = data[2 * N + qi];
                 Filter f = new Filter(allowed::contains, allowed.size());
@@ -119,11 +136,16 @@ class SizedIdFilterTest {
                 float[] q = data[2 * N + qi];
                 // a count of 0 or 3 for a filter that allows every id: the scan finds the true top k
                 for (long wrong : new long[] {0, 3}) {
-                    assertEquals(exact(live, q, id -> true, K), ids(t.search(q, K, new Filter(id -> true, wrong))), "count " + wrong);
+                    assertEquals(
+                            exact(live, q, id -> true, K),
+                            ids(t.search(q, K, new Filter(id -> true, wrong))),
+                            "count " + wrong);
                 }
-                // a count that is too large for a filter that allows three ids: the walk or its fallback, never another id
+                // a count that is too large for a filter that allows three ids: the walk or its fallback, never another
+                // id
                 LongPredicate three = id -> id == 2 || id == 702 || id == 1202;
-                for (long id : ids(t.search(q, K, new Filter(three, 1_000_000)))) assertTrue(three.test(id), "id " + id);
+                for (long id : ids(t.search(q, K, new Filter(three, 1_000_000))))
+                    assertTrue(three.test(id), "id " + id);
             }
         }
     }
@@ -164,7 +186,8 @@ class SizedIdFilterTest {
         float[][] data = vectors(N + 20, DIM, 25);
         Map<Long, float[]> live = new HashMap<>();
         LongPredicate allow = id -> id % 30 == 7;
-        try (GraphIndex g = new GraphIndex(DIM, Metric.L2, GraphIndex.Params.defaults().withEfConstruction(64))) {
+        try (GraphIndex g =
+                new GraphIndex(DIM, Metric.L2, GraphIndex.Params.defaults().withEfConstruction(64))) {
             for (int i = 0; i < N; i++) {
                 g.add(i, data[i]);
                 live.put((long) i, data[i]);

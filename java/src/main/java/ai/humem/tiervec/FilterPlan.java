@@ -21,6 +21,7 @@ final class FilterPlan {
      * the plan off.
      */
     static final double DEFAULT_BELOW = 0.02;
+
     private static final double PHI = 0.6180339887498949;
     /**
      * Walk first (issue #298), on by default. With a threshold above 0, a filtered search of a {@link SealedGraph} (also a segment of a
@@ -36,7 +37,8 @@ final class FilterPlan {
     private FilterPlan() {}
 
     static void check(double below) {
-        if (!(below >= 0 && below <= 1)) throw new IllegalArgumentException("filterScanBelow must be in [0, 1], got " + below);
+        if (!(below >= 0 && below <= 1))
+            throw new IllegalArgumentException("filterScanBelow must be in [0, 1], got " + below);
     }
 
     /**

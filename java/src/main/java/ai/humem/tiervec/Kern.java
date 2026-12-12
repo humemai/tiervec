@@ -34,7 +34,11 @@ final class Kern {
         return Kernels.NATIVE_VECTOR ? NKernels.dotF8(q, 0, codes, co, n) : Kernels.dotF8Scalar(q, 0, codes, co, n);
     }
 
-    static float sum(float[] a, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+    static float sum(float[] a, int n) {
+        float s = 0;
+        for (int i = 0; i < n; i++) s += a[i];
+        return s;
+    }
 
     /** float lanes of the Vector API kernels, 0 when the scalar twins are in use */
     static int lanes() {

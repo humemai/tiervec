@@ -37,19 +37,19 @@ public final class AgentMemoryTimed {
 
     static Map<String, String> defaults() {
         Map<String, String> d = new LinkedHashMap<>();
-        d.put("variant", "tier tier");          // 'name arm key=value ...'
-        d.put("rows", "3000");                  // live rows of the collection
+        d.put("variant", "tier tier"); // 'name arm key=value ...'
+        d.put("rows", "3000"); // live rows of the collection
         d.put("seed", "1");
         d.put("dim", "64");
-        d.put("mix", "read");                   // read: 4 searches per written row; write: 1 search per 8 written rows
+        d.put("mix", "read"); // read: 4 searches per written row; write: 1 search per 8 written rows
         d.put("turnover", "3");
-        d.put("rates", "2000,8000");            // the ladder: offered operations per second, a batch is one operation
-        d.put("warmup", "0.2");                 // the first share of the operations, not measured
-        d.put("backlog-ms", "1000");            // a rung is sustained when the backlog grows by at most this
-        d.put("max-ops", "0");                  // the first operations of the runbook only (0: all)
-        d.put("restarts", "clean,kill");        // which restarts to time, or none
-        d.put("kill-tail", "0.1");              // the share of the operations that a kill leaves unpersisted
-        d.put("require-sustained", "false");    // fail when no rung is sustained
+        d.put("rates", "2000,8000"); // the ladder: offered operations per second, a batch is one operation
+        d.put("warmup", "0.2"); // the first share of the operations, not measured
+        d.put("backlog-ms", "1000"); // a rung is sustained when the backlog grows by at most this
+        d.put("max-ops", "0"); // the first operations of the runbook only (0: all)
+        d.put("restarts", "clean,kill"); // which restarts to time, or none
+        d.put("kill-tail", "0.1"); // the share of the operations that a kill leaves unpersisted
+        d.put("require-sustained", "false"); // fail when no rung is sustained
         d.put("host-label", "unlabelled");
         d.put("out", "target/agent-memory-timed/out");
         d.put("self-test", "false");
@@ -68,10 +68,28 @@ public final class AgentMemoryTimed {
         return refused == 0 && lastLateNs - firstLateNs <= backlogLimitNs;
     }
 
-    private record Rung(double rate, long operations, long writes, long searches, long refused, double windowSeconds, double achievedOps,
-                        double writeRowsPerSecond, long[] writeLat, long[] searchLat, long backlogNs, boolean sustained, double cpuPer1000,
-                        double rowsBuiltPerRowWritten, long liveRows, double heapPerRow, double bytesHeldPerRow, long rssBytes, long rssPeakBytes,
-                        long rssFileBytes, String failure) {}
+    private record Rung(
+            double rate,
+            long operations,
+            long writes,
+            long searches,
+            long refused,
+            double windowSeconds,
+            double achievedOps,
+            double writeRowsPerSecond,
+            long[] writeLat,
+            long[] searchLat,
+            long backlogNs,
+            boolean sustained,
+            double cpuPer1000,
+            double rowsBuiltPerRowWritten,
+            long liveRows,
+            double heapPerRow,
+            double bytesHeldPerRow,
+            long rssBytes,
+            long rssPeakBytes,
+            long rssFileBytes,
+            String failure) {}
 
     private static final class Plan {
         final List<Runbook.Op> ops = new ArrayList<>();
@@ -151,12 +169,15 @@ public final class AgentMemoryTimed {
         }
     }
 
-    private static Rung rung(MemoryArm.Variant variant, int dim, Plan plan, double rate, double warmup, long backlogLimitNs) {
+    private static Rung rung(
+            MemoryArm.Variant variant, int dim, Plan plan, double rate, double warmup, long backlogLimitNs) {
         OperatingSystemMXBean os = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         int n = plan.ops.size();
         // the load is not measured, and neither is the first share of the operations after it
         int warm = plan.loadOps + (int) ((n - plan.loadOps) * warmup);
-        if (warm >= n) throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps + " operations) and the warm-up: raise --max-ops or lower --warmup");
+        if (warm >= n)
+            throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps
+                    + " operations) and the warm-up: raise --max-ops or lower --warmup");
         long[] writeLat = new long[n], searchLat = new long[n];
         long heapBase = usedHeap();
         int nw = 0, ns = 0;
@@ -209,24 +230,53 @@ public final class AgentMemoryTimed {
             }
             double seconds = Math.max(1e-9, (windowEnd - windowStart) / 1e9);
             long live = plan.live.size();
-            // before the sorted copies exist, so that the latency arrays (allocated before the baseline) are the only ones in both samples
+            // before the sorted copies exist, so that the latency arrays (allocated before the baseline) are the only
+            // ones in both samples
             long heapAfter = usedHeap();
             long[] wl = Arrays.copyOf(writeLat, nw), sl = Arrays.copyOf(searchLat, ns);
             Arrays.sort(wl);
             Arrays.sort(sl);
             long bytesHeld = arm.bytesHeld();
-            long rss = Bench.statusKb("VmRSS") * 1024, hwm = Bench.statusKb("VmHWM") * 1024, file = Bench.statusKb("RssFile") * 1024;
+            long rss = Bench.statusKb("VmRSS") * 1024,
+                    hwm = Bench.statusKb("VmHWM") * 1024,
+                    file = Bench.statusKb("RssFile") * 1024;
             double cpuPer1000 = measured == 0 ? 0 : (cpu1 - cpu0) / 1e9 / measured * 1000.0;
-            return new Rung(rate, measured, nw, ns, refused, seconds, measured / seconds, writtenRows / seconds, wl, sl, lastLate - firstLate,
-                    sustained(firstLate, lastLate, backlogLimitNs, refused), cpuPer1000,
-                    writtenRows == 0 ? 0 : (double) (built1 - built0) / writtenRows, live, (double) (heapAfter - heapBase) / live,
-                    (double) bytesHeld / live, rss, hwm, file, failure);
+            return new Rung(
+                    rate,
+                    measured,
+                    nw,
+                    ns,
+                    refused,
+                    seconds,
+                    measured / seconds,
+                    writtenRows / seconds,
+                    wl,
+                    sl,
+                    lastLate - firstLate,
+                    sustained(firstLate, lastLate, backlogLimitNs, refused),
+                    cpuPer1000,
+                    writtenRows == 0 ? 0 : (double) (built1 - built0) / writtenRows,
+                    live,
+                    (double) (heapAfter - heapBase) / live,
+                    (double) bytesHeld / live,
+                    rss,
+                    hwm,
+                    file,
+                    failure);
         } finally {
             arm.close();
         }
     }
 
-    private record Restart(String mode, boolean supported, double openMs, double logMs, double firstAnswerMs, long logWrites, long probes, long misses) {}
+    private record Restart(
+            String mode,
+            boolean supported,
+            double openMs,
+            double logMs,
+            double firstAnswerMs,
+            long logWrites,
+            long probes,
+            long misses) {}
 
     /**
      * Loads the plan (untimed), persists, and for a kill applies the last {@code killTail} share of the operations before the stop. Then it
@@ -239,9 +289,11 @@ public final class AgentMemoryTimed {
             if (!arm.persists()) return new Restart(kill ? "kill" : "clean", false, 0, 0, 0, 0, 0, 0);
             int n = plan.ops.size();
             int cut = kill ? (int) (n * (1 - killTail)) : n;
-            for (int i = 0; i < cut; i++) if (plan.ops.get(i).kind() != Runbook.Kind.SEARCH) apply(arm, plan.ops.get(i));
+            for (int i = 0; i < cut; i++)
+                if (plan.ops.get(i).kind() != Runbook.Kind.SEARCH) apply(arm, plan.ops.get(i));
             arm.persist();
-            for (int i = cut; i < n; i++) if (plan.ops.get(i).kind() != Runbook.Kind.SEARCH) apply(arm, plan.ops.get(i));
+            for (int i = cut; i < n; i++)
+                if (plan.ops.get(i).kind() != Runbook.Kind.SEARCH) apply(arm, plan.ops.get(i));
             long t0 = System.nanoTime();
             arm.reopen();
             long t1 = System.nanoTime();
@@ -265,7 +317,14 @@ public final class AgentMemoryTimed {
                 probes++;
                 if (!ok) misses++;
             }
-            return new Restart(kill ? "kill" : "clean", true, (t1 - t0) / 1e6, (t2 - t1) / 1e6, firstOk < 0 ? -1 : (firstOk - t0) / 1e6, logWrites, probes,
+            return new Restart(
+                    kill ? "kill" : "clean",
+                    true,
+                    (t1 - t0) / 1e6,
+                    (t2 - t1) / 1e6,
+                    firstOk < 0 ? -1 : (firstOk - t0) / 1e6,
+                    logWrites,
+                    probes,
                     misses);
         } finally {
             arm.close();
@@ -278,7 +337,8 @@ public final class AgentMemoryTimed {
             if (args.length % 2 != 0) throw new IllegalArgumentException("options are --key value pairs");
             for (int i = 0; i < args.length; i += 2) {
                 if (!args[i].startsWith("--") || !o.containsKey(args[i].substring(2))) {
-                    throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ")");
+                    throw new IllegalArgumentException(
+                            "bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ")");
                 }
                 o.put(args[i].substring(2), args[i + 1]);
             }
@@ -295,25 +355,42 @@ public final class AgentMemoryTimed {
         long backlogNs = Long.parseLong(o.get("backlog-ms")) * 1_000_000L;
         try {
             variant = MemoryArm.Variant.parse(o.get("variant"));
-            // the timed plan has no checkpoints, and the hook that sets up a reopened tier is a checkpoint hook (MemoryArm.Tier.beforeCheckpoint)
-            if (variant.settings().containsKey("reopen") || "MAPPED".equalsIgnoreCase(variant.settings().get("vectorStorage"))) {
-                throw new IllegalArgumentException("a timed run does not take reopen or vectorStorage=MAPPED yet: the plan has no checkpoint that sets them up");
+            // the timed plan has no checkpoints, and the hook that sets up a reopened tier is a checkpoint hook
+            // (MemoryArm.Tier.beforeCheckpoint)
+            if (variant.settings().containsKey("reopen")
+                    || "MAPPED".equalsIgnoreCase(variant.settings().get("vectorStorage"))) {
+                throw new IllegalArgumentException(
+                        "a timed run does not take reopen or vectorStorage=MAPPED yet: the plan has no checkpoint that sets them up");
             }
             for (String r : o.get("rates").split(",")) rates.add(Double.parseDouble(r.strip()));
-            if (rates.isEmpty() || rates.stream().anyMatch(r -> !(r > 0))) throw new IllegalArgumentException("--rates are positive numbers");
-            for (int i = 1; i < rates.size(); i++) if (rates.get(i) <= rates.get(i - 1)) throw new IllegalArgumentException("--rates increase");
-            if (!(warmup >= 0 && warmup < 1) || !(killTail > 0 && killTail < 1)) throw new IllegalArgumentException("--warmup and --kill-tail are shares");
+            if (rates.isEmpty() || rates.stream().anyMatch(r -> !(r > 0)))
+                throw new IllegalArgumentException("--rates are positive numbers");
+            for (int i = 1; i < rates.size(); i++)
+                if (rates.get(i) <= rates.get(i - 1)) throw new IllegalArgumentException("--rates increase");
+            if (!(warmup >= 0 && warmup < 1) || !(killTail > 0 && killTail < 1))
+                throw new IllegalArgumentException("--warmup and --kill-tail are shares");
             double spw = switch (o.get("mix")) {
                 case "read" -> 4.0;
                 case "write" -> 0.125;
                 default -> throw new IllegalArgumentException("--mix is read or write");
             };
             int rows = Integer.parseInt(o.get("rows"));
-            Runbook runbook = Runbook.generate(new Runbook.Params(Long.parseLong(o.get("seed")), dim, rows, 1, Double.parseDouble(o.get("turnover")),
-                    Math.max(4, Math.min(16, rows / 20)), spw, 10, 50, 50, 0));
+            Runbook runbook = Runbook.generate(new Runbook.Params(
+                    Long.parseLong(o.get("seed")),
+                    dim,
+                    rows,
+                    1,
+                    Double.parseDouble(o.get("turnover")),
+                    Math.max(4, Math.min(16, rows / 20)),
+                    spw,
+                    10,
+                    50,
+                    50,
+                    0));
             plan = plan(runbook, Integer.parseInt(o.get("max-ops")));
             if (plan.loadOps + (int) ((plan.ops.size() - plan.loadOps) * warmup) >= plan.ops.size()) {
-                throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps + " of " + plan.ops.size() + " operations): raise --max-ops or lower --warmup");
+                throw new IllegalArgumentException("no operation is left to measure after the load (" + plan.loadOps
+                        + " of " + plan.ops.size() + " operations): raise --max-ops or lower --warmup");
             }
         } catch (IllegalArgumentException e) {
             System.err.println(e);
@@ -322,35 +399,62 @@ public final class AgentMemoryTimed {
         }
         List<String> lines = new ArrayList<>();
         lines.add("AGENT-MEMORY-TIMED format=1");
-        lines.add("RUN started=" + Instant.now() + " host=" + o.get("host-label") + " jdk=" + System.getProperty("java.runtime.version") + " arch="
-                + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " cpus=" + Runtime.getRuntime().availableProcessors()
+        lines.add("RUN started=" + Instant.now() + " host=" + o.get("host-label") + " jdk="
+                + System.getProperty("java.runtime.version") + " arch="
+                + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " cpus="
+                + Runtime.getRuntime().availableProcessors()
                 + " cpusAllowed=" + cpusAllowed() + " pagecache=not dropped");
         lines.add("OPTIONS " + o);
-        long writesInPlan = plan.ops.stream().filter(x -> x.kind() != Runbook.Kind.SEARCH).count();
-        lines.add("PLAN operations=" + plan.ops.size() + " writeOperations=" + writesInPlan + " liveRowsAtEnd=" + plan.live.size() + " variant=" + variant.name()
-                + " settings=" + variant.describe());
+        long writesInPlan =
+                plan.ops.stream().filter(x -> x.kind() != Runbook.Kind.SEARCH).count();
+        lines.add("PLAN operations=" + plan.ops.size() + " writeOperations=" + writesInPlan + " liveRowsAtEnd="
+                + plan.live.size() + " variant=" + variant.name() + " settings=" + variant.describe());
         int failures = 0;
         boolean anySustained = false;
         double bestSustainedRows = 0;
         for (double rate : rates) {
             Rung r = rung(variant, dim, plan, rate, warmup, backlogNs);
-            lines.add(String.format(java.util.Locale.ROOT,
+            lines.add(String.format(
+                    java.util.Locale.ROOT,
                     "RUNG rate=%.1f sustained=%s operations=%d achievedOps=%.1f backlogMs=%.1f refused=%d writeRowsPerSecond=%.1f writeLatencyUs"
                             + "(p50=%d p99=%d max=%d n=%d) searchLatencyUs(p50=%d p99=%d max=%d n=%d) cpuSecondsPer1000Ops=%.4f rowsBuiltPerRowWritten=%.3f"
                             + " liveRows=%d heapBytesPerRow=%.1f bytesHeldPerRow=%.1f vmRssBytes=%d vmHwmBytes=%d rssFileBytes=%d%s",
-                    r.rate(), r.sustained(), r.operations(), r.achievedOps(), r.backlogNs() / 1e6, r.refused(), r.writeRowsPerSecond(),
-                    percentile(r.writeLat(), 0.5) / 1000, percentile(r.writeLat(), 0.99) / 1000, percentile(r.writeLat(), 1.0) / 1000, r.writeLat().length,
-                    percentile(r.searchLat(), 0.5) / 1000, percentile(r.searchLat(), 0.99) / 1000, percentile(r.searchLat(), 1.0) / 1000, r.searchLat().length,
-                    r.cpuPer1000(), r.rowsBuiltPerRowWritten(), r.liveRows(), r.heapPerRow(), r.bytesHeldPerRow(), r.rssBytes(), r.rssPeakBytes(),
-                    r.rssFileBytes(), r.failure() == null ? "" : " failure=" + r.failure().replace(' ', '_')));
+                    r.rate(),
+                    r.sustained(),
+                    r.operations(),
+                    r.achievedOps(),
+                    r.backlogNs() / 1e6,
+                    r.refused(),
+                    r.writeRowsPerSecond(),
+                    percentile(r.writeLat(), 0.5) / 1000,
+                    percentile(r.writeLat(), 0.99) / 1000,
+                    percentile(r.writeLat(), 1.0) / 1000,
+                    r.writeLat().length,
+                    percentile(r.searchLat(), 0.5) / 1000,
+                    percentile(r.searchLat(), 0.99) / 1000,
+                    percentile(r.searchLat(), 1.0) / 1000,
+                    r.searchLat().length,
+                    r.cpuPer1000(),
+                    r.rowsBuiltPerRowWritten(),
+                    r.liveRows(),
+                    r.heapPerRow(),
+                    r.bytesHeldPerRow(),
+                    r.rssBytes(),
+                    r.rssPeakBytes(),
+                    r.rssFileBytes(),
+                    r.failure() == null ? "" : " failure=" + r.failure().replace(' ', '_')));
             if (r.refused() > 0) failures++;
             if (r.sustained()) {
                 anySustained = true;
                 bestSustainedRows = r.writeRowsPerSecond();
             }
         }
-        lines.add(String.format(java.util.Locale.ROOT, "SUSTAINED any=%s highestSustainedRate=%s writeRowsPerSecondAtIt=%.1f", anySustained,
-                highest(rates, lines), bestSustainedRows));
+        lines.add(String.format(
+                java.util.Locale.ROOT,
+                "SUSTAINED any=%s highestSustainedRate=%s writeRowsPerSecondAtIt=%.1f",
+                anySustained,
+                highest(rates, lines),
+                bestSustainedRows));
         for (String mode : o.get("restarts").split(",")) {
             if (mode.isBlank() || mode.equals("none")) continue;
             if (!mode.equals("clean") && !mode.equals("kill")) {
@@ -358,10 +462,19 @@ public final class AgentMemoryTimed {
                 System.exit(2);
             }
             Restart x = restart(variant, dim, plan, mode.equals("kill"), killTail);
-            lines.add(x.supported()
-                    ? String.format(java.util.Locale.ROOT, "RESTART mode=%s openMs=%.2f logMs=%.2f firstAnswerMs=%.2f logWrites=%d probes=%d misses=%d", x.mode(),
-                            x.openMs(), x.logMs(), x.firstAnswerMs(), x.logWrites(), x.probes(), x.misses())
-                    : "RESTART mode=" + x.mode() + " supported=false (the arm persists nothing)");
+            lines.add(
+                    x.supported()
+                            ? String.format(
+                                    java.util.Locale.ROOT,
+                                    "RESTART mode=%s openMs=%.2f logMs=%.2f firstAnswerMs=%.2f logWrites=%d probes=%d misses=%d",
+                                    x.mode(),
+                                    x.openMs(),
+                                    x.logMs(),
+                                    x.firstAnswerMs(),
+                                    x.logWrites(),
+                                    x.probes(),
+                                    x.misses())
+                            : "RESTART mode=" + x.mode() + " supported=false (the arm persists nothing)");
             if (x.supported() && (x.misses() > 0 || x.firstAnswerMs() < 0)) failures++;
         }
         if (o.get("require-sustained").equals("true") && !anySustained) failures++;
@@ -377,29 +490,37 @@ public final class AgentMemoryTimed {
     private static String highest(List<Double> rates, List<String> lines) {
         String best = "none";
         for (String l : lines) {
-            if (l.startsWith("RUNG ") && l.contains(" sustained=true ")) best = l.split(" ")[1].substring("rate=".length());
+            if (l.startsWith("RUNG ") && l.contains(" sustained=true "))
+                best = l.split(" ")[1].substring("rate=".length());
         }
         return best;
     }
 
     private static String cpusAllowed() {
-        for (String l : Bench.readLines("/proc/self/status")) if (l.startsWith("Cpus_allowed_list:")) return l.substring(18).trim();
+        for (String l : Bench.readLines("/proc/self/status"))
+            if (l.startsWith("Cpus_allowed_list:")) return l.substring(18).trim();
         return "unknown";
     }
 
     private static int selfTest() {
         int bad = 0;
         long[] s = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
-        if (percentile(s, 0.5) != 5 || percentile(s, 0.99) != 10 || percentile(s, 1.0) != 10 || percentile(new long[0], 0.5) != 0) bad++;
+        if (percentile(s, 0.5) != 5
+                || percentile(s, 0.99) != 10
+                || percentile(s, 1.0) != 10
+                || percentile(new long[0], 0.5) != 0) bad++;
         if (!sustained(5, 400, 500, 0) || sustained(5, 600, 500, 0) || sustained(5, 6, 500, 1)) bad++;
         // a known runbook: 4 writes, 2 searches, one delete; the plan keeps the order and the live rows
-        Runbook.Op c = Runbook.Op.write(Runbook.Kind.CREATE, 1, new float[] {1, 0}), d = Runbook.Op.write(Runbook.Kind.DELETE, 1, null);
+        Runbook.Op c = Runbook.Op.write(Runbook.Kind.CREATE, 1, new float[] {1, 0}),
+                d = Runbook.Op.write(Runbook.Kind.DELETE, 1, null);
         Map<Long, float[]> live = new HashMap<>();
         track(live, c);
         track(live, Runbook.Op.write(Runbook.Kind.CREATE, 2, new float[] {0, 1}));
         track(live, d);
         if (live.size() != 1 || !live.containsKey(2L)) bad++;
-        if (rowsWritten(Runbook.Op.batch(List.of(c, d))) != 1 || rowsWritten(d) != 0 || rowsWritten(Runbook.Op.search(new float[] {1, 0})) != 0) bad++;
+        if (rowsWritten(Runbook.Op.batch(List.of(c, d))) != 1
+                || rowsWritten(d) != 0
+                || rowsWritten(Runbook.Op.search(new float[] {1, 0})) != 0) bad++;
         System.out.println(bad == 0 ? "SELFTEST-OK" : "SELFTEST-FAILURE " + bad);
         return bad == 0 ? 0 : 1;
     }

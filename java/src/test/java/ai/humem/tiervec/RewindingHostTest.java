@@ -77,7 +77,8 @@ class RewindingHostTest {
         for (Map.Entry<Long, float[]> e : h.live().entrySet()) {
             final long target = e.getKey();
             Hit[] r = t.search(e.getValue(), 1, id -> id == target);
-            if (r.length != 1 || Math.abs(r[0].score() - TierT.score(METRIC, e.getValue(), e.getValue())) > 1e-3f) out.add(target);
+            if (r.length != 1 || Math.abs(r[0].score() - TierT.score(METRIC, e.getValue(), e.getValue())) > 1e-3f)
+                out.add(target);
         }
         return out;
     }
@@ -103,13 +104,18 @@ class RewindingHostTest {
     @Test
     void keepingTheDirectoryLosesTheRecordsWhoseDeleteWasPersisted() throws IOException {
         FakeHost h = rewound();
-        TieredIndex u = open(withRecoveredMax(h, 200)); // the maximum the host found at the rewind, before it minted the new records
+        TieredIndex u = open(
+                withRecoveredMax(h, 200)); // the maximum the host found at the rewind, before it minted the new records
         assertNull(u.openFallbackCause(), "the epoch is the same: nothing tells the library that the host went back");
         TreeSet<Long> want = new TreeSet<>();
         for (long id : DELETED) want.add(id);
-        assertEquals(want, lost(u, h), "the three records are live in the host and never found: the loss that the adapter must prevent");
+        assertEquals(
+                want,
+                lost(u, h),
+                "the three records are live in the host and never found: the loss that the adapter must prevent");
         assertEquals(227, u.size());
-        // the rows above the recovered maximum are dropped and replayed, so the reused ids hold the host's new vectors and nothing else is wrong
+        // the rows above the recovered maximum are dropped and replayed, so the reused ids hold the host's new vectors
+        // and nothing else is wrong
         for (long id = 201; id <= 230; id++) assertTrue(!lost(u, h).contains(id));
     }
 
@@ -130,18 +136,33 @@ class RewindingHostTest {
     /** the same record source, with another recovered maximum: a host error that the library cannot see */
     private static RecordSource withRecoveredMax(FakeHost h, long max) {
         return new RecordSource() {
-            public long epoch() { return h.epoch(); }
-            public long recoveredMax() { return max; }
-            public boolean isLive(long id) { return h.isLive(id); }
-            public Iterable<TieredIndex.IdVector> liveAbove(long id) { return h.liveAbove(id); }
-            public Iterable<TieredIndex.IdVector> allLive() { return h.allLive(); }
+            public long epoch() {
+                return h.epoch();
+            }
+
+            public long recoveredMax() {
+                return max;
+            }
+
+            public boolean isLive(long id) {
+                return h.isLive(id);
+            }
+
+            public Iterable<TieredIndex.IdVector> liveAbove(long id) {
+                return h.liveAbove(id);
+            }
+
+            public Iterable<TieredIndex.IdVector> allLive() {
+                return h.allLive();
+            }
         };
     }
 
     @Test
     void aHitWhoseRecordIdWasReusedIsCaughtByTheHostsCheckOfTheRecord() throws IOException {
         FakeHost h = rewound();
-        // the host passes the maximum it holds now (230, it minted before it opened the index): the persisted rows under the reused ids stay,
+        // the host passes the maximum it holds now (230, it minted before it opened the index): the persisted rows
+        // under the reused ids stay,
         // and the adapter's check of the record behind a hit sees them
         TieredIndex bad = open(h);
         assertTrue(staleHits(bad, h) > 0, "ids 201 to 230 return the vectors of the lost timeline");

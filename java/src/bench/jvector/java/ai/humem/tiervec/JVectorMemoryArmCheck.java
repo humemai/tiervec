@@ -14,7 +14,6 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class JVectorMemoryArmCheck {
     private static final int DIM = 16, THREADS = 4, IDS = 200, WRITES = 1500;
-
     private static int checks, failures;
     /** while true a failure is counted and not printed: the check of the check */
     private static boolean quiet;
@@ -69,12 +68,13 @@ public final class JVectorMemoryArmCheck {
                         if (i < 20) continue;
                         int hits = arm.search(unit(r), 10, null).length;
                         searches++;
-                        if (hits < 10 && shortOnes++ == 0) first = "seed=" + seed + " write=" + i + " hits=" + hits + " " + arm.reachability();
+                        if (hits < 10 && shortOnes++ == 0)
+                            first = "seed=" + seed + " write=" + i + " hits=" + hits + " " + arm.reachability();
                     }
                 }
             }
-            System.out.println("jvector short answers removeAt=" + removeAt + " searches=" + searches + " short=" + shortOnes
-                    + (first == null ? "" : " first: " + first));
+            System.out.println("jvector short answers removeAt=" + removeAt + " searches=" + searches + " short="
+                    + shortOnes + (first == null ? "" : " first: " + first));
         }
     }
 
@@ -91,12 +91,16 @@ public final class JVectorMemoryArmCheck {
             float[] q = unit(r);
             Hit[] hits = arm.search(q, 10, null);
             int most = Math.min(10, all.size());
-            check(hits.length <= most && (hits.length > 0 || all.isEmpty()), "between 1 and " + most + " hits: " + hits.length);
+            check(
+                    hits.length <= most && (hits.length > 0 || all.isEmpty()),
+                    "between 1 and " + most + " hits: " + hits.length);
             if (hits.length < most) shortOnes++;
             fewest = Math.min(fewest, hits.length);
             check(java.util.Arrays.stream(hits).mapToLong(Hit::id).distinct().count() == hits.length, "distinct ids");
             for (Hit h : hits) {
-                check(all.containsKey(h.id()) && Math.abs(h.score() - LiveRows.cosine(q, all.get(h.id()))) < 1e-4, "a live id with its score: " + h);
+                check(
+                        all.containsKey(h.id()) && Math.abs(h.score() - LiveRows.cosine(q, all.get(h.id()))) < 1e-4,
+                        "a live id with its score: " + h);
             }
         }
         return "unfiltered searches=" + searches + " short=" + shortOnes + " fewestHits=" + fewest;
@@ -109,7 +113,9 @@ public final class JVectorMemoryArmCheck {
         for (long id = 0; id < 30; id++) all.put(id, unit(r));
         int before = failures;
         String line = unfilteredAnswers(new Stub(all, 2, false), all, new SplittableRandom(6));
-        check(failures == before && line.contains("short=200") && line.contains("fewestHits=2"), "a short answer is counted, not failed: " + line);
+        check(
+                failures == before && line.contains("short=200") && line.contains("fewestHits=2"),
+                "a short answer is counted, not failed: " + line);
         before = failures;
         int checksBefore = checks;
         quiet = true;
@@ -123,16 +129,27 @@ public final class JVectorMemoryArmCheck {
 
     /** an arm that returns the first {@code n} live rows, or ids that are not live */
     private record Stub(Map<Long, float[]> rows, int n, boolean dead) implements MemoryArm {
-        @Override public void put(long id, float[] v) {}
-        @Override public void delete(long id) {}
-        @Override public Hit[] search(float[] q, int k, java.util.function.LongPredicate allow) {
+        @Override
+        public void put(long id, float[] v) {}
+
+        @Override
+        public void delete(long id) {}
+
+        @Override
+        public Hit[] search(float[] q, int k, java.util.function.LongPredicate allow) {
             Hit[] h = new Hit[n];
             for (int i = 0; i < n; i++) h[i] = new Hit(dead ? 1000 + i : i, 0f);
             if (!dead) for (int i = 0; i < n; i++) h[i] = new Hit(i, (float) LiveRows.cosine(q, rows.get((long) i)));
             return h;
         }
-        @Override public long bytesHeld() { return 0; }
-        @Override public void close() {}
+
+        @Override
+        public long bytesHeld() {
+            return 0;
+        }
+
+        @Override
+        public void close() {}
     }
 
     private static void waitIsCounted() throws InterruptedException {
@@ -145,13 +162,16 @@ public final class JVectorMemoryArmCheck {
             try {
                 writer.start();
                 long deadline = System.nanoTime() + 30_000_000_000L;
-                while (!arm.writeLockOfRemoval().hasQueuedThread(writer) && System.nanoTime() < deadline) Thread.onSpinWait();
+                while (!arm.writeLockOfRemoval().hasQueuedThread(writer) && System.nanoTime() < deadline)
+                    Thread.onSpinWait();
                 check(arm.writeLockOfRemoval().hasQueuedThread(writer), "a write waits while a removal holds the lock");
             } finally {
                 arm.writeLockOfRemoval().writeLock().unlock();
             }
             writer.join(30_000);
-            check(!writer.isAlive() && arm.writerWaits() == 1 && arm.writerWaitNanos() > 0, "the wait is counted: " + arm.writerWaits());
+            check(
+                    !writer.isAlive() && arm.writerWaits() == 1 && arm.writerWaitNanos() > 0,
+                    "the wait is counted: " + arm.writerWaits());
         }
     }
 
@@ -168,7 +188,8 @@ public final class JVectorMemoryArmCheck {
                     SplittableRandom r = new SplittableRandom(100 + thread);
                     try {
                         for (int i = 0; i < WRITES; i++) {
-                            long id = (long) thread * IDS + r.nextInt(IDS); // the ids of one thread, so no two writes of an id run together
+                            long id = (long) thread * IDS
+                                    + r.nextInt(IDS); // the ids of one thread, so no two writes of an id run together
                             if (mine.containsKey(id) && r.nextInt(3) == 0) {
                                 arm.delete(id);
                                 mine.remove(id);
@@ -183,8 +204,13 @@ public final class JVectorMemoryArmCheck {
                                 arm.search(q, 10, null);
                                 long[] one = {id};
                                 Hit[] hits = arm.search(q, 1, Violations.only(one));
-                                check(mine.containsKey(id) ? hits.length == 1 && Math.abs(hits[0].score() - LiveRows.cosine(q, mine.get(id))) < 1e-4
-                                        : hits.length == 0, "a thread reads its own write of the id " + id);
+                                check(
+                                        mine.containsKey(id)
+                                                ? hits.length == 1
+                                                        && Math.abs(hits[0].score() - LiveRows.cosine(q, mine.get(id)))
+                                                                < 1e-4
+                                                : hits.length == 0,
+                                        "a thread reads its own write of the id " + id);
                             }
                         }
                     } catch (Throwable e) {
@@ -204,7 +230,9 @@ public final class JVectorMemoryArmCheck {
             for (Map.Entry<Long, float[]> e : all.entrySet()) {
                 float[] q = unit(r);
                 Hit[] hits = arm.search(q, 1, Violations.only(new long[] {e.getKey()}));
-                check(hits.length == 1 && Math.abs(hits[0].score() - LiveRows.cosine(q, e.getValue())) < 1e-4, "the live id " + e.getKey() + " is held");
+                check(
+                        hits.length == 1 && Math.abs(hits[0].score() - LiveRows.cosine(q, e.getValue())) < 1e-4,
+                        "the live id " + e.getKey() + " is held");
             }
             System.out.println("jvector concurrent check " + unfilteredAnswers(arm, all, r) + " " + arm.reachability());
             check(arm.counters().get("removals") > 0, "removals ran: " + arm.counters());

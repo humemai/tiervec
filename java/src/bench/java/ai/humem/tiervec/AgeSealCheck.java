@@ -37,20 +37,30 @@ public final class AgeSealCheck {
             System.exit(2);
         }
         HostEnv inline = new HostEnv() {
-            @Override public Executor executor() { return Runnable::run; }
-            @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
+            @Override
+            public Executor executor() {
+                return Runnable::run;
+            }
+
+            @Override
+            public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                return () -> {};
+            }
         };
-        TieredIndex.Config c = TieredIndex.Config.fromMap(Map.of("smallLimit", "100", "tailLimit", "2000", "tailAgeMs", "50", "buildThreads", "1"));
+        TieredIndex.Config c = TieredIndex.Config.fromMap(
+                Map.of("smallLimit", "100", "tailLimit", "2000", "tailAgeMs", "50", "buildThreads", "1"));
         int dim = 16, single = 5;
         SplittableRandom r = new SplittableRandom(1);
         TieredIndex t = new TieredIndex(dim, Metric.COSINE, c, inline);
         boolean ok;
         try {
             for (int i = 0; i < 150; i++) t.add(i, unit(r, dim));
-            System.out.println("AGE-SEAL step=load rows=150 segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
+            System.out.println("AGE-SEAL step=load rows=150 segments=" + Arrays.toString(t.segmentSizes()) + " tail="
+                    + t.stats().tailSize());
             Thread.sleep(150);
             t.maintain();
-            System.out.println("AGE-SEAL step=pause segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
+            System.out.println("AGE-SEAL step=pause segments=" + Arrays.toString(t.segmentSizes()) + " tail="
+                    + t.stats().tailSize());
             boolean eachSealed = true;
             for (int j = 0; j < single; j++) {
                 long sealsBefore = t.stats().seals();
@@ -58,15 +68,21 @@ public final class AgeSealCheck {
                 Thread.sleep(150);
                 t.maintain();
                 eachSealed &= t.stats().seals() == sealsBefore + 1 && t.stats().tailSize() == 0;
-                System.out.println("AGE-SEAL step=row" + (j + 1) + " segments=" + Arrays.toString(t.segmentSizes()) + " tail=" + t.stats().tailSize());
+                System.out.println("AGE-SEAL step=row" + (j + 1) + " segments=" + Arrays.toString(t.segmentSizes())
+                        + " tail=" + t.stats().tailSize());
             }
-            // the load may already be sealed by age in parts (once 100 rows are live, a tail older than 50 ms is due), so only its total is checked
+            // the load may already be sealed by age in parts (once 100 rows are live, a tail older than 50 ms is due),
+            // so only its total is checked
             TieredIndex.Stats s = t.stats();
-            ok = eachSealed && s.tailSize() == 0 && s.sealedVectors() == 150 + single
+            ok = eachSealed
+                    && s.tailSize() == 0
+                    && s.sealedVectors() == 150 + single
                     && Arrays.stream(t.segmentSizes()).sum() == 150 + single;
-            System.out.println("AGE-SEAL result=" + (ok ? "OK" : "DIFFERENT") + " seals=" + s.seals() + " merges=" + s.merges()
-                    + " sealedVectors=" + s.sealedVectors() + " expected=the 150 rows of the load sealed, then each of " + single
-                    + " rows sealed by age on its own, all " + (150 + single) + " rows in segments");
+            System.out.println(
+                    "AGE-SEAL result=" + (ok ? "OK" : "DIFFERENT") + " seals=" + s.seals() + " merges=" + s.merges()
+                            + " sealedVectors=" + s.sealedVectors()
+                            + " expected=the 150 rows of the load sealed, then each of " + single
+                            + " rows sealed by age on its own, all " + (150 + single) + " rows in segments");
         } finally {
             t.close();
         }
@@ -74,12 +90,26 @@ public final class AgeSealCheck {
     }
 
     /** what one arm of {@link #work} counted */
-    record Count(String arm, long adds, long seals, long merges, long sealedVectors, long mergedVectors, int segments, int tail, int live, int lost) {
-        double builtPerRow() { return (double) (sealedVectors + mergedVectors) / adds; }
+    record Count(
+            String arm,
+            long adds,
+            long seals,
+            long merges,
+            long sealedVectors,
+            long mergedVectors,
+            int segments,
+            int tail,
+            int live,
+            int lost) {
+        double builtPerRow() {
+            return (double) (sealedVectors + mergedVectors) / adds;
+        }
 
         String line() {
-            return "AGE-WORK arm=" + arm + " adds=" + adds + " seals=" + seals + " merges=" + merges + " sealedVectors=" + sealedVectors + " mergedVectors=" + mergedVectors
-                    + " rowsBuiltPerRowWritten=" + String.format(Locale.ROOT, "%.4f", builtPerRow()) + " segments=" + segments + " tail=" + tail + " live=" + live + " lost=" + lost;
+            return "AGE-WORK arm=" + arm + " adds=" + adds + " seals=" + seals + " merges=" + merges + " sealedVectors="
+                    + sealedVectors + " mergedVectors=" + mergedVectors + " rowsBuiltPerRowWritten="
+                    + String.format(Locale.ROOT, "%.4f", builtPerRow()) + " segments=" + segments + " tail=" + tail
+                    + " live=" + live + " lost=" + lost;
         }
     }
 
@@ -88,13 +118,28 @@ public final class AgeSealCheck {
      * pauses {@code ageMs} + 5 ms after each row and calls {@code maintain()}, as a host's timer would; the arm without the seal by age does not wait.
      * At the end every {@code step}th row asks for itself and must be its first answer.
      */
-    static Count arm(String name, int rows, int dim, int smallLimit, int tailLimit, long ageMs, int step) throws InterruptedException {
+    static Count arm(String name, int rows, int dim, int smallLimit, int tailLimit, long ageMs, int step)
+            throws InterruptedException {
         HostEnv inline = new HostEnv() {
-            @Override public Executor executor() { return Runnable::run; }
-            @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
+            @Override
+            public Executor executor() {
+                return Runnable::run;
+            }
+
+            @Override
+            public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                return () -> {};
+            }
         };
-        TieredIndex.Config c = TieredIndex.Config.fromMap(Map.of("smallLimit", Integer.toString(smallLimit), "tailLimit", Integer.toString(tailLimit),
-                "tailAgeMs", Long.toString(ageMs), "buildThreads", "1"));
+        TieredIndex.Config c = TieredIndex.Config.fromMap(Map.of(
+                "smallLimit",
+                Integer.toString(smallLimit),
+                "tailLimit",
+                Integer.toString(tailLimit),
+                "tailAgeMs",
+                Long.toString(ageMs),
+                "buildThreads",
+                "1"));
         TieredIndex t = new TieredIndex(dim, Metric.COSINE, c, inline);
         try {
             SplittableRandom r = new SplittableRandom(1);
@@ -114,7 +159,17 @@ public final class AgeSealCheck {
                 if (h.length == 0 || h[0].id() != i) lost++;
             }
             TieredIndex.Stats s = t.stats();
-            return new Count(name, s.adds(), s.seals(), s.merges(), s.sealedVectors(), s.mergedVectors(), s.segments(), s.tailSize(), s.live(), lost);
+            return new Count(
+                    name,
+                    s.adds(),
+                    s.seals(),
+                    s.merges(),
+                    s.sealedVectors(),
+                    s.mergedVectors(),
+                    s.segments(),
+                    s.tailSize(),
+                    s.live(),
+                    lost);
         } finally {
             t.close();
         }
@@ -138,17 +193,33 @@ public final class AgeSealCheck {
     static int judge(Properties p, Count age, Count none) {
         failed = 0;
         int rows = (int) bar(p, "rows");
-        check("rows-kept", age.live == rows && none.live == rows && age.adds == rows && none.adds == rows, true,
+        check(
+                "rows-kept",
+                age.live == rows && none.live == rows && age.adds == rows && none.adds == rows,
+                true,
                 "live=" + age.live + "/" + none.live + " adds=" + age.adds + "/" + none.adds + " rows=" + rows);
         check("none-lost", age.lost == 0 && none.lost == 0, true, "lost=" + age.lost + "/" + none.lost);
         // the check means something only when the seal by age ran, and the control did not run it
-        check("age-sealed", age.seals >= bar(p, "age.minSeals") && none.seals <= bar(p, "none.maxSeals"), true,
-                "seals=" + age.seals + "/" + none.seals + " bar=" + p.getProperty("age.minSeals") + "/" + p.getProperty("none.maxSeals"));
+        check(
+                "age-sealed",
+                age.seals >= bar(p, "age.minSeals") && none.seals <= bar(p, "none.maxSeals"),
+                true,
+                "seals=" + age.seals + "/" + none.seals + " bar=" + p.getProperty("age.minSeals") + "/"
+                        + p.getProperty("none.maxSeals"));
         double ratio = age.builtPerRow() / none.builtPerRow();
         String r = String.format(Locale.ROOT, "%.3f", ratio);
-        check("ratio-not-worse", ratio <= bar(p, "regression.maxRatio"), true, "ratio=" + r + " bar<=" + p.getProperty("regression.maxRatio"));
-        boolean enforced = Boolean.parseBoolean(p.getProperty("target.enforced", "false").trim());
-        check("ratio-target", ratio <= bar(p, "target.maxRatio"), enforced, "ratio=" + r + " bar<=" + p.getProperty("target.maxRatio") + " enforced=" + enforced);
+        check(
+                "ratio-not-worse",
+                ratio <= bar(p, "regression.maxRatio"),
+                true,
+                "ratio=" + r + " bar<=" + p.getProperty("regression.maxRatio"));
+        boolean enforced =
+                Boolean.parseBoolean(p.getProperty("target.enforced", "false").trim());
+        check(
+                "ratio-target",
+                ratio <= bar(p, "target.maxRatio"),
+                enforced,
+                "ratio=" + r + " bar<=" + p.getProperty("target.maxRatio") + " enforced=" + enforced);
         return failed;
     }
 
@@ -157,7 +228,11 @@ public final class AgeSealCheck {
         try (InputStream in = Files.newInputStream(barsFile)) {
             p.load(new InputStreamReader(in, StandardCharsets.UTF_8));
         }
-        int rows = (int) bar(p, "rows"), dim = (int) bar(p, "dim"), small = (int) bar(p, "smallLimit"), tail = (int) bar(p, "tailLimit"), step = (int) bar(p, "checkEvery");
+        int rows = (int) bar(p, "rows"),
+                dim = (int) bar(p, "dim"),
+                small = (int) bar(p, "smallLimit"),
+                tail = (int) bar(p, "tailLimit"),
+                step = (int) bar(p, "checkEvery");
         long age = (long) bar(p, "tailAgeMs");
         Count a = arm("age", rows, dim, small, tail, age, step), n = arm("none", rows, dim, small, tail, 0, step);
         System.out.println(a.line());

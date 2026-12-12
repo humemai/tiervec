@@ -23,8 +23,18 @@ class PartialResultTest {
 
     /** three segments of 300 rows, and the ids from {@code TAIL_FROM} in the tail */
     private static TieredIndex tier(float[][] data) {
-        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 0L, 50, 8, 4, 0.9, 0, 4, Quant.NONE,
-                GraphIndex.Params.defaults().withEfConstruction(64), 1);
+        TieredIndex.Config c = new TieredIndex.Config(
+                1_000_000,
+                0L,
+                50,
+                8,
+                4,
+                0.9,
+                0,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults().withEfConstruction(64),
+                1);
         TieredIndex t = new TieredIndex(DIM, Metric.L2, c);
         for (int i = 0; i < N; i++) {
             t.add(i, data[i]);
@@ -56,7 +66,8 @@ class PartialResultTest {
         };
     }
 
-    private static SearchCancelledException stopped(TieredIndex t, float[] q, LongPredicate allow, SearchContext context) {
+    private static SearchCancelledException stopped(
+            TieredIndex t, float[] q, LongPredicate allow, SearchContext context) {
         return assertThrows(SearchCancelledException.class, () -> t.search(q, K, allow, context));
     }
 
@@ -73,9 +84,14 @@ class PartialResultTest {
             for (int qi = 0; qi < 10; qi++) {
                 float[] q = data[N + qi];
                 AtomicBoolean stop = new AtomicBoolean();
-                // the tail is read first: the first call below N stops the search inside it, and the tail is read to its end before the next poll
+                // the tail is read first: the first call below N stops the search inside it, and the tail is read to
+                // its end before the next poll
                 SearchCancelledException e = stopped(t, q, stopBelow(N, stop, id -> true), context(stop, true));
-                assertEquals(text(t.search(q, K, id -> id >= TAIL_FROM, TieredIndex.Freshness.FRESH).hits()), text(e.partialHits()), "query " + qi);
+                assertEquals(
+                        text(t.search(q, K, id -> id >= TAIL_FROM, TieredIndex.Freshness.FRESH)
+                                .hits()),
+                        text(e.partialHits()),
+                        "query " + qi);
                 assertEquals(K, e.partialHits().length);
             }
         }
@@ -90,7 +106,8 @@ class PartialResultTest {
             for (int qi = 0; qi < 10; qi++) {
                 float[] q = data[N + qi];
                 AtomicBoolean stop = new AtomicBoolean();
-                // the first id below TAIL_FROM belongs to the newest segment, which is read to its end; the next segment is never started
+                // the first id below TAIL_FROM belongs to the newest segment, which is read to its end; the next
+                // segment is never started
                 SearchCancelledException e = stopped(t, q, stopBelow(TAIL_FROM, stop, id -> true), context(stop, true));
                 Hit[] partial = e.partialHits();
                 assertEquals(text(t.search(q, K, id -> id >= 600)), text(partial), "query " + qi);
@@ -104,10 +121,18 @@ class PartialResultTest {
         float[][] data = vectors(N + 1, DIM, 33);
         try (TieredIndex t = tier(data)) {
             AtomicBoolean stop = new AtomicBoolean();
-            assertEquals(0, stopped(t, data[N], stopBelow(TAIL_FROM, stop, id -> true), context(stop, false)).partialHits().length);
+            assertEquals(
+                    0,
+                    stopped(t, data[N], stopBelow(TAIL_FROM, stop, id -> true), context(stop, false))
+                            .partialHits()
+                            .length);
             stop.set(false);
             // a lambda context never asks
-            assertEquals(0, stopped(t, data[N], stopBelow(TAIL_FROM, stop, id -> true), stop::get).partialHits().length);
+            assertEquals(
+                    0,
+                    stopped(t, data[N], stopBelow(TAIL_FROM, stop, id -> true), stop::get)
+                            .partialHits()
+                            .length);
         }
     }
 
@@ -126,14 +151,16 @@ class PartialResultTest {
         try (TieredIndex t = tier(data)) {
             AtomicBoolean stop = new AtomicBoolean();
             AtomicInteger batches = new AtomicInteger();
-            // the best hits of the tail and the newest segment, which are the two sources that the stopped search reads to their end
+            // the best hits of the tail and the newest segment, which are the two sources that the stopped search reads
+            // to their end
             Hit[] before = t.search(data[N], K, id -> id >= 600);
             List<Long> gone = new ArrayList<>();
             for (Hit h : before) gone.add(h.id());
             LongPredicate batchThenStop = id -> {
                 if (id < TAIL_FROM) {
                     if (batches.getAndIncrement() == 0) {
-                        Thread writer = new Thread(() -> t.apply(new TieredIndex.Batch(List.of(), gone))); // while the segment is scanned
+                        Thread writer = new Thread(
+                                () -> t.apply(new TieredIndex.Batch(List.of(), gone))); // while the segment is scanned
                         writer.start();
                         try {
                             writer.join();
@@ -147,7 +174,10 @@ class PartialResultTest {
             };
             SearchCancelledException e = stopped(t, data[N], batchThenStop, context(stop, true));
             assertEquals(N - K, t.size(), "the batch was applied");
-            assertEquals(text(before), text(e.partialHits()), "the partial result answers from the state at the start of the search");
+            assertEquals(
+                    text(before),
+                    text(e.partialHits()),
+                    "the partial result answers from the state at the start of the search");
         }
     }
 

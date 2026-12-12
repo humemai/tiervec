@@ -85,7 +85,8 @@ final class DirectoryLock implements AutoCloseable {
                 try {
                     lock = ch.tryLock();
                 } catch (OverlappingFileLockException e) {
-                    // this process holds it through another copy of this class (another class loader). The channel stays open: where a lock
+                    // this process holds it through another copy of this class (another class loader). The channel
+                    // stays open: where a lock
                     // belongs to the process, closing any channel of the file would release the lock of the other copy.
                     throw new DirectoryLockedException(dir);
                 } catch (IOException | RuntimeException e) {

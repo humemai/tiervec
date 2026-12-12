@@ -35,9 +35,15 @@ class OnHeapVectorsTest {
     void anArrayIsTheLargestPowerOfTwoOfRowsThatFitsTheTarget(int dim) {
         final int rows = SealedVectors.OnHeap.rowsPerChunk(dim);
         assertEquals(1, Integer.bitCount(rows), "a power of two, so that a row is found with a shift and a mask");
-        assertTrue(rows == 1 || 4L * rows * dim <= SealedVectors.OnHeap.CHUNK_BYTES, "rows " + rows + " of dim " + dim + " fit the target");
-        assertTrue(4L * 2 * rows * dim > SealedVectors.OnHeap.CHUNK_BYTES, "twice the rows would not fit, so this is the largest");
-        assertTrue(4L * rows * dim + 16 < HUMONGOUS_BELOW, "an array of " + rows + " rows of dim " + dim + " and its header are below half of a 1 MiB region");
+        assertTrue(
+                rows == 1 || 4L * rows * dim <= SealedVectors.OnHeap.CHUNK_BYTES,
+                "rows " + rows + " of dim " + dim + " fit the target");
+        assertTrue(
+                4L * 2 * rows * dim > SealedVectors.OnHeap.CHUNK_BYTES,
+                "twice the rows would not fit, so this is the largest");
+        assertTrue(
+                4L * rows * dim + 16 < HUMONGOUS_BELOW,
+                "an array of " + rows + " rows of dim " + dim + " and its header are below half of a 1 MiB region");
     }
 
     @Test
@@ -79,7 +85,10 @@ class OnHeapVectorsTest {
                 if (from + count > flat.length) continue;
                 final FloatBuffer b = FloatBuffer.allocate(count);
                 v.put(b, from, count);
-                assertArrayEquals(java.util.Arrays.copyOfRange(flat, from, from + count), b.array(), "put from " + from + " count " + count);
+                assertArrayEquals(
+                        java.util.Arrays.copyOfRange(flat, from, from + count),
+                        b.array(),
+                        "put from " + from + " count " + count);
             }
         }
     }
@@ -102,6 +111,7 @@ class OnHeapVectorsTest {
 
         final SealedVectors.OnHeap copy = assertInstanceOf(SealedVectors.OnHeap.class, loaded.heapCopy());
         assertEquals(l.chunks(), copy.chunks());
-        for (int row = 0; row < n; row += 97) assertArrayEquals(built.rawVector(row), copy.row(row), "copy of row " + row);
+        for (int row = 0; row < n; row += 97)
+            assertArrayEquals(built.rawVector(row), copy.row(row), "copy of row " + row);
     }
 }

@@ -29,7 +29,9 @@ class JvmQuantRoutingTest {
 
     @BeforeAll
     static void setUp() {
-        assertTrue(Kernels.VECTOR && Kernels.JVM_VECTOR, "this test runs on a JVM with the Vector API (is --add-modules jdk.incubator.vector set?)");
+        assertTrue(
+                Kernels.VECTOR && Kernels.JVM_VECTOR,
+                "this test runs on a JVM with the Vector API (is --add-modules jdk.incubator.vector set?)");
     }
 
     @Test
@@ -41,8 +43,13 @@ class JvmQuantRoutingTest {
             assertTrue(Kernels.JVM_QUANT_VK, "8 or more float lanes keep VKernels");
             assertNull(Kernels.quantReason, "no reason when VKernels is used");
         } else if (arm()) {
-            // the narrow forms need NKernels to have initialized; if it could not, the scalar twins are used and the reason says why
-            if (NKernels.S != null && !NKernels.WIDE) assertTrue(Kernels.JVM_NARROW, "aarch64 with fewer than 8 lanes uses the 128-bit forms of NKernels, reason " + Kernels.quantReason);
+            // the narrow forms need NKernels to have initialized; if it could not, the scalar twins are used and the
+            // reason says why
+            if (NKernels.S != null && !NKernels.WIDE)
+                assertTrue(
+                        Kernels.JVM_NARROW,
+                        "aarch64 with fewer than 8 lanes uses the 128-bit forms of NKernels, reason "
+                                + Kernels.quantReason);
             else assertTrue(Kernels.JVM_QUANT_SCALAR, "NKernels is unusable, so the scalar twins are used");
             assertNotNull(Kernels.quantReason, "a reason is given");
         } else {
@@ -55,17 +62,32 @@ class JvmQuantRoutingTest {
     @Test
     void anAarch64JvmWithNeonUsesTheNarrowForms() {
         Assumptions.assumeTrue(arm() && VKernels.FL < 8, "needs an aarch64 JVM with a 128-bit preferred species");
-        assertTrue(NKernels.S != null && !NKernels.WIDE, "NKernels initializes on an aarch64 JVM and picks the narrow forms: " + NKernels.ERROR);
-        assertTrue(Kernels.JVM_NARROW && !Kernels.JVM_QUANT_VK && !Kernels.JVM_QUANT_SCALAR, "narrow routing, reason " + Kernels.quantReason);
+        assertTrue(
+                NKernels.S != null && !NKernels.WIDE,
+                "NKernels initializes on an aarch64 JVM and picks the narrow forms: " + NKernels.ERROR);
+        assertTrue(
+                Kernels.JVM_NARROW && !Kernels.JVM_QUANT_VK && !Kernels.JVM_QUANT_SCALAR,
+                "narrow routing, reason " + Kernels.quantReason);
         Random r = new Random(41);
         for (int n : DIMS) {
             float[] q = KernDiffTest.rnd(r, n);
-            byte[] c = KernDiffTest.codes(r, n + AO), d = KernDiffTest.codes(r, n + BO), blk = KernDiffTest.codes(r, n * 16 + 5);
+            byte[] c = KernDiffTest.codes(r, n + AO),
+                    d = KernDiffTest.codes(r, n + BO),
+                    blk = KernDiffTest.codes(r, n * 16 + 5);
             String m = " n=" + n;
             assertEquals(NKernels.dotI8N(c, AO, d, BO, n), Kernels.dotI8(c, AO, d, BO, n), "dotI8" + m);
-            assertEquals(KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)), "dotF8" + m);
-            assertEquals(KernDiffTest.bits(NKernels.dotF8x4N(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)), "dotF8x4" + m);
-            assertEquals(KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)), KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)), "Kern.dotQ8" + m);
+            assertEquals(
+                    KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)),
+                    KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)),
+                    "dotF8" + m);
+            assertEquals(
+                    KernDiffTest.bits(NKernels.dotF8x4N(q, 0, c, AO, n)),
+                    KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)),
+                    "dotF8x4" + m);
+            assertEquals(
+                    KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)),
+                    KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)),
+                    "Kern.dotQ8" + m);
             float[] o1 = new float[16], o2 = new float[16];
             NKernels.block16N(q, 0, blk, 5, n, o1);
             Kernels.block16(q, 0, blk, 5, n, o2);
@@ -80,12 +102,23 @@ class JvmQuantRoutingTest {
         Random r = new Random(42);
         for (int n : DIMS) {
             float[] q = KernDiffTest.rnd(r, n);
-            byte[] c = KernDiffTest.codes(r, n + AO), d = KernDiffTest.codes(r, n + BO), blk = KernDiffTest.codes(r, n * 16 + 5);
+            byte[] c = KernDiffTest.codes(r, n + AO),
+                    d = KernDiffTest.codes(r, n + BO),
+                    blk = KernDiffTest.codes(r, n * 16 + 5);
             String m = " n=" + n;
             assertEquals(VKernels.dotI8(c, AO, d, BO, n), Kernels.dotI8(c, AO, d, BO, n), "dotI8" + m);
-            assertEquals(KernDiffTest.bits(VKernels.dotF8(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)), "dotF8" + m);
-            assertEquals(KernDiffTest.bits(VKernels.dotF8x4(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)), "dotF8x4" + m);
-            assertEquals(KernDiffTest.bits(VKern.dotQ8(q, c, AO, n)), KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)), "Kern.dotQ8" + m);
+            assertEquals(
+                    KernDiffTest.bits(VKernels.dotF8(q, 0, c, AO, n)),
+                    KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)),
+                    "dotF8" + m);
+            assertEquals(
+                    KernDiffTest.bits(VKernels.dotF8x4(q, 0, c, AO, n)),
+                    KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)),
+                    "dotF8x4" + m);
+            assertEquals(
+                    KernDiffTest.bits(VKern.dotQ8(q, c, AO, n)),
+                    KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)),
+                    "Kern.dotQ8" + m);
             if (VKernels.BLOCK_OK) {
                 float[] o1 = new float[16], o2 = new float[16];
                 VKernels.block16(q, 0, blk, 5, n, o1);
@@ -100,10 +133,22 @@ class JvmQuantRoutingTest {
         Random r = new Random(43);
         for (int n : DIMS) {
             float[] a = KernDiffTest.rnd(r, n), b = KernDiffTest.rnd(r, n);
-            assertEquals(KernDiffTest.bits(VKernels.dot(a, 0, b, 0, n)), KernDiffTest.bits(Kernels.dot(a, 0, b, 0, n)), "dot n=" + n);
-            assertEquals(KernDiffTest.bits(VKernels.l2sq(a, 0, b, 0, n)), KernDiffTest.bits(Kernels.l2sq(a, 0, b, 0, n)), "l2sq n=" + n);
-            assertEquals(KernDiffTest.bits(VKern.dot(a, 0, b, 0, n)), KernDiffTest.bits(Kern.dot(a, 0, b, 0, n)), "Kern.dot n=" + n);
-            assertEquals(KernDiffTest.bits(VKern.l2(a, 0, b, 0, n)), KernDiffTest.bits(Kern.l2(a, 0, b, 0, n)), "Kern.l2 n=" + n);
+            assertEquals(
+                    KernDiffTest.bits(VKernels.dot(a, 0, b, 0, n)),
+                    KernDiffTest.bits(Kernels.dot(a, 0, b, 0, n)),
+                    "dot n=" + n);
+            assertEquals(
+                    KernDiffTest.bits(VKernels.l2sq(a, 0, b, 0, n)),
+                    KernDiffTest.bits(Kernels.l2sq(a, 0, b, 0, n)),
+                    "l2sq n=" + n);
+            assertEquals(
+                    KernDiffTest.bits(VKern.dot(a, 0, b, 0, n)),
+                    KernDiffTest.bits(Kern.dot(a, 0, b, 0, n)),
+                    "Kern.dot n=" + n);
+            assertEquals(
+                    KernDiffTest.bits(VKern.l2(a, 0, b, 0, n)),
+                    KernDiffTest.bits(Kern.l2(a, 0, b, 0, n)),
+                    "Kern.l2 n=" + n);
         }
     }
 
@@ -162,7 +207,9 @@ class JvmQuantRoutingTest {
                 }
                 float sq = Kernels.dotF8Scalar(q, 0, c, 0, n);
                 String m = " n=" + n;
-                for (float v : new float[] {Kernels.dotF8(q, 0, c, 0, n), Kernels.dotF8x4(q, 0, c, 0, n), Kern.dotQ8(q, c, 0, n)}) {
+                for (float v : new float[] {
+                    Kernels.dotF8(q, 0, c, 0, n), Kernels.dotF8x4(q, 0, c, 0, n), Kern.dotQ8(q, c, 0, n)
+                }) {
                     KernDiffTest.withinN(v, sq, dqAbs, "SQ8 dot against scalar" + m);
                     KernDiffTest.withinN(v, dq, dqAbs, "SQ8 dot against exact" + m);
                 }

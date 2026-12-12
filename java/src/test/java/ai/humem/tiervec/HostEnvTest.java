@@ -99,7 +99,7 @@ class HostEnvTest {
         }
 
         void runAll() {
-            for (;;) {
+            for (; ; ) {
                 Runnable r;
                 synchronized (this) {
                     r = tasks.poll();
@@ -111,7 +111,8 @@ class HostEnvTest {
     }
 
     /** the host's timer: a wait runs no maintenance on a same-thread host (issue #486), so the test calls maintain() until the back-off has passed and the work ran */
-    private static void driveUntil(TieredIndex t, java.util.function.BooleanSupplier done, String what) throws InterruptedException {
+    private static void driveUntil(TieredIndex t, java.util.function.BooleanSupplier done, String what)
+            throws InterruptedException {
         long end = System.nanoTime() + 60_000_000_000L;
         while (!done.getAsBoolean() && System.nanoTime() < end) {
             t.maintain();
@@ -121,7 +122,17 @@ class HostEnvTest {
     }
 
     private static TieredIndex.Config cfg(int tailLimit, int maxSegments, int buildThreads) {
-        return new TieredIndex.Config(tailLimit, 0L, 50, maxSegments, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64),
+        return new TieredIndex.Config(
+                tailLimit,
+                0L,
+                50,
+                maxSegments,
+                4,
+                0.3,
+                0,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults().withEfConstruction(64),
                 buildThreads);
     }
 
@@ -156,7 +167,8 @@ class HostEnvTest {
     @Test
     void aHostedTierCreatesNoThreadAndAsksForAPermitBeforeEveryBuild() throws Exception {
         float[][] data = vectors(3000, DIM, 11);
-        Host host = new Host(Runnable::run); // a same-thread executor: any other thread would be one that the library made
+        Host host =
+                new Host(Runnable::run); // a same-thread executor: any other thread would be one that the library made
         Set<Thread> before = threads();
         TieredIndex t = tier(cfg(200, 2, 4), host);
         Set<Thread> during = new HashSet<>();
@@ -166,14 +178,20 @@ class HostEnvTest {
         assertTrue(t.awaitIdle(60_000));
         t.mergeNow();
         t.rebuildFrom(List.of(new TieredIndex.IdVector(1, data[1])));
-        assertTrue(t.stats().seals() > 0 && t.stats().merges() > 0, "seals " + t.stats().seals() + ", merges " + t.stats().merges());
+        assertTrue(
+                t.stats().seals() > 0 && t.stats().merges() > 0,
+                "seals " + t.stats().seals() + ", merges " + t.stats().merges());
         during.addAll(threads());
         during.removeAll(before);
         assertTrue(during.isEmpty(), "new threads: " + during);
         assertFalse(t.workerAlive());
         assertEquals(TieredIndex.Health.OK, t.health());
-        assertEquals(t.stats().seals(), host.asked.stream().filter(k -> k == HostEnv.BuildKind.SEAL).count());
-        assertEquals(t.stats().merges(), host.asked.stream().filter(k -> k == HostEnv.BuildKind.MERGE).count());
+        assertEquals(
+                t.stats().seals(),
+                host.asked.stream().filter(k -> k == HostEnv.BuildKind.SEAL).count());
+        assertEquals(
+                t.stats().merges(),
+                host.asked.stream().filter(k -> k == HostEnv.BuildKind.MERGE).count());
         assertTrue(host.estimates.stream().allMatch(e -> e > 0), "estimates " + host.estimates);
         assertEquals(0, host.held.get(), "every permit was closed");
     }
@@ -188,14 +206,21 @@ class HostEnvTest {
         for (int i = 0; i < 400; i++) records.add(new TieredIndex.IdVector(i, data[i]));
         host.refuse = true;
         assertThrows(BuildRefusedException.class, () -> t.rebuildFrom(records));
-        assertThrows(BuildRefusedException.class, () -> t.rebuildFrom(() -> new TieredIndex.Snapshot(399, records), 1L));
+        assertThrows(
+                BuildRefusedException.class, () -> t.rebuildFrom(() -> new TieredIndex.Snapshot(399, records), 1L));
         assertThrows(BuildRefusedException.class, t::sealNow);
         assertEquals(100, t.size());
         assertEquals(0, t.segmentCount());
         host.refuse = false;
         t.rebuildFrom(records);
         assertEquals(400, t.size());
-        assertEquals(List.of(HostEnv.BuildKind.REBUILD, HostEnv.BuildKind.REBUILD, HostEnv.BuildKind.SEAL, HostEnv.BuildKind.REBUILD), host.asked);
+        assertEquals(
+                List.of(
+                        HostEnv.BuildKind.REBUILD,
+                        HostEnv.BuildKind.REBUILD,
+                        HostEnv.BuildKind.SEAL,
+                        HostEnv.BuildKind.REBUILD),
+                host.asked);
         t.add(1000, data[0]);
         t.sealNow();
         host.refuse = true;
@@ -253,7 +278,8 @@ class HostEnvTest {
         TieredIndex t = tier(cfg(20, 8, 1), host);
         fill(t, data, 0, 150); // a seal is due, no task has run
         exec.inline = true;
-        exec.beforeRun = () -> { // a writer on another thread would do this while the task holds its place: its request coalesces
+        exec.beforeRun = () -> { // a writer on another thread would do this while the task holds its place: its request
+            // coalesces
             exec.beforeRun = null;
             t.maintain();
         };
@@ -274,7 +300,20 @@ class HostEnvTest {
         float[][] data = vectors(150, DIM, 25);
         Switch exec = new Switch();
         Host host = new Host(exec);
-        TieredIndex t = tier(new TieredIndex.Config(20, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1), host);
+        TieredIndex t = tier(
+                new TieredIndex.Config(
+                        20,
+                        60_000L,
+                        50,
+                        8,
+                        4,
+                        0.3,
+                        0,
+                        4,
+                        Quant.NONE,
+                        GraphIndex.Params.defaults().withEfConstruction(64),
+                        1),
+                host);
         fill(t, data, 0, 150); // a seal is due; timers[0] is the age callback
         assertEquals(1, host.timers.size());
         Runnable age = host.timers.get(0);
@@ -327,7 +366,9 @@ class HostEnvTest {
             try {
                 r.run(); // the seal runs, and the task frees its claim
                 mode[0] = false;
-                fill(self[0], data, 200, 260); // the first write past the limit submits a successor, which parks and holds the claim
+                fill(
+                        self[0], data, 200,
+                        260); // the first write past the limit submits a successor, which parks and holds the claim
                 assertEquals(1, parked.size());
             } finally {
                 depth[0]--;
@@ -407,7 +448,9 @@ class HostEnvTest {
         assertEquals(0, t.stats().seals());
         assertTrue(t.metrics().get("tiervec.deferredBuilds") >= 1);
         // one ask per back-off period (50 ms, doubling), not one per write
-        assertTrue(host.asked.size() <= 2 + elapsed / 50_000_000L, host.asked.size() + " asks in " + elapsed / 1_000_000 + " ms");
+        assertTrue(
+                host.asked.size() <= 2 + elapsed / 50_000_000L,
+                host.asked.size() + " asks in " + elapsed / 1_000_000 + " ms");
         assertEquals(TieredIndex.Health.OK, t.health(), "a refusal is not a failure");
         assertFindsItself(t, data, 300);
         host.refuse = false;
@@ -421,7 +464,8 @@ class HostEnvTest {
     void aSealByAgeAsksTheTimerOfTheHostOncePerTail() throws Exception {
         float[][] data = vectors(100, DIM, 19);
         Host host = new Host(Runnable::run);
-        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 2_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
+        TieredIndex.Config c = new TieredIndex.Config(
+                1_000_000, 2_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
         TieredIndex t = tier(c, host);
         fill(t, data, 0, 100);
         assertEquals(1, host.timers.size(), "one request per tail, not one per write");
@@ -438,7 +482,8 @@ class HostEnvTest {
     void aClosedTierIsNotKeptAliveByTheTaskItAskedTheTimerFor() throws Exception {
         float[][] data = vectors(100, DIM, 23);
         Host host = new Host(Runnable::run);
-        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
+        TieredIndex.Config c = new TieredIndex.Config(
+                1_000_000, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults(), 1);
         TieredIndex t = new TieredIndex(DIM, Metric.L2, c, host); // not through tier(): its list would keep the tier
         fill(t, data, 0, 100);
         assertEquals(1, host.timers.size(), "the timer holds one task for the tail");
@@ -456,7 +501,9 @@ class HostEnvTest {
     @Test
     void aSmallMemoryBudgetShrinksTheTailDefersMergesAndKeepsTheBytesBelowIt() throws Exception {
         final int n = 3000;
-        final long budget = 1L << 20; // the 3000 vectors fit in it (a tail row holds its vector once); a merge of all of them, by the estimate, does not
+        final long budget = 1L
+                << 20; // the 3000 vectors fit in it (a tail row holds its vector once); a merge of all of them, by the
+        // estimate, does not
         float[][] data = vectors(n, DIM, 14);
         Host host = new Host(Runnable::run);
         TieredIndex t = tier(cfg(2000, 1, 1), host);
@@ -467,12 +514,16 @@ class HostEnvTest {
         assertTrue(t.estimatedBuildBytes(n) > budget, "estimate " + t.estimatedBuildBytes(n));
         for (int i = 0; i < n; i++) {
             t.add(i, data[i]);
-            assertTrue(t.bytesHeld() < budget, "after " + (i + 1) + " adds " + t.bytesHeld() + " bytes are held, the budget is " + budget);
+            assertTrue(
+                    t.bytesHeld() < budget,
+                    "after " + (i + 1) + " adds " + t.bytesHeld() + " bytes are held, the budget is " + budget);
         }
         t.sealNow();
         t.maintain();
         assertEquals(n, t.size());
-        assertTrue(t.stats().seals() >= n / limit, "the tail seals at the smaller limit: " + t.stats().seals() + " seals at " + limit);
+        assertTrue(
+                t.stats().seals() >= n / limit,
+                "the tail seals at the smaller limit: " + t.stats().seals() + " seals at " + limit);
         assertTrue(t.segmentCount() >= 2, "a merge that does not fit waits: " + t.segmentCount() + " segment(s)");
         assertTrue(t.metrics().get("tiervec.deferredBuilds") >= 1);
         assertTrue(t.bytesHeld() < budget);

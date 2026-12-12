@@ -25,20 +25,46 @@ import java.util.function.LongPredicate;
  * {@code summary.md}.
  */
 public final class ConnectivityTrace {
-    private static final String[] SUMS = {"newlyCut", "reconnected", "cutSavedByDeadRows", "cutSavedByPrunedEdges", "cutSavedByBoth", "cutSavedByOldEntry",
-            "edgesPruned", "edgesSourceGone", "edgesTargetGone", "edgesGained", "crossPruned", "crossSourceGone", "crossTargetGone", "crossGained"};
+    private static final String[] SUMS = {
+        "newlyCut",
+        "reconnected",
+        "cutSavedByDeadRows",
+        "cutSavedByPrunedEdges",
+        "cutSavedByBoth",
+        "cutSavedByOldEntry",
+        "edgesPruned",
+        "edgesSourceGone",
+        "edgesTargetGone",
+        "edgesGained",
+        "crossPruned",
+        "crossSourceGone",
+        "crossTargetGone",
+        "crossGained"
+    };
 
     private ConnectivityTrace() {}
 
     public static void main(String[] args) throws IOException {
-        Map<String, String> o = new LinkedHashMap<>(Map.of("seed", "1", "rows", "10000", "turnover", "15", "checkpoints", "15", "out", "target/connectivity/out"));
+        Map<String, String> o = new LinkedHashMap<>(Map.of(
+                "seed", "1", "rows", "10000", "turnover", "15", "checkpoints", "15", "out", "target/connectivity/out"));
         for (int i = 0; i + 1 < args.length; i += 2) {
-            if (!args[i].startsWith("--") || o.put(args[i].substring(2), args[i + 1]) == null) throw new IllegalArgumentException("bad option " + args[i]);
+            if (!args[i].startsWith("--") || o.put(args[i].substring(2), args[i + 1]) == null)
+                throw new IllegalArgumentException("bad option " + args[i]);
         }
         int dim = 768;
         // the data and the write mix of the screen, and the shape a10k (AgentMemory)
-        Runbook.Params params = new Runbook.Params(Long.parseLong(o.get("seed")), dim, Integer.parseInt(o.get("rows")), 1,
-                Double.parseDouble(o.get("turnover")), 8, 0.125, Integer.parseInt(o.get("checkpoints")), 100, 50, dim);
+        Runbook.Params params = new Runbook.Params(
+                Long.parseLong(o.get("seed")),
+                dim,
+                Integer.parseInt(o.get("rows")),
+                1,
+                Double.parseDouble(o.get("turnover")),
+                8,
+                0.125,
+                Integer.parseInt(o.get("checkpoints")),
+                100,
+                50,
+                dim);
         Path out = Path.of(o.get("out"));
         Files.createDirectories(out);
         Path file = out.resolve("trace.runbook");
@@ -48,18 +74,23 @@ public final class ConnectivityTrace {
         List<String> trace = new ArrayList<>(), result = new ArrayList<>();
         trace.add("event\tphase\twrites\tlive\tunreached\tlistedByNone\tbornUnreached\t" + String.join("\t", SUMS)
                 + "\tcrossEdges\tentryChanged\tentryCluster\tunreachedByCluster");
-        result.add("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " runbookSha256=" + sha + " " + params.describe());
+        result.add("RUN lanes=" + Kern.lanes() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar")
+                + " runbookSha256=" + sha + " " + params.describe());
         Traced arm = new Traced(dim, Runbook.centres(read.runbook().params, 0), trace);
         // no searches by the rows' own vectors (issue #250): the trace reports none, and they would only add time
         MemoryReplay.Result r = MemoryReplay.run(read.runbook(), answers, () -> arm, 10, 0);
-        result.add("REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added + " deleted=" + r.deleted
+        result.add("REPLAY violations=" + r.violations.failing(r.atomicBatches, r.fullAnswers) + " added=" + r.added
+                + " deleted=" + r.deleted
                 + Bench.f(" recallChurnMean=%.4f recallFinal=%.4f", r.churnMeanRecall(), r.finalRecall()));
         arm.sums.forEach((phase, sum) -> {
             StringBuilder b = new StringBuilder("SUM phase=" + phase + " comparisons=" + arm.comparisons.get(phase));
-            for (int i = 0; i < SUMS.length; i++) b.append(' ').append(SUMS[i]).append('=').append(sum[i]);
+            for (int i = 0; i < SUMS.length; i++)
+                b.append(' ').append(SUMS[i]).append('=').append(sum[i]);
             result.add(b.toString());
         });
-        for (int i = 0; i < r.shapes.length; i++) result.add("CHECKPOINT n=" + i + " unreached=" + r.shapes[i].unreached + " listedByNone=" + r.shapes[i].listedByNone);
+        for (int i = 0; i < r.shapes.length; i++)
+            result.add("CHECKPOINT n=" + i + " unreached=" + r.shapes[i].unreached + " listedByNone="
+                    + r.shapes[i].listedByNone);
         Files.write(out.resolve("trace.tsv"), trace);
         Files.write(out.resolve("result.txt"), result);
         List<String> summary = new ArrayList<>(List.of("## Connectivity trace, seed " + o.get("seed"), "", "```"));
@@ -74,7 +105,15 @@ public final class ConnectivityTrace {
      * The layer-0 graph at one moment. {@code serial} numbers the node in a slot, so a slot that was used again is another node. A walk goes
      * through a node that is {@code passable}: a live one, or a deleted one that no consolidation has removed.
      */
-    private record Snapshot(int n, int[] serial, boolean[] live, boolean[] passable, int[][] list, int[] cluster, boolean[] reached, int entry) {}
+    private record Snapshot(
+            int n,
+            int[] serial,
+            boolean[] live,
+            boolean[] passable,
+            int[][] list,
+            int[] cluster,
+            boolean[] reached,
+            int entry) {}
 
     /** which nodes the walk from {@code start} reaches, through the passable ones */
     private static boolean[] walk(int start, boolean[] passable, IntFunction<int[]> list) {
@@ -126,16 +165,21 @@ public final class ConnectivityTrace {
             this.ids = (Map<Long, Integer>) read("idMap");
         }
 
-        @Override public void put(long id, float[] v) {
+        @Override
+        public void put(long id, float[] v) {
             index.add(id, v);
             int o = ids.get(id);
             if (o >= serial.length) serial = Arrays.copyOf(serial, Math.max(o + 1, serial.length * 2));
             serial[o] = ++adds;
         }
 
-        @Override public void delete(long id) { index.delete(id); }
+        @Override
+        public void delete(long id) {
+            index.delete(id);
+        }
 
-        @Override public void maintain() {
+        @Override
+        public void maintain() {
             int dead = index.tombstoneCount();
             if (!(dead > 0 && dead > 0.2 * index.size())) return;
             if (last == null) throw new IllegalStateException("a consolidation before the first checkpoint");
@@ -146,18 +190,29 @@ public final class ConnectivityTrace {
             compare("consolidate", before, last);
         }
 
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
+            return index.search(q, k, allow);
+        }
 
         /** a checkpoint: the first one after the load starts the comparisons; a later one is compared with the last consolidation */
-        @Override public void describe(GraphShape shape, float[][] unused) {
+        @Override
+        public void describe(GraphShape shape, float[][] unused) {
             shape.add(index, centres);
             Snapshot now = snapshot();
             if (last == null) last = now;
             compare("checkpoint", last, now);
         }
 
-        @Override public long bytesHeld() { return index.bytesHeld(); }
-        @Override public void close() { index.close(); }
+        @Override
+        public long bytesHeld() {
+            return index.bytesHeld();
+        }
+
+        @Override
+        public void close() {
+            index.close();
+        }
 
         private Object read(String name) {
             try {
@@ -184,7 +239,8 @@ public final class ConnectivityTrace {
                 passable[o] = live[o] || c.state[off] == GraphIndex.DELETED;
                 int[][] layers = c.links[off];
                 list[o] = layers == null || layers.length == 0 ? GraphIndex.EMPTY : layers[0];
-                if (passable[o]) cluster[o] = GraphShape.cluster(Arrays.copyOfRange(c.vec, off * dim, (off + 1) * dim), centres);
+                if (passable[o])
+                    cluster[o] = GraphShape.cluster(Arrays.copyOfRange(c.vec, off * dim, (off + 1) * dim), centres);
             }
             int at = entry == null ? -1 : entry.node();
             boolean[] reached = walk(at, passable, o -> list[o]);
@@ -262,13 +318,22 @@ public final class ConnectivityTrace {
             }
             long listedByNone = 0;
             for (int o = 0; o < b.n(); o++) if (b.live()[o] && !held[o]) listedByNone++;
-            boolean changed = a.entry() != b.entry() || (b.entry() >= 0 && b.entry() < a.n() && a.serial()[b.entry()] != b.serial()[b.entry()]);
+            boolean changed = a.entry() != b.entry()
+                    || (b.entry() >= 0 && b.entry() < a.n() && a.serial()[b.entry()] != b.serial()[b.entry()]);
             StringBuilder by = new StringBuilder();
-            for (int c = 0; c < centres.length; c++) by.append(c == 0 ? "" : ",").append(lostBy[c]).append('/').append(liveBy[c]);
-            StringBuilder row = new StringBuilder(events + "\t" + phase + "\t" + adds + "\t" + live + "\t" + unreached + "\t" + listedByNone + "\t" + born);
+            for (int c = 0; c < centres.length; c++)
+                by.append(c == 0 ? "" : ",").append(lostBy[c]).append('/').append(liveBy[c]);
+            StringBuilder row = new StringBuilder(events + "\t" + phase + "\t" + adds + "\t" + live + "\t" + unreached
+                    + "\t" + listedByNone + "\t" + born);
             for (long x : t) row.append('\t').append(x);
-            row.append('\t').append(crossEdges).append('\t').append(changed ? 1 : 0).append('\t')
-                    .append(b.entry() >= 0 && b.live()[b.entry()] ? b.cluster()[b.entry()] : -1).append('\t').append(by);
+            row.append('\t')
+                    .append(crossEdges)
+                    .append('\t')
+                    .append(changed ? 1 : 0)
+                    .append('\t')
+                    .append(b.entry() >= 0 && b.live()[b.entry()] ? b.cluster()[b.entry()] : -1)
+                    .append('\t')
+                    .append(by);
             trace.add(row.toString());
             events++;
             if (!phase.equals("checkpoint")) {
@@ -281,16 +346,23 @@ public final class ConnectivityTrace {
         /** counts, into t[2] to t[5], the newly cut rows that the later graph reaches when one kind of change is undone */
         private static void undo(Snapshot a, Snapshot b, boolean[] cut, long[] t) {
             int n = b.n();
-            boolean[] gone = new boolean[n], same = new boolean[n], walkable = b.passable().clone();
+            boolean[] gone = new boolean[n],
+                    same = new boolean[n],
+                    walkable = b.passable().clone();
             for (int o = 0; o < n; o++) {
                 same[o] = stays(a, b, o);
                 gone[o] = o < a.n() && a.passable()[o] && !b.passable()[o];
                 walkable[o] |= gone[o];
             }
-            IntFunction<int[]> dead = o -> gone[o] ? a.list()[o] : same[o] ? with(b.list()[o], a.list()[o], gone) : b.list()[o];
+            IntFunction<int[]> dead =
+                    o -> gone[o] ? a.list()[o] : same[o] ? with(b.list()[o], a.list()[o], gone) : b.list()[o];
             IntFunction<int[]> pruned = o -> same[o] ? with(b.list()[o], a.list()[o], same) : b.list()[o];
-            IntFunction<int[]> both = o -> gone[o] ? a.list()[o] : same[o] ? with(with(b.list()[o], a.list()[o], gone), a.list()[o], same) : b.list()[o];
-            boolean[] byDead = walk(b.entry(), walkable, dead), byPruned = walk(b.entry(), b.passable(), pruned), byBoth = walk(b.entry(), walkable, both);
+            IntFunction<int[]> both = o -> gone[o]
+                    ? a.list()[o]
+                    : same[o] ? with(with(b.list()[o], a.list()[o], gone), a.list()[o], same) : b.list()[o];
+            boolean[] byDead = walk(b.entry(), walkable, dead),
+                    byPruned = walk(b.entry(), b.passable(), pruned),
+                    byBoth = walk(b.entry(), walkable, both);
             boolean oldWalks = a.entry() >= 0 && a.entry() < n && b.passable()[a.entry()];
             boolean[] byOld = walk(oldWalks ? a.entry() : -1, b.passable(), o -> b.list()[o]);
             for (int o = 0; o < n; o++) {

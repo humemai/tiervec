@@ -46,7 +46,10 @@ class ConformanceTest {
 
     @Test
     void everyCaseReadsBackAndReplays() throws Exception {
-        assertEquals(0, Kern.lanes(), "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
+        assertEquals(
+                0,
+                Kern.lanes(),
+                "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
         Set<String> found = new HashSet<>();
         try (Stream<Path> s = Files.list(ROOT)) {
             s.filter(Files::isDirectory).forEach(p -> found.add(p.getFileName().toString()));
@@ -80,7 +83,12 @@ class ConformanceTest {
             assertEquals(Long.parseLong(f[2]), Files.size(p), c.name + " " + f[1]);
             assertEquals(f[3], Conformance.sha256(p), c.name + " " + f[1]);
         }
-        assertEquals(recorded, Conformance.files(index).stream().map(p -> p.getFileName().toString()).toList(), c.name + ": files");
+        assertEquals(
+                recorded,
+                Conformance.files(index).stream()
+                        .map(p -> p.getFileName().toString())
+                        .toList(),
+                c.name + ": files");
 
         List<String[]> exact = t.of("exact");
         Path work = Files.createTempDirectory("conformance-test-" + c.name);
@@ -107,9 +115,14 @@ class ConformanceTest {
                 for (Conformance.Query q : Conformance.queries(c, run.live)) {
                     String[] e = exact.get(0);
                     exact = exact.subList(1, exact.size());
-                    assertEquals(q.k() + "\t" + q.ef() + "\t" + q.scanBelow() + "\t" + q.filter() + "\t" + q.index(),
-                            String.join("\t", e[1], e[2], e[3], e[4], e[5]), c.name + ": query");
-                    assertEquals(e[6], Conformance.shown(run.search(q)), c.name + " " + String.join(" ", e[1], e[2], e[3], e[4], e[5]));
+                    assertEquals(
+                            q.k() + "\t" + q.ef() + "\t" + q.scanBelow() + "\t" + q.filter() + "\t" + q.index(),
+                            String.join("\t", e[1], e[2], e[3], e[4], e[5]),
+                            c.name + ": query");
+                    assertEquals(
+                            e[6],
+                            Conformance.shown(run.search(q)),
+                            c.name + " " + String.join(" ", e[1], e[2], e[3], e[4], e[5]));
                 }
             }
             // 2. replayed from scratch
@@ -131,16 +144,20 @@ class ConformanceTest {
         String[] w = op.split(" ");
         switch (w[0]) {
             case "add" -> {
-                for (int i = 0; i < Integer.parseInt(w[2]); i++) live.put(Long.parseLong(w[1]) + i * Long.parseLong(w[3]), Long.parseLong(w[4]));
+                for (int i = 0; i < Integer.parseInt(w[2]); i++)
+                    live.put(Long.parseLong(w[1]) + i * Long.parseLong(w[3]), Long.parseLong(w[4]));
             }
             case "delete" -> {
-                for (int i = 0; i < Integer.parseInt(w[2]); i++) live.remove(Long.parseLong(w[1]) + i * Long.parseLong(w[3]));
+                for (int i = 0; i < Integer.parseInt(w[2]); i++)
+                    live.remove(Long.parseLong(w[1]) + i * Long.parseLong(w[3]));
             }
             case "apply" -> {
-                for (int i = 0; i < Integer.parseInt(w[2]); i++) live.put(Long.parseLong(w[1]) + i * Long.parseLong(w[3]), Long.parseLong(w[4]));
-                for (int i = 0; i < Integer.parseInt(w[7]); i++) live.remove(Long.parseLong(w[6]) + i * Long.parseLong(w[8]));
+                for (int i = 0; i < Integer.parseInt(w[2]); i++)
+                    live.put(Long.parseLong(w[1]) + i * Long.parseLong(w[3]), Long.parseLong(w[4]));
+                for (int i = 0; i < Integer.parseInt(w[7]); i++)
+                    live.remove(Long.parseLong(w[6]) + i * Long.parseLong(w[8]));
             }
-            default -> { }
+            default -> {}
         }
     }
 
@@ -159,9 +176,12 @@ class ConformanceTest {
                 } else {
                     String[] b = bound.get(i);
                     Set<String> truth = new HashSet<>(List.of(b[7].isEmpty() ? new String[0] : b[7].split(",")));
-                    long hit = java.util.Arrays.stream(hits).filter(h -> truth.contains(Long.toString(h.id()))).count();
+                    long hit = java.util.Arrays.stream(hits)
+                            .filter(h -> truth.contains(Long.toString(h.id())))
+                            .count();
                     double recall = truth.isEmpty() ? 1.0 : (double) hit / truth.size();
-                    assertTrue(recall >= Double.parseDouble(b[6]), c.name + ": replay, query " + i + " recall " + recall);
+                    assertTrue(
+                            recall >= Double.parseDouble(b[6]), c.name + ": replay, query " + i + " recall " + recall);
                 }
             }
         }

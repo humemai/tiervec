@@ -29,11 +29,24 @@ class SealedHeapRegionsTest {
     @CsvSource({"768,1", "768,8", "1536,1", "1536,8"})
     void anIdleSealedCollectionStaysWithinTheGateBarUnderEveryRegionSize(int dim, int regionMiB) throws Exception {
         final Path out = Files.createTempFile(dir, "child", ".log");
-        final List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx1g",
-                "-XX:+UseG1GC", "-XX:G1HeapRegionSize=" + regionMiB + "m", "--add-modules", "jdk.incubator.vector", "-cp",
-                System.getProperty("java.class.path"), SealedHeapChild.class.getName(), Integer.toString(dim), Integer.toString(ROWS),
-                Integer.toString(COLLECTIONS), dir.resolve("tiers").toString()));
-        final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(out.toFile()).start();
+        final List<String> cmd = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx1g",
+                "-XX:+UseG1GC",
+                "-XX:G1HeapRegionSize=" + regionMiB + "m",
+                "--add-modules",
+                "jdk.incubator.vector",
+                "-cp",
+                System.getProperty("java.class.path"),
+                SealedHeapChild.class.getName(),
+                Integer.toString(dim),
+                Integer.toString(ROWS),
+                Integer.toString(COLLECTIONS),
+                dir.resolve("tiers").toString()));
+        final Process p = new ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .redirectOutput(out.toFile())
+                .start();
         if (!p.waitFor(300, TimeUnit.SECONDS)) {
             p.destroyForcibly();
             throw new AssertionError("the child did not end: " + Files.readString(out, StandardCharsets.UTF_8));
@@ -45,11 +58,15 @@ class SealedHeapRegionsTest {
         assertEquals(1, field(log, "SEGMENTS"), log);
         assertEquals(0, field(log, "TAIL"), log);
         assertTrue(held >= raw, "bytesHeld " + held + " is below the raw size " + raw);
-        assertTrue(per <= bar, "idle heap per collection " + per + " bytes, bar " + bar + " (1.25 x raw + 64 KiB, raw " + raw + "), " + regionMiB + " MiB regions");
+        assertTrue(
+                per <= bar,
+                "idle heap per collection " + per + " bytes, bar " + bar + " (1.25 x raw + 64 KiB, raw " + raw + "), "
+                        + regionMiB + " MiB regions");
     }
 
     private static long field(String log, String name) {
-        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b" + name + "=(-?\\d+)").matcher(log);
+        final java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("\\b" + name + "=(-?\\d+)").matcher(log);
         assertTrue(m.find(), "no " + name + " in the child's output: " + log);
         return Long.parseLong(m.group(1));
     }

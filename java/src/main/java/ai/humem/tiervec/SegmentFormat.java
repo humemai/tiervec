@@ -25,10 +25,12 @@ public final class SegmentFormat {
     public static final byte[] LOCATOR_MAGIC = {'T', 'V', 'S', 'E', 'G', 'E', 'N', 'D'};
     /** a reader refuses a larger major; a larger minor opens and ignores what it does not know */
     public static final int MAJOR = 1, MINOR = 0;
+
     public static final int HEADER_BLOCK = 4096;
     public static final int ALIGN = 4096;
     /** bytes of the header block that carry fields (the header CRC is the last 4 of them) */
     public static final int HEADER_LEN = 52;
+
     public static final int LOCATOR_LEN = 32;
     public static final int ENDIAN_PROBE = 0x01020304;
     public static final int ID_WIDTH = 8;
@@ -38,17 +40,49 @@ public final class SegmentFormat {
     public static final int FLAG_REQUIRED = 1;
 
     // section ids, never reused
-    public static final int S_IDS = 1, S_VERS = 2, S_BYID = 3, S_VEC = 4, S_LEVEL = 5, S_L0_OFF = 6, S_L0_EDGES = 7, S_UP_IDX = 8,
-            S_UP_OFF = 9, S_UP_EDGES = 10, S_SQ8_CODES = 11, S_SQ8_PARAMS = 12;
+    public static final int S_IDS = 1,
+            S_VERS = 2,
+            S_BYID = 3,
+            S_VEC = 4,
+            S_LEVEL = 5,
+            S_L0_OFF = 6,
+            S_L0_EDGES = 7,
+            S_UP_IDX = 8,
+            S_UP_OFF = 9,
+            S_UP_EDGES = 10,
+            S_SQ8_CODES = 11,
+            S_SQ8_PARAMS = 12;
 
     // byte offsets of the header fields
-    static final int H_MAJOR = 8, H_MINOR = 10, H_LEN = 12, H_PROBE = 16, H_FLAGS = 20, H_DIM = 24, H_STRIDE = 28, H_N = 32,
-            H_METRIC = 40, H_IDW = 41, H_LAYOUT = 42, H_ALIGN = 44;
+    static final int H_MAJOR = 8,
+            H_MINOR = 10,
+            H_LEN = 12,
+            H_PROBE = 16,
+            H_FLAGS = 20,
+            H_DIM = 24,
+            H_STRIDE = 28,
+            H_N = 32,
+            H_METRIC = 40,
+            H_IDW = 41,
+            H_LAYOUT = 42,
+            H_ALIGN = 44;
     // byte offsets of the footer fields; the section entries start at the offset stored in F_ENTRIES_OFF
-    static final int F_ENTRY_ROW = 0, F_MAX_LEVEL = 4, F_M = 8, F_EFC = 12, F_EFS = 16, F_ALPHA = 20, F_SEED = 24, F_VER_MIN = 32,
-            F_VER_MAX = 40, F_FLAGS = 48, F_COUNT = 52, F_ENTRIES_OFF = 56, F_META_LEN = 64;
+    static final int F_ENTRY_ROW = 0,
+            F_MAX_LEVEL = 4,
+            F_M = 8,
+            F_EFC = 12,
+            F_EFS = 16,
+            F_ALPHA = 20,
+            F_SEED = 24,
+            F_VER_MIN = 32,
+            F_VER_MAX = 40,
+            F_FLAGS = 48,
+            F_COUNT = 52,
+            F_ENTRIES_OFF = 56,
+            F_META_LEN = 64;
     /** bytes of one section entry in the footer: id u16, flags u16, width u32, count u64, offset u64, length u64, crc u32, reserved u32 */
     static final int ENTRY_LEN = 40;
+
     static final int MAX_FOOTER = 1 << 20;
     static final int MAX_ARRAY = Integer.MAX_VALUE - 8;
 
@@ -113,19 +147,27 @@ public final class SegmentFormat {
     /** explicit numeric metric codes (never the enum ordinal, which may change when a constant is added) */
     static int metricCode(Metric m) {
         switch (m) {
-            case COSINE: return 0;
-            case DOT: return 1;
-            case L2: return 2;
-            default: throw new IllegalArgumentException("metric " + m);
+            case COSINE:
+                return 0;
+            case DOT:
+                return 1;
+            case L2:
+                return 2;
+            default:
+                throw new IllegalArgumentException("metric " + m);
         }
     }
 
     static Metric metricOf(int code) throws IOException {
         switch (code) {
-            case 0: return Metric.COSINE;
-            case 1: return Metric.DOT;
-            case 2: return Metric.L2;
-            default: throw new UnsupportedException("unknown metric code " + code);
+            case 0:
+                return Metric.COSINE;
+            case 1:
+                return Metric.DOT;
+            case 2:
+                return Metric.L2;
+            default:
+                throw new UnsupportedException("unknown metric code " + code);
         }
     }
 
@@ -154,19 +196,32 @@ public final class SegmentFormat {
 
     public static String sectionName(int id) {
         switch (id) {
-            case S_IDS: return "IDS";
-            case S_VERS: return "VERS";
-            case S_BYID: return "BYID";
-            case S_VEC: return "VEC";
-            case S_LEVEL: return "LEVEL";
-            case S_L0_OFF: return "L0_OFF";
-            case S_L0_EDGES: return "L0_EDGES";
-            case S_UP_IDX: return "UP_IDX";
-            case S_UP_OFF: return "UP_OFF";
-            case S_UP_EDGES: return "UP_EDGES";
-            case S_SQ8_CODES: return "SQ8_CODES";
-            case S_SQ8_PARAMS: return "SQ8_PARAMS";
-            default: return "UNKNOWN_" + id;
+            case S_IDS:
+                return "IDS";
+            case S_VERS:
+                return "VERS";
+            case S_BYID:
+                return "BYID";
+            case S_VEC:
+                return "VEC";
+            case S_LEVEL:
+                return "LEVEL";
+            case S_L0_OFF:
+                return "L0_OFF";
+            case S_L0_EDGES:
+                return "L0_EDGES";
+            case S_UP_IDX:
+                return "UP_IDX";
+            case S_UP_OFF:
+                return "UP_OFF";
+            case S_UP_EDGES:
+                return "UP_EDGES";
+            case S_SQ8_CODES:
+                return "SQ8_CODES";
+            case S_SQ8_PARAMS:
+                return "SQ8_PARAMS";
+            default:
+                return "UNKNOWN_" + id;
         }
     }
 

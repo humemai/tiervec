@@ -85,6 +85,7 @@ public final class IvfIndex implements VecIndex {
         public int kmeansIters = 10;
         /** at most this many vectors train the centroids */
         public int trainSample = 50000;
+
         public long seed = 42;
         /** worker threads of k-means and of the final assignment; 1 = single threaded */
         public int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
@@ -126,24 +127,55 @@ public final class IvfIndex implements VecIndex {
             for (Map.Entry<String, String> e : m.entrySet()) {
                 String k = e.getKey(), v = e.getValue();
                 switch (k) {
-                    case "nlist": q.nlist = Integer.parseInt(v); break;
-                    case "nprobe": q.nprobe = Integer.parseInt(v); break;
-                    case "trainAt": q.trainAt = Integer.parseInt(v); break;
-                    case "quant": q.quant = Quant.valueOf(v); break;
-                    case "rerankFactor": q.rerankFactor = Integer.parseInt(v); break;
-                    case "overlap": q.overlap = Integer.parseInt(v); break;
+                    case "nlist":
+                        q.nlist = Integer.parseInt(v);
+                        break;
+                    case "nprobe":
+                        q.nprobe = Integer.parseInt(v);
+                        break;
+                    case "trainAt":
+                        q.trainAt = Integer.parseInt(v);
+                        break;
+                    case "quant":
+                        q.quant = Quant.valueOf(v);
+                        break;
+                    case "rerankFactor":
+                        q.rerankFactor = Integer.parseInt(v);
+                        break;
+                    case "overlap":
+                        q.overlap = Integer.parseInt(v);
+                        break;
                     case "kmeansIters":
-                    case "iters": q.kmeansIters = Integer.parseInt(v); break;
+                    case "iters":
+                        q.kmeansIters = Integer.parseInt(v);
+                        break;
                     case "trainSample":
-                    case "sample": q.trainSample = Integer.parseInt(v); break;
-                    case "seed": q.seed = Long.parseLong(v); break;
-                    case "threads": q.threads = Integer.parseInt(v); break;
-                    case "driftRatio": q.driftRatio = Double.parseDouble(v); break;
-                    case "skewRatio": q.skewRatio = Double.parseDouble(v); break;
-                    case "growthRatio": q.growthRatio = Double.parseDouble(v); break;
-                    case "minAddsForDrift": q.minAddsForDrift = Integer.parseInt(v); break;
-                    case "compactDeadFraction": q.compactDeadFraction = Double.parseDouble(v); break;
-                    default: throw new IllegalArgumentException("unknown IVF parameter " + k);
+                    case "sample":
+                        q.trainSample = Integer.parseInt(v);
+                        break;
+                    case "seed":
+                        q.seed = Long.parseLong(v);
+                        break;
+                    case "threads":
+                        q.threads = Integer.parseInt(v);
+                        break;
+                    case "driftRatio":
+                        q.driftRatio = Double.parseDouble(v);
+                        break;
+                    case "skewRatio":
+                        q.skewRatio = Double.parseDouble(v);
+                        break;
+                    case "growthRatio":
+                        q.growthRatio = Double.parseDouble(v);
+                        break;
+                    case "minAddsForDrift":
+                        q.minAddsForDrift = Integer.parseInt(v);
+                        break;
+                    case "compactDeadFraction":
+                        q.compactDeadFraction = Double.parseDouble(v);
+                        break;
+                    default:
+                        throw new IllegalArgumentException("unknown IVF parameter " + k);
                 }
             }
             return q;
@@ -321,10 +353,20 @@ public final class IvfIndex implements VecIndex {
         final int builtN;
         /** largest list over the mean list size right after the build: what k-means gives on this data, the reference for the skew trigger */
         volatile double skew0 = 1.0;
+
         final DoubleAdder distSum = new DoubleAdder();
         final LongAdder distCnt = new LongAdder();
 
-        Model(int nlist, float[] cent, float[] cn, Lst[] lists, LongIntMap[] d1, LongIntMap[] d2, boolean codes, double meanDist0, int builtN) {
+        Model(
+                int nlist,
+                float[] cent,
+                float[] cn,
+                Lst[] lists,
+                LongIntMap[] d1,
+                LongIntMap[] d2,
+                boolean codes,
+                double meanDist0,
+                int builtN) {
             this.nlist = nlist;
             this.cent = cent;
             this.cn = cn;
@@ -544,7 +586,8 @@ public final class IvfIndex implements VecIndex {
                 System.arraycopy(r, 0, data, i * dim, dim);
             }
         }
-        for (int i = 0; i < flat.length; i++) if (!Float.isFinite(flat[i])) throw new IllegalArgumentException("non-finite component");
+        for (int i = 0; i < flat.length; i++)
+            if (!Float.isFinite(flat[i])) throw new IllegalArgumentException("non-finite component");
         if (n < x.p.trainAt || n == 0) {
             for (int i = 0; i < n; i++) x.addStored(ids[i], data, i * dim);
             return x;
@@ -570,7 +613,8 @@ public final class IvfIndex implements VecIndex {
         return fromVectors(ids, flat, dim, metric, params);
     }
 
-    private void addStored(long id, float[] data, int off) { // single threaded bulk helper, before publication of the index
+    private void addStored(
+            long id, float[] data, int off) { // single threaded bulk helper, before publication of the index
         float[] v = Arrays.copyOfRange(data, off, off + dim);
         int s = stripeOf(id);
         if (!applyAdd(model, id, v, s)) size.increment();
@@ -639,7 +683,8 @@ public final class IvfIndex implements VecIndex {
     @Override
     public void add(long id, float[] v) {
         if (v.length != dim) throw new IllegalArgumentException("dim " + v.length + " != " + dim);
-        for (int i = 0; i < dim; i++) if (!Float.isFinite(v[i])) throw new IllegalArgumentException("non-finite component");
+        for (int i = 0; i < dim; i++)
+            if (!Float.isFinite(v[i])) throw new IllegalArgumentException("non-finite component");
         float[] st = metric == Metric.COSINE ? Kernels.normalized(v) : v;
         int s = stripeOf(id);
         ReentrantLock lk = stripes[s];
@@ -779,7 +824,8 @@ public final class IvfIndex implements VecIndex {
                 Seg s = h.sg[i];
                 int slot = h.slot[i];
                 if (!s.isLive(slot)) continue;
-                float sc = l2 ? -Kernels.l2sq(qq, 0, s.vec, slot * dim, dim) : Kernels.dot(qq, 0, s.vec, slot * dim, dim);
+                float sc =
+                        l2 ? -Kernels.l2sq(qq, 0, s.vec, slot * dim, dim) : Kernels.dot(qq, 0, s.vec, slot * dim, dim);
                 r.offer(sc, h.id[i], slot, s);
             }
             res = r.drain();
@@ -914,7 +960,8 @@ public final class IvfIndex implements VecIndex {
             int max = 0;
             for (Lst l : m.lists) max = Math.max(max, l.liveN);
             double mean = (double) n / m.nlist;
-            // skew counts only when the lists are worse than the build left them: k-means can leave a list above skewRatio on some data, and a rebuild would give the same skew again
+            // skew counts only when the lists are worse than the build left them: k-means can leave a list above
+            // skewRatio on some data, and a rebuild would give the same skew again
             if (max >= 64 && max > p.skewRatio * mean && max / mean > p.driftRatio * m.skew0) return true;
         }
         return false;
@@ -1006,14 +1053,18 @@ public final class IvfIndex implements VecIndex {
             t.setDaemon(true);
             return t;
         });
-        ex.scheduleWithFixedDelay(() -> {
-            try {
-                compactIfNeeded();
-                retrainIfNeeded();
-            } catch (Throwable t) {
-                lastError = t;
-            }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        ex.scheduleWithFixedDelay(
+                () -> {
+                    try {
+                        compactIfNeeded();
+                        retrainIfNeeded();
+                    } catch (Throwable t) {
+                        lastError = t;
+                    }
+                },
+                periodMillis,
+                periodMillis,
+                TimeUnit.MILLISECONDS);
         auto = ex;
     }
 
@@ -1051,7 +1102,8 @@ public final class IvfIndex implements VecIndex {
             Model nm = buildModel(sn.ids, sn.data, sn.n, fixedCent);
             ConcurrentLinkedQueue<Entry> lg = log;
             Entry e;
-            for (int i = 0; i < 2_000_000 && (e = lg.poll()) != null; i++) applyEntry(nm, e); // the bulk of the log, no locks held
+            for (int i = 0; i < 2_000_000 && (e = lg.poll()) != null; i++)
+                applyEntry(nm, e); // the bulk of the log, no locks held
             lockAll();
             try {
                 while ((e = lg.poll()) != null) applyEntry(nm, e); // nothing new can arrive: every stripe is locked
@@ -1084,7 +1136,8 @@ public final class IvfIndex implements VecIndex {
     private Snap snapshot(Model base) {
         long want = Math.max(1024L, size.sum() + 1024L);
         int cap = (int) Math.min(want, 1L << 28);
-        if ((long) cap * dim > Integer.MAX_VALUE - 64) throw new IllegalStateException("too many vectors for one rebuild snapshot");
+        if ((long) cap * dim > Integer.MAX_VALUE - 64)
+            throw new IllegalStateException("too many vectors for one rebuild snapshot");
         Snap s = new Snap();
         s.ids = new long[cap];
         s.data = new float[cap * dim];
@@ -1098,7 +1151,8 @@ public final class IvfIndex implements VecIndex {
                 if (!seen.add(id)) continue;
                 if (s.n == s.ids.length) {
                     long nc = s.ids.length + (s.ids.length >> 1) + 16L;
-                    if (nc * dim > Integer.MAX_VALUE - 64) throw new IllegalStateException("too many vectors for one rebuild snapshot");
+                    if (nc * dim > Integer.MAX_VALUE - 64)
+                        throw new IllegalStateException("too many vectors for one rebuild snapshot");
                     s.ids = Arrays.copyOf(s.ids, (int) nc);
                     s.data = Arrays.copyOf(s.data, (int) nc * dim);
                 }
@@ -1220,7 +1274,12 @@ public final class IvfIndex implements VecIndex {
             }
             for (int j = 0; j < nl; j++) {
                 if (cnt[j] == 0) {
-                    System.arraycopy(x, rng.nextInt(S) * d, c, j * d, d); // an empty cluster is reseeded with a random sample row
+                    System.arraycopy(
+                            x,
+                            rng.nextInt(S) * d,
+                            c,
+                            j * d,
+                            d); // an empty cluster is reseeded with a random sample row
                 } else {
                     double inv = 1.0 / cnt[j];
                     for (int t = 0; t < d; t++) c[j * d + t] = (float) (sum[j * d + t] * inv);
@@ -1231,7 +1290,8 @@ public final class IvfIndex implements VecIndex {
         return c;
     }
 
-    private void updateMin(float[] x, int S, float[] c, int k, double[] md, boolean init, ExecutorService pool) throws Exception {
+    private void updateMin(float[] x, int S, float[] c, int k, double[] md, boolean init, ExecutorService pool)
+            throws Exception {
         final int d = dim;
         parFor(pool, S, (from, to) -> {
             for (int i = from; i < to; i++) {
@@ -1241,7 +1301,8 @@ public final class IvfIndex implements VecIndex {
         });
     }
 
-    private AsgAll assignAll(float[] data, int n, float[] c, float[] cn, int nl, boolean second, ExecutorService pool) throws Exception {
+    private AsgAll assignAll(float[] data, int n, float[] c, float[] cn, int nl, boolean second, ExecutorService pool)
+            throws Exception {
         final AsgAll r = new AsgAll();
         r.best = new int[n];
         r.sec = second ? new int[n] : null;

@@ -71,7 +71,9 @@ class ApiSurfaceTest {
     @Test
     void everyPublicClassIsSupportedOrInternal() throws Exception {
         Set<String> publicClasses = publicTopLevel();
-        assertTrue(publicClasses.size() >= 15, "the scan found only " + publicClasses.size() + " public classes: " + publicClasses);
+        assertTrue(
+                publicClasses.size() >= 15,
+                "the scan found only " + publicClasses.size() + " public classes: " + publicClasses);
 
         Set<String> supportedNames = tableNames("Supported classes");
         Set<String> internalNames = tableNames("Internal classes");

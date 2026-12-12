@@ -46,9 +46,7 @@ def test_flat_exact_scan_filter_delete_replace():
     q = vec(1, 42, 4)
     hits = flat.search(q, 5)
     assert hits[0] == (42, 0.0)
-    assert [h[0] for h in flat.search(q, 5, filter=lambda i: i % 2 == 0)] == [
-        h[0] for h in flat.search(q, 200) if h[0] % 2 == 0
-    ][:5]
+    assert [h[0] for h in flat.search(q, 5, filter=lambda i: i % 2 == 0)] == [h[0] for h in flat.search(q, 200) if h[0] % 2 == 0][:5]
     assert flat.delete(42) is True and flat.delete(42) is False
     assert 42 not in [h[0] for h in flat.search(q, 5)]
     flat.add(7, [9.0, 9.0, 9.0, 9.0])

@@ -58,9 +58,12 @@ final class SegmentTestSupport {
             sq += d * d;
         }
         switch (m) {
-            case L2: return -sq;
-            case DOT: return dot;
-            default: return dot / Math.sqrt(na * nb);
+            case L2:
+                return -sq;
+            case DOT:
+                return dot;
+            default:
+                return dot / Math.sqrt(na * nb);
         }
     }
 
@@ -95,6 +98,7 @@ final class SegmentTestSupport {
     /** rewrites the newest manifest of {@code dir} with a newer minor: the next checkpoint finds a difference and publishes (#226) */
     static void asNewerMinor(java.nio.file.Path dir) throws java.io.IOException {
         Manifest m = Manifest.readLatest(dir);
-        java.nio.file.Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9));
+        java.nio.file.Files.write(
+                dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9));
     }
 }

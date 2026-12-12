@@ -45,7 +45,9 @@ class NoIncubatorTest {
         assertTrue(ended, "the probe JVM did not end within 300 s:\n" + out);
         assertEquals(0, p.exitValue(), "the probe JVM failed:\n" + out);
         assertTrue(out.contains("NO-INCUBATOR OK"), "the probe JVM did not report success:\n" + out);
-        assertTrue(out.contains("scalarReason=Vector API unavailable"), "the kernels did not fall back because of the missing module:\n" + out);
+        assertTrue(
+                out.contains("scalarReason=Vector API unavailable"),
+                "the kernels did not fall back because of the missing module:\n" + out);
         System.out.println(out);
     }
 }

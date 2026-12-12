@@ -26,7 +26,9 @@ final class Violations {
 
         final String key;
 
-        Kind(String key) { this.key = key; }
+        Kind(String key) {
+            this.key = key;
+        }
     }
 
     /** the examples kept per kind, so that the many batches in part of an arm without atomic batches cannot hide another kind */
@@ -35,14 +37,18 @@ final class Violations {
     private final long[] counts = new long[Kind.values().length];
     final List<String> examples = new ArrayList<>();
 
-    long count(Kind kind) { return counts[kind.ordinal()]; }
+    long count(Kind kind) {
+        return counts[kind.ordinal()];
+    }
 
     void add(Kind kind, String what) {
         if (counts[kind.ordinal()]++ < EXAMPLES_PER_KIND) examples.add(kind.key + ": " + what);
     }
 
     /** the violations that fail a run of an arm that promises {@code k} ids */
-    long failing(boolean atomicBatches) { return failing(atomicBatches, true); }
+    long failing(boolean atomicBatches) {
+        return failing(atomicBatches, true);
+    }
 
     /** the violations that fail a run of an arm, by the guarantees that it gives */
     long failing(boolean atomicBatches, boolean fullAnswers) {
@@ -57,9 +63,13 @@ final class Violations {
     /** the live ids outside their filter that filtered searches returned, and the filtered searches that came back short */
     private long notAllowed, filterShortfall;
 
-    long notAllowed() { return notAllowed; }
+    long notAllowed() {
+        return notAllowed;
+    }
 
-    long filterShortfall() { return filterShortfall; }
+    long filterShortfall() {
+        return filterShortfall;
+    }
 
     /** every count, whether it fails a run or not */
     long total() {
@@ -87,12 +97,14 @@ final class Violations {
             if (Arrays.binarySearch(allowed, h.id()) >= 0) {
                 seen.add(h.id());
             } else if (live.holds(h.id()) && notAllowed++ < EXAMPLES_PER_KIND) {
-                examples.add("notAllowed: " + where + " returned the id " + h.id() + ", which its filter does not allow");
+                examples.add(
+                        "notAllowed: " + where + " returned the id " + h.id() + ", which its filter does not allow");
             }
         }
         int expected = Math.min(k, allowed.length);
         if (seen.size() >= expected) return false;
-        if (filterShortfall++ < EXAMPLES_PER_KIND) examples.add("filterShortfall: " + where + " returned " + seen.size() + " of " + expected + " allowed ids");
+        if (filterShortfall++ < EXAMPLES_PER_KIND)
+            examples.add("filterShortfall: " + where + " returned " + seen.size() + " of " + expected + " allowed ids");
         return true;
     }
 
@@ -104,7 +116,8 @@ final class Violations {
             checkHit(live, q, h, where);
         }
         int expected = Math.min(k, live.size());
-        if (seen.size() < expected) add(Kind.TOO_FEW_HITS, where + " returned " + seen.size() + " of " + expected + " ids");
+        if (seen.size() < expected)
+            add(Kind.TOO_FEW_HITS, where + " returned " + seen.size() + " of " + expected + " ids");
     }
 
     /**
@@ -116,11 +129,15 @@ final class Violations {
         for (long id : ids) allowed.add(id);
         Set<Long> seen = new HashSet<>();
         for (Hit h : hits) {
-            if (!allowed.contains(h.id())) throw new IllegalStateException(where + ": the search returned the id " + h.id() + ", which its filter does not allow");
+            if (!allowed.contains(h.id()))
+                throw new IllegalStateException(
+                        where + ": the search returned the id " + h.id() + ", which its filter does not allow");
             seen.add(h.id());
             checkHit(live, q, h, where);
         }
-        for (long id : allowed) if (live.holds(id) && !seen.contains(id)) add(Kind.WRITE_NOT_SEEN, where + " does not see the live id " + id);
+        for (long id : allowed)
+            if (live.holds(id) && !seen.contains(id))
+                add(Kind.WRITE_NOT_SEEN, where + " does not see the live id " + id);
     }
 
     private void checkHit(LiveRows live, float[] q, Hit h, String where) {
@@ -128,7 +145,10 @@ final class Violations {
         if (v == null) {
             add(Kind.DELETED_RETURNED, where + " returned the id " + h.id() + ", which is not live");
         } else if (!sameScore(h.score(), q, v)) {
-            add(Kind.OLD_SCORE, where + " returned the id " + h.id() + " with score " + h.score() + ", its current vector scores " + LiveRows.cosine(q, v));
+            add(
+                    Kind.OLD_SCORE,
+                    where + " returned the id " + h.id() + " with score " + h.score() + ", its current vector scores "
+                            + LiveRows.cosine(q, v));
         }
     }
 
@@ -163,8 +183,15 @@ final class Violations {
         Set<Long> set = new HashSet<>();
         for (long id : ids) set.add(id);
         return new SizedIdFilter() {
-            @Override public boolean test(long id) { return set.contains(id); }
-            @Override public long allowedCount() { return set.size(); }
+            @Override
+            public boolean test(long id) {
+                return set.contains(id);
+            }
+
+            @Override
+            public long allowedCount() {
+                return set.size();
+            }
         };
     }
 }

@@ -18,7 +18,8 @@ final class T {
     }
 
     static void section(String name, int passBefore, int failBefore) {
-        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, " + (fail - failBefore) + " failed)");
+        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, "
+                + (fail - failBefore) + " failed)");
     }
 
     static void done(String suite) {

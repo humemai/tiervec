@@ -46,7 +46,8 @@ class FilterBudgetTest {
             double[] ascending = similarity.clone();
             Arrays.sort(ascending);
             double median = ascending[ROWS / 2];
-            // the nearest allowed rows are those just below the median; a hit counts when it is as near as the K-th of them, up to rounding
+            // the nearest allowed rows are those just below the median; a hit counts when it is as near as the K-th of
+            // them, up to rounding
             double kth = ascending[ROWS / 2 - K];
             int[] calls = new int[1];
             Hit[] hits = search.apply(q, id -> {
@@ -55,7 +56,8 @@ class FilterBudgetTest {
             });
             Set<Long> nearest = new HashSet<>();
             for (Hit h : hits) {
-                assertTrue(similarity[(int) h.id()] < median, "query " + query + ": a row that the filter does not allow");
+                assertTrue(
+                        similarity[(int) h.id()] < median, "query " + query + ": a row that the filter does not allow");
                 if (similarity[(int) h.id()] >= kth - 1e-6) nearest.add(h.id());
             }
             assertEquals(K, nearest.size(), "query " + query + ": hits among the " + K + " nearest allowed rows");

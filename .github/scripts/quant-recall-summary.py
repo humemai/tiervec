@@ -7,6 +7,7 @@ DIR holds, at any depth, one `result.txt` per job and arm. `--expect N` fails th
 there. A GitHub runner is a shared machine: recall and bytes do not depend on timing, so they are the figures of the library, and no latency is read or shown.
 Standard library only.
 """
+
 import argparse
 import statistics
 import sys
@@ -38,7 +39,12 @@ def read(directory):
             f = fields(line)
             if tag == "BINARY":
                 key = (f["data"], int(f["dim"]))
-                binary.setdefault(key, {})[(int(f["rows"]), int(f["rerankFactor"]))] = (float(f["recallMean"]), float(f["recallMin"]), f["exactPath"] == "true", int(f["bytesHeld"]))
+                binary.setdefault(key, {})[(int(f["rows"]), int(f["rerankFactor"]))] = (
+                    float(f["recallMean"]),
+                    float(f["recallMin"]),
+                    f["exactPath"] == "true",
+                    int(f["bytesHeld"]),
+                )
             elif tag == "BINARY-EXACT":
                 exact.setdefault(f["data"], {})[int(f["rows"])] = int(f["bytesHeld"])
             elif tag == "SQ8-BUILD":
@@ -53,7 +59,9 @@ def binary_tables(binary, exact):
     for (data, dim), cells in sorted(binary.items()):
         sizes = sorted({rows for rows, _ in cells})
         factors = sorted({factor for _, factor in cells})
-        out.append(f"#### `{data}` (dimension {dim}): `FlatIndex` with `Quant.BINARY`, recall@10 against an exact scan, mean over the queries (lowest query in brackets)")
+        out.append(
+            f"#### `{data}` (dimension {dim}): `FlatIndex` with `Quant.BINARY`, recall@10 against an exact scan, mean over the queries (lowest query in brackets)"
+        )
         out.append("")
         out.append("| `rerankFactor` (candidates kept) | " + " | ".join(f"{n:,} rows" for n in sizes) + " |")
         out.append("|---|" + "---:|" * len(sizes))
@@ -83,7 +91,9 @@ def sq8_tables(builds, cells):
         rows = int(mine[0]["rows"])
         seeds = sorted({b["seed"] for b in mine})
         arms = ["fp32", "sq8"]
-        out.append(f"#### `{data}`: sealed graph of {rows:,} rows, `M` {mine[0]['M']}, `efConstruction` {mine[0]['efConstruction']}, seeds {', '.join(seeds)}")
+        out.append(
+            f"#### `{data}`: sealed graph of {rows:,} rows, `M` {mine[0]['M']}, `efConstruction` {mine[0]['efConstruction']}, seeds {', '.join(seeds)}"
+        )
         out.append("")
         efs = sorted({int(c["ef"]) for c in cells if c["data"] == data})
         out.append("Recall@10 at each beam width (with more than one seed: the median, and the lowest to the highest seed in brackets):")
@@ -97,9 +107,13 @@ def sq8_tables(builds, cells):
                 row.append("" if not v else f"{v[0]:.4f}" if len(v) == 1 else f"{statistics.median(v):.4f} ({min(v):.4f} to {max(v):.4f})")
             out.append(f"| {arm} | " + " | ".join(row) + " |")
         out.append("")
-        out.append("Memory after the build, per row (the median over the seeds). `bytesHeld` is the count of the library; heap is what stays used after full collections, over the same JVM without the index (the rows and queries of the program are held in both and are not counted):")
+        out.append(
+            "Memory after the build, per row (the median over the seeds). `bytesHeld` is the count of the library; heap is what stays used after full collections, over the same JVM without the index (the rows and queries of the program are held in both and are not counted):"
+        )
         out.append("")
-        out.append("| arm | `bytesHeld` of the builder | heap with the builder | `bytesHeld` of the sealed graph | heap with the sealed graph only |")
+        out.append(
+            "| arm | `bytesHeld` of the builder | heap with the builder | `bytesHeld` of the sealed graph | heap with the sealed graph only |"
+        )
         out.append("|---|---:|---:|---:|---:|")
         for arm in arms:
             b = [x for x in mine if x["arm"] == arm]
@@ -109,7 +123,9 @@ def sq8_tables(builds, cells):
             def med(key):
                 return statistics.median(int(x[key]) for x in b) / rows
 
-            out.append(f"| {arm} | {med('builderBytesHeld'):,.0f} | {med('builderHeapBytes'):,.0f} | {med('sealedBytesHeld'):,.0f} | {med('sealedHeapBytes'):,.0f} |")
+            out.append(
+                f"| {arm} | {med('builderBytesHeld'):,.0f} | {med('builderHeapBytes'):,.0f} | {med('sealedBytesHeld'):,.0f} | {med('sealedHeapBytes'):,.0f} |"
+            )
         out.append("")
     return out
 

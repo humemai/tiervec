@@ -49,7 +49,8 @@ final class NKernels {
 
     /** true when {@link #S} has 256 bits (8 float lanes), false on aarch64 (128 bits); the int8, SQ8 and block kernels pick their form with it */
     static final boolean WIDE;
-    // the species of the two forms of the int8, SQ8 and block kernels: 256 bits (wide) and 128 bits (narrow), and the byte species 64, 128 and 256 bits
+    // the species of the two forms of the int8, SQ8 and block kernels: 256 bits (wide) and 128 bits (narrow), and the
+    // byte species 64, 128 and 256 bits
     static final VectorSpecies<Float> F256, F128;
     static final VectorSpecies<Integer> I256, I128;
     static final VectorSpecies<Short> H256, H128;
@@ -165,10 +166,13 @@ final class NKernels {
         int i = 0;
         int end = n - (n % 16);
         for (; i < end; i += 16) {
-            ShortVector as = (ShortVector) ByteVector.fromArray(B128, a, ao + i).convertShape(VectorOperators.B2S, H256, 0);
-            ShortVector bs = (ShortVector) ByteVector.fromArray(B128, b, bo + i).convertShape(VectorOperators.B2S, H256, 0);
+            ShortVector as =
+                    (ShortVector) ByteVector.fromArray(B128, a, ao + i).convertShape(VectorOperators.B2S, H256, 0);
+            ShortVector bs =
+                    (ShortVector) ByteVector.fromArray(B128, b, bo + i).convertShape(VectorOperators.B2S, H256, 0);
             ShortVector p = as.mul(bs);
-            acc = acc.add((IntVector) p.convertShape(VectorOperators.S2I, I256, 0)).add((IntVector) p.convertShape(VectorOperators.S2I, I256, 1));
+            acc = acc.add((IntVector) p.convertShape(VectorOperators.S2I, I256, 0))
+                    .add((IntVector) p.convertShape(VectorOperators.S2I, I256, 1));
         }
         int s = acc.reduceLanes(VectorOperators.ADD);
         for (; i < n; i++) s += a[ao + i] * b[bo + i];
@@ -194,14 +198,21 @@ final class NKernels {
 
     /** 32 elements per step, four accumulators, each from a 64-bit byte load; then 8 per step; reduceLanes; scalar tail */
     static float dotF8x4W(float[] q, int qo, byte[] c, int co, int n) {
-        FloatVector a0 = FloatVector.zero(F256), a1 = FloatVector.zero(F256), a2 = FloatVector.zero(F256), a3 = FloatVector.zero(F256);
+        FloatVector a0 = FloatVector.zero(F256),
+                a1 = FloatVector.zero(F256),
+                a2 = FloatVector.zero(F256),
+                a3 = FloatVector.zero(F256);
         int i = 0;
         int end4 = n - (n % 32);
         for (; i < end4; i += 32) {
-            FloatVector c0 = (FloatVector) ByteVector.fromArray(B64, c, co + i).convertShape(VectorOperators.B2F, F256, 0);
-            FloatVector c1 = (FloatVector) ByteVector.fromArray(B64, c, co + i + 8).convertShape(VectorOperators.B2F, F256, 0);
-            FloatVector c2 = (FloatVector) ByteVector.fromArray(B64, c, co + i + 16).convertShape(VectorOperators.B2F, F256, 0);
-            FloatVector c3 = (FloatVector) ByteVector.fromArray(B64, c, co + i + 24).convertShape(VectorOperators.B2F, F256, 0);
+            FloatVector c0 =
+                    (FloatVector) ByteVector.fromArray(B64, c, co + i).convertShape(VectorOperators.B2F, F256, 0);
+            FloatVector c1 =
+                    (FloatVector) ByteVector.fromArray(B64, c, co + i + 8).convertShape(VectorOperators.B2F, F256, 0);
+            FloatVector c2 =
+                    (FloatVector) ByteVector.fromArray(B64, c, co + i + 16).convertShape(VectorOperators.B2F, F256, 0);
+            FloatVector c3 =
+                    (FloatVector) ByteVector.fromArray(B64, c, co + i + 24).convertShape(VectorOperators.B2F, F256, 0);
             a0 = FloatVector.fromArray(F256, q, qo + i).fma(c0, a0);
             a1 = FloatVector.fromArray(F256, q, qo + i + 8).fma(c1, a1);
             a2 = FloatVector.fromArray(F256, q, qo + i + 16).fma(c2, a2);
@@ -209,7 +220,8 @@ final class NKernels {
         }
         int end1 = n - (n % 8);
         for (; i < end1; i += 8) {
-            FloatVector cv = (FloatVector) ByteVector.fromArray(B64, c, co + i).convertShape(VectorOperators.B2F, F256, 0);
+            FloatVector cv =
+                    (FloatVector) ByteVector.fromArray(B64, c, co + i).convertShape(VectorOperators.B2F, F256, 0);
             a0 = FloatVector.fromArray(F256, q, qo + i).fma(cv, a0);
         }
         float s = a0.add(a1).add(a2.add(a3)).reduceLanes(VectorOperators.ADD);
@@ -230,7 +242,8 @@ final class NKernels {
         hi.intoArray(out, 8);
     }
 
-    // narrow forms: 128-bit float species, 4 lanes; no 32-bit byte species exists, so bytes come in 64 or 128 bits and are split into parts
+    // narrow forms: 128-bit float species, 4 lanes; no 32-bit byte species exists, so bytes come in 64 or 128 bits and
+    // are split into parts
 
     /** 16 bytes per step: one 128-bit byte load, two short parts with convert, four int parts */
     static int dotI8N(byte[] a, int ao, byte[] b, int bo, int n) {
@@ -240,10 +253,14 @@ final class NKernels {
         for (; i < end; i += 16) {
             ByteVector av = ByteVector.fromArray(B128, a, ao + i);
             ByteVector bv = ByteVector.fromArray(B128, b, bo + i);
-            ShortVector p0 = ((ShortVector) av.convert(VectorOperators.B2S, 0)).mul((ShortVector) bv.convert(VectorOperators.B2S, 0));
-            ShortVector p1 = ((ShortVector) av.convert(VectorOperators.B2S, 1)).mul((ShortVector) bv.convert(VectorOperators.B2S, 1));
-            acc = acc.add((IntVector) p0.convert(VectorOperators.S2I, 0)).add((IntVector) p0.convert(VectorOperators.S2I, 1));
-            acc = acc.add((IntVector) p1.convert(VectorOperators.S2I, 0)).add((IntVector) p1.convert(VectorOperators.S2I, 1));
+            ShortVector p0 = ((ShortVector) av.convert(VectorOperators.B2S, 0))
+                    .mul((ShortVector) bv.convert(VectorOperators.B2S, 0));
+            ShortVector p1 = ((ShortVector) av.convert(VectorOperators.B2S, 1))
+                    .mul((ShortVector) bv.convert(VectorOperators.B2S, 1));
+            acc = acc.add((IntVector) p0.convert(VectorOperators.S2I, 0))
+                    .add((IntVector) p0.convert(VectorOperators.S2I, 1));
+            acc = acc.add((IntVector) p1.convert(VectorOperators.S2I, 0))
+                    .add((IntVector) p1.convert(VectorOperators.S2I, 1));
         }
         int s = acc.reduceLanes(VectorOperators.ADD);
         for (; i < n; i++) s += a[ao + i] * b[bo + i];
@@ -269,7 +286,10 @@ final class NKernels {
 
     /** 16 elements per step, four accumulators, two 64-bit byte loads split with convertShape; reduceLanes; scalar tail */
     static float dotF8x4N(float[] q, int qo, byte[] c, int co, int n) {
-        FloatVector a0 = FloatVector.zero(F128), a1 = FloatVector.zero(F128), a2 = FloatVector.zero(F128), a3 = FloatVector.zero(F128);
+        FloatVector a0 = FloatVector.zero(F128),
+                a1 = FloatVector.zero(F128),
+                a2 = FloatVector.zero(F128),
+                a3 = FloatVector.zero(F128);
         int i = 0;
         int end = n - (n % 16);
         for (; i < end; i += 16) {
@@ -291,7 +311,10 @@ final class NKernels {
 
     /** per dimension one 128-bit byte load, four float parts with convertShape; out is written with intoArray (no tail, no mask) */
     static void block16N(float[] q, int qo, byte[] c, int base, int n, float[] out) {
-        FloatVector v0 = FloatVector.zero(F128), v1 = FloatVector.zero(F128), v2 = FloatVector.zero(F128), v3 = FloatVector.zero(F128);
+        FloatVector v0 = FloatVector.zero(F128),
+                v1 = FloatVector.zero(F128),
+                v2 = FloatVector.zero(F128),
+                v3 = FloatVector.zero(F128);
         for (int j = 0; j < n; j++) {
             FloatVector qj = FloatVector.broadcast(F128, q[qo + j]);
             ByteVector b = ByteVector.fromArray(B128, c, base + j * 16);

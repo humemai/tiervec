@@ -12,7 +12,8 @@ import org.junit.jupiter.api.Test;
  * and the scan ask it about a row after they have seen that the row is live and before they collect the hits.
  */
 class SearchBesideDeleteTest {
-    static final float[][] ROWS = {{1, 0}, {0.6f, 0.8f}, {0, 1}}; // ids 1, 2 and 3, in this order of nearness to the query of the last
+    static final float[][] ROWS = {{1, 0}, {0.6f, 0.8f}, {0, 1}
+    }; // ids 1, 2 and 3, in this order of nearness to the query of the last
 
     static GraphIndex graph(int rows) {
         GraphIndex g = new GraphIndex(2, Metric.COSINE);
@@ -32,12 +33,21 @@ class SearchBesideDeleteTest {
     static SizedIdFilter deletingSmall(VecIndex index, long victim) {
         LongPredicate p = deleting(index, victim);
         return new SizedIdFilter() {
-            @Override public long allowedCount() { return 2; }
-            @Override public boolean test(long id) { return p.test(id); }
+            @Override
+            public long allowedCount() {
+                return 2;
+            }
+
+            @Override
+            public boolean test(long id) {
+                return p.test(id);
+            }
         };
     }
 
-    static long[] ids(Hit[] hits) { return Arrays.stream(hits).mapToLong(Hit::id).toArray(); }
+    static long[] ids(Hit[] hits) {
+        return Arrays.stream(hits).mapToLong(Hit::id).toArray();
+    }
 
     @Test
     void sealedWalkThatSawEveryRow() {

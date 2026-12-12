@@ -42,7 +42,18 @@ class TailHeldOnceTest {
     }
 
     static TieredIndex.Config cfg(int smallLimit) {
-        return new TieredIndex.Config(1_000_000, 0L, smallLimit, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1)
+        return new TieredIndex.Config(
+                        1_000_000,
+                        0L,
+                        smallLimit,
+                        8,
+                        4,
+                        0.3,
+                        0,
+                        4,
+                        Quant.NONE,
+                        GraphIndex.Params.defaults().withEfConstruction(64),
+                        1)
                 .withVectorStorage(TestReaders.storage);
     }
 
@@ -73,8 +84,13 @@ class TailHeldOnceTest {
             float[][] data = vectors(20, DIM, 7);
             for (int i = 0; i < 20; i++) f.add(i, data[i]);
             long twentyRows = f.bytesHeld() - empty;
-            long perSlot = 8L + 8 + 4L * DIM + (q == Quant.SQ8 ? DIM + 8 : 0) + (q == Quant.BINARY ? 8L * ((DIM + 63) / 64) : 0);
-            // 8 + 16 slots, not the 64 of the old first chunk: the arrays of the slots, and a few small objects and map entries
+            long perSlot = 8L
+                    + 8
+                    + 4L * DIM
+                    + (q == Quant.SQ8 ? DIM + 8 : 0)
+                    + (q == Quant.BINARY ? 8L * ((DIM + 63) / 64) : 0);
+            // 8 + 16 slots, not the 64 of the old first chunk: the arrays of the slots, and a few small objects and map
+            // entries
             assertTrue(twentyRows < 24 * perSlot + 4_000, q + " " + k + ": " + twentyRows + " bytes for 20 rows");
             Hit[] top = f.search(data[3], 1, null);
             assertEquals(3, top[0].id(), q + " " + k);
@@ -93,7 +109,9 @@ class TailHeldOnceTest {
             assertEquals(rows, t.pendingTail());
             long raw = (long) rows * dim * 4;
             long bar = (long) (1.25 * raw) + 64 * 1024;
-            assertTrue(t.bytesHeld() <= bar, rows + " rows, " + dim + " dims: bytesHeld " + t.bytesHeld() + " is above " + bar);
+            assertTrue(
+                    t.bytesHeld() <= bar,
+                    rows + " rows, " + dim + " dims: bytesHeld " + t.bytesHeld() + " is above " + bar);
             assertTrue(t.bytesHeld() >= raw, "the rows are there");
         }
     }
@@ -136,7 +154,10 @@ class TailHeldOnceTest {
             t.delete(100 + i);
             gone.add(100L + i);
         }
-        for (int i = 1; i < n; i += 5) { // a replaced id: its first slot is dead, the second is live (the ones that were deleted come back)
+        for (int i = 1;
+                i < n;
+                i += 5) { // a replaced id: its first slot is dead, the second is live (the ones that were deleted
+            // come back)
             t.add(100 + i, other[i]);
             gone.remove(100L + i);
         }
@@ -156,7 +177,8 @@ class TailHeldOnceTest {
                 assertEquals(0, r.length, "id " + id + " was deleted and is back");
             } else {
                 assertEquals(1, r.length, "id " + id);
-                assertEquals(TierT.score(Metric.L2, want, want), r[0].score(), 1e-4f, "id " + id + " holds another vector");
+                assertEquals(
+                        TierT.score(Metric.L2, want, want), r[0].score(), 1e-4f, "id " + id + " holds another vector");
             }
         }
         Hit[] all = t.search(data[3], n, null);

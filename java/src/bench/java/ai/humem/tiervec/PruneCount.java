@@ -10,6 +10,7 @@ import java.util.Arrays;
 final class PruneCount {
     /** the callers of the selection: the lists of a new node, the list of a neighbour that is full, and the repair of consolidate() */
     static final String[] SITES = {"insert", "reverse", "repair"};
+
     static final String[] COUNTS = {"calls", "candidates", "examined", "keptByRule", "keptByFill", "stoppedAtLimit"};
 
     private static int site;
@@ -17,7 +18,9 @@ final class PruneCount {
 
     private PruneCount() {}
 
-    static void site(int s) { site = s; }
+    static void site(int s) {
+        site = s;
+    }
 
     /**
      * One selection, after the passes of the diversity rule and before its fill: of {@code n} candidates in increasing distance the rule kept
@@ -46,7 +49,11 @@ final class PruneCount {
         t[5] += examined < n ? 1 : 0;
     }
 
-    static void reset() { for (long[] t : TOTAL) Arrays.fill(t, 0); }
+    static void reset() {
+        for (long[] t : TOTAL) Arrays.fill(t, 0);
+    }
 
-    static long count(int s, int what) { return TOTAL[s][what]; }
+    static long count(int s, int what) {
+        return TOTAL[s][what];
+    }
 }

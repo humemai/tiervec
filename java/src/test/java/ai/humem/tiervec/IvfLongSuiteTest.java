@@ -16,7 +16,9 @@ class IvfLongSuiteTest {
 
     @Test
     void n20000() throws Exception {
-        assertTrue(Kernels.VECTOR, "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
+        assertTrue(
+                Kernels.VECTOR,
+                "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
         int p0 = IvfT.pass, f0 = IvfT.fail;
         IvfTest.main(new String[] {"20000"});
         Checks.clean("IvfTest n=20000", IvfT.pass - p0 + IvfT.fail - f0, IvfT.fail - f0, 6094);

@@ -74,7 +74,8 @@ final class Kernels {
         if (!JVM_VECTOR || VKernels.FL >= 8) return Q_VKERNELS;
         String arch = System.getProperty("os.arch", "");
         if (!(arch.equals("aarch64") || arch.equals("arm64"))) {
-            quantReason = "the preferred float species has " + VKernels.FL + " lanes on os.arch " + arch + ", which the 256-bit forms of VKernels do not fit";
+            quantReason = "the preferred float species has " + VKernels.FL + " lanes on os.arch " + arch
+                    + ", which the 256-bit forms of VKernels do not fit";
             return Q_SCALAR;
         }
         try {
@@ -100,7 +101,8 @@ final class Kernels {
             return false;
         }
         if (IN_IMAGE) {
-            // NKernels is initialized at image build time (native-image.properties); if the module was missing there, its species is null
+            // NKernels is initialized at image build time (native-image.properties); if the module was missing there,
+            // its species is null
             try {
                 Class.forName("ai.humem.tiervec.NKernels", true, Kernels.class.getClassLoader());
                 if (NKernels.S == null) throw new IllegalStateException("no species: " + NKernels.ERROR);
@@ -196,7 +198,10 @@ final class Kernels {
         float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
         int i = 0;
         for (; i + 4 <= n; i += 4) {
-            float d0 = a[ao + i] - b[bo + i], d1 = a[ao + i + 1] - b[bo + i + 1], d2 = a[ao + i + 2] - b[bo + i + 2], d3 = a[ao + i + 3] - b[bo + i + 3];
+            float d0 = a[ao + i] - b[bo + i],
+                    d1 = a[ao + i + 1] - b[bo + i + 1],
+                    d2 = a[ao + i + 2] - b[bo + i + 2],
+                    d3 = a[ao + i + 3] - b[bo + i + 3];
             s0 += d0 * d0;
             s1 += d1 * d1;
             s2 += d2 * d2;

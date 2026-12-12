@@ -18,12 +18,17 @@ import java.util.function.LongPredicate;
  * <p>One instance is for one thread. It reads an fp32 graph only.
  */
 final class FilterPick {
-    enum Plan { WALK, SCAN, AWARE }
+    enum Plan {
+        WALK,
+        SCAN,
+        AWARE
+    }
 
     /** the scan answers when it is expected to compare at most this many rows for each entry of the beam */
     static final int SCAN_ROWS_PER_EF = 20;
     /** the rows of the second sample, the nearest to the query that the graph reaches without a distance on layer 0 */
     static final int LOCAL = 256;
+
     static final double SCAN_BELOW = 0.5, AWARE_UP_TO = 1.5;
     private static final double PHI = 0.6180339887498949;
 
@@ -70,10 +75,15 @@ final class FilterPick {
             return new Result(r.hits(), Plan.AWARE, r.scanned(), share, local, upper);
         }
         long[] calls = new long[1];
-        Hit[] hits = g.search(query, k, id -> {
-            calls[0]++;
-            return filter.test(id);
-        }, ef, 0.0);
+        Hit[] hits = g.search(
+                query,
+                k,
+                id -> {
+                    calls[0]++;
+                    return filter.test(id);
+                },
+                ef,
+                0.0);
         // only a scan asks the predicate about every row (FilterScreen checks that a walk of this size cannot)
         return new Result(hits, Plan.WALK, calls[0] >= g.size(), share, local, upper);
     }
@@ -101,7 +111,7 @@ final class FilterPick {
         int cur = g.entryRow;
         float curD = distance(cur);
         for (int l = g.maxLevel; l >= 1; l--) {
-            for (boolean moved = true; moved;) {
+            for (boolean moved = true; moved; ) {
                 moved = false;
                 int b = g.upIdx[cur];
                 if (b < 0) break;

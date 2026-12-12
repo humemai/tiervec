@@ -32,7 +32,11 @@ import java.util.concurrent.Executor;
 public interface HostEnv {
 
     /** what a permit is asked for */
-    enum BuildKind { SEAL, MERGE, REBUILD }
+    enum BuildKind {
+        SEAL,
+        MERGE,
+        REBUILD
+    }
 
     /** the permission to run one build; the library closes it when the build has ended, whether it worked or not */
     interface Permit extends AutoCloseable {

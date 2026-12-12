@@ -33,7 +33,9 @@ final class RidReuseProbe {
     static final boolean VERBOSE = Boolean.getBoolean("ridreuse.verbose");
     static final int K = 10;
     static final int EF = 200;
-    static final int EFT = 400; // the allow-one search: the graph budget then covers a segment of 20000 rows, so it ends in an exact scan
+    static final int EFT =
+            400; // the allow-one search: the graph budget then covers a segment of 20000 rows, so it ends in an exact
+    // scan
 
     record Cfg(String name, int n, int dim, Metric metric, int sample) {}
 
@@ -46,7 +48,14 @@ final class RidReuseProbe {
     };
 
     /** every case, in the order a run executes them */
-    static final List<String> CASES = List.of("a_tail", "a2_tail_and_segments", "b_sealed", "c1_reuse_in_merge", "c2_delete_in_merge", "e_floor_chain", "s_seal_window",
+    static final List<String> CASES = List.of(
+            "a_tail",
+            "a2_tail_and_segments",
+            "b_sealed",
+            "c1_reuse_in_merge",
+            "c2_delete_in_merge",
+            "e_floor_chain",
+            "s_seal_window",
             "f_fuzz_background");
 
     /** the cases without the background fuzz: all of them are deterministic in their sequencing */
@@ -66,7 +75,8 @@ final class RidReuseProbe {
 
     /** where the class under test was loaded from (the rig checks that a mutant really was loaded) */
     static String tierClassLocation() {
-        return String.valueOf(TieredIndex.class.getProtectionDomain().getCodeSource().getLocation());
+        return String.valueOf(
+                TieredIndex.class.getProtectionDomain().getCodeSource().getLocation());
     }
 
     // ------------------------------------------------------------------------------------------------------------------
@@ -74,14 +84,30 @@ final class RidReuseProbe {
 
     static final class Cnt {
         long searches, hitsChecked, idsChecked;
-        long lostDeletes, staleHits, wrongScore, dups, unsorted, phantoms, oldRank1, sizeMismatch, badDeleteReturn, floorLeft;
+        long lostDeletes,
+                staleHits,
+                wrongScore,
+                dups,
+                unsorted,
+                phantoms,
+                oldRank1,
+                sizeMismatch,
+                badDeleteReturn,
+                floorLeft;
         long tierFailures, coverageFail, timeouts, readerErrors;
-        long floorNonEmpty; // informational: the background case, where a floor entry may legitimately outlive the last merge
-        final long[] selfQ = new long[2], selfMiss1 = new long[2], selfMissK = new long[2], exQ = new long[2], exMiss = new long[2]; // index 1 = touched live ids (reused or replaced), 0 = untouched
-        long cSelfQ, cSelfMiss1;                    // the concurrent reader's self queries
+        long floorNonEmpty; // informational: the background case, where a floor entry may legitimately outlive the
+        // last merge
+        final long[] selfQ = new long[2],
+                selfMiss1 = new long[2],
+                selfMissK = new long[2],
+                exQ = new long[2],
+                exMiss = new long[2]; // index 1 = touched live ids (reused or replaced), 0 = untouched
+        long cSelfQ, cSelfMiss1; // the concurrent reader's self queries
         long opsTotal, opsInSeal, opsInMerge, windowGroups, windowGroupsConfirmed;
-        final List<String> notes = new ArrayList<>();  // the first wrong answers
-        final List<String> events = new ArrayList<>(); // void windows, exceptions and worker errors, kept apart so that a flood of wrong answers cannot push them out
+        final List<String> notes = new ArrayList<>(); // the first wrong answers
+        final List<String> events =
+                new ArrayList<>(); // void windows, exceptions and worker errors, kept apart so that a flood of wrong
+        // answers cannot push them out
         String where = "";
 
         void note(String s) {
@@ -93,7 +119,15 @@ final class RidReuseProbe {
         }
 
         long exact() {
-            return lostDeletes + staleHits + wrongScore + dups + unsorted + phantoms + oldRank1 + sizeMismatch + badDeleteReturn;
+            return lostDeletes
+                    + staleHits
+                    + wrongScore
+                    + dups
+                    + unsorted
+                    + phantoms
+                    + oldRank1
+                    + sizeMismatch
+                    + badDeleteReturn;
         }
 
         long hard() {
@@ -101,15 +135,38 @@ final class RidReuseProbe {
         }
 
         void add(Cnt o) {
-            searches += o.searches; hitsChecked += o.hitsChecked; idsChecked += o.idsChecked;
-            lostDeletes += o.lostDeletes; staleHits += o.staleHits; wrongScore += o.wrongScore; dups += o.dups; unsorted += o.unsorted; phantoms += o.phantoms;
-            oldRank1 += o.oldRank1; sizeMismatch += o.sizeMismatch; badDeleteReturn += o.badDeleteReturn; floorLeft += o.floorLeft;
-            tierFailures += o.tierFailures; coverageFail += o.coverageFail; timeouts += o.timeouts; readerErrors += o.readerErrors; floorNonEmpty += o.floorNonEmpty;
+            searches += o.searches;
+            hitsChecked += o.hitsChecked;
+            idsChecked += o.idsChecked;
+            lostDeletes += o.lostDeletes;
+            staleHits += o.staleHits;
+            wrongScore += o.wrongScore;
+            dups += o.dups;
+            unsorted += o.unsorted;
+            phantoms += o.phantoms;
+            oldRank1 += o.oldRank1;
+            sizeMismatch += o.sizeMismatch;
+            badDeleteReturn += o.badDeleteReturn;
+            floorLeft += o.floorLeft;
+            tierFailures += o.tierFailures;
+            coverageFail += o.coverageFail;
+            timeouts += o.timeouts;
+            readerErrors += o.readerErrors;
+            floorNonEmpty += o.floorNonEmpty;
             for (int i = 0; i < 2; i++) {
-                selfQ[i] += o.selfQ[i]; selfMiss1[i] += o.selfMiss1[i]; selfMissK[i] += o.selfMissK[i]; exQ[i] += o.exQ[i]; exMiss[i] += o.exMiss[i];
+                selfQ[i] += o.selfQ[i];
+                selfMiss1[i] += o.selfMiss1[i];
+                selfMissK[i] += o.selfMissK[i];
+                exQ[i] += o.exQ[i];
+                exMiss[i] += o.exMiss[i];
             }
-            cSelfQ += o.cSelfQ; cSelfMiss1 += o.cSelfMiss1;
-            opsTotal += o.opsTotal; opsInSeal += o.opsInSeal; opsInMerge += o.opsInMerge; windowGroups += o.windowGroups; windowGroupsConfirmed += o.windowGroupsConfirmed;
+            cSelfQ += o.cSelfQ;
+            cSelfMiss1 += o.cSelfMiss1;
+            opsTotal += o.opsTotal;
+            opsInSeal += o.opsInSeal;
+            opsInMerge += o.opsInMerge;
+            windowGroups += o.windowGroups;
+            windowGroupsConfirmed += o.windowGroupsConfirmed;
             for (String s : o.notes) if (notes.size() < 25) notes.add(s);
             for (String s : o.events) if (events.size() < 25) events.add(s);
         }
@@ -121,8 +178,10 @@ final class RidReuseProbe {
     static final class Model {
         final int cap, dim;
         final Metric metric;
-        final float[][][] hist; // hist[id] = every vector ever added under id, oldest first (copy on write: the concurrent reader may read the reference)
-        final int[] cur;        // index into hist[id] of the live vector, -1 when the id is not live
+        final float[][][]
+                hist; // hist[id] = every vector ever added under id, oldest first (copy on write: the concurrent reader
+        // may read the reference)
+        final int[] cur; // index into hist[id] of the live vector, -1 when the id is not live
         final boolean[] touched; // deleted or replaced at least once
         int live;
 
@@ -158,7 +217,8 @@ final class RidReuseProbe {
 
     /** deterministic unit vector by (seed, id, generation) */
     static float[] vec(long seed, long id, int gen, int dim) {
-        SplittableRandom r = new SplittableRandom(seed * 0x9E3779B97F4A7C15L + id * 0xD1B54A32D192ED03L + gen * 0x2545F4914F6CDD1DL + 17L);
+        SplittableRandom r = new SplittableRandom(
+                seed * 0x9E3779B97F4A7C15L + id * 0xD1B54A32D192ED03L + gen * 0x2545F4914F6CDD1DL + 17L);
         float[] v = new float[dim];
         double nn = 0;
         for (int i = 0; i < dim; i++) {
@@ -204,11 +264,24 @@ final class RidReuseProbe {
         float prev = Float.POSITIVE_INFINITY;
         HashSet<Long> seen = new HashSet<>();
         for (Hit hit : h) {
-            if (!(hit.score() <= prev)) { c.unsorted++; c.note("scores not sorted at id " + hit.id()); ok = false; }
+            if (!(hit.score() <= prev)) {
+                c.unsorted++;
+                c.note("scores not sorted at id " + hit.id());
+                ok = false;
+            }
             prev = hit.score();
-            if (!seen.add(hit.id())) { c.dups++; c.note("id " + hit.id() + " twice in one result"); ok = false; }
+            if (!seen.add(hit.id())) {
+                c.dups++;
+                c.note("id " + hit.id() + " twice in one result");
+                ok = false;
+            }
             long idl = hit.id();
-            if (idl < 0 || idl >= m.cap) { c.phantoms++; c.note("id " + idl + " is outside the id range"); ok = false; continue; }
+            if (idl < 0 || idl >= m.cap) {
+                c.phantoms++;
+                c.note("id " + idl + " is outside the id range");
+                ok = false;
+                continue;
+            }
             int id = (int) idl;
             long a = 0;
             if (before != null) {
@@ -219,17 +292,31 @@ final class RidReuseProbe {
             float[][] hl = m.hist[id];
             if (before != null && st.get(id) != a) continue;
             c.hitsChecked++;
-            if (hl == null) { c.phantoms++; c.note("id " + id + " was never added"); ok = false; continue; }
-            if (cu < 0) { c.lostDeletes++; c.note("deleted id " + id + " returned with score " + hit.score()); ok = false; continue; }
+            if (hl == null) {
+                c.phantoms++;
+                c.note("id " + id + " was never added");
+                ok = false;
+                continue;
+            }
+            if (cu < 0) {
+                c.lostDeletes++;
+                c.note("deleted id " + id + " returned with score " + hit.score());
+                ok = false;
+                continue;
+            }
             float want = score(m.metric, q, hl[cu]);
             if (close(hit.score(), want)) continue;
             boolean stale = false;
             for (int g = 0; g < hl.length; g++) {
-                if (g != cu && close(hit.score(), score(m.metric, q, hl[g]))) { stale = true; break; }
+                if (g != cu && close(hit.score(), score(m.metric, q, hl[g]))) {
+                    stale = true;
+                    break;
+                }
             }
             if (stale) {
                 c.staleHits++;
-                c.note("id " + id + " returned with the score of an older vector (" + hit.score() + ", current vector would score " + want + ")");
+                c.note("id " + id + " returned with the score of an older vector (" + hit.score()
+                        + ", current vector would score " + want + ")");
             } else {
                 c.wrongScore++;
                 c.note("id " + id + " returned with score " + hit.score() + ", current vector scores " + want);
@@ -262,7 +349,8 @@ final class RidReuseProbe {
 
     static TieredIndex.Config tcfg(int tailLimit, int smallLimit, int maxSeg, int fan, double dead, int rate) {
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        return new TieredIndex.Config(tailLimit, 0L, smallLimit, maxSeg, fan, dead, rate, 4, d.tailQuant(), d.graph(), 2);
+        return new TieredIndex.Config(
+                tailLimit, 0L, smallLimit, maxSeg, fan, dead, rate, 4, d.tailQuant(), d.graph(), 2);
     }
 
     /** only sealNow and mergeNow seal and merge: no tail limit, no age seal, no segment cap, no dead-fraction compaction */
@@ -382,7 +470,8 @@ final class RidReuseProbe {
             if (fe == 0) return;
             if (strict) {
                 c.floorLeft++;
-                note("FLOOR " + label + ": the floor map holds " + fe + " entries after a full merge with no seal running");
+                note("FLOOR " + label + ": the floor map holds " + fe
+                        + " entries after a full merge with no seal running");
             } else {
                 c.floorNonEmpty++;
                 log("FLOOR " + label + ": the floor map holds " + fe + " entries after a full merge (informational)");
@@ -422,11 +511,25 @@ final class RidReuseProbe {
             c.idsChecked++;
             Hit[] r = ix.search(q, K, null, EF);
             verifyHits(c, m, q, r, null, null);
-            Hit[] t = ix.search(q, 1, only, EFT); // the id alone is allowed: a live id must come back, a dead id must still not
+            Hit[] t = ix.search(
+                    q, 1, only, EFT); // the id alone is allowed: a live id must come back, a dead id must still not
             verifyHits(c, m, q, t, null, null);
-            // sealed-only: the new vector may be absent (it may sit in the tail), but a deleted id or an older vector must never appear
-            verifyHits(c, m, q, ix.search(q, K, null, TieredIndex.Freshness.SEALED_ONLY).hits(), null, null);
-            verifyHits(c, m, q, ix.search(q, 1, only, TieredIndex.Freshness.SEALED_ONLY).hits(), null, null);
+            // sealed-only: the new vector may be absent (it may sit in the tail), but a deleted id or an older vector
+            // must never appear
+            verifyHits(
+                    c,
+                    m,
+                    q,
+                    ix.search(q, K, null, TieredIndex.Freshness.SEALED_ONLY).hits(),
+                    null,
+                    null);
+            verifyHits(
+                    c,
+                    m,
+                    q,
+                    ix.search(q, 1, only, TieredIndex.Freshness.SEALED_ONLY).hits(),
+                    null,
+                    null);
             if (live) {
                 c.selfQ[grp]++;
                 if (r.length == 0 || r[0].id() != id) c.selfMiss1[grp]++;
@@ -434,7 +537,8 @@ final class RidReuseProbe {
                 c.exQ[grp]++;
                 if (t.length == 0 || t[0].id() != id) c.exMiss[grp]++;
             }
-            if (h.length >= 2) { // an OLDER vector of the same id as the query: the id must not come back with that vector
+            if (h.length
+                    >= 2) { // an OLDER vector of the same id as the query: the id must not come back with that vector
                 int og = rng.nextInt(h.length);
                 if (og == cu) og = (og + 1) % h.length;
                 float[] qo = h[og];
@@ -442,15 +546,19 @@ final class RidReuseProbe {
                 verifyHits(c, m, qo, ro, null, null);
                 if (ro.length > 0 && ro[0].id() == id && RidReuseProbe.close(ro[0].score(), score(m.metric, qo, qo))) {
                     c.oldRank1++;
-                    c.note("id " + id + " is at rank 1 with the score of its old vector (generation " + og + ", current " + cu + ")");
+                    c.note("id " + id + " is at rank 1 with the score of its old vector (generation " + og
+                            + ", current " + cu + ")");
                 }
                 Hit[] to = ix.search(qo, 1, only, EFT);
                 verifyHits(c, m, qo, to, null, null);
-                Hit[] so = ix.search(qo, K, null, TieredIndex.Freshness.SEALED_ONLY).hits();
+                Hit[] so = ix.search(qo, K, null, TieredIndex.Freshness.SEALED_ONLY)
+                        .hits();
                 verifyHits(c, m, qo, so, null, null);
                 if (so.length > 0 && so[0].id() == id && RidReuseProbe.close(so[0].score(), score(m.metric, qo, qo))) {
                     c.oldRank1++;
-                    c.note("id " + id + " is at rank 1 of a sealed-only search with the score of its old vector (generation " + og + ", current " + cu + ")");
+                    c.note("id " + id
+                            + " is at rank 1 of a sealed-only search with the score of its old vector (generation " + og
+                            + ", current " + cu + ")");
                 }
             }
         }
@@ -471,8 +579,17 @@ final class RidReuseProbe {
             for (int id : pr) checkId(id);
             TieredIndex.Stats s = ix.stats();
             if (VERBOSE || c.hard() != h0) {
-                log(String.format("CK %s | live=%d segs=%d tail=%d floor=%d checked dead/touched/untouched=%d/%d/%d | hard+%d", label, m.live, s.segments(), s.tailSize(), s.floorEntries(),
-                        dead.length, tl.length, pr.length, c.hard() - h0));
+                log(String.format(
+                        "CK %s | live=%d segs=%d tail=%d floor=%d checked dead/touched/untouched=%d/%d/%d | hard+%d",
+                        label,
+                        m.live,
+                        s.segments(),
+                        s.tailSize(),
+                        s.floorEntries(),
+                        dead.length,
+                        tl.length,
+                        pr.length,
+                        c.hard() - h0));
             }
         }
 
@@ -535,14 +652,20 @@ final class RidReuseProbe {
                     boolean current = !useOld && cu >= 0;
                     boolean sealedOnly = r.nextInt(4) == 0;
                     float[] q = hl[g];
-                    Hit[] h = sealedOnly ? x.ix.search(q, K, null, TieredIndex.Freshness.SEALED_ONLY).hits() : x.ix.search(q, K, null, EF);
+                    Hit[] h = sealedOnly
+                            ? x.ix.search(q, K, null, TieredIndex.Freshness.SEALED_ONLY)
+                                    .hits()
+                            : x.ix.search(q, K, null, EF);
                     verifyHits(rc, m, q, h, before, st);
                     if (st.get(id) == a) {
                         if (current && !sealedOnly) {
                             rc.cSelfQ++;
                             if (h.length == 0 || h[0].id() != id) rc.cSelfMiss1++;
                         }
-                        if (useOld && h.length > 0 && h[0].id() == id && RidReuseProbe.close(h[0].score(), score(m.metric, q, q))) {
+                        if (useOld
+                                && h.length > 0
+                                && h[0].id() == id
+                                && RidReuseProbe.close(h[0].score(), score(m.metric, q, q))) {
                             rc.oldRank1++;
                             rc.note("reader: id " + id + " at rank 1 with the score of its old vector");
                         }
@@ -591,13 +714,15 @@ final class RidReuseProbe {
         /** true when the merge was found in its build phase (activity 2) and still was 250 ms later; the collect loop over the rows is done by then */
         boolean start() {
             m0 = x.ix.stats().merges();
-            t = new Thread(() -> {
-                try {
-                    x.ix.mergeNow();
-                } catch (Throwable e) {
-                    err[0] = e;
-                }
-            }, "ridreuse-merge");
+            t = new Thread(
+                    () -> {
+                        try {
+                            x.ix.mergeNow();
+                        } catch (Throwable e) {
+                            err[0] = e;
+                        }
+                    },
+                    "ridreuse-merge");
             t.setDaemon(true);
             t.start();
             long end = System.nanoTime() + 20_000_000_000L;
@@ -620,7 +745,8 @@ final class RidReuseProbe {
                 x.c.windowGroupsConfirmed++;
             } else {
                 x.c.coverageFail++;
-                x.note("VOID: group '" + what + "' not inside the running merge (running before=" + b + ", after=" + a + "); the merge throttle is too fast for this size");
+                x.note("VOID: group '" + what + "' not inside the running merge (running before=" + b + ", after=" + a
+                        + "); the merge throttle is too fast for this size");
             }
         }
 
@@ -681,7 +807,8 @@ final class RidReuseProbe {
         x.fill(0, n / 2);
         x.ix.sealNow();
         x.fill(n / 2, n);
-        x.precond("one segment and n/2 vectors in the tail", x.ix.segmentCount() == 1 && x.ix.pendingTail() == n - n / 2);
+        x.precond(
+                "one segment and n/2 vectors in the tail", x.ix.segmentCount() == 1 && x.ix.pendingTail() == n - n / 2);
         int[] lv = x.liveShuffled();
         int nd = (int) (0.30 * lv.length);
         int[] dead = slice(lv, 0, nd);
@@ -821,7 +948,10 @@ final class RidReuseProbe {
             x.addAll(chain);
             x.ix.sealNow();
             x.checkpoint("e/generation " + gen + ": re-added and sealed (older generations sit in older segments)");
-            if (gen == 2) x.precond("floor holds at least n/100 entries after generation 2", x.ix.stats().floorEntries() >= n / 100);
+            if (gen == 2)
+                x.precond(
+                        "floor holds at least n/100 entries after generation 2",
+                        x.ix.stats().floorEntries() >= n / 100);
         }
         x.ix.mergeNow();
         x.checkpoint("e/merged (every older generation dropped)");
@@ -845,26 +975,28 @@ final class RidReuseProbe {
         final int[] dNew = range(n, n + n / 20);
         final int[] seen = new int[2];
         final long[] pend = new long[2];
-        x.ix.setSealHooks(() -> {
-            pend[0] = x.ix.pendingTail();
-            x.delAll(dDel);
-            x.delAll(dDr);
-            x.addAll(dDr);
-            x.addAll(dRep);
-            for (int id : dDdd) {
-                x.del(id);
-                x.add(id);
-                x.del(id);
-            }
-            x.addAll(dNew);
-            x.checkpoint("s/inside the hook before the publish (the frozen tail still holds the old copies)");
-            seen[0]++;
-        }, () -> {
-            pend[1] = x.ix.pendingTail();
-            x.delAll(dLate);
-            x.checkpoint("s/inside the hook right after the swap");
-            seen[1]++;
-        });
+        x.ix.setSealHooks(
+                () -> {
+                    pend[0] = x.ix.pendingTail();
+                    x.delAll(dDel);
+                    x.delAll(dDr);
+                    x.addAll(dDr);
+                    x.addAll(dRep);
+                    for (int id : dDdd) {
+                        x.del(id);
+                        x.add(id);
+                        x.del(id);
+                    }
+                    x.addAll(dNew);
+                    x.checkpoint("s/inside the hook before the publish (the frozen tail still holds the old copies)");
+                    seen[0]++;
+                },
+                () -> {
+                    pend[1] = x.ix.pendingTail();
+                    x.delAll(dLate);
+                    x.checkpoint("s/inside the hook right after the swap");
+                    seen[1]++;
+                });
         x.ix.sealNow();
         x.ix.setSealHooks(null, null);
         x.precond("both seal hooks ran once", seen[0] == 1 && seen[1] == 1);
@@ -893,27 +1025,45 @@ final class RidReuseProbe {
             if (kind < 35) {
                 for (int t = 0; t < 6; t++) {
                     int id = r.nextInt(nextNew);
-                    if (x.m.cur[id] >= 0) { x.del(id); break; }
+                    if (x.m.cur[id] >= 0) {
+                        x.del(id);
+                        break;
+                    }
                 }
             } else if (kind < 65) {
                 for (int t = 0; t < 10; t++) {
                     int id = r.nextInt(nextNew);
-                    if (x.m.cur[id] < 0) { x.add(id); break; }
+                    if (x.m.cur[id] < 0) {
+                        x.add(id);
+                        break;
+                    }
                 }
             } else if (kind < 80) {
                 for (int t = 0; t < 6; t++) {
                     int id = r.nextInt(nextNew);
-                    if (x.m.cur[id] >= 0) { x.add(id); break; }
+                    if (x.m.cur[id] >= 0) {
+                        x.add(id);
+                        break;
+                    }
                 }
             } else if (kind < 90) {
                 for (int t = 0; t < 6; t++) {
                     int id = r.nextInt(nextNew);
-                    if (x.m.cur[id] >= 0) { x.del(id); x.add(id); break; }
+                    if (x.m.cur[id] >= 0) {
+                        x.del(id);
+                        x.add(id);
+                        break;
+                    }
                 }
             } else if (kind < 95) {
                 for (int t = 0; t < 6; t++) {
                     int id = r.nextInt(nextNew);
-                    if (x.m.cur[id] >= 0) { x.del(id); x.add(id); x.del(id); break; }
+                    if (x.m.cur[id] >= 0) {
+                        x.del(id);
+                        x.add(id);
+                        x.del(id);
+                        break;
+                    }
                 }
             } else if (nextNew < x.m.cap) {
                 x.add(nextNew++);
@@ -926,7 +1076,10 @@ final class RidReuseProbe {
         x.quiet();
         x.checkpoint("f/final, quiet, after the background seals and merges");
         TieredIndex.Stats s = x.ix.stats();
-        x.precond("the background worker sealed at least 3 times and merged at least once (seals=" + s.seals() + ", merges=" + s.merges() + ")", s.seals() >= 3 && s.merges() >= 1);
+        x.precond(
+                "the background worker sealed at least 3 times and merged at least once (seals=" + s.seals()
+                        + ", merges=" + s.merges() + ")",
+                s.seals() >= 3 && s.merges() >= 1);
         x.ix.sealNow();
         x.ix.mergeNow();
         x.checkpoint("f/after sealNow and mergeNow");
@@ -939,10 +1092,14 @@ final class RidReuseProbe {
     static TieredIndex.Config configFor(String name, Cfg cfg) {
         int n = cfg.n;
         switch (name) {
-            case "c1_reuse_in_merge": return detCfg(Math.max(300, n / 5));
-            case "c2_delete_in_merge": return detCfg(Math.max(300, n / 5));
-            case "f_fuzz_background": return tcfg(Math.max(200, n / 12), 100, 3, 2, 0.3, Math.max(1000, n * 2));
-            default: return detCfg(0);
+            case "c1_reuse_in_merge":
+                return detCfg(Math.max(300, n / 5));
+            case "c2_delete_in_merge":
+                return detCfg(Math.max(300, n / 5));
+            case "f_fuzz_background":
+                return tcfg(Math.max(200, n / 12), 100, 3, 2, 0.3, Math.max(1000, n * 2));
+            default:
+                return detCfg(0);
         }
     }
 
@@ -994,9 +1151,13 @@ final class RidReuseProbe {
             }
             long dv = c.hard() - h0;
             per.put(name, dv);
-            System.out.println("CASE cfg=" + cfg.name() + " seed=" + seed + " case=" + name + " violations=" + dv + " hard_total=" + c.hard());
+            System.out.println("CASE cfg=" + cfg.name() + " seed=" + seed + " case=" + name + " violations=" + dv
+                    + " hard_total=" + c.hard());
         }
-        boolean readerCase = reader && (cases.contains("c1_reuse_in_merge") || cases.contains("c2_delete_in_merge") || cases.contains("f_fuzz_background"));
+        boolean readerCase = reader
+                && (cases.contains("c1_reuse_in_merge")
+                        || cases.contains("c2_delete_in_merge")
+                        || cases.contains("f_fuzz_background"));
         int rateFail = 0;
         if (rateBad(c.exMiss[1], c.exQ[1], c.exMiss[0], c.exQ[0], 0.002)) rateFail++;
         if (rateBad(c.selfMiss1[1], c.selfQ[1], c.selfMiss1[0], c.selfQ[0], 0.01)) rateFail++;
@@ -1004,21 +1165,86 @@ final class RidReuseProbe {
         if (readerCase && rateBad(c.cSelfMiss1, c.cSelfQ, 0, 0, 0.01)) rateFail++;
         boolean pass = c.hard() == 0 && rateFail == 0;
         StringBuilder sb = new StringBuilder();
-        sb.append("RUN cfg=").append(cfg.name()).append(" seed=").append(seed).append(" cases=").append(cases.size()).append(" pass=").append(pass);
-        sb.append(" hard=").append(c.hard()).append(" lostDeletes=").append(c.lostDeletes).append(" staleHits=").append(c.staleHits).append(" wrongScore=").append(c.wrongScore);
-        sb.append(" dups=").append(c.dups).append(" unsorted=").append(c.unsorted).append(" phantoms=").append(c.phantoms).append(" oldRank1=").append(c.oldRank1);
-        sb.append(" sizeMismatch=").append(c.sizeMismatch).append(" badDeleteReturn=").append(c.badDeleteReturn).append(" floorLeft=").append(c.floorLeft);
-        sb.append(" tierFailures=").append(c.tierFailures).append(" coverageFail=").append(c.coverageFail).append(" timeouts=").append(c.timeouts);
+        sb.append("RUN cfg=")
+                .append(cfg.name())
+                .append(" seed=")
+                .append(seed)
+                .append(" cases=")
+                .append(cases.size())
+                .append(" pass=")
+                .append(pass);
+        sb.append(" hard=")
+                .append(c.hard())
+                .append(" lostDeletes=")
+                .append(c.lostDeletes)
+                .append(" staleHits=")
+                .append(c.staleHits)
+                .append(" wrongScore=")
+                .append(c.wrongScore);
+        sb.append(" dups=")
+                .append(c.dups)
+                .append(" unsorted=")
+                .append(c.unsorted)
+                .append(" phantoms=")
+                .append(c.phantoms)
+                .append(" oldRank1=")
+                .append(c.oldRank1);
+        sb.append(" sizeMismatch=")
+                .append(c.sizeMismatch)
+                .append(" badDeleteReturn=")
+                .append(c.badDeleteReturn)
+                .append(" floorLeft=")
+                .append(c.floorLeft);
+        sb.append(" tierFailures=")
+                .append(c.tierFailures)
+                .append(" coverageFail=")
+                .append(c.coverageFail)
+                .append(" timeouts=")
+                .append(c.timeouts);
         sb.append(" readerErrors=").append(c.readerErrors).append(" rateFail=").append(rateFail);
-        sb.append(" exMissReused=").append(c.exMiss[1]).append("/").append(c.exQ[1]).append(" exMissUntouched=").append(c.exMiss[0]).append("/").append(c.exQ[0]);
-        sb.append(" self1MissReused=").append(c.selfMiss1[1]).append("/").append(c.selfQ[1]).append(" self1MissUntouched=").append(c.selfMiss1[0]).append("/").append(c.selfQ[0]);
-        sb.append(" selfKMissReused=").append(c.selfMissK[1]).append("/").append(c.selfQ[1]).append(" selfKMissUntouched=").append(c.selfMissK[0]).append("/").append(c.selfQ[0]);
+        sb.append(" exMissReused=")
+                .append(c.exMiss[1])
+                .append("/")
+                .append(c.exQ[1])
+                .append(" exMissUntouched=")
+                .append(c.exMiss[0])
+                .append("/")
+                .append(c.exQ[0]);
+        sb.append(" self1MissReused=")
+                .append(c.selfMiss1[1])
+                .append("/")
+                .append(c.selfQ[1])
+                .append(" self1MissUntouched=")
+                .append(c.selfMiss1[0])
+                .append("/")
+                .append(c.selfQ[0]);
+        sb.append(" selfKMissReused=")
+                .append(c.selfMissK[1])
+                .append("/")
+                .append(c.selfQ[1])
+                .append(" selfKMissUntouched=")
+                .append(c.selfMissK[0])
+                .append("/")
+                .append(c.selfQ[0]);
         sb.append(" concSelfMiss=").append(c.cSelfMiss1).append("/").append(c.cSelfQ);
         sb.append(" windowGroups=").append(c.windowGroupsConfirmed).append("/").append(c.windowGroups);
-        sb.append(" opsTotal=").append(c.opsTotal).append(" opsInSeal=").append(c.opsInSeal).append(" opsInMerge=").append(c.opsInMerge);
-        sb.append(" floorNonEmpty=").append(c.floorNonEmpty).append(" searches=").append(c.searches).append(" hitsChecked=").append(c.hitsChecked).append(" idsChecked=").append(c.idsChecked);
+        sb.append(" opsTotal=")
+                .append(c.opsTotal)
+                .append(" opsInSeal=")
+                .append(c.opsInSeal)
+                .append(" opsInMerge=")
+                .append(c.opsInMerge);
+        sb.append(" floorNonEmpty=")
+                .append(c.floorNonEmpty)
+                .append(" searches=")
+                .append(c.searches)
+                .append(" hitsChecked=")
+                .append(c.hitsChecked)
+                .append(" idsChecked=")
+                .append(c.idsChecked);
         sb.append(String.format(" secs=%.1f", (System.nanoTime() - t0) / 1e9));
-        for (Map.Entry<String, Long> e : per.entrySet()) sb.append(" case_").append(e.getKey()).append("=").append(e.getValue());
+        for (Map.Entry<String, Long> e : per.entrySet())
+            sb.append(" case_").append(e.getKey()).append("=").append(e.getValue());
         System.out.println(sb);
 
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();

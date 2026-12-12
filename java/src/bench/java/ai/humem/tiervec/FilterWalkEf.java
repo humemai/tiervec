@@ -21,7 +21,8 @@ final class FilterWalkEf {
     private float[] q;
 
     FilterWalkEf(SealedGraph g) {
-        if (g.codes != null && g.params.sq8()) throw new IllegalArgumentException("the walk of before reads fp32 graphs only");
+        if (g.codes != null && g.params.sq8())
+            throw new IllegalArgumentException("the walk of before reads fp32 graphs only");
         this.g = g;
         this.scratch = g.vectors.newScratch();
         this.seen = new int[g.n];
@@ -38,7 +39,7 @@ final class FilterWalkEf {
         int cur = g.entryRow;
         float curD = distance(cur);
         for (int l = g.maxLevel; l >= 1; l--) {
-            for (boolean moved = true; moved;) {
+            for (boolean moved = true; moved; ) {
                 moved = false;
                 int b = g.upIdx[cur];
                 if (b < 0) break;

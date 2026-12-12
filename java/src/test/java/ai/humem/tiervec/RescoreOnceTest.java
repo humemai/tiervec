@@ -23,7 +23,11 @@ class RescoreOnceTest {
     }
 
     private static TieredIndex build(float[][] v, boolean sq8) {
-        TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(SEGMENT, 100).withMaxSegments(100).withMergeTriggerRatio(0.0).withSplitBeam(false)
+        TieredIndex.Config cfg = TieredIndex.Config.defaults()
+                .withTail(SEGMENT, 100)
+                .withMaxSegments(100)
+                .withMergeTriggerRatio(0.0)
+                .withSplitBeam(false)
                 .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg);
         for (int i = 0; i < N; i++) {
@@ -92,7 +96,8 @@ class RescoreOnceTest {
     @Test
     void segmentsOnCodesWalkWithTheWholeBeamWhateverSplitBeamSays() {
         float[][] v = vectors();
-        // ef 30 over 3 segments of a third of the rows each: a split beam would give each segment 10, the whole beam is 30. One index, the knob
+        // ef 30 over 3 segments of a third of the rows each: a split beam would give each segment 10, the whole beam is
+        // 30. One index, the knob
         // changed between the two passes, so that the graphs are the same
         try (TieredIndex t = build(v)) {
             assertEquals(3, t.metrics().get("tiervec.segmentsSq8"));
@@ -104,7 +109,8 @@ class RescoreOnceTest {
             for (int i = 0; i < qs.length; i++) whole[i] = Arrays.toString(t.search(qs[i], K, null, 30));
             t.reconfigure(java.util.Map.of("splitBeam", "true"));
             assertTrue(t.config().splitBeam());
-            for (int i = 0; i < qs.length; i++) assertEquals(whole[i], Arrays.toString(t.search(qs[i], K, null, 30)), "query " + i);
+            for (int i = 0; i < qs.length; i++)
+                assertEquals(whole[i], Arrays.toString(t.search(qs[i], K, null, 30)), "query " + i);
         }
     }
 
@@ -112,14 +118,20 @@ class RescoreOnceTest {
     void aSegmentOnCodesWalksAndRescoresWithCompactEfSearchAndAnExplicitEfWinsEverywhere() {
         float[][] v = vectors();
         try (TieredIndex t = build(v)) {
-            assertEquals(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, t.config().compactEfSearch());
-            assertTrue(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH < EF, "the default of the compact beam is below the default of the heap beam in this test");
+            assertEquals(
+                    TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, t.config().compactEfSearch());
+            assertTrue(
+                    TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH < EF,
+                    "the default of the compact beam is below the default of the heap beam in this test");
             Random r = new Random(17);
             float[] q = new float[DIM];
             for (int j = 0; j < DIM; j++) q[j] = (float) r.nextGaussian();
             long before = reads(t);
             t.search(q, K, null);
-            assertEquals(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, reads(t) - before, "fp32 rows of a search that names no ef: the compact beam, not efSearch");
+            assertEquals(
+                    TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH,
+                    reads(t) - before,
+                    "fp32 rows of a search that names no ef: the compact beam, not efSearch");
             t.reconfigure(java.util.Map.of("compactEfSearch", "25"));
             before = reads(t);
             t.search(q, K, null);
@@ -141,7 +153,8 @@ class RescoreOnceTest {
             String[] same = new String[qs.length];
             for (int i = 0; i < qs.length; i++) same[i] = Arrays.toString(t.search(qs[i], K, null));
             t.reconfigure(java.util.Map.of("compactEfSearch", "1"));
-            for (int i = 0; i < qs.length; i++) assertEquals(same[i], Arrays.toString(t.search(qs[i], K, null)), "query " + i);
+            for (int i = 0; i < qs.length; i++)
+                assertEquals(same[i], Arrays.toString(t.search(qs[i], K, null)), "query " + i);
         }
     }
 
@@ -150,7 +163,8 @@ class RescoreOnceTest {
         float[][] v = vectors();
         try (TieredIndex t = build(v)) {
             LongPredicate half = id -> id % 2 == 0; // 1,000 rows of each segment pass: the planner walks
-            LongPredicate rare = id -> id % 100 == 0; // 20 rows of each segment pass, a share below 0.02: the planner scans
+            LongPredicate rare =
+                    id -> id % 100 == 0; // 20 rows of each segment pass, a share below 0.02: the planner scans
             long before = reads(t);
             int queries = 30;
             double recall = recall(t, v, rare, queries);

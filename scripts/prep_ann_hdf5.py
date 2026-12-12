@@ -18,6 +18,7 @@ The script takes the first ``--queries`` test vectors and the first ``--truth-k`
 ``--check`` queries against its own exact scan of ``train`` (a returned row must be no farther than the k-th nearest), and refuses the file
 when they differ. ``meta.properties`` is written last, and a directory without it is refused by the harness.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -66,22 +67,24 @@ def main() -> None:
         if test.shape[1] != dim:
             raise SystemExit(f"the queries have dimension {test.shape[1]}, the index {dim}")
         if not 1 <= args.queries <= test.shape[0] or neighbors.shape[0] != test.shape[0] or not 1 <= args.truth_k <= neighbors.shape[1]:
-            raise SystemExit(f"--queries {args.queries} or --truth-k {args.truth_k} do not fit {test.shape[0]} queries with {neighbors.shape[1]} neighbors")
+            raise SystemExit(
+                f"--queries {args.queries} or --truth-k {args.truth_k} do not fit {test.shape[0]} queries with {neighbors.shape[1]} neighbors"
+            )
         tmp = out / (VECTORS + ".tmp")
         with open(tmp, "wb") as fv:
             for start in range(0, count, CHUNK):
-                block = np.asarray(train[start:start + CHUNK], dtype="<f4")
+                block = np.asarray(train[start : start + CHUNK], dtype="<f4")
                 if not np.isfinite(block).all():
                     raise SystemExit(f"rows from {start} hold a value that is not a finite number")
                 block.tofile(fv)
-        q = np.asarray(test[:args.queries], dtype="<f4")
-        truth = np.asarray(neighbors[:args.queries, :args.truth_k], dtype="<i4")
+        q = np.asarray(test[: args.queries], dtype="<f4")
+        truth = np.asarray(neighbors[: args.queries, : args.truth_k], dtype="<i4")
     if truth.min() < 0 or truth.max() >= count:
         raise SystemExit("a neighbor is not a row of train")
 
     mm = np.memmap(tmp, dtype="<f4", mode="r", shape=(count, dim))
     for i in range(min(args.check, args.queries)):
-        d = np.concatenate([distances(mm[s:s + CHUNK], q[i]) for s in range(0, count, CHUNK)])
+        d = np.concatenate([distances(mm[s : s + CHUNK], q[i]) for s in range(0, count, CHUNK)])
         kth = np.partition(d, args.truth_k - 1)[args.truth_k - 1]
         if len(set(truth[i].tolist())) != args.truth_k or (d[truth[i]] > kth * (1 + 1e-6)).any():
             raise SystemExit(f"the neighbors of query {i} are not the {args.truth_k} nearest rows")

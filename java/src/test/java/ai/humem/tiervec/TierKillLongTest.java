@@ -58,13 +58,15 @@ class TierKillLongTest {
         Random r = new Random(seed);
         long live = 0; // the generation that the last open found, 0 for none
         for (int kill = 0; kill < KILLS; kill++) {
-            List<String> out = kill % 2 == 0 ? runAndKill(0, r.nextInt(MAX_DELAY_MS) * 1_000_000L) : runAndKill(1 + r.nextInt(5), r.nextInt(MAX_AIMED_DELAY_NANOS));
+            List<String> out = kill % 2 == 0
+                    ? runAndKill(0, r.nextInt(MAX_DELAY_MS) * 1_000_000L)
+                    : runAndKill(1 + r.nextInt(5), r.nextInt(MAX_AIMED_DELAY_NANOS));
             live = openAndCompare(out, live, "seed " + seed + ", kill " + kill);
         }
         assertTrue(live >= KILLS / 6, "the children made progress: generation " + live);
         assertTrue(duringCheckpoint > 0, "no kill fell inside a checkpoint");
-        System.out.println("KILL seed=" + seed + " kills=" + KILLS + " duringCheckpoint=" + duringCheckpoint + " lastGeneration=" + live
-                + " longestLockWaitMs=" + longestLockWaitNanos / 1_000_000L);
+        System.out.println("KILL seed=" + seed + " kills=" + KILLS + " duringCheckpoint=" + duringCheckpoint
+                + " lastGeneration=" + live + " longestLockWaitMs=" + longestLockWaitNanos / 1_000_000L);
     }
 
     /**
@@ -76,12 +78,15 @@ class TierKillLongTest {
     void aKillAfterACutOffFirstPublishLeavesTheGenerationTheChildReported() throws Exception {
         try (TieredIndex t = new TieredIndex(TierHaltTest.DIM, Metric.L2, TierReopenTest.cfg())) {
             t.add(1L, SegmentTestSupport.vectors(1, TierHaltTest.DIM, 1)[0]);
-            assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
-                if (step == FaultHook.Step.MANIFEST_TMP_SYNCED) throw new IOException("cut off");
-            }));
+            assertThrows(
+                    IOException.class,
+                    () -> t.checkpoint(dir, step -> {
+                        if (step == FaultHook.Step.MANIFEST_TMP_SYNCED) throw new IOException("cut off");
+                    }));
         }
         assertThrows(NoSuchFileException.class, () -> TieredIndex.open(dir, TierReopenTest.cfg()));
-        // killed at the third announcement, so two generations have been published and compared against the child's numbering
+        // killed at the third announcement, so two generations have been published and compared against the child's
+        // numbering
         long live = openAndCompare(runAndKill(3, 0), 0, "after a cut-off first publish");
         assertTrue(live >= 3, "the leftovers raised the numbers: generation " + live);
     }
@@ -102,7 +107,8 @@ class TierKillLongTest {
         try (TieredIndex u = openAfterKill()) {
             Manifest m = Manifest.readLatest(dir);
             // a line may be lost to the kill after the work it reports was done, never the other way round
-            assertTrue(m.generation() == published || (publishing > published && m.generation() == publishing),
+            assertTrue(
+                    m.generation() == published || (publishing > published && m.generation() == publishing),
                     what + ": open found generation " + m.generation());
             List<String> want = new ArrayList<>(Files.readAllLines(expect.resolve("gen-" + m.generation() + ".txt")));
             assertEquals(Integer.parseInt(want.remove(0)), u.size(), what);
@@ -153,12 +159,16 @@ class TierKillLongTest {
         cmd.add(TierKillChild.class.getName());
         cmd.add(dir.toString());
         cmd.add(expect.toString());
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        Process p = new ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .redirectOutput(log.toFile())
+                .start();
         try {
             long deadline = System.nanoTime() + 60_000_000_000L;
             while (!reached(Files.readString(log), checkpoints)) {
                 if (!p.isAlive()) fail("the child ended before it was ready: " + Files.readString(log));
-                if (System.nanoTime() > deadline) fail("the child did not get far enough within 60 s: " + Files.readString(log));
+                if (System.nanoTime() > deadline)
+                    fail("the child did not get far enough within 60 s: " + Files.readString(log));
                 Thread.sleep(1);
             }
             TimeUnit.NANOSECONDS.sleep(delayNanos);
@@ -189,7 +199,9 @@ class TierKillLongTest {
 
     private static Set<String> names(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE)).collect(Collectors.toCollection(TreeSet::new));
+            return s.map(p -> p.getFileName().toString())
+                    .filter(n -> !n.equals(DirectoryLock.FILE))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 }

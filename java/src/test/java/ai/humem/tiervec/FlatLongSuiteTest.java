@@ -18,6 +18,7 @@ class FlatLongSuiteTest {
     void concurrency(String seconds, String quant, int minChecks) throws Exception {
         int p0 = T.pass, f0 = T.fail;
         FlatConcurrencyTest.main(new String[] {seconds, quant});
-        Checks.clean("FlatConcurrencyTest " + seconds + " s " + quant, T.pass - p0 + T.fail - f0, T.fail - f0, minChecks);
+        Checks.clean(
+                "FlatConcurrencyTest " + seconds + " s " + quant, T.pass - p0 + T.fail - f0, T.fail - f0, minChecks);
     }
 }

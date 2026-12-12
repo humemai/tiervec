@@ -32,14 +32,18 @@ import java.util.stream.IntStream;
 public final class OneBitScreen {
     private static final int K = 10, CLUSTERS = 16, ITERATIONS = 10;
     private static final double EPSILON = 1.9, SLACK = 0.01;
-    private static final int[] GRID = {10, 20, 30, 40, 60, 80, 100, 140, 200, 280, 400, 560, 800, 1120, 1600, 2240, 3200};
+    private static final int[] GRID = {10, 20, 30, 40, 60, 80, 100, 140, 200, 280, 400, 560, 800, 1120, 1600, 2240, 3200
+    };
     private static final int[] CHECKED = {10, 100, 800};
     private static final double[] TARGETS = {0.95, 0.99};
     /** the query subsets: all, those outside the half A of the clusters, those outside the largest cluster */
     private static final String[] SUBSETS = {"all", "outsideA", "outsideOne"};
 
     private final List<String> lines = new ArrayList<>();
-    private final List<String> curve = new ArrayList<>(), memory = new ArrayList<>(), matched = new ArrayList<>(), summary = new ArrayList<>();
+    private final List<String> curve = new ArrayList<>(),
+            memory = new ArrayList<>(),
+            matched = new ArrayList<>(),
+            summary = new ArrayList<>();
     private int failures;
 
     private float[][] data, asked;
@@ -91,10 +95,20 @@ public final class OneBitScreen {
         }
     }
 
-    private enum Rerank { NONE, ALL, BOUND, CODES }
+    private enum Rerank {
+        NONE,
+        ALL,
+        BOUND,
+        CODES
+    }
 
     /** a variant: how the distance of a query is made, how the results of the walk are reranked, and its bytes */
-    private record Variant(String name, java.util.function.IntFunction<Code> codes, Rerank rerank, long codeBytesPerRow, long sharedBytes) {}
+    private record Variant(
+            String name,
+            java.util.function.IntFunction<Code> codes,
+            Rerank rerank,
+            long codeBytesPerRow,
+            long sharedBytes) {}
 
     /** sign bits of the rows against a threshold, and the Hamming distance to the sign bits of the query */
     private final class Threshold {
@@ -307,7 +321,8 @@ public final class OneBitScreen {
             s.codes = before;
             for (int i = 0; i < want; i++) ids[i] = sq8.ids[s.outN[i]];
         } else if (how == Rerank.CODES) {
-            // no fp32 row is read for the answer: the hits are ranked and scored by the code distance. The exact score of each returned hit is
+            // no fp32 row is read for the answer: the hits are ranked and scored by the code distance. The exact score
+            // of each returned hit is
             // computed only to measure the error of the returned score, and is not counted as a read
             for (int i = 0; i < want; i++) {
                 ids[i] = sq8.ids[s.outN[i]];
@@ -329,7 +344,8 @@ public final class OneBitScreen {
             }
             for (int i = 0; i < want; i++) ids[i] = sq8.ids[s.outN[i]];
         } else {
-            // in the order of the estimates: a row is read only while its lower bound is below the K-th exact distance found so far
+            // in the order of the estimates: a row is read only while its lower bound is below the K-th exact distance
+            // found so far
             float[] best = new float[K];
             int[] who = new int[K];
             int held = 0;
@@ -384,7 +400,8 @@ public final class OneBitScreen {
             name = "generated";
         } else {
             RealData real = RealData.open(Path.of(path));
-            if (real.metric() != Metric.COSINE) throw new IllegalArgumentException("this screen reads unit vectors for the cosine");
+            if (real.metric() != Metric.COSINE)
+                throw new IllegalArgumentException("this screen reads unit vectors for the cosine");
             line("DATASET " + real.describe());
             all = real.readVectors(rows);
             asked = real.readQueries(queries);
@@ -396,7 +413,8 @@ public final class OneBitScreen {
             }
             name = "real";
         }
-        if (dim % 8 != 0 || dim < 16) throw new IllegalArgumentException("the dimension is a multiple of 8, 16 or more");
+        if (dim % 8 != 0 || dim < 16)
+            throw new IllegalArgumentException("the dimension is a multiple of 8, 16 or more");
         // the seed orders the rows, and so the build
         for (int i = rows - 1; i > 0; i--) {
             int j = random.nextInt(i + 1);
@@ -432,9 +450,11 @@ public final class OneBitScreen {
         }
         line("ONEBIT format=1");
         String commit = Bench.sh("git", "rev-parse", "HEAD");
-        line("RUN started=" + Instant.now() + " commit=" + (commit == null ? "unknown" : commit) + " jdk=" + System.getProperty("java.runtime.version")
-                + " arch=" + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes());
-        line("OPTIONS " + o + " k=" + K + " clusters=" + CLUSTERS + " oneCalibration=" + FlatIndex.CALIB + " epsilon=" + EPSILON);
+        line("RUN started=" + Instant.now() + " commit=" + (commit == null ? "unknown" : commit) + " jdk="
+                + System.getProperty("java.runtime.version") + " arch=" + System.getProperty("os.arch") + " kernels="
+                + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes());
+        line("OPTIONS " + o + " k=" + K + " clusters=" + CLUSTERS + " oneCalibration=" + FlatIndex.CALIB + " epsilon="
+                + EPSILON);
         load(o.get("data"), Integer.parseInt(o.get("dim")));
 
         GraphIndex.Params params = GraphIndex.Params.defaults().withSq8(true);
@@ -443,12 +463,31 @@ public final class OneBitScreen {
         sq8 = building.seal();
         building = null;
         if (sq8.rowCount() != rows) throw new IllegalStateException("the graph holds " + sq8.rowCount() + " rows");
-        fp32 = new SealedGraph(dim, Metric.COSINE, params.withSq8(false), rows, sq8.vectors, null, null, null, null, sq8.ids, sq8.level, sq8.off0,
-                sq8.edges0, sq8.upIdx, sq8.upOff, sq8.upEdges, sq8.entryRow, sq8.maxLevel, sq8.sortedRows);
+        fp32 = new SealedGraph(
+                dim,
+                Metric.COSINE,
+                params.withSq8(false),
+                rows,
+                sq8.vectors,
+                null,
+                null,
+                null,
+                null,
+                sq8.ids,
+                sq8.level,
+                sq8.off0,
+                sq8.edges0,
+                sq8.upIdx,
+                sq8.upOff,
+                sq8.upEdges,
+                sq8.entryRow,
+                sq8.maxLevel,
+                sq8.sortedRows);
         // the bytes of the segment without its vectors (they are mapped in every variant) and without codes
         long common = fp32.bytesHeld() - fp32.vectors.heapBytes();
-        line("GRAPH rows=" + rows + " dim=" + dim + " M=" + params.M() + " efConstruction=" + params.efConstruction() + " alpha=" + params.alpha()
-                + " layer0Edges=" + sq8.edges0.length + " bytesWithoutVectorsAndCodes=" + common);
+        line("GRAPH rows=" + rows + " dim=" + dim + " M=" + params.M() + " efConstruction=" + params.efConstruction()
+                + " alpha=" + params.alpha() + " layer0Edges=" + sq8.edges0.length + " bytesWithoutVectorsAndCodes="
+                + common);
 
         // exact answers
         truth = new long[queries][K];
@@ -518,8 +557,13 @@ public final class OneBitScreen {
         int[] everyRow = IntStream.range(0, rows).toArray();
         int[] partA = IntStream.range(0, rows).filter(r -> inA[cluster[r]]).toArray();
         // the first rows of the largest cluster in the order of their ids, which is the order of the build
-        int[] one = IntStream.range(0, rows).mapToLong(r -> sq8.ids[r] << 32 | r).sorted().mapToInt(x -> (int) x).filter(r -> cluster[r] == bigCluster)
-                .limit(FlatIndex.CALIB).toArray();
+        int[] one = IntStream.range(0, rows)
+                .mapToLong(r -> sq8.ids[r] << 32 | r)
+                .sorted()
+                .mapToInt(x -> (int) x)
+                .filter(r -> cluster[r] == bigCluster)
+                .limit(FlatIndex.CALIB)
+                .toArray();
         inSubset = new boolean[SUBSETS.length][queries];
         int[] members = new int[SUBSETS.length];
         for (int q = 0; q < queries; q++) {
@@ -529,8 +573,9 @@ public final class OneBitScreen {
             inSubset[2][q] = c != bigCluster;
             for (int s = 0; s < SUBSETS.length; s++) if (inSubset[s][q]) members[s]++;
         }
-        line("CLUSTERS sizes=" + Arrays.toString(size) + " partA=" + Arrays.toString(inA) + " rowsA=" + partA.length + " largest=" + big
-                + " rowsOfOne=" + one.length + " queries=" + members[0] + " queriesOutsideA=" + members[1] + " queriesOutsideOne=" + members[2]);
+        line("CLUSTERS sizes=" + Arrays.toString(size) + " partA=" + Arrays.toString(inA) + " rowsA=" + partA.length
+                + " largest=" + big + " rowsOfOne=" + one.length + " queries=" + members[0] + " queriesOutsideA="
+                + members[1] + " queriesOutsideOne=" + members[2]);
         for (int s = 0; s < SUBSETS.length; s++) if (members[s] == 0) fail("no query in the subset " + SUBSETS[s]);
 
         // the codes
@@ -547,31 +592,50 @@ public final class OneBitScreen {
             for (int i = 0; i < dim; i++) turnedQueries[q][i] = Kern.dot(turn[i], 0, unitQueries[q], 0, dim);
         });
         Threshold ham = new Threshold(everyRow), hamA = new Threshold(partA), hamOne = new Threshold(one);
-        Estimate est = new Estimate(everyRow, turn, turnedRows), estA = new Estimate(partA, turn, turnedRows),
-                estOne = new Estimate(one, turn, turnedRows), plain = new Estimate(everyRow, null, null);
+        Estimate est = new Estimate(everyRow, turn, turnedRows),
+                estA = new Estimate(partA, turn, turnedRows),
+                estOne = new Estimate(one, turn, turnedRows),
+                plain = new Estimate(everyRow, null, null);
         long thresholdBytes = 8L * ham.words, estimateBytes = dim / 8 + 8L, mean = 4L * dim, matrix = 4L * dim * dim;
 
         List<Variant> variants = new ArrayList<>();
         variants.add(new Variant("fp32", q -> r -> exact(unitQueries[q], r), Rerank.NONE, 0, 0));
-        variants.add(new Variant("sq8", q -> {
-            float[] u = unitQueries[q];
-            float sum = Kern.sum(u, dim);
-            return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
-        }, Rerank.ALL, dim + 12L, 0));
+        variants.add(new Variant(
+                "sq8",
+                q -> {
+                    float[] u = unitQueries[q];
+                    float sum = Kern.sum(u, dim);
+                    return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
+                },
+                Rerank.ALL,
+                dim + 12L,
+                0));
         // S33 (#518): the same codes and walk as sq8, no rerank: the hits are ranked and scored by the code distance
-        variants.add(new Variant("sq8-only", q -> {
-            float[] u = unitQueries[q];
-            float sum = Kern.sum(u, dim);
-            return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
-        }, Rerank.CODES, dim + 12L, 0));
+        variants.add(new Variant(
+                "sq8-only",
+                q -> {
+                    float[] u = unitQueries[q];
+                    float sum = Kern.sum(u, dim);
+                    return r -> 1f - (sq8.qbase[r] * sum + sq8.qdelta[r] * Kern.dotQ8(u, sq8.codes, r * dim, dim));
+                },
+                Rerank.CODES,
+                dim + 12L,
+                0));
         variants.add(new Variant("ham", q -> ham.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
         variants.add(new Variant("ham-a", q -> hamA.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
         variants.add(new Variant("ham-one", q -> hamOne.query(unitQueries[q]), Rerank.ALL, thresholdBytes, mean));
-        for (Rerank how : new Rerank[]{Rerank.ALL, Rerank.BOUND}) {
+        for (Rerank how : new Rerank[] {Rerank.ALL, Rerank.BOUND}) {
             String base = how == Rerank.ALL ? "rabitq" : "rabitq-bound";
-            variants.add(new Variant(base, q -> est.query(unitQueries[q], turnedQueries[q]), how, estimateBytes, mean + matrix));
-            variants.add(new Variant(base + "-a", q -> estA.query(unitQueries[q], turnedQueries[q]), how, estimateBytes, mean + matrix));
-            variants.add(new Variant(base + "-one", q -> estOne.query(unitQueries[q], turnedQueries[q]), how, estimateBytes, mean + matrix));
+            variants.add(new Variant(
+                    base, q -> est.query(unitQueries[q], turnedQueries[q]), how, estimateBytes, mean + matrix));
+            variants.add(new Variant(
+                    base + "-a", q -> estA.query(unitQueries[q], turnedQueries[q]), how, estimateBytes, mean + matrix));
+            variants.add(new Variant(
+                    base + "-one",
+                    q -> estOne.query(unitQueries[q], turnedQueries[q]),
+                    how,
+                    estimateBytes,
+                    mean + matrix));
         }
         variants.add(new Variant("norot", q -> plain.query(unitQueries[q], null), Rerank.ALL, estimateBytes, mean));
 
@@ -589,7 +653,8 @@ public final class OneBitScreen {
                     for (int i = 0; same && i < a.length; i++) same = a[i] == b[i].id();
                     if (!same) {
                         differ++;
-                        fail("the copy of the walk and the library differ: " + mine.name() + " ef=" + ef + " query=" + q);
+                        fail("the copy of the walk and the library differ: " + mine.name() + " ef=" + ef + " query="
+                                + q);
                     }
                 }
             }
@@ -605,8 +670,8 @@ public final class OneBitScreen {
         for (int v = 0; v < variants.size(); v++) {
             Variant variant = variants.get(v);
             bytesPerRow[v] = (double) common / rows + variant.codeBytesPerRow() + (double) variant.sharedBytes() / rows;
-            memory.add(variant.name() + "\t" + f((double) common / rows, 2) + "\t" + variant.codeBytesPerRow() + "\t" + variant.sharedBytes()
-                    + "\t" + f(bytesPerRow[v], 2));
+            memory.add(variant.name() + "\t" + f((double) common / rows, 2) + "\t" + variant.codeBytesPerRow() + "\t"
+                    + variant.sharedBytes() + "\t" + f(bytesPerRow[v], 2));
             for (int g = 0; g < GRID.length; g++) {
                 int ef = GRID[g];
                 long[][] per = new long[queries][3];
@@ -635,12 +700,14 @@ public final class OneBitScreen {
                         worst = Math.max(worst, error[q]);
                     }
                     double n = Math.max(1, members[sub]);
-                    at[v][sub][g] = new double[]{found / (n * K), codes / n, reads / n, worst};
-                    curve.add(variant.name() + "\t" + ef + "\t" + SUBSETS[sub] + "\t" + members[sub] + "\t" + f(at[v][sub][g][0], 5) + "\t"
-                            + f(at[v][sub][g][1], 2) + "\t" + f(at[v][sub][g][2], 2) + "\t" + f(at[v][sub][g][3], 6));
+                    at[v][sub][g] = new double[] {found / (n * K), codes / n, reads / n, worst};
+                    curve.add(variant.name() + "\t" + ef + "\t" + SUBSETS[sub] + "\t" + members[sub] + "\t"
+                            + f(at[v][sub][g][0], 5) + "\t" + f(at[v][sub][g][1], 2) + "\t" + f(at[v][sub][g][2], 2)
+                            + "\t" + f(at[v][sub][g][3], 6));
                 }
             }
-            line("VARIANT " + variant.name() + " bytesPerRow=" + f(bytesPerRow[v], 2) + " recallAt100=" + f(at[v][0][6][0], 5));
+            line("VARIANT " + variant.name() + " bytesPerRow=" + f(bytesPerRow[v], 2) + " recallAt100="
+                    + f(at[v][0][6][0], 5));
         }
 
         matched.add("variant\tsubset\ttarget\tfirstEf\trecallThere\tcodeDistances\tfp32Reads");
@@ -648,8 +715,11 @@ public final class OneBitScreen {
             for (int sub = 0; sub < SUBSETS.length; sub++) {
                 for (double target : TARGETS) {
                     double[] m = matchedAt(at[v][sub], target);
-                    matched.add(variants.get(v).name() + "\t" + SUBSETS[sub] + "\t" + target + "\t" + (m == null ? "-" : GRID[(int) m[0]]) + "\t"
-                            + (m == null ? "-\t-\t-" : f(at[v][sub][(int) m[0]][0], 5) + "\t" + f(m[1], 2) + "\t" + f(m[2], 2)));
+                    matched.add(variants.get(v).name() + "\t" + SUBSETS[sub] + "\t" + target + "\t"
+                            + (m == null ? "-" : GRID[(int) m[0]]) + "\t"
+                            + (m == null
+                                    ? "-\t-\t-"
+                                    : f(at[v][sub][(int) m[0]][0], 5) + "\t" + f(m[1], 2) + "\t" + f(m[2], 2)));
                 }
             }
         }
@@ -664,9 +734,13 @@ public final class OneBitScreen {
     private static double[] matchedAt(double[][] byEf, double target) {
         for (int g = 0; g < byEf.length; g++) {
             if (byEf[g][0] < target) continue;
-            if (g == 0) return new double[]{0, byEf[0][1], byEf[0][2]};
+            if (g == 0) return new double[] {0, byEf[0][1], byEf[0][2]};
             double w = (target - byEf[g - 1][0]) / (byEf[g][0] - byEf[g - 1][0]);
-            return new double[]{g, byEf[g - 1][1] + w * (byEf[g][1] - byEf[g - 1][1]), byEf[g - 1][2] + w * (byEf[g][2] - byEf[g - 1][2])};
+            return new double[] {
+                g,
+                byEf[g - 1][1] + w * (byEf[g][1] - byEf[g - 1][1]),
+                byEf[g - 1][2] + w * (byEf[g][2] - byEf[g - 1][2])
+            };
         }
         return null;
     }
@@ -686,17 +760,31 @@ public final class OneBitScreen {
         int only = index(variants, "sq8-only");
         for (double target : TARGETS) {
             double[] mine = matchedAt(at[only][0], target), theirs = matchedAt(at[control][0], target);
-            bar("sq8-only", "1 reach", f(target, 2), mine == null ? "not reached" : "ef " + GRID[(int) mine[0]], "an ef of the grid", mine != null);
+            bar(
+                    "sq8-only",
+                    "1 reach",
+                    f(target, 2),
+                    mine == null ? "not reached" : "ef " + GRID[(int) mine[0]],
+                    "an ef of the grid",
+                    mine != null);
             ratio("sq8-only", "2 code distances over sq8", target, mine, theirs, 1, 1.5);
         }
-        for (String name : new String[]{"rabitq", "rabitq-bound"}) {
+        for (String name : new String[] {"rabitq", "rabitq-bound"}) {
             int v = index(variants, name);
             double[] top = matchedAt(at[v][0], 0.99);
-            bar(name, "1 reach", "0.99", top == null ? "not reached" : "ef " + GRID[(int) top[0]], "an ef of the grid", top != null);
+            bar(
+                    name,
+                    "1 reach",
+                    "0.99",
+                    top == null ? "not reached" : "ef " + GRID[(int) top[0]],
+                    "an ef of the grid",
+                    top != null);
             double share = bytesPerRow[v] / bytesPerRow[control];
             bar(name, "2 bytes over sq8", "-", f(share, 4), "at most 0.5", share <= 0.5);
             for (double target : TARGETS) {
-                double[] mine = matchedAt(at[v][0], target), theirs = matchedAt(at[control][0], target), none = matchedAt(at[full][0], target);
+                double[] mine = matchedAt(at[v][0], target),
+                        theirs = matchedAt(at[control][0], target),
+                        none = matchedAt(at[full][0], target);
                 ratio(name, "3 fp32 reads over sq8", target, mine, theirs, 2, 3.0);
                 ratio(name, "4 fp32 reads over fp32", target, mine, none, 2, 0.25);
                 ratio(name, "5 code distances over sq8", target, mine, theirs, 1, 3.0);
@@ -707,29 +795,45 @@ public final class OneBitScreen {
                 for (double target : TARGETS) {
                     double[] mine = matchedAt(at[v][sub], target);
                     if (mine == null) {
-                        bar(name, "6 recall of " + name + suffix[d] + " on " + SUBSETS[sub], f(target, 2), "not reached", "reach", false);
+                        bar(
+                                name,
+                                "6 recall of " + name + suffix[d] + " on " + SUBSETS[sub],
+                                f(target, 2),
+                                "not reached",
+                                "reach",
+                                false);
                         continue;
                     }
                     int g = (int) mine[0];
                     double gap = at[moved][sub][g][0] - at[v][sub][g][0];
-                    bar(name, "6 recall of " + name + suffix[d] + " minus " + name + " on " + SUBSETS[sub] + " at ef " + GRID[g], f(target, 2),
-                            f(gap, 5), "at least -" + SLACK, gap >= -SLACK - 1e-12);
+                    bar(
+                            name,
+                            "6 recall of " + name + suffix[d] + " minus " + name + " on " + SUBSETS[sub] + " at ef "
+                                    + GRID[g],
+                            f(target, 2),
+                            f(gap, 5),
+                            "at least -" + SLACK,
+                            gap >= -SLACK - 1e-12);
                 }
             }
         }
     }
 
-    private void ratio(String name, String what, double target, double[] mine, double[] other, int column, double bound) {
+    private void ratio(
+            String name, String what, double target, double[] mine, double[] other, int column, double bound) {
         // a control that does not reach the target cannot be beaten on cost: the bar holds if the arm reaches it
         boolean holds = mine != null && (other == null || mine[column] <= bound * other[column]);
-        String value = mine == null ? "not reached" : other == null ? "control does not reach it" : f(mine[column] / other[column], 4);
+        String value = mine == null
+                ? "not reached"
+                : other == null ? "control does not reach it" : f(mine[column] / other[column], 4);
         bar(name, what, f(target, 2), value, "at most " + bound, holds);
     }
 
     private void bar(String name, String what, String target, String value, String bound, boolean holds) {
-        summary.add("| `" + name + "` | " + what + " | " + target + " | " + value + " | " + bound + " | " + (holds ? "yes" : "no") + " |");
-        line("BAR arm=" + name + " bar=" + what.charAt(0) + " target=" + target + " value=" + value.replace(' ', '_') + " holds=" + holds + " what="
-                + what.replace(' ', '_'));
+        summary.add("| `" + name + "` | " + what + " | " + target + " | " + value + " | " + bound + " | "
+                + (holds ? "yes" : "no") + " |");
+        line("BAR arm=" + name + " bar=" + what.charAt(0) + " target=" + target + " value=" + value.replace(' ', '_')
+                + " holds=" + holds + " what=" + what.replace(' ', '_'));
     }
 
     public static void main(String[] args) throws IOException {

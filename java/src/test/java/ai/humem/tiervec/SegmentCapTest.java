@@ -16,7 +16,6 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,8 +47,19 @@ class SegmentCapTest {
     }
 
     private static TieredIndex.Config config(int tail, int small, int maxSegments, double deadFraction, int cap) {
-        return new TieredIndex.Config(tail, 0L, small, maxSegments, 4, deadFraction, 0, 4, Quant.NONE,
-                new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0), 2).withMaxSegmentRows(cap);
+        return new TieredIndex.Config(
+                        tail,
+                        0L,
+                        small,
+                        maxSegments,
+                        4,
+                        deadFraction,
+                        0,
+                        4,
+                        Quant.NONE,
+                        new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0),
+                        2)
+                .withMaxSegmentRows(cap);
     }
 
     private TieredIndex track(TieredIndex t) {
@@ -90,7 +100,8 @@ class SegmentCapTest {
     }
 
     private static void assertWithin(TieredIndex t, int cap) {
-        for (int n : t.segmentSizes()) assertTrue(n <= cap, "a segment above the limit: " + Arrays.toString(t.segmentSizes()));
+        for (int n : t.segmentSizes())
+            assertTrue(n <= cap, "a segment above the limit: " + Arrays.toString(t.segmentSizes()));
     }
 
     /**
@@ -118,17 +129,41 @@ class SegmentCapTest {
         assertEquals(2_796_202, GraphIndex.maxSealedRows(768, 16, false));
         assertEquals(2_097_151, GraphIndex.maxSealedRows(1024, 16, false));
         assertEquals(1_398_101, GraphIndex.maxSealedRows(1536, 16, false));
-        assertEquals((Integer.MAX_VALUE - 8) / 32, GraphIndex.maxSealedRows(4, 16, false), "below 2 * M dimensions the edges set the limit");
-        assertEquals((Integer.MAX_VALUE - 8) / 33, GraphIndex.maxSealedRows(4, 16, true), "the outside slot is one more link per row");
-        assertEquals(GraphIndex.maxSealedRows(768, 16, false), GraphIndex.maxSealedRows(768, 16, true), "above 2 * M + 1 dimensions the vectors set it");
+        assertEquals(
+                (Integer.MAX_VALUE - 8) / 32,
+                GraphIndex.maxSealedRows(4, 16, false),
+                "below 2 * M dimensions the edges set the limit");
+        assertEquals(
+                (Integer.MAX_VALUE - 8) / 33,
+                GraphIndex.maxSealedRows(4, 16, true),
+                "the outside slot is one more link per row");
+        assertEquals(
+                GraphIndex.maxSealedRows(768, 16, false),
+                GraphIndex.maxSealedRows(768, 16, true),
+                "above 2 * M + 1 dimensions the vectors set it");
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        assertEquals((Integer.MAX_VALUE - 8) / 33, track(new TieredIndex(4, Metric.COSINE, d.withGraph(
-                new GraphIndex.Params(16, 200, 100, 1.0f, false, 42L, 1)).withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
+        assertEquals(
+                (Integer.MAX_VALUE - 8) / 33,
+                track(new TieredIndex(
+                                4,
+                                Metric.COSINE,
+                                d.withGraph(new GraphIndex.Params(16, 200, 100, 1.0f, false, 42L, 1))
+                                        .withMaxSegmentRows(Integer.MAX_VALUE)))
+                        .segmentRowCap());
         assertEquals(0, d.maxSegmentRows());
         TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, d));
-        assertEquals(automatic.automaticRowCap(automatic.memoryRoom(), 0), automatic.segmentRowCap(), "no setting: the heap decides");
-        assertEquals(2_796_202, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
-        assertEquals(1_000_000, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000))).segmentRowCap());
+        assertEquals(
+                automatic.automaticRowCap(automatic.memoryRoom(), 0),
+                automatic.segmentRowCap(),
+                "no setting: the heap decides");
+        assertEquals(
+                2_796_202,
+                track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(Integer.MAX_VALUE)))
+                        .segmentRowCap());
+        assertEquals(
+                1_000_000,
+                track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000)))
+                        .segmentRowCap());
     }
 
     /** #542: a real seal with the outside slot on, a dimension below 2 * M, and a small limit splits into several segments */
@@ -146,20 +181,32 @@ class SegmentCapTest {
     @Test
     void theAutomaticLimitFollowsTheDimensionTheBudgetAndWhatIsHeld() {
         long budget = 48L << 30;
-        GraphIndex.Params plain = GraphIndex.Params.defaults(), sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L, 0);
+        GraphIndex.Params plain = GraphIndex.Params.defaults(),
+                sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L, 0);
         for (int dim : new int[] {384, 768, 1536}) {
             for (GraphIndex.Params p : List.of(plain, sq8)) {
-                TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));
+                TieredIndex t = track(new TieredIndex(
+                        dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));
                 int most = GraphIndex.maxSealedRows(dim, p.M(), p.outsideDraws() > 0);
                 long held = budget / 2;
                 int half = t.automaticRowCap(budget, held);
-                assertTrue(t.estimatedBuildBytes(half) <= (budget - held) / 7 * 4, "dim " + dim + ": the build fits in the free memory");
-                assertTrue(half == most || t.estimatedBuildBytes(half + 1L) > (budget - held) / 7 * 4, "dim " + dim + ": and is the largest that does");
+                assertTrue(
+                        t.estimatedBuildBytes(half) <= (budget - held) / 7 * 4,
+                        "dim " + dim + ": the build fits in the free memory");
+                assertTrue(
+                        half == most || t.estimatedBuildBytes(half + 1L) > (budget - held) / 7 * 4,
+                        "dim " + dim + ": and is the largest that does");
                 int full = t.automaticRowCap(budget, budget);
-                assertTrue(t.estimatedBuildBytes(full) <= budget / 8, "dim " + dim + ": with nothing free the build takes an eighth at most");
-                assertTrue(t.estimatedBuildBytes(full + 1L) > budget / 8, "dim " + dim + ": and is the largest that does");
-                assertEquals(full, t.automaticRowCap(budget, 2 * budget), "more than the budget counts as nothing free");
-                assertTrue(t.automaticRowCap(budget, 0) >= half && half >= full, "dim " + dim + ": less held, no smaller limit");
+                assertTrue(
+                        t.estimatedBuildBytes(full) <= budget / 8,
+                        "dim " + dim + ": with nothing free the build takes an eighth at most");
+                assertTrue(
+                        t.estimatedBuildBytes(full + 1L) > budget / 8, "dim " + dim + ": and is the largest that does");
+                assertEquals(
+                        full, t.automaticRowCap(budget, 2 * budget), "more than the budget counts as nothing free");
+                assertTrue(
+                        t.automaticRowCap(budget, 0) >= half && half >= full,
+                        "dim " + dim + ": less held, no smaller limit");
                 assertEquals(100_000, t.automaticRowCap(1, 0), "a small budget ends at the floor");
                 assertEquals(most, t.automaticRowCap(Long.MAX_VALUE, 0), "a segment holds no more");
             }
@@ -191,7 +238,8 @@ class SegmentCapTest {
         };
         TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults(), host));
         assertEquals(100_000, automatic.segmentRowCap());
-        TieredIndex set = track(new TieredIndex(768, Metric.COSINE, TieredIndex.Config.defaults().withMaxSegmentRows(250_000), host));
+        TieredIndex set = track(new TieredIndex(
+                768, Metric.COSINE, TieredIndex.Config.defaults().withMaxSegmentRows(250_000), host));
         assertEquals(250_000, set.segmentRowCap(), "the setting replaces the automatic limit, above it too");
     }
 
@@ -216,13 +264,15 @@ class SegmentCapTest {
         TieredIndex t = tier(quiet(CAP));
         add(t, 0, 1000);
         AtomicReference<String> before = new AtomicReference<>(), after = new AtomicReference<>();
-        t.setSealHooks(() -> {
-            before.set(t.segmentCount() + " segments, tail " + t.pendingTail());
-            delete(t, 5); // in the first segment to be, and in the last one
-            delete(t, 950);
-            t.add(400, vec(SEED + 1, 400)); // replaced while its old copy is being built
-            model.put(400L, SEED + 1);
-        }, () -> after.set(t.segmentCount() + " segments"));
+        t.setSealHooks(
+                () -> {
+                    before.set(t.segmentCount() + " segments, tail " + t.pendingTail());
+                    delete(t, 5); // in the first segment to be, and in the last one
+                    delete(t, 950);
+                    t.add(400, vec(SEED + 1, 400)); // replaced while its old copy is being built
+                    model.put(400L, SEED + 1);
+                },
+                () -> after.set(t.segmentCount() + " segments"));
         t.sealNow();
         assertEquals("0 segments, tail 1000", before.get());
         assertEquals("4 segments", after.get());
@@ -303,7 +353,9 @@ class SegmentCapTest {
                     TieredIndex.IdVector r = it.next();
                     if (r.id() == 500 && written.compareAndSet(false, true)) {
                         add(t, 1000, 1700); // more rows than one segment holds
-                        model.put(10L, SEED); // ids of the snapshot that are deleted during the build, in two segments to be
+                        model.put(
+                                10L,
+                                SEED); // ids of the snapshot that are deleted during the build, in two segments to be
                         model.put(650L, SEED);
                         t.delete(10);
                         t.delete(650);
@@ -355,12 +407,13 @@ class SegmentCapTest {
 
         TieredIndex background = track(TieredIndex.open(dir, lowered));
         AtomicBoolean once = new AtomicBoolean();
-        background.setMergeHook(() -> { // deletes while the dead rule's merge builds: both of its results get a mark
-            if (once.compareAndSet(false, true)) {
-                background.delete(500);
-                background.delete(900);
-            }
-        });
+        background.setMergeHook(
+                () -> { // deletes while the dead rule's merge builds: both of its results get a mark
+                    if (once.compareAndSet(false, true)) {
+                        background.delete(500);
+                        background.delete(900);
+                    }
+                });
         List<Long> deletes = new ArrayList<>();
         for (long id = 0; id < 400; id++) deletes.add(id);
         background.apply(new TieredIndex.Batch(List.of(), deletes));
@@ -401,7 +454,9 @@ class SegmentCapTest {
             assertTrue(t.awaitIdle(60_000), "ratio " + ratio);
             assertWithin(t, 400);
             // maxSegments, plus the segments that are more than half full
-            assertTrue(t.segmentCount() <= 3 + 2 * 2000 / 400, "ratio " + ratio + ": " + Arrays.toString(t.segmentSizes()));
+            assertTrue(
+                    t.segmentCount() <= 3 + 2 * 2000 / 400,
+                    "ratio " + ratio + ": " + Arrays.toString(t.segmentSizes()));
             assertTrue(t.stats().merges() > 0);
             for (long id = 0; id < 2000; id += 2) delete(t, id);
             assertTrue(t.awaitIdle(60_000), "ratio " + ratio);
@@ -418,31 +473,31 @@ class SegmentCapTest {
         t.checkpoint(dir);
         t.close();
         RecordSource host = new RecordSource() { // a host that recovered the ids up to 849 only
-            @Override
-            public long epoch() {
-                return 7L;
-            }
+                    @Override
+                    public long epoch() {
+                        return 7L;
+                    }
 
-            @Override
-            public long recoveredMax() {
-                return 849;
-            }
+                    @Override
+                    public long recoveredMax() {
+                        return 849;
+                    }
 
-            @Override
-            public boolean isLive(long id) {
-                return id <= 849;
-            }
+                    @Override
+                    public boolean isLive(long id) {
+                        return id <= 849;
+                    }
 
-            @Override
-            public Iterable<TieredIndex.IdVector> liveAbove(long id) {
-                return List.of();
-            }
+                    @Override
+                    public Iterable<TieredIndex.IdVector> liveAbove(long id) {
+                        return List.of();
+                    }
 
-            @Override
-            public Iterable<TieredIndex.IdVector> allLive() {
-                return records(0, 850);
-            }
-        };
+                    @Override
+                    public Iterable<TieredIndex.IdVector> allLive() {
+                        return records(0, 850);
+                    }
+                };
         TieredIndex back = track(TieredIndex.open(dir, DIM, Metric.COSINE, quiet(CAP), host));
         assertNull(back.openFallbackCause());
         for (long id = 0; id < 850; id++) model.put(id, SEED);

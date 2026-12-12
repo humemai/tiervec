@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -59,7 +58,18 @@ class TierTombstoneTest {
 
     /** no automatic seal and, with a dead fraction above 1, no compaction: the hidden rows stay where they are until a test merges */
     private static TieredIndex.Config cfg(double deadFraction) {
-        return new TieredIndex.Config(1_000_000, 0L, 10, 8, 4, deadFraction, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1);
+        return new TieredIndex.Config(
+                1_000_000,
+                0L,
+                10,
+                8,
+                4,
+                deadFraction,
+                0,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults().withEfConstruction(64),
+                1);
     }
 
     private static TieredIndex.Config keep() {
@@ -130,7 +140,8 @@ class TierTombstoneTest {
                 assertTrue(r[0].score() < -1e-5f, what + ": id " + id + " answers with an old vector");
             }
         }
-        for (Hit h : t.search(vectors(1, DIM, 5)[0], 50, null)) assertTrue(m.live.containsKey(h.id()), what + ": a plain search returned " + h.id());
+        for (Hit h : t.search(vectors(1, DIM, 5)[0], 50, null))
+            assertTrue(m.live.containsKey(h.id()), what + ": a plain search returned " + h.id());
     }
 
     private static void assertSameTier(TieredIndex a, TieredIndex b, float[][] qs, String what) {
@@ -139,7 +150,8 @@ class TierTombstoneTest {
         assertEquals(a.stats().floorEntries(), b.stats().floorEntries(), what + ": floor entries");
         for (float[] q : qs) {
             assertArrayEquals(a.search(q, 10, null), b.search(q, 10, null), what);
-            assertArrayEquals(a.search(q, 10, id -> id % 3 == 0), b.search(q, 10, id -> id % 3 == 0), what + ": filtered");
+            assertArrayEquals(
+                    a.search(q, 10, id -> id % 3 == 0), b.search(q, 10, id -> id % 3 == 0), what + ": filtered");
         }
     }
 
@@ -148,7 +160,9 @@ class TierTombstoneTest {
         Model m = new Model();
         TieredIndex t = build(m, vectors(ROWS * SEGMENTS, DIM, 1));
         change(t, m, 1);
-        assertTrue(t.stats().floorEntries() > 100, "the changes left hidden copies: " + t.stats().floorEntries());
+        assertTrue(
+                t.stats().floorEntries() > 100,
+                "the changes left hidden copies: " + t.stats().floorEntries());
         float[][] qs = vectors(100, DIM, 2);
         t.checkpoint(dir);
 
@@ -157,7 +171,8 @@ class TierTombstoneTest {
         assertSameTier(t, u, qs, "first reopen");
         assertModel(u, m, "first reopen");
 
-        // the reopened tier takes further changes, writes them (the old segment files stay, the bitmaps are new) and reopens again
+        // the reopened tier takes further changes, writes them (the old segment files stay, the bitmaps are new) and
+        // reopens again
         change(u, m, 2);
         u.checkpoint(dir);
         TieredIndex v = track(TieredIndex.open(dir, keep()));
@@ -218,9 +233,11 @@ class TierTombstoneTest {
 
         change(t, m, 2);
         List<String> second = TierHaltTest.digest(t, qs);
-        IOException cut = assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
-            if (step == stop) throw new IOException("crash after " + step);
-        }));
+        IOException cut = assertThrows(
+                IOException.class,
+                () -> t.checkpoint(dir, step -> {
+                    if (step == stop) throw new IOException("crash after " + step);
+                }));
         assertEquals("crash after " + stop, cut.getMessage());
 
         boolean renamed = stop.ordinal() >= FaultHook.Step.MANIFEST_RENAMED.ordinal();
@@ -266,7 +283,8 @@ class TierTombstoneTest {
         FakeHost.Txn lost = h.commit(40); // ids 301 to 340, not durable in the host
         t.apply(FakeHost.batch(lost));
         t.sealNow();
-        for (long id = 301; id <= 340; id++) assertTrue(t.delete(id)); // every row of the second segment is hidden in this generation
+        for (long id = 301; id <= 340; id++)
+            assertTrue(t.delete(id)); // every row of the second segment is hidden in this generation
         t.checkpoint(dir);
         t.close();
         h.crash();
@@ -276,7 +294,8 @@ class TierTombstoneTest {
         TieredIndex u = track(TieredIndex.open(dir, DIM, Metric.L2, keep(), h));
         assertNull(u.openFallbackCause());
         FakeHost.assertMatches(u, h, Metric.L2, "after the drop and the replay");
-        assertEquals(300L, Manifest.readLatest(dir).hwm(), "the new generation holds no row above the recovered maximum");
+        assertEquals(
+                300L, Manifest.readLatest(dir).hwm(), "the new generation holds no row above the recovered maximum");
         TieredIndex raw = track(TieredIndex.open(dir, keep()));
         assertEquals(300, raw.size());
         int rows = 0;
@@ -288,7 +307,9 @@ class TierTombstoneTest {
     void aTombstoneFileThatHidesTheNewerCopyIsRefused() throws IOException {
         Model m = new Model();
         TieredIndex t = build(m, vectors(ROWS * SEGMENTS, DIM, 8));
-        t.add(idOf(0), vectors(1, DIM, 9)[0]); // the old copy is row 0 of the first segment, the new one row 0 of the fourth
+        t.add(
+                idOf(0),
+                vectors(1, DIM, 9)[0]); // the old copy is row 0 of the first segment, the new one row 0 of the fourth
         t.sealNow();
         assertTrue(t.awaitIdle(60_000));
         t.checkpoint(dir);
@@ -310,9 +331,24 @@ class TierTombstoneTest {
         b.putLong(at[words.length - 1], 1L); // now the newer copy is marked and the older one is not
         b.putInt(raw.length - 4, SegmentFormat.crc32c(raw, 0, raw.length - 4));
         Files.write(file, raw);
-        Manifest forged = new Manifest(gen.generation(), gen.epoch(), gen.hwm(), gen.versionCounter(), gen.nextSegId(), gen.fingerprint(), gen.entries(),
-                gen.tombGeneration(), raw.length, Manifest.tombChecksum(raw, gen.major()), gen.tailRows(), gen.tailLength(), gen.tailCrc(), gen.major());
-        Files.write(dir.resolve(Manifest.manifestName(gen.generation())), forged.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
+        Manifest forged = new Manifest(
+                gen.generation(),
+                gen.epoch(),
+                gen.hwm(),
+                gen.versionCounter(),
+                gen.nextSegId(),
+                gen.fingerprint(),
+                gen.entries(),
+                gen.tombGeneration(),
+                raw.length,
+                Manifest.tombChecksum(raw, gen.major()),
+                gen.tailRows(),
+                gen.tailLength(),
+                gen.tailCrc(),
+                gen.major());
+        Files.write(
+                dir.resolve(Manifest.manifestName(gen.generation())),
+                forged.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
 
         CorruptStateException refused = assertThrows(CorruptStateException.class, () -> TieredIndex.open(dir, keep()));
         CorruptException e = assertInstanceOf(CorruptException.class, refused.getCause());

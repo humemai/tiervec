@@ -23,24 +23,33 @@ final class LiveRows {
     void apply(Runbook.Op write) {
         switch (write.kind()) {
             case CREATE, REUSE -> {
-                if (rows.putIfAbsent(write.id(), write.vec()) != null) throw new IllegalStateException(write.kind() + " of the live id " + write.id());
+                if (rows.putIfAbsent(write.id(), write.vec()) != null)
+                    throw new IllegalStateException(write.kind() + " of the live id " + write.id());
             }
             case UPDATE -> {
-                if (rows.replace(write.id(), write.vec()) == null) throw new IllegalStateException("UPDATE of the id " + write.id() + ", which is not live");
+                if (rows.replace(write.id(), write.vec()) == null)
+                    throw new IllegalStateException("UPDATE of the id " + write.id() + ", which is not live");
             }
             case DELETE -> {
-                if (rows.remove(write.id()) == null) throw new IllegalStateException("DELETE of the id " + write.id() + ", which is not live");
+                if (rows.remove(write.id()) == null)
+                    throw new IllegalStateException("DELETE of the id " + write.id() + ", which is not live");
             }
             default -> throw new IllegalArgumentException(write.kind() + " is not a single write");
         }
     }
 
-    boolean holds(long id) { return rows.containsKey(id); }
+    boolean holds(long id) {
+        return rows.containsKey(id);
+    }
 
     /** the current vector of the id, or null when it is not live */
-    float[] vector(long id) { return rows.get(id); }
+    float[] vector(long id) {
+        return rows.get(id);
+    }
 
-    int size() { return rows.size(); }
+    int size() {
+        return rows.size();
+    }
 
     static double cosine(float[] a, float[] b) {
         double ab = 0, aa = 0, bb = 0;

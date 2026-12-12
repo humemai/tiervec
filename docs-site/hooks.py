@@ -118,12 +118,8 @@ def on_page_markdown(markdown, page, config, files):
             continue
         if in_fence:
             continue
-        line = INLINE_LINK.sub(
-            lambda m: m.group(1) + _rewrite(m.group(2), repo_path, src_uri) + m.group(3), line
-        )
-        line = REFERENCE_LINK.sub(
-            lambda m: m.group(1) + _rewrite(m.group(2), repo_path, src_uri), line
-        )
+        line = INLINE_LINK.sub(lambda m: m.group(1) + _rewrite(m.group(2), repo_path, src_uri) + m.group(3), line)
+        line = REFERENCE_LINK.sub(lambda m: m.group(1) + _rewrite(m.group(2), repo_path, src_uri), line)
         lines[index] = line
     # The banner goes after the first heading, or at the top if the page has none first.
     for index, line in enumerate(lines):

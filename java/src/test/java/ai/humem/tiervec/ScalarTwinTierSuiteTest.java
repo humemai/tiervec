@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Tag;
 class ScalarTwinTierSuiteTest extends TierSuiteTest {
     @BeforeAll
     static void requireScalarTwin() {
-        assertFalse(Kernels.VECTOR, "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
+        assertFalse(
+                Kernels.VECTOR,
+                "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
     }
 }

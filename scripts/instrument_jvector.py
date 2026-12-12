@@ -28,19 +28,25 @@ COUNTED = {
     "public static float dotProduct(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C + "sub(length);",
     "public static float squareL2Distance(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C + "sub(length);",
     "public static int tryClosestCentroid(VectorFloat<?> point, int pointOffset,": C + "sub((long) centroidCount * dimension);",
-    "public static void calculatePartialSums(VectorFloat<?> codebook, int codebookIndex, int size, int clusterCount, VectorFloat<?> query, int offset, VectorSimilarityFunction vsf, VectorFloat<?> partialSums) {":
-        C + "sub((long) size * clusterCount);",
+    "public static void calculatePartialSums(VectorFloat<?> codebook, int codebookIndex, int size, int clusterCount, VectorFloat<?> query, int offset, VectorSimilarityFunction vsf, VectorFloat<?> partialSums) {": C
+    + "sub((long) size * clusterCount);",
     "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets) {": C + "codes(1);",
-    "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets, int dataOffsetsOffset, int dataOffsetsLength) {": C + "codes(1);",
-    "public static float assembleAndSumPQ(VectorFloat<?> data, int subspaceCount, ByteSequence<?> dataOffsets1, int dataOffsetsOffset1, ByteSequence<?> dataOffsets2, int dataOffsetsOffset2, int clusterCount) {": C + "codes(1);",
+    "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets, int dataOffsetsOffset, int dataOffsetsLength) {": C
+    + "codes(1);",
+    "public static float assembleAndSumPQ(VectorFloat<?> data, int subspaceCount, ByteSequence<?> dataOffsets1, int dataOffsetsOffset1, ByteSequence<?> dataOffsets2, int dataOffsetsOffset2, int clusterCount) {": C
+    + "codes(1);",
     "public static float dotProduct(ByteSequence<?> a, ByteSequence<?> b) {": C + "codes(1);",
     "public static float squareL2Distance(ByteSequence<?> a, ByteSequence<?> b) {": C + "codes(1);",
     "public static float cosine(ByteSequence<?> a, ByteSequence<?> b) {": C + "codes(1);",
     "public static int hammingDistance(long[] v1, long[] v2) {": C + "codes(1);",
-    "public static float pqDecodedCosineSimilarity(ByteSequence<?> encoded, int clusterCount, VectorFloat<?> partialSums, VectorFloat<?> aMagnitude, float bMagnitude) {": C + "codes(1);",
-    "public static float pqDecodedCosineSimilarity(ByteSequence<?> encoded, int encodedOffset, int encodedLength, int clusterCount, VectorFloat<?> partialSums, VectorFloat<?> aMagnitude, float bMagnitude) {": C + "codes(1);",
-    "public static float nvqDotProduct8bit(VectorFloat<?> vector, ByteSequence<?> bytes, float growthRate, float midpoint, float minValue, float maxValue) {": C + "codes(1);",
-    "public static float nvqSquareL2Distance8bit(VectorFloat<?> vector, ByteSequence<?> bytes, float growthRate, float midpoint, float minValue, float maxValue) {": C + "codes(1);",
+    "public static float pqDecodedCosineSimilarity(ByteSequence<?> encoded, int clusterCount, VectorFloat<?> partialSums, VectorFloat<?> aMagnitude, float bMagnitude) {": C
+    + "codes(1);",
+    "public static float pqDecodedCosineSimilarity(ByteSequence<?> encoded, int encodedOffset, int encodedLength, int clusterCount, VectorFloat<?> partialSums, VectorFloat<?> aMagnitude, float bMagnitude) {": C
+    + "codes(1);",
+    "public static float nvqDotProduct8bit(VectorFloat<?> vector, ByteSequence<?> bytes, float growthRate, float midpoint, float minValue, float maxValue) {": C
+    + "codes(1);",
+    "public static float nvqSquareL2Distance8bit(VectorFloat<?> vector, ByteSequence<?> bytes, float growthRate, float midpoint, float minValue, float maxValue) {": C
+    + "codes(1);",
 }
 # methods that newer JVector has (main after 4.1.0-rc.1): the scores of one query against many vectors, and the score of two codes. A method of
 # this table may be absent; one that is there is counted.
@@ -53,9 +59,30 @@ OPTIONAL = {
 
 # public static methods that compute no score of two vectors (arithmetic on one vector, the NVQ helpers that do not score, checks)
 NOT_SCORES = {
-    "tryScaleTo", "trySubtractAddInPlace", "tryUpdateKMeansDistances", "l2normalize", "sum", "scale", "addInPlace", "subInPlace", "sub",
-    "minInPlace", "calculatePartialSelfMagnitudes", "max", "min", "nvqMin", "nvqScale", "nvqSub", "supportsNvqCosine8bitPacked",
-    "nvqCosine8bitPacked", "nvqCosine8bit", "nvqShuffleQueryInPlace8bit", "nvqQuantize8bit", "nvqLoss", "tryNvqGrowthRate", "nvqUniformLoss",
+    "tryScaleTo",
+    "trySubtractAddInPlace",
+    "tryUpdateKMeansDistances",
+    "l2normalize",
+    "sum",
+    "scale",
+    "addInPlace",
+    "subInPlace",
+    "sub",
+    "minInPlace",
+    "calculatePartialSelfMagnitudes",
+    "max",
+    "min",
+    "nvqMin",
+    "nvqScale",
+    "nvqSub",
+    "supportsNvqCosine8bitPacked",
+    "nvqCosine8bitPacked",
+    "nvqCosine8bit",
+    "nvqShuffleQueryInPlace8bit",
+    "nvqQuantize8bit",
+    "nvqLoss",
+    "tryNvqGrowthRate",
+    "nvqUniformLoss",
 }
 
 

@@ -16,8 +16,17 @@ class TierSuiteTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource({
-        "tailOnly, 14", "noGraphBelowSmall, 7", "segmentsRecall, 6", "metrics, 6", "swapInstantHooks, 7", "sealStress, 6",
-        "merge, 24", "deleteReplace, 18", "rebuild, 10", "close, 2", "agentRate, 8"
+        "tailOnly, 14",
+        "noGraphBelowSmall, 7",
+        "segmentsRecall, 6",
+        "metrics, 6",
+        "swapInstantHooks, 7",
+        "sealStress, 6",
+        "merge, 24",
+        "deleteReplace, 18",
+        "rebuild, 10",
+        "close, 2",
+        "agentRate, 8"
     })
     void quick(String name, int minChecks) {
         int p0 = TierT.pass, f0 = TierT.fail;

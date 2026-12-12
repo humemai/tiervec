@@ -65,7 +65,10 @@ def derive(state, cases):
         return state, None
     statuses = {c["status"] for c in cases}
     if statuses - {"pass", "xfail"}:
-        return state, f"cases {sorted(c['case'] for c in cases if c['status'] not in ('pass', 'xfail'))} neither pass nor are listed as expected to fail"
+        return (
+            state,
+            f"cases {sorted(c['case'] for c in cases if c['status'] not in ('pass', 'xfail'))} neither pass nor are listed as expected to fail",
+        )
     if statuses == {"pass"}:
         return "done", None
     if statuses == {"xfail"}:

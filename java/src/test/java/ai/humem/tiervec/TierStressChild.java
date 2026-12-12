@@ -53,7 +53,10 @@ public final class TierStressChild {
     private final AtomicLong clock = new AtomicLong();
     private final ConcurrentHashMap<Long, TierStressModel.Version> history = new ConcurrentHashMap<>();
     private final AtomicLongArray progress = new AtomicLongArray(TierStressModel.WRITERS + READERS + 2);
-    private final AtomicLong writes = new AtomicLong(), searches = new AtomicLong(), counted = new AtomicLong(), rebuilds = new AtomicLong();
+    private final AtomicLong writes = new AtomicLong(),
+            searches = new AtomicLong(),
+            counted = new AtomicLong(),
+            rebuilds = new AtomicLong();
     private TieredIndex index;
 
     // the host of HOST mode, all under hostLock
@@ -114,7 +117,11 @@ public final class TierStressChild {
         say("opening");
         index = open(base, cfg, env);
         index.filterScanBelow(TierStressModel.filterScanBelow(seed, life));
-        TreeMap<Long, Long> found = TierStressModel.dump(index, seed, id -> base.state().containsKey(id) ? List.of(base.state().get(id)) : List.of(), "after the open");
+        TreeMap<Long, Long> found = TierStressModel.dump(
+                index,
+                seed,
+                id -> base.state().containsKey(id) ? List.of(base.state().get(id)) : List.of(),
+                "after the open");
         String differs = TierStressModel.difference(base.state(), found);
         if (differs != null) violation("the opened index is not what the kill left: " + differs);
         for (Map.Entry<Long, Long> e : base.state().entrySet()) {
@@ -151,9 +158,11 @@ public final class TierStressChild {
                     StringBuilder all = new StringBuilder();
                     Thread.getAllStackTraces().forEach((t, stack) -> {
                         all.append('\n').append(t.getName()).append(' ').append(t.getState());
-                        for (StackTraceElement f : stack) all.append("\n    at ").append(f);
+                        for (StackTraceElement f : stack)
+                            all.append("\n    at ").append(f);
                     });
-                    violation(threads.get(i).getName() + " has finished nothing for " + STALL_NANOS / 1_000_000_000L + " s" + all);
+                    violation(threads.get(i).getName() + " has finished nothing for " + STALL_NANOS / 1_000_000_000L
+                            + " s" + all);
                 }
             }
             if (now - reported > 100_000_000L) {
@@ -170,13 +179,15 @@ public final class TierStressChild {
     }
 
     private static Thread thread(String name, Body body) {
-        Thread t = new Thread(() -> {
-            try {
-                body.run();
-            } catch (Throwable e) {
-                violation(trace(e));
-            }
-        }, name);
+        Thread t = new Thread(
+                () -> {
+                    try {
+                        body.run();
+                    } catch (Throwable e) {
+                        violation(trace(e));
+                    }
+                },
+                name);
         t.setDaemon(true);
         return t;
     }
@@ -197,7 +208,7 @@ public final class TierStressChild {
 
             @Override
             public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
-                return () -> { };
+                return () -> {};
             }
 
             @Override
@@ -215,16 +226,21 @@ public final class TierStressChild {
         while (true) {
             try {
                 if (mode == TierStressModel.Mode.HOST) {
-                    TieredIndex t = TieredIndex.open(dir, shape.dim(), shape.metric(), cfg, new TierStressModel.Records(seed, base), env);
-                    if (persisted && t.openFallbackCause() != null) violation("the open threw the files away: " + trace(t.openFallbackCause()));
+                    TieredIndex t = TieredIndex.open(
+                            dir, shape.dim(), shape.metric(), cfg, new TierStressModel.Records(seed, base), env);
+                    if (persisted && t.openFallbackCause() != null)
+                        violation("the open threw the files away: " + trace(t.openFallbackCause()));
                     return t;
                 }
                 if (persisted) return TieredIndex.open(dir, cfg, env);
-                if (!base.state().isEmpty()) violation("the directory has no manifest any more, and it held " + base.state().size() + " rows");
+                if (!base.state().isEmpty())
+                    violation("the directory has no manifest any more, and it held "
+                            + base.state().size() + " rows");
                 return new TieredIndex(shape.dim(), shape.metric(), cfg, env);
             } catch (DirectoryLockedException e) {
                 // Windows releases the lock of a killed process at some point after the process has ended
-                if (!System.getProperty("os.name").startsWith("Windows") || System.nanoTime() - t0 > 30_000_000_000L) throw e;
+                if (!System.getProperty("os.name").startsWith("Windows") || System.nanoTime() - t0 > 30_000_000_000L)
+                    throw e;
                 Thread.sleep(5);
             }
         }
@@ -261,10 +277,13 @@ public final class TierStressChild {
             index.add(op.addIds()[0], vector(op.addIds()[0], op.addVers()[0]));
         } else if (op.kind() == 'd') {
             boolean was = index.delete(op.deletes()[0]);
-            if (was != deletesALiveId) violation("delete(" + op.deletes()[0] + ") returned " + was + TierStressModel.Version.history(history.get(op.deletes()[0])));
+            if (was != deletesALiveId)
+                violation("delete(" + op.deletes()[0] + ") returned " + was
+                        + TierStressModel.Version.history(history.get(op.deletes()[0])));
         } else {
             List<TieredIndex.IdVector> adds = new ArrayList<>();
-            for (int i = 0; i < op.addIds().length; i++) adds.add(new TieredIndex.IdVector(op.addIds()[i], vector(op.addIds()[i], op.addVers()[i])));
+            for (int i = 0; i < op.addIds().length; i++)
+                adds.add(new TieredIndex.IdVector(op.addIds()[i], vector(op.addIds()[i], op.addVers()[i])));
             List<Long> deletes = new ArrayList<>();
             for (long id : op.deletes()) deletes.add(id);
             index.apply(new TieredIndex.Batch(adds, deletes));
@@ -281,7 +300,9 @@ public final class TierStressChild {
         if (op.deletes().length > 0) {
             long id = op.deletes()[r.nextInt(op.deletes().length)];
             Hit[] h = index.search(vector(id, r.nextLong()), 3, x -> x == id);
-            if (h.length != 0) violation("id " + id + " is returned after its delete returned" + TierStressModel.Version.history(history.get(id)));
+            if (h.length != 0)
+                violation("id " + id + " is returned after its delete returned"
+                        + TierStressModel.Version.history(history.get(id)));
         }
         if (op.addIds().length > 0) {
             int i = r.nextInt(op.addIds().length);
@@ -290,14 +311,17 @@ public final class TierStressChild {
             float[] v = vector(id, op.addVers()[i]);
             Hit[] h = index.search(v, 3, x -> x == id);
             if (h.length != 1 || h[0].id() != id || !TierStressModel.scores(shape.metric(), v, v, h[0].score())) {
-                violation("after " + op + " returned, a search for id " + id + " gives " + java.util.Arrays.toString(h) + TierStressModel.Version.history(history.get(id)));
+                violation("after " + op + " returned, a search for id " + id + " gives " + java.util.Arrays.toString(h)
+                        + TierStressModel.Version.history(history.get(id)));
             }
         }
     }
 
     private void write(int w) throws IOException {
         SplittableRandom r = new SplittableRandom(TierStressModel.mix(seed, life, 20 + w));
-        TierStressModel.Journal journal = mode == TierStressModel.Mode.TIER ? new TierStressModel.Journal(work.resolve("writer-" + w + ".log")) : null;
+        TierStressModel.Journal journal = mode == TierStressModel.Mode.TIER
+                ? new TierStressModel.Journal(work.resolve("writer-" + w + ".log"))
+                : null;
         long serial = (life + 1) * 1_000_000_000_000L + w * 10_000_000_000L;
         while (true) {
             if (mode == TierStressModel.Mode.TIER) {
@@ -307,7 +331,8 @@ public final class TierStressChild {
                 call(op, journal);
                 if (r.nextInt(40) == 0) readBack(op, r);
             } else {
-                // a host serializes the calls of apply: it mints the ids and journals the batch in the order in which it applies them
+                // a host serializes the calls of apply: it mints the ids and journals the batch in the order in which
+                // it applies them
                 index.awaitCapacity(System.nanoTime() + 200_000_000L);
                 hostLock.lock();
                 try {
@@ -336,7 +361,8 @@ public final class TierStressChild {
         long[] ids = adds.stream().mapToLong(Long::longValue).toArray();
         long[] vers = new long[ids.length];
         for (int i = 0; i < ids.length; i++) vers[i] = serial + i;
-        return new TierStressModel.Op('b', ids, vers, deletes.stream().mapToLong(Long::longValue).toArray());
+        return new TierStressModel.Op(
+                'b', ids, vers, deletes.stream().mapToLong(Long::longValue).toArray());
     }
 
     /** under hostLock: a transaction of new records, or one that deletes records and replaces some of them under new ids */
@@ -360,13 +386,16 @@ public final class TierStressChild {
             vers[i] = (life + 1) * 1_000_000_000_000L + hostSerial++;
             liveIds.add(ids[i]);
         }
-        return new TierStressModel.Op('b', ids, vers, deletes.stream().mapToLong(Long::longValue).toArray());
+        return new TierStressModel.Op(
+                'b', ids, vers, deletes.stream().mapToLong(Long::longValue).toArray());
     }
 
     // ---- readers ----
 
     private Long someId(SplittableRandom r) {
-        if (mode == TierStressModel.Mode.TIER) return r.nextInt(TierStressModel.WRITERS) * TierStressModel.ID_STRIDE + r.nextInt(TierStressModel.IDS_PER_WRITER);
+        if (mode == TierStressModel.Mode.TIER)
+            return r.nextInt(TierStressModel.WRITERS) * TierStressModel.ID_STRIDE
+                    + r.nextInt(TierStressModel.IDS_PER_WRITER);
         long max = nextId;
         // half of the picks are among the newest ids, where the writes are
         return max <= 1 ? 1L : r.nextBoolean() ? 1 + r.nextLong(max) : Math.max(1, max - r.nextInt(200));
@@ -391,25 +420,31 @@ public final class TierStressChild {
             if (bad != null) violation("search (" + q.what() + "): " + bad);
             for (Hit h : hits) {
                 TierStressModel.Version newest = history.get(h.id());
-                if (newest == null || !TierStressModel.Version.explains(newest, shape.metric(), q.q(), ver -> vector(h.id(), ver), h.score(), s0, s1)) {
-                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned id " + h.id() + " with score " + h.score()
-                            + ", which no version of the id that was live then has" + TierStressModel.Version.history(newest));
+                if (newest == null
+                        || !TierStressModel.Version.explains(
+                                newest, shape.metric(), q.q(), ver -> vector(h.id(), ver), h.score(), s0, s1)) {
+                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned id " + h.id()
+                            + " with score " + h.score() + ", which no version of the id that was live then has"
+                            + TierStressModel.Version.history(newest));
                 }
             }
-            // fewer than k hits only when fewer than k rows qualify: every row that was there for the whole search counts
+            // fewer than k hits only when fewer than k rows qualify: every row that was there for the whole search
+            // counts
             if (q.freshness() == TieredIndex.Freshness.FRESH && hits.length < q.k() && r.nextInt(2) == 0) {
                 int there = 0;
                 List<Long> some = new ArrayList<>();
                 for (Map.Entry<Long, TierStressModel.Version> e : history.entrySet()) {
-                    if ((q.allow() == null || q.allow().test(e.getKey())) && TierStressModel.Version.thereThroughout(e.getValue(), s0, s1)) {
+                    if ((q.allow() == null || q.allow().test(e.getKey()))
+                            && TierStressModel.Version.thereThroughout(e.getValue(), s0, s1)) {
                         there++;
                         if (some.size() < 10) some.add(e.getKey());
                     }
                 }
                 counted.incrementAndGet();
                 if (hits.length < Math.min(q.k(), there)) {
-                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned " + hits.length + " hits while " + there
-                            + " rows that pass the filter were there throughout, for example " + some + ", hits " + java.util.Arrays.toString(hits));
+                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned " + hits.length
+                            + " hits while " + there + " rows that pass the filter were there throughout, for example "
+                            + some + ", hits " + java.util.Arrays.toString(hits));
                 }
             }
             searches.incrementAndGet();
@@ -452,16 +487,23 @@ public final class TierStressChild {
             } else if (what < 6) {
                 index.mergeNow();
             } else if (what == 6 && mode == TierStressModel.Mode.HOST) {
-                // the rebuild takes the lock of the host inside the library's work lock, so no thread may call into a checkpoint with that
+                // the rebuild takes the lock of the host inside the library's work lock, so no thread may call into a
+                // checkpoint with that
                 // lock held; the snapshot is taken under it
-                index.rebuildFrom(() -> {
-                    hostLock.lock();
-                    try {
-                        return new TieredIndex.Snapshot(nextId - 1, new TierStressModel.Records(seed, new TierStressModel.Base(0, new TreeMap<>(records))).allLive());
-                    } finally {
-                        hostLock.unlock();
-                    }
-                }, TierStressModel.EPOCH);
+                index.rebuildFrom(
+                        () -> {
+                            hostLock.lock();
+                            try {
+                                return new TieredIndex.Snapshot(
+                                        nextId - 1,
+                                        new TierStressModel.Records(
+                                                        seed, new TierStressModel.Base(0, new TreeMap<>(records)))
+                                                .allLive());
+                            } finally {
+                                hostLock.unlock();
+                            }
+                        },
+                        TierStressModel.EPOCH);
                 rebuilds.incrementAndGet();
             }
             if (index.lastError() != null) violation("a seal or a merge failed: " + trace(index.lastError()));

@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -38,7 +37,9 @@ import org.junit.jupiter.params.provider.EnumSource;
  * A tier with {@code vectorStorage=MAPPED} and a directory writes each segment file when it builds the segment and maps its vectors (#327).
  * The limits are a few hundred rows. {@link MappedBuildHaltTest} kills the process between the write and the checkpoint.
  */
-@DisabledOnOs(value = OS.WINDOWS, disabledReason = "these tests count and change files that can still be mapped, which Windows may keep")
+@DisabledOnOs(
+        value = OS.WINDOWS,
+        disabledReason = "these tests count and change files that can still be mapped, which Windows may keep")
 class MappedBuildTest {
     static final int DIM = 24, CAP = 300;
     private static final long SEED = 327;
@@ -58,8 +59,20 @@ class MappedBuildTest {
 
     /** seals and merges happen only when the test asks for them; one build thread, so two tiers build the same graphs */
     static TieredIndex.Config config(TieredIndex.VectorStorage storage, int small, int cap) {
-        return new TieredIndex.Config(1 << 20, 0L, small, 1000, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0), 1)
-                .withMaxSegmentRows(cap).withVectorStorage(storage);
+        return new TieredIndex.Config(
+                        1 << 20,
+                        0L,
+                        small,
+                        1000,
+                        4,
+                        1.01,
+                        0,
+                        4,
+                        Quant.NONE,
+                        new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0),
+                        1)
+                .withMaxSegmentRows(cap)
+                .withVectorStorage(storage);
     }
 
     private static TieredIndex.Config mapped() {
@@ -98,12 +111,16 @@ class MappedBuildTest {
 
     static Set<String> segmentFiles(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString()).filter(n -> n.startsWith("seg-")).collect(Collectors.toCollection(TreeSet::new));
+            return s.map(p -> p.getFileName().toString())
+                    .filter(n -> n.startsWith("seg-"))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
     private static Set<String> named(Path d) throws IOException {
-        return Manifest.readLatest(d).entries().stream().map(e -> Manifest.segName(e.segId())).collect(Collectors.toCollection(TreeSet::new));
+        return Manifest.readLatest(d).entries().stream()
+                .map(e -> Manifest.segName(e.segId()))
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private static void assertAllMapped(TieredIndex t, int segments) {
@@ -135,7 +152,8 @@ class MappedBuildTest {
         assertEquals(3, segmentFiles(dir).size(), "one file for each segment");
         assertEquals(0, segmentFiles(other).size(), "a heap tier writes only at a checkpoint");
         assertEquals(answers(h), answers(m));
-        assertTrue(h.bytesHeld() - m.bytesHeld() >= 4L * DIM * 700, "heap " + h.bytesHeld() + ", mapped " + m.bytesHeld());
+        assertTrue(
+                h.bytesHeld() - m.bytesHeld() >= 4L * DIM * 700, "heap " + h.bytesHeld() + ", mapped " + m.bytesHeld());
 
         for (TieredIndex t : List.of(m, h)) {
             for (long id = 0; id < 700; id += 3) t.delete(id);
@@ -144,7 +162,10 @@ class MappedBuildTest {
             t.mergeNow();
         }
         assertAllMapped(m, m.segmentCount());
-        assertEquals(m.segmentCount(), segmentFiles(dir).size(), "the files of the merged segments are deleted: no manifest named them");
+        assertEquals(
+                m.segmentCount(),
+                segmentFiles(dir).size(),
+                "the files of the merged segments are deleted: no manifest named them");
         assertEquals(answers(h), answers(m));
 
         for (TieredIndex t : List.of(m, h)) t.rebuildFrom(records(SEED, 100, 900));
@@ -152,7 +173,8 @@ class MappedBuildTest {
         assertEquals(3, segmentFiles(dir).size());
         assertEquals(answers(h), answers(m));
 
-        for (TieredIndex t : List.of(m, h)) t.rebuildFrom(() -> new TieredIndex.Snapshot(899, records(SEED, 0, 650)), 5L);
+        for (TieredIndex t : List.of(m, h))
+            t.rebuildFrom(() -> new TieredIndex.Snapshot(899, records(SEED, 0, 650)), 5L);
         assertAllMapped(m, 3);
         assertEquals(3, segmentFiles(dir).size());
         assertEquals(answers(h), answers(m));
@@ -177,7 +199,9 @@ class MappedBuildTest {
         // a merge of named segments leaves their files for the next checkpoint, which removes them
         t.mergeNow();
         Set<String> both = segmentFiles(dir);
-        assertTrue(both.containsAll(written) && both.size() > written.size(), "the named files stay until a checkpoint: " + both);
+        assertTrue(
+                both.containsAll(written) && both.size() > written.size(),
+                "the named files stay until a checkpoint: " + both);
         assertEquals(written, named(dir));
         // a second merge input that no manifest named goes at once
         add(t, 720, 800);
@@ -185,7 +209,10 @@ class MappedBuildTest {
         t.mergeNow();
         // the three named files, and of the current three segments the two that no manifest names yet
         assertEquals(3, t.segmentCount());
-        assertEquals(5, segmentFiles(dir).size(), "named files and the files of the current segments only: " + segmentFiles(dir));
+        assertEquals(
+                5,
+                segmentFiles(dir).size(),
+                "named files and the files of the current segments only: " + segmentFiles(dir));
         t.checkpoint(dir);
         assertEquals(named(dir), segmentFiles(dir));
         want = answers(t);
@@ -245,7 +272,8 @@ class MappedBuildTest {
         assertEquals(want, answers(t));
         add(t, 400, 500);
         t.sealNow();
-        assertEquals(named(other).size() + 1, segmentFiles(other).size(), "the next build writes into the new directory");
+        assertEquals(
+                named(other).size() + 1, segmentFiles(other).size(), "the next build writes into the new directory");
         assertEquals(Set.of(), segmentFiles(dir));
         t.checkpoint(other);
         assertEquals(named(other), segmentFiles(other));
@@ -316,7 +344,9 @@ class MappedBuildTest {
         add(b, 1000, 1200);
         b.sealNow(); // on the heap: b has no directory yet
         b.checkpoint(dir);
-        assertTrue(segmentFiles(dir).containsAll(ofA), "the cleanup of the other tier keeps the file that waits for a checkpoint");
+        assertTrue(
+                segmentFiles(dir).containsAll(ofA),
+                "the cleanup of the other tier keeps the file that waits for a checkpoint");
         assertTrue(java.util.Collections.disjoint(ofA, named(dir)), "and the other tier took another id");
         a.checkpoint(dir);
         assertEquals(ofA, named(dir), "which this tier names, although another tier published in between");
@@ -327,7 +357,13 @@ class MappedBuildTest {
         assertEquals(named(dir), segmentFiles(dir));
     }
 
-    private enum Op { SEAL, MERGE, INSERT_MERGE, REBUILD, REBUILD_BESIDE_WRITES }
+    private enum Op {
+        SEAL,
+        MERGE,
+        INSERT_MERGE,
+        REBUILD,
+        REBUILD_BESIDE_WRITES
+    }
 
     private static void run(Op op, TieredIndex t) {
         switch (op) {
@@ -343,8 +379,12 @@ class MappedBuildTest {
     @EnumSource(Op.class)
     void aFailedWriteFailsTheBuildAndLeavesNothing(Op op) throws IOException {
         // no background task: the worker of a standalone tier would try a failed seal again while the test looks
-        TieredIndex t = track(new TieredIndex(DIM, Metric.COSINE,
-                mapped().withMergeMode(op == Op.INSERT_MERGE ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD), host(new ArrayList<>(), r -> {})));
+        TieredIndex t = track(new TieredIndex(
+                DIM,
+                Metric.COSINE,
+                mapped().withMergeMode(
+                                op == Op.INSERT_MERGE ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD),
+                host(new ArrayList<>(), r -> {})));
         t.checkpoint(dir);
         add(t, 0, 200);
         t.sealNow();
@@ -358,7 +398,8 @@ class MappedBuildTest {
         Set<String> files = segmentFiles(dir);
         int[] segments = t.segmentSizes();
         int parts = op == Op.INSERT_MERGE ? 1 : op == Op.MERGE ? 1 : 3;
-        for (TieredIndex.SpillStep step : new TieredIndex.SpillStep[] {TieredIndex.SpillStep.WRITTEN, TieredIndex.SpillStep.MAPPED}) {
+        for (TieredIndex.SpillStep step :
+                new TieredIndex.SpillStep[] {TieredIndex.SpillStep.WRITTEN, TieredIndex.SpillStep.MAPPED}) {
             for (int failAt = 1; failAt <= parts; failAt++) {
                 final int at = failAt;
                 AtomicInteger seen = new AtomicInteger();
@@ -390,18 +431,23 @@ class MappedBuildTest {
         t.checkpoint(dir);
         add(t, 200, 400);
         t.sealNow();
-        assertThrows(IOException.class, () -> t.checkpoint(dir, s -> {
-            if (s == cut) throw new IOException("cut");
-        }));
+        assertThrows(
+                IOException.class,
+                () -> t.checkpoint(dir, s -> {
+                    if (s == cut) throw new IOException("cut");
+                }));
         // whatever the cut left opens: a copy, so that the tier goes on in its directory
         Path copy = Files.createDirectory(other.resolve("copy"));
         try (Stream<Path> s = Files.list(dir)) {
-            for (Path p : s.toList()) if (!p.getFileName().toString().equals(DirectoryLock.FILE)) Files.copy(p, copy.resolve(p.getFileName()));
+            for (Path p : s.toList())
+                if (!p.getFileName().toString().equals(DirectoryLock.FILE))
+                    Files.copy(p, copy.resolve(p.getFileName()));
         }
         try (TieredIndex u = TieredIndex.open(copy, mapped())) {
             assertEquals(cut.ordinal() >= FaultHook.Step.MANIFEST_RENAMED.ordinal() ? 400 : 200, u.size());
         }
-        t.mergeNow(); // retires the segment whose file the cut publish named: the file is not the tier's to delete any more
+        t.mergeNow(); // retires the segment whose file the cut publish named: the file is not the tier's to
+        // delete any more
         List<String> want = answers(t);
         t.checkpoint(dir);
         assertEquals(named(dir), segmentFiles(dir));
@@ -413,7 +459,8 @@ class MappedBuildTest {
     }
 
     /** records that are made while they are read, each remembered weakly */
-    private static Iterable<TieredIndex.IdVector> tracked(int n, List<WeakReference<float[]>> refs, IntFunction<Void> before) {
+    private static Iterable<TieredIndex.IdVector> tracked(
+            int n, List<WeakReference<float[]>> refs, IntFunction<Void> before) {
         return () -> new Iterator<>() {
             private int i;
 
@@ -451,7 +498,9 @@ class MappedBuildTest {
         int n = 8 * CAP, lookAt = 7 * CAP + CAP / 2;
         TieredIndex m = attached();
         int kept = reachableAfter(m, n, lookAt);
-        assertTrue(kept >= 0 && kept <= CAP, "at most one part of the input is held after " + lookAt + " rows, and " + kept + " vectors are");
+        assertTrue(
+                kept >= 0 && kept <= CAP,
+                "at most one part of the input is held after " + lookAt + " rows, and " + kept + " vectors are");
         assertAllMapped(m, 8);
         // the same look at a tier that builds on the heap, so that the count above can fail
         assertEquals(lookAt, reachableAfter(tier(config(TieredIndex.VectorStorage.HEAP, 10, CAP)), n, lookAt));
@@ -520,19 +569,28 @@ class MappedBuildTest {
     void thePermitCountsTheMappedLayoutAndOneSegment() throws IOException {
         List<Long> asked = new ArrayList<>();
         HostEnv host = host(asked, Runnable::run);
-        TieredIndex heap = track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.HEAP, 10, CAP), host));
+        TieredIndex heap =
+                track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.HEAP, 10, CAP), host));
         TieredIndex t = track(new TieredIndex(DIM, Metric.COSINE, mapped(), host));
-        assertEquals(heap.estimatedBuildBytes(1000), t.estimatedBuildBytes(1000), "without a directory it builds on the heap");
+        assertEquals(
+                heap.estimatedBuildBytes(1000),
+                t.estimatedBuildBytes(1000),
+                "without a directory it builds on the heap");
         t.checkpoint(dir);
-        assertEquals(heap.estimatedBuildBytes(1000) - 4L * DIM * 1000, t.estimatedBuildBytes(1000), "one fp32 copy less");
+        assertEquals(
+                heap.estimatedBuildBytes(1000) - 4L * DIM * 1000, t.estimatedBuildBytes(1000), "one fp32 copy less");
         asked.clear();
         t.rebuildFrom(records(SEED, 0, 8 * CAP));
-        // one permit at a time: the first for one part and its input, each later one with the segments finished before it on top
+        // one permit at a time: the first for one part and its input, each later one with the segments finished before
+        // it on top
         assertEquals(8, asked.size(), asked.toString());
         assertEquals(t.estimatedBuildBytes(CAP) + 4L * DIM * CAP, asked.get(0));
         for (int i = 1; i < asked.size(); i++) assertTrue(asked.get(i) > asked.get(i - 1), asked.toString());
         assertTrue(asked.get(7) < heap.estimatedRebuildBytes(8 * CAP));
         long finished = 12L * 16 + 100;
-        assertEquals(t.estimatedBuildBytes(CAP) + 3L * CAP * finished, t.permitBytes(4 * CAP), "one part, and what the others keep on the heap");
+        assertEquals(
+                t.estimatedBuildBytes(CAP) + 3L * CAP * finished,
+                t.permitBytes(4 * CAP),
+                "one part, and what the others keep on the heap");
     }
 }

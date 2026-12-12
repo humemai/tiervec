@@ -25,20 +25,32 @@ final class DistanceCount {
     }
 
     /** full and quantized computations of all threads so far */
-    static long[] allThreads() { return new long[] {ALL_FULL.sum(), ALL_QUANTIZED.sum()}; }
+    static long[] allThreads() {
+        return new long[] {ALL_FULL.sum(), ALL_QUANTIZED.sum()};
+    }
 
     /** the distances of the exact scan of the tail of a tier, which are also in the counts above; only the copy of the library calls this (issue #404) */
     private static final ThreadLocal<long[]> TAIL = ThreadLocal.withInitial(() -> new long[1]);
 
-    static void tail(long n) { TAIL.get()[0] += n; }
+    static void tail(long n) {
+        TAIL.get()[0] += n;
+    }
 
-    static long tailSoFar() { return TAIL.get()[0]; }
+    static long tailSoFar() {
+        return TAIL.get()[0];
+    }
 
-    static long fullSoFar() { return COUNTS.get()[0]; }
+    static long fullSoFar() {
+        return COUNTS.get()[0];
+    }
 
-    static long quantizedSoFar() { return COUNTS.get()[1]; }
+    static long quantizedSoFar() {
+        return COUNTS.get()[1];
+    }
 
-    static long soFar() { return fullSoFar() + quantizedSoFar(); }
+    static long soFar() {
+        return fullSoFar() + quantizedSoFar();
+    }
 
     /** whether the library of this run counts: one exact search of two rows is tried */
     static boolean active() {

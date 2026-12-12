@@ -11,7 +11,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -40,6 +39,7 @@ class TierTailCorruptionTest {
     static final int ROWS = 40;
     /** the tail of generation 1: id 5 replaced (first), then ids 80 to 89 */
     static final int TAIL = 11;
+
     static final int HL = TailFile.HEADER_LEN;
     static final float[][] DATA = vectors(120, DIM, 1593);
     static final float[][] QUERIES = vectors(20, DIM, 1594);
@@ -78,13 +78,17 @@ class TierTailCorruptionTest {
             size1 = t.size();
             for (int i = 90; i < 95; i++) t.add(i, DATA[i + 1]);
             t.delete(81);
-            assertThrows(IOException.class, () -> t.checkpoint(twoGen, step -> {
-                if (step == FaultHook.Step.DIR_SYNCED_AFTER_RENAME) throw new IOException("simulated crash after the rename and before the cleanup");
-            }));
+            assertThrows(
+                    IOException.class,
+                    () -> t.checkpoint(twoGen, step -> {
+                        if (step == FaultHook.Step.DIR_SYNCED_AFTER_RENAME)
+                            throw new IOException("simulated crash after the rename and before the cleanup");
+                    }));
         }
         assertEquals(TAIL, Manifest.readLatest(single).tailRows());
         assertEquals(2, Manifest.readLatest(twoGen).generation());
-        assertTrue(Files.exists(twoGen.resolve(Manifest.tailName(1))) && Files.exists(twoGen.resolve(Manifest.tailName(2))));
+        assertTrue(Files.exists(twoGen.resolve(Manifest.tailName(1)))
+                && Files.exists(twoGen.resolve(Manifest.tailName(2))));
     }
 
     private static Hit[][] results(TieredIndex t) {
@@ -96,7 +100,8 @@ class TierTailCorruptionTest {
     private static void copy(Path from, Path to) throws IOException {
         try (Stream<Path> s = Files.list(from)) {
             for (Path p : (Iterable<Path>) s::iterator) {
-                if (!p.getFileName().toString().equals(DirectoryLock.FILE)) Files.copy(p, to.resolve(p.getFileName().toString()));
+                if (!p.getFileName().toString().equals(DirectoryLock.FILE))
+                    Files.copy(p, to.resolve(p.getFileName().toString()));
             }
         }
     }
@@ -112,7 +117,8 @@ class TierTailCorruptionTest {
         Map<String, byte[]> m = new TreeMap<>();
         try (Stream<Path> s = Files.list(d)) {
             for (Path p : (Iterable<Path>) s::iterator) {
-                if (!p.getFileName().toString().equals(DirectoryLock.FILE)) m.put(p.getFileName().toString(), Files.readAllBytes(p));
+                if (!p.getFileName().toString().equals(DirectoryLock.FILE))
+                    m.put(p.getFileName().toString(), Files.readAllBytes(p));
             }
         }
         return m;
@@ -121,7 +127,8 @@ class TierTailCorruptionTest {
     private static void assertUnchanged(Map<String, byte[]> before, Path d, String what) throws IOException {
         Map<String, byte[]> after = snapshot(d);
         assertEquals(before.keySet(), after.keySet(), what + ": the files in the directory");
-        for (Map.Entry<String, byte[]> e : before.entrySet()) assertArrayEquals(e.getValue(), after.get(e.getKey()), what + ": " + e.getKey());
+        for (Map.Entry<String, byte[]> e : before.entrySet())
+            assertArrayEquals(e.getValue(), after.get(e.getKey()), what + ": " + e.getKey());
     }
 
     /** opens the directory and returns the named exception that refused it; fails when an index comes back */
@@ -140,7 +147,8 @@ class TierTailCorruptionTest {
         CorruptException e = assertInstanceOf(CorruptException.class, openRefused(what), what);
         // when no manifest validates, readLatest wraps the failure of the newest one
         Throwable first = e.section() == null ? e.getCause() : e;
-        assertEquals(section, assertInstanceOf(CorruptException.class, first, what).section(), what + ": " + e.getMessage());
+        assertEquals(
+                section, assertInstanceOf(CorruptException.class, first, what).section(), what + ": " + e.getMessage());
         assertUnchanged(before, dir, what);
     }
 
@@ -152,7 +160,8 @@ class TierTailCorruptionTest {
             Hit[][] got = results(u);
             for (int i = 0; i < QUERIES.length; i++) assertArrayEquals(want1[i], got[i], what + ", query " + i);
         }
-        assertEquals(snapshot(single).keySet(), snapshot(dir).keySet(), what + ": the files of generation 1 and no other");
+        assertEquals(
+                snapshot(single).keySet(), snapshot(dir).keySet(), what + ": the files of generation 1 and no other");
     }
 
     private static byte[] flip(byte[] raw, int at, int bit) {
@@ -246,8 +255,21 @@ class TierTailCorruptionTest {
     /** a manifest that names {@code tail} as the tail file of {@code m}, with {@code rows} rows, the epoch and the high-water id given */
     private static byte[] manifestFor(Manifest m, long epoch, long hwm, long rows, byte[] tail) {
         int hl = le(tail).getInt(TailFile.H_LEN);
-        return new Manifest(m.generation(), epoch, hwm, m.versionCounter(), m.nextSegId(), m.fingerprint(), m.entries(), m.tombGeneration(),
-                m.tombLength(), m.tombCrc(), rows, tail.length, SegmentFormat.crc32c(tail, hl, tail.length - hl), m.major())
+        return new Manifest(
+                        m.generation(),
+                        epoch,
+                        hwm,
+                        m.versionCounter(),
+                        m.nextSegId(),
+                        m.fingerprint(),
+                        m.entries(),
+                        m.tombGeneration(),
+                        m.tombLength(),
+                        m.tombCrc(),
+                        rows,
+                        tail.length,
+                        SegmentFormat.crc32c(tail, hl, tail.length - hl),
+                        m.major())
                 .encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR);
     }
 
@@ -261,7 +283,9 @@ class TierTailCorruptionTest {
         int hl = b.getInt(TailFile.H_LEN);
         b.putInt(hl - 4, SegmentFormat.crc32c(raw, 0, hl - 4));
         Files.write(file, raw);
-        Files.write(dir.resolve(Manifest.manifestName(m.generation())), manifestFor(m, m.epoch(), m.hwm(), m.tailRows(), raw));
+        Files.write(
+                dir.resolve(Manifest.manifestName(m.generation())),
+                manifestFor(m, m.epoch(), m.hwm(), m.tailRows(), raw));
     }
 
     private static int idAt(int row) {
@@ -330,7 +354,10 @@ class TierTailCorruptionTest {
             fresh(template);
             forge(b -> b.putShort(TailFile.H_MAJOR, (short) (TailFile.MAJOR + 1)));
             Map<String, byte[]> before = snapshot(dir);
-            assertThrows(UnsupportedException.class, () -> Manifest.readLatest(dir), "never skipped for an older generation");
+            assertThrows(
+                    UnsupportedException.class,
+                    () -> Manifest.readLatest(dir),
+                    "never skipped for an older generation");
             assertInstanceOf(UnsupportedException.class, openRefused("tail major 2"));
             try (TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg())) {
                 assertThrows(UnsupportedException.class, () -> t.checkpoint(dir));
@@ -349,7 +376,10 @@ class TierTailCorruptionTest {
         byte[] grown = new byte[raw.length + 8];
         System.arraycopy(raw, 0, grown, 0, HL - 4);
         System.arraycopy(raw, HL, grown, longer, raw.length - HL);
-        le(grown).putShort(TailFile.H_MINOR, (short) 4).putInt(TailFile.H_LEN, longer).putInt(HL - 4, 0x5EED5EED);
+        le(grown)
+                .putShort(TailFile.H_MINOR, (short) 4)
+                .putInt(TailFile.H_LEN, longer)
+                .putInt(HL - 4, 0x5EED5EED);
         le(grown).putInt(longer - 4, SegmentFormat.crc32c(grown, 0, longer - 4));
         Files.write(file, grown);
         Files.write(dir.resolve(Manifest.manifestName(1)), manifestFor(m, m.epoch(), m.hwm(), TAIL, grown));

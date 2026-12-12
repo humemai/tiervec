@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import ai.humem.tiervec.TierStressModel.Entry;
 import ai.humem.tiervec.TierStressModel.Op;
 import ai.humem.tiervec.TierStressModel.Version;
-
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -34,10 +33,14 @@ class TierStressKillTest {
     @ParameterizedTest(name = "{0}")
     @EnumSource(TierStressModel.Mode.class)
     void aLoadOfManyThreadsRecoversFromKills(TierStressModel.Mode mode) throws Exception {
-        TierStress.Report report = TierStress.run(new TierStress.Options(mode, mode == TierStressModel.Mode.TIER ? 1 : 2, LIVES, DELAY_MS, 0), dir,
+        TierStress.Report report = TierStress.run(
+                new TierStress.Options(mode, mode == TierStressModel.Mode.TIER ? 1 : 2, LIVES, DELAY_MS, 0),
+                dir,
                 new TierStress.Report());
         System.out.println("STRESS " + mode + " " + report);
-        assertTrue(report.calls > 0 && report.searches > 0 && report.checkpoints > 0 && report.generations > 0, "the children did too little: " + report);
+        assertTrue(
+                report.calls > 0 && report.searches > 0 && report.checkpoints > 0 && report.generations > 0,
+                "the children did too little: " + report);
     }
 
     private static final long A = 0, B = ID_STRIDE, C = ID_STRIDE + 1;
@@ -45,7 +48,9 @@ class TierStressKillTest {
     /** writer 0 adds A, replaces it, and deletes it; writer 1 adds B, then adds C and deletes B in one batch; the stamps interleave */
     private static final List<List<Entry>> WRITERS = List.of(
             List.of(new Entry(Op.add(A, 1), 1, 2), new Entry(Op.add(A, 2), 5, 6), new Entry(Op.delete(A), 9, 10)),
-            List.of(new Entry(Op.add(B, 3), 3, 4), new Entry(new Op('b', new long[] {C}, new long[] {4}, new long[] {B}), 7, 8)));
+            List.of(
+                    new Entry(Op.add(B, 3), 3, 4),
+                    new Entry(new Op('b', new long[] {C}, new long[] {4}, new long[] {B}), 7, 8)));
 
     private static String cut(Map<Long, Long> found, Entry... checkpoints) {
         return TierStressModel.checkCut(Map.of(), WRITERS, found, List.of(checkpoints));
@@ -57,7 +62,8 @@ class TierStressKillTest {
         Entry running = new Entry(null, 0, OPEN);
         // the state after everything, with a checkpoint after everything
         assertNull(cut(Map.of(C, 4L), after));
-        // moments inside a checkpoint that was running at the kill: before any call, after the second add of A and the add of B, and so on
+        // moments inside a checkpoint that was running at the kill: before any call, after the second add of A and the
+        // add of B, and so on
         assertNull(cut(Map.of(), running));
         assertNull(cut(Map.of(A, 2L, B, 3L), running));
         assertNull(cut(Map.of(A, 2L, C, 4L), running));
@@ -74,7 +80,8 @@ class TierStressKillTest {
         assertNotNull(cut(Map.of(C, 4L, 7 * ID_STRIDE, 1L), after));
         // half a batch
         assertNotNull(cut(Map.of(B, 3L, C, 4L), running));
-        // each writer fits some moment, but not the same one: the batch (started at 7) without the replace that had returned at 6
+        // each writer fits some moment, but not the same one: the batch (started at 7) without the replace that had
+        // returned at 6
         assertNotNull(cut(Map.of(A, 1L, C, 4L), running));
         // more than the last checkpoint can hold: it returned at 4, before the replace of A started
         assertNotNull(cut(Map.of(A, 2L, B, 3L), new Entry(null, 0, 4)));

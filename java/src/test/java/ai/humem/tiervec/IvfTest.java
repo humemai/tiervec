@@ -64,7 +64,9 @@ public final class IvfTest {
                 ix.retrain();
                 String tag = m + "/" + qt;
                 IvfT.check(ix.isTrained() && ix.size() == n, tag + " trained, size");
-                IvfT.check(ix.nlist() == (int) Math.round(4 * Math.sqrt(n)), tag + " nlist is round(4 sqrt n), got " + ix.nlist());
+                IvfT.check(
+                        ix.nlist() == (int) Math.round(4 * Math.sqrt(n)),
+                        tag + " nlist is round(4 sqrt n), got " + ix.nlist());
                 int full = ix.nlist();
                 int exactBad = 0;
                 double rsum = 0;
@@ -74,10 +76,14 @@ public final class IvfTest {
                     rsum += IvfT.recall(g, t);
                     if (qt == Quant.NONE) {
                         if (!IvfT.sameIds(t, g)) exactBad++;
-                        else for (int j = 0; j < t.length; j++) if (Math.abs(t[j].score() - g[j].score()) > 1e-3f * Math.max(1f, Math.abs(t[j].score()))) exactBad++;
+                        else
+                            for (int j = 0; j < t.length; j++)
+                                if (Math.abs(t[j].score() - g[j].score())
+                                        > 1e-3f * Math.max(1f, Math.abs(t[j].score()))) exactBad++;
                     }
                 }
-                if (qt == Quant.NONE) IvfT.check(exactBad == 0, tag + " full probe equals brute force (bad " + exactBad + ")");
+                if (qt == Quant.NONE)
+                    IvfT.check(exactBad == 0, tag + " full probe equals brute force (bad " + exactBad + ")");
                 else IvfT.check(rsum / nq >= 0.98, tag + " full probe recall " + rsum / nq);
                 IvfT.check(ix.search(raw[n], 10, null).length == 10, tag + " default nprobe returns k hits");
             }
@@ -99,7 +105,8 @@ public final class IvfTest {
         IvfIndex ix = new IvfIndex(DIM, Metric.COSINE, prm);
         long t0 = System.nanoTime();
         for (int i = 0; i < n; i++) ix.add(i, raw[i]);
-        System.out.println("INFO add " + n + " vectors (includes the lazy training at 2000): " + (System.nanoTime() - t0) / 1_000_000 + " ms, rebuilds " + ix.rebuildCount());
+        System.out.println("INFO add " + n + " vectors (includes the lazy training at 2000): "
+                + (System.nanoTime() - t0) / 1_000_000 + " ms, rebuilds " + ix.rebuildCount());
         IvfT.check(ix.isTrained(), "lazily trained");
         IvfT.check(ix.nlist() == 179, "lazy nlist is round(4 sqrt 2000) = 179, got " + ix.nlist());
         IvfT.check(ix.size() == n, "size after adds");
@@ -116,11 +123,14 @@ public final class IvfTest {
         double best = 0;
         for (double r : rec) best = Math.max(best, r);
         IvfT.check(best >= 0.95, "recall@10 >= 0.95 at some nprobe, best " + best);
-        for (int i = 1; i < rec.length; i++) IvfT.check(rec[i] >= rec[i - 1] - 0.01, "recall does not fall with nprobe at step " + i);
+        for (int i = 1; i < rec.length; i++)
+            IvfT.check(rec[i] >= rec[i - 1] - 0.01, "recall does not fall with nprobe at step " + i);
         double[] full = IvfT.eval(ix, qs, truth, ix.nlist(), 10);
         IvfT.check(full[0] >= 0.99, "full probe recall " + full[0]);
         double[] dflt = IvfT.eval(ix, qs, truth, 0, 10);
-        System.out.println("INFO default nprobe " + Math.max(8, ix.nlist() / 16) + ": recall@10 " + String.format("%.4f", dflt[0]) + ", " + String.format("%.1f", dflt[1]) + " us/query; bytesHeld " + ix.bytesHeld() / 1024 + " KiB");
+        System.out.println("INFO default nprobe " + Math.max(8, ix.nlist() / 16) + ": recall@10 "
+                + String.format("%.4f", dflt[0]) + ", " + String.format("%.1f", dflt[1]) + " us/query; bytesHeld "
+                + ix.bytesHeld() / 1024 + " KiB");
         IvfT.check(dflt[0] >= 0.9, "default nprobe recall " + dflt[0]);
         IvfT.check(ix.listSkew() < 8.0, "list skew after retrain " + ix.listSkew());
         IvfT.check(!ix.needsRetrain(), "no retrain needed right after retrain");
@@ -134,10 +144,15 @@ public final class IvfTest {
         System.out.println("INFO fromVectors default nprobe: recall@10 " + String.format("%.4f", sr[0]));
         IvfT.check(sr[0] >= 0.9, "fromVectors recall " + sr[0]);
         seg.add(n + 7, raw[n + 7]);
-        IvfT.check(seg.size() == n + 1 && seg.search(raw[n + 7], 1, null)[0].id() == n + 7, "fromVectors index accepts adds");
+        IvfT.check(
+                seg.size() == n + 1 && seg.search(raw[n + 7], 1, null)[0].id() == n + 7,
+                "fromVectors index accepts adds");
         IvfT.check(seg.delete(5) && !seg.delete(5) && seg.size() == n, "fromVectors index accepts deletes");
-        IvfIndex small = IvfIndex.fromVectors(new long[] {10, 11, 12}, new float[][] {raw[0], raw[1], raw[2]}, DIM, Metric.COSINE, prm);
-        IvfT.check(!small.isTrained() && small.size() == 3 && small.search(raw[1], 1, null)[0].id() == 11, "fromVectors below trainAt is a flat exact segment");
+        IvfIndex small = IvfIndex.fromVectors(
+                new long[] {10, 11, 12}, new float[][] {raw[0], raw[1], raw[2]}, DIM, Metric.COSINE, prm);
+        IvfT.check(
+                !small.isTrained() && small.size() == 3 && small.search(raw[1], 1, null)[0].id() == 11,
+                "fromVectors below trainAt is a flat exact segment");
         try {
             IvfIndex.fromVectors(new long[] {1, 1}, new float[][] {raw[0], raw[1]}, DIM, Metric.COSINE, prm);
             IvfT.check(false, "fromVectors rejects duplicate ids");
@@ -170,7 +185,8 @@ public final class IvfTest {
         for (int i = 0; i < nq; i++) for (Hit h : ix.search(qs[i], 100, null)) if (!alive[(int) h.id()]) deadSeen++;
         IvfT.check(deadSeen == 0, "no deleted id returned (k = 100), saw " + deadSeen);
         double[] r2 = IvfT.eval(ix, qs, truth2, 0, 10);
-        System.out.println("INFO after deleting " + del + ": recall@10 " + String.format("%.4f", r2[0]) + ", dead fraction " + String.format("%.3f", ix.deadFraction()));
+        System.out.println("INFO after deleting " + del + ": recall@10 " + String.format("%.4f", r2[0])
+                + ", dead fraction " + String.format("%.3f", ix.deadFraction()));
         IvfT.check(r2[0] >= 0.9, "recall after deletes " + r2[0]);
         long b0 = ix.bytesHeld();
         ix.compact();
@@ -215,11 +231,15 @@ public final class IvfTest {
 
         // filters
         int[] mods = {2, 10, 100};
-        // Filtered probing stops when rerankFactor * k (50) QUALIFYING candidates are in the heap (the heap only receives vectors that pass
-        // allow) and it ends in a full scan, which is exact, when fewer qualify (1/100 at n=6000 measured 1.0000). At 1/10 and n=6000 about 420
-        // vectors qualify, so the stop rule looks at the nearest ~500 scanned vectors only, and a true top-10 neighbour just outside them is
+        // Filtered probing stops when rerankFactor * k (50) QUALIFYING candidates are in the heap (the heap only
+        // receives vectors that pass
+        // allow) and it ends in a full scan, which is exact, when fewer qualify (1/100 at n=6000 measured 1.0000). At
+        // 1/10 and n=6000 about 420
+        // vectors qualify, so the stop rule looks at the nearest ~500 scanned vectors only, and a true top-10 neighbour
+        // just outside them is
         // missed: measured 0.886 at n=6000 (scalar run) against 1.0000 at
-        // n=20000. The floor therefore depends on n: 0.9 from n=10000, 0.85 below (about 3 points under the n=6000 measurement).
+        // n=20000. The floor therefore depends on n: 0.9 from n=10000, 0.85 below (about 3 points under the n=6000
+        // measurement).
         double fl = n >= 10000 ? 0.9 : 0.85;
         double[] thr = {fl, fl, n >= 10000 ? 0.8 : 0.85};
         for (int mi = 0; mi < mods.length; mi++) {
@@ -236,12 +256,15 @@ public final class IvfTest {
                 if (g.length != tf[i].length) short_++;
             }
             double us = (System.nanoTime() - f0t) / 1000.0 / nq;
-            System.out.println("INFO filter selectivity 1/" + mod + ": recall@10 " + String.format("%.4f", rsum / nq) + ", " + String.format("%.1f", us) + " us/query");
+            System.out.println("INFO filter selectivity 1/" + mod + ": recall@10 " + String.format("%.4f", rsum / nq)
+                    + ", " + String.format("%.1f", us) + " us/query");
             IvfT.check(notAllowed == 0, "filter 1/" + mod + " returns only allowed live ids");
             IvfT.check(short_ == 0, "filter 1/" + mod + " returns as many hits as the oracle, short " + short_);
             IvfT.check(rsum / nq >= thr[mi], "filter 1/" + mod + " recall " + rsum / nq);
         }
-        IvfT.check(ix.search(qs[0], 10, id -> false).length == 0, "a filter that allows nothing returns nothing (full scan fallback ends)");
+        IvfT.check(
+                ix.search(qs[0], 10, id -> false).length == 0,
+                "a filter that allows nothing returns nothing (full scan fallback ends)");
         IvfT.section("recall sweep, fromVectors, deletes, compact, replace, filters (n=" + n + ")", p0, f0);
     }
 
@@ -280,7 +303,8 @@ public final class IvfTest {
             for (int i = 0; i < nq; i++) {
                 Hit[] g = ix.search(qs[i], 10, null, 8);
                 rs += IvfT.recall(g, truth[i]);
-                for (int a = 0; a < g.length; a++) for (int b = a + 1; b < g.length; b++) if (g[a].id() == g[b].id()) dups++;
+                for (int a = 0; a < g.length; a++)
+                    for (int b = a + 1; b < g.length; b++) if (g[a].id() == g[b].id()) dups++;
             }
             rr[ov - 1] = rs / nq;
             IvfT.check(dups == 0, "overlap " + ov + " has no duplicate ids in a result");
@@ -291,13 +315,17 @@ public final class IvfTest {
                 IvfT.check(sum > n && sum <= 2 * n, "overlap 2 stores most vectors twice, list total " + sum);
                 for (int i = 0; i < n; i += 3) ix.delete(i);
                 int back = 0;
-                for (int i = 0; i < nq; i++) for (Hit h : ix.search(qs[i], 50, null)) if (h.id() % 3 == 0 && h.id() < n) back++;
+                for (int i = 0; i < nq; i++)
+                    for (Hit h : ix.search(qs[i], 50, null)) if (h.id() % 3 == 0 && h.id() < n) back++;
                 IvfT.check(back == 0, "overlap 2: a deleted id is gone from both lists");
                 ix.add(1, raw[n]); // replace id 1
-                IvfT.check(ix.search(raw[n], 1, null)[0].id() == 1 && ix.size() == n - (n + 2) / 3, "overlap 2: replace and size");
+                IvfT.check(
+                        ix.search(raw[n], 1, null)[0].id() == 1 && ix.size() == n - (n + 2) / 3,
+                        "overlap 2: replace and size");
             }
         }
-        System.out.println("INFO overlap recall@10 at nprobe 8: overlap 1 " + String.format("%.4f", rr[0]) + ", overlap 2 " + String.format("%.4f", rr[1]));
+        System.out.println("INFO overlap recall@10 at nprobe 8: overlap 1 " + String.format("%.4f", rr[0])
+                + ", overlap 2 " + String.format("%.4f", rr[1]));
         IvfT.check(rr[1] >= rr[0] - 0.02, "overlap 2 recall is not worse than overlap 1");
         IvfT.section("boundary overlap", p0, f0);
     }

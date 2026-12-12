@@ -12,7 +12,9 @@ class ScalarTwinGraphConcurrencySq8Test {
     @BeforeAll
     static void setUp() {
         Checks.embedded();
-        assertFalse(Kernels.VECTOR, "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
+        assertFalse(
+                Kernels.VECTOR,
+                "this class needs -Dai.humem.tiervec.scalar=true, which the scalar-twin surefire execution sets");
     }
 
     @Test

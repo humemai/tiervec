@@ -61,7 +61,8 @@ class OutsideSlotTest {
     void offByDefaultTheGraphIsTheGraphOfBefore() {
         assertEquals(0, GraphIndex.Params.defaults().outsideDraws());
         Random r = new Random(5);
-        GraphIndex g = new GraphIndex(16, Metric.L2, GraphIndex.Params.defaults().withM(4).withEfConstruction(32));
+        GraphIndex g = new GraphIndex(
+                16, Metric.L2, GraphIndex.Params.defaults().withM(4).withEfConstruction(32));
         for (int i = 0; i < 1500; i++) {
             float[] v = new float[16];
             for (int j = 0; j < 16; j++) v[j] = (float) r.nextGaussian();
@@ -70,7 +71,8 @@ class OutsideSlotTest {
         for (int i = 0; i < 1500; i += 3) g.delete(i);
         g.consolidate();
         SealedGraph s = g.seal();
-        // these two hashes were taken from the graph that the code before this setting built for the same rows, M 4, efConstruction 32 and 500 deletes
+        // these two hashes were taken from the graph that the code before this setting built for the same rows, M 4,
+        // efConstruction 32 and 500 deletes
         assertEquals(1000, s.n);
         assertEquals(815648992, Arrays.hashCode(s.off0));
         assertEquals(1864335318, Arrays.hashCode(s.edges0));
@@ -128,14 +130,18 @@ class OutsideSlotTest {
         GraphIndex back = GraphIndex.fromSealed(s);
         for (int i = 0; i < n; i++) {
             long[] a = g.layer0Of(idOf(i)), b = back.layer0Of(idOf(i));
-            assertEquals(new HashSet<>(Arrays.stream(a).boxed().toList()), new HashSet<>(Arrays.stream(b).boxed().toList()));
+            assertEquals(
+                    new HashSet<>(Arrays.stream(a).boxed().toList()),
+                    new HashSet<>(Arrays.stream(b).boxed().toList()));
         }
-        // a graph that is grown from a sealed one with the setting gives the new rows the entry; a segment file does not record the setting
+        // a graph that is grown from a sealed one with the setting gives the new rows the entry; a segment file does
+        // not record the setting
         GraphIndex grown = GraphIndex.fromSealed(s, small(8));
         float[][] more = vectors(50, DIM, 12);
         for (int i = 0; i < 50; i++) grown.add(idOf(n + i), more[i]);
         for (int i = 0; i < 50; i++) assertTrue(grown.outsideTargetOf(idOf(n + i)) >= 0, "new row " + i);
-        assertEquals(-1L, grown.outsideTargetOf(idOf(0)), "a row that came in sealed has none until a repair draws one");
+        assertEquals(
+                -1L, grown.outsideTargetOf(idOf(0)), "a row that came in sealed has none until a repair draws one");
     }
 
     @Test
@@ -151,8 +157,12 @@ class OutsideSlotTest {
 
     @Test
     void theSettingHasABoundAndOneEntryPerRowCostsFourBytes() {
-        assertThrows(IllegalArgumentException.class, () -> GraphIndex.Params.defaults().withOutsideDraws(-1));
-        assertThrows(IllegalArgumentException.class, () -> GraphIndex.Params.defaults().withOutsideDraws(GraphIndex.Params.MAX_OUTSIDE_DRAWS + 1));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> GraphIndex.Params.defaults().withOutsideDraws(-1));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> GraphIndex.Params.defaults().withOutsideDraws(GraphIndex.Params.MAX_OUTSIDE_DRAWS + 1));
         GraphIndex.Params.defaults().withOutsideDraws(GraphIndex.Params.MAX_OUTSIDE_DRAWS);
         assertTrue(build(300, 8).bytesHeld() > build(300, 0).bytesHeld());
     }
@@ -163,10 +173,14 @@ class OutsideSlotTest {
     void theFingerprintHasTheSettingOnlyWhenItIsNotZero() {
         TieredIndex.Config base = TieredIndex.Config.defaults();
         // the text of a configuration without the setting is the text it had before the setting existed
-        assertEquals("tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr",
+        assertEquals(
+                "tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr",
                 base.fingerprint(8, Metric.L2).text());
-        assertEquals(base.fingerprint(8, Metric.L2), base.withGraph(base.graph().withOutsideDraws(0)).fingerprint(8, Metric.L2));
-        TieredIndex.Fingerprint on = base.withGraph(base.graph().withOutsideDraws(8)).fingerprint(8, Metric.L2);
+        assertEquals(
+                base.fingerprint(8, Metric.L2),
+                base.withGraph(base.graph().withOutsideDraws(0)).fingerprint(8, Metric.L2));
+        TieredIndex.Fingerprint on =
+                base.withGraph(base.graph().withOutsideDraws(8)).fingerprint(8, Metric.L2);
         assertTrue(on.text().endsWith(";graph.sq8=false;graph.outsideDraws=8;layer0=csr"), on.text());
         assertNotEquals(base.fingerprint(8, Metric.L2), on);
         assertNotEquals(on, base.withGraph(base.graph().withOutsideDraws(4)).fingerprint(8, Metric.L2));
@@ -186,17 +200,22 @@ class OutsideSlotTest {
         old.remove("graph.outsideDraws");
         assertEquals(0, TieredIndex.Config.fromStoredMap(old, w -> {}).graph().outsideDraws());
         for (String bad : new String[] {"-1", "65", "eight", "1.5", ""}) {
-            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> TieredIndex.Config.fromMap(Map.of("graph.outsideDraws", bad)), bad);
+            IllegalArgumentException e = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> TieredIndex.Config.fromMap(Map.of("graph.outsideDraws", bad)),
+                    bad);
             assertTrue(e.getMessage().contains("graph.outsideDraws"), e.getMessage());
         }
         // a search-time knob that changes in an open index keeps the setting
-        assertEquals(8, ConfigMap.reconfigured(c, ConfigMap.EF_SEARCH, "50").graph().outsideDraws());
+        assertEquals(
+                8, ConfigMap.reconfigured(c, ConfigMap.EF_SEARCH, "50").graph().outsideDraws());
     }
 
     // ---- the tier ----
 
     private static TieredIndex.Config tierCfg(int draws) {
-        return TierReopenTest.cfg().withGraph(GraphIndex.Params.defaults().withEfConstruction(64).withOutsideDraws(draws));
+        return TierReopenTest.cfg()
+                .withGraph(GraphIndex.Params.defaults().withEfConstruction(64).withOutsideDraws(draws));
     }
 
     @Test
@@ -211,8 +230,10 @@ class OutsideSlotTest {
             assertTrue(t.awaitIdle(60_000));
             assertEquals(2, t.segmentCount());
             t.checkpoint(dir);
-            // the reopen takes the segments as they are: the setting is no part of a segment, and the results are the same
-            try (TieredIndex u = TieredIndex.open(dir, tierCfg(8)); TieredIndex w = TieredIndex.open(dir, tierCfg(0))) {
+            // the reopen takes the segments as they are: the setting is no part of a segment, and the results are the
+            // same
+            try (TieredIndex u = TieredIndex.open(dir, tierCfg(8));
+                    TieredIndex w = TieredIndex.open(dir, tierCfg(0))) {
                 assertEquals(t.size(), u.size());
                 for (float[] q : qs) {
                     assertArrayEquals(t.search(q, 10, null), u.search(q, 10, null));

@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -26,7 +25,9 @@ import org.junit.jupiter.params.provider.EnumSource;
  * changes the layout of its segments without a graph build or a reopen, and refuses a build that cannot fit (#325). The budgets are
  * computed from the arithmetic of {@link Layout}; the tests measure no memory.
  */
-@DisabledOnOs(value = OS.WINDOWS, disabledReason = "these tests change the layout of files that can still be mapped, which Windows may keep")
+@DisabledOnOs(
+        value = OS.WINDOWS,
+        disabledReason = "these tests change the layout of files that can still be mapped, which Windows may keep")
 class AutoLayoutTest {
     private static final int DIM = 256, ROWS = 1500, CAP = 500, M = 16;
     private static final long SEED = 325;
@@ -75,8 +76,23 @@ class AutoLayoutTest {
 
     /** seals by sealNow (or by a tail that a budget shrinks), no merge by the dead rule, one build thread so that two tiers build the same graphs */
     private static TieredIndex.Config config(TieredIndex.VectorStorage storage, boolean sq8, int maxSegments) {
-        return new TieredIndex.Config(1 << 20, 0L, 10, maxSegments, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0), 1,
-                false, 0.0, TieredIndex.MergeMode.REBUILD, storage, CAP);
+        return new TieredIndex.Config(
+                1 << 20,
+                0L,
+                10,
+                maxSegments,
+                4,
+                1.01,
+                0,
+                4,
+                Quant.NONE,
+                new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0),
+                1,
+                false,
+                0.0,
+                TieredIndex.MergeMode.REBUILD,
+                storage,
+                CAP);
     }
 
     private static TieredIndex.Config auto() {
@@ -135,7 +151,8 @@ class AutoLayoutTest {
 
     @Test
     void theDefaultLeavesTheChoiceToTheLibrary() {
-        assertEquals(TieredIndex.VectorStorage.AUTO, TieredIndex.Config.defaults().vectorStorage());
+        assertEquals(
+                TieredIndex.VectorStorage.AUTO, TieredIndex.Config.defaults().vectorStorage());
         assertEquals(0, TieredIndex.Config.defaults().maxSegmentRows());
     }
 
@@ -152,7 +169,8 @@ class AutoLayoutTest {
         long heapBytes = t.bytesHeld(), seals = t.stats().seals();
 
         // a twin that was built compact from the start
-        TieredIndex twin = track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.MAPPED, true, 1000)));
+        TieredIndex twin =
+                track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.MAPPED, true, 1000)));
         twin.checkpoint(other);
         add(twin, 0, ROWS);
         twin.sealNow();
@@ -173,9 +191,14 @@ class AutoLayoutTest {
         assertLayout(t, 3, 3, 3);
         assertEquals(seals, t.stats().seals(), "no graph was built");
         assertEquals(0, t.stats().merges(), "no graph was built");
-        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
+        assertEquals(
+                List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE),
+                host.kinds,
+                "one permit per segment");
         // 4 * dim bytes of fp32 per row go, dim + 12 bytes of codes come; the marks of the hidden rows take a little
-        assertTrue(heapBytes - t.bytesHeld() >= ROWS * (3L * DIM - 12) - (64L << 10), "heap " + heapBytes + ", compact " + t.bytesHeld());
+        assertTrue(
+                heapBytes - t.bytesHeld() >= ROWS * (3L * DIM - 12) - (64L << 10),
+                "heap " + heapBytes + ", compact " + t.bytesHeld());
         assertEquals(answers(twin), answers(t), "the same graphs and codes as a compact build");
         List<Long> deleted = List.of(7L, 100L, 700L, 1200L);
         assertHolds(t, ROWS, deleted);
@@ -204,7 +227,8 @@ class AutoLayoutTest {
         host.budget = need / 3 * 4 + 64;
         again.maintain();
         assertLayout(again, 3, 0, 0);
-        assertEquals(heapAnswers, answers(again), "back on the heap: the same answers as a directory read into the heap");
+        assertEquals(
+                heapAnswers, answers(again), "back on the heap: the same answers as a directory read into the heap");
         assertHolds(again, ROWS, deleted);
         for (long id : deleted) again.add(id, vec(id));
         for (long id : deleted) again.delete(id);
@@ -212,7 +236,8 @@ class AutoLayoutTest {
         again.close();
         TieredIndex last = track(TieredIndex.open(dir, auto(), rich));
         assertHolds(last, ROWS, deleted);
-        // graph.sq8 is false: the heap segments that came back from the compact layout wrote their own files, so no codes are read on the reopen (#461)
+        // graph.sq8 is false: the heap segments that came back from the compact layout wrote their own files, so no
+        // codes are read on the reopen (#461)
         assertLayout(last, 3, 0, 0);
     }
 
@@ -222,7 +247,10 @@ class AutoLayoutTest {
         Host host = new Host();
         TieredIndex t = tier(auto().withMergeMode(mode), host);
         t.checkpoint(dir);
-        TieredIndex twin = track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.MAPPED, true, 1000).withMergeMode(mode)));
+        TieredIndex twin = track(new TieredIndex(
+                DIM,
+                Metric.COSINE,
+                config(TieredIndex.VectorStorage.MAPPED, true, 1000).withMergeMode(mode)));
         twin.checkpoint(other);
         for (int round = 0; round < 2; round++) {
             host.budget = Long.MAX_VALUE;
@@ -294,9 +322,13 @@ class AutoLayoutTest {
             if (directory) t.checkpoint(dir);
             add(t, 0, 100);
             host.budget = 100_000;
-            BuildRefusedException rebuild = assertThrows(BuildRefusedException.class, () -> t.rebuildFrom(records(0, ROWS)));
-            assertTrue(rebuild.getMessage().matches("(?s).*it needs about \\d+ bytes, and 100000 are available.*"), rebuild.getMessage());
-            assertEquals(!directory, rebuild.getMessage().contains("checkpoint into a directory"), rebuild.getMessage());
+            BuildRefusedException rebuild =
+                    assertThrows(BuildRefusedException.class, () -> t.rebuildFrom(records(0, ROWS)));
+            assertTrue(
+                    rebuild.getMessage().matches("(?s).*it needs about \\d+ bytes, and 100000 are available.*"),
+                    rebuild.getMessage());
+            assertEquals(
+                    !directory, rebuild.getMessage().contains("checkpoint into a directory"), rebuild.getMessage());
             assertHolds(t, 100, List.of());
 
             // writes and seals are never refused
@@ -324,7 +356,8 @@ class AutoLayoutTest {
         host.budget = below(CAP); // compact is chosen, and fp32 on the heap still fits
         AtomicBoolean full = new AtomicBoolean(true);
         t.setSpillHook((step, file) -> {
-            if (full.get() && step == TieredIndex.SpillStep.WRITTEN) throw new IOException("no space left, says the test");
+            if (full.get() && step == TieredIndex.SpillStep.WRITTEN)
+                throw new IOException("no space left, says the test");
         });
         t.sealNow();
         assertLayout(t, 1, 0, 0);

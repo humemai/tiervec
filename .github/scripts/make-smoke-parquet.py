@@ -12,6 +12,7 @@ harness on the result.
 
     uv run --python 3.12 .github/scripts/make-smoke-parquet.py OUT_DIR ROWS DIM SHARDS
 """
+
 from __future__ import annotations
 
 import sys
@@ -35,10 +36,12 @@ def main() -> None:
     x = centres[rng.integers(0, 20, size=rows)] + 0.5 * rng.normal(size=(rows, dim))
     x *= rng.uniform(0.5, 2.0, size=(rows, 1))
     for i, part in enumerate(np.array_split(np.arange(rows), shards)):
-        table = pa.table({
-            "_id": pa.array([f"<row/{j}>" for j in part], type=pa.string()),
-            COLUMN: pa.array([x[j].tolist() for j in part], type=pa.list_(pa.float64())),
-        })
+        table = pa.table(
+            {
+                "_id": pa.array([f"<row/{j}>" for j in part], type=pa.string()),
+                COLUMN: pa.array([x[j].tolist() for j in part], type=pa.list_(pa.float64())),
+            }
+        )
         pq.write_table(table, out / f"train-{i:05d}-of-{shards:05d}.parquet", row_group_size=500)
     print(f"wrote {rows} rows of dimension {dim} in {shards} files to {out}")
 

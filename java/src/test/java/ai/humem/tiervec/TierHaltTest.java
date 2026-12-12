@@ -56,10 +56,12 @@ class TierHaltTest {
 
     static Stream<Arguments> points() {
         List<Arguments> l = new ArrayList<>();
-        // the checkpoint that is cut: the first one is cut before and after its rename (no generation, then generation 1), the later ones between two generations
+        // the checkpoint that is cut: the first one is cut before and after its rename (no generation, then generation
+        // 1), the later ones between two generations
         final int[] checkpointOf = {1, 3, 2, 3, 2, 1, 3};
         assertEquals(FaultHook.Step.values().length, checkpointOf.length, "one checkpoint number for every step");
-        for (FaultHook.Step s : FaultHook.Step.values()) l.add(Arguments.of(s, checkpointOf[s.ordinal()], 1000L + s.ordinal()));
+        for (FaultHook.Step s : FaultHook.Step.values())
+            l.add(Arguments.of(s, checkpointOf[s.ordinal()], 1000L + s.ordinal()));
         return l.stream();
     }
 
@@ -91,7 +93,8 @@ class TierHaltTest {
                 assertEquals(x[0], y[0], what + ", query " + i + ", hit " + j + ": the id");
                 float fx = Float.intBitsToFloat(Integer.parseInt(x[1]));
                 float fy = Float.intBitsToFloat(Integer.parseInt(y[1]));
-                assertEquals(fx, fy, Math.abs(fx) * 1e-5f + 1e-6f, what + ", query " + i + ", hit " + j + ": the score");
+                assertEquals(
+                        fx, fy, Math.abs(fx) * 1e-5f + 1e-6f, what + ", query " + i + ", hit " + j + ": the score");
             }
         }
     }
@@ -107,7 +110,9 @@ class TierHaltTest {
 
     private static Set<String> names(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE)).collect(Collectors.toCollection(TreeSet::new));
+            return s.map(p -> p.getFileName().toString())
+                    .filter(n -> !n.equals(DirectoryLock.FILE))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
@@ -127,17 +132,25 @@ class TierHaltTest {
         cmd.add(Integer.toString(gen));
         cmd.add(step.name());
         cmd.add(Long.toString(seed));
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        Process p = new ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .redirectOutput(log.toFile())
+                .start();
         if (!p.waitFor(120, TimeUnit.SECONDS)) {
             p.destroyForcibly();
             fail("the child did not halt within 120 s: " + Files.readString(log));
         }
-        assertEquals(HALT_CODE, p.exitValue(), "the child halts itself at " + step + " of checkpoint " + gen + ", its output: " + Files.readString(log));
+        assertEquals(
+                HALT_CODE,
+                p.exitValue(),
+                "the child halts itself at " + step + " of checkpoint " + gen + ", its output: "
+                        + Files.readString(log));
     }
 
     @ParameterizedTest(name = "halt after {0} in checkpoint {1}, seed {2}")
     @MethodSource("points")
-    void aHaltAtAnyStepOfACheckpointLeavesTheGenerationBeforeOrTheOneBeingPublished(FaultHook.Step step, int gen, long seed) throws Exception {
+    void aHaltAtAnyStepOfACheckpointLeavesTheGenerationBeforeOrTheOneBeingPublished(
+            FaultHook.Step step, int gen, long seed) throws Exception {
         haltAndCheck(dir, expect, step, gen, seed);
     }
 
@@ -165,7 +178,8 @@ class TierHaltTest {
             assertNull(u.openFallbackCause(), what);
             assertEquals(size, u.size(), what);
             assertEquals(latest.tailRows(), u.pendingTail(), what);
-            assertSameAnswers(want, digest(u, vectors(QUERIES, DIM, seed + 1)), what); // the child's queries: its seed plus one
+            assertSameAnswers(
+                    want, digest(u, vectors(QUERIES, DIM, seed + 1)), what); // the child's queries: its seed plus one
         }
         assertEquals(expectedNames(latest), names(dir), what + ": open left exactly the files of the live generation");
     }

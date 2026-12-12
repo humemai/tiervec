@@ -31,5 +31,5 @@ public interface FaultHook {
     void at(Step step) throws IOException;
 
     /** no fault */
-    FaultHook NONE = step -> { };
+    FaultHook NONE = step -> {};
 }

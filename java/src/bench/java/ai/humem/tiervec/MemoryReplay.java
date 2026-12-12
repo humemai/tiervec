@@ -50,19 +50,25 @@ final class MemoryReplay {
         private final List<List<LiveRows.Top[][]>> filteredTops = new ArrayList<>();
         /** by collection and restart: the exact answers of the queries of the checkpoint before it, over the rows live at the restart */
         private final List<List<LiveRows.Top[]>> restartTops = new ArrayList<>();
+
         final int checkpoints, restarts;
         /** the queries of all checkpoints, and the mean over them of {@link #intrinsicDimension()} and of {@link #contrast()} */
         long queries;
+
         private double dimensionSum, contrastSum;
 
         /** the mean estimate of the local intrinsic dimension at the queries ({@link LiveRows#intrinsicDimension}) */
-        double intrinsicDimension() { return dimensionSum / queries; }
+        double intrinsicDimension() {
+            return dimensionSum / queries;
+        }
 
         /**
          * The mean relative contrast of the queries: the mean distance to the live rows over the distance to the 10th nearest. Close to 1: the
          * neighbours of a query are hardly closer than any other row.
          */
-        double contrast() { return contrastSum / queries; }
+        double contrast() {
+            return contrastSum / queries;
+        }
 
         /** the queries of one checkpoint, summed over the collections */
         int queriesAt(int checkpoint) {
@@ -101,14 +107,18 @@ final class MemoryReplay {
                             for (int i = 0; i < f.length; i++) {
                                 long salt = RowFilter.checkpointSalt(runbook.params.seed(), c, mine.size(), i);
                                 for (int cell = 0; cell < RowFilter.CELLS; cell++) {
-                                    f[i][cell] = live.top(lastQueries[i], K, RowFilter.cell(cell, salt).allowed(live, lastQueries[i], clusters));
+                                    f[i][cell] = live.top(
+                                            lastQueries[i],
+                                            K,
+                                            RowFilter.cell(cell, salt).allowed(live, lastQueries[i], clusters));
                                 }
                             }
                             mine.add(t);
                             filtered.add(f);
                         }
                         case RESTART, KILL -> {
-                            if (lastQueries == null) throw new IllegalStateException("a restart before the first checkpoint");
+                            if (lastQueries == null)
+                                throw new IllegalStateException("a restart before the first checkpoint");
                             LiveRows.Top[] t = new LiveRows.Top[lastQueries.length];
                             for (int i = 0; i < t.length; i++) t[i] = live.top(lastQueries[i], K);
                             atRestarts.add(t);
@@ -142,6 +152,7 @@ final class MemoryReplay {
         long added, deleted, batches, searches, probes;
         /** by checkpoint: the sum of recall over the queries, and their number */
         double[] recallSum;
+
         long[] recallCount;
         long rowsBuilt, rowsRebuilt, bytesHeld, liveRows;
         /**
@@ -164,10 +175,14 @@ final class MemoryReplay {
          * By filter cell, over the filtered searches of the runbook and of the checkpoints: their number, the allowed rows summed over them,
          * and the short answers. Then those of the checkpoints alone, and their distance computations.
          */
-        final long[] cellSearches = new long[RowFilter.CELLS], cellAllowed = new long[RowFilter.CELLS], cellShort = new long[RowFilter.CELLS],
-                cellScored = new long[RowFilter.CELLS], cellDistances = new long[RowFilter.CELLS];
+        final long[] cellSearches = new long[RowFilter.CELLS],
+                cellAllowed = new long[RowFilter.CELLS],
+                cellShort = new long[RowFilter.CELLS],
+                cellScored = new long[RowFilter.CELLS],
+                cellDistances = new long[RowFilter.CELLS];
         /** by checkpoint and filter cell: the sum of recall over the filtered queries, and their number */
         double[][] filteredSum;
+
         long[][] filteredCount;
         /** by restart of the runbook, summed over the collections */
         Restart[] restarts;
@@ -178,10 +193,13 @@ final class MemoryReplay {
         long[] selfQueried, lost;
         /** by checkpoint: the recall of each query of the checkpoint, of all collections, and how many are filled in */
         double[][] queryRecall;
+
         int[] queryRecallFilled;
 
         /** the share of the rows searched for at a checkpoint that were not found; 0 when none was searched for */
-        double lostShare(int checkpoint) { return selfQueried[checkpoint] == 0 ? 0 : (double) lost[checkpoint] / selfQueried[checkpoint]; }
+        double lostShare(int checkpoint) {
+            return selfQueried[checkpoint] == 0 ? 0 : (double) lost[checkpoint] / selfQueried[checkpoint];
+        }
 
         /** the share of the queries of a checkpoint with a recall below {@code bound} */
         double shareBelow(int checkpoint, double bound) {
@@ -203,13 +221,21 @@ final class MemoryReplay {
         }
 
         /** the lowest recall of a query of a checkpoint */
-        double queryMinRecall(int checkpoint) { return worstRecall(checkpoint, 0); }
+        double queryMinRecall(int checkpoint) {
+            return worstRecall(checkpoint, 0);
+        }
 
-        double filteredRecall(int checkpoint, int cell) { return filteredSum[checkpoint][cell] / filteredCount[checkpoint][cell]; }
+        double filteredRecall(int checkpoint, int cell) {
+            return filteredSum[checkpoint][cell] / filteredCount[checkpoint][cell];
+        }
 
-        double recall(int checkpoint) { return recallCount[checkpoint] == 0 ? 0 : recallSum[checkpoint] / recallCount[checkpoint]; }
+        double recall(int checkpoint) {
+            return recallCount[checkpoint] == 0 ? 0 : recallSum[checkpoint] / recallCount[checkpoint];
+        }
 
-        double finalRecall() { return recall(recallSum.length - 1); }
+        double finalRecall() {
+            return recall(recallSum.length - 1);
+        }
 
         double lowestRecall() {
             double min = 1;
@@ -240,6 +266,7 @@ final class MemoryReplay {
         long violations;
         /** the queries scored before the stop and again after the open, and the sums of their recall */
         long queries;
+
         double recallBefore, recallAfter;
     }
 
@@ -285,7 +312,13 @@ final class MemoryReplay {
     }
 
     /** its own method, so that no local variable keeps an arm reachable when the heap is measured */
-    private static void replayAll(Runbook runbook, Answers answers, Supplier<MemoryArm> open, int probeEvery, int selfQueries, Result r,
+    private static void replayAll(
+            Runbook runbook,
+            Answers answers,
+            Supplier<MemoryArm> open,
+            int probeEvery,
+            int selfQueries,
+            Result r,
             List<MemoryArm> arms) {
         for (int c = 0; c < runbook.collections.size(); c++) {
             MemoryArm arm = open.get();
@@ -294,7 +327,8 @@ final class MemoryReplay {
             r.fullAnswers = arm.fullAnswers();
             r.fullFilteredAnswers = arm.fullFilteredAnswers();
             r.persists = arm.persists();
-            Replayed replayed = new Replayed(arm, open, r, answers, runbook.params.seed(), Runbook.centres(runbook.params, c), probeEvery, c);
+            Replayed replayed = new Replayed(
+                    arm, open, r, answers, runbook.params.seed(), Runbook.centres(runbook.params, c), probeEvery, c);
             replayed.selfQueries = selfQueries;
             replayed.replay(runbook.collections.get(c));
             arm = replayed.arm; // a restart of an arm that persists nothing opened another one
@@ -307,7 +341,8 @@ final class MemoryReplay {
 
     /** adds to the result what an arm counted over its life, when its replay is done or a restart is about to close it */
     private static void tally(Result r, MemoryArm arm, int collection) {
-        if (arm.failure() != null) r.failures.add("collection " + collection + ": the maintenance failed: " + arm.failure());
+        if (arm.failure() != null)
+            r.failures.add("collection " + collection + ": the maintenance failed: " + arm.failure());
         r.rowsBuilt += arm.rowsBuilt();
         r.rowsRebuilt += arm.rowsRebuilt();
         arm.counters().forEach((key, value) -> r.counters.merge(key, value, Long::sum));
@@ -348,15 +383,25 @@ final class MemoryReplay {
         private final LiveRows live = new LiveRows();
         /** every id that the collection has held, and the writes since the last persist, as a host's log would keep them */
         private final Set<Long> everHeld = new TreeSet<>();
+
         private final List<Runbook.Op> unpersisted = new ArrayList<>();
         private float[][] lastQueries;
         private long singleWrites;
         private int checkpoint, restart;
         /** see {@link MemoryReplay#run(Runbook, Answers, Supplier, int, int)} */
         private int selfQueries;
+
         private String where;
 
-        Replayed(MemoryArm arm, Supplier<MemoryArm> open, Result r, Answers answers, long seed, float[][] centres, int probeEvery, int collection) {
+        Replayed(
+                MemoryArm arm,
+                Supplier<MemoryArm> open,
+                Result r,
+                Answers answers,
+                long seed,
+                float[][] centres,
+                int probeEvery,
+                int collection) {
             this.arm = arm;
             this.open = open;
             this.r = r;
@@ -430,8 +475,12 @@ final class MemoryReplay {
                     Hit[] hits = arm.checkpointSearch(q, K, only);
                     r.cellDistances[cell] += DistanceCount.soFar() - before;
                     r.cellScored[cell]++;
-                    count(cell, allowed.length, r.violations.filteredAnswer(live, q, hits, allowed, K, where + " filtered query " + i));
-                    Hit[] inside = Arrays.stream(hits).filter(h -> only.test(h.id())).toArray(Hit[]::new);
+                    count(
+                            cell,
+                            allowed.length,
+                            r.violations.filteredAnswer(live, q, hits, allowed, K, where + " filtered query " + i));
+                    Hit[] inside =
+                            Arrays.stream(hits).filter(h -> only.test(h.id())).toArray(Hit[]::new);
                     r.filteredSum[checkpoint][cell] += live.recall(truth[i][cell], q, inside);
                     r.filteredCount[checkpoint][cell]++;
                 }
@@ -493,7 +542,8 @@ final class MemoryReplay {
             r.rowsBuilt -= built;
             r.rowsRebuilt -= rebuilt;
             long[] ids = everHeld.stream().mapToLong(Long::longValue).toArray();
-            for (int i = 0; i < ids.length; i += PROBED_AT_ONCE) probe(lastQueries[0], Arrays.copyOfRange(ids, i, Math.min(ids.length, i + PROBED_AT_ONCE)));
+            for (int i = 0; i < ids.length; i += PROBED_AT_ONCE)
+                probe(lastQueries[0], Arrays.copyOfRange(ids, i, Math.min(ids.length, i + PROBED_AT_ONCE)));
             x.recallAfter += score(truth, " after the open");
             x.queries += truth.length;
             x.liveRows += live.size();
@@ -535,7 +585,9 @@ final class MemoryReplay {
             for (int i = 0; i < queries.length; i++) {
                 float[] q = queries[i];
                 refresh();
-                long full = DistanceCount.fullSoFar(), quantized = DistanceCount.quantizedSoFar(), tail = DistanceCount.tailSoFar();
+                long full = DistanceCount.fullSoFar(),
+                        quantized = DistanceCount.quantizedSoFar(),
+                        tail = DistanceCount.tailSoFar();
                 Hit[] hits = arm.checkpointSearch(q, K, null);
                 r.searchTail += DistanceCount.tailSoFar() - tail;
                 quantized = DistanceCount.quantizedSoFar() - quantized;
@@ -653,26 +705,32 @@ final class MemoryReplay {
             CountDownLatch started = new CountDownLatch(1);
             SizedIdFilter only = Violations.only(ids);
             AtomicLong refreshed = new AtomicLong(); // what the refreshes of the watching thread computed
-            Thread watcher = new Thread(() -> {
-                try {
-                    do {
-                        long counted = DistanceCount.soFar(); // of the watching thread
-                        arm.refresh();
-                        refreshed.addAndGet(DistanceCount.soFar() - counted);
-                        if (Violations.showsPart(q, ids, before, after, arm.search(q, ids.length, only))) part.set(true);
-                        started.countDown();
-                    } while (!done.get());
-                } catch (Throwable t) {
-                    error.set(t);
-                } finally {
-                    started.countDown();
-                }
-            }, "batch-watcher");
+            Thread watcher = new Thread(
+                    () -> {
+                        try {
+                            do {
+                                long counted = DistanceCount.soFar(); // of the watching thread
+                                arm.refresh();
+                                refreshed.addAndGet(DistanceCount.soFar() - counted);
+                                if (Violations.showsPart(q, ids, before, after, arm.search(q, ids.length, only)))
+                                    part.set(true);
+                                started.countDown();
+                            } while (!done.get());
+                        } catch (Throwable t) {
+                            error.set(t);
+                        } finally {
+                            started.countDown();
+                        }
+                    },
+                    "batch-watcher");
             watcher.start();
             try {
                 started.await();
                 try {
-                    long counted = DistanceCount.soFar(); // of this thread only, so the searches of the watching thread are not counted
+                    long counted =
+                            DistanceCount
+                                    .soFar(); // of this thread only, so the searches of the watching thread are not
+                    // counted
                     arm.applyBatch(writes);
                     r.writeDistances += DistanceCount.soFar() - counted;
                 } finally {
@@ -684,7 +742,8 @@ final class MemoryReplay {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("interrupted while a batch was applied", e);
             }
-            if (error.get() != null) throw new IllegalStateException(where + ": a search beside the batch failed", error.get());
+            if (error.get() != null)
+                throw new IllegalStateException(where + ": a search beside the batch failed", error.get());
             return part.get();
         }
     }

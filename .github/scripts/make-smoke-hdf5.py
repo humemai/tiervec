@@ -7,6 +7,7 @@
 
 Integer coordinates from 0 to 255 around a few centers, like SIFT. The neighbors are the 10 nearest rows by an exact scan.
 """
+
 import sys
 
 import h5py

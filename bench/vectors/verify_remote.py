@@ -18,6 +18,7 @@ files, 307 and 614 MB, and the small files), never the 107 GB and 45 GB files th
 
 Exit status 0 when everything passed, 1 when anything failed (one line `FAIL <file>: <what>` and a GitHub annotation each), 2 on a usage error.
 """
+
 import argparse
 import base64
 import hashlib
@@ -92,7 +93,9 @@ def probe(url):
     with opener(url, headers={"Range": "bytes=0-7"}) as r:
         head = r.read(8)
         m = re.fullmatch(r"bytes 0-\d+/(\d+)", r.headers.get("Content-Range", ""))
-        total = int(m.group(1)) if m else (int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None)
+        total = (
+            int(m.group(1)) if m else (int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None)
+        )
     md5 = None
     try:
         with opener(url, method="HEAD", tries=2) as r:
@@ -134,7 +137,10 @@ def check_headers(rep, e):
     else:
         rep.ok("size of the whole file equals the manifest")
     if len(head) < 8 or struct.unpack("<II", head) != (e["header_count"], e["header_dim"]):
-        rep.fail(name, f"the header says {struct.unpack('<II', head) if len(head) == 8 else head!r}, the manifest says {(e['header_count'], e['header_dim'])}")
+        rep.fail(
+            name,
+            f"the header says {struct.unpack('<II', head) if len(head) == 8 else head!r}, the manifest says {(e['header_count'], e['header_dim'])}",
+        )
     else:
         rep.ok("header equals the manifest")
     if md5 is not None and e.get("host_md5"):
@@ -179,11 +185,11 @@ def compare_truth(queries, base, truth_ids, truth_scores, metric, k, tolerance):
     nq, n = len(q), len(base)
     scores = np.empty((nq, n))
     for start in range(0, n, 10_000):
-        b = base[start:start + 10_000].astype(np.float64)
+        b = base[start : start + 10_000].astype(np.float64)
         if metric == "negative_inner_product":
-            scores[:, start:start + len(b)] = -(q @ b.T)
+            scores[:, start : start + len(b)] = -(q @ b.T)
         elif metric == "squared_l2":
-            scores[:, start:start + len(b)] = (q * q).sum(1)[:, None] - 2 * (q @ b.T) + (b * b).sum(1)[None, :]
+            scores[:, start : start + len(b)] = (q * q).sum(1)[:, None] - 2 * (q @ b.T) + (b * b).sum(1)[None, :]
         else:
             raise ValueError(f"unknown metric {metric}")
     problems, exact, tied, worst = [], 0, 0, 0.0
@@ -205,7 +211,9 @@ def compare_truth(queries, base, truth_ids, truth_scores, metric, k, tolerance):
         inside = set(ids.tolist())
         missed = [j for j in np.flatnonzero(row < kth - tolerance).tolist() if j not in inside]
         if missed:
-            problems.append(f"query {i}: {len(missed)} row(s) score better than the published {k}th answer, for example row {missed[0]} ({row[missed[0]]:.6g} < {kth:.6g})")
+            problems.append(
+                f"query {i}: {len(missed)} row(s) score better than the published {k}th answer, for example row {missed[0]} ({row[missed[0]]:.6g} < {kth:.6g})"
+            )
         elif set(np.argsort(row, kind="stable")[:k].tolist()) == inside:
             exact += 1
         else:
@@ -241,8 +249,11 @@ def run(rep, manifest, workdir):
             rep.fail(c["truth"], p)
         if not problems:
             rep.ok(f"exact top-{k} of {nq} queries over {rows} rows equals the published answers")
-        print(f"{label}: {nq} queries x {rows} rows, top {k}: {exact} identical, {tied} tied within {c['tolerance']}, "
-              f"{len(problems)} wrong; largest score difference {worst:.3g}", flush=True)
+        print(
+            f"{label}: {nq} queries x {rows} rows, top {k}: {exact} identical, {tied} tied within {c['tolerance']}, "
+            f"{len(problems)} wrong; largest score difference {worst:.3g}",
+            flush=True,
+        )
 
 
 def main(argv=None):

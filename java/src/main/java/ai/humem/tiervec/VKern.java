@@ -24,7 +24,9 @@ final class VKern {
     static final int L = F.length();
     /** a bytes species with the same lane count as F needs at least 64 bits, i.e. L >= 8; below that dotQ8 is not available here and Kern uses the scalar twin */
     static final boolean Q8_OK = L >= 8;
-    static final VectorSpecies<Byte> BS = Q8_OK ? VectorSpecies.of(byte.class, VectorShape.forBitSize(L * 8)) : ByteVector.SPECIES_64;
+
+    static final VectorSpecies<Byte> BS =
+            Q8_OK ? VectorSpecies.of(byte.class, VectorShape.forBitSize(L * 8)) : ByteVector.SPECIES_64;
 
     /** rearranged with this shuffle, lane j holds lane j + 8 for j below 8; used only when L is 16 */
     private static final VectorShuffle<Float> DOWN8 = VectorShuffle.fromOp(F, j -> (j + 8) % L);
@@ -50,7 +52,8 @@ final class VKern {
             s0 = FloatVector.fromArray(F, a, ao + i).fma(FloatVector.fromArray(F, b, bo + i), s0);
             s1 = FloatVector.fromArray(F, a, ao + i + L).fma(FloatVector.fromArray(F, b, bo + i + L), s1);
         }
-        for (; i + L <= n; i += L) s0 = FloatVector.fromArray(F, a, ao + i).fma(FloatVector.fromArray(F, b, bo + i), s0);
+        for (; i + L <= n; i += L)
+            s0 = FloatVector.fromArray(F, a, ao + i).fma(FloatVector.fromArray(F, b, bo + i), s0);
         float s = laneSum(s0.add(s1));
         for (; i < n; i++) s += a[ao + i] * b[bo + i];
         return s;
@@ -71,7 +74,10 @@ final class VKern {
             s0 = d0.fma(d0, s0);
         }
         float s = laneSum(s0.add(s1));
-        for (; i < n; i++) { float d = a[ao + i] - b[bo + i]; s += d * d; }
+        for (; i < n; i++) {
+            float d = a[ao + i] - b[bo + i];
+            s += d * d;
+        }
         return s;
     }
 
@@ -80,7 +86,8 @@ final class VKern {
         FloatVector s0 = FloatVector.zero(F);
         int i = 0;
         for (; i + L <= n; i += L) {
-            FloatVector c = (FloatVector) ByteVector.fromArray(BS, codes, co + i).convertShape(VectorOperators.B2F, F, 0);
+            FloatVector c =
+                    (FloatVector) ByteVector.fromArray(BS, codes, co + i).convertShape(VectorOperators.B2F, F, 0);
             s0 = FloatVector.fromArray(F, q, i).fma(c, s0);
         }
         float s = laneSum(s0);

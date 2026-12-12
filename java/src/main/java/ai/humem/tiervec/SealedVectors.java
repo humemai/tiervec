@@ -66,7 +66,8 @@ interface SealedVectors {
             this.mask = (1 << shift) - 1;
             this.length = rows * dim;
             this.chunks = new float[(int) (((long) rows + mask) >>> shift)][];
-            for (int i = 0; i < chunks.length; i++) chunks[i] = new float[Math.min(mask + 1, rows - (i << shift)) * dim];
+            for (int i = 0; i < chunks.length; i++)
+                chunks[i] = new float[Math.min(mask + 1, rows - (i << shift)) * dim];
         }
 
         /** the rows of one array: the largest power of two of rows that fit {@link #CHUNK_BYTES}, and one row at least */
@@ -264,7 +265,9 @@ interface SealedVectors {
             for (int i = 0; i < pieces.length; i++) {
                 final int first = i << shift;
                 final long bytes = (long) Math.min(perPiece, rows - first) * rowBytes;
-                pieces[i] = ch.map(FileChannel.MapMode.READ_ONLY, offset + (long) first * rowBytes, bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+                pieces[i] = ch.map(FileChannel.MapMode.READ_ONLY, offset + (long) first * rowBytes, bytes)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer();
                 used = true;
             }
             return new Mapped(pieces, dim, shift, rows * dim);
@@ -302,7 +305,11 @@ interface SealedVectors {
 
         @Override
         public void copy(int row, float[] dst, int dstOff) {
-            pieces[row >>> shift].get((row & mask) * dim, dst, dstOff, dim); // an absolute get: it moves no position, so readers share the buffer
+            pieces[row >>> shift].get(
+                    (row & mask) * dim,
+                    dst,
+                    dstOff,
+                    dim); // an absolute get: it moves no position, so readers share the buffer
         }
 
         @Override

@@ -2,7 +2,6 @@ package ai.humem.tiervec;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -34,9 +33,11 @@ final class TailFile {
     static final int HELD_FROM_MINOR = 1;
     /** bytes of the header in this version; the last 4 are its CRC32C. A newer minor may make it longer, up to {@link #MAX_HEADER} */
     static final int HEADER_LEN = 40;
+
     static final int MAX_HEADER = 4096;
     /** byte offsets of the header fields */
     static final int H_MAJOR = 8, H_MINOR = 10, H_LEN = 12, H_GEN = 16, H_ROWS = 24, H_DIM = 32;
+
     private static final int BUFFER = 1 << 16;
 
     /** the rows of a tail: row {@code i} has {@code ids[i]}, {@code vers[i]} and {@code vecs[i]}; versions increase strictly with the row */
@@ -76,12 +77,20 @@ final class TailFile {
     static Written write(Path file, long generation, int dim, Rows rows) throws IOException {
         final int n = rows.size();
         if (n == 0) throw new IllegalArgumentException("an empty tail has no file");
-        if (rows.vers().length != n || rows.vecs().length != n) throw new IllegalArgumentException("the arrays of the tail rows differ in length");
+        if (rows.vers().length != n || rows.vecs().length != n)
+            throw new IllegalArgumentException("the arrays of the tail rows differ in length");
         ByteBuffer b = ByteBuffer.allocate(BUFFER).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(MAGIC).putShort((short) MAJOR).putShort((short) MINOR).putInt(HEADER_LEN).putLong(generation).putLong(n).putInt(dim);
+        b.put(MAGIC)
+                .putShort((short) MAJOR)
+                .putShort((short) MINOR)
+                .putInt(HEADER_LEN)
+                .putLong(generation)
+                .putLong(n)
+                .putInt(dim);
         b.putInt(SegmentFormat.crc32c(b.array(), 0, HEADER_LEN - 4));
         final CRC32C crc = new CRC32C();
-        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+        try (FileChannel ch = FileChannel.open(
+                file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
             drain(ch, b, null); // the header, which carries its own CRC
             for (long id : rows.ids()) {
                 if (b.remaining() < 8) drain(ch, b, crc);
@@ -146,11 +155,15 @@ final class TailFile {
             for (int i = 0; i < n; i++) {
                 for (int j = 0; j < dim; j++) vecs[i][j] = Float.intBitsToFloat(in.intValue());
             }
-            if ((int) in.crc.getValue() != m.tailCrc()) throw new CorruptException("CRC32C mismatch in " + file.getFileName(), "TAIL");
+            if ((int) in.crc.getValue() != m.tailCrc())
+                throw new CorruptException("CRC32C mismatch in " + file.getFileName(), "TAIL");
             long last = 0;
             for (long ver : vers) {
                 if (ver <= last || ver > m.versionCounter()) {
-                    throw new CorruptException("tail version " + ver + " after " + last + " does not fit the version counter " + m.versionCounter(), "TAIL");
+                    throw new CorruptException(
+                            "tail version " + ver + " after " + last + " does not fit the version counter "
+                                    + m.versionCounter(),
+                            "TAIL");
                 }
                 last = ver;
             }
@@ -174,7 +187,9 @@ final class TailFile {
     private static int header(FileChannel ch, Path file, Manifest m) throws IOException {
         final long size = ch.size();
         if (size != m.tailLength()) {
-            throw new CorruptException("tail file " + file.getFileName() + " has " + size + " bytes, the manifest says " + m.tailLength(), "TAIL");
+            throw new CorruptException(
+                    "tail file " + file.getFileName() + " has " + size + " bytes, the manifest says " + m.tailLength(),
+                    "TAIL");
         }
         if (size < HEADER_LEN) throw new CorruptException("tail file " + file.getFileName() + " is too short", "TAIL");
         ByteBuffer h = ByteBuffer.allocate((int) Math.min(size, MAX_HEADER)).order(ByteOrder.LITTLE_ENDIAN);
@@ -183,23 +198,34 @@ final class TailFile {
             if (h.get(i) != MAGIC[i]) throw new CorruptException("bad tail magic in " + file.getFileName(), "TAIL");
         }
         final long headerLen = Integer.toUnsignedLong(h.getInt(H_LEN));
-        if (headerLen < HEADER_LEN || headerLen > h.capacity()) throw new CorruptException("bad tail header length " + headerLen, "TAIL");
+        if (headerLen < HEADER_LEN || headerLen > h.capacity())
+            throw new CorruptException("bad tail header length " + headerLen, "TAIL");
         final int hl = (int) headerLen;
-        if (SegmentFormat.crc32c(h.array(), 0, hl - 4) != h.getInt(hl - 4)) throw new CorruptException("CRC32C mismatch in the tail header", "TAIL");
+        if (SegmentFormat.crc32c(h.array(), 0, hl - 4) != h.getInt(hl - 4))
+            throw new CorruptException("CRC32C mismatch in the tail header", "TAIL");
         final int major = h.getShort(H_MAJOR) & 0xFFFF;
-        if (major < 1 || major > MAJOR) throw new UnsupportedException("tail format major version " + major + " is not supported (this reader supports " + MAJOR + ")");
+        if (major < 1 || major > MAJOR)
+            throw new UnsupportedException(
+                    "tail format major version " + major + " is not supported (this reader supports " + MAJOR + ")");
         final long gen = h.getLong(H_GEN);
         final long rows = h.getLong(H_ROWS);
         final long dim = Integer.toUnsignedLong(h.getInt(H_DIM));
-        if (gen != m.generation() || rows != m.tailRows() || dim != m.fingerprint().dim()) {
-            throw new CorruptException("tail file " + file.getFileName() + " does not belong to this manifest: generation " + gen + ", " + rows
-                    + " rows of dimension " + dim, "TAIL");
+        if (gen != m.generation()
+                || rows != m.tailRows()
+                || dim != m.fingerprint().dim()) {
+            throw new CorruptException(
+                    "tail file " + file.getFileName() + " does not belong to this manifest: generation " + gen + ", "
+                            + rows + " rows of dimension " + dim,
+                    "TAIL");
         }
         // the rows fill the file after the header exactly; written as a division so that no row count can overflow
         final long body = size - hl;
         final long perRow = rowBytes(m.fingerprint().dim());
         if (rows < 1 || rows > Integer.MAX_VALUE - 8 || body % perRow != 0 || body / perRow != rows) {
-            throw new CorruptException("tail file " + file.getFileName() + " has " + body + " bytes of rows, which are not " + rows + " rows", "TAIL");
+            throw new CorruptException(
+                    "tail file " + file.getFileName() + " has " + body + " bytes of rows, which are not " + rows
+                            + " rows",
+                    "TAIL");
         }
         return hl;
     }
@@ -238,7 +264,8 @@ final class TailFile {
             position += fresh;
             crc.update(b.array(), kept, fresh);
             b.flip();
-            if (b.remaining() < bytes) throw new CorruptException("unexpected end of the tail file at byte " + position, "TAIL");
+            if (b.remaining() < bytes)
+                throw new CorruptException("unexpected end of the tail file at byte " + position, "TAIL");
         }
 
         long longValue() throws IOException {

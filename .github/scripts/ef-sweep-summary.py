@@ -8,6 +8,7 @@ DIR holds one `seed-S.txt` per seed, each with the `SWEEP` and `EFSWEEP` lines o
 lines. `--expect N` fails the run when fewer than N seeds are there. A GitHub runner is a shared machine: the recall does not depend on timing, so the
 figures are the recall of the library, and no latency is read or shown. Standard library only.
 """
+
 import argparse
 import statistics
 import sys
@@ -48,8 +49,10 @@ def read(directory):
 def table(seeds, bar, default, rows_n, dim):
     efs = sorted({ef for rows in seeds.values() for _, ef in rows})
     lines = []
-    lines.append(f"Recall@10 of the d{dim} gate at {rows_n:,} rows, {len(seeds)} seeds, bar {bar}, default ef {default}. The seed picks the ids that the churn replaces and "
-                 "deletes (42 is the seed of the gate); the data, the queries and the answers are the same in every run. Recall is by score, as the gates count it.")
+    lines.append(
+        f"Recall@10 of the d{dim} gate at {rows_n:,} rows, {len(seeds)} seeds, bar {bar}, default ef {default}. The seed picks the ids that the churn replaces and "
+        "deletes (42 is the seed of the gate); the data, the queries and the answers are the same in every run. Recall is by score, as the gates count it."
+    )
     lines.append("")
     lines.append("Distribution over the seeds (min, median, max, and the number of seeds under the bar):")
     lines.append("")
@@ -61,7 +64,9 @@ def table(seeds, bar, default, rows_n, dim):
             if not values:
                 continue
             under = sum(1 for v in values if v < bar)
-            lines.append(f"| `{phase}` | {ef} | {min(values):.4f} | {statistics.median(values):.4f} | {max(values):.4f} | {under} of {len(values)} |")
+            lines.append(
+                f"| `{phase}` | {ef} | {min(values):.4f} | {statistics.median(values):.4f} | {max(values):.4f} | {under} of {len(values)} |"
+            )
     lines.append("")
     lines.append("`afterChurn` recall of every seed:")
     lines.append("")

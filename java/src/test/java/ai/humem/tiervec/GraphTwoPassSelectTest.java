@@ -15,16 +15,17 @@ class GraphTwoPassSelectTest {
      * they are at about 1, 1.10, 1.21, 1.23, and 9.
      */
     private static final float[][] ROWS = {
-        {1f, 0f},           // 1: the nearest, kept by every rule
-        {1.05f, 0f},        // 2: beside row 1, which drops it at both values of alpha
+        {1f, 0f}, // 1: the nearest, kept by every rule
+        {1.05f, 0f}, // 2: beside row 1, which drops it at both values of alpha
         {0.6309f, 0.9011f}, // 3: row 1 drops it at alpha 1 and keeps it at alpha 1.2
         {0.6372f, 0.9101f}, // 4: as row 3 against row 1, and row 3 drops it at alpha 1.2
-        {-3f, 0f},          // 5: far on the other side, kept at alpha 1
+        {-3f, 0f}, // 5: far on the other side, kept at alpha 1
     };
 
     /** the ids on the layer-0 list of a row at the origin that is added last, so that no later write changes its list */
     private static long[] listOfTheLastRow(int m, float alpha) {
-        GraphIndex g = new GraphIndex(2, Metric.L2, GraphIndex.Params.defaults().withM(m).withAlpha(alpha));
+        GraphIndex g = new GraphIndex(
+                2, Metric.L2, GraphIndex.Params.defaults().withM(m).withAlpha(alpha));
         for (int i = 0; i < ROWS.length; i++) g.add(i + 1, ROWS[i]);
         g.add(0, new float[] {0f, 0f});
         SealedGraph s = g.seal();

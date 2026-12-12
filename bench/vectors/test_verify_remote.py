@@ -1,4 +1,5 @@
 """Tests of verify_remote.py with a local HTTP server and forged answers: uv run --with pytest --with numpy pytest bench/vectors"""
+
 import hashlib
 import http.server
 import struct
@@ -30,7 +31,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if rng:
             a, b = rng.removeprefix("bytes=").split("-")
             a, b = int(a), min(int(b), len(body) - 1)
-            part = body[a:b + 1]
+            part = body[a : b + 1]
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {a}-{b}/{len(body)}")
         else:
@@ -53,8 +54,15 @@ def base_url():
 
 
 def entry(root, **kw):
-    e = {"file": "d/vec.bin", "url": root + "/vec.bin", "bytes": len(VEC), "sha256": hashlib.sha256(VEC).hexdigest(), "remote_content_length": len(VEC),
-         "header_count": 3, "header_dim": 2}
+    e = {
+        "file": "d/vec.bin",
+        "url": root + "/vec.bin",
+        "bytes": len(VEC),
+        "sha256": hashlib.sha256(VEC).hexdigest(),
+        "remote_content_length": len(VEC),
+        "header_count": 3,
+        "header_dim": 2,
+    }
     e.update(kw)
     return e
 
@@ -86,7 +94,7 @@ def forged(metric, n=300, d=8, q=4, k=5, seed=1):
     queries = rng.standard_normal((q, d)).astype(np.float32)
     b, qq = base.astype(np.float64), queries.astype(np.float64)
     s = -(qq @ b.T) if metric == "negative_inner_product" else ((qq[:, None, :] - b[None]) ** 2).sum(2)
-    ids = np.argsort(s, axis=1, kind="stable")[:, :k + 3].astype(np.uint32)
+    ids = np.argsort(s, axis=1, kind="stable")[:, : k + 3].astype(np.uint32)
     scores = np.take_along_axis(s, ids.astype(np.int64), axis=1).astype(np.float32)
     return queries, base, ids, scores
 

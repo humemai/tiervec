@@ -151,7 +151,8 @@ class GraphConsolidateRaceTest {
         g.hookBeforeLive = null;
         Thread pass = new Thread(g::consolidate);
         pass.start();
-        // the only timed wait of a pass is its grace period: it has replaced the entry point and now waits for the add that started before it
+        // the only timed wait of a pass is its grace period: it has replaced the entry point and now waits for the add
+        // that started before it
         while (pass.getState() != Thread.State.TIMED_WAITING) {
             assertTrue(pass.isAlive(), "the pass waits for the add");
             Thread.onSpinWait();
@@ -212,7 +213,9 @@ class GraphConsolidateRaceTest {
             pass.join();
         }
         assertEquals(1, g.size());
-        assertArrayEquals(new long[] {3}, Arrays.stream(g.search(vec4(3), 1, null)).mapToLong(Hit::id).toArray());
+        assertArrayEquals(
+                new long[] {3},
+                Arrays.stream(g.search(vec4(3), 1, null)).mapToLong(Hit::id).toArray());
     }
 
     static float[] vec4(int id) {

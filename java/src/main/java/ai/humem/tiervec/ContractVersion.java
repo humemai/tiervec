@@ -17,7 +17,8 @@ package ai.humem.tiervec;
 public record ContractVersion(int major, int minor) {
     /** rejects a negative part */
     public ContractVersion {
-        if (major < 0 || minor < 0) throw new IllegalArgumentException("negative contract version " + major + "." + minor);
+        if (major < 0 || minor < 0)
+            throw new IllegalArgumentException("negative contract version " + major + "." + minor);
     }
 
     /**

@@ -1420,6 +1420,22 @@ mod tests {
         );
     }
 
+    /// issue #542: a real seal with the outside slot on, a dimension below `2 * M`, and a small limit splits into several segments
+    #[test]
+    fn a_seal_with_the_outside_slot_splits_at_the_limit() {
+        let mut c = cfg();
+        c.graph.outside_draws = 1;
+        c.max_segment_rows = 100;
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for id in 0..350i64 {
+            let f = id as f32;
+            t.add(id, &[f, (f * 0.37).sin(), (f * 0.11).cos(), 1.0])
+                .unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        assert_eq!((t.segment_count(), t.pending_tail(), t.len()), (4, 0, 350));
+    }
+
     #[test]
     fn a_new_tier_is_empty_and_takes_writes() {
         let t = TieredIndex::create_with(2, Metric::L2, cfg(), SumOrder::Scalar).unwrap();

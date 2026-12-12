@@ -131,6 +131,18 @@ class SegmentCapTest {
         assertEquals(1_000_000, track(new TieredIndex(768, Metric.COSINE, d.withMaxSegmentRows(1_000_000))).segmentRowCap());
     }
 
+    /** #542: a real seal with the outside slot on, a dimension below 2 * M, and a small limit splits into several segments */
+    @Test
+    void aSealWithTheOutsideSlotSplitsAtTheLimit() {
+        TieredIndex.Config c = quiet(100).withGraph(new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 1));
+        TieredIndex t = tier(c);
+        add(t, 0, 350);
+        t.sealNow();
+        assertEquals(4, t.segmentSizes().length, "350 rows at 100 a segment: " + Arrays.toString(t.segmentSizes()));
+        assertWithin(t, 100);
+        assertHolds(t, 350);
+    }
+
     @Test
     void theAutomaticLimitFollowsTheDimensionTheBudgetAndWhatIsHeld() {
         long budget = 48L << 30;

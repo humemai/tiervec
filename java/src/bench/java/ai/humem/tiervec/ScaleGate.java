@@ -876,9 +876,10 @@ public final class ScaleGate {
                 lat.add(System.nanoTime() - a);
                 if (Bench.malformed(h, k) != null) bad++;
                 if (System.nanoTime() - lastWin >= 60_000_000_000L) {
-                    say(window(t, lat, winFrom, System.nanoTime() - t0));
+                    long winEnd = System.nanoTime();
+                    say(window(t, lat, winFrom, winEnd - t0, lastWin, winEnd));
                     winFrom = lat.n;
-                    lastWin = System.nanoTime();
+                    lastWin = winEnd;
                 }
             }
             long[] sorted = Arrays.copyOf(lat.a, lat.n);
@@ -1067,8 +1068,9 @@ public final class ScaleGate {
      * and 10.61 ms beside the writes, with no row in the log that says why): the searches of the last minute (count, p50, p99), the segments that
      * the tier holds and the seals and merges that have ended, the collections of the JVM (count and milliseconds, all collectors), and the major
      * faults of the process, cumulative (seals, merges, collections, faults) except the searches, p50 and p99 of the minute and the segments and tail now. Two lines give the change over a minute.
+     * Appended fields: endUtc (the UTC wall time of the window's end), maxSealMs and maxMergeMs (the longest seal and merge that ran in the window).
      */
-    static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs) {
+    static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs, long windowStartNs, long windowEndNs) {
         long[] w = Arrays.copyOfRange(lat.a, from, lat.n);
         Arrays.sort(w);
         long gcCount = 0, gcMs = 0;
@@ -1077,9 +1079,20 @@ public final class ScaleGate {
             gcMs += Math.max(0, b.getCollectionTime());
         }
         TieredIndex.Stats st = t.stats();
-        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d",
+        // appended fields (issue #321): the UTC wall time of the window's end, and the longest seal and the longest merge that ran in the window
+        // (the whole duration of a task that overlaps the window, not only the part inside it, so a long merge shows in every minute it spans; 0 if none).
+        // The task log holds 4096 slots (taskDropped counts the rest), far more than a run's seals and merges.
+        long sealMs = 0, mergeMs = 0;
+        for (int i = 0; i < st.taskKinds().length; i++) {
+            if (st.taskEndNs()[i] - windowStartNs < 0 || st.taskStartNs()[i] - windowEndNs > 0) continue;
+            long ms = (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L;
+            if (st.taskKinds()[i] == 1) sealMs = Math.max(sealMs, ms);
+            else mergeMs = Math.max(mergeMs, ms);
+        }
+        String wall = java.time.Instant.now().minusNanos(Math.max(0, System.nanoTime() - windowEndNs)).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d endUtc=%s maxSealMs=%d maxMergeMs=%d",
                 phase, sinceStartNs / 1e9, w.length, Bench.pct(w, .5) / 1e6, Bench.pct(w, .99) / 1e6, st.segments(), st.tailSize(), st.seals(), st.merges(),
-                gcCount, gcMs, majorFaults());
+                gcCount, gcMs, majorFaults(), wall, sealMs, mergeMs);
     }
 
     record Paced(long[] lat, int bad, double seconds) {

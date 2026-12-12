@@ -780,12 +780,14 @@ public final class ScaleGate {
             gate("recall", "afterChurn", c.recall, ">=", g("recall.min"));
             gate("recall", "afterChurnWrongHits", c.wrong, "<=", 0);
 
-            writes(t, s, order);
+            long writesFromNs = writes(t, s, order);
 
             say("PHASE checkpoint");
             List<String> answers;
             for (int attempt = 1;; attempt++) {
                 idle(t, abortMs, "before the checkpoint");
+                // the TASK lines of the writes phase, after its gates and outside the measured searches; the idle has waited for the tasks that outlived the streams
+                if (attempt == 1) taskLines(t, writesFromNs, "writes", ScaleGate::say);
                 host.hold = true;
                 long builds = t.stats().seals() + t.stats().merges();
                 answers = answers(t);
@@ -813,7 +815,7 @@ public final class ScaleGate {
         }
 
         /** paced searches of the idle index, then the same pace beside a thread that adds and a thread that deletes at their rates */
-        private void writes(TieredIndex t, State s, int[] order) throws Exception {
+        private long writes(TieredIndex t, State s, int[] order) throws Exception {
             say("PHASE writes");
             double rate = g("writes.searchesPerSecond"), addRate = g("writes.addsPerSecond"), deleteRate = g("writes.deletesPerSecond");
             Paced quiet = searches(t, (int) Math.round(rate * g("writes.idleSeconds")), rate, () -> false);
@@ -861,19 +863,21 @@ public final class ScaleGate {
             gate("writes", "addPaceShare", Math.min(1, writeAdds / addRate / (done[0] / 1e9)), ">=", least);
             gate("writes", "deletePaceShare", Math.min(1, writeDeletes / deleteRate / (done[1] / 1e9)), ">=", least);
             gate("writes", "searchPaceShare", Math.min(1, busy.lat.length / rate / busy.seconds), ">=", least);
+            return quiet.startNs;
         }
 
         private Paced searches(TieredIndex t, int planned, double rate, BooleanSupplier more) {
             Bench.LongList lat = new Bench.LongList();
             int bad = 0;
             long t0 = System.nanoTime();
-            long lastWin = t0;
+            long lastWin = t0, lastEnd = t0;
             int winFrom = 0;
             for (int i = 0; i < planned || more.getAsBoolean(); i++) {
                 PacedWrites.parkUntil(t0 + (long) (i / rate * 1e9));
                 long a = System.nanoTime();
                 Hit[] h = t.search(qs[i % qs.length], k, null);
-                lat.add(System.nanoTime() - a);
+                lastEnd = System.nanoTime();
+                lat.add(lastEnd - a);
                 if (Bench.malformed(h, k) != null) bad++;
                 if (System.nanoTime() - lastWin >= 60_000_000_000L) {
                     long winEnd = System.nanoTime();
@@ -882,12 +886,11 @@ public final class ScaleGate {
                     lastWin = winEnd;
                 }
             }
-            // the stream's duration ends with its last search: the TASK lines below are not part of it
-            double seconds = (System.nanoTime() - t0) / 1e9;
-            taskLines(t, t0, ScaleGate::say);
+            // the stream's duration ends with its last search, not with the last WINDOW line; the TASK lines come later, see taskLines
+            double seconds = (lastEnd - t0) / 1e9;
             long[] sorted = Arrays.copyOf(lat.a, lat.n);
             Arrays.sort(sorted);
-            return new Paced(sorted, bad, seconds);
+            return new Paced(sorted, bad, seconds, t0);
         }
 
         // ---- reopen: a fresh JVM, the index files out of the page cache
@@ -1084,10 +1087,12 @@ public final class ScaleGate {
         TieredIndex.Stats st = t.stats();
         // appended fields (issue #321): the UTC wall time of the window's end, the longest seal and the longest merge that FINISHED in the window
         // (a task is logged when it ends, so one that is still running is not in the window it spans; it is in the window where it ends, and in its
-        // TASK line after the series), and the tasks that did not fit the 4096 slots of the task log (their windows are short by those)
+        // TASK line after the series). The window is the half-open interval (start, end], so a task that ends on the boundary counts once. The maxima
+        // cover the records visible at the snapshot: a task that ended before the window's end but was published after it is not in any WINDOW line
+        // (the next window rejects it as too old), and is in the TASK lines, which are read after the idle and so are complete. And the tasks that did not fit the 4096 slots of the task log (their windows are short by those)
         long sealMs = 0, mergeMs = 0;
         for (int i = 0; i < st.taskKinds().length; i++) {
-            if (st.taskEndNs()[i] - windowStartNs < 0 || st.taskEndNs()[i] - windowEndNs > 0) continue;
+            if (st.taskEndNs()[i] - windowStartNs <= 0 || st.taskEndNs()[i] - windowEndNs > 0) continue;
             long ms = (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L;
             if (st.taskKinds()[i] == 1) sealMs = Math.max(sealMs, ms);
             else mergeMs = Math.max(mergeMs, ms);
@@ -1102,8 +1107,11 @@ public final class ScaleGate {
         return java.time.Instant.now().minusNanos(System.nanoTime() - nanoTime).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
     }
 
-    /** after a paced series: one TASK line per seal or merge that ended after the series began, so that a slow minute is matched to the task that ran in it, still running or not */
-    static void taskLines(TieredIndex t, long fromNs, java.util.function.Consumer<String> say) {
+    /**
+     * after the paced series, the writes gates and the idle that waits for the tasks still running: one TASK line per seal or merge that ended after
+     * the first series began, so that a slow minute is matched to the task that ran in it, also one that ended after the streams
+     */
+    static void taskLines(TieredIndex t, long fromNs, String phase, java.util.function.Consumer<String> say) {
         TieredIndex.Stats st = t.stats();
         for (int i = 0; i < st.taskKinds().length; i++) {
             if (st.taskEndNs()[i] - fromNs < 0) continue;
@@ -1113,7 +1121,7 @@ public final class ScaleGate {
         if (st.taskDropped() > 0) say.accept(f("TASK phase=%s dropped=%d (the task log holds 4096)", phase, st.taskDropped()));
     }
 
-    record Paced(long[] lat, int bad, double seconds) {
+    record Paced(long[] lat, int bad, double seconds, long startNs) {
         String describe() {
             return f("searches=%d seconds=%.1f p50Ms=%.3f p99Ms=%.3f maxMs=%.3f", lat.length, seconds, Bench.pct(lat, .5) / 1e6, Bench.pct(lat, .99) / 1e6,
                     Bench.pct(lat, 1) / 1e6);

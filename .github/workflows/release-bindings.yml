@@ -181,7 +181,7 @@ jobs:
       - run: ls -l dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  # The owner approves here (environment `npm`). The platform packages are published first (napi prepublish, which also writes optionalDependencies
+  # The owner approves here (environment `npm`). The platform packages (scope `@humemai`, from napi.packageName in rust/node/package.json) are published first (napi prepublish, which also writes optionalDependencies
   # into package.json), then the main package. npm publishes with OIDC and provenance (npm 11.5.1 or newer, which Node 24 ships).
   npm:
     name: Publish to npm

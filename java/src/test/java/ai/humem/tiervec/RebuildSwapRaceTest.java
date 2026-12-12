@@ -27,10 +27,15 @@ import org.junit.jupiter.api.Test;
  * map must be empty and the tier idle (a floor entry that nobody drops would keep a hidden copy hidden for ever).
  */
 class RebuildSwapRaceTest {
-    static final int DIM = 32, ROWS = 1000, DELETED = 1500, READDED = 500;
+
+    static final int DIM = 32,
+        ROWS = 1000,
+        DELETED = 1500,
+        READDED = 500;
 
     /** a search that stops inside its first call of the allow predicate, and goes on when told to */
     private static final class HeldSearch {
+
         final CountDownLatch inside = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
         final AtomicBoolean first = new AtomicBoolean();
@@ -109,12 +114,29 @@ class RebuildSwapRaceTest {
             Hit[] deletedHits = forDeleted.finish();
             Hit[] readdedHits = forReadded.finish();
             for (Hit h : deletedHits) {
-                assertTrue(h.id() != DELETED, "id " + DELETED + " was deleted before the search started, yet the search returned it with score " + h.score()
-                        + " after rebuildFrom swapped in a new view (floor entries now: " + ix.stats().floorEntries() + ")");
+                assertTrue(
+                    h.id() != DELETED,
+                    "id " +
+                        DELETED +
+                        " was deleted before the search started, yet the search returned it with score " +
+                        h.score() +
+                        " after rebuildFrom swapped in a new view (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
             for (Hit h : readdedHits) {
-                assertTrue(h.id() != READDED || h.score() < 0.99f, "id " + READDED + " was added again before the search started, yet the search returned its older vector"
-                        + " with score " + h.score() + " after rebuildFrom swapped in a new view (floor entries now: " + ix.stats().floorEntries() + ")");
+                assertTrue(
+                    h.id() != READDED || h.score() < 0.99f,
+                    "id " +
+                        READDED +
+                        " was added again before the search started, yet the search returned its older vector" +
+                        " with score " +
+                        h.score() +
+                        " after rebuildFrom swapped in a new view (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
 
             assertTrue(ix.awaitIdle(10_000), "the tier did not settle after the last search of the old view ended");

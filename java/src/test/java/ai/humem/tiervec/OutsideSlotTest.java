@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
  * layer-0 entry beyond the cap that pruning, reverse links, forced links and {@code consolidate()} keep while its target is live.
  */
 class OutsideSlotTest {
+
     private static final int DIM = 16;
 
     private static GraphIndex.Params small(int draws) {
@@ -101,7 +102,8 @@ class OutsideSlotTest {
             dead.add(idOf(i));
         }
         g.consolidate();
-        int kept = 0, redrawn = 0;
+        int kept = 0,
+            redrawn = 0;
         for (int i = 0; i < n; i++) {
             if (dead.contains(idOf(i))) continue;
             long now = g.outsideTargetOf(idOf(i));
@@ -127,7 +129,8 @@ class OutsideSlotTest {
         // the same rows, sealed and inflated again: the lists are the lists, and a row's outside entry is among them
         GraphIndex back = GraphIndex.fromSealed(s);
         for (int i = 0; i < n; i++) {
-            long[] a = g.layer0Of(idOf(i)), b = back.layer0Of(idOf(i));
+            long[] a = g.layer0Of(idOf(i)),
+                b = back.layer0Of(idOf(i));
             assertEquals(new HashSet<>(Arrays.stream(a).boxed().toList()), new HashSet<>(Arrays.stream(b).boxed().toList()));
         }
         // a graph that is grown from a sealed one with the setting gives the new rows the entry; a segment file does not record the setting
@@ -141,7 +144,8 @@ class OutsideSlotTest {
     @Test
     void searchesStillFindTheNearestRows() {
         int n = 1500;
-        GraphIndex on = build(n, 8), off = build(n, 0);
+        GraphIndex on = build(n, 8),
+            off = build(n, 0);
         float[][] v = vectors(n, DIM, 11);
         for (int i = 0; i < 100; i += 7) {
             assertEquals(idOf(i), on.search(v[i], 1, null)[0].id());
@@ -163,8 +167,10 @@ class OutsideSlotTest {
     void theFingerprintHasTheSettingOnlyWhenItIsNotZero() {
         TieredIndex.Config base = TieredIndex.Config.defaults();
         // the text of a configuration without the setting is the text it had before the setting existed
-        assertEquals("tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr",
-                base.fingerprint(8, Metric.L2).text());
+        assertEquals(
+            "tiervec-fingerprint=1;dim=8;metric=L2;idBytes=8;graph.M=16;graph.efConstruction=200;graph.alpha=1.0;graph.sq8=false;layer0=csr",
+            base.fingerprint(8, Metric.L2).text()
+        );
         assertEquals(base.fingerprint(8, Metric.L2), base.withGraph(base.graph().withOutsideDraws(0)).fingerprint(8, Metric.L2));
         TieredIndex.Fingerprint on = base.withGraph(base.graph().withOutsideDraws(8)).fingerprint(8, Metric.L2);
         assertTrue(on.text().endsWith(";graph.sq8=false;graph.outsideDraws=8;layer0=csr"), on.text());
@@ -184,8 +190,13 @@ class OutsideSlotTest {
         // a stored map of an older version has no such key: the default
         Map<String, String> old = new java.util.LinkedHashMap<>(c.toMap());
         old.remove("graph.outsideDraws");
-        assertEquals(0, TieredIndex.Config.fromStoredMap(old, w -> {}).graph().outsideDraws());
-        for (String bad : new String[] {"-1", "65", "eight", "1.5", ""}) {
+        assertEquals(
+            0,
+            TieredIndex.Config.fromStoredMap(old, w -> {})
+                .graph()
+                .outsideDraws()
+        );
+        for (String bad : new String[] { "-1", "65", "eight", "1.5", "" }) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> TieredIndex.Config.fromMap(Map.of("graph.outsideDraws", bad)), bad);
             assertTrue(e.getMessage().contains("graph.outsideDraws"), e.getMessage());
         }

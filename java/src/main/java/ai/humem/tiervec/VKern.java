@@ -18,6 +18,7 @@ import jdk.incubator.vector.VectorSpecies;
  * dotQ8: dot of a float query with SIGNED int8 codes (the codes are converted to float lanes).
  */
 final class VKern {
+
     private VKern() {}
 
     static final VectorSpecies<Float> F = FloatVector.SPECIES_PREFERRED;
@@ -40,11 +41,12 @@ final class VKern {
         if (L < 4 || L > 16) return VKernels.hsum(v);
         if (L == 16) v = v.add(v.rearrange(DOWN8));
         if (L >= 8) v = v.add(v.rearrange(DOWN4));
-        return (v.lane(0) + v.lane(2)) + (v.lane(1) + v.lane(3));
+        return v.lane(0) + v.lane(2) + (v.lane(1) + v.lane(3));
     }
 
     static float dot(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector s0 = FloatVector.zero(F), s1 = FloatVector.zero(F);
+        FloatVector s0 = FloatVector.zero(F),
+            s1 = FloatVector.zero(F);
         int i = 0;
         for (; i + 2 * L <= n; i += 2 * L) {
             s0 = FloatVector.fromArray(F, a, ao + i).fma(FloatVector.fromArray(F, b, bo + i), s0);
@@ -58,7 +60,8 @@ final class VKern {
 
     /** squared L2 distance */
     static float l2(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector s0 = FloatVector.zero(F), s1 = FloatVector.zero(F);
+        FloatVector s0 = FloatVector.zero(F),
+            s1 = FloatVector.zero(F);
         int i = 0;
         for (; i + 2 * L <= n; i += 2 * L) {
             FloatVector d0 = FloatVector.fromArray(F, a, ao + i).sub(FloatVector.fromArray(F, b, bo + i));
@@ -71,7 +74,10 @@ final class VKern {
             s0 = d0.fma(d0, s0);
         }
         float s = laneSum(s0.add(s1));
-        for (; i < n; i++) { float d = a[ao + i] - b[bo + i]; s += d * d; }
+        for (; i < n; i++) {
+            float d = a[ao + i] - b[bo + i];
+            s += d * d;
+        }
         return s;
     }
 

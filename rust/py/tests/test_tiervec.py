@@ -144,7 +144,9 @@ def case_lines(name):
     return [line.split("\t") for line in (CONFORMANCE / name / "case.tsv").read_text().splitlines()]
 
 
-@pytest.mark.parametrize("name", ["sealed-fp32-l2", "sealed-fp32-cosine", "sealed-sq8-dot", "multi-segment", "hidden-deletes"])
+@pytest.mark.parametrize(
+    "name", ["sealed-fp32-l2", "sealed-fp32-cosine", "sealed-sq8-dot", "multi-segment", "hidden-deletes"]
+)
 def test_the_golden_directories_of_java(tmp_path, name):
     """The directory that the Java build wrote opens here and answers as Java did (ids equal, scores within 1e-6: Java wrote them in the
     scalar summation order, this build adds in the order of the CPU)."""
@@ -158,7 +160,11 @@ def test_the_golden_directories_of_java(tmp_path, name):
         if line[0] != "exact" or line[4] != "none":
             continue
         k, ef, query, answer = int(line[1]), int(line[2]), int(line[5]), line[6]
-        want = [(int(a.split(":")[0]), struct.unpack("<f", struct.pack("<I", int(a.split(":")[1], 16)))[0]) for a in answer.split(",") if a]
+        want = [
+            (int(a.split(":")[0]), struct.unpack("<f", struct.pack("<I", int(a.split(":")[1], 16)))[0])
+            for a in answer.split(",")
+            if a
+        ]
         got = tier.search(vec(qseed, query, dim), k, ef=ef)
         assert [g[0] for g in got] == [w[0] for w in want], f"{name} query {query}"
         assert all(math.isclose(g[1], w[1], rel_tol=1e-5, abs_tol=1e-6) for g, w in zip(got, want))

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
  */
 @Tag("scalar")
 class ScalarTwinGraphSuiteTest {
+
     @BeforeAll
     static void setUp() {
         Checks.embedded();
@@ -24,8 +25,9 @@ class ScalarTwinGraphSuiteTest {
     @Test
     void kernUsesTheScalarTwinsInThisMode() {
         Random r = new Random(16);
-        for (int n : new int[] {0, 1, 3, 4, 5, 33, 129, 768}) {
-            float[] a = KernDiffTest.rnd(r, n), b = KernDiffTest.rnd(r, n);
+        for (int n : new int[] { 0, 1, 3, 4, 5, 33, 129, 768 }) {
+            float[] a = KernDiffTest.rnd(r, n),
+                b = KernDiffTest.rnd(r, n);
             byte[] c = KernDiffTest.codes(r, n);
             String m = " n=" + n;
             assertEquals(Float.floatToIntBits(Kernels.dotScalar(a, 0, b, 0, n)), Float.floatToIntBits(Kern.dot(a, 0, b, 0, n)), "Kern.dot" + m);
@@ -38,8 +40,9 @@ class ScalarTwinGraphSuiteTest {
 
     @Test
     void graphQuick() throws Exception {
-        int c0 = GraphT.checks, f0 = GraphT.failures;
-        GraphTest.main(new String[] {"quick"});
+        int c0 = GraphT.checks,
+            f0 = GraphT.failures;
+        GraphTest.main(new String[] { "quick" });
         Checks.clean("GraphTest quick (scalar twin)", GraphT.checks - c0, GraphT.failures - f0, 2500);
     }
 }

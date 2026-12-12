@@ -38,6 +38,7 @@ import java.util.concurrent.Executor;
  * {@code check-layout BARS FILE...} does the same for {@code MEMLAYOUT} lines. {@code self-check} runs the parsing and the bars on made-up lines.
  */
 public final class MemoryPerRow {
+
     private MemoryPerRow() {}
 
     private static final Executor INLINE = Runnable::run;
@@ -57,7 +58,9 @@ public final class MemoryPerRow {
             }
             case "self-check" -> System.exit(selfCheck());
             default -> {
-                System.err.println("use: graph DIM ROWS | tier DIM ROWS | build DIM ROWS DIR | layout DIM ROWS MODE DIR | check BARS SHIPPED CHANGED | check-layout BARS FILE... | self-check");
+                System.err.println(
+                    "use: graph DIM ROWS | tier DIM ROWS | build DIM ROWS DIR | layout DIM ROWS MODE DIR | check BARS SHIPPED CHANGED | check-layout BARS FILE... | self-check"
+                );
                 System.exit(2);
             }
         }
@@ -122,20 +125,50 @@ public final class MemoryPerRow {
     }
 
     private static void line(String kind, int dim, int rows, long held, long heap) {
-        System.out.println("MEMROW kind=" + kind + " chunk=" + GraphIndex.CHUNK + " dim=" + dim + " rows=" + rows + " bytesHeld=" + held
-                + " bytesHeldPerRow=" + held / rows + " heapBytes=" + heap + " heapBytesPerRow=" + heap / rows + " java=" + Runtime.version().feature());
+        System.out.println(
+            "MEMROW kind=" +
+                kind +
+                " chunk=" +
+                GraphIndex.CHUNK +
+                " dim=" +
+                dim +
+                " rows=" +
+                rows +
+                " bytesHeld=" +
+                held +
+                " bytesHeldPerRow=" +
+                held / rows +
+                " heapBytes=" +
+                heap +
+                " heapBytesPerRow=" +
+                heap / rows +
+                " java=" +
+                Runtime.version().feature()
+        );
     }
 
     private static HostEnv inline(long budget) {
         return new HostEnv() {
-            @Override public Executor executor() { return INLINE; }
-            @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
-            @Override public long memoryBudgetBytes() { return budget; }
+            @Override
+            public Executor executor() {
+                return INLINE;
+            }
+
+            @Override
+            public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                return () -> {};
+            }
+
+            @Override
+            public long memoryBudgetBytes() {
+                return budget;
+            }
         };
     }
 
     /** a pool for the parallel part of a build, which a host gives the tier as its executor */
     private static final class Pool implements Executor, AutoCloseable {
+
         final java.util.concurrent.ExecutorService pool;
 
         Pool(int threads) {
@@ -146,8 +179,15 @@ public final class MemoryPerRow {
             });
         }
 
-        @Override public void execute(Runnable r) { pool.execute(r); }
-        @Override public void close() { pool.shutdownNow(); }
+        @Override
+        public void execute(Runnable r) {
+            pool.execute(r);
+        }
+
+        @Override
+        public void close() {
+            pool.shutdownNow();
+        }
     }
 
     /** {@code build DIM ROWS DIR}: one rebuild of ROWS rows with the library's defaults, a checkpoint in DIR, and the line of what it took */
@@ -156,21 +196,48 @@ public final class MemoryPerRow {
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
         try (Pool pool = new Pool(threads)) {
             HostEnv env = new HostEnv() {
-                @Override public Executor executor() { return pool; }
-                @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
+                @Override
+                public Executor executor() {
+                    return pool;
+                }
+
+                @Override
+                public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                    return () -> {};
+                }
             };
             TieredIndex t = new TieredIndex(dim, Metric.COSINE, cfg, env);
-            t.rebuildFrom(() -> new java.util.Iterator<TieredIndex.IdVector>() {
-                int next;
-                @Override public boolean hasNext() { return next < rows; }
-                @Override public TieredIndex.IdVector next() {
-                    int i = next++;
-                    return new TieredIndex.IdVector(i, vector(dim, i));
+            t.rebuildFrom(() ->
+                new java.util.Iterator<TieredIndex.IdVector>() {
+                    int next;
+
+                    @Override
+                    public boolean hasNext() {
+                        return next < rows;
+                    }
+
+                    @Override
+                    public TieredIndex.IdVector next() {
+                        int i = next++;
+                        return new TieredIndex.IdVector(i, vector(dim, i));
+                    }
                 }
-            });
+            );
             t.checkpoint(dir);
-            System.out.println("MEMBUILD dim=" + dim + " rows=" + rows + " live=" + t.stats().live() + " segments=" + java.util.Arrays.toString(t.segmentSizes()).replace(" ", "")
-                    + " threads=" + threads + " java=" + Runtime.version().feature());
+            System.out.println(
+                "MEMBUILD dim=" +
+                    dim +
+                    " rows=" +
+                    rows +
+                    " live=" +
+                    t.stats().live() +
+                    " segments=" +
+                    java.util.Arrays.toString(t.segmentSizes()).replace(" ", "") +
+                    " threads=" +
+                    threads +
+                    " java=" +
+                    Runtime.version().feature()
+            );
             t.close();
         }
     }
@@ -190,15 +257,26 @@ public final class MemoryPerRow {
         String expected;
         TieredIndex.Config cfg = base;
         switch (mode) {
-            case "auto-room" -> { budget = needHeap + (needHeap >> 3); expected = "heap"; }
+            case "auto-room" -> {
+                budget = needHeap + (needHeap >> 3);
+                expected = "heap";
+            }
             case "auto-tight" -> {
                 // above what the compact layout needs and below what fp32 on the heap needs
                 if (needCompact >= needHeap) throw new IllegalStateException("the compact layout does not need less than fp32 on the heap");
                 budget = needCompact + (needHeap - needCompact) / 2;
                 expected = "compact";
             }
-            case "heap" -> { budget = Long.MAX_VALUE; expected = "heap"; cfg = with(base, TieredIndex.VectorStorage.HEAP, false); }
-            case "mapped" -> { budget = Long.MAX_VALUE; expected = "compact"; cfg = with(base, TieredIndex.VectorStorage.MAPPED, true); }
+            case "heap" -> {
+                budget = Long.MAX_VALUE;
+                expected = "heap";
+                cfg = with(base, TieredIndex.VectorStorage.HEAP, false);
+            }
+            case "mapped" -> {
+                budget = Long.MAX_VALUE;
+                expected = "compact";
+                cfg = with(base, TieredIndex.VectorStorage.MAPPED, true);
+            }
             default -> throw new IllegalArgumentException("MODE is auto-room, auto-tight, heap, or mapped");
         }
         HostEnv env = inline(budget);
@@ -217,20 +295,72 @@ public final class MemoryPerRow {
         boolean noneMapped = segs.stream().noneMatch(TieredIndex.SegmentLayout::mapped);
         String took = allMapped ? "compact" : noneMapped ? "heap" : "mixed";
         StringBuilder sb = new StringBuilder();
-        for (TieredIndex.SegmentLayout s : segs) sb.append(s.rows()).append(s.mapped() ? "m" : "h").append(s.sq8() ? "q" : "f").append(',');
-        System.out.println("MEMLAYOUT mode=" + mode + " dim=" + dim + " rows=" + rows + " live=" + t.stats().live() + " budget=" + (budget == Long.MAX_VALUE ? "none" : budget)
-                + " needHeap=" + needHeap + " needCompact=" + needCompact + " expected=" + expected + " took=" + took + " segments=" + sb
-                + " bytesHeld=" + t.bytesHeld() + " bytesHeldPerRow=" + t.bytesHeld() / rows + " heapBytes=" + used + " heapBytesPerRow=" + used / rows
-                + " mappedBytes=" + mapped + " mappedBytesPerRow=" + mapped / rows + " java=" + Runtime.version().feature());
+        for (TieredIndex.SegmentLayout s : segs)
+            sb.append(s.rows())
+                .append(s.mapped() ? "m" : "h")
+                .append(s.sq8() ? "q" : "f")
+                .append(',');
+        System.out.println(
+            "MEMLAYOUT mode=" +
+                mode +
+                " dim=" +
+                dim +
+                " rows=" +
+                rows +
+                " live=" +
+                t.stats().live() +
+                " budget=" +
+                (budget == Long.MAX_VALUE ? "none" : budget) +
+                " needHeap=" +
+                needHeap +
+                " needCompact=" +
+                needCompact +
+                " expected=" +
+                expected +
+                " took=" +
+                took +
+                " segments=" +
+                sb +
+                " bytesHeld=" +
+                t.bytesHeld() +
+                " bytesHeldPerRow=" +
+                t.bytesHeld() / rows +
+                " heapBytes=" +
+                used +
+                " heapBytesPerRow=" +
+                used / rows +
+                " mappedBytes=" +
+                mapped +
+                " mappedBytesPerRow=" +
+                mapped / rows +
+                " java=" +
+                Runtime.version().feature()
+        );
         Reference.reachabilityFence(t);
         t.close();
     }
 
     private static TieredIndex.Config with(TieredIndex.Config c, TieredIndex.VectorStorage storage, boolean sq8) {
         GraphIndex.Params p = c.graph();
-        return new TieredIndex.Config(c.tailLimit(), c.tailAgeMs(), c.smallLimit(), c.maxSegments(), c.mergeFan(), c.deadFraction(), c.mergeRatePerSec(),
-                c.hardTailFactor(), c.tailQuant(), new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws()), c.buildThreads(),
-                c.splitBeam(), c.mergeTriggerRatio(), c.mergeMode(), storage, c.maxSegmentRows(), c.compactEfSearch());
+        return new TieredIndex.Config(
+            c.tailLimit(),
+            c.tailAgeMs(),
+            c.smallLimit(),
+            c.maxSegments(),
+            c.mergeFan(),
+            c.deadFraction(),
+            c.mergeRatePerSec(),
+            c.hardTailFactor(),
+            c.tailQuant(),
+            new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws()),
+            c.buildThreads(),
+            c.splitBeam(),
+            c.mergeTriggerRatio(),
+            c.mergeMode(),
+            storage,
+            c.maxSegmentRows(),
+            c.compactEfSearch()
+        );
     }
 
     // ---------------------------------------------------------------- the bars
@@ -289,30 +419,46 @@ public final class MemoryPerRow {
     static int check(Path barsFile, Path shippedFile, Path changedFile) throws IOException {
         failures = 0;
         Properties p = bars(barsFile);
-        List<java.util.Map<String, String>> shipped = read(shippedFile, "MEMROW"), changed = read(changedFile, "MEMROW");
+        List<java.util.Map<String, String>> shipped = read(shippedFile, "MEMROW"),
+            changed = read(changedFile, "MEMROW");
         int dim = (int) bar(p, "dim");
         String[] sizes = p.getProperty("rows").trim().split(",");
-        long shippedChunk = Long.parseLong(shipped.get(0).get("chunk")), changedChunk = Long.parseLong(changed.get(0).get("chunk"));
-        check("chunks", shippedChunk == (long) bar(p, "shipped.chunk") && changedChunk == (long) bar(p, "changed.chunk"),
-                "shipped=" + shippedChunk + " changed=" + changedChunk + " bars=" + (long) bar(p, "shipped.chunk") + "," + (long) bar(p, "changed.chunk"));
+        long shippedChunk = Long.parseLong(shipped.get(0).get("chunk")),
+            changedChunk = Long.parseLong(changed.get(0).get("chunk"));
+        check(
+            "chunks",
+            shippedChunk == (long) bar(p, "shipped.chunk") && changedChunk == (long) bar(p, "changed.chunk"),
+            "shipped=" + shippedChunk + " changed=" + changedChunk + " bars=" + (long) bar(p, "shipped.chunk") + "," + (long) bar(p, "changed.chunk")
+        );
         for (String s : sizes) {
             int n = Integer.parseInt(s.trim());
-            for (String kind : new String[] {"graph", "tier"}) {
+            for (String kind : new String[] { "graph", "tier" }) {
                 java.util.Map<String, String> a = pick(shipped, kind, dim, n);
                 long held = Long.parseLong(a.get("bytesHeldPerRow"));
                 double max = bar(p, "shipped." + kind + ".maxBytesHeldPerRow." + n);
                 check("shipped-" + kind + "-" + n, held <= max, "bytesHeldPerRow=" + held + " bar<=" + (long) max);
                 if (kind.equals("graph")) {
                     double heapOverHeld = (double) Long.parseLong(a.get("heapBytes")) / Long.parseLong(a.get("bytesHeld"));
-                    check("honest-" + kind + "-" + n, heapOverHeld >= bar(p, "heapOverHeld.min") && heapOverHeld <= bar(p, "heapOverHeld.max"),
-                            "heapOverBytesHeld=" + String.format(Locale.ROOT, "%.3f", heapOverHeld) + " bar=" + p.getProperty("heapOverHeld.min") + ".." + p.getProperty("heapOverHeld.max"));
+                    check(
+                        "honest-" + kind + "-" + n,
+                        heapOverHeld >= bar(p, "heapOverHeld.min") && heapOverHeld <= bar(p, "heapOverHeld.max"),
+                        "heapOverBytesHeld=" +
+                            String.format(Locale.ROOT, "%.3f", heapOverHeld) +
+                            " bar=" +
+                            p.getProperty("heapOverHeld.min") +
+                            ".." +
+                            p.getProperty("heapOverHeld.max")
+                    );
                 }
             }
             // the tier does not hold a live graph while its rows are in the tail or in sealed graphs, so the constant does not change what it holds
-            String t1 = pick(shipped, "tier", dim, n).get("bytesHeld"), t2 = pick(changed, "tier", dim, n).get("bytesHeld");
+            String t1 = pick(shipped, "tier", dim, n).get("bytesHeld"),
+                t2 = pick(changed, "tier", dim, n).get("bytesHeld");
             check("tier-unchanged-" + n, t1.equals(t2), "bytesHeld=" + t1 + " and " + t2);
-            long a = Long.parseLong(pick(shipped, "graph", dim, n).get("bytesHeld")), b = Long.parseLong(pick(changed, "graph", dim, n).get("bytesHeld"));
-            double ratio = (double) b / a, max = bar(p, "changed.graph.maxOverShipped." + n);
+            long a = Long.parseLong(pick(shipped, "graph", dim, n).get("bytesHeld")),
+                b = Long.parseLong(pick(changed, "graph", dim, n).get("bytesHeld"));
+            double ratio = (double) b / a,
+                max = bar(p, "changed.graph.maxOverShipped." + n);
             check("changed-over-shipped-" + n, ratio <= max, "bytesHeld=" + b + "/" + a + "=" + String.format(Locale.ROOT, "%.4f", ratio) + " bar<=" + max);
         }
         if (!quiet) System.out.println("MEMROW-SUMMARY failed=" + failures);
@@ -327,16 +473,25 @@ public final class MemoryPerRow {
         if (all.isEmpty()) throw new IllegalStateException("no MEMLAYOUT line");
         for (java.util.Map<String, String> r : all) {
             String name = r.get("mode") + "-" + r.get("dim");
-            check("layout-" + name, r.get("took").equals(r.get("expected")), "took=" + r.get("took") + " expected=" + r.get("expected") + " segments=" + r.get("segments"));
+            check(
+                "layout-" + name,
+                r.get("took").equals(r.get("expected")),
+                "took=" + r.get("took") + " expected=" + r.get("expected") + " segments=" + r.get("segments")
+            );
             check("live-" + name, r.get("live").equals(r.get("rows")), "live=" + r.get("live") + " rows=" + r.get("rows"));
-            long rows = Long.parseLong(r.get("rows")), dim = Long.parseLong(r.get("dim"));
+            long rows = Long.parseLong(r.get("rows")),
+                dim = Long.parseLong(r.get("dim"));
             double heapPerRow = Double.parseDouble(r.get("heapBytesPerRow"));
             // a layout holds its vectors in the heap or in the file, never in both: the fp32 bytes of a row are 4 * dim
             if (r.get("took").equals("compact")) {
                 double max = bar(p, "compact.maxHeapPerRowOverFp32") * 4 * dim;
                 check("compact-heap-" + name, heapPerRow <= max, "heapBytesPerRow=" + (long) heapPerRow + " bar<=" + (long) max);
                 double mapped = Double.parseDouble(r.get("mappedBytesPerRow"));
-                check("compact-mapped-" + name, mapped >= bar(p, "compact.minMappedPerRowOverFp32") * 4 * dim, "mappedBytesPerRow=" + (long) mapped + " fp32=" + 4 * dim);
+                check(
+                    "compact-mapped-" + name,
+                    mapped >= bar(p, "compact.minMappedPerRowOverFp32") * 4 * dim,
+                    "mappedBytesPerRow=" + (long) mapped + " fp32=" + 4 * dim
+                );
             } else if (r.get("mode").equals("auto-room") || r.get("mode").equals("heap")) {
                 double min = bar(p, "heap.minHeapPerRowOverFp32") * 4 * dim;
                 check("heap-heap-" + name, heapPerRow >= min, "heapBytesPerRow=" + (long) heapPerRow + " bar>=" + (long) min);
@@ -354,7 +509,9 @@ public final class MemoryPerRow {
         int bad = 0;
         quiet = true;
         // the vectors are the same in every run and have unit length
-        float[] a = vector(8, 5), b = vector(8, 5), c = vector(8, 6);
+        float[] a = vector(8, 5),
+            b = vector(8, 5),
+            c = vector(8, 6);
         double n = 0;
         for (float x : a) n += (double) x * x;
         if (!java.util.Arrays.equals(a, b) || java.util.Arrays.equals(a, c) || Math.abs(n - 1) > 1e-5) {
@@ -364,12 +521,15 @@ public final class MemoryPerRow {
         // a line is read back, and a bars file with one number too low is refused
         Path dir = Files.createTempDirectory("memory-per-row-self");
         try {
-            String bars = "dim=4\nrows=10\nshipped.chunk=1024\nchanged.chunk=64\nheapOverHeld.min=0.5\nheapOverHeld.max=2\n"
-                    + "shipped.graph.maxBytesHeldPerRow.10=1000\nshipped.tier.maxBytesHeldPerRow.10=1000\nchanged.graph.maxOverShipped.10=0.5\n";
-            String ship = "MEMROW kind=graph chunk=1024 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n"
-                    + "MEMROW kind=tier chunk=1024 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n";
-            String chg = "MEMROW kind=graph chunk=64 dim=4 rows=10 bytesHeld=3000 bytesHeldPerRow=300 heapBytes=3100 heapBytesPerRow=310 java=21\n"
-                    + "MEMROW kind=tier chunk=64 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n";
+            String bars =
+                "dim=4\nrows=10\nshipped.chunk=1024\nchanged.chunk=64\nheapOverHeld.min=0.5\nheapOverHeld.max=2\n" +
+                "shipped.graph.maxBytesHeldPerRow.10=1000\nshipped.tier.maxBytesHeldPerRow.10=1000\nchanged.graph.maxOverShipped.10=0.5\n";
+            String ship =
+                "MEMROW kind=graph chunk=1024 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n" +
+                "MEMROW kind=tier chunk=1024 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n";
+            String chg =
+                "MEMROW kind=graph chunk=64 dim=4 rows=10 bytesHeld=3000 bytesHeldPerRow=300 heapBytes=3100 heapBytesPerRow=310 java=21\n" +
+                "MEMROW kind=tier chunk=64 dim=4 rows=10 bytesHeld=9000 bytesHeldPerRow=900 heapBytes=9100 heapBytesPerRow=910 java=21\n";
             Files.writeString(dir.resolve("bars"), bars);
             Files.writeString(dir.resolve("ship"), ship);
             Files.writeString(dir.resolve("chg"), chg);

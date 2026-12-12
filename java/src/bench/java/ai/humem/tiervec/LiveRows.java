@@ -12,6 +12,7 @@ import java.util.Set;
  * the library, so that a mistake in a kernel cannot hide itself.
  */
 final class LiveRows {
+
     /** a score that differs from the exact one by more than this is the score of another vector; it covers the rounding of float32 kernels */
     static final double TOLERANCE = 1e-4;
     /** two exact scores this close are a tie when recall is scored */
@@ -35,15 +36,23 @@ final class LiveRows {
         }
     }
 
-    boolean holds(long id) { return rows.containsKey(id); }
+    boolean holds(long id) {
+        return rows.containsKey(id);
+    }
 
     /** the current vector of the id, or null when it is not live */
-    float[] vector(long id) { return rows.get(id); }
+    float[] vector(long id) {
+        return rows.get(id);
+    }
 
-    int size() { return rows.size(); }
+    int size() {
+        return rows.size();
+    }
 
     static double cosine(float[] a, float[] b) {
-        double ab = 0, aa = 0, bb = 0;
+        double ab = 0,
+            aa = 0,
+            bb = 0;
         for (int i = 0; i < a.length; i++) {
             ab += (double) a[i] * b[i];
             aa += (double) a[i] * a[i];
@@ -98,14 +107,15 @@ final class LiveRows {
 
     /** the exact answer among {@code candidates}, which are different live ids, as the allowed set of a filtered search is */
     Top top(float[] q, int k, long[] candidates) {
-        int n = Math.min(k, candidates.length), held = 0;
+        int n = Math.min(k, candidates.length),
+            held = 0;
         long[] ids = new long[n];
         double[] scores = new double[n];
         for (long id : candidates) {
             double s = cosine(q, rows.get(id));
-            if (held == n && (n == 0 || s < scores[n - 1] || s == scores[n - 1] && id > ids[n - 1])) continue;
+            if (held == n && (n == 0 || s < scores[n - 1] || (s == scores[n - 1] && id > ids[n - 1]))) continue;
             int j = held < n ? held++ : n - 1;
-            while (j > 0 && (scores[j - 1] < s || scores[j - 1] == s && ids[j - 1] > id)) {
+            while (j > 0 && (scores[j - 1] < s || (scores[j - 1] == s && ids[j - 1] > id))) {
                 scores[j] = scores[j - 1];
                 ids[j] = ids[j - 1];
                 j--;

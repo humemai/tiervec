@@ -12,7 +12,9 @@ import org.junit.jupiter.api.Test;
  * of the index, so the tolerance here is zero. The second test is a control: a probe that cannot fail is not a test.
  */
 class GraphReadYourWritesTest {
-    static final int DIM = 128, N = 3000;
+
+    static final int DIM = 128,
+        N = 3000;
 
     @Test
     void everyInsertIsMemberAndFoundBySelfSearch() {

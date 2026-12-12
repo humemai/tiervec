@@ -1,0 +1,7 @@
+# Lint and format of the maintained Python: see the "ruff" step of .github/workflows/ci.yml for the paths it checks.
+# Past studies (results/, research/) are records of what ran and are not reformatted; results/404 is current and is passed by path.
+line-length = 120
+extend-exclude = ["research", "results"]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

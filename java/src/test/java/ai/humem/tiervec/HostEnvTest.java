@@ -29,6 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 /** The host environment of issue #13: no thread of the library's own, permits before every build, refusals, the memory budget, and close. */
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
 class HostEnvTest {
+
     private static final int DIM = 16;
 
     @TempDir
@@ -43,6 +44,7 @@ class HostEnvTest {
 
     /** a host: the executor of the test, a count of the permits, a switch that refuses them, a budget, and a timer that only records */
     private static final class Host implements HostEnv {
+
         final Executor executor;
         volatile boolean refuse;
         volatile long budget = Long.MAX_VALUE;
@@ -87,6 +89,7 @@ class HostEnvTest {
 
     /** an executor that runs nothing until the test says so */
     private static final class Queue implements Executor {
+
         private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
 
         @Override
@@ -121,8 +124,19 @@ class HostEnvTest {
     }
 
     private static TieredIndex.Config cfg(int tailLimit, int maxSegments, int buildThreads) {
-        return new TieredIndex.Config(tailLimit, 0L, 50, maxSegments, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64),
-                buildThreads);
+        return new TieredIndex.Config(
+            tailLimit,
+            0L,
+            50,
+            maxSegments,
+            4,
+            0.3,
+            0,
+            4,
+            Quant.NONE,
+            GraphIndex.Params.defaults().withEfConstruction(64),
+            buildThreads
+        );
     }
 
     private TieredIndex tier(TieredIndex.Config c, HostEnv env) {
@@ -150,7 +164,7 @@ class HostEnvTest {
             Hit[] h = t.search(data[i], 1, null);
             if (h.length == 1 && h[0].id() == i) found++;
         }
-        assertTrue(found >= (n / 10) * 9 / 10, found + " of " + n / 10);
+        assertTrue(found >= ((n / 10) * 9) / 10, found + " of " + n / 10);
     }
 
     @Test
@@ -172,8 +186,20 @@ class HostEnvTest {
         assertTrue(during.isEmpty(), "new threads: " + during);
         assertFalse(t.workerAlive());
         assertEquals(TieredIndex.Health.OK, t.health());
-        assertEquals(t.stats().seals(), host.asked.stream().filter(k -> k == HostEnv.BuildKind.SEAL).count());
-        assertEquals(t.stats().merges(), host.asked.stream().filter(k -> k == HostEnv.BuildKind.MERGE).count());
+        assertEquals(
+            t.stats().seals(),
+            host.asked
+                .stream()
+                .filter(k -> k == HostEnv.BuildKind.SEAL)
+                .count()
+        );
+        assertEquals(
+            t.stats().merges(),
+            host.asked
+                .stream()
+                .filter(k -> k == HostEnv.BuildKind.MERGE)
+                .count()
+        );
         assertTrue(host.estimates.stream().allMatch(e -> e > 0), "estimates " + host.estimates);
         assertEquals(0, host.held.get(), "every permit was closed");
     }
@@ -205,6 +231,7 @@ class HostEnvTest {
 
     /** an executor that refuses every task until {@code inline} is set, then runs each one on the calling thread after {@code delayMs} */
     private static final class Switch implements Executor {
+
         volatile boolean inline;
         volatile long delayMs;
         volatile Runnable beforeRun;
@@ -253,7 +280,8 @@ class HostEnvTest {
         TieredIndex t = tier(cfg(20, 8, 1), host);
         fill(t, data, 0, 150); // a seal is due, no task has run
         exec.inline = true;
-        exec.beforeRun = () -> { // a writer on another thread would do this while the task holds its place: its request coalesces
+        exec.beforeRun = () -> {
+            // a writer on another thread would do this while the task holds its place: its request coalesces
             exec.beforeRun = null;
             t.maintain();
         };
@@ -274,7 +302,10 @@ class HostEnvTest {
         float[][] data = vectors(150, DIM, 25);
         Switch exec = new Switch();
         Host host = new Host(exec);
-        TieredIndex t = tier(new TieredIndex.Config(20, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1), host);
+        TieredIndex t = tier(
+            new TieredIndex.Config(20, 60_000L, 50, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1),
+            host
+        );
         fill(t, data, 0, 150); // a seal is due; timers[0] is the age callback
         assertEquals(1, host.timers.size());
         Runnable age = host.timers.get(0);
@@ -554,9 +585,12 @@ class HostEnvTest {
         queue.runAll();
         assertEquals(0, t.stats().seals(), "a task that starts after close does nothing");
         assertTrue(host.asked.isEmpty());
-        TieredIndex r = tier(cfg(100, 8, 1), new Host(task -> {
-            throw new RejectedExecutionException("shut down");
-        }));
+        TieredIndex r = tier(
+            cfg(100, 8, 1),
+            new Host(task -> {
+                throw new RejectedExecutionException("shut down");
+            })
+        );
         fill(r, data, 0, 150);
         assertEquals(TieredIndex.Health.FAILED, r.health());
         assertNotNull(r.lastError());
@@ -567,11 +601,14 @@ class HostEnvTest {
     void aRefusedTaskFreesTheClaimSoTheNextWriteSubmitsAgain() {
         float[][] data = vectors(300, DIM, 19);
         Queue queue = new Queue();
-        boolean[] refuse = {true};
-        TieredIndex t = tier(cfg(100, 8, 1), new Host(task -> {
-            if (refuse[0]) throw new RejectedExecutionException("full");
-            queue.execute(task);
-        }));
+        boolean[] refuse = { true };
+        TieredIndex t = tier(
+            cfg(100, 8, 1),
+            new Host(task -> {
+                if (refuse[0]) throw new RejectedExecutionException("full");
+                queue.execute(task);
+            })
+        );
         assertTrue(t.awaitIdle(50), "a tier with a host never had a worker");
         fill(t, data, 0, 150);
         assertEquals(TieredIndex.Health.FAILED, t.health());

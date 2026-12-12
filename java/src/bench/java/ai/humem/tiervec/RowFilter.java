@@ -16,13 +16,17 @@ import java.util.Map;
 record RowFilter(Rows rows, double share, long salt) {
     /** which rows are allowed first; the ordinal is the byte in the runbook file */
     enum Rows {
-        RANDOM, NEAR, FAR;
+        RANDOM,
+        NEAR,
+        FAR;
 
-        String key() { return name().toLowerCase(Locale.ROOT); }
+        String key() {
+            return name().toLowerCase(Locale.ROOT);
+        }
     }
 
     /** the allowed shares of the benchmark; with the kinds of rows they are the cells that filtered searches are counted in */
-    private static final double[] SHARES = {0.5, 0.1, 0.01, 0.001};
+    private static final double[] SHARES = { 0.5, 0.1, 0.01, 0.001 };
     static final int CELLS = Rows.values().length * SHARES.length;
 
     RowFilter {
@@ -30,7 +34,9 @@ record RowFilter(Rows rows, double share, long salt) {
     }
 
     /** the filter of a cell, 0 to {@code CELLS - 1} */
-    static RowFilter cell(int cell, long salt) { return new RowFilter(Rows.values()[cell / SHARES.length], SHARES[cell % SHARES.length], salt); }
+    static RowFilter cell(int cell, long salt) {
+        return new RowFilter(Rows.values()[cell / SHARES.length], SHARES[cell % SHARES.length], salt);
+    }
 
     /** the cell of this filter; a share that is not one of the benchmark's has none */
     int cell() {
@@ -39,7 +45,9 @@ record RowFilter(Rows rows, double share, long salt) {
     }
 
     /** the salt of the {@code n}-th filtered search of a collection */
-    static long salt(long seed, int collection, long n) { return Bench.mix(Bench.mix(Bench.mix(seed) + collection) + n); }
+    static long salt(long seed, int collection, long n) {
+        return Bench.mix(Bench.mix(Bench.mix(seed) + collection) + n);
+    }
 
     /** the salt of the filtered searches of one query of a checkpoint; the shares of one kind therefore give nested sets */
     static long checkpointSalt(long seed, int collection, int checkpoint, int query) {
@@ -47,16 +55,23 @@ record RowFilter(Rows rows, double share, long salt) {
     }
 
     /** the allowed rows among {@code live} rows */
-    int count(int live) { return (int) Math.min(live, Math.max(1, Math.round(share * live))); }
+    int count(int live) {
+        return (int) Math.min(live, Math.max(1, Math.round(share * live)));
+    }
 
     /** the clusters of one collection: its centres, and the nearest one of every row that was asked for */
     static final class Clusters {
+
         private final float[][] centres;
         private final Map<float[], Integer> rows = new IdentityHashMap<>();
 
-        Clusters(float[][] centres) { this.centres = centres; }
+        Clusters(float[][] centres) {
+            this.centres = centres;
+        }
 
-        private int of(float[] row) { return rows.computeIfAbsent(row, v -> GraphShape.cluster(v, centres)); }
+        private int of(float[] row) {
+            return rows.computeIfAbsent(row, v -> GraphShape.cluster(v, centres));
+        }
 
         /** by cluster, its place when the clusters are taken from the one of the query outward, or with {@code farFirst} the other way round */
         private int[] places(float[] q, boolean farFirst) {
@@ -66,7 +81,7 @@ record RowFilter(Rows rows, double share, long salt) {
             int[] places = new int[like.length];
             for (int c = 0; c < like.length; c++) {
                 int before = 0;
-                for (int o = 0; o < like.length; o++) if (like[o] > like[c] || like[o] == like[c] && o < c) before++;
+                for (int o = 0; o < like.length; o++) if (like[o] > like[c] || (like[o] == like[c] && o < c)) before++;
                 places[c] = farFirst ? like.length - 1 - before : before;
             }
             return places;
@@ -85,16 +100,19 @@ record RowFilter(Rows rows, double share, long salt) {
             if (places != null) place[i] = places[clusters.of(live.vector(ids[i]))];
             size[place[i]]++;
         }
-        int cut = 0, whole = 0; // the places before cut are taken whole
+        int cut = 0,
+            whole = 0; // the places before cut are taken whole
         while (whole + size[cut] < n) whole += size[cut++];
         long[] hashes = new long[size[cut]];
         for (int i = 0, h = 0; i < ids.length; i++) if (place[i] == cut) hashes[h++] = hash(ids[i]);
         Arrays.sort(hashes);
         long last = hashes[n - whole - 1]; // the hashes of different ids differ, so this takes exactly the rows that are missing
         long[] allowed = new long[n];
-        for (int i = 0, a = 0; i < ids.length; i++) if (place[i] < cut || place[i] == cut && hash(ids[i]) <= last) allowed[a++] = ids[i];
+        for (int i = 0, a = 0; i < ids.length; i++) if (place[i] < cut || (place[i] == cut && hash(ids[i]) <= last)) allowed[a++] = ids[i];
         return allowed;
     }
 
-    private long hash(long id) { return Bench.mix(salt + id); }
+    private long hash(long id) {
+        return Bench.mix(salt + id);
+    }
 }

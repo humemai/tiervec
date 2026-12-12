@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Arguments: index directory, directory for the expected answers, SEAL, MERGE, or REBUILD, the point, which time the point is reached.
  */
 public final class MappedBuildHaltChild {
+
     private MappedBuildHaltChild() {}
 
     private static final int DIM = MappedBuildTest.DIM;
@@ -40,8 +41,10 @@ public final class MappedBuildHaltChild {
     }
 
     public static void main(String[] args) throws Exception {
-        Path dir = Path.of(args[0]), expect = Path.of(args[1]);
-        String op = args[2], at = args[3];
+        Path dir = Path.of(args[0]),
+            expect = Path.of(args[1]);
+        String op = args[2],
+            at = args[3];
         int number = Integer.parseInt(args[4]);
         TieredIndex t = new TieredIndex(DIM, Metric.COSINE, config());
         t.checkpoint(dir);

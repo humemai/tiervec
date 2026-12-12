@@ -39,6 +39,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  * <p>This is a process kill: the operating system keeps what the process wrote, flushed or not. It says nothing about power loss.
  */
 class TierHaltTest {
+
     static final int DIM = TierReopenTest.DIM;
     static final int ROWS = 250;
     static final int DELETE_EVERY = 10; // see TierHaltChild
@@ -57,7 +58,7 @@ class TierHaltTest {
     static Stream<Arguments> points() {
         List<Arguments> l = new ArrayList<>();
         // the checkpoint that is cut: the first one is cut before and after its rename (no generation, then generation 1), the later ones between two generations
-        final int[] checkpointOf = {1, 3, 2, 3, 2, 1, 3};
+        final int[] checkpointOf = { 1, 3, 2, 3, 2, 1, 3 };
         assertEquals(FaultHook.Step.values().length, checkpointOf.length, "one checkpoint number for every step");
         for (FaultHook.Step s : FaultHook.Step.values()) l.add(Arguments.of(s, checkpointOf[s.ordinal()], 1000L + s.ordinal()));
         return l.stream();
@@ -107,7 +108,10 @@ class TierHaltTest {
 
     private static Set<String> names(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE)).collect(Collectors.toCollection(TreeSet::new));
+            return s
+                .map(p -> p.getFileName().toString())
+                .filter(n -> !n.equals(DirectoryLock.FILE))
+                .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** The host contract of issue #18: the configuration as a map, the fingerprint, version and capabilities, metrics, health, and use after close. */
 class HostContractTest {
+
     private static final int DIM = 8;
 
     @TempDir
@@ -51,8 +52,25 @@ class HostContractTest {
 
     /** a configuration in which every component differs from the default */
     private static TieredIndex.Config unusual() {
-        return new TieredIndex.Config(123, -1L, 7, 3, 5, 1.5, -1, 6, Quant.SQ8, new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8), 17, false, 0.125,
-                TieredIndex.MergeMode.INSERT, TieredIndex.VectorStorage.MAPPED, 4096, 33);
+        return new TieredIndex.Config(
+            123,
+            -1L,
+            7,
+            3,
+            5,
+            1.5,
+            -1,
+            6,
+            Quant.SQ8,
+            new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8),
+            17,
+            false,
+            0.125,
+            TieredIndex.MergeMode.INSERT,
+            TieredIndex.VectorStorage.MAPPED,
+            4096,
+            33
+        );
     }
 
     private static void await(BooleanSupplier done, String what) throws InterruptedException {
@@ -70,17 +88,22 @@ class HostContractTest {
         for (TieredIndex.Config c : List.of(TieredIndex.Config.defaults(), quiet(), unusual())) {
             Map<String, String> m = c.toMap();
             assertEquals(c, TieredIndex.Config.fromMap(m));
-            assertEquals(c, TieredIndex.Config.fromStoredMap(m, w -> {
-                throw new AssertionError(w);
-            }));
+            assertEquals(
+                c,
+                TieredIndex.Config.fromStoredMap(m, w -> {
+                    throw new AssertionError(w);
+                })
+            );
             assertEquals(m, TieredIndex.Config.fromMap(m).toMap());
             assertThrows(UnsupportedOperationException.class, () -> m.put("tailLimit", "1"));
         }
         assertEquals(TieredIndex.Config.defaults(), TieredIndex.Config.fromMap(Map.of()));
         assertEquals(123, TieredIndex.Config.fromMap(Map.of("tailLimit", "123")).tailLimit());
         // the map has one entry per component, the graph parameters one by one in place of "graph"
-        assertEquals(TieredIndex.Config.class.getRecordComponents().length - 1 + GraphIndex.Params.class.getRecordComponents().length,
-                TieredIndex.Config.defaults().toMap().size());
+        assertEquals(
+            TieredIndex.Config.class.getRecordComponents().length - 1 + GraphIndex.Params.class.getRecordComponents().length,
+            TieredIndex.Config.defaults().toMap().size()
+        );
     }
 
     @Test
@@ -111,11 +134,33 @@ class HostContractTest {
 
     @Test
     void aValueThatCannotBeUsedIsRefusedWithItsKey() {
-        String[][] bad = {{"tailLimit", "0"}, {"tailLimit", "many"}, {"smallLimit", "-1"}, {"maxSegments", "0"}, {"mergeFan", "1"},
-                {"hardTailFactor", "1"}, {"buildThreads", "0"}, {"deadFraction", "NaN"}, {"mergeTriggerRatio", "-0.1"}, {"mergeTriggerRatio", "Infinity"},
-                {"tailQuant", "BINARY"}, {"tailQuant", "sq8"}, {"mergeMode", "COPY"}, {"vectorStorage", "mapped"}, {"splitBeam", "yes"}, {"graph.M", "1"},
-                {"graph.efConstruction", "0"}, {"graph.efSearch", "-1"}, {"graph.alpha", "0"}, {"graph.sq8", "TRUE"}, {"graph.seed", "1.5"},
-                {"maxSegmentRows", "-1"}, {"maxSegmentRows", "3000000000"}, {"graph.outsideDraws", "-1"}, {"graph.outsideDraws", "65"}};
+        String[][] bad = {
+            { "tailLimit", "0" },
+            { "tailLimit", "many" },
+            { "smallLimit", "-1" },
+            { "maxSegments", "0" },
+            { "mergeFan", "1" },
+            { "hardTailFactor", "1" },
+            { "buildThreads", "0" },
+            { "deadFraction", "NaN" },
+            { "mergeTriggerRatio", "-0.1" },
+            { "mergeTriggerRatio", "Infinity" },
+            { "tailQuant", "BINARY" },
+            { "tailQuant", "sq8" },
+            { "mergeMode", "COPY" },
+            { "vectorStorage", "mapped" },
+            { "splitBeam", "yes" },
+            { "graph.M", "1" },
+            { "graph.efConstruction", "0" },
+            { "graph.efSearch", "-1" },
+            { "graph.alpha", "0" },
+            { "graph.sq8", "TRUE" },
+            { "graph.seed", "1.5" },
+            { "maxSegmentRows", "-1" },
+            { "maxSegmentRows", "3000000000" },
+            { "graph.outsideDraws", "-1" },
+            { "graph.outsideDraws", "65" }
+        };
         for (String[] kv : bad) {
             Map<String, String> m = Map.of(kv[0], kv[1]);
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> TieredIndex.Config.fromMap(m), kv[0] + "=" + kv[1]);
@@ -143,8 +188,18 @@ class HostContractTest {
         // changes with the dimension, the metric and every data-affecting key
         assertNotEquals(fp, base.fingerprint(DIM + 1, Metric.L2));
         assertNotEquals(fp, base.fingerprint(DIM, Metric.COSINE));
-        Map<String, String> dataKeys = Map.of("graph.M", "17", "graph.efConstruction", "201", "graph.alpha", "1.1", "graph.sq8", "true",
-                "graph.outsideDraws", "8");
+        Map<String, String> dataKeys = Map.of(
+            "graph.M",
+            "17",
+            "graph.efConstruction",
+            "201",
+            "graph.alpha",
+            "1.1",
+            "graph.sq8",
+            "true",
+            "graph.outsideDraws",
+            "8"
+        );
         // and does not change with any other key
         Map<String, String> otherKeys = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : unusual().toMap().entrySet()) {
@@ -170,7 +225,13 @@ class HostContractTest {
         assertTrue(t.config().splitBeam());
         t.reconfigure(t.config().toMap()); // nothing changes: every key is accepted with its own value
         TieredIndex.Config before = t.config();
-        for (String[] kv : new String[][] {{"graph.M", "17"}, {"graph.sq8", "true"}, {"tailLimit", "5"}, {"unknown", "1"}, {"graph.efSearch", "x"}}) {
+        for (String[] kv : new String[][] {
+            { "graph.M", "17" },
+            { "graph.sq8", "true" },
+            { "tailLimit", "5" },
+            { "unknown", "1" },
+            { "graph.efSearch", "x" }
+        }) {
             Map<String, String> change = new LinkedHashMap<>();
             change.put("graph.efSearch", "44"); // a good change beside a bad one
             change.put(kv[0], kv[1]);
@@ -190,8 +251,15 @@ class HostContractTest {
         assertTrue(new ContractVersion(2, 0).accepts(new ContractVersion(1, 0)));
         assertFalse(new ContractVersion(1, 9).accepts(new ContractVersion(2, 0)));
         assertThrows(IllegalArgumentException.class, () -> new ContractVersion(-1, 0));
-        for (Capability c : List.of(Capability.ATOMIC_BATCH, Capability.DEFERRED_APPLY, Capability.SEARCH_CONTEXT, Capability.PERSISTENCE,
-                Capability.SNAPSHOT_REBUILD, Capability.MAPPED_VECTORS, Capability.PERSISTED_TAIL)) {
+        for (Capability c : List.of(
+            Capability.ATOMIC_BATCH,
+            Capability.DEFERRED_APPLY,
+            Capability.SEARCH_CONTEXT,
+            Capability.PERSISTENCE,
+            Capability.SNAPSHOT_REBUILD,
+            Capability.MAPPED_VECTORS,
+            Capability.PERSISTED_TAIL
+        )) {
             assertTrue(TieredIndex.capabilities().contains(c), c.name());
         }
         assertThrows(UnsupportedOperationException.class, () -> TieredIndex.capabilities().clear());
@@ -204,18 +272,20 @@ class HostContractTest {
         TieredIndex t = tier(quiet());
         Map<String, AtomicLong> counted = new ConcurrentHashMap<>();
         Map<String, LongSupplier> gauges = new ConcurrentHashMap<>();
-        t.bindMetrics(new MetricSink() {
-            @Override
-            public LongConsumer counter(String name) {
-                AtomicLong a = counted.computeIfAbsent(name, n -> new AtomicLong());
-                return a::addAndGet;
-            }
+        t.bindMetrics(
+            new MetricSink() {
+                @Override
+                public LongConsumer counter(String name) {
+                    AtomicLong a = counted.computeIfAbsent(name, n -> new AtomicLong());
+                    return a::addAndGet;
+                }
 
-            @Override
-            public void gauge(String name, LongSupplier value) {
-                gauges.put(name, value);
+                @Override
+                public void gauge(String name, LongSupplier value) {
+                    gauges.put(name, value);
+                }
             }
-        });
+        );
         float[][] data = vectors(60, DIM, 3);
         for (int i = 0; i < 30; i++) t.add(i, data[i]);
         t.sealNow();
@@ -245,17 +315,19 @@ class HostContractTest {
     @Test
     void aSinkThatThrowsDoesNotDisturbTheIndex() {
         TieredIndex t = tier(quiet());
-        t.bindMetrics(new MetricSink() {
-            @Override
-            public LongConsumer counter(String name) {
-                return n -> {
-                    throw new IllegalStateException("the host's metrics are broken");
-                };
-            }
+        t.bindMetrics(
+            new MetricSink() {
+                @Override
+                public LongConsumer counter(String name) {
+                    return n -> {
+                        throw new IllegalStateException("the host's metrics are broken");
+                    };
+                }
 
-            @Override
-            public void gauge(String name, LongSupplier value) {}
-        });
+                @Override
+                public void gauge(String name, LongSupplier value) {}
+            }
+        );
         float[][] data = vectors(20, DIM, 4);
         for (int i = 0; i < 20; i++) t.add(i, data[i]);
         t.sealNow();

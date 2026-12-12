@@ -14,6 +14,7 @@ package ai.humem.tiervec;
  * A float result depends only on n and the mode, never on offsets; the two modes can differ by rounding (the tests state the tolerance).
  */
 final class Kern {
+
     private Kern() {}
 
     static float dot(float[] a, int ao, float[] b, int bo, int n) {
@@ -34,7 +35,11 @@ final class Kern {
         return Kernels.NATIVE_VECTOR ? NKernels.dotF8(q, 0, codes, co, n) : Kernels.dotF8Scalar(q, 0, codes, co, n);
     }
 
-    static float sum(float[] a, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+    static float sum(float[] a, int n) {
+        float s = 0;
+        for (int i = 0; i < n; i++) s += a[i];
+        return s;
+    }
 
     /** float lanes of the Vector API kernels, 0 when the scalar twins are in use */
     static int lanes() {

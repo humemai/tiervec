@@ -36,7 +36,11 @@ import java.util.TreeMap;
  * than 1 (to 1e-3), so a file that was not normalised fails before a measurement is made on it.
  */
 final class RealData {
-    static final String META = "meta.properties", VECTORS = "vectors.f32", QUERIES = "queries.f32", TRUTH = "truth.i32";
+
+    static final String META = "meta.properties",
+        VECTORS = "vectors.f32",
+        QUERIES = "queries.f32",
+        TRUTH = "truth.i32";
 
     final Path dir;
     final int dim, count, queries, truthK;
@@ -57,7 +61,9 @@ final class RealData {
         if (!Files.exists(p)) throw new IllegalArgumentException("--data " + p + " does not exist");
         Path dir = Files.isDirectory(p) ? p : p.toAbsolutePath().getParent();
         Path mp = dir.resolve(META);
-        if (!Files.isRegularFile(mp)) throw new IllegalArgumentException(dir + " has no " + META + " (scripts/prep_real_dataset.py writes it last; docs/BENCHMARKS.md)");
+        if (!Files.isRegularFile(mp)) throw new IllegalArgumentException(
+            dir + " has no " + META + " (scripts/prep_real_dataset.py writes it last; docs/BENCHMARKS.md)"
+        );
         Properties pr = new Properties();
         try (Reader r = Files.newBufferedReader(mp, StandardCharsets.UTF_8)) {
             pr.load(r);
@@ -66,12 +72,16 @@ final class RealData {
         for (String key : pr.stringPropertyNames()) meta.put(key, pr.getProperty(key).trim());
         int format = intOf(meta, "format");
         if (format != 1) throw new IllegalArgumentException(mp + ": format " + format + " is not supported (this harness reads format 1)");
-        int dim = intOf(meta, "dim"), count = intOf(meta, "count"), queries = intOf(meta, "queries"), truthK = intOf(meta, "truth-k");
+        int dim = intOf(meta, "dim"),
+            count = intOf(meta, "count"),
+            queries = intOf(meta, "queries"),
+            truthK = intOf(meta, "truth-k");
         if (dim < 1 || count < 1 || queries < 1 || truthK < 1) throw new IllegalArgumentException(mp + ": dim, count, queries and truth-k must be positive");
         String metric = meta.getOrDefault("metric", "cosine");
         if (!metric.equals("cosine") && !metric.equals("l2")) throw new IllegalArgumentException(mp + ": metric is cosine or l2, not " + metric);
-        if (metric.equals("cosine") && !"true".equals(meta.get("normalized")))
-            throw new IllegalArgumentException(mp + ": normalized must be true (the harness scores by the dot product, which is the cosine only for unit vectors)");
+        if (metric.equals("cosine") && !"true".equals(meta.get("normalized"))) throw new IllegalArgumentException(
+            mp + ": normalized must be true (the harness scores by the dot product, which is the cosine only for unit vectors)"
+        );
         expectSize(dir.resolve(VECTORS), (long) count * dim * 4);
         expectSize(dir.resolve(QUERIES), (long) queries * dim * 4);
         expectSize(dir.resolve(TRUTH), (long) queries * truthK * 4);
@@ -120,7 +130,9 @@ final class RealData {
 
     /** the exact answers of the first {@code nq} queries, the first {@code k} of each, as ids (rows of the vectors), best first */
     long[][] readTruth(int nq, int k) throws IOException {
-        if (nq > queries || k > truthK) throw new IllegalArgumentException("asked for " + nq + " queries and " + k + " answers, the file holds " + queries + " and " + truthK);
+        if (nq > queries || k > truthK) throw new IllegalArgumentException(
+            "asked for " + nq + " queries and " + k + " answers, the file holds " + queries + " and " + truthK
+        );
         long[][] t = new long[nq][k];
         ByteBuffer bb = ByteBuffer.allocate(truthK * 4).order(ByteOrder.LITTLE_ENDIAN);
         Path file = dir.resolve(TRUTH);
@@ -132,7 +144,9 @@ final class RealData {
                 for (int j = 0; j < truthK; j++) {
                     int id = bb.getInt();
                     if (j >= k) continue;
-                    if (id < 0 || id >= count) throw new IllegalArgumentException(file + ": query " + q + " has the id " + id + ", the index holds " + count + " vectors");
+                    if (id < 0 || id >= count) throw new IllegalArgumentException(
+                        file + ": query " + q + " has the id " + id + ", the index holds " + count + " vectors"
+                    );
                     t[q][j] = id;
                 }
             }
@@ -177,7 +191,8 @@ final class RealData {
             if (!Float.isFinite(f)) throw new IllegalArgumentException(file + ": row " + row + " holds a value that is not a finite number");
             s += (double) f * f;
         }
-        if (unit && Math.abs(Math.sqrt(s) - 1.0) > 1e-3)
-            throw new IllegalArgumentException(file + ": row " + row + " has length " + Math.sqrt(s) + ", not 1 (scripts/prep_real_dataset.py normalises the vectors)");
+        if (unit && Math.abs(Math.sqrt(s) - 1.0) > 1e-3) throw new IllegalArgumentException(
+            file + ": row " + row + " has length " + Math.sqrt(s) + ", not 1 (scripts/prep_real_dataset.py normalises the vectors)"
+        );
     }
 }

@@ -17,8 +17,11 @@ import java.util.function.Consumer;
  * a graph parameter has the prefix {@code graph.}.
  */
 final class ConfigMap {
+
     /** the keys that an open index accepts a new value for: the search-time knobs */
-    static final String EF_SEARCH = "graph.efSearch", SPLIT_BEAM = "splitBeam", COMPACT_EF = "compactEfSearch";
+    static final String EF_SEARCH = "graph.efSearch",
+        SPLIT_BEAM = "splitBeam",
+        COMPACT_EF = "compactEfSearch";
 
     private ConfigMap() {}
 
@@ -57,7 +60,8 @@ final class ConfigMap {
      */
     static TieredIndex.Config read(Map<String, String> map, Consumer<String> ignored) {
         Map<String, String> m = new LinkedHashMap<>(write(TieredIndex.Config.defaults()));
-        for (Map.Entry<String, String> e : new TreeMap<>(map).entrySet()) { // sorted: the first refusal and the warnings do not depend on the map
+        for (Map.Entry<String, String> e : new TreeMap<>(map).entrySet()) {
+            // sorted: the first refusal and the warnings do not depend on the map
             String k = e.getKey();
             if (!m.containsKey(k)) {
                 if (ignored == null) throw new IllegalArgumentException("unknown configuration key '" + k + "'");
@@ -67,21 +71,37 @@ final class ConfigMap {
             if (e.getValue() == null) throw new IllegalArgumentException("configuration key '" + k + "' has no value");
             m.put(k, e.getValue());
         }
-        GraphIndex.Params graph = new GraphIndex.Params((int) whole(m, "graph.M", 2, Integer.MAX_VALUE / 2),
-                (int) whole(m, "graph.efConstruction", 1, Integer.MAX_VALUE), (int) whole(m, EF_SEARCH, 0, Integer.MAX_VALUE),
-                alpha(m), flag(m, "graph.sq8"), whole(m, "graph.seed", Long.MIN_VALUE, Long.MAX_VALUE),
-                (int) whole(m, "graph.outsideDraws", 0, GraphIndex.Params.MAX_OUTSIDE_DRAWS));
+        GraphIndex.Params graph = new GraphIndex.Params(
+            (int) whole(m, "graph.M", 2, Integer.MAX_VALUE / 2),
+            (int) whole(m, "graph.efConstruction", 1, Integer.MAX_VALUE),
+            (int) whole(m, EF_SEARCH, 0, Integer.MAX_VALUE),
+            alpha(m),
+            flag(m, "graph.sq8"),
+            whole(m, "graph.seed", Long.MIN_VALUE, Long.MAX_VALUE),
+            (int) whole(m, "graph.outsideDraws", 0, GraphIndex.Params.MAX_OUTSIDE_DRAWS)
+        );
         Quant tailQuant = constant(m, "tailQuant", Quant.class);
         if (tailQuant == Quant.BINARY) throw bad(m, "tailQuant", "NONE or SQ8");
         // tailAgeMs and mergeRatePerSec take any number: 0 and below mean "never by age" and "no cap"
-        return new TieredIndex.Config((int) whole(m, "tailLimit", 1, Integer.MAX_VALUE), whole(m, "tailAgeMs", Long.MIN_VALUE, Long.MAX_VALUE),
-                (int) whole(m, "smallLimit", 0, Integer.MAX_VALUE), (int) whole(m, "maxSegments", 1, Integer.MAX_VALUE),
-                (int) whole(m, "mergeFan", 2, Integer.MAX_VALUE), number(m, "deadFraction"),
-                (int) whole(m, "mergeRatePerSec", Integer.MIN_VALUE, Integer.MAX_VALUE),
-                (int) whole(m, "hardTailFactor", 2, Integer.MAX_VALUE), tailQuant, graph,
-                (int) whole(m, "buildThreads", 1, Integer.MAX_VALUE), flag(m, SPLIT_BEAM), ratio(m, "mergeTriggerRatio"),
-                constant(m, "mergeMode", TieredIndex.MergeMode.class), constant(m, "vectorStorage", TieredIndex.VectorStorage.class),
-                (int) whole(m, "maxSegmentRows", 0, Integer.MAX_VALUE), (int) whole(m, COMPACT_EF, 0, Integer.MAX_VALUE));
+        return new TieredIndex.Config(
+            (int) whole(m, "tailLimit", 1, Integer.MAX_VALUE),
+            whole(m, "tailAgeMs", Long.MIN_VALUE, Long.MAX_VALUE),
+            (int) whole(m, "smallLimit", 0, Integer.MAX_VALUE),
+            (int) whole(m, "maxSegments", 1, Integer.MAX_VALUE),
+            (int) whole(m, "mergeFan", 2, Integer.MAX_VALUE),
+            number(m, "deadFraction"),
+            (int) whole(m, "mergeRatePerSec", Integer.MIN_VALUE, Integer.MAX_VALUE),
+            (int) whole(m, "hardTailFactor", 2, Integer.MAX_VALUE),
+            tailQuant,
+            graph,
+            (int) whole(m, "buildThreads", 1, Integer.MAX_VALUE),
+            flag(m, SPLIT_BEAM),
+            ratio(m, "mergeTriggerRatio"),
+            constant(m, "mergeMode", TieredIndex.MergeMode.class),
+            constant(m, "vectorStorage", TieredIndex.VectorStorage.class),
+            (int) whole(m, "maxSegmentRows", 0, Integer.MAX_VALUE),
+            (int) whole(m, COMPACT_EF, 0, Integer.MAX_VALUE)
+        );
     }
 
     /** {@code c} with a new value for a search-time knob; every other key is refused */
@@ -106,9 +126,23 @@ final class ConfigMap {
         if (dim < 1) throw new IllegalArgumentException("dim");
         Objects.requireNonNull(metric, "metric");
         GraphIndex.Params g = c.graph();
-        String text = "tiervec-fingerprint=1;dim=" + dim + ";metric=" + metric.name() + ";idBytes=" + SegmentFormat.ID_WIDTH + ";graph.M=" + g.M()
-                + ";graph.efConstruction=" + g.efConstruction() + ";graph.alpha=" + Float.toString(g.alpha()) + ";graph.sq8=" + g.sq8()
-                + (g.outsideDraws() == 0 ? "" : ";graph.outsideDraws=" + g.outsideDraws()) + ";layer0=csr";
+        String text =
+            "tiervec-fingerprint=1;dim=" +
+            dim +
+            ";metric=" +
+            metric.name() +
+            ";idBytes=" +
+            SegmentFormat.ID_WIDTH +
+            ";graph.M=" +
+            g.M() +
+            ";graph.efConstruction=" +
+            g.efConstruction() +
+            ";graph.alpha=" +
+            Float.toString(g.alpha()) +
+            ";graph.sq8=" +
+            g.sq8() +
+            (g.outsideDraws() == 0 ? "" : ";graph.outsideDraws=" + g.outsideDraws()) +
+            ";layer0=csr";
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
             return new TieredIndex.Fingerprint(text, HexFormat.of().formatHex(d));

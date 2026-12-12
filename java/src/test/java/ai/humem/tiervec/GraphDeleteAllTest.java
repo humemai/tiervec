@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
  * reached the earlier ones.
  */
 class GraphDeleteAllTest {
+
     static final int DIM = 16;
 
     static float[] vec(long id) {

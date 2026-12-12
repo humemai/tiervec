@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.humem.tiervec.SegmentFormat.MismatchException;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +30,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * host's live records, each with the host's vector.
  */
 class EpochReplayTest {
+
     static final int DIM = 16;
     static final Metric METRIC = Metric.L2;
     static final long EPOCH = 41;
@@ -56,24 +56,25 @@ class EpochReplayTest {
 
     /** the records are handed over lazily, and the host does something the first time the library asks for one: that is a write that arrives during the build */
     private static Iterable<TieredIndex.IdVector> whileReading(Iterable<TieredIndex.IdVector> in, Runnable duringBuild) {
-        return () -> new Iterator<TieredIndex.IdVector>() {
-            private final Iterator<TieredIndex.IdVector> it = in.iterator();
-            private boolean fired;
+        return () ->
+            new Iterator<TieredIndex.IdVector>() {
+                private final Iterator<TieredIndex.IdVector> it = in.iterator();
+                private boolean fired;
 
-            @Override
-            public boolean hasNext() {
-                if (!fired) {
-                    fired = true;
-                    duringBuild.run();
+                @Override
+                public boolean hasNext() {
+                    if (!fired) {
+                        fired = true;
+                        duringBuild.run();
+                    }
+                    return it.hasNext();
                 }
-                return it.hasNext();
-            }
 
-            @Override
-            public TieredIndex.IdVector next() {
-                return it.next();
-            }
-        };
+                @Override
+                public TieredIndex.IdVector next() {
+                    return it.next();
+                }
+            };
     }
 
     @Test
@@ -86,7 +87,11 @@ class EpochReplayTest {
         t.rebuildFrom(s.records(), EPOCH, s.position());
         assertEquals(EPOCH, t.epoch());
         FakeHost.assertMatches(t, h, METRIC, "after the rebuild");
-        assertThrows(IllegalArgumentException.class, () -> t.rebuildFrom(s.records(), Manifest.NONE, s.position()), "the value that stands for no epoch is not an epoch");
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> t.rebuildFrom(s.records(), Manifest.NONE, s.position()),
+            "the value that stands for no epoch is not an epoch"
+        );
     }
 
     @Test
@@ -143,11 +148,22 @@ class EpochReplayTest {
         FakeHost.assertMatches(t, h, METRIC, "after the swap");
         assertEquals(1, t.segmentCount(), "the snapshot became one segment");
         Map<Long, float[]> live = h.live();
-        long above = live.keySet().stream().filter(id -> id > position[0]).count();
+        long above = live
+            .keySet()
+            .stream()
+            .filter(id -> id > position[0])
+            .count();
         assertEquals(above, t.pendingTail(), "the adds above the snapshot position are in the tail, once");
-        long deletedFromSnapshot = inSnapshot.stream().filter(id -> !live.containsKey(id)).count();
+        long deletedFromSnapshot = inSnapshot
+            .stream()
+            .filter(id -> !live.containsKey(id))
+            .count();
         assertEquals(3L, deletedFromSnapshot);
-        assertEquals((int) deletedFromSnapshot, t.stats().floorEntries(), "the deletes of ids of the snapshot were applied, and the late batch at or below the position was not applied again");
+        assertEquals(
+            (int) deletedFromSnapshot,
+            t.stats().floorEntries(),
+            "the deletes of ids of the snapshot were applied, and the late batch at or below the position was not applied again"
+        );
     }
 
     @Test
@@ -179,9 +195,11 @@ class EpochReplayTest {
         TieredIndex t = track(new TieredIndex(DIM, METRIC, FakeHost.cfg()));
         TieredIndex.Snapshot s = h.snapshot();
         t.rebuildFrom(s.records(), EPOCH, s.position());
-        assertThrows(IllegalStateException.class, () -> t.rebuildFrom(() -> {
-            throw new IllegalStateException("the host failed");
-        }, EPOCH + 1));
+        assertThrows(IllegalStateException.class, () ->
+            t.rebuildFrom(() -> {
+                throw new IllegalStateException("the host failed");
+            }, EPOCH + 1)
+        );
         assertEquals(EPOCH, t.epoch(), "the epoch changes only when the swap happened");
         FakeHost.assertMatches(t, h, METRIC, "after the failed rebuild");
         FakeHost.Txn x = h.commit(3, 2);
@@ -389,9 +407,11 @@ class EpochReplayTest {
         t.sealNow();
         t.mergeNow();
         assertTrue(t.awaitIdle(60_000));
-        assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
-            if (step == stop) throw new IOException("crash after " + step);
-        }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == stop) throw new IOException("crash after " + step);
+            })
+        );
         t.close();
 
         boolean published = stop.ordinal() >= FaultHook.Step.MANIFEST_RENAMED.ordinal();

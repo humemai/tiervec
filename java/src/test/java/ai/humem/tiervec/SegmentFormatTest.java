@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -36,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** The segment file: round trip, section damage, versioning, and sizes against the in-memory counter. */
 class SegmentFormatTest {
+
     @TempDir
     Path tmp;
 
@@ -46,7 +46,7 @@ class SegmentFormatTest {
     }
 
     private Path write(byte[] bytes) throws IOException {
-        Path p = file("damaged" + (counter++) + ".tvs");
+        Path p = file("damaged" + counter++ + ".tvs");
         Files.write(p, bytes);
         return p;
     }
@@ -80,9 +80,10 @@ class SegmentFormatTest {
     // ---- round trip ----
 
     @ParameterizedTest(name = "{0} sq8={1}")
-    @CsvSource({"L2,false", "COSINE,false", "DOT,false", "L2,true", "COSINE,true"})
+    @CsvSource({ "L2,false", "COSINE,false", "DOT,false", "L2,true", "COSINE,true" })
     void roundTrip(Metric metric, boolean sq8) throws IOException {
-        final int n = 1500, dim = 16;
+        final int n = 1500,
+            dim = 16;
         float[][] data = vectors(n, dim, 11);
         SealedGraph g = graph(data, metric, params(sq8));
         assertEquals(sq8, g.codes != null);
@@ -98,7 +99,8 @@ class SegmentFormatTest {
 
         float[][] qs = vectors(200, dim, 99);
         int sameSets = 0;
-        double recallG = 0, recallH = 0;
+        double recallG = 0,
+            recallH = 0;
         for (float[] q : qs) {
             Hit[] a = g.search(q, 10, null);
             Hit[] b = l.graph().search(q, 10, null);
@@ -108,7 +110,7 @@ class SegmentFormatTest {
             recallH += recall(b, exact);
         }
         assertTrue(sameSets >= 198, "top-10 sets equal for " + sameSets + " of 200 queries");
-        assertEquals(Math.round(recallG / qs.length * 1e4), Math.round(recallH / qs.length * 1e4), "recall at four decimals");
+        assertEquals(Math.round((recallG / qs.length) * 1e4), Math.round((recallH / qs.length) * 1e4), "recall at four decimals");
     }
 
     @Test
@@ -141,7 +143,7 @@ class SegmentFormatTest {
     // ---- sizes ----
 
     @ParameterizedTest(name = "dim {0} sq8={1}")
-    @CsvSource({"16,false", "48,false", "16,true", "48,true"})
+    @CsvSource({ "16,false", "48,false", "16,true", "48,true" })
     void sectionBytesMatchTheInMemoryCounter(int dim, boolean sq8) throws IOException {
         final int n = 600;
         SealedGraph g = graph(vectors(n, dim, 3), Metric.COSINE, params(sq8));
@@ -163,9 +165,10 @@ class SegmentFormatTest {
     // ---- every section, damaged or cut ----
 
     @ParameterizedTest(name = "section id {0}")
-    @ValueSource(ints = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+    @ValueSource(ints = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 })
     void damageInASectionIsDetected(int id) throws IOException {
-        final int n = 800, dim = 16;
+        final int n = 800,
+            dim = 16;
         boolean sq8 = id >= SegmentFormat.S_SQ8_CODES;
         SealedGraph g = graph(vectors(n, dim, 5), Metric.L2, params(sq8));
         Path good = file("good.tvs");
@@ -185,7 +188,7 @@ class SegmentFormatTest {
         assertEquals(name, e.section());
 
         // the file cut in the middle of the section, and one byte before its end
-        for (long cut : new long[] {sec.offset() + sec.length() / 2, sec.offset() + sec.length() - 1}) {
+        for (long cut : new long[] { sec.offset() + sec.length() / 2, sec.offset() + sec.length() - 1 }) {
             Path tp = write(Arrays.copyOf(bytes, (int) cut));
             assertThrows(CorruptException.class, () -> SegmentReader.inspect(tp));
             assertThrows(CorruptException.class, () -> TestReaders.read(tp, false));
@@ -206,8 +209,22 @@ class SegmentFormatTest {
         final int footerOff = size - SegmentFormat.LOCATOR_LEN - footerLen;
 
         // verifyAll is false in every read below: no section CRC is computed, so only the header, footer and locator checks can fire
-        int[] spots = {0, 8, 10, 24, 32, 40, footerOff + 1, footerOff + 20, footerOff + SegmentFormat.F_META_LEN + 5, size - 32, size - 24,
-            size - 16, size - 12, size - 1};
+        int[] spots = {
+            0,
+            8,
+            10,
+            24,
+            32,
+            40,
+            footerOff + 1,
+            footerOff + 20,
+            footerOff + SegmentFormat.F_META_LEN + 5,
+            size - 32,
+            size - 24,
+            size - 16,
+            size - 12,
+            size - 1
+        };
         for (int at : spots) {
             byte[] b = bytes.clone();
             b[at] ^= 0x01;
@@ -229,7 +246,7 @@ class SegmentFormatTest {
         // a byte appended and a file cut anywhere in the tail
         Path appended = write(Arrays.copyOf(bytes, size + 1));
         assertEquals("LOCATOR", assertThrows(CorruptException.class, () -> SegmentReader.inspect(appended)).section());
-        for (int cut : new int[] {0, 5, 100, SegmentFormat.HEADER_BLOCK, SegmentFormat.HEADER_BLOCK + 100, size - 33, size - 1}) {
+        for (int cut : new int[] { 0, 5, 100, SegmentFormat.HEADER_BLOCK, SegmentFormat.HEADER_BLOCK + 100, size - 33, size - 1 }) {
             Path p = write(Arrays.copyOf(bytes, cut));
             assertThrows(IOException.class, () -> SegmentReader.inspect(p), "cut at " + cut);
             assertThrows(IOException.class, () -> TestReaders.read(p, false), "cut at " + cut);

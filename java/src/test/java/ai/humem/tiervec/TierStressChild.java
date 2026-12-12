@@ -36,6 +36,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * checkpoint are announced and slowed down.
  */
 public final class TierStressChild {
+
     static final int READERS = 3;
     /** in HOST mode: above this many live records the host only deletes and replaces */
     private static final int HOST_ROWS = 900;
@@ -53,7 +54,10 @@ public final class TierStressChild {
     private final AtomicLong clock = new AtomicLong();
     private final ConcurrentHashMap<Long, TierStressModel.Version> history = new ConcurrentHashMap<>();
     private final AtomicLongArray progress = new AtomicLongArray(TierStressModel.WRITERS + READERS + 2);
-    private final AtomicLong writes = new AtomicLong(), searches = new AtomicLong(), counted = new AtomicLong(), rebuilds = new AtomicLong();
+    private final AtomicLong writes = new AtomicLong(),
+        searches = new AtomicLong(),
+        counted = new AtomicLong(),
+        rebuilds = new AtomicLong();
     private TieredIndex index;
 
     // the host of HOST mode, all under hostLock
@@ -114,7 +118,12 @@ public final class TierStressChild {
         say("opening");
         index = open(base, cfg, env);
         index.filterScanBelow(TierStressModel.filterScanBelow(seed, life));
-        TreeMap<Long, Long> found = TierStressModel.dump(index, seed, id -> base.state().containsKey(id) ? List.of(base.state().get(id)) : List.of(), "after the open");
+        TreeMap<Long, Long> found = TierStressModel.dump(
+            index,
+            seed,
+            id -> base.state().containsKey(id) ? List.of(base.state().get(id)) : List.of(),
+            "after the open"
+        );
         String differs = TierStressModel.difference(base.state(), found);
         if (differs != null) violation("the opened index is not what the kill left: " + differs);
         for (Map.Entry<Long, Long> e : base.state().entrySet()) {
@@ -197,7 +206,7 @@ public final class TierStressChild {
 
             @Override
             public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
-                return () -> { };
+                return () -> {};
             }
 
             @Override
@@ -236,7 +245,8 @@ public final class TierStressChild {
     private void call(TierStressModel.Op op, TierStressModel.Journal journal) throws IOException {
         long start = clock.getAndIncrement();
         journal.begin(start, op);
-        List<TierStressModel.Version> written = new ArrayList<>(), removed = new ArrayList<>();
+        List<TierStressModel.Version> written = new ArrayList<>(),
+            removed = new ArrayList<>();
         boolean deletesALiveId = false;
         for (int i = 0; i < op.addIds().length; i++) {
             long id = op.addIds()[i];
@@ -261,7 +271,9 @@ public final class TierStressChild {
             index.add(op.addIds()[0], vector(op.addIds()[0], op.addVers()[0]));
         } else if (op.kind() == 'd') {
             boolean was = index.delete(op.deletes()[0]);
-            if (was != deletesALiveId) violation("delete(" + op.deletes()[0] + ") returned " + was + TierStressModel.Version.history(history.get(op.deletes()[0])));
+            if (was != deletesALiveId) violation(
+                "delete(" + op.deletes()[0] + ") returned " + was + TierStressModel.Version.history(history.get(op.deletes()[0]))
+            );
         } else {
             List<TieredIndex.IdVector> adds = new ArrayList<>();
             for (int i = 0; i < op.addIds().length; i++) adds.add(new TieredIndex.IdVector(op.addIds()[i], vector(op.addIds()[i], op.addVers()[i])));
@@ -290,7 +302,15 @@ public final class TierStressChild {
             float[] v = vector(id, op.addVers()[i]);
             Hit[] h = index.search(v, 3, x -> x == id);
             if (h.length != 1 || h[0].id() != id || !TierStressModel.scores(shape.metric(), v, v, h[0].score())) {
-                violation("after " + op + " returned, a search for id " + id + " gives " + java.util.Arrays.toString(h) + TierStressModel.Version.history(history.get(id)));
+                violation(
+                    "after " +
+                        op +
+                        " returned, a search for id " +
+                        id +
+                        " gives " +
+                        java.util.Arrays.toString(h) +
+                        TierStressModel.Version.history(history.get(id))
+                );
             }
         }
     }
@@ -330,7 +350,8 @@ public final class TierStressChild {
         int kind = r.nextInt(10);
         if (kind < 5) return TierStressModel.Op.add(first + r.nextInt(TierStressModel.IDS_PER_WRITER), serial);
         if (kind < 7) return TierStressModel.Op.delete(first + r.nextInt(TierStressModel.IDS_PER_WRITER));
-        Set<Long> adds = new LinkedHashSet<>(), deletes = new LinkedHashSet<>();
+        Set<Long> adds = new LinkedHashSet<>(),
+            deletes = new LinkedHashSet<>();
         for (int i = 1 + r.nextInt(8); i > 0; i--) adds.add(first + r.nextInt(TierStressModel.IDS_PER_WRITER));
         for (int i = r.nextInt(5); i > 0; i--) deletes.add(first + r.nextInt(TierStressModel.IDS_PER_WRITER));
         long[] ids = adds.stream().mapToLong(Long::longValue).toArray();
@@ -353,7 +374,8 @@ public final class TierStressChild {
         }
         int adds = onlyAdds ? 1 + r.nextInt(5) : liveIds.size() < HOST_ROWS ? r.nextInt(3) : 0;
         if (adds == 0 && deletes.size() == 1) return TierStressModel.Op.delete(deletes.get(0));
-        long[] ids = new long[adds], vers = new long[adds];
+        long[] ids = new long[adds],
+            vers = new long[adds];
         for (int i = 0; i < adds; i++) {
             ids[i] = nextId;
             nextId = ids[i] + 1; // under hostLock; volatile so that the readers can pick ids
@@ -366,7 +388,9 @@ public final class TierStressChild {
     // ---- readers ----
 
     private Long someId(SplittableRandom r) {
-        if (mode == TierStressModel.Mode.TIER) return r.nextInt(TierStressModel.WRITERS) * TierStressModel.ID_STRIDE + r.nextInt(TierStressModel.IDS_PER_WRITER);
+        if (mode == TierStressModel.Mode.TIER) return (
+            r.nextInt(TierStressModel.WRITERS) * TierStressModel.ID_STRIDE + r.nextInt(TierStressModel.IDS_PER_WRITER)
+        );
         long max = nextId;
         // half of the picks are among the newest ids, where the writes are
         return max <= 1 ? 1L : r.nextBoolean() ? 1 + r.nextLong(max) : Math.max(1, max - r.nextInt(200));
@@ -392,8 +416,20 @@ public final class TierStressChild {
             for (Hit h : hits) {
                 TierStressModel.Version newest = history.get(h.id());
                 if (newest == null || !TierStressModel.Version.explains(newest, shape.metric(), q.q(), ver -> vector(h.id(), ver), h.score(), s0, s1)) {
-                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned id " + h.id() + " with score " + h.score()
-                            + ", which no version of the id that was live then has" + TierStressModel.Version.history(newest));
+                    violation(
+                        "search (" +
+                            q.what() +
+                            ") from stamp " +
+                            s0 +
+                            " to " +
+                            s1 +
+                            " returned id " +
+                            h.id() +
+                            " with score " +
+                            h.score() +
+                            ", which no version of the id that was live then has" +
+                            TierStressModel.Version.history(newest)
+                    );
                 }
             }
             // fewer than k hits only when fewer than k rows qualify: every row that was there for the whole search counts
@@ -408,8 +444,22 @@ public final class TierStressChild {
                 }
                 counted.incrementAndGet();
                 if (hits.length < Math.min(q.k(), there)) {
-                    violation("search (" + q.what() + ") from stamp " + s0 + " to " + s1 + " returned " + hits.length + " hits while " + there
-                            + " rows that pass the filter were there throughout, for example " + some + ", hits " + java.util.Arrays.toString(hits));
+                    violation(
+                        "search (" +
+                            q.what() +
+                            ") from stamp " +
+                            s0 +
+                            " to " +
+                            s1 +
+                            " returned " +
+                            hits.length +
+                            " hits while " +
+                            there +
+                            " rows that pass the filter were there throughout, for example " +
+                            some +
+                            ", hits " +
+                            java.util.Arrays.toString(hits)
+                    );
                 }
             }
             searches.incrementAndGet();
@@ -457,7 +507,10 @@ public final class TierStressChild {
                 index.rebuildFrom(() -> {
                     hostLock.lock();
                     try {
-                        return new TieredIndex.Snapshot(nextId - 1, new TierStressModel.Records(seed, new TierStressModel.Base(0, new TreeMap<>(records))).allLive());
+                        return new TieredIndex.Snapshot(
+                            nextId - 1,
+                            new TierStressModel.Records(seed, new TierStressModel.Base(0, new TreeMap<>(records))).allLive()
+                        );
                     } finally {
                         hostLock.unlock();
                     }

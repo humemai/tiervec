@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
  * on its own if the module is present, so this cannot pass by running with the module.
  */
 class NoIncubatorTest {
+
     @TempDir
     Path tmp;
 

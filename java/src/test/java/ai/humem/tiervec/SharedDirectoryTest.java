@@ -15,7 +15,6 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
  * again. The last checkpoint wins, and {@code open} serves exactly what it wrote.
  */
 class SharedDirectoryTest {
+
     private static final int DIM = 16;
 
     @TempDir
@@ -64,7 +64,10 @@ class SharedDirectoryTest {
     /** the ids that open serves, all of them */
     private static long[] served(Path dir) throws IOException {
         try (TieredIndex u = TieredIndex.open(dir, config())) {
-            long[] ids = Arrays.stream(u.search(new float[DIM], 1000, null)).mapToLong(Hit::id).sorted().toArray();
+            long[] ids = Arrays.stream(u.search(new float[DIM], 1000, null))
+                .mapToLong(Hit::id)
+                .sorted()
+                .toArray();
             assertEquals(u.size(), ids.length);
             return ids;
         }
@@ -77,7 +80,9 @@ class SharedDirectoryTest {
     private static TreeSet<String> segmentFiles(Path dir) throws IOException {
         TreeSet<String> out = new TreeSet<>();
         try (Stream<Path> s = Files.list(dir)) {
-            s.map(p -> p.getFileName().toString()).filter(n -> n.startsWith("seg-")).forEach(out::add);
+            s.map(p -> p.getFileName().toString())
+                .filter(n -> n.startsWith("seg-"))
+                .forEach(out::add);
         }
         return out;
     }
@@ -86,7 +91,8 @@ class SharedDirectoryTest {
     void aTierWritesItsSegmentAgainAfterAnotherTierDeletedIt() throws IOException {
         // A, B, A: B's cleanup deleted A's segment file; before the fix A failed on every retry with NoSuchFileException
         Path dir = tmp.resolve("one");
-        TieredIndex a = tier(), b = tier();
+        TieredIndex a = tier(),
+            b = tier();
         addAndSeal(a, 0, 1);
         addAndSeal(b, 1000, 2);
         a.checkpoint(dir);
@@ -102,9 +108,10 @@ class SharedDirectoryTest {
     void aSegmentFileOfTheSameNameFromAnotherTierIsNotReused() throws IOException {
         // seed 2: B's segment has other vectors (before the fix: CorruptException on the length); seed 1: the same vectors under other ids
         // (before the fix A's checkpoint returned and open served B's rows)
-        for (long seed : new long[] {2, 1}) {
+        for (long seed : new long[] { 2, 1 }) {
             Path dir = tmp.resolve("two-" + seed);
-            TieredIndex a = tier(), b = tier();
+            TieredIndex a = tier(),
+                b = tier();
             addAndSeal(a, 0, 1);
             a.checkpoint(dir);
             b.checkpoint(dir); // B is empty: its cleanup deletes A's segment file
@@ -146,7 +153,8 @@ class SharedDirectoryTest {
     void checkpointsOfTwoTiersIntoOneDirectoryRunOneAtATime() throws Exception {
         // B checkpoints while A is inside its publish. B must wait: its cleanup would delete the files that A has written and not named yet
         Path dir = tmp.resolve("both");
-        TieredIndex a = tier(), b = tier();
+        TieredIndex a = tier(),
+            b = tier();
         addAndSeal(a, 0, 1);
         addAndSeal(b, 1000, 2);
         a.checkpoint(dir);

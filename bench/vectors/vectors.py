@@ -13,6 +13,7 @@ and only then moves them into place. A prefix file is stored as it was served: i
 The files are `.fbin` (uint32 rows, uint32 dim, then rows x dim float32, little endian) or ground truth (uint32 queries, uint32 k, then queries x k
 uint32 ids best first, then queries x k float32 scores). Standard library only.
 """
+
 import argparse
 import hashlib
 import json
@@ -68,7 +69,9 @@ def read_truth(path):
     queries, k = header(path)
     size = Path(path).stat().st_size
     if size != 8 + 8 * queries * k:
-        raise ValueError(f"{path}: {queries} queries x {k} answers need {8 + 8 * queries * k} bytes, the file has {size}")
+        raise ValueError(
+            f"{path}: {queries} queries x {k} answers need {8 + 8 * queries * k} bytes, the file has {size}"
+        )
     ids, scores = array("I"), array("f")
     with open(path, "rb") as f:
         f.seek(8)
@@ -151,11 +154,17 @@ def main(argv=None):
             print(f"MISSING  {e['file']}")
             failed += 1
         elif a.command == "info":
-            print(f"{e['file']}\t{e['kind']}\t{path.stat().st_size} bytes\theader {header(path)}\t"
-                  + (f"{rows_in_file(path)} rows" if e["kind"] != "gt" else f"{header(path)[0]} queries"))
+            print(
+                f"{e['file']}\t{e['kind']}\t{path.stat().st_size} bytes\theader {header(path)}\t"
+                + (f"{rows_in_file(path)} rows" if e["kind"] != "gt" else f"{header(path)[0]} queries")
+            )
         else:
             problems = check(path, e)
-            print(("DIFFERS  " if problems else "ok       ") + e["file"] + ("  " + "; ".join(problems) if problems else ""))
+            print(
+                ("DIFFERS  " if problems else "ok       ")
+                + e["file"]
+                + ("  " + "; ".join(problems) if problems else "")
+            )
             failed += bool(problems)
     return 1 if failed else 0
 

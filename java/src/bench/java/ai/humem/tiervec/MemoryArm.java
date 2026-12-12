@@ -28,10 +28,14 @@ interface MemoryArm extends AutoCloseable {
     void delete(long id);
 
     /** whether a search sees all of a batch or none of it */
-    default boolean atomicBatches() { return false; }
+    default boolean atomicBatches() {
+        return false;
+    }
 
     /** applies the writes of a batch at once; the replay calls it only on an arm with atomic batches, and applies one by one on the others */
-    default void applyBatch(List<Runbook.Op> writes) { throw new UnsupportedOperationException("this arm has no atomic batches"); }
+    default void applyBatch(List<Runbook.Op> writes) {
+        throw new UnsupportedOperationException("this arm has no atomic batches");
+    }
 
     /** the maintenance that is due after a write or a batch */
     default void maintain() {}
@@ -48,7 +52,9 @@ interface MemoryArm extends AutoCloseable {
     default void beforeCheckpoint() {}
 
     /** the search of a checkpoint, with or without a filter, which an arm may answer from what it built for the checkpoint */
-    default Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return search(q, k, allow); }
+    default Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) {
+        return search(q, k, allow);
+    }
 
     /** called on the arm that takes the place of {@code previous} at a restart, so that what it counts per checkpoint goes on from there */
     default void replaces(MemoryArm previous) {}
@@ -57,48 +63,69 @@ interface MemoryArm extends AutoCloseable {
      * Whether a filtered search returns {@code k} ids whenever {@code k} allowed rows are live. On an arm that does not promise it, the
      * shorter answers are counted ({@code filterShortfall}) and do not fail the run.
      */
-    default boolean fullFilteredAnswers() { return false; }
+    default boolean fullFilteredAnswers() {
+        return false;
+    }
 
     /**
      * Whether the arm writes its state to files and opens them again. At a restart an arm that does not is closed, opened empty, and loaded
      * from the live rows.
      */
-    default boolean persists() { return false; }
+    default boolean persists() {
+        return false;
+    }
 
     /** writes the state to the files of the arm; only on an arm that persists */
-    default void persist() { throw new UnsupportedOperationException("this arm persists nothing"); }
+    default void persist() {
+        throw new UnsupportedOperationException("this arm persists nothing");
+    }
 
     /** drops what is in memory, writing nothing, and opens what the last {@link #persist} wrote; only on an arm that persists */
-    default void reopen() { throw new UnsupportedOperationException("this arm persists nothing"); }
+    default void reopen() {
+        throw new UnsupportedOperationException("this arm persists nothing");
+    }
 
     /** adds the graphs of this arm, as they are at a checkpoint, to the counts of their shape */
     default void describe(GraphShape shape, float[][] centres) {}
 
     /** the rows that have been put into a graph, first builds and rebuilds */
-    default long rowsBuilt() { return 0; }
+    default long rowsBuilt() {
+        return 0;
+    }
 
     /** the rows that a merge has put into a graph again */
-    default long rowsRebuilt() { return 0; }
+    default long rowsRebuilt() {
+        return 0;
+    }
 
     /** the bytes that the index says it holds, see {@link VecIndex#bytesHeld} */
     long bytesHeld();
 
     /** a failure of the maintenance, or null */
-    default String failure() { return null; }
+    default String failure() {
+        return null;
+    }
 
     /** what the arm runs, for the result file, or null */
-    default String about() { return null; }
+    default String about() {
+        return null;
+    }
 
     /** counts of the arm's own work, for the result file */
-    default Map<String, Long> counters() { return Map.of(); }
+    default Map<String, Long> counters() {
+        return Map.of();
+    }
 
     /**
      * Whether a search returns {@code k} ids whenever {@code k} rows are live. On an arm that does not promise it, the shorter answers are
      * counted ({@code tooFewHits}) and do not fail the run.
      */
-    default boolean fullAnswers() { return true; }
+    default boolean fullAnswers() {
+        return true;
+    }
 
-    @Override void close();
+    @Override
+    void close();
 
     /**
      * A named variant: an arm and its settings, written {@code name arm key=value ...}. The arms are {@code exact}, {@code tier},
@@ -127,7 +154,9 @@ interface MemoryArm extends AutoCloseable {
         /** one variant; its settings are checked here, so that a wrong one ends the run before any replay */
         static Variant parse(String text) {
             String[] words = text.split("\\s+");
-            if (words.length < 2 || !words[0].matches("[A-Za-z0-9._-]+")) throw new IllegalArgumentException("a variant is 'name arm key=value ...', not '" + text + "'");
+            if (words.length < 2 || !words[0].matches("[A-Za-z0-9._-]+")) throw new IllegalArgumentException(
+                "a variant is 'name arm key=value ...', not '" + text + "'"
+            );
             Map<String, String> settings = new LinkedHashMap<>();
             for (int i = 2; i < words.length; i++) {
                 int eq = words[i].indexOf('=');
@@ -142,7 +171,11 @@ interface MemoryArm extends AutoCloseable {
 
         String describe() {
             StringBuilder s = new StringBuilder();
-            for (Map.Entry<String, String> e : settings.entrySet()) s.append(s.length() == 0 ? "" : ",").append(e.getKey()).append('=').append(e.getValue());
+            for (Map.Entry<String, String> e : settings.entrySet())
+                s.append(s.length() == 0 ? "" : ",")
+                    .append(e.getKey())
+                    .append('=')
+                    .append(e.getValue());
             return s.length() == 0 ? "defaults" : s.toString();
         }
 
@@ -161,17 +194,24 @@ interface MemoryArm extends AutoCloseable {
                     double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
                     long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
                     if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
-                        throw new IllegalArgumentException("writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")");
+                        throw new IllegalArgumentException(
+                            "writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")"
+                        );
                     }
                     TieredIndex.Config c = tierConfig(ofTier);
                     if (c.vectorStorage() == TieredIndex.VectorStorage.MAPPED && reopen.equals("false")) {
                         throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
                     }
-                    if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException("writesPerMinute and reopen do not go together (variant " + name + ")");
+                    if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException(
+                        "writesPerMinute and reopen do not go together (variant " + name + ")"
+                    );
                     yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
                 }
                 case "graph" -> {
-                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws", "consolidateAt"));
+                    refuse(
+                        settings,
+                        List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws", "consolidateAt")
+                    );
                     GraphIndex.Params p = graphParams();
                     double at = Double.parseDouble(value("consolidateAt", 0.2));
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
@@ -185,7 +225,8 @@ interface MemoryArm extends AutoCloseable {
                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
                 case "lucene" -> external("ai.humem.tiervec.LuceneMemoryArm", dim);
                 default -> throw new IllegalArgumentException(
-                        "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene)");
+                    "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene)"
+                );
             };
         }
 
@@ -197,7 +238,9 @@ interface MemoryArm extends AutoCloseable {
                 if (e.getCause() instanceof RuntimeException r) throw r; // a wrong setting
                 throw new IllegalStateException("the arm " + arm + " did not open", e.getCause());
             } catch (ReflectiveOperationException | LinkageError e) {
-                throw new IllegalArgumentException("the arm " + arm + " needs the jars of the profile bench and java/src/bench/" + arm + " on the class path: " + e);
+                throw new IllegalArgumentException(
+                    "the arm " + arm + " needs the jars of the profile bench and java/src/bench/" + arm + " on the class path: " + e
+                );
             }
         }
 
@@ -205,9 +248,15 @@ interface MemoryArm extends AutoCloseable {
             GraphIndex.Params d = GraphIndex.Params.defaults();
             String sq8 = value("graph.sq8", d.sq8());
             if (!sq8.equals("true") && !sq8.equals("false")) throw new IllegalArgumentException("graph.sq8 must be true or false");
-            return new GraphIndex.Params(Integer.parseInt(value("graph.M", d.M())), Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
-                    Integer.parseInt(value("graph.efSearch", d.efSearch())), Float.parseFloat(value("graph.alpha", d.alpha())), sq8.equals("true"), d.seed(),
-                    Integer.parseInt(value("graph.outsideDraws", d.outsideDraws())));
+            return new GraphIndex.Params(
+                Integer.parseInt(value("graph.M", d.M())),
+                Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
+                Integer.parseInt(value("graph.efSearch", d.efSearch())),
+                Float.parseFloat(value("graph.alpha", d.alpha())),
+                sq8.equals("true"),
+                d.seed(),
+                Integer.parseInt(value("graph.outsideDraws", d.outsideDraws()))
+            );
         }
 
         /**
@@ -215,13 +264,17 @@ interface MemoryArm extends AutoCloseable {
          * calling thread, so that its distances are counted as write work and a replay of one runbook gives the same lists every time.
          */
         private IvfIndex.Params ivfParams() {
-            if (settings.containsKey("threads")) throw new IllegalArgumentException("the benchmark fixes threads=1, a variant cannot set it (variant " + name + ")");
+            if (settings.containsKey("threads")) throw new IllegalArgumentException(
+                "the benchmark fixes threads=1, a variant cannot set it (variant " + name + ")"
+            );
             Map<String, String> m = new LinkedHashMap<>(settings);
             m.put("threads", "1");
             return IvfIndex.Params.fromMap(m);
         }
 
-        private String value(String key, Object otherwise) { return settings.getOrDefault(key, String.valueOf(otherwise)); }
+        private String value(String key, Object otherwise) {
+            return settings.getOrDefault(key, String.valueOf(otherwise));
+        }
 
         private void refuse(Map<String, String> given, List<String> known) {
             for (String key : given.keySet()) {
@@ -243,20 +296,47 @@ interface MemoryArm extends AutoCloseable {
 
     /** every live row is scanned: {@link FlatIndex}, with its compaction run when its policy asks for it */
     final class Exact implements MemoryArm {
+
         private FlatIndex index;
         /** the file that persist() writes and reopen() reads, made at the first persist */
         private Path saved;
 
-        Exact(int dim) { index = new FlatIndex(dim, Metric.COSINE); }
+        Exact(int dim) {
+            index = new FlatIndex(dim, Metric.COSINE);
+        }
 
-        @Override public void put(long id, float[] v) { index.add(id, v); }
-        @Override public void delete(long id) { index.delete(id); }
-        @Override public void maintain() { index.compactIfNeeded(); }
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
-        @Override public boolean fullFilteredAnswers() { return true; }
-        @Override public boolean persists() { return true; }
+        @Override
+        public void put(long id, float[] v) {
+            index.add(id, v);
+        }
 
-        @Override public void persist() {
+        @Override
+        public void delete(long id) {
+            index.delete(id);
+        }
+
+        @Override
+        public void maintain() {
+            index.compactIfNeeded();
+        }
+
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
+            return index.search(q, k, allow);
+        }
+
+        @Override
+        public boolean fullFilteredAnswers() {
+            return true;
+        }
+
+        @Override
+        public boolean persists() {
+            return true;
+        }
+
+        @Override
+        public void persist() {
             try {
                 if (saved == null) saved = Files.createTempFile("agent-memory-flat", ".bin");
                 try (OutputStream out = Files.newOutputStream(saved)) {
@@ -267,7 +347,8 @@ interface MemoryArm extends AutoCloseable {
             }
         }
 
-        @Override public void reopen() {
+        @Override
+        public void reopen() {
             if (saved == null) throw new IllegalStateException("nothing was persisted");
             try (InputStream in = Files.newInputStream(saved)) {
                 index.close();
@@ -277,9 +358,13 @@ interface MemoryArm extends AutoCloseable {
             }
         }
 
-        @Override public long bytesHeld() { return index.bytesHeld(); }
+        @Override
+        public long bytesHeld() {
+            return index.bytesHeld();
+        }
 
-        @Override public void close() {
+        @Override
+        public void close() {
             index.close();
             if (saved != null) saved.toFile().delete();
             saved = null;
@@ -291,9 +376,17 @@ interface MemoryArm extends AutoCloseable {
      * made it due.
      */
     final class Tier implements MemoryArm {
+
         private static final HostEnv INLINE = new HostEnv() {
-            @Override public Executor executor() { return Runnable::run; }
-            @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return () -> {}; }
+            @Override
+            public Executor executor() {
+                return Runnable::run;
+            }
+
+            @Override
+            public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                return () -> {};
+            }
         };
 
         private TieredIndex index;
@@ -367,12 +460,15 @@ interface MemoryArm extends AutoCloseable {
             if (tail > 0 && (tailBefore == 0 || last.seals() > seals)) first = now;
         }
 
-        private int tailNow() { return msPerWrite == 0 ? 0 : index.stats().tailSize(); }
+        private int tailNow() {
+            return msPerWrite == 0 ? 0 : index.stats().tailSize();
+        }
 
         /** the seals and merges since the last look; a seal is of the kind given, and a look that saw several seals shares their rows out */
         private void account(String kind) {
             TieredIndex.Stats s = index.stats();
-            long seals = s.seals() - last.seals(), rows = s.sealedVectors() - last.sealedVectors();
+            long seals = s.seals() - last.seals(),
+                rows = s.sealedVectors() - last.sealedVectors();
             if (seals > 0) {
                 if (seals > 1) sizes.merge("sealsShared", seals, Long::sum);
                 for (long i = 0; i < seals; i++) {
@@ -393,7 +489,8 @@ interface MemoryArm extends AutoCloseable {
          * With {@code reopen}, the tier is written to its directory, closed and opened again before the searches of a checkpoint, so that
          * its segments are those that {@code open} reads, and their vectors are where {@code vectorStorage} says (idea S14).
          */
-        @Override public void beforeCheckpoint() {
+        @Override
+        public void beforeCheckpoint() {
             if (!reopen) return;
             try {
                 if (dir == null) dir = Files.createTempDirectory("agent-memory-tier");
@@ -415,11 +512,19 @@ interface MemoryArm extends AutoCloseable {
             index = TieredIndex.open(from, config, INLINE);
         }
 
-        @Override public boolean fullFilteredAnswers() { return true; }
-        @Override public boolean persists() { return true; }
+        @Override
+        public boolean fullFilteredAnswers() {
+            return true;
+        }
+
+        @Override
+        public boolean persists() {
+            return true;
+        }
 
         /** a checkpoint into a directory of its own, apart from the one of the setting {@code reopen} */
-        @Override public void persist() {
+        @Override
+        public void persist() {
             try {
                 if (saved == null) saved = Files.createTempDirectory("agent-memory-saved");
                 index.checkpoint(saved);
@@ -428,7 +533,8 @@ interface MemoryArm extends AutoCloseable {
             }
         }
 
-        @Override public void reopen() {
+        @Override
+        public void reopen() {
             if (saved == null) throw new IllegalStateException("nothing was persisted");
             try {
                 openAgain(saved);
@@ -438,7 +544,8 @@ interface MemoryArm extends AutoCloseable {
         }
 
         /** with {@code reopen}: where the rows are, and the bytes of the files, of which the vectors of {@code MAPPED} are not on the heap */
-        @Override public Map<String, Long> counters() {
+        @Override
+        public Map<String, Long> counters() {
             if (msPerWrite > 0) {
                 Map<String, Long> own = new LinkedHashMap<>(sizes);
                 own.put("segmentsMax", segmentsMax);
@@ -463,23 +570,29 @@ interface MemoryArm extends AutoCloseable {
             return own;
         }
 
-        @Override public void put(long id, float[] v) {
+        @Override
+        public void put(long id, float[] v) {
             beforeWrite(1);
             int tail = tailNow();
             index.add(id, v);
             afterWrite(tail);
         }
 
-        @Override public void delete(long id) {
+        @Override
+        public void delete(long id) {
             beforeWrite(1);
             int tail = tailNow();
             index.delete(id);
             afterWrite(tail);
         }
 
-        @Override public boolean atomicBatches() { return true; }
+        @Override
+        public boolean atomicBatches() {
+            return true;
+        }
 
-        @Override public void applyBatch(List<Runbook.Op> writes) {
+        @Override
+        public void applyBatch(List<Runbook.Op> writes) {
             beforeWrite(writes.size());
             int tail = tailNow();
             applyBatchNow(writes);
@@ -496,12 +609,14 @@ interface MemoryArm extends AutoCloseable {
             index.apply(new TieredIndex.Batch(adds, deletes));
         }
 
-        @Override public void maintain() {
+        @Override
+        public void maintain() {
             index.maintain();
             if (msPerWrite > 0) account("size");
         }
 
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
             if (msPerWrite > 0) {
                 sizes.merge("searchCalls", 1L, Long::sum);
                 sizes.merge("segmentsSearched", (long) index.segmentCount(), Long::sum);
@@ -509,21 +624,35 @@ interface MemoryArm extends AutoCloseable {
             return index.search(q, k, allow);
         }
 
-        @Override public long rowsBuilt() {
+        @Override
+        public long rowsBuilt() {
             TieredIndex.Stats s = index.stats();
             return built + s.sealedVectors() + s.mergedVectors();
         }
 
-        @Override public long rowsRebuilt() { return rebuilt + index.stats().mergedVectors(); }
-        @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
-        @Override public long bytesHeld() { return index.bytesHeld(); }
+        @Override
+        public long rowsRebuilt() {
+            return rebuilt + index.stats().mergedVectors();
+        }
 
-        @Override public String failure() {
+        @Override
+        public void describe(GraphShape shape, float[][] centres) {
+            shape.add(index, centres);
+        }
+
+        @Override
+        public long bytesHeld() {
+            return index.bytesHeld();
+        }
+
+        @Override
+        public String failure() {
             if (earlier != null) return earlier;
             return index.lastError() == null ? null : index.lastError().toString();
         }
 
-        @Override public void close() {
+        @Override
+        public void close() {
             index.close();
             delete(dir);
             delete(saved);
@@ -546,6 +675,7 @@ interface MemoryArm extends AutoCloseable {
      * {@code consolidateAt} times the live ones.
      */
     final class Graph implements MemoryArm {
+
         private final GraphIndex index;
         private final double consolidateAt;
         private long added;
@@ -555,24 +685,52 @@ interface MemoryArm extends AutoCloseable {
             this.consolidateAt = consolidateAt;
         }
 
-        @Override public void put(long id, float[] v) {
+        @Override
+        public void put(long id, float[] v) {
             index.add(id, v);
             added++;
         }
 
-        @Override public void delete(long id) { index.delete(id); }
+        @Override
+        public void delete(long id) {
+            index.delete(id);
+        }
 
-        @Override public void maintain() {
+        @Override
+        public void maintain() {
             int dead = index.tombstoneCount();
             if (dead > 0 && dead > consolidateAt * index.size()) index.consolidate();
         }
 
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
-        @Override public boolean fullFilteredAnswers() { return true; }
-        @Override public void describe(GraphShape shape, float[][] centres) { shape.add(index, centres); }
-        @Override public long rowsBuilt() { return added; }
-        @Override public long bytesHeld() { return index.bytesHeld(); }
-        @Override public void close() { index.close(); }
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
+            return index.search(q, k, allow);
+        }
+
+        @Override
+        public boolean fullFilteredAnswers() {
+            return true;
+        }
+
+        @Override
+        public void describe(GraphShape shape, float[][] centres) {
+            shape.add(index, centres);
+        }
+
+        @Override
+        public long rowsBuilt() {
+            return added;
+        }
+
+        @Override
+        public long bytesHeld() {
+            return index.bytesHeld();
+        }
+
+        @Override
+        public void close() {
+            index.close();
+        }
     }
 
     /**
@@ -581,6 +739,7 @@ interface MemoryArm extends AutoCloseable {
      * runs on the calling thread inside {@code maintain()}, after the write that made it due, so its distances count as write work.
      */
     final class Ivf implements MemoryArm {
+
         private final IvfIndex index;
         private final IvfIndex.Params params;
         /** the trainings so far at each checkpoint, so that a result says between which checkpoints the lists were trained again */
@@ -594,26 +753,42 @@ interface MemoryArm extends AutoCloseable {
             this.params = params;
         }
 
-        @Override public void put(long id, float[] v) { index.add(id, v); }
-        @Override public void delete(long id) { index.delete(id); }
+        @Override
+        public void put(long id, float[] v) {
+            index.add(id, v);
+        }
 
-        @Override public void maintain() {
+        @Override
+        public void delete(long id) {
+            index.delete(id);
+        }
+
+        @Override
+        public void maintain() {
             index.compactIfNeeded();
             index.retrainIfNeeded();
         }
 
-        @Override public void beforeCheckpoint() {
+        @Override
+        public void beforeCheckpoint() {
             atCheckpoint.put("trainingsAtCheckpoint" + (checkpointsBefore + atCheckpoint.size()), trainingsBefore + index.rebuildCount());
         }
 
-        @Override public void replaces(MemoryArm previous) {
+        @Override
+        public void replaces(MemoryArm previous) {
             if (previous instanceof Ivf p) {
                 checkpointsBefore = p.checkpointsBefore + p.atCheckpoint.size();
                 trainingsBefore = p.trainingsBefore + p.index.rebuildCount();
             }
         }
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return index.search(q, k, allow); }
-        @Override public Map<String, Long> counters() {
+
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
+            return index.search(q, k, allow);
+        }
+
+        @Override
+        public Map<String, Long> counters() {
             Map<String, Long> own = new LinkedHashMap<>();
             own.put("nlist", (long) index.nlist());
             own.put("trainings", (long) index.rebuildCount());
@@ -621,10 +796,25 @@ interface MemoryArm extends AutoCloseable {
             return own;
         }
 
-        @Override public String about() { return "quant=" + params.quant + " overlap=" + params.overlap + " nprobe=" + params.nprobe + " nlist=" + params.nlist; }
-        @Override public String failure() { return index.lastError() == null ? null : index.lastError().toString(); }
-        @Override public long bytesHeld() { return index.bytesHeld(); }
-        @Override public void close() { index.close(); }
+        @Override
+        public String about() {
+            return "quant=" + params.quant + " overlap=" + params.overlap + " nprobe=" + params.nprobe + " nlist=" + params.nlist;
+        }
+
+        @Override
+        public String failure() {
+            return index.lastError() == null ? null : index.lastError().toString();
+        }
+
+        @Override
+        public long bytesHeld() {
+            return index.bytesHeld();
+        }
+
+        @Override
+        public void close() {
+            index.close();
+        }
     }
 
     /**
@@ -633,6 +823,7 @@ interface MemoryArm extends AutoCloseable {
      * arm says nothing about searches under writes.
      */
     final class Rebuild implements MemoryArm {
+
         private final int dim;
         private final GraphIndex.Params params;
         private final FlatIndex exact;
@@ -646,34 +837,64 @@ interface MemoryArm extends AutoCloseable {
             this.exact = new FlatIndex(dim, Metric.COSINE);
         }
 
-        @Override public void put(long id, float[] v) {
+        @Override
+        public void put(long id, float[] v) {
             exact.add(id, v);
             rows.remove(id);
             rows.put(id, v);
         }
 
-        @Override public void delete(long id) {
+        @Override
+        public void delete(long id) {
             exact.delete(id);
             rows.remove(id);
         }
 
-        @Override public void maintain() { exact.compactIfNeeded(); }
+        @Override
+        public void maintain() {
+            exact.compactIfNeeded();
+        }
 
-        @Override public void beforeCheckpoint() {
+        @Override
+        public void beforeCheckpoint() {
             if (built != null) built.close();
             built = new GraphIndex(dim, Metric.COSINE, params);
             rows.forEach(built::add);
             builtRows += rows.size();
         }
 
-        @Override public Hit[] search(float[] q, int k, LongPredicate allow) { return exact.search(q, k, allow); }
-        @Override public Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) { return built.search(q, k, allow); }
-        @Override public boolean fullFilteredAnswers() { return true; }
-        @Override public void describe(GraphShape shape, float[][] centres) { shape.add(built, centres); }
-        @Override public long rowsBuilt() { return builtRows; }
-        @Override public long bytesHeld() { return built == null ? 0 : built.bytesHeld(); }
+        @Override
+        public Hit[] search(float[] q, int k, LongPredicate allow) {
+            return exact.search(q, k, allow);
+        }
 
-        @Override public void close() {
+        @Override
+        public Hit[] checkpointSearch(float[] q, int k, LongPredicate allow) {
+            return built.search(q, k, allow);
+        }
+
+        @Override
+        public boolean fullFilteredAnswers() {
+            return true;
+        }
+
+        @Override
+        public void describe(GraphShape shape, float[][] centres) {
+            shape.add(built, centres);
+        }
+
+        @Override
+        public long rowsBuilt() {
+            return builtRows;
+        }
+
+        @Override
+        public long bytesHeld() {
+            return built == null ? 0 : built.bytesHeld();
+        }
+
+        @Override
+        public void close() {
             if (built != null) built.close();
             exact.close();
         }

@@ -23,12 +23,16 @@ import org.junit.jupiter.api.Test;
  */
 @Tag("scalar")
 class ConformanceTest {
+
     private static final Path ROOT = Path.of(System.getProperty("tiervec.conformance", "../conformance/cases"));
 
     /** the lines of a case.tsv, split by tab */
     private record Lines(List<String[]> all) {
         List<String[]> of(String key) {
-            return all.stream().filter(f -> f[0].equals(key)).toList();
+            return all
+                .stream()
+                .filter(f -> f[0].equals(key))
+                .toList();
         }
 
         String one(String key) {
@@ -68,8 +72,24 @@ class ConformanceTest {
         assertEquals(c.row, t.one("row"), c.name);
         assertEquals("0", t.one("lanes"), c.name);
         assertTrue(t.one(Conformance.COMMIT_KEY).length() > 0, c.name);
-        assertEquals(c.ops, t.of("op").stream().map(f -> f[1]).toList(), c.name + ": operation list");
-        assertEquals(c.after, t.of("after").stream().map(f -> f[1]).toList(), c.name + ": operations after the open");
+        assertEquals(
+            c.ops,
+            t
+                .of("op")
+                .stream()
+                .map(f -> f[1])
+                .toList(),
+            c.name + ": operation list"
+        );
+        assertEquals(
+            c.after,
+            t
+                .of("after")
+                .stream()
+                .map(f -> f[1])
+                .toList(),
+            c.name + ": operations after the open"
+        );
 
         // the files are the recorded ones, and no other
         Path index = dir.resolve("index");
@@ -80,7 +100,14 @@ class ConformanceTest {
             assertEquals(Long.parseLong(f[2]), Files.size(p), c.name + " " + f[1]);
             assertEquals(f[3], Conformance.sha256(p), c.name + " " + f[1]);
         }
-        assertEquals(recorded, Conformance.files(index).stream().map(p -> p.getFileName().toString()).toList(), c.name + ": files");
+        assertEquals(
+            recorded,
+            Conformance.files(index)
+                .stream()
+                .map(p -> p.getFileName().toString())
+                .toList(),
+            c.name + ": files"
+        );
 
         List<String[]> exact = t.of("exact");
         Path work = Files.createTempDirectory("conformance-test-" + c.name);
@@ -107,8 +134,11 @@ class ConformanceTest {
                 for (Conformance.Query q : Conformance.queries(c, run.live)) {
                     String[] e = exact.get(0);
                     exact = exact.subList(1, exact.size());
-                    assertEquals(q.k() + "\t" + q.ef() + "\t" + q.scanBelow() + "\t" + q.filter() + "\t" + q.index(),
-                            String.join("\t", e[1], e[2], e[3], e[4], e[5]), c.name + ": query");
+                    assertEquals(
+                        q.k() + "\t" + q.ef() + "\t" + q.scanBelow() + "\t" + q.filter() + "\t" + q.index(),
+                        String.join("\t", e[1], e[2], e[3], e[4], e[5]),
+                        c.name + ": query"
+                    );
                     assertEquals(e[6], Conformance.shown(run.search(q)), c.name + " " + String.join(" ", e[1], e[2], e[3], e[4], e[5]));
                 }
             }
@@ -140,7 +170,8 @@ class ConformanceTest {
                 for (int i = 0; i < Integer.parseInt(w[2]); i++) live.put(Long.parseLong(w[1]) + i * Long.parseLong(w[3]), Long.parseLong(w[4]));
                 for (int i = 0; i < Integer.parseInt(w[7]); i++) live.remove(Long.parseLong(w[6]) + i * Long.parseLong(w[8]));
             }
-            default -> { }
+            default -> {
+            }
         }
     }
 
@@ -159,7 +190,9 @@ class ConformanceTest {
                 } else {
                     String[] b = bound.get(i);
                     Set<String> truth = new HashSet<>(List.of(b[7].isEmpty() ? new String[0] : b[7].split(",")));
-                    long hit = java.util.Arrays.stream(hits).filter(h -> truth.contains(Long.toString(h.id()))).count();
+                    long hit = java.util.Arrays.stream(hits)
+                        .filter(h -> truth.contains(Long.toString(h.id())))
+                        .count();
                     double recall = truth.isEmpty() ? 1.0 : (double) hit / truth.size();
                     assertTrue(recall >= Double.parseDouble(b[6]), c.name + ": replay, query " + i + " recall " + recall);
                 }

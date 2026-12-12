@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(value = 3, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class TierControlTurnTest {
+
     private static final int DIM = 8;
     private static final int TAIL = 64;
     private static final int ROUNDS = 20;
@@ -39,7 +40,8 @@ class TierControlTurnTest {
         Semaphore workerInside = new Semaphore(0);
         Semaphore workerMayLeave = new Semaphore(0);
         AtomicReference<Throwable> failed = new AtomicReference<>();
-        t.setSealHooks(() -> { // runs inside the lock of the builds
+        t.setSealHooks(() -> {
+            // runs inside the lock of the builds
             String who = Thread.currentThread().getName();
             sealers.add(who);
             if (who.equals(WORKER)) {

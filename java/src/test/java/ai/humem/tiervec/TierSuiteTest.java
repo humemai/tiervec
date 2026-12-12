@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  * The program selects a test by a substring of its name; each name below matches exactly one test.
  */
 class TierSuiteTest {
+
     @BeforeAll
     static void setUp() {
         Checks.embedded();
@@ -16,12 +17,22 @@ class TierSuiteTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource({
-        "tailOnly, 14", "noGraphBelowSmall, 7", "segmentsRecall, 6", "metrics, 6", "swapInstantHooks, 7", "sealStress, 6",
-        "merge, 24", "deleteReplace, 18", "rebuild, 10", "close, 2", "agentRate, 8"
+        "tailOnly, 14",
+        "noGraphBelowSmall, 7",
+        "segmentsRecall, 6",
+        "metrics, 6",
+        "swapInstantHooks, 7",
+        "sealStress, 6",
+        "merge, 24",
+        "deleteReplace, 18",
+        "rebuild, 10",
+        "close, 2",
+        "agentRate, 8"
     })
     void quick(String name, int minChecks) {
-        int p0 = TierT.pass, f0 = TierT.fail;
-        TierTests.main(new String[] {"quick", name});
+        int p0 = TierT.pass,
+            f0 = TierT.fail;
+        TierTests.main(new String[] { "quick", name });
         Checks.clean("TierTests " + name, TierT.pass - p0 + TierT.fail - f0, TierT.fail - f0, minChecks);
     }
 }

@@ -13,6 +13,7 @@ import java.util.TreeSet;
  * kept out of the directory by {@link DirectoryLock}. Nothing is saved: after the process has ended, the next open removes the files.
  */
 final class PendingSegments {
+
     private PendingSegments() {}
 
     /** by the real path of the directory; guarded by the monitor of the class */

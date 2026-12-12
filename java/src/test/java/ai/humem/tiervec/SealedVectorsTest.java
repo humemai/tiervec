@@ -26,15 +26,19 @@ import org.junit.jupiter.params.provider.CsvSource;
  * mapped reader of the library is checked in {@link MappedVectorsTest}.
  */
 class SealedVectorsTest {
+
     @TempDir
     Path tmp;
 
     private static final class OffHeap implements SealedVectors {
+
         private final FloatBuffer b;
         private final int dim;
 
         OffHeap(float[] a, int dim) {
-            this.b = ByteBuffer.allocateDirect(4 * a.length).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+            this.b = ByteBuffer.allocateDirect(4 * a.length)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .asFloatBuffer();
             this.b.put(0, a);
             this.dim = dim;
         }
@@ -86,13 +90,31 @@ class SealedVectorsTest {
 
     // dimension 512 makes the VEC section larger than the writer's 1 MiB chunk
     @ParameterizedTest(name = "{0} sq8={1} dim={2}")
-    @CsvSource({"L2,false,24", "COSINE,false,24", "DOT,false,24", "L2,true,24", "COSINE,true,24", "L2,false,512"})
+    @CsvSource({ "L2,false,24", "COSINE,false,24", "DOT,false,24", "L2,true,24", "COSINE,true,24", "L2,false,512" })
     void vectorsOffTheHeapBehaveLikeTheHeapArray(Metric metric, boolean sq8, int dim) throws IOException {
         final int n = 600;
         SealedGraph heap = graph(vectors(n, dim, 31), metric, params(sq8));
-        SealedGraph off = new SealedGraph(heap.dim, heap.metric, heap.params, heap.n, new OffHeap(vectorsOf(heap), dim), heap.codes,
-                heap.qbase, heap.qdelta, heap.qnorm, heap.ids, heap.level, heap.off0, heap.edges0, heap.upIdx, heap.upOff, heap.upEdges,
-                heap.entryRow, heap.maxLevel, heap.sortedRows);
+        SealedGraph off = new SealedGraph(
+            heap.dim,
+            heap.metric,
+            heap.params,
+            heap.n,
+            new OffHeap(vectorsOf(heap), dim),
+            heap.codes,
+            heap.qbase,
+            heap.qdelta,
+            heap.qnorm,
+            heap.ids,
+            heap.level,
+            heap.off0,
+            heap.edges0,
+            heap.upIdx,
+            heap.upOff,
+            heap.upEdges,
+            heap.entryRow,
+            heap.maxLevel,
+            heap.sortedRows
+        );
 
         // search: the walk, the fp32 rescoring of an SQ8 walk, and the exact scan of a filter
         LongPredicate few = id -> id % 7 == 0;

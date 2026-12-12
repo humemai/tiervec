@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * the same property are in {@code SnapshotSearchTest}, and the threaded one is {@code ApplyStressTest} (slow).
  */
 class ApplyBatchTest {
+
     static final int DIM = 32;
     static final long SEED = 3;
 
@@ -64,6 +65,7 @@ class ApplyBatchTest {
 
     /** a search that stops inside its first call of the allow predicate for an id that {@code holdOn} accepts, and goes on when told to */
     private static final class HeldSearch {
+
         final CountDownLatch inside = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
         final AtomicBoolean first = new AtomicBoolean();
@@ -105,8 +107,18 @@ class ApplyBatchTest {
     }
 
     private static void assertBefore(Hit[] hits, long before, long after, String where) {
-        assertEquals(Set.of(before), idsOf(hits), "a search that was running while a batch (add " + after + ", delete " + before + ") was applied must answer"
-                + " from the state before the batch (" + where + ")");
+        assertEquals(
+            Set.of(before),
+            idsOf(hits),
+            "a search that was running while a batch (add " +
+                after +
+                ", delete " +
+                before +
+                ") was applied must answer" +
+                " from the state before the batch (" +
+                where +
+                ")"
+        );
     }
 
     @Test
@@ -114,7 +126,7 @@ class ApplyBatchTest {
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 50; id++) ix.add(id, vec(id));
-            ix.apply(batch(new long[] {100, 101}, 0, 1));
+            ix.apply(batch(new long[] { 100, 101 }, 0, 1));
             Set<Long> expect = new HashSet<>();
             for (long id = 2; id < 50; id++) expect.add(id);
             expect.add(100L);
@@ -125,7 +137,7 @@ class ApplyBatchTest {
             assertEquals(50, ix.stats().live());
 
             // adds are applied before deletes: an id that is added and deleted by one batch ends deleted
-            ix.apply(batch(new long[] {200}, 200));
+            ix.apply(batch(new long[] { 200 }, 200));
             assertFalse(idsOf(ix.search(vec(200), 200, null)).contains(200L), "added and deleted in one batch: deleted");
             assertEquals(50, ix.size());
             assertEquals(50, ix.stats().live());
@@ -169,10 +181,12 @@ class ApplyBatchTest {
             // five adds of new ids, three deletes in the segment, two deletes in the tail
             TieredIndex.Batch b = batch(range(2000, 2005), 0, 1, 2, 1000, 1001);
             ix.apply(b);
-            long[] queries = {0, 1, 5, 500, 1000, 1010, 2000, 2004};
+            long[] queries = { 0, 1, 5, 500, 1000, 1010, 2000, 2004 };
             Hit[][] once = new Hit[queries.length][];
             for (int i = 0; i < queries.length; i++) once[i] = ix.search(vec(queries[i]), 10, null, 200);
-            int size1 = ix.size(), live1 = ix.stats().live(), floor1 = ix.stats().floorEntries();
+            int size1 = ix.size(),
+                live1 = ix.stats().live(),
+                floor1 = ix.stats().floorEntries();
             assertEquals(1020, size1, "20 in the tail and 1000 in the segment, 5 added, 5 deleted");
             assertEquals(size1, live1);
 
@@ -181,7 +195,11 @@ class ApplyBatchTest {
             assertEquals(live1, ix.stats().live(), "re-applying must not change stats().live()");
             assertEquals(floor1, ix.stats().floorEntries(), "re-applying must not write floor entries");
             for (int i = 0; i < queries.length; i++) {
-                assertArrayEquals(once[i], ix.search(vec(queries[i]), 10, null, 200), "query " + queries[i] + " answers the same after the batch is applied again");
+                assertArrayEquals(
+                    once[i],
+                    ix.search(vec(queries[i]), 10, null, 200),
+                    "query " + queries[i] + " answers the same after the batch is applied again"
+                );
             }
 
             // the same once more after a seal moved the added ids into a segment: the answer is the same set, and nothing is counted twice
@@ -199,17 +217,22 @@ class ApplyBatchTest {
 
     @Test
     void aSearchHeldInTheTailAnswersFromBeforeTheBatch() throws Exception {
-        final long a = 150, b = 6000; // slot 150 lies in a later word of the live bits than slot 0, where the search is held
+        final long a = 150,
+            b = 6000; // slot 150 lies in a later word of the live bits than slot 0, where the search is held
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 200; id++) ix.add(id, vec(id));
             HeldSearch held = new HeldSearch(ix, vec(a), id -> true, id -> id == a || id == b, "apply-held-in-tail");
             assertTrue(held.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate");
 
-            ix.apply(batch(new long[] {b}, a)); // an update: the new id comes, the old id goes
+            ix.apply(batch(new long[] { b }, a)); // an update: the new id comes, the old id goes
 
             assertBefore(held.finish(), a, b, "held in the tail scan");
-            assertEquals(Set.of(b), idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)), "a search that starts after apply returned sees the adds and not the deletes");
+            assertEquals(
+                Set.of(b),
+                idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
+                "a search that starts after apply returned sees the adds and not the deletes"
+            );
         } finally {
             ix.close();
         }
@@ -217,7 +240,8 @@ class ApplyBatchTest {
 
     @Test
     void aSearchHeldInASegmentAnswersFromBeforeTheBatch() throws Exception {
-        final long a = 500, b = 6000;
+        final long a = 500,
+            b = 6000;
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 1000; id++) ix.add(id, vec(id));
@@ -229,10 +253,14 @@ class ApplyBatchTest {
             HeldSearch held = new HeldSearch(ix, vec(a), id -> id < 1000, id -> id == a || id == b, "apply-held-in-segment");
             assertTrue(held.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate inside the segment");
 
-            ix.apply(batch(new long[] {b}, a));
+            ix.apply(batch(new long[] { b }, a));
 
             assertBefore(held.finish(), a, b, "held in the segment scan, after the tail scan");
-            assertEquals(Set.of(b), idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)), "a search that starts after apply returned sees the adds and not the deletes");
+            assertEquals(
+                Set.of(b),
+                idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
+                "a search that starts after apply returned sees the adds and not the deletes"
+            );
         } finally {
             ix.close();
         }
@@ -334,7 +362,11 @@ class ApplyBatchTest {
             t.join(5_000);
             assertFalse(t.isAlive(), "apply waited at the hard tail limit");
             assertNull(error.get(), "apply failed at the hard tail limit");
-            assertEquals(Set.of(200L, 201L, 202L, 203L, 204L), idsOf(ix.search(vec(200), 50, id -> id >= 200 && id < 205, 200)), "the batch above the limit is visible");
+            assertEquals(
+                Set.of(200L, 201L, 202L, 203L, 204L),
+                idsOf(ix.search(vec(200), 50, id -> id >= 200 && id < 205, 200)),
+                "the batch above the limit is visible"
+            );
             assertEquals(75, ix.size());
 
             ix.apply(batch(new long[0], range(100, 120))); // 50 vectors in the active tail, 20 deleted: 30, room again below 40

@@ -11,6 +11,7 @@ import java.nio.file.Path;
  * {@link TierLockTest#READY} and keeps the tier until its input ends.
  */
 public final class TierLockChild {
+
     private TierLockChild() {}
 
     public static void main(String[] args) throws Exception {

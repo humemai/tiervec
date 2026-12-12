@@ -20,22 +20,33 @@ import java.util.concurrent.atomic.AtomicLong;
  * up to size, and every id of every model is found by a search for its own vector. Args: seconds (default 10), quant (NONE or SQ8, default SQ8).
  */
 public final class IvfConcurrencyTest {
+
     static final int DIM = 100; // not a multiple of 8
     static final int MAXN = 60000;
-    static final int W = 8, R = 8;
+    static final int W = 8,
+        R = 8;
     static final int LAT_CAP = 100000;
 
     static IvfIndex idx;
     static float[][] centers;
     static final ConcurrentLinkedQueue<String> errors = new ConcurrentLinkedQueue<>();
-    static final AtomicBoolean stop = new AtomicBoolean(), retraining = new AtomicBoolean();
+    static final AtomicBoolean stop = new AtomicBoolean(),
+        retraining = new AtomicBoolean();
     static final ConcurrentHashMap<Long, Long> deleted = new ConcurrentHashMap<>();
-    static final AtomicLong seq = new AtomicLong(), writes = new AtomicLong(), reads = new AtomicLong();
-    static final AtomicInteger retrains = new AtomicInteger(), lastChecked = new AtomicInteger(), lastMissing = new AtomicInteger();
+    static final AtomicLong seq = new AtomicLong(),
+        writes = new AtomicLong(),
+        reads = new AtomicLong();
+    static final AtomicInteger retrains = new AtomicInteger(),
+        lastChecked = new AtomicInteger(),
+        lastMissing = new AtomicInteger();
+
     @SuppressWarnings("unchecked")
     static final Map<Long, float[]>[] MODELS = new Map[W];
-    static final long[][] LAT_NORMAL = new long[R][LAT_CAP], LAT_DURING = new long[R][LAT_CAP];
-    static final int[] NORMAL_N = new int[R], DURING_N = new int[R];
+
+    static final long[][] LAT_NORMAL = new long[R][LAT_CAP],
+        LAT_DURING = new long[R][LAT_CAP];
+    static final int[] NORMAL_N = new int[R],
+        DURING_N = new int[R];
 
     public static void main(String[] args) throws Exception {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 10;
@@ -69,7 +80,22 @@ public final class IvfConcurrencyTest {
             t.join(180000);
             if (t.isAlive()) errors.add("thread " + t.getName() + " did not stop");
         }
-        System.out.println("INFO ran " + (System.nanoTime() - t0) / 1_000_000 + " ms: writes " + writes.get() + ", reads " + reads.get() + ", retrains during the run " + retrains.get() + ", rebuilds " + idx.rebuildCount() + ", size " + idx.size() + ", nlist " + idx.nlist());
+        System.out.println(
+            "INFO ran " +
+                (System.nanoTime() - t0) / 1_000_000 +
+                " ms: writes " +
+                writes.get() +
+                ", reads " +
+                reads.get() +
+                ", retrains during the run " +
+                retrains.get() +
+                ", rebuilds " +
+                idx.rebuildCount() +
+                ", size " +
+                idx.size() +
+                ", nlist " +
+                idx.nlist()
+        );
 
         IvfT.check(errors.isEmpty(), "no errors during the run (" + errors.size() + ")");
         int shown = 0;
@@ -122,7 +148,18 @@ public final class IvfConcurrencyTest {
             System.out.println("INFO " + label + ": no samples");
             return;
         }
-        System.out.println("INFO " + label + ": n " + total + ", p50 " + all[total / 2] / 1000.0 + ", p99 " + all[(int) Math.min(total - 1L, (long) (total * 0.99))] / 1000.0 + ", max " + all[total - 1] / 1000.0);
+        System.out.println(
+            "INFO " +
+                label +
+                ": n " +
+                total +
+                ", p50 " +
+                all[total / 2] / 1000.0 +
+                ", p99 " +
+                all[(int) Math.min(total - 1L, (long) (total * 0.99))] / 1000.0 +
+                ", max " +
+                all[total - 1] / 1000.0
+        );
     }
 
     static boolean found(long id, float[] v) {
@@ -170,7 +207,8 @@ public final class IvfConcurrencyTest {
                 ops++;
                 writes.incrementAndGet();
             }
-            int checked = 0, missing = 0;
+            int checked = 0,
+                missing = 0;
             for (long id : last) {
                 float[] v = model.get(id);
                 if (v == null) continue;

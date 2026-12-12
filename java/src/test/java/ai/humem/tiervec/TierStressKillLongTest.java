@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 @Tag("slow")
 class TierStressKillLongTest {
+
     @TempDir
     Path dir;
 
@@ -32,14 +33,19 @@ class TierStressKillLongTest {
         int longEvery = Integer.getInteger("tiervec.stress.longEvery", 16);
         String only = System.getProperty("tiervec.stress.mode");
         long end = System.nanoTime() + minutes * 60_000_000_000L;
-        System.out.println("STRESS first seed " + first + (minutes > 0 ? ", for " + minutes + " minutes" : ", " + seeds + " seeds") + ", " + lives + " lives each");
+        System.out.println(
+            "STRESS first seed " + first + (minutes > 0 ? ", for " + minutes + " minutes" : ", " + seeds + " seeds") + ", " + lives + " lives each"
+        );
         TierStress.Report total = new TierStress.Report();
         int done = 0;
         for (long seed = first; minutes > 0 ? System.nanoTime() < end : seed < first + seeds; seed++) {
             for (TierStressModel.Mode mode : TierStressModel.Mode.values()) {
                 if (only != null && !mode.name().equalsIgnoreCase(only)) continue;
-                TierStress.Report report = TierStress.run(new TierStress.Options(mode, seed, lives, delayMs, longEvery),
-                        Files.createDirectory(dir.resolve(mode + "-" + seed)), new TierStress.Report());
+                TierStress.Report report = TierStress.run(
+                    new TierStress.Options(mode, seed, lives, delayMs, longEvery),
+                    Files.createDirectory(dir.resolve(mode + "-" + seed)),
+                    new TierStress.Report()
+                );
                 System.out.println("STRESS " + mode + " seed=" + seed + " " + report);
                 add(total, report);
                 done++;

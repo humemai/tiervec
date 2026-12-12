@@ -17,10 +17,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.LongPredicate;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedInputStream;
 import java.util.zip.CheckedOutputStream;
-import java.util.function.LongPredicate;
 
 /**
  * Flat tier: exact or quantized scan over every live vector, no graph.
@@ -52,6 +52,7 @@ import java.util.function.LongPredicate;
  * rerankFactor*k reaches the live count) scans fp32 and equals brute force exactly (ties broken by smaller id).
  */
 public final class FlatIndex implements VecIndex {
+
     private static final VarHandle LIVE = MethodHandles.arrayElementVarHandle(long[].class);
     private static final VarHandle RETIRED = MethodHandles.arrayElementVarHandle(long[].class);
     /** the version of a search of the index as it is now (see {@link #searchAt}) */
@@ -106,10 +107,15 @@ public final class FlatIndex implements VecIndex {
         this.dim = dim;
         this.metric = metric;
         this.quant = quant;
-        this.rerank = rerankFactor > 0 ? rerankFactor : (quant == Quant.BINARY ? 10 : 5);
+        this.rerank = rerankFactor > 0 ? rerankFactor : quant == Quant.BINARY ? 10 : 5;
         this.words = (dim + 63) >>> 6;
         this.sq8 = sq8;
-        this.sq8Mode = switch (sq8) { case I8 -> 1; case F8 -> 3; case F8X4 -> 4; case BLOCK -> 5; };
+        this.sq8Mode = switch (sq8) {
+            case I8 -> 1;
+            case F8 -> 3;
+            case F8X4 -> 4;
+            case BLOCK -> 5;
+        };
         for (int i = 0; i < STRIPES; i++) maps[i] = new LongIntMap();
         calibrated = quant != Quant.BINARY;
     }
@@ -117,6 +123,7 @@ public final class FlatIndex implements VecIndex {
     // ---- storage ----
 
     private static final class Chunk {
+
         final int start, cap;
         final long[] ids;
         /** vers[off]: the version the row was added at (0 when it was added without one) */
@@ -158,6 +165,7 @@ public final class FlatIndex implements VecIndex {
     }
 
     private static final class Store {
+
         volatile Chunk[] chunks = new Chunk[16];
         final AtomicInteger next = new AtomicInteger();
     }
@@ -188,7 +196,7 @@ public final class FlatIndex implements VecIndex {
     }
 
     private static boolean isLive(Chunk c, int off) {
-        return (((long) LIVE.getAcquire(c.liveBits, off >>> 6)) >>> (off & 63) & 1L) != 0;
+        return (((long) LIVE.getAcquire(c.liveBits, off >>> 6) >>> (off & 63)) & 1L) != 0;
     }
 
     private static void setLive(Chunk c, int off) {
@@ -457,6 +465,7 @@ public final class FlatIndex implements VecIndex {
      * index goes on changing. For a caller that writes nothing meanwhile.
      */
     final class Rows {
+
         final long[] ids;
         final long[] vers;
         private final Store st;
@@ -584,13 +593,18 @@ public final class FlatIndex implements VecIndex {
             return t;
         });
         ex.setRemoveOnCancelPolicy(true);
-        ex.scheduleWithFixedDelay(() -> {
-            try {
-                compactIfNeeded();
-            } catch (Throwable t) {
-                autoError = t;
-            }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        ex.scheduleWithFixedDelay(
+            () -> {
+                try {
+                    compactIfNeeded();
+                } catch (Throwable t) {
+                    autoError = t;
+                }
+            },
+            periodMillis,
+            periodMillis,
+            TimeUnit.MILLISECONDS
+        );
         auto = ex;
     }
 
@@ -674,11 +688,26 @@ public final class FlatIndex implements VecIndex {
         if (in.readLong() != MAGIC) throw new IOException("not a FlatIndex file (bad magic)");
         int version = in.readInt();
         if (version != FORMAT_VERSION) throw new IOException("unsupported FlatIndex format version " + version);
-        int dim = in.readInt(), mo = in.readInt(), qo = in.readInt(), rerank = in.readInt(), ko = in.readInt();
+        int dim = in.readInt(),
+            mo = in.readInt(),
+            qo = in.readInt(),
+            rerank = in.readInt(),
+            ko = in.readInt();
         int cal = in.readUnsignedByte();
         int n = in.readInt();
-        if (dim < 1 || dim > (1 << 20) || mo < 0 || mo >= Metric.values().length || qo < 0 || qo >= Quant.values().length || rerank < 1
-                || ko < 0 || ko >= Sq8Kernel.values().length || cal > 1 || n < 0) {
+        if (
+            dim < 1 ||
+            dim > 1 << 20 ||
+            mo < 0 ||
+            mo >= Metric.values().length ||
+            qo < 0 ||
+            qo >= Quant.values().length ||
+            rerank < 1 ||
+            ko < 0 ||
+            ko >= Sq8Kernel.values().length ||
+            cal > 1 ||
+            n < 0
+        ) {
             throw new IOException("bad FlatIndex header");
         }
         FlatIndex idx = new FlatIndex(dim, Metric.values()[mo], Quant.values()[qo], rerank, Sq8Kernel.values()[ko]);
@@ -789,12 +818,15 @@ public final class FlatIndex implements VecIndex {
         for (int i = 0; i < r.length; i++) ids[i] = r[i].id();
         Arrays.sort(ids);
         boolean dup = false;
-        for (int i = 1; i < ids.length; i++) if (ids[i] == ids[i - 1]) { dup = true; break; }
+        for (int i = 1; i < ids.length; i++) if (ids[i] == ids[i - 1]) {
+            dup = true;
+            break;
+        }
         if (!dup) return r;
         Hit[] out = new Hit[r.length];
         int n = 0;
-        outer:
-        for (Hit h : r) { // r is best first, so the first occurrence is the best
+        outer: for (Hit h : r) {
+            // r is best first, so the first occurrence is the best
             for (int j = 0; j < n; j++) if (out[j].id() == h.id()) continue outer;
             out[n++] = h;
         }
@@ -817,7 +849,8 @@ public final class FlatIndex implements VecIndex {
     /** mode 0: exact fp32, 1: SQ8 codes, 2: binary codes. Scores are higher-is-better in every mode. */
     private void scan(Store st, int cnt, long at, float[] qq, LongPredicate allow, TopK h, int mode, Poll poll) {
         byte[] qc = null;
-        float qs = 0f, qn2 = 0f;
+        float qs = 0f,
+            qn2 = 0f;
         long[] qb = null;
         if (mode == 1) {
             qc = new byte[dim];

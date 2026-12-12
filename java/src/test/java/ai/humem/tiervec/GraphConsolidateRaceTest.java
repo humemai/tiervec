@@ -25,7 +25,10 @@ import org.junit.jupiter.api.Timeout;
  * them by reflection; it compiles against the code before the fix and fails there with the same ArrayIndexOutOfBoundsException as the threaded program.
  */
 class GraphConsolidateRaceTest {
-    static final int DIM = 16, N = 200, HI = 128;
+
+    static final int DIM = 16,
+        N = 200,
+        HI = 128;
 
     static float[] vec(long id) {
         SplittableRandom r = new SplittableRandom(id * 0x9E3779B97F4A7C15L + 17);
@@ -136,7 +139,8 @@ class GraphConsolidateRaceTest {
     @Timeout(60)
     void rowWhoseAddEndsAfterTheEntryPointWasReplacedIsFound() throws Exception {
         GraphIndex g = oneDeletedRow();
-        CountDownLatch paused = new CountDownLatch(1), resume = new CountDownLatch(1);
+        CountDownLatch paused = new CountDownLatch(1),
+            resume = new CountDownLatch(1);
         g.hookBeforeLive = () -> {
             paused.countDown();
             try {
@@ -175,7 +179,8 @@ class GraphConsolidateRaceTest {
         g.add(1, vec4(1));
         g.add(2, vec4(2));
         assertTrue(g.delete(1));
-        CountDownLatch paused = new CountDownLatch(1), resume = new CountDownLatch(1);
+        CountDownLatch paused = new CountDownLatch(1),
+            resume = new CountDownLatch(1);
         g.hookBeforeLive = () -> {
             paused.countDown();
             try {
@@ -212,7 +217,12 @@ class GraphConsolidateRaceTest {
             pass.join();
         }
         assertEquals(1, g.size());
-        assertArrayEquals(new long[] {3}, Arrays.stream(g.search(vec4(3), 1, null)).mapToLong(Hit::id).toArray());
+        assertArrayEquals(
+            new long[] { 3 },
+            Arrays.stream(g.search(vec4(3), 1, null))
+                .mapToLong(Hit::id)
+                .toArray()
+        );
     }
 
     static float[] vec4(int id) {

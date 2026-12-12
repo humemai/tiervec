@@ -1,5 +1,13 @@
 package ai.humem.tiervec;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.LongPredicate;
 import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.FilterCodec;
 import org.apache.lucene.codecs.KnnFieldVectorsWriter;
@@ -27,6 +35,7 @@ import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.KnnVectorValues;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.MergeState;
 import org.apache.lucene.index.NumericDocValues;
@@ -37,7 +46,6 @@ import org.apache.lucene.index.SerialMergeScheduler;
 import org.apache.lucene.index.Sorter;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.index.VectorSimilarityFunction;
-import org.apache.lucene.index.KnnVectorValues;
 import org.apache.lucene.search.ConstantScoreScorer;
 import org.apache.lucene.search.ConstantScoreWeight;
 import org.apache.lucene.search.DocIdSetIterator;
@@ -68,15 +76,6 @@ import org.apache.lucene.util.hnsw.UpdateableRandomVectorScorer;
 import org.apache.lucene.util.quantization.QuantizedByteVectorValues;
 import org.apache.lucene.util.quantization.QuantizedByteVectorValues.ScalarEncoding;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.LongAdder;
-import java.util.function.LongPredicate;
-
 /**
  * The Lucene arm of the agent-memory benchmark (docs/AGENT-MEMORY-BENCHMARK.md, issue #160): an {@link IndexWriter} that updates and deletes
  * by id, and a near-real-time reader, through Lucene's public API; no Lucene code is copied. It is not compiled by Maven; it needs the jars of
@@ -94,7 +93,10 @@ import java.util.function.LongPredicate;
  * </ul>
  */
 final class LuceneMemoryArm implements MemoryArm {
-    private static final String ID = "id", NUMBER = "n", VECTOR = "v";
+
+    private static final String ID = "id",
+        NUMBER = "n",
+        VECTOR = "v";
     private static final int MAX_DIMENSIONS = 4096;
     private static final List<String> SETTINGS = List.of("maxConn", "beamWidth", "efSearch", "quant");
 
@@ -104,8 +106,11 @@ final class LuceneMemoryArm implements MemoryArm {
     private final ByteBuffersDirectory directory = new ByteBuffersDirectory();
     private final IndexWriter writer;
     private final SearcherManager searchers;
-    private final LongAdder flushes = new LongAdder(), merges = new LongAdder(), graphs = new LongAdder(), rowsFlushed = new LongAdder(),
-            rowsMerged = new LongAdder();
+    private final LongAdder flushes = new LongAdder(),
+        merges = new LongAdder(),
+        graphs = new LongAdder(),
+        rowsFlushed = new LongAdder(),
+        rowsMerged = new LongAdder();
 
     LuceneMemoryArm(int dim, Map<String, String> settings) {
         for (String key : settings.keySet()) {
@@ -125,19 +130,25 @@ final class LuceneMemoryArm implements MemoryArm {
         config.setCommitOnClose(false);
         try {
             writer = new IndexWriter(directory, config);
-            searchers = new SearcherManager(writer, new SearcherFactory() {
-                @Override public IndexSearcher newSearcher(IndexReader reader, IndexReader previous) {
-                    IndexSearcher searcher = new IndexSearcher(reader);
-                    searcher.setQueryCache(null); // a filter of this arm is never the same twice
-                    return searcher;
+            searchers = new SearcherManager(
+                writer,
+                new SearcherFactory() {
+                    @Override
+                    public IndexSearcher newSearcher(IndexReader reader, IndexReader previous) {
+                        IndexSearcher searcher = new IndexSearcher(reader);
+                        searcher.setQueryCache(null); // a filter of this arm is never the same twice
+                        return searcher;
+                    }
                 }
-            });
+            );
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    private static Term term(long id) { return new Term(ID, Long.toString(id)); }
+    private static Term term(long id) {
+        return new Term(ID, Long.toString(id));
+    }
 
     private static Document document(long id, float[] v) {
         Document d = new Document();
@@ -147,7 +158,8 @@ final class LuceneMemoryArm implements MemoryArm {
         return d;
     }
 
-    @Override public void put(long id, float[] v) {
+    @Override
+    public void put(long id, float[] v) {
         try {
             writer.updateDocument(term(id), document(id, v));
         } catch (IOException e) {
@@ -155,7 +167,8 @@ final class LuceneMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public void delete(long id) {
+    @Override
+    public void delete(long id) {
         try {
             writer.deleteDocuments(term(id));
         } catch (IOException e) {
@@ -163,9 +176,13 @@ final class LuceneMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public boolean atomicBatches() { return true; }
+    @Override
+    public boolean atomicBatches() {
+        return true;
+    }
 
-    @Override public void applyBatch(List<Runbook.Op> writes) {
+    @Override
+    public void applyBatch(List<Runbook.Op> writes) {
         List<BytesRef> ids = new ArrayList<>();
         List<Document> rows = new ArrayList<>();
         for (Runbook.Op w : writes) {
@@ -181,7 +198,8 @@ final class LuceneMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public void refresh() {
+    @Override
+    public void refresh() {
         try {
             searchers.maybeRefreshBlocking();
         } catch (IOException e) {
@@ -189,7 +207,8 @@ final class LuceneMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+    @Override
+    public Hit[] search(float[] q, int k, LongPredicate allow) {
         try {
             IndexSearcher searcher = searchers.acquire();
             try {
@@ -236,12 +255,19 @@ final class LuceneMemoryArm implements MemoryArm {
     }
 
     /** the vectors of the segments that a flush or a merge gave a graph; Lucene gives a small segment none */
-    @Override public long rowsBuilt() { return rowsFlushed.sum() + rowsMerged.sum(); }
+    @Override
+    public long rowsBuilt() {
+        return rowsFlushed.sum() + rowsMerged.sum();
+    }
 
-    @Override public long rowsRebuilt() { return rowsMerged.sum(); }
+    @Override
+    public long rowsRebuilt() {
+        return rowsMerged.sum();
+    }
 
     /** the bytes of the files of the directory, which is in memory, and of the rows that the writer buffers */
-    @Override public long bytesHeld() {
+    @Override
+    public long bytesHeld() {
         try {
             long held = writer.ramBytesUsed();
             for (String file : directory.listAll()) held += directory.fileLength(file);
@@ -251,16 +277,33 @@ final class LuceneMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public String about() {
+    @Override
+    public String about() {
         String jar = IndexWriter.class.getProtectionDomain().getCodeSource().getLocation().getPath();
-        return "library=" + jar.substring(jar.lastIndexOf('/') + 1) + " version=" + Version.LATEST
-                + " scorer=" + FlatVectorScorerUtil.getLucene99FlatVectorsScorer().getClass().getSimpleName() + " similarity=DOT_PRODUCT quant="
-                + (int8 ? "int8" : "none") + " maxConn=" + maxConn + " beamWidth=" + beamWidth + " efSearch=" + efSearch
-                + " tinySegmentsThreshold=" + Lucene99HnswVectorsFormat.HNSW_GRAPH_THRESHOLD
-                + " directory=ByteBuffersDirectory mergeScheduler=SerialMergeScheduler mergePolicy=" + writer.getConfig().getMergePolicy().getClass().getSimpleName();
+        return (
+            "library=" +
+            jar.substring(jar.lastIndexOf('/') + 1) +
+            " version=" +
+            Version.LATEST +
+            " scorer=" +
+            FlatVectorScorerUtil.getLucene99FlatVectorsScorer().getClass().getSimpleName() +
+            " similarity=DOT_PRODUCT quant=" +
+            (int8 ? "int8" : "none") +
+            " maxConn=" +
+            maxConn +
+            " beamWidth=" +
+            beamWidth +
+            " efSearch=" +
+            efSearch +
+            " tinySegmentsThreshold=" +
+            Lucene99HnswVectorsFormat.HNSW_GRAPH_THRESHOLD +
+            " directory=ByteBuffersDirectory mergeScheduler=SerialMergeScheduler mergePolicy=" +
+            writer.getConfig().getMergePolicy().getClass().getSimpleName()
+        );
     }
 
-    @Override public Map<String, Long> counters() {
+    @Override
+    public Map<String, Long> counters() {
         Map<String, Long> m = new LinkedHashMap<>();
         m.put("flushes", flushes.sum());
         m.put("merges", merges.sum());
@@ -268,7 +311,8 @@ final class LuceneMemoryArm implements MemoryArm {
         return m;
     }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         try {
             searchers.close();
             writer.close();
@@ -280,39 +324,74 @@ final class LuceneMemoryArm implements MemoryArm {
 
     /** the live documents whose id the predicate allows */
     private static final class Allowed extends Query {
+
         private final LongPredicate allow;
 
-        Allowed(LongPredicate allow) { this.allow = allow; }
+        Allowed(LongPredicate allow) {
+            this.allow = allow;
+        }
 
-        @Override public Weight createWeight(IndexSearcher searcher, ScoreMode scoreMode, float boost) {
+        @Override
+        public Weight createWeight(IndexSearcher searcher, ScoreMode scoreMode, float boost) {
             return new ConstantScoreWeight(this, boost) {
-                @Override public ScorerSupplier scorerSupplier(LeafReaderContext context) {
+                @Override
+                public ScorerSupplier scorerSupplier(LeafReaderContext context) {
                     float score = score();
                     return new ScorerSupplier() {
-                        @Override public Scorer get(long leadCost) throws IOException {
+                        @Override
+                        public Scorer get(long leadCost) throws IOException {
                             NumericDocValues number = context.reader().getNumericDocValues(NUMBER);
                             DocIdSetIterator all = number == null ? DocIdSetIterator.empty() : DocIdSetIterator.all(context.reader().maxDoc());
-                            return new ConstantScoreScorer(score, scoreMode, new TwoPhaseIterator(all) {
-                                @Override public boolean matches() throws IOException {
-                                    return number.advanceExact(approximation.docID()) && allow.test(number.longValue());
-                                }
+                            return new ConstantScoreScorer(
+                                score,
+                                scoreMode,
+                                new TwoPhaseIterator(all) {
+                                    @Override
+                                    public boolean matches() throws IOException {
+                                        return number.advanceExact(approximation.docID()) && allow.test(number.longValue());
+                                    }
 
-                                @Override public float matchCost() { return 10; }
-                            });
+                                    @Override
+                                    public float matchCost() {
+                                        return 10;
+                                    }
+                                }
+                            );
                         }
 
-                        @Override public long cost() { return context.reader().maxDoc(); }
+                        @Override
+                        public long cost() {
+                            return context.reader().maxDoc();
+                        }
                     };
                 }
 
-                @Override public boolean isCacheable(LeafReaderContext context) { return false; }
+                @Override
+                public boolean isCacheable(LeafReaderContext context) {
+                    return false;
+                }
             };
         }
 
-        @Override public void visit(QueryVisitor visitor) { visitor.visitLeaf(this); }
-        @Override public String toString(String field) { return "Allowed"; }
-        @Override public boolean equals(Object other) { return this == other; }
-        @Override public int hashCode() { return System.identityHashCode(this); }
+        @Override
+        public void visit(QueryVisitor visitor) {
+            visitor.visitLeaf(this);
+        }
+
+        @Override
+        public String toString(String field) {
+            return "Allowed";
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
+        }
     }
 
     // ---- the codec: Lucene's own writers and readers, with scorers that count ----
@@ -322,6 +401,7 @@ final class LuceneMemoryArm implements MemoryArm {
      * name fails loudly instead of reading with scorers that do not count.
      */
     private static final class CountingCodec extends FilterCodec {
+
         private final KnnVectorsFormat vectors;
 
         CountingCodec(KnnVectorsFormat vectors) {
@@ -329,11 +409,15 @@ final class LuceneMemoryArm implements MemoryArm {
             this.vectors = vectors;
         }
 
-        @Override public KnnVectorsFormat knnVectorsFormat() { return vectors; }
+        @Override
+        public KnnVectorsFormat knnVectorsFormat() {
+            return vectors;
+        }
     }
 
     /** the HNSW format, put together as {@link Lucene99HnswVectorsFormat} and the scalar quantized format of Lucene put it together */
     private final class HnswFormat extends KnnVectorsFormat {
+
         private final FlatVectorsFormat flat;
 
         HnswFormat() {
@@ -344,20 +428,36 @@ final class LuceneMemoryArm implements MemoryArm {
             flat = int8 ? new QuantizedFormat(float32, quantized) : float32;
         }
 
-        @Override public KnnVectorsWriter fieldsWriter(SegmentWriteState state) throws IOException {
-            return new Rows(new Lucene99HnswVectorsWriter(state, maxConn, beamWidth, flat, flat.fieldsWriter(state), 1, null,
-                    Lucene99HnswVectorsFormat.HNSW_GRAPH_THRESHOLD));
+        @Override
+        public KnnVectorsWriter fieldsWriter(SegmentWriteState state) throws IOException {
+            return new Rows(
+                new Lucene99HnswVectorsWriter(
+                    state,
+                    maxConn,
+                    beamWidth,
+                    flat,
+                    flat.fieldsWriter(state),
+                    1,
+                    null,
+                    Lucene99HnswVectorsFormat.HNSW_GRAPH_THRESHOLD
+                )
+            );
         }
 
-        @Override public KnnVectorsReader fieldsReader(SegmentReadState state) throws IOException {
+        @Override
+        public KnnVectorsReader fieldsReader(SegmentReadState state) throws IOException {
             return new Lucene99HnswVectorsReader(state, flat.fieldsReader(state));
         }
 
-        @Override public int getMaxDimensions(String field) { return MAX_DIMENSIONS; }
+        @Override
+        public int getMaxDimensions(String field) {
+            return MAX_DIMENSIONS;
+        }
     }
 
     /** the 8-bit flat format: the quantized codes beside the float32 vectors, as Lucene's own format of that encoding stores them */
     private static final class QuantizedFormat extends FlatVectorsFormat {
+
         private final FlatVectorsFormat raw;
         private final Lucene104ScalarQuantizedVectorScorer scorer;
 
@@ -367,32 +467,45 @@ final class LuceneMemoryArm implements MemoryArm {
             this.scorer = scorer;
         }
 
-        @Override public FlatVectorsWriter fieldsWriter(SegmentWriteState state) throws IOException {
+        @Override
+        public FlatVectorsWriter fieldsWriter(SegmentWriteState state) throws IOException {
             return new Lucene104ScalarQuantizedVectorsWriter(state, ScalarEncoding.UNSIGNED_BYTE, raw.fieldsWriter(state), scorer);
         }
 
-        @Override public FlatVectorsReader fieldsReader(SegmentReadState state) throws IOException {
+        @Override
+        public FlatVectorsReader fieldsReader(SegmentReadState state) throws IOException {
             return new Lucene104ScalarQuantizedVectorsReader(state, raw.fieldsReader(state), scorer);
         }
 
-        @Override public int getMaxDimensions(String field) { return MAX_DIMENSIONS; }
+        @Override
+        public int getMaxDimensions(String field) {
+            return MAX_DIMENSIONS;
+        }
     }
 
     /** counts the segments and rows that a flush or a merge writes with a graph */
     private final class Rows extends KnnVectorsWriter {
+
         private final KnnVectorsWriter in;
 
-        Rows(KnnVectorsWriter in) { this.in = in; }
+        Rows(KnnVectorsWriter in) {
+            this.in = in;
+        }
 
-        @Override public KnnFieldVectorsWriter<?> addField(FieldInfo field) throws IOException { return in.addField(field); }
+        @Override
+        public KnnFieldVectorsWriter<?> addField(FieldInfo field) throws IOException {
+            return in.addField(field);
+        }
 
-        @Override public void flush(int maxDoc, Sorter.DocMap sortMap) throws IOException {
+        @Override
+        public void flush(int maxDoc, Sorter.DocMap sortMap) throws IOException {
             in.flush(maxDoc, sortMap);
             flushes.increment();
             count(maxDoc, rowsFlushed);
         }
 
-        @Override public IORunnable mergeOneField(FieldInfo field, MergeState state) throws IOException {
+        @Override
+        public IORunnable mergeOneField(FieldInfo field, MergeState state) throws IOException {
             merges.increment();
             count(state.segmentInfo.maxDoc(), rowsMerged);
             return in.mergeOneField(field, state);
@@ -407,9 +520,20 @@ final class LuceneMemoryArm implements MemoryArm {
             }
         }
 
-        @Override public void finish() throws IOException { in.finish(); }
-        @Override public long ramBytesUsed() { return in.ramBytesUsed(); }
-        @Override public void close() throws IOException { in.close(); }
+        @Override
+        public void finish() throws IOException {
+            in.finish();
+        }
+
+        @Override
+        public long ramBytesUsed() {
+            return in.ramBytesUsed();
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
     }
 
     // ---- the count of the distance computations: Lucene's own scorers, each score counted on the thread that computes it ----
@@ -420,50 +544,73 @@ final class LuceneMemoryArm implements MemoryArm {
     }
 
     private static final class CountedFloat implements FlatVectorsScorer {
+
         private final FlatVectorsScorer in;
 
-        CountedFloat(FlatVectorsScorer in) { this.in = in; }
+        CountedFloat(FlatVectorsScorer in) {
+            this.in = in;
+        }
 
-        @Override public RandomVectorScorerSupplier getRandomVectorScorerSupplier(VectorSimilarityFunction f, KnnVectorValues values) throws IOException {
+        @Override
+        public RandomVectorScorerSupplier getRandomVectorScorerSupplier(VectorSimilarityFunction f, KnnVectorValues values) throws IOException {
             return counted(in.getRandomVectorScorerSupplier(f, values), false);
         }
 
-        @Override public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, float[] target) throws IOException {
+        @Override
+        public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, float[] target) throws IOException {
             return new Counted(in.getRandomVectorScorer(f, values, target), false);
         }
 
-        @Override public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, byte[] target) throws IOException {
+        @Override
+        public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, byte[] target) throws IOException {
             return new Counted(in.getRandomVectorScorer(f, values, target), false);
         }
 
-        @Override public String toString() { return "CountedFloat(" + in + ")"; }
+        @Override
+        public String toString() {
+            return "CountedFloat(" + in + ")";
+        }
     }
 
     /** the scorer of the quantized format; its delegate for float32 values is not counted, so that no score is counted twice */
     private static final class CountedQuantized extends Lucene104ScalarQuantizedVectorScorer {
-        CountedQuantized(FlatVectorsScorer plain) { super(plain); }
 
-        @Override public RandomVectorScorerSupplier getRandomVectorScorerSupplier(VectorSimilarityFunction f, KnnVectorValues values) throws IOException {
+        CountedQuantized(FlatVectorsScorer plain) {
+            super(plain);
+        }
+
+        @Override
+        public RandomVectorScorerSupplier getRandomVectorScorerSupplier(VectorSimilarityFunction f, KnnVectorValues values) throws IOException {
             return counted(super.getRandomVectorScorerSupplier(f, values), values instanceof QuantizedByteVectorValues);
         }
 
-        @Override public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, float[] target) throws IOException {
+        @Override
+        public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, float[] target) throws IOException {
             return new Counted(super.getRandomVectorScorer(f, values, target), values instanceof QuantizedByteVectorValues);
         }
 
-        @Override public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, byte[] target) throws IOException {
+        @Override
+        public RandomVectorScorer getRandomVectorScorer(VectorSimilarityFunction f, KnnVectorValues values, byte[] target) throws IOException {
             return new Counted(super.getRandomVectorScorer(f, values, target), false);
         }
     }
 
     private static RandomVectorScorerSupplier counted(RandomVectorScorerSupplier in, boolean quantized) {
         return new RandomVectorScorerSupplier() {
-            @Override public UpdateableRandomVectorScorer scorer() throws IOException { return new CountedUpdateable(in.scorer(), quantized); }
-            @Override public RandomVectorScorerSupplier copy() throws IOException { return counted(in.copy(), quantized); }
+            @Override
+            public UpdateableRandomVectorScorer scorer() throws IOException {
+                return new CountedUpdateable(in.scorer(), quantized);
+            }
+
+            @Override
+            public RandomVectorScorerSupplier copy() throws IOException {
+                return counted(in.copy(), quantized);
+            }
         };
     }
 
     private static class Counted implements RandomVectorScorer {
+
         private final RandomVectorScorer in;
         private final boolean quantized;
 
@@ -472,22 +619,36 @@ final class LuceneMemoryArm implements MemoryArm {
             this.quantized = quantized;
         }
 
-        @Override public float score(int node) throws IOException {
+        @Override
+        public float score(int node) throws IOException {
             count(quantized, 1);
             return in.score(node);
         }
 
-        @Override public float bulkScore(int[] nodes, float[] scores, int n) throws IOException {
+        @Override
+        public float bulkScore(int[] nodes, float[] scores, int n) throws IOException {
             count(quantized, n);
             return in.bulkScore(nodes, scores, n);
         }
 
-        @Override public int maxOrd() { return in.maxOrd(); }
-        @Override public int ordToDoc(int ord) { return in.ordToDoc(ord); }
-        @Override public Bits getAcceptOrds(Bits docs) { return in.getAcceptOrds(docs); }
+        @Override
+        public int maxOrd() {
+            return in.maxOrd();
+        }
+
+        @Override
+        public int ordToDoc(int ord) {
+            return in.ordToDoc(ord);
+        }
+
+        @Override
+        public Bits getAcceptOrds(Bits docs) {
+            return in.getAcceptOrds(docs);
+        }
     }
 
     private static final class CountedUpdateable extends Counted implements UpdateableRandomVectorScorer {
+
         private final UpdateableRandomVectorScorer in;
 
         CountedUpdateable(UpdateableRandomVectorScorer in, boolean quantized) {
@@ -495,6 +656,9 @@ final class LuceneMemoryArm implements MemoryArm {
             this.in = in;
         }
 
-        @Override public void setScoringOrdinal(int node) throws IOException { in.setScoringOrdinal(node); }
+        @Override
+        public void setScoringOrdinal(int node) throws IOException {
+            in.setScoringOrdinal(node);
+        }
     }
 }

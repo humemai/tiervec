@@ -5,6 +5,7 @@ import java.util.function.LongPredicate;
 
 /** Assert helper, seeded clustered data and a plain scalar brute-force oracle for the IVF tests (independent of the Kernels class). */
 final class IvfT {
+
     private IvfT() {}
 
     static int pass, fail;
@@ -162,6 +163,6 @@ final class IvfT {
         for (int i = 0; i < qs.length; i++) got[i] = ix.search(qs[i], k, null, nprobe);
         long dt = System.nanoTime() - t0;
         for (int i = 0; i < qs.length; i++) rsum += recall(got[i], truth[i]);
-        return new double[] {rsum / qs.length, dt / 1000.0 / qs.length};
+        return new double[] { rsum / qs.length, dt / 1000.0 / qs.length };
     }
 }

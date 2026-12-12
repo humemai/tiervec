@@ -19,11 +19,16 @@ import java.util.function.LongPredicate;
  * the filter-aware rules, the scan after every walk that the budget stops, with a beam of {@code beamFactor} times the beam of the search.
  */
 final class FilterWalk {
+
     /**
      * {@link #ACORN}: after Lucene's FilteredHnswGraphSearcher (S7). {@link #NAVIX}: the adaptive-local rule of NaviX (S8).
      * {@link #SHIPPED}: the walk of {@link SealedGraph}, every neighbor scored, with the scan after a walk that its budget stops (S15).
      */
-    enum Rule { ACORN, NAVIX, SHIPPED }
+    enum Rule {
+        ACORN,
+        NAVIX,
+        SHIPPED
+    }
 
     /** the hits, and whether an exact scan answered */
     record Result(Hit[] hits, boolean scanned) {}
@@ -41,14 +46,15 @@ final class FilterWalk {
     private final Rule rule;
     private final int m, d; // M of the graph, and the degree limit of layer 0
     private final float[] scratch;
-    private final Heap cand = new Heap(), res = new Heap();
+    private final Heap cand = new Heap(),
+        res = new Heap();
     // per walk, valid where the stamp equals gen
-    private final int[] seen;       // ACORN: looked at. NAVIX: scored and offered
-    private final int[] askedAt;    // the predicate was asked about the row
+    private final int[] seen; // ACORN: looked at. NAVIX: scored and offered
+    private final int[] askedAt; // the predicate was asked about the row
     private final boolean[] passed; // and this was its answer
-    private final int[] distAt;     // the distance of the row was computed
+    private final int[] distAt; // the distance of the row was computed
     private final float[] distOf;
-    private final int[] lookedAt;   // the row is counted in rowsLooked
+    private final int[] lookedAt; // the row is counted in rowsLooked
     private int gen;
 
     private float[] q;
@@ -68,7 +74,8 @@ final class FilterWalk {
     private FilterWalk copy; // the shipped walk of an ACORN search of a high share, S16
     // ACORN, set per query from the sampled share
     private int multiplier, minToFind;
-    private int[] toScore = new int[0], toExplore = new int[0];
+    private int[] toScore = new int[0],
+        toExplore = new int[0];
     // NAVIX
     private final int[] selected, order;
     private final float[] orderD;
@@ -83,7 +90,7 @@ final class FilterWalk {
      * {@code beamFactor} times the beam of the search, and the other conditions keep the beam of the search.
      */
     FilterWalk(SealedGraph g, Rule rule, boolean scanWhenStopped, int beamFactor) {
-        if (beamFactor < 1 || rule == Rule.SHIPPED && (!scanWhenStopped || beamFactor != 1)) {
+        if (beamFactor < 1 || (rule == Rule.SHIPPED && (!scanWhenStopped || beamFactor != 1))) {
             throw new IllegalArgumentException("the shipped walk has one rule for the scan and the beam of the search");
         }
         this.scanWhenStopped = scanWhenStopped;
@@ -146,7 +153,7 @@ final class FilterWalk {
             gen = 1;
         }
         walk(Math.max(50 * need, g.n / 20));
-        boolean scan = scanWhenStopped && stopped || rule != Rule.SHIPPED && res.n < need;
+        boolean scan = (scanWhenStopped && stopped) || (rule != Rule.SHIPPED && res.n < need);
         if (scan) return new Result(g.scan(query, k, filter, visible, null), true);
         return new Result(collect(k), false);
     }
@@ -161,19 +168,26 @@ final class FilterWalk {
             return result;
         }
         long[] calls = new long[1];
-        Hit[] hits = g.search(query, k, id -> {
-            calls[0]++;
-            return filter.test(id);
-        }, need, 0.0);
+        Hit[] hits = g.search(
+            query,
+            k,
+            id -> {
+                calls[0]++;
+                return filter.test(id);
+            },
+            need,
+            0.0
+        );
         return new Result(hits, calls[0] >= g.size()); // only a scan asks the predicate about every row
     }
 
     /** the share of passing rows in the sample that {@link FilterPlan} takes, a hidden row counted as one that fails */
     private float sampledShare(LongPredicate filter, IntPredicate visible) {
         int sample = Math.min(FilterPlan.SAMPLE, g.n);
-        int live = 0, pass = 0;
+        int live = 0,
+            pass = 0;
         for (int j = 0; j < sample; j++) {
-            int o = sample == g.n ? j : Math.min(g.n - 1, (int) (((j + 0.5) * PHI % 1.0) * g.n));
+            int o = sample == g.n ? j : Math.min(g.n - 1, (int) ((((j + 0.5) * PHI) % 1.0) * g.n));
             if (g.isDead(o)) continue;
             live++;
             if ((visible == null || visible.test(o)) && (filter == null || filter.test(g.ids[o]))) pass++;
@@ -185,7 +199,7 @@ final class FilterWalk {
         int cur = g.entryRow;
         float curD = distance(cur);
         for (int l = g.maxLevel; l >= 1; l--) {
-            for (boolean moved = true; moved;) {
+            for (boolean moved = true; moved; ) {
                 moved = false;
                 int b = g.upIdx[cur];
                 if (b < 0) break;
@@ -243,10 +257,14 @@ final class FilterWalk {
     }
 
     private void expandAcorn(int c) {
-        int from = g.off0[c], to = g.off0[c + 1], degree = to - from;
+        int from = g.off0[c],
+            to = g.off0[c + 1],
+            degree = to - from;
         if (degree == 0) return;
         int capacity = d * Math.max(1, multiplier);
-        int found = 0, head = 0, tail = 0;
+        int found = 0,
+            head = 0,
+            tail = 0;
         for (int i = from; i < to && found < capacity; i++) {
             int x = g.edges0[i];
             entriesRead++;
@@ -277,7 +295,9 @@ final class FilterWalk {
     }
 
     private void expandNavix(int c) {
-        int from = g.off0[c], to = g.off0[c + 1], degree = to - from;
+        int from = g.off0[c],
+            to = g.off0[c + 1],
+            degree = to - from;
         if (degree == 0) return;
         int passing = 0;
         for (int i = from; i < to; i++) {
@@ -292,7 +312,8 @@ final class FilterWalk {
         }
         boolean blind = share * (d + 1) * d < NAVIX_LENIENCY * d;
         for (int i = 0; i < degree; i++) order[i] = g.edges0[from + i];
-        if (!blind) { // directed: the distance of every neighbor, and the neighbors in the order of it
+        if (!blind) {
+            // directed: the distance of every neighbor, and the neighbors in the order of it
             for (int i = 0; i < degree; i++) {
                 int x = order[i];
                 float dx = cached(x);

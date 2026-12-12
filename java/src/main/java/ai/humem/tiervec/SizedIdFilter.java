@@ -15,7 +15,6 @@ import java.util.function.LongPredicate;
  * search and never lets an id through that the filter rejects. A count of 0 scans too: a filter that allows ids in spite of it still gets them.
  */
 public interface SizedIdFilter extends LongPredicate {
-
     /** the value of {@link #allowedCount} when the number is not known */
     long UNKNOWN = -1;
 

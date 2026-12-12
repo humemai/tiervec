@@ -2,6 +2,7 @@ package ai.humem.tiervec;
 
 /** Tiny assert helper: counts passes and failures, prints one line per failure, exit code 1 when anything failed. */
 final class T {
+
     private T() {}
 
     static int pass, fail;

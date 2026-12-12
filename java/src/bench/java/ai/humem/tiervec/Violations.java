@@ -12,6 +12,7 @@ import java.util.Set;
  * does not promise atomic batches.
  */
 final class Violations {
+
     enum Kind {
         /** a write that a search which started after it returned does not see */
         WRITE_NOT_SEEN("writeNotSeen"),
@@ -26,7 +27,9 @@ final class Violations {
 
         final String key;
 
-        Kind(String key) { this.key = key; }
+        Kind(String key) {
+            this.key = key;
+        }
     }
 
     /** the examples kept per kind, so that the many batches in part of an arm without atomic batches cannot hide another kind */
@@ -35,14 +38,18 @@ final class Violations {
     private final long[] counts = new long[Kind.values().length];
     final List<String> examples = new ArrayList<>();
 
-    long count(Kind kind) { return counts[kind.ordinal()]; }
+    long count(Kind kind) {
+        return counts[kind.ordinal()];
+    }
 
     void add(Kind kind, String what) {
         if (counts[kind.ordinal()]++ < EXAMPLES_PER_KIND) examples.add(kind.key + ": " + what);
     }
 
     /** the violations that fail a run of an arm that promises {@code k} ids */
-    long failing(boolean atomicBatches) { return failing(atomicBatches, true); }
+    long failing(boolean atomicBatches) {
+        return failing(atomicBatches, true);
+    }
 
     /** the violations that fail a run of an arm, by the guarantees that it gives */
     long failing(boolean atomicBatches, boolean fullAnswers) {
@@ -57,9 +64,13 @@ final class Violations {
     /** the live ids outside their filter that filtered searches returned, and the filtered searches that came back short */
     private long notAllowed, filterShortfall;
 
-    long notAllowed() { return notAllowed; }
+    long notAllowed() {
+        return notAllowed;
+    }
 
-    long filterShortfall() { return filterShortfall; }
+    long filterShortfall() {
+        return filterShortfall;
+    }
 
     /** every count, whether it fails a run or not */
     long total() {
@@ -116,7 +127,9 @@ final class Violations {
         for (long id : ids) allowed.add(id);
         Set<Long> seen = new HashSet<>();
         for (Hit h : hits) {
-            if (!allowed.contains(h.id())) throw new IllegalStateException(where + ": the search returned the id " + h.id() + ", which its filter does not allow");
+            if (!allowed.contains(h.id())) throw new IllegalStateException(
+                where + ": the search returned the id " + h.id() + ", which its filter does not allow"
+            );
             seen.add(h.id());
             checkHit(live, q, h, where);
         }
@@ -142,11 +155,13 @@ final class Violations {
      * part when one id shows the state before the batch and another the state after it, or when an id shows neither.
      */
     static boolean showsPart(float[] q, long[] ids, float[][] before, float[][] after, Hit[] hits) {
-        boolean sawBefore = false, sawAfter = false;
+        boolean sawBefore = false,
+            sawAfter = false;
         for (int i = 0; i < ids.length; i++) {
             Hit hit = null;
             for (Hit h : hits) if (h.id() == ids[i]) hit = h;
-            boolean isBefore = shows(hit, q, before[i]), isAfter = shows(hit, q, after[i]);
+            boolean isBefore = shows(hit, q, before[i]),
+                isAfter = shows(hit, q, after[i]);
             if (!isBefore && !isAfter) return true;
             sawBefore |= isBefore && !isAfter;
             sawAfter |= isAfter && !isBefore;
@@ -163,8 +178,15 @@ final class Violations {
         Set<Long> set = new HashSet<>();
         for (long id : ids) set.add(id);
         return new SizedIdFilter() {
-            @Override public boolean test(long id) { return set.contains(id); }
-            @Override public long allowedCount() { return set.size(); }
+            @Override
+            public boolean test(long id) {
+                return set.contains(id);
+            }
+
+            @Override
+            public long allowedCount() {
+                return set.size();
+            }
         };
     }
 }

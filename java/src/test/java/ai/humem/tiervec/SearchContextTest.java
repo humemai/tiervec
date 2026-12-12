@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 class SearchContextTest {
+
     private static final int DIM = 24;
     private static final int INTERVAL = Poll.INTERVAL;
     private static final int NEVER = Integer.MAX_VALUE;
@@ -46,10 +47,14 @@ class SearchContextTest {
 
     /** expires at poll number {@code expireAt} (the first poll is 1), and counts the predicate calls between two polls */
     private static final class Counting implements SearchContext, LongPredicate {
+
         final int expireAt;
         final LongPredicate filter;
         int polls;
-        long calls, atLastPoll, maxGap, minId = Long.MAX_VALUE;
+        long calls,
+            atLastPoll,
+            maxGap,
+            minId = Long.MAX_VALUE;
 
         Counting(int expireAt) {
             this(expireAt, id -> true);
@@ -93,7 +98,7 @@ class SearchContextTest {
         assertTrue(full.gap() <= INTERVAL, full.maxGap + " candidates between two polls");
         assertTrue(candidatesAtLeast > 2 * INTERVAL, "the search is too small to show a poll inside a scan");
         assertTrue(full.polls >= candidatesAtLeast / INTERVAL, "the full search polled " + full.polls + " times");
-        for (int expireAt : new int[] {1, 2, 3, (full.polls + 3) / 2, full.polls}) {
+        for (int expireAt : new int[] { 1, 2, 3, (full.polls + 3) / 2, full.polls }) {
             Counting c = new Counting(expireAt, filter);
             assertThrows(SearchCancelledException.class, () -> search.run(c), "expiry at poll " + expireAt);
             assertEquals(expireAt, c.polls, "no poll after the one that expired");
@@ -106,7 +111,7 @@ class SearchContextTest {
 
     @Test
     void theTailScanStopsWithinTheInterval() {
-        for (Quant q : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant q : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             try (TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual(q))) {
                 addRange(ix, 0, 5000);
                 assertStopsWithinTheInterval(id -> true, 5000, c -> ix.search(query(0), 10, c, c));
@@ -164,7 +169,7 @@ class SearchContextTest {
 
     @Test
     void aContextThatNeverExpiresChangesNoAnswer() {
-        for (Quant q : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant q : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             try (TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual(q))) {
                 for (int s = 0; s < 3; s++) {
                     addRange(ix, s * 1500, (s + 1) * 1500);
@@ -174,10 +179,10 @@ class SearchContextTest {
                 for (int id = 0; id < 5100; id += 17) ix.delete(id); // hidden copies: the segments are searched through the floor
                 for (int id = 5; id < 5100; id += 101) ix.add(id, TierT.vec(2, id, DIM));
 
-                LongPredicate[] filters = {null, id -> true, id -> id % 2 == 0, id -> id % 10 == 3, id -> id % 100 == 7, id -> false};
+                LongPredicate[] filters = { null, id -> true, id -> id % 2 == 0, id -> id % 10 == 3, id -> id % 100 == 7, id -> false };
                 SplittableRandom r = new SplittableRandom(11);
                 SearchContext never = () -> false;
-                for (double scanBelow : new double[] {0.0, 0.05, 1.0}) {
+                for (double scanBelow : new double[] { 0.0, 0.05, 1.0 }) {
                     ix.filterScanBelow(scanBelow);
                     for (int i = 0; i < 25; i++) {
                         float[] qv = query(r.nextInt(1_000_000));

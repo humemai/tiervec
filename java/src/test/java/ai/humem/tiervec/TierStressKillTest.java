@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import ai.humem.tiervec.TierStressModel.Entry;
 import ai.humem.tiervec.TierStressModel.Op;
 import ai.humem.tiervec.TierStressModel.Version;
-
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +24,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * The other two tests show that the checks refuse what they are there to refuse.
  */
 class TierStressKillTest {
+
     static final int LIVES = 10;
     static final int DELAY_MS = 400;
 
@@ -34,18 +34,24 @@ class TierStressKillTest {
     @ParameterizedTest(name = "{0}")
     @EnumSource(TierStressModel.Mode.class)
     void aLoadOfManyThreadsRecoversFromKills(TierStressModel.Mode mode) throws Exception {
-        TierStress.Report report = TierStress.run(new TierStress.Options(mode, mode == TierStressModel.Mode.TIER ? 1 : 2, LIVES, DELAY_MS, 0), dir,
-                new TierStress.Report());
+        TierStress.Report report = TierStress.run(
+            new TierStress.Options(mode, mode == TierStressModel.Mode.TIER ? 1 : 2, LIVES, DELAY_MS, 0),
+            dir,
+            new TierStress.Report()
+        );
         System.out.println("STRESS " + mode + " " + report);
         assertTrue(report.calls > 0 && report.searches > 0 && report.checkpoints > 0 && report.generations > 0, "the children did too little: " + report);
     }
 
-    private static final long A = 0, B = ID_STRIDE, C = ID_STRIDE + 1;
+    private static final long A = 0,
+        B = ID_STRIDE,
+        C = ID_STRIDE + 1;
 
     /** writer 0 adds A, replaces it, and deletes it; writer 1 adds B, then adds C and deletes B in one batch; the stamps interleave */
     private static final List<List<Entry>> WRITERS = List.of(
-            List.of(new Entry(Op.add(A, 1), 1, 2), new Entry(Op.add(A, 2), 5, 6), new Entry(Op.delete(A), 9, 10)),
-            List.of(new Entry(Op.add(B, 3), 3, 4), new Entry(new Op('b', new long[] {C}, new long[] {4}, new long[] {B}), 7, 8)));
+        List.of(new Entry(Op.add(A, 1), 1, 2), new Entry(Op.add(A, 2), 5, 6), new Entry(Op.delete(A), 9, 10)),
+        List.of(new Entry(Op.add(B, 3), 3, 4), new Entry(new Op('b', new long[] { C }, new long[] { 4 }, new long[] { B }), 7, 8))
+    );
 
     private static String cut(Map<Long, Long> found, Entry... checkpoints) {
         return TierStressModel.checkCut(Map.of(), WRITERS, found, List.of(checkpoints));
@@ -88,7 +94,8 @@ class TierStressKillTest {
         Metric m = Metric.L2;
         float[] q = TierT.vec(1, 1, 8);
         java.util.function.LongFunction<float[]> vectors = ver -> TierT.vec(2, ver, 8);
-        float one = TierT.score(m, q, vectors.apply(1)), two = TierT.score(m, q, vectors.apply(2));
+        float one = TierT.score(m, q, vectors.apply(1)),
+            two = TierT.score(m, q, vectors.apply(2));
         Version first = new Version(1, 10, null);
         first.writeEnd = 11;
         first.goneStart = 20; // replaced by a call that ran from 20 to 21

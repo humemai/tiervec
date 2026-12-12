@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 /** A rebuild must settle the retrain trigger: when k-means leaves the lists skewed, adding one vector must not start another rebuild. */
 class IvfRetrainSettlesTest {
+
     static final int DIM = 64;
 
     private static IvfIndex.Params params(int trainAt) {

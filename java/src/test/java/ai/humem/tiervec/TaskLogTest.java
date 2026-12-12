@@ -10,7 +10,10 @@ import org.junit.jupiter.api.Test;
  * (issue #227). {@code bytesHeld} counts what it holds.
  */
 class TaskLogTest {
-    private static final int DIM = 2, CAP = 4096, SLOT_BYTES = 4 + 4 + 8 + 8;
+
+    private static final int DIM = 2,
+        CAP = 4096,
+        SLOT_BYTES = 4 + 4 + 8 + 8;
 
     @Test
     void theLogGrowsWithTheTasksUpToItsCapAndItsBytesAreCounted() {
@@ -18,13 +21,13 @@ class TaskLogTest {
         try (TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg)) {
             assertEquals(0, t.stats().taskKinds().length);
             long empty = t.bytesHeld();
-            t.add(0, new float[] {0, 0});
+            t.add(0, new float[] { 0, 0 });
             long oneRow = t.bytesHeld();
             t.sealNow();
             assertEquals(1, t.stats().taskKinds().length);
             assertTrue(oneRow > empty);
             for (int i = 1; i < CAP + 3; i++) {
-                t.add(i, new float[] {i, 1});
+                t.add(i, new float[] { i, 1 });
                 t.sealNow();
             }
             TieredIndex.Stats s = t.stats();
@@ -33,7 +36,8 @@ class TaskLogTest {
             assertEquals(CAP, s.taskEndNs().length);
             assertEquals(CAP, s.taskRows().length);
             assertEquals(3, s.taskDropped());
-            for (int i = 0; i < CAP; i++) { // every slot survived the growth of the arrays
+            for (int i = 0; i < CAP; i++) {
+                // every slot survived the growth of the arrays
                 assertEquals(1, s.taskKinds()[i], "kind of slot " + i);
                 assertEquals(1, s.taskRows()[i], "rows of slot " + i);
                 assertTrue(s.taskEndNs()[i] - s.taskStartNs()[i] >= 0, "interval of slot " + i);

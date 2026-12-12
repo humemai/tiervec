@@ -21,6 +21,7 @@ import java.util.zip.CRC32C;
  */
 @Internal
 public final class SegmentWriter {
+
     private SegmentWriter() {}
 
     /** an additional section, used by the compatibility tests to build a file with a section this reader does not know */
@@ -46,7 +47,8 @@ public final class SegmentWriter {
         final boolean sq8 = g.codes != null;
         if (sq8 && (g.qbase == null || g.qdelta == null || g.qnorm == null)) throw new IllegalStateException("SQ8 codes without their parameters");
         final GraphIndex.Params p = g.params;
-        long verMin = 0, verMax = 0;
+        long verMin = 0,
+            verMax = 0;
         if (vers != null && n > 0) {
             verMin = vers[0];
             verMax = vers[0];
@@ -61,7 +63,9 @@ public final class SegmentWriter {
             Sink s = new Sink(ch);
             byte[] head = headerBlock(major, minor, dim, n, g.metric);
             s.raw(head, 0, head.length);
-            final int headerCrc = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(HEADER_LEN - 4);
+            final int headerCrc = ByteBuffer.wrap(head)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .getInt(HEADER_LEN - 4);
 
             s.begin();
             s.longs(g.ids, n);
@@ -116,9 +120,15 @@ public final class SegmentWriter {
             ByteBuffer f = ByteBuffer.allocate(F_META_LEN + ENTRY_LEN * s.sections.size()).order(ByteOrder.LITTLE_ENDIAN);
             f.putInt(g.entryRow).putInt(g.maxLevel).putInt(p.M()).putInt(p.efConstruction()).putInt(p.efSearch()).putFloat(p.alpha());
             f.putLong(p.seed()).putLong(verMin).putLong(verMax);
-            f.putInt(p.sq8() ? 1 : 0).putInt(s.sections.size()).putInt(F_META_LEN).putInt(0);
+            f.putInt(p.sq8() ? 1 : 0)
+                .putInt(s.sections.size())
+                .putInt(F_META_LEN)
+                .putInt(0);
             for (SegmentInfo.Section sec : s.sections) {
-                f.putShort((short) sec.id()).putShort((short) sec.flags()).putInt(sec.width()).putLong(sec.count());
+                f.putShort((short) sec.id())
+                    .putShort((short) sec.flags())
+                    .putInt(sec.width())
+                    .putLong(sec.count());
                 f.putLong(sec.offset()).putLong(sec.length()).putInt(sec.crc()).putInt(0);
             }
             if (f.position() != f.capacity()) throw new IllegalStateException("footer size " + f.position() + " != " + f.capacity());
@@ -153,7 +163,10 @@ public final class SegmentWriter {
         h.putInt(dim);
         h.putInt(dim); // stride_floats: rows are not padded in this version
         h.putLong(n);
-        h.put((byte) metricCode(metric)).put((byte) ID_WIDTH).put((byte) LAYOUT_CSR).put((byte) 0);
+        h.put((byte) metricCode(metric))
+            .put((byte) ID_WIDTH)
+            .put((byte) LAYOUT_CSR)
+            .put((byte) 0);
         h.putInt(ALIGN);
         if (h.position() != HEADER_LEN - 4) throw new IllegalStateException("header fields end at " + h.position());
         h.putInt(crc32c(b, 0, HEADER_LEN - 4));
@@ -162,6 +175,7 @@ public final class SegmentWriter {
 
     /** a position-tracking writer with a reusable little-endian chunk buffer and a CRC32C that restarts for every section */
     private static final class Sink {
+
         final FileChannel ch;
         final ByteBuffer buf = ByteBuffer.allocate(1 << 20).order(ByteOrder.LITTLE_ENDIAN);
         final CRC32C crc = new CRC32C();

@@ -24,10 +24,11 @@ import org.junit.jupiter.api.io.TempDir;
  * has to discard the directory on every rewind: an epoch stored inside the host's data cannot see a rewind, because it is rewound too.
  */
 class RewindingHostTest {
+
     static final int DIM = 16;
     static final Metric METRIC = Metric.L2;
     static final long EPOCH = 7;
-    static final long[] DELETED = {5, 17, 100};
+    static final long[] DELETED = { 5, 17, 100 };
 
     @TempDir
     Path dir;
@@ -130,11 +131,25 @@ class RewindingHostTest {
     /** the same record source, with another recovered maximum: a host error that the library cannot see */
     private static RecordSource withRecoveredMax(FakeHost h, long max) {
         return new RecordSource() {
-            public long epoch() { return h.epoch(); }
-            public long recoveredMax() { return max; }
-            public boolean isLive(long id) { return h.isLive(id); }
-            public Iterable<TieredIndex.IdVector> liveAbove(long id) { return h.liveAbove(id); }
-            public Iterable<TieredIndex.IdVector> allLive() { return h.allLive(); }
+            public long epoch() {
+                return h.epoch();
+            }
+
+            public long recoveredMax() {
+                return max;
+            }
+
+            public boolean isLive(long id) {
+                return h.isLive(id);
+            }
+
+            public Iterable<TieredIndex.IdVector> liveAbove(long id) {
+                return h.liveAbove(id);
+            }
+
+            public Iterable<TieredIndex.IdVector> allLive() {
+                return h.allLive();
+            }
         };
     }
 

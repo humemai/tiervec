@@ -14,6 +14,7 @@ import java.util.function.IntPredicate;
  * the counts of {@link DistanceCount}.
  */
 final class GraphShape {
+
     /** a layer-0 graph as it is read: node numbers from 0; a node that is not passable is not walked and does not count */
     private record Graph(int nodes, IntPredicate passable, IntPredicate live, IntFunction<int[]> list, int entry, IntFunction<float[]> vector, int m) {}
 
@@ -52,13 +53,12 @@ final class GraphShape {
             }
             IntPredicate live = r -> {
                 try {
-                    return !g.isDead(r) && !(Boolean) hidden.invoke(segment, r);
+                    return !g.isDead(r) && !((Boolean) hidden.invoke(segment, r));
                 } catch (ReflectiveOperationException e) {
                     throw new IllegalStateException("the hidden rows of a segment cannot be read", e);
                 }
             };
-            add(new Graph(g.n, r -> true, live, r -> Arrays.copyOfRange(g.edges0, g.off0[r], g.off0[r + 1]), g.entryRow, g::rawVector,
-                    g.params.M()), centres);
+            add(new Graph(g.n, r -> true, live, r -> Arrays.copyOfRange(g.edges0, g.off0[r], g.off0[r + 1]), g.entryRow, g::rawVector, g.params.M()), centres);
         }
     }
 
@@ -115,7 +115,8 @@ final class GraphShape {
         boolean[] seen = new boolean[n];
         if (g.entry() >= 0 && g.entry() < n) {
             int[] queue = new int[n];
-            int head = 0, tail = 0;
+            int head = 0,
+                tail = 0;
             queue[tail++] = g.entry();
             seen[g.entry()] = true;
             while (head < tail) {
@@ -139,7 +140,8 @@ final class GraphShape {
 
     /** the smallest degree that at least this share of the live nodes has or is below; share 0 gives the smallest degree */
     int degreeAt(double share) {
-        long need = Math.max(1, (long) Math.ceil(share * nodes)), seen = 0;
+        long need = Math.max(1, (long) Math.ceil(share * nodes)),
+            seen = 0;
         for (int d = 0; d < degrees.length; d++) {
             seen += degrees[d];
             if (seen >= need) return d;
@@ -153,20 +155,53 @@ final class GraphShape {
         for (int from = 0; from < degrees.length; from += 4) {
             long sum = 0;
             for (int d = from; d < Math.min(from + 4, degrees.length); d++) sum += degrees[d];
-            s.append(s.length() == 0 ? "" : ",").append(from).append('-').append(from + 3).append(':').append(sum);
+            s.append(s.length() == 0 ? "" : ",")
+                .append(from)
+                .append('-')
+                .append(from + 3)
+                .append(':')
+                .append(sum);
         }
         return s.toString();
     }
 
-    static final String HEADER = String.join("\t", "graphs", "nodes", "degreeMean", "degreeMin", "degreeP10", "degreeMedian", "degreeP90",
-            "degreeMax", "shareBelowM", "listedByNone", "unreached", "crossClusterShare", "listedPerNode", "degreeHistogram");
+    static final String HEADER = String.join(
+        "\t",
+        "graphs",
+        "nodes",
+        "degreeMean",
+        "degreeMin",
+        "degreeP10",
+        "degreeMedian",
+        "degreeP90",
+        "degreeMax",
+        "shareBelowM",
+        "listedByNone",
+        "unreached",
+        "crossClusterShare",
+        "listedPerNode",
+        "degreeHistogram"
+    );
 
     /** the values of {@link #HEADER}; a node below M has fewer live neighbours than half of the layer-0 limit */
     String row() {
         double of = Math.max(1, nodes);
-        return String.join("\t", String.valueOf(graphs), String.valueOf(nodes), Bench.f("%.2f", edges / of), String.valueOf(degreeAt(0)),
-                String.valueOf(degreeAt(0.1)), String.valueOf(degreeAt(0.5)), String.valueOf(degreeAt(0.9)), String.valueOf(degreeAt(1)),
-                Bench.f("%.4f", belowM / of), String.valueOf(listedByNone), String.valueOf(unreached),
-                Bench.f("%.4f", crossEdges / (double) Math.max(1, edges)), Bench.f("%.2f", listed / of), histogram());
+        return String.join(
+            "\t",
+            String.valueOf(graphs),
+            String.valueOf(nodes),
+            Bench.f("%.2f", edges / of),
+            String.valueOf(degreeAt(0)),
+            String.valueOf(degreeAt(0.1)),
+            String.valueOf(degreeAt(0.5)),
+            String.valueOf(degreeAt(0.9)),
+            String.valueOf(degreeAt(1)),
+            Bench.f("%.4f", belowM / of),
+            String.valueOf(listedByNone),
+            String.valueOf(unreached),
+            Bench.f("%.4f", crossEdges / (double) Math.max(1, edges)),
+            Bench.f("%.2f", listed / of),
+            histogram()
+        );
     }
 }

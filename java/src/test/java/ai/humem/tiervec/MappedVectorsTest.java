@@ -14,7 +14,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
-
 import java.io.IOException;
 import java.nio.FloatBuffer;
 import java.nio.file.Files;
@@ -42,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * temporary directory behind, because a file can still be mapped when a test ends, and Windows can refuse to delete it then.
  */
 class MappedVectorsTest {
+
     private static final TieredIndex.VectorStorage MAPPED = TieredIndex.VectorStorage.MAPPED;
     private static final int DIM = TierReopenTest.DIM;
 
@@ -50,7 +50,7 @@ class MappedVectorsTest {
 
     // the last column is the most bytes of one mapping: below one row, a few rows, and the real limit
     @ParameterizedTest(name = "{0} sq8={1} dim={2} piece={3}")
-    @CsvSource({"L2,false,24,1", "COSINE,false,24,200", "DOT,false,24,4096", "L2,true,24,1000", "COSINE,true,24,2147483647", "L2,false,512,100000"})
+    @CsvSource({ "L2,false,24,1", "COSINE,false,24,200", "DOT,false,24,4096", "L2,true,24,1000", "COSINE,true,24,2147483647", "L2,false,512,100000" })
     void mappedRowsBehaveLikeTheHeapArray(Metric metric, boolean sq8, int dim, int piece) throws IOException {
         final int n = 600;
         SealedGraph heap = graph(vectors(n, dim, 31), metric, params(sq8));
@@ -68,7 +68,8 @@ class MappedVectorsTest {
         assertArrayEquals(all, vectorsOf(mapped));
         assertArrayEquals(heap.rawVector(n - 1), mapped.rawVector(n - 1));
         // a range that starts and ends inside a row, over as many mappings as there are
-        final int from = 3 * dim + 5, count = all.length - from - 7;
+        final int from = 3 * dim + 5,
+            count = all.length - from - 7;
         FloatBuffer out = FloatBuffer.allocate(count);
         v.put(out, from, count);
         assertArrayEquals(Arrays.copyOfRange(all, from, from + count), out.array());
@@ -89,7 +90,9 @@ class MappedVectorsTest {
 
     @Test
     void searchingThreadsDoNotShareAScratchArray() throws Exception {
-        final int n = 1500, dim = 32, threads = 8;
+        final int n = 1500,
+            dim = 32,
+            threads = 8;
         SealedGraph heap = graph(vectors(n, dim, 41), Metric.COSINE, params(false));
         Path f = tmp.resolve("threads.tvs");
         SegmentWriter.write(heap, versOf(n), f);
@@ -103,12 +106,14 @@ class MappedVectorsTest {
             List<Future<?>> done = new ArrayList<>();
             for (int t = 0; t < threads; t++) {
                 final int first = 7 * t;
-                done.add(pool.submit(() -> {
-                    for (int r = 0; r < 20 * qs.length; r++) {
-                        int i = (first + r) % qs.length;
-                        assertArrayEquals(want[i], mapped.search(qs[i], 10, null), "query " + i);
-                    }
-                }));
+                done.add(
+                    pool.submit(() -> {
+                        for (int r = 0; r < 20 * qs.length; r++) {
+                            int i = (first + r) % qs.length;
+                            assertArrayEquals(want[i], mapped.search(qs[i], 10, null), "query " + i);
+                        }
+                    })
+                );
             }
             for (Future<?> d : done) d.get(120, TimeUnit.SECONDS);
         } finally {
@@ -140,7 +145,9 @@ class MappedVectorsTest {
         float[][] data = vectors(2400, DIM, 51);
         float[][] more = vectors(400, DIM, 53);
         float[][] qs = vectors(50, DIM, 52);
-        Path forHeap = tmp.resolve("heap"), forMapped = tmp.resolve("mapped"), copy = tmp.resolve("copy");
+        Path forHeap = tmp.resolve("heap"),
+            forMapped = tmp.resolve("mapped"),
+            copy = tmp.resolve("copy");
         checkpointSegments(forHeap, data);
         checkpointSegments(forMapped, data);
         TieredIndex.Config mappedCfg = TierReopenTest.cfg().withVectorStorage(MAPPED);
@@ -182,7 +189,7 @@ class MappedVectorsTest {
     }
 
     @ParameterizedTest(name = "section id {0}")
-    @ValueSource(ints = {4, 5, 7}) // VEC, and two sections that are read after it
+    @ValueSource(ints = { 4, 5, 7 }) // VEC, and two sections that are read after it
     void aRefusedFileIsNotLeftMapped(int id) throws IOException {
         SealedGraph g = graph(vectors(300, 8, 5), Metric.L2, params(false));
         Path f = tmp.resolve("damaged.tvs");

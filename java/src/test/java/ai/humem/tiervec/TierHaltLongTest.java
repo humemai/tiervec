@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 @Tag("slow")
 class TierHaltLongTest {
+
     static final int SEEDS = 8;
 
     @TempDir

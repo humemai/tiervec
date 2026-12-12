@@ -23,6 +23,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * write to (it can publish nothing there).
  */
 final class DirectoryLock implements AutoCloseable {
+
     /** the name of the lock file; the cleanup of a checkpoint leaves it alone */
     static final String FILE = "LOCK";
 
@@ -30,6 +31,7 @@ final class DirectoryLock implements AutoCloseable {
     private static final Map<Path, Held> HELD = new HashMap<>();
 
     private static final class Held {
+
         final FileChannel channel;
         int handles;
         /** held by a checkpoint and by an open while they read and write the directory, so the tiers of this process do that one at a time */
@@ -92,7 +94,8 @@ final class DirectoryLock implements AutoCloseable {
                     ch.close();
                     throw e;
                 }
-                if (lock == null) { // another process holds it
+                if (lock == null) {
+                    // another process holds it
                     ch.close();
                     throw new DirectoryLockedException(dir);
                 }

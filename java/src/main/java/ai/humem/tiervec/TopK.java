@@ -5,6 +5,7 @@ package ai.humem.tiervec;
  * by the smaller id (so results are deterministic). Fixed arrays, no allocation per offered vector.
  */
 final class TopK {
+
     final int cap;
     final float[] s;
     final long[] id;

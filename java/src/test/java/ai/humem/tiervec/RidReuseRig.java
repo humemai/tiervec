@@ -34,12 +34,28 @@ import org.junit.jupiter.api.Assumptions;
  * loader, so it links against the mutant. The production class is never edited and gets no test hook.
  */
 final class RidReuseRig {
+
     private RidReuseRig() {}
 
     static final String TIER_SOURCE = "src/main/java/ai/humem/tiervec/TieredIndex.java";
-    static final String[] EXACT = {"lostDeletes", "staleHits", "wrongScore", "oldRank1", "dups", "unsorted", "phantoms", "sizeMismatch", "badDeleteReturn"};
-    static final String[] HARD = {"lostDeletes", "staleHits", "wrongScore", "oldRank1", "dups", "unsorted", "phantoms", "sizeMismatch", "badDeleteReturn", "floorLeft",
-        "tierFailures", "coverageFail", "timeouts", "readerErrors", "rateFail"};
+    static final String[] EXACT = { "lostDeletes", "staleHits", "wrongScore", "oldRank1", "dups", "unsorted", "phantoms", "sizeMismatch", "badDeleteReturn" };
+    static final String[] HARD = {
+        "lostDeletes",
+        "staleHits",
+        "wrongScore",
+        "oldRank1",
+        "dups",
+        "unsorted",
+        "phantoms",
+        "sizeMismatch",
+        "badDeleteReturn",
+        "floorLeft",
+        "tierFailures",
+        "coverageFail",
+        "timeouts",
+        "readerErrors",
+        "rateFail"
+    };
 
     // ------------------------------------------------------------------------------------------------------------------
     // reading and checking a result
@@ -96,14 +112,30 @@ final class RidReuseRig {
     record Mutation(String name, String anchor, String replacement, String what) {}
 
     static final Mutation X0 = new Mutation("X0", null, null, "no change: the control, must pass like the real class");
-    static final Mutation M1 = new Mutation("M1", "boolean inSegment = hideInSegments(vw, id, ver);", "boolean inSegment = visibleInSegments(vw, id);",
-            "add leaves the older copies in the segments visible");
-    static final Mutation M2 = new Mutation("M2", "hideInSegments(vw, id, ver); // a delete hides every copy in the segments", ";",
-            "delete takes a version but marks no copy in a segment");
-    static final Mutation M3 = new Mutation("M3", "carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran", ";",
-            "a merge does not carry the marks that were set while it ran onto its segment");
-    static final Mutation M4 = new Mutation("M4", "for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran", ";",
-            "a seal does not mark the rows of its segment that were hidden while it ran");
+    static final Mutation M1 = new Mutation(
+        "M1",
+        "boolean inSegment = hideInSegments(vw, id, ver);",
+        "boolean inSegment = visibleInSegments(vw, id);",
+        "add leaves the older copies in the segments visible"
+    );
+    static final Mutation M2 = new Mutation(
+        "M2",
+        "hideInSegments(vw, id, ver); // a delete hides every copy in the segments",
+        ";",
+        "delete takes a version but marks no copy in a segment"
+    );
+    static final Mutation M3 = new Mutation(
+        "M3",
+        "carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran",
+        ";",
+        "a merge does not carry the marks that were set while it ran onto its segment"
+    );
+    static final Mutation M4 = new Mutation(
+        "M4",
+        "for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran",
+        ";",
+        "a seal does not mark the rows of its segment that were hidden while it ran"
+    );
 
     /** with no compiler (a JRE) the mutant tests cannot run: skip with a message, except on CI, where a JDK is a given and a skip would hide a broken setup */
     static void requireCompiler() {
@@ -153,8 +185,22 @@ final class RidReuseRig {
         JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
         assertNotNull(jc, "no system Java compiler");
         ByteArrayOutputStream log = new ByteArrayOutputStream();
-        int rc = jc.run(null, log, log, "-d", classes.toString(), "--add-modules", "jdk.incubator.vector", "-cp", Path.of(locationOf(TieredIndex.class).toURI()).toString(),
-                "-proc:none", "-nowarn", "-encoding", "UTF-8", out.toString());
+        int rc = jc.run(
+            null,
+            log,
+            log,
+            "-d",
+            classes.toString(),
+            "--add-modules",
+            "jdk.incubator.vector",
+            "-cp",
+            Path.of(locationOf(TieredIndex.class).toURI()).toString(),
+            "-proc:none",
+            "-nowarn",
+            "-encoding",
+            "UTF-8",
+            out.toString()
+        );
         assertEquals(0, rc, mu.name() + ": the mutated copy did not compile:\n" + log.toString(StandardCharsets.UTF_8));
         assertTrue(Files.isRegularFile(classes.resolve("ai/humem/tiervec/TieredIndex.class")), mu.name() + ": TieredIndex.class was not written");
         return classes;
@@ -162,6 +208,7 @@ final class RidReuseRig {
 
     /** looks into its own URLs first for every class of ai.humem.tiervec, and asks the parent for everything else (the JDK, the Vector API module, JUnit) */
     static final class ChildFirst extends URLClassLoader {
+
         ChildFirst(URL[] urls, ClassLoader parent) {
             super(urls, parent);
         }
@@ -211,13 +258,17 @@ final class RidReuseRig {
         String tier = String.valueOf(r.get("tierClass"));
         if (expectedTierDir != null) {
             Path loaded = Path.of(URI.create(tier)).toRealPath();
-            assertTrue(loaded.startsWith(expectedTierDir.toRealPath()), "TieredIndex was loaded from " + tier + ", not from the mutant directory " + expectedTierDir);
+            assertTrue(
+                loaded.startsWith(expectedTierDir.toRealPath()),
+                "TieredIndex was loaded from " + tier + ", not from the mutant directory " + expectedTierDir
+            );
         }
         return r;
     }
 
     /** compile a mutant once and keep its directory and loader for the tests of one class */
     static final class Mutants implements AutoCloseable {
+
         final Path root;
         final Map<String, Path> dirs = new java.util.HashMap<>();
         final Map<String, ClassLoader> loaders = new java.util.HashMap<>();

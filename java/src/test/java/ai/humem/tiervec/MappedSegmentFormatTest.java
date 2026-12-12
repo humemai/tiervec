@@ -10,6 +10,7 @@ import org.junit.jupiter.api.condition.OS;
  */
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "these tests change files that can still be mapped, which was not checked on Windows")
 class MappedSegmentFormatTest extends SegmentFormatTest {
+
     @BeforeAll
     static void useTheMappedReader() {
         TestReaders.storage = TieredIndex.VectorStorage.MAPPED;

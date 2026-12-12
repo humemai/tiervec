@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -40,7 +39,9 @@ import org.junit.jupiter.params.provider.EnumSource;
  */
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "these tests count and change files that can still be mapped, which Windows may keep")
 class MappedBuildTest {
-    static final int DIM = 24, CAP = 300;
+
+    static final int DIM = 24,
+        CAP = 300;
     private static final long SEED = 327;
 
     @TempDir
@@ -59,7 +60,8 @@ class MappedBuildTest {
     /** seals and merges happen only when the test asks for them; one build thread, so two tiers build the same graphs */
     static TieredIndex.Config config(TieredIndex.VectorStorage storage, int small, int cap) {
         return new TieredIndex.Config(1 << 20, 0L, small, 1000, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0), 1)
-                .withMaxSegmentRows(cap).withVectorStorage(storage);
+            .withMaxSegmentRows(cap)
+            .withVectorStorage(storage);
     }
 
     private static TieredIndex.Config mapped() {
@@ -98,12 +100,19 @@ class MappedBuildTest {
 
     static Set<String> segmentFiles(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString()).filter(n -> n.startsWith("seg-")).collect(Collectors.toCollection(TreeSet::new));
+            return s
+                .map(p -> p.getFileName().toString())
+                .filter(n -> n.startsWith("seg-"))
+                .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
     private static Set<String> named(Path d) throws IOException {
-        return Manifest.readLatest(d).entries().stream().map(e -> Manifest.segName(e.segId())).collect(Collectors.toCollection(TreeSet::new));
+        return Manifest.readLatest(d)
+            .entries()
+            .stream()
+            .map(e -> Manifest.segName(e.segId()))
+            .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private static void assertAllMapped(TieredIndex t, int segments) {
@@ -327,7 +336,13 @@ class MappedBuildTest {
         assertEquals(named(dir), segmentFiles(dir));
     }
 
-    private enum Op { SEAL, MERGE, INSERT_MERGE, REBUILD, REBUILD_BESIDE_WRITES }
+    private enum Op {
+        SEAL,
+        MERGE,
+        INSERT_MERGE,
+        REBUILD,
+        REBUILD_BESIDE_WRITES
+    }
 
     private static void run(Op op, TieredIndex t) {
         switch (op) {
@@ -343,8 +358,14 @@ class MappedBuildTest {
     @EnumSource(Op.class)
     void aFailedWriteFailsTheBuildAndLeavesNothing(Op op) throws IOException {
         // no background task: the worker of a standalone tier would try a failed seal again while the test looks
-        TieredIndex t = track(new TieredIndex(DIM, Metric.COSINE,
-                mapped().withMergeMode(op == Op.INSERT_MERGE ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD), host(new ArrayList<>(), r -> {})));
+        TieredIndex t = track(
+            new TieredIndex(
+                DIM,
+                Metric.COSINE,
+                mapped().withMergeMode(op == Op.INSERT_MERGE ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD),
+                host(new ArrayList<>(), r -> {})
+            )
+        );
         t.checkpoint(dir);
         add(t, 0, 200);
         t.sealNow();
@@ -358,7 +379,7 @@ class MappedBuildTest {
         Set<String> files = segmentFiles(dir);
         int[] segments = t.segmentSizes();
         int parts = op == Op.INSERT_MERGE ? 1 : op == Op.MERGE ? 1 : 3;
-        for (TieredIndex.SpillStep step : new TieredIndex.SpillStep[] {TieredIndex.SpillStep.WRITTEN, TieredIndex.SpillStep.MAPPED}) {
+        for (TieredIndex.SpillStep step : new TieredIndex.SpillStep[] { TieredIndex.SpillStep.WRITTEN, TieredIndex.SpillStep.MAPPED }) {
             for (int failAt = 1; failAt <= parts; failAt++) {
                 final int at = failAt;
                 AtomicInteger seen = new AtomicInteger();
@@ -390,9 +411,11 @@ class MappedBuildTest {
         t.checkpoint(dir);
         add(t, 200, 400);
         t.sealNow();
-        assertThrows(IOException.class, () -> t.checkpoint(dir, s -> {
-            if (s == cut) throw new IOException("cut");
-        }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, s -> {
+                if (s == cut) throw new IOException("cut");
+            })
+        );
         // whatever the cut left opens: a copy, so that the tier goes on in its directory
         Path copy = Files.createDirectory(other.resolve("copy"));
         try (Stream<Path> s = Files.list(dir)) {
@@ -414,41 +437,50 @@ class MappedBuildTest {
 
     /** records that are made while they are read, each remembered weakly */
     private static Iterable<TieredIndex.IdVector> tracked(int n, List<WeakReference<float[]>> refs, IntFunction<Void> before) {
-        return () -> new Iterator<>() {
-            private int i;
+        return () ->
+            new Iterator<>() {
+                private int i;
 
-            @Override
-            public boolean hasNext() {
-                return i < n;
-            }
+                @Override
+                public boolean hasNext() {
+                    return i < n;
+                }
 
-            @Override
-            public TieredIndex.IdVector next() {
-                before.apply(i);
-                float[] v = vec(SEED, i);
-                refs.add(new WeakReference<>(v));
-                return new TieredIndex.IdVector(i++, v);
-            }
-        };
+                @Override
+                public TieredIndex.IdVector next() {
+                    before.apply(i);
+                    float[] v = vec(SEED, i);
+                    refs.add(new WeakReference<>(v));
+                    return new TieredIndex.IdVector(i++, v);
+                }
+            };
     }
 
     private static int reachableAfter(TieredIndex t, int n, int lookAt) {
         List<WeakReference<float[]>> refs = new ArrayList<>();
         AtomicInteger reachable = new AtomicInteger(-1);
-        t.rebuildFrom(tracked(n, refs, i -> {
-            if (i == lookAt) {
-                System.gc();
-                reachable.set((int) refs.stream().filter(r -> r.get() != null).count());
-            }
-            return null;
-        }));
+        t.rebuildFrom(
+            tracked(n, refs, i -> {
+                if (i == lookAt) {
+                    System.gc();
+                    reachable.set(
+                        (int) refs
+                            .stream()
+                            .filter(r -> r.get() != null)
+                            .count()
+                    );
+                }
+                return null;
+            })
+        );
         assertEquals(n, t.size());
         return reachable.get();
     }
 
     @Test
     void aRebuildDoesNotKeepItsInput() throws IOException {
-        int n = 8 * CAP, lookAt = 7 * CAP + CAP / 2;
+        int n = 8 * CAP,
+            lookAt = 7 * CAP + CAP / 2;
         TieredIndex m = attached();
         int kept = reachableAfter(m, n, lookAt);
         assertTrue(kept >= 0 && kept <= CAP, "at most one part of the input is held after " + lookAt + " rows, and " + kept + " vectors are");
@@ -459,7 +491,8 @@ class MappedBuildTest {
 
     @Test
     void aLaterDuplicateHidesTheEarlierRow() throws IOException {
-        for (int small : new int[] {10, 500}) { // also a smallLimit above the segment limit
+        for (int small : new int[] { 10, 500 }) {
+            // also a smallLimit above the segment limit
             TieredIndex t = tier(config(TieredIndex.VectorStorage.MAPPED, small, CAP));
             Path d = Files.createDirectory(other.resolve("dup" + small));
             t.checkpoint(d);
@@ -481,7 +514,7 @@ class MappedBuildTest {
     private static void assertHolds(TieredIndex t) {
         for (long id = 0; id < 700; id++) {
             long wanted = id;
-            boolean replaced = id >= 100 && id < 200 || id >= 690 && id < 695;
+            boolean replaced = (id >= 100 && id < 200) || (id >= 690 && id < 695);
             Hit[] h = t.search(vec(replaced ? SEED + 9 : SEED, id), 2, x -> x == wanted);
             assertEquals(1, h.length, "id " + id);
             assertEquals(1.0f, h[0].score(), 1e-4f, "id " + id + " has its last vector");

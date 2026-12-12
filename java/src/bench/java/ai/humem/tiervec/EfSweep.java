@@ -24,6 +24,7 @@ import java.util.SplittableRandom;
  * shared runner those are not timing figures of the library: read them only as a ratio between two ef of the same job.
  */
 public final class EfSweep {
+
     private EfSweep() {}
 
     public static void main(String[] args) throws Exception {
@@ -54,7 +55,9 @@ public final class EfSweep {
         o.put("mode", sets.isEmpty() ? "gate" : "study");
         ScaleGate.Setup s = new ScaleGate.Setup(o, sets);
         long seed = Long.parseLong(o.get("seed"));
-        int[] efs = Arrays.stream(o.get("efs").split(",")).mapToInt(e -> Integer.parseInt(e.trim())).toArray();
+        int[] efs = Arrays.stream(o.get("efs").split(","))
+            .mapToInt(e -> Integer.parseInt(e.trim()))
+            .toArray();
         long abortMs = (long) (s.g("ingest.abortHours") * 3_600_000);
         int n = s.n;
         ScaleGate.State state = new ScaleGate.State(n + s.writeAdds);
@@ -73,12 +76,43 @@ public final class EfSweep {
         ScaleGate.Host host = new ScaleGate.Host(s.budget, s.threads);
         TieredIndex t = new TieredIndex(s.dim, s.metric, s.config, host);
         t.checkpoint(java.nio.file.Path.of(o.get("dir")).resolve("index"));
-        int defaultEf = t.config().graph().efSearch(), defaultCompactEf = t.config().compactEfSearch();
-        ScaleGate.say("SWEEP seed=" + seed + " rows=" + n + " dim=" + s.dim + " defaultEf=" + defaultEf + " defaultCompactEf=" + defaultCompactEf + " efs=" + o.get("efs") + " recallMin=" + ScaleGate.num(s.g("recall.min"))
-                + " queries=" + s.qs.length + " k=" + s.k + " tuning=" + (sets.isEmpty() ? "none" : String.join(",", sets.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList())));
+        int defaultEf = t.config().graph().efSearch(),
+            defaultCompactEf = t.config().compactEfSearch();
+        ScaleGate.say(
+            "SWEEP seed=" +
+                seed +
+                " rows=" +
+                n +
+                " dim=" +
+                s.dim +
+                " defaultEf=" +
+                defaultEf +
+                " defaultCompactEf=" +
+                defaultCompactEf +
+                " efs=" +
+                o.get("efs") +
+                " recallMin=" +
+                ScaleGate.num(s.g("recall.min")) +
+                " queries=" +
+                s.qs.length +
+                " k=" +
+                s.k +
+                " tuning=" +
+                (sets.isEmpty()
+                    ? "none"
+                    : String.join(
+                          ",",
+                          sets
+                              .entrySet()
+                              .stream()
+                              .map(e -> e.getKey() + "=" + e.getValue())
+                              .toList()
+                      ))
+        );
 
         float[] buf = new float[s.dim];
-        long t0 = System.nanoTime(), line = t0;
+        long t0 = System.nanoTime(),
+            line = t0;
         for (int i = 0; i < n; i++) {
             t.add(i, s.base.get(i, buf));
             if ((i & 1023) == 0) {
@@ -120,8 +154,18 @@ public final class EfSweep {
         for (int ef : efs) {
             t.reconfigure(Map.of("graph.efSearch", Integer.toString(ef), "compactEfSearch", Integer.toString(ef))); // the same beam in a heap and in a compact segment
             ScaleGate.Cell c = s.cell(phase + "-ef" + ef, t, state, truth, null);
-            ScaleGate.say(ScaleGate.f("EFSWEEP seed=%d phase=%s ef=%d recall=%.6f wrongHits=%d p50Ms=%.3f p99Ms=%.3f", seed, phase, ef, c.recall(), c.wrong(),
-                    Bench.pct(c.lat(), .5) / 1e6, Bench.pct(c.lat(), .99) / 1e6));
+            ScaleGate.say(
+                ScaleGate.f(
+                    "EFSWEEP seed=%d phase=%s ef=%d recall=%.6f wrongHits=%d p50Ms=%.3f p99Ms=%.3f",
+                    seed,
+                    phase,
+                    ef,
+                    c.recall(),
+                    c.wrong(),
+                    Bench.pct(c.lat(), .5) / 1e6,
+                    Bench.pct(c.lat(), .99) / 1e6
+                )
+            );
         }
     }
 
@@ -130,7 +174,9 @@ public final class EfSweep {
         long start = System.nanoTime();
         while (!t.awaitIdle(1000)) {
             if (t.health() != TieredIndex.Health.OK) throw new IllegalStateException("the maintenance is " + t.health() + " " + when, t.lastError());
-            if (System.nanoTime() - start > timeoutMs * 1_000_000L) throw new IllegalStateException("the tier was not idle " + when + " within " + timeoutMs / 1000 + " s");
+            if (System.nanoTime() - start > timeoutMs * 1_000_000L) throw new IllegalStateException(
+                "the tier was not idle " + when + " within " + timeoutMs / 1000 + " s"
+            );
         }
     }
 
@@ -140,7 +186,8 @@ public final class EfSweep {
         for (int i = 0; i < n; i++) order[i] = i;
         SplittableRandom r = new SplittableRandom(seed);
         for (int i = n - 1; i > 0; i--) {
-            int j = r.nextInt(i + 1), x = order[i];
+            int j = r.nextInt(i + 1),
+                x = order[i];
             order[i] = order[j];
             order[j] = x;
         }

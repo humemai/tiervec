@@ -8,6 +8,7 @@ import java.nio.file.Path;
  * {@code open} that has a rebuild source does not rebuild: two owners of one directory would delete each other's files.
  */
 public final class DirectoryLockedException extends IllegalStateException {
+
     private static final long serialVersionUID = 1L;
 
     private final String directory;

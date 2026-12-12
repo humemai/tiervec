@@ -20,10 +20,12 @@ import org.junit.jupiter.api.Test;
  * estimate, and the live peaks measured in results/13, which stay at or below it.
  */
 class BuildEstimateTest {
+
     private static final Pattern FIELD = Pattern.compile("(\\w+)=(\\S+)");
 
     /** a host that runs every task on the calling thread and records the estimate of each permit it is asked for */
     private static final class Host implements HostEnv {
+
         final List<BuildKind> kinds = new ArrayList<>();
         final List<Long> estimates = new ArrayList<>();
 
@@ -87,8 +89,10 @@ class BuildEstimateTest {
             for (int i = 0; i < 500; i++) src.add(new TieredIndex.IdVector(i, data[i]));
             t.rebuildFrom(src);
             assertEquals(List.of(HostEnv.BuildKind.SEAL, HostEnv.BuildKind.SEAL, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.REBUILD), host.kinds);
-            assertEquals(List.of(t.estimatedBuildBytes(300), t.estimatedBuildBytes(300), t.estimatedBuildBytes(600), t.estimatedRebuildBytes(500)),
-                    host.estimates);
+            assertEquals(
+                List.of(t.estimatedBuildBytes(300), t.estimatedBuildBytes(300), t.estimatedBuildBytes(600), t.estimatedRebuildBytes(500)),
+                host.estimates
+            );
         } finally {
             t.close();
         }

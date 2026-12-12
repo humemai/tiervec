@@ -18,6 +18,7 @@ package ai.humem.tiervec;
  * is on a JVM (it has no Vector API form). A result in an image can differ from a result on a JVM by rounding.
  */
 final class Kernels {
+
     private Kernels() {}
 
     /** why the scalar twins are in use, or null (set before VECTOR; no initializer on purpose) */
@@ -180,7 +181,10 @@ final class Kernels {
     // ---- scalar twins (package-private so a test can compare them with the vector kernels) ----
 
     static float dotScalar(float[] a, int ao, float[] b, int bo, int n) {
-        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        float s0 = 0,
+            s1 = 0,
+            s2 = 0,
+            s3 = 0;
         int i = 0;
         for (; i + 4 <= n; i += 4) {
             s0 += a[ao + i] * b[bo + i];
@@ -189,14 +193,20 @@ final class Kernels {
             s3 += a[ao + i + 3] * b[bo + i + 3];
         }
         for (; i < n; i++) s0 += a[ao + i] * b[bo + i];
-        return (s0 + s1) + (s2 + s3);
+        return s0 + s1 + (s2 + s3);
     }
 
     static float l2sqScalar(float[] a, int ao, float[] b, int bo, int n) {
-        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        float s0 = 0,
+            s1 = 0,
+            s2 = 0,
+            s3 = 0;
         int i = 0;
         for (; i + 4 <= n; i += 4) {
-            float d0 = a[ao + i] - b[bo + i], d1 = a[ao + i + 1] - b[bo + i + 1], d2 = a[ao + i + 2] - b[bo + i + 2], d3 = a[ao + i + 3] - b[bo + i + 3];
+            float d0 = a[ao + i] - b[bo + i],
+                d1 = a[ao + i + 1] - b[bo + i + 1],
+                d2 = a[ao + i + 2] - b[bo + i + 2],
+                d3 = a[ao + i + 3] - b[bo + i + 3];
             s0 += d0 * d0;
             s1 += d1 * d1;
             s2 += d2 * d2;
@@ -206,7 +216,7 @@ final class Kernels {
             float d = a[ao + i] - b[bo + i];
             s0 += d * d;
         }
-        return (s0 + s1) + (s2 + s3);
+        return s0 + s1 + (s2 + s3);
     }
 
     static int dotI8Scalar(byte[] a, int ao, byte[] b, int bo, int n) {
@@ -216,7 +226,10 @@ final class Kernels {
     }
 
     static float dotF8Scalar(float[] q, int qo, byte[] c, int co, int n) {
-        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        float s0 = 0,
+            s1 = 0,
+            s2 = 0,
+            s3 = 0;
         int i = 0;
         for (; i + 4 <= n; i += 4) {
             s0 += q[qo + i] * c[co + i];
@@ -225,7 +238,7 @@ final class Kernels {
             s3 += q[qo + i + 3] * c[co + i + 3];
         }
         for (; i < n; i++) s0 += q[qo + i] * c[co + i];
-        return (s0 + s1) + (s2 + s3);
+        return s0 + s1 + (s2 + s3);
     }
 
     static void block16Scalar(float[] q, int qo, byte[] c, int base, int n, float[] out) {

@@ -33,6 +33,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * options, and the release refuses a directory that this code wrote and changes nothing there.
  */
 class OldReleaseTest {
+
     static final int DIM = TierReopenTest.DIM;
     static final float[][] DATA = vectors(700, DIM, 1591);
     static final float[][] QUERIES = vectors(30, DIM, 1592);
@@ -46,7 +47,7 @@ class OldReleaseTest {
     static void load() throws IOException {
         Path jar = Path.of(System.getProperty("tiervec.oldRelease", "target/old-release/tiervec-old-release.jar"));
         assertTrue(Files.isRegularFile(jar), "the jar of the old release is not at " + jar.toAbsolutePath() + ": run the tests through the build");
-        release = new URLClassLoader(new URL[] {jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
+        release = new URLClassLoader(new URL[] { jar.toUri().toURL() }, ClassLoader.getPlatformClassLoader());
     }
 
     @AfterAll
@@ -76,21 +77,21 @@ class OldReleaseTest {
 
     private static Object newTier() throws Throwable {
         Class<?> metric = old("Metric");
-        Object l2 = call(null, metric, "valueOf", new Class<?>[] {String.class}, "L2");
+        Object l2 = call(null, metric, "valueOf", new Class<?>[] { String.class }, "L2");
         return old("TieredIndex").getConstructor(int.class, metric).newInstance(DIM, l2);
     }
 
     private static void add(Object tier, int from, int to) throws Throwable {
-        for (int i = from; i < to; i++) call(tier, "add", new Class<?>[] {long.class, float[].class}, (long) i, DATA[i]);
+        for (int i = from; i < to; i++) call(tier, "add", new Class<?>[] { long.class, float[].class }, (long) i, DATA[i]);
     }
 
     private static void sealAndCheckpoint(Object tier, Path d) throws Throwable {
         call(tier, "sealNow", new Class<?>[0]);
-        call(tier, "checkpoint", new Class<?>[] {Path.class}, d);
+        call(tier, "checkpoint", new Class<?>[] { Path.class }, d);
     }
 
     private static Object open(Path d) throws Throwable {
-        return call(null, old("TieredIndex"), "open", new Class<?>[] {Path.class, old("TieredIndex$Config")}, d, null);
+        return call(null, old("TieredIndex"), "open", new Class<?>[] { Path.class, old("TieredIndex$Config") }, d, null);
     }
 
     private static int size(Object tier) throws Throwable {
@@ -105,11 +106,13 @@ class OldReleaseTest {
     private static List<String> digest(Object tier) throws Throwable {
         List<String> lines = new ArrayList<>();
         for (float[] q : QUERIES) {
-            Object[] hits = (Object[]) call(tier, "search", new Class<?>[] {float[].class, int.class, LongPredicate.class}, q, 10, null);
+            Object[] hits = (Object[]) call(tier, "search", new Class<?>[] { float[].class, int.class, LongPredicate.class }, q, 10, null);
             StringBuilder sb = new StringBuilder();
             for (Object h : hits) {
                 if (sb.length() > 0) sb.append(' ');
-                sb.append(call(h, "id", new Class<?>[0])).append(':').append(Float.floatToIntBits((float) call(h, "score", new Class<?>[0])));
+                sb.append(call(h, "id", new Class<?>[0]))
+                    .append(':')
+                    .append(Float.floatToIntBits((float) call(h, "score", new Class<?>[0])));
             }
             lines.add(sb.toString());
         }
@@ -190,9 +193,18 @@ class OldReleaseTest {
         // the open that holds records builds from them: with none it serves nothing, not the segments without their tail
         Supplier<List<Object>> noRecords = List::of;
         Class<?> metric = old("Metric");
-        Object l2 = call(null, metric, "valueOf", new Class<?>[] {String.class}, "L2");
-        Object cold = call(null, old("TieredIndex"), "open", new Class<?>[] {Path.class, int.class, metric, old("TieredIndex$Config"), Supplier.class},
-                dir, DIM, l2, null, noRecords);
+        Object l2 = call(null, metric, "valueOf", new Class<?>[] { String.class }, "L2");
+        Object cold = call(
+            null,
+            old("TieredIndex"),
+            "open",
+            new Class<?>[] { Path.class, int.class, metric, old("TieredIndex$Config"), Supplier.class },
+            dir,
+            DIM,
+            l2,
+            null,
+            noRecords
+        );
         assertEquals(0, size(cold));
         assertEquals(unsupported, call(cold, "openFallbackCause", new Class<?>[0]).getClass());
 

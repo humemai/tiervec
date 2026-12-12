@@ -26,7 +26,8 @@ import org.junit.jupiter.api.io.TempDir;
  * configuration) and the test that runs first has not warmed the kernels up, so its first calls run in the interpreter.
  */
 class VKernFixedOrderTest {
-    private static final int[] DIMS = {4, 5, 8, 9, 16, 17, 33, 100, 128, 770};
+
+    private static final int[] DIMS = { 4, 5, 8, 9, 16, 17, 33, 100, 128, 770 };
 
     @BeforeAll
     static void setUp() {
@@ -48,19 +49,23 @@ class VKernFixedOrderTest {
     /** VKern.dot (l2 false) or VKern.l2 (l2 true) as scalar code: two accumulators of L lanes with fma, one more single-vector loop, the lane sum, the scalar tail */
     static float model(float[] a, float[] b, int n, boolean l2, int order) {
         int lanes = VKern.L;
-        float[] s0 = new float[lanes], s1 = new float[lanes];
+        float[] s0 = new float[lanes],
+            s1 = new float[lanes];
         int i = 0;
         for (; i + 2 * lanes <= n; i += 2 * lanes) {
             for (int j = 0; j < lanes; j++) {
-                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j], x0 = l2 ? d0 : b[i + j];
-                float d1 = l2 ? a[i + lanes + j] - b[i + lanes + j] : a[i + lanes + j], x1 = l2 ? d1 : b[i + lanes + j];
+                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j],
+                    x0 = l2 ? d0 : b[i + j];
+                float d1 = l2 ? a[i + lanes + j] - b[i + lanes + j] : a[i + lanes + j],
+                    x1 = l2 ? d1 : b[i + lanes + j];
                 s0[j] = Math.fma(d0, x0, s0[j]);
                 s1[j] = Math.fma(d1, x1, s1[j]);
             }
         }
         for (; i + lanes <= n; i += lanes) {
             for (int j = 0; j < lanes; j++) {
-                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j], x0 = l2 ? d0 : b[i + j];
+                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j],
+                    x0 = l2 ? d0 : b[i + j];
                 s0[j] = Math.fma(d0, x0, s0[j]);
             }
         }
@@ -68,7 +73,8 @@ class VKernFixedOrderTest {
         for (int j = 0; j < lanes; j++) sum[j] = s0[j] + s1[j];
         float s = laneSum(sum, order);
         for (; i < n; i++) {
-            float d = l2 ? a[i] - b[i] : a[i], x = l2 ? d : b[i];
+            float d = l2 ? a[i] - b[i] : a[i],
+                x = l2 ? d : b[i];
             s += d * x;
         }
         return s;
@@ -90,6 +96,7 @@ class VKernFixedOrderTest {
     }
 
     private static final class Data {
+
         final float[] a, b, q;
         final byte[] c;
 
@@ -131,11 +138,23 @@ class VKernFixedOrderTest {
     @Test
     void theLaneSumHasTheSameOrderWith128BitVectors(@TempDir Path tmp) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String cp = NoIncubatorTest.locationOf(Kern.class) + File.pathSeparator + NoIncubatorTest.locationOf(VKernFixedOrderTest.class)
-            + File.pathSeparator + System.getProperty("java.class.path");
+        String cp =
+            NoIncubatorTest.locationOf(Kern.class) +
+            File.pathSeparator +
+            NoIncubatorTest.locationOf(VKernFixedOrderTest.class) +
+            File.pathSeparator +
+            System.getProperty("java.class.path");
         Path log = tmp.resolve("narrow.log");
-        ProcessBuilder pb = new ProcessBuilder(java, "-Xmx512m", "-XX:MaxVectorSize=16", "--add-modules", "jdk.incubator.vector", "-cp", cp,
-            VKernFixedOrderTest.class.getName());
+        ProcessBuilder pb = new ProcessBuilder(
+            java,
+            "-Xmx512m",
+            "-XX:MaxVectorSize=16",
+            "--add-modules",
+            "jdk.incubator.vector",
+            "-cp",
+            cp,
+            VKernFixedOrderTest.class.getName()
+        );
         pb.redirectErrorStream(true);
         pb.redirectOutput(log.toFile());
         Process p = pb.start();

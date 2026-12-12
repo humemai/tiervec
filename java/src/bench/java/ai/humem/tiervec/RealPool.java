@@ -19,8 +19,11 @@ import java.util.SplittableRandom;
  * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
  */
 final class RealPool implements Runbook.Pool {
+
     /** as in screen S23 (OutsideConfirm on its branch): the dimension, the clusters, and the filtered queries per cluster */
-    static final int DIM = 768, CLUSTERS = 8, FILTERED = 25;
+    static final int DIM = 768,
+        CLUSTERS = 8,
+        FILTERED = 25;
 
     private final float[][] centres = new float[CLUSTERS][];
     private final List<List<float[]>> free = new ArrayList<>();
@@ -37,7 +40,10 @@ final class RealPool implements Runbook.Pool {
             p.load(in);
         }
         StringBuilder m = new StringBuilder();
-        p.stringPropertyNames().stream().sorted().forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
+        p.stringPropertyNames()
+            .stream()
+            .sorted()
+            .forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
         int count = Integer.parseInt(p.getProperty("count"));
         if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
             throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
@@ -88,20 +94,33 @@ final class RealPool implements Runbook.Pool {
         return v;
     }
 
-    String describe() { return meta; }
+    String describe() {
+        return meta;
+    }
 
-    @Override public float[][] centres() { return centres; }
+    @Override
+    public float[][] centres() {
+        return centres;
+    }
 
-    @Override public float[] take(int c, SplittableRandom r) {
+    @Override
+    public float[] take(int c, SplittableRandom r) {
         List<float[]> mine = free.get(c);
         if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
         int i = r.nextInt(mine.size());
-        float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
+        float[] v = mine.get(i),
+            last = mine.remove(mine.size() - 1);
         if (i < mine.size()) mine.set(i, last);
         return v;
     }
 
-    @Override public void give(int c, float[] v) { free.get(c).add(v); }
+    @Override
+    public void give(int c, float[] v) {
+        free.get(c).add(v);
+    }
 
-    @Override public float[] query(int c, SplittableRandom r) { return queries[c][r.nextInt(queries[c].length)]; }
+    @Override
+    public float[] query(int c, SplittableRandom r) {
+        return queries[c][r.nextInt(queries[c].length)];
+    }
 }

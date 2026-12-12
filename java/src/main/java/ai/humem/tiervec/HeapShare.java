@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.LongAdder;
  * closed, or that the garbage collector has freed, leaves the sum. It starts no thread: a read removes the freed ones.
  */
 final class HeapShare {
+
     private HeapShare() {}
 
     private static final LongAdder TOTAL = new LongAdder();
@@ -22,6 +23,7 @@ final class HeapShare {
 
     /** the part of one tier; it does not keep the tier reachable */
     static final class Part extends PhantomReference<Object> {
+
         private long bytes; // guarded by this
         private boolean dropped; // guarded by this
 

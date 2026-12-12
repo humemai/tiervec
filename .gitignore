@@ -8,3 +8,6 @@ out/
 .notes/
 /site/
 __pycache__/
+
+# tools of the Java format check (.github/prettier-java)
+.github/prettier-java/node_modules/

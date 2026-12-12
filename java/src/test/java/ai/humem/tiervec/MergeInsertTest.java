@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @Timeout(value = 5, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MergeInsertTest {
+
     private static final int DIM = 32;
     private static final int BASE = 3000;
     private static final int PER_GENERATION = BASE / 10;
@@ -106,7 +107,7 @@ class MergeInsertTest {
     }
 
     @ParameterizedTest(name = "deletes per generation {0}, sq8 {1}")
-    @CsvSource({"0, false", "150, false", "150, true"})
+    @CsvSource({ "0, false", "150, false", "150, true" })
     void recallStaysWithinTheBoundOfARebuildOverGenerations(int deletes, boolean sq8) throws IOException {
         TieredIndex insert = track(new TieredIndex(DIM, Metric.COSINE, cfg(TieredIndex.MergeMode.INSERT, sq8)));
         TieredIndex rebuild = track(new TieredIndex(DIM, Metric.COSINE, cfg(TieredIndex.MergeMode.REBUILD, sq8)));
@@ -133,7 +134,8 @@ class MergeInsertTest {
                     gone.put(id, live.remove(id));
                     for (TieredIndex t : both) assertTrue(t.delete(id));
                 }
-                for (int i = deletes; i < deletes + deletes / 5; i++) { // replacements: the new vector is in another input of the merge
+                for (int i = deletes; i < deletes + deletes / 5; i++) {
+                    // replacements: the new vector is in another input of the merge
                     long id = ids.get(i);
                     float[] v = vec(serial++);
                     live.put(id, v);
@@ -162,7 +164,15 @@ class MergeInsertTest {
             assertEquals(live.size(), rebuild.stats().mergedVectors() - rebuiltBefore);
             double ri = recall(insert, live);
             double rr = recall(rebuild, live);
-            System.out.printf("MERGE-INSERT deletes=%d sq8=%b generation=%d rows=%d recallInsert=%.4f recallRebuild=%.4f%n", deletes, sq8, g, live.size(), ri, rr);
+            System.out.printf(
+                "MERGE-INSERT deletes=%d sq8=%b generation=%d rows=%d recallInsert=%.4f recallRebuild=%.4f%n",
+                deletes,
+                sq8,
+                g,
+                live.size(),
+                ri,
+                rr
+            );
             assertTrue(ri >= rr - BOUND, "generation " + g + ": recall after insertion " + ri + ", after a rebuild " + rr);
         }
         assertHolds(insert, live, gone, "after the generations");
@@ -184,7 +194,8 @@ class MergeInsertTest {
         }
         t.sealNow();
         long before = t.stats().mergedVectors();
-        for (long id = 0; id < BASE; id += 2) { // half of it, above the dead fraction of 0.3
+        for (long id = 0; id < BASE; id += 2) {
+            // half of it, above the dead fraction of 0.3
             gone.put(id, live.remove(id));
             assertTrue(t.delete(id));
         }

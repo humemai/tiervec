@@ -26,9 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
-import java.util.zip.CRC32;
 import java.util.function.LongPredicate;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 /**
  * Benchmark harness for {@link TieredIndex} (docs/BENCHMARKS.md, issue #12). It is plain Java, no JUnit, and it lives in the package of the
@@ -69,6 +69,7 @@ import java.util.stream.Stream;
  * vector, an answer out of order or with a repeated id, a deleted id returned) or when a recall floor that was set (it is 0 by default) is not met, and 2 for a wrong option.
  */
 public final class Bench {
+
     private Bench() {}
 
     static final long QUERY_BASE = 1L << 50;
@@ -79,59 +80,70 @@ public final class Bench {
 
     static Map<String, String> defaults() {
         Map<String, String> d = new LinkedHashMap<>();
-        d.put("n", "1000000");              // vectors in the build
+        d.put("n", "1000000"); // vectors in the build
         d.put("dim", "768");
         d.put("k", "10");
-        d.put("ef", "100");                 // beam width of a segment search (the default of the library)
+        d.put("ef", "100"); // beam width of a segment search (the default of the library)
         d.put("ef-sweep", "20,50,200,400"); // extra unfiltered cells at these beam widths (a recall curve); empty is none
-        d.put("efc", "200");                // efConstruction
-        d.put("m", "16");                   // graph degree
-        d.put("queries", "200");            // distinct queries
-        d.put("reps", "5");                 // timed passes over the queries per cell, after one warm-up pass that also measures recall
+        d.put("efc", "200"); // efConstruction
+        d.put("m", "16"); // graph degree
+        d.put("queries", "200"); // distinct queries
+        d.put("reps", "5"); // timed passes over the queries per cell, after one warm-up pass that also measures recall
         d.put("seed", "42");
         d.put("clusters", "100");
         d.put("sigma", "0.4");
         d.put("shares", "0.5,0.1,0.01,0.001"); // allowed shares of the filtered cells
-        d.put("scan-below", "0,1");         // filterScanBelow values of the filtered cells; 0 is off, 1 scans first at every share
+        d.put("scan-below", "0,1"); // filterScanBelow values of the filtered cells; 0 is off, 1 scans first at every share
         d.put("tail-limit", "2000");
         d.put("small-limit", "1000");
         d.put("max-segments", "8");
         d.put("merge-fan", "4");
-        d.put("build-threads", "0");        // threads of one seal or merge build; 0 is the default of TieredIndex.Config
-        d.put("load", "add");               // add: n calls of add, then wait for the merges; rebuild: one rebuildFrom
-        d.put("settle", "none");            // none, or merge: mergeNow() after the build, before the searches
+        d.put("build-threads", "0"); // threads of one seal or merge build; 0 is the default of TieredIndex.Config
+        d.put("load", "add"); // add: n calls of add, then wait for the merges; rebuild: one rebuildFrom
+        d.put("settle", "none"); // none, or merge: mergeNow() after the build, before the searches
         d.put("build-timeout-s", "14400");
-        d.put("threads", "0");              // threads for the data generation and the exact scans; 0 is availableProcessors
-        d.put("conc-seconds", "600");       // 0 skips the concurrent phase
+        d.put("threads", "0"); // threads for the data generation and the exact scans; 0 is availableProcessors
+        d.put("conc-seconds", "600"); // 0 skips the concurrent phase
         d.put("writers", "2");
         d.put("searchers", "2");
-        d.put("write-rate", "500");         // adds per second over all writers; 0 is unthrottled
-        d.put("delete-rate", "100");        // deletes per second (one deleter thread, ids 0, 1, 2, ...); 0 is none
+        d.put("write-rate", "500"); // adds per second over all writers; 0 is unthrottled
+        d.put("delete-rate", "100"); // deletes per second (one deleter thread, ids 0, 1, 2, ...); 0 is none
         d.put("conc-window-s", "30");
-        d.put("final-queries", "100");      // queries of the recall check after the concurrent phase
-        d.put("min-recall", "0");           // floor of recall@k, unfiltered and filtered with the walk; 0 is no floor
-        d.put("min-scan-recall", "0");      // floor of recall@k of the cells that scan first; 0 is no floor
-        d.put("host-label", "");            // label of the machine in the file; empty is the host name
-        d.put("repo", ".");                 // directory for git rev-parse
-        d.put("out", "");                   // result file; empty is standard output only
+        d.put("final-queries", "100"); // queries of the recall check after the concurrent phase
+        d.put("min-recall", "0"); // floor of recall@k, unfiltered and filtered with the walk; 0 is no floor
+        d.put("min-scan-recall", "0"); // floor of recall@k of the cells that scan first; 0 is no floor
+        d.put("host-label", ""); // label of the machine in the file; empty is the host name
+        d.put("repo", "."); // directory for git rev-parse
+        d.put("out", ""); // result file; empty is standard output only
         // the options below came with the real data set and the JVector arm (issue #108); the PARAMS line leaves them out while they have their defaults
-        d.put("data", "");                  // a prepared real data set (a directory, see docs/BENCHMARKS.md); empty is the generated data
-        d.put("engine", "tiervec");         // tiervec, or jvector (the comparison arm, java/src/bench/jvector)
-        d.put("jvector-alpha", "1.2");      // JVector: pruning alpha (the value of its tutorial; the tier uses 1.0)
-        d.put("jvector-overflow", "1.2");   // JVector: neighbor overflow while building (the value of its tutorial)
+        d.put("data", ""); // a prepared real data set (a directory, see docs/BENCHMARKS.md); empty is the generated data
+        d.put("engine", "tiervec"); // tiervec, or jvector (the comparison arm, java/src/bench/jvector)
+        d.put("jvector-alpha", "1.2"); // JVector: pruning alpha (the value of its tutorial; the tier uses 1.0)
+        d.put("jvector-overflow", "1.2"); // JVector: neighbor overflow while building (the value of its tutorial)
         // the options below came with the int8 arm and the matched recall (issues #118 and #121); the same rule for the PARAMS line
-        d.put("quant", "none");             // none (float32), sq8 (the tier: SQ8 codes in the segment graphs) or int8 (JVector: int8 vectors)
-        d.put("targets", "");               // recall targets of the MATCHED block, such as 0.95,0.99; empty is none
+        d.put("quant", "none"); // none (float32), sq8 (the tier: SQ8 codes in the segment graphs) or int8 (JVector: int8 vectors)
+        d.put("targets", ""); // recall targets of the MATCHED block, such as 0.95,0.99; empty is none
         d.put("ef-grid", "10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000"); // beam widths of the MATCHED block
-        d.put("disk", "");                  // an empty or new directory: write the index there and print the file sizes; empty is none
-        d.put("props", "0");                // the tier only: this many new ids, and this many reused ids, in the checks of the writes; 0 is none
+        d.put("disk", ""); // an empty or new directory: write the index there and print the file sizes; empty is none
+        d.put("props", "0"); // the tier only: this many new ids, and this many reused ids, in the checks of the writes; 0 is none
         // the option below came with walk first (issue #298); the same rule for the PARAMS line
-        d.put("walk-first", "0");           // 1: a filtered search of a segment walks first (the library's default since #298); 0: the sample before the walk
+        d.put("walk-first", "0"); // 1: a filtered search of a segment walks first (the library's default since #298); 0: the sample before the walk
         return d;
     }
 
     /** the options of issues #108, #118, #121 and #298 */
-    static final List<String> NEW_KEYS = List.of("data", "engine", "jvector-alpha", "jvector-overflow", "quant", "targets", "ef-grid", "disk", "props", "walk-first");
+    static final List<String> NEW_KEYS = List.of(
+        "data",
+        "engine",
+        "jvector-alpha",
+        "jvector-overflow",
+        "quant",
+        "targets",
+        "ef-grid",
+        "disk",
+        "props",
+        "walk-first"
+    );
 
     /** true when a run uses one of those options: then the PARAMS line lists them and the MEMORY lines of the index are printed */
     static boolean extended(Opts o) {
@@ -142,10 +154,16 @@ public final class Bench {
     /** the beam widths of the MATCHED block: ascending, each once, none below k */
     static int[] efGrid(Opts o) {
         int k = o.i("k");
-        return Arrays.stream(o.ds("ef-grid")).mapToInt(v -> (int) v).filter(v -> v >= k).sorted().distinct().toArray();
+        return Arrays.stream(o.ds("ef-grid"))
+            .mapToInt(v -> (int) v)
+            .filter(v -> v >= k)
+            .sorted()
+            .distinct()
+            .toArray();
     }
 
     static final class Opts {
+
         final Map<String, String> m = new TreeMap<>();
         /** the keys that the command line set (a key that has its default value is not the same as a key that was given) */
         final Set<String> given = new HashSet<>();
@@ -153,17 +171,29 @@ public final class Bench {
         Opts(String[] a) {
             m.putAll(defaults());
             for (int i = 0; i < a.length; i += 2) {
-                if (!a[i].startsWith("--") || !m.containsKey(a[i].substring(2)) || i + 1 >= a.length)
-                    throw new IllegalArgumentException("bad option " + a[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
+                if (!a[i].startsWith("--") || !m.containsKey(a[i].substring(2)) || i + 1 >= a.length) throw new IllegalArgumentException(
+                    "bad option " + a[i] + " (options are --key value pairs: " + defaults().keySet() + ")"
+                );
                 m.put(a[i].substring(2), a[i + 1]);
                 given.add(a[i].substring(2));
             }
         }
 
-        String s(String k) { return m.get(k); }
-        int i(String k) { return Integer.parseInt(m.get(k)); }
-        long l(String k) { return Long.parseLong(m.get(k)); }
-        double d(String k) { return Double.parseDouble(m.get(k)); }
+        String s(String k) {
+            return m.get(k);
+        }
+
+        int i(String k) {
+            return Integer.parseInt(m.get(k));
+        }
+
+        long l(String k) {
+            return Long.parseLong(m.get(k));
+        }
+
+        double d(String k) {
+            return Double.parseDouble(m.get(k));
+        }
 
         double[] ds(String k) {
             String v = m.get(k).trim();
@@ -178,6 +208,7 @@ public final class Bench {
     // ------------------------------------------------------------------------------------------------ output
 
     static final class Out {
+
         private final PrintWriter file;
 
         Out(String path) throws Exception {
@@ -203,7 +234,9 @@ public final class Bench {
         }
     }
 
-    static String f(String fmt, Object... a) { return String.format(Locale.ROOT, fmt, a); }
+    static String f(String fmt, Object... a) {
+        return String.format(Locale.ROOT, fmt, a);
+    }
 
     // ------------------------------------------------------------------------------------------------ the machine
 
@@ -233,13 +266,23 @@ public final class Bench {
 
     static long statusKb(String key) {
         for (String l : readLines("/proc/self/status"))
-            if (l.startsWith(key + ":")) return Long.parseLong(l.substring(key.length() + 1).trim().split("\\s+")[0]);
+            if (l.startsWith(key + ":")) return Long.parseLong(
+                l
+                    .substring(key.length() + 1)
+                    .trim()
+                    .split("\\s+")[0]
+            );
         return -1;
     }
 
     static long meminfoKb(String key) {
         for (String l : readLines("/proc/meminfo"))
-            if (l.startsWith(key + ":")) return Long.parseLong(l.substring(key.length() + 1).trim().split("\\s+")[0]);
+            if (l.startsWith(key + ":")) return Long.parseLong(
+                l
+                    .substring(key.length() + 1)
+                    .trim()
+                    .split("\\s+")[0]
+            );
         return -1;
     }
 
@@ -250,12 +293,14 @@ public final class Bench {
 
     /** the processor block of /proc/cpuinfo for one logical cpu: model name and flags (a hybrid CPU has different cores, so the first allowed one is named) */
     static String[] cpuinfoOf(int cpu) {
-        String model = "unknown", flags = "unknown";
+        String model = "unknown",
+            flags = "unknown";
         boolean in = false;
         for (String l : readLines("/proc/cpuinfo")) {
             int c = l.indexOf(':');
             if (c < 0) continue;
-            String key = l.substring(0, c).trim(), val = l.substring(c + 1).trim();
+            String key = l.substring(0, c).trim(),
+                val = l.substring(c + 1).trim();
             if (key.equals("processor")) in = Integer.parseInt(val) == cpu;
             else if (in && key.equals("model name")) model = val;
             else if (in && (key.equals("flags") || key.equals("Features"))) flags = val;
@@ -273,10 +318,23 @@ public final class Bench {
         out.line("RUN started=" + Instant.now() + " host=" + hostLabel(o));
         String sha = sh("git", "-C", o.s("repo"), "rev-parse", "HEAD");
         String dirty = sh("git", "-C", o.s("repo"), "status", "--porcelain", "--untracked-files=no");
-        out.line("COMMIT sha=" + (sha == null ? "unknown" : sha) + " modifiedFiles=" + (dirty == null ? "unknown" : String.valueOf(dirty.isEmpty() ? 0 : dirty.split("\n").length)));
+        out.line(
+            "COMMIT sha=" +
+                (sha == null ? "unknown" : sha) +
+                " modifiedFiles=" +
+                (dirty == null ? "unknown" : String.valueOf(dirty.isEmpty() ? 0 : dirty.split("\n").length))
+        );
         if (real == null) {
-            out.line("SEED seed=" + o.l("seed") + " data=clustered-gaussian clusters=" + o.i("clusters") + " sigma=" + o.d("sigma")
-                    + " filter=hash-uniform queryIdBase=" + QUERY_BASE);
+            out.line(
+                "SEED seed=" +
+                    o.l("seed") +
+                    " data=clustered-gaussian clusters=" +
+                    o.i("clusters") +
+                    " sigma=" +
+                    o.d("sigma") +
+                    " filter=hash-uniform queryIdBase=" +
+                    QUERY_BASE
+            );
         } else {
             // the vectors, the queries and the exact answers come from the files; the seed is left for the filter of the filtered cells
             out.line("SEED seed=" + o.l("seed") + " data=file filter=hash-uniform queryIdBase=" + QUERY_BASE);
@@ -292,26 +350,70 @@ public final class Bench {
         String[] ci = cpuinfoOf(first);
         int logical = 0;
         for (String l : readLines("/proc/cpuinfo")) if (l.startsWith("processor")) logical++;
-        out.line("CPU model=\"" + ci[0] + "\" logicalCpus=" + logical + " cpusAllowedList=" + allowed + " availableProcessors=" + Runtime.getRuntime().availableProcessors()
-                + " flagsOfCpu=" + first);
+        out.line(
+            "CPU model=\"" +
+                ci[0] +
+                "\" logicalCpus=" +
+                logical +
+                " cpusAllowedList=" +
+                allowed +
+                " availableProcessors=" +
+                Runtime.getRuntime().availableProcessors() +
+                " flagsOfCpu=" +
+                first
+        );
         out.line("CPUFLAGS " + ci[1]);
-        out.line("CPUFREQ governor=" + firstLine("/sys/devices/system/cpu/cpu" + first + "/cpufreq/scaling_governor") + " noTurbo="
-                + firstLine("/sys/devices/system/cpu/intel_pstate/no_turbo") + " cpuMaxKHz=" + firstLine("/sys/devices/system/cpu/cpu" + first + "/cpufreq/cpuinfo_max_freq"));
+        out.line(
+            "CPUFREQ governor=" +
+                firstLine("/sys/devices/system/cpu/cpu" + first + "/cpufreq/scaling_governor") +
+                " noTurbo=" +
+                firstLine("/sys/devices/system/cpu/intel_pstate/no_turbo") +
+                " cpuMaxKHz=" +
+                firstLine("/sys/devices/system/cpu/cpu" + first + "/cpufreq/cpuinfo_max_freq")
+        );
         out.line("RAM totalKiB=" + meminfoKb("MemTotal") + " availableKiB=" + meminfoKb("MemAvailable"));
         out.line("OS name=" + System.getProperty("os.name") + " version=" + System.getProperty("os.version") + " arch=" + System.getProperty("os.arch"));
-        out.line("JDK version=" + System.getProperty("java.version") + " vendor=" + System.getProperty("java.vendor") + " runtime=" + System.getProperty("java.runtime.version")
-                + " vm=\"" + System.getProperty("java.vm.name") + "\" vmVersion=" + System.getProperty("java.vm.version"));
+        out.line(
+            "JDK version=" +
+                System.getProperty("java.version") +
+                " vendor=" +
+                System.getProperty("java.vendor") +
+                " runtime=" +
+                System.getProperty("java.runtime.version") +
+                " vm=\"" +
+                System.getProperty("java.vm.name") +
+                "\" vmVersion=" +
+                System.getProperty("java.vm.version")
+        );
         StringBuilder gcs = new StringBuilder();
         for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) gcs.append(gcs.length() == 0 ? "" : ",").append(b.getName());
-        out.line("JVM maxHeapMiB=" + Runtime.getRuntime().maxMemory() / (1 << 20) + " collectors=" + gcs + " args=" + ManagementFactory.getRuntimeMXBean().getInputArguments());
-        out.line("VECTORAPI module=" + ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent() + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar")
-                + " lanes=" + Kern.lanes() + " scalarProperty=" + System.getProperty("ai.humem.tiervec.scalar"));
+        out.line(
+            "JVM maxHeapMiB=" +
+                Runtime.getRuntime().maxMemory() / (1 << 20) +
+                " collectors=" +
+                gcs +
+                " args=" +
+                ManagementFactory.getRuntimeMXBean().getInputArguments()
+        );
+        out.line(
+            "VECTORAPI module=" +
+                ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent() +
+                " kernels=" +
+                (Kernels.VECTOR ? "vector" : "scalar") +
+                " lanes=" +
+                Kern.lanes() +
+                " scalarProperty=" +
+                System.getProperty("ai.humem.tiervec.scalar")
+        );
         // a run with the defaults of the later options (generated data, the tier) prints the PARAMS line it printed before the options existed
         boolean extended = extended(o);
         StringBuilder ps = new StringBuilder();
         for (Map.Entry<String, String> e : o.m.entrySet()) {
             if (!extended && NEW_KEYS.contains(e.getKey())) continue;
-            ps.append(ps.length() == 0 ? "" : " ").append(e.getKey()).append('=').append(e.getValue());
+            ps.append(ps.length() == 0 ? "" : " ")
+                .append(e.getKey())
+                .append('=')
+                .append(e.getValue());
         }
         out.line("PARAMS " + ps);
         if (real != null) out.line("DATASET " + real.describe());
@@ -321,6 +423,7 @@ public final class Bench {
 
     /** Clustered generator of the tests ({@code GraphT.Gen}): unit centroids, each vector is normalize(centroid + sigma * Gaussian noise), deterministic by (seed, id). */
     static final class Gen {
+
         final int dim;
         final long seed;
         final float[][] cent;
@@ -341,15 +444,16 @@ public final class Bench {
         float[] vec(long id) {
             SplittableRandom r = new SplittableRandom(seed * 0x9E3779B97F4A7C15L + id * 0xD1B54A32D192ED03L + 17);
             float[] v = new float[dim];
-            float[] c = cent[(int) Math.floorMod(id * 0x9E3779B97F4A7C15L >>> 20, (long) cent.length)];
-            float scale = sigma / (float) StrictMath.sqrt(dim) * 4f;
+            float[] c = cent[(int) Math.floorMod((id * 0x9E3779B97F4A7C15L) >>> 20, (long) cent.length)];
+            float scale = (sigma / (float) StrictMath.sqrt(dim)) * 4f;
             for (int i = 0; i < dim; i++) v[i] = c[i] + scale * (float) gauss(r);
             norm(v);
             return v;
         }
 
         static double gauss(SplittableRandom r) {
-            double u = 1 - r.nextDouble(), v = r.nextDouble();
+            double u = 1 - r.nextDouble(),
+                v = r.nextDouble();
             return StrictMath.sqrt(-2 * StrictMath.log(u)) * StrictMath.cos(2 * Math.PI * v);
         }
 
@@ -373,7 +477,9 @@ public final class Bench {
         return (mix(id ^ (seed * 0x2545F4914F6CDD1DL)) >>> 11) * 0x1.0p-53;
     }
 
-    static LongPredicate allow(double share, long seed) { return id -> unit(id, seed) < share; }
+    static LongPredicate allow(double share, long seed) {
+        return id -> unit(id, seed) < share;
+    }
 
     interface RangeTask {
         void run(int t, int lo, int hi) throws Exception;
@@ -386,7 +492,8 @@ public final class Bench {
         ConcurrentLinkedQueue<Throwable> err = new ConcurrentLinkedQueue<>();
         for (int i = 0; i < t; i++) {
             final int ti = i;
-            final int lo = (int) ((long) n * i / t), hi = (int) ((long) n * (i + 1) / t);
+            final int lo = (int) (((long) n * i) / t),
+                hi = (int) (((long) n * (i + 1)) / t);
             ths[i] = new Thread(() -> {
                 try {
                     task.run(ti, lo, hi);
@@ -404,7 +511,10 @@ public final class Bench {
     // ------------------------------------------------------------------------------------------------ exact scan
 
     static float dot(float[] a, float[] b, int dim) {
-        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        float s0 = 0,
+            s1 = 0,
+            s2 = 0,
+            s3 = 0;
         int i = 0;
         for (; i + 4 <= dim; i += 4) {
             s0 += a[i] * b[i];
@@ -413,11 +523,12 @@ public final class Bench {
             s3 += a[i + 3] * b[i + 3];
         }
         for (; i < dim; i++) s0 += a[i] * b[i];
-        return (s0 + s1) + (s2 + s3);
+        return s0 + s1 + (s2 + s3);
     }
 
     /** the k best (score, id) pairs, best first */
     static final class Top {
+
         final float[] s;
         final long[] id;
         final int k;
@@ -460,8 +571,20 @@ public final class Bench {
     }
 
     /** the same over rows that need not be on the heap (a mapped file, {@link ScaleGate}), by the score of the metric ({@link PacedWrites#score}) */
-    static long[][][] exact(RowSource rows, Metric metric, int dim, long[] idOf, int count, float[][] qs, int k, double[] shares, long fseed, int threads) throws Exception {
-        final int nq = qs.length, groups = 1 + shares.length;
+    static long[][][] exact(
+        RowSource rows,
+        Metric metric,
+        int dim,
+        long[] idOf,
+        int count,
+        float[][] qs,
+        int k,
+        double[] shares,
+        long fseed,
+        int threads
+    ) throws Exception {
+        final int nq = qs.length,
+            groups = 1 + shares.length;
         if (shares.length > 30) throw new IllegalArgumentException("at most 30 shares");
         final int tn = Math.max(1, threads);
         final Top[][][] part = new Top[tn][groups][nq];
@@ -469,7 +592,8 @@ public final class Bench {
         final int block = 64;
         parallel(tn, count, (t, lo, hi) -> {
             int[] mask = new int[block];
-            float[][] scratch = new float[block][dim], vecs = new float[block][];
+            float[][] scratch = new float[block][dim],
+                vecs = new float[block][];
             for (int b = lo; b < hi; b += block) {
                 int e = Math.min(hi, b + block);
                 for (int i = b; i < e; i++) {
@@ -513,7 +637,12 @@ public final class Bench {
     static double recall(Hit[] got, long[] truth) {
         if (truth.length == 0) return 1;
         int c = 0;
-        for (long t : truth) for (Hit h : got) if (h.id() == t) { c++; break; }
+        for (long t : truth)
+            for (Hit h : got)
+                if (h.id() == t) {
+                    c++;
+                    break;
+                }
         return (double) c / truth.length;
     }
 
@@ -534,6 +663,7 @@ public final class Bench {
     // ------------------------------------------------------------------------------------------------ small helpers
 
     static final class LongList {
+
         long[] a = new long[1024];
         int n;
 
@@ -545,7 +675,8 @@ public final class Bench {
 
     record Gc(long count, long millis) {
         static Gc take() {
-            long c = 0, ms = 0;
+            long c = 0,
+                ms = 0;
             for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
                 if (b.getCollectionCount() > 0) c += b.getCollectionCount();
                 if (b.getCollectionTime() > 0) ms += b.getCollectionTime();
@@ -553,22 +684,47 @@ public final class Bench {
             return new Gc(c, ms);
         }
 
-        String since(Gc a) { return "gcCount=" + (count - a.count) + " gcMillis=" + (millis - a.millis); }
+        String since(Gc a) {
+            return "gcCount=" + (count - a.count) + " gcMillis=" + (millis - a.millis);
+        }
     }
 
     static String stats(TieredIndex.Stats s) {
-        return f("seals=%d merges=%d tail=%d segments=%d segmentSizes=%s bytesHeldMB=%.1f sealMs=%d mergeMs=%d maxSealMs=%d maxMergeMs=%d backpressureWaits=%d"
-                        + " failures=%d live=%d floorEntries=%d totalWriteAmp=%.2f", s.seals(), s.merges(), s.tailSize(), s.segments(), Arrays.toString(s.segmentSizes()),
-                s.bytesHeld() / 1e6, s.sealMillis(), s.mergeMillis(), s.maxSealMillis(), s.maxMergeMillis(), s.backpressureWaits(), s.failures(), s.live(), s.floorEntries(),
-                s.totalWriteAmp());
+        return f(
+            "seals=%d merges=%d tail=%d segments=%d segmentSizes=%s bytesHeldMB=%.1f sealMs=%d mergeMs=%d maxSealMs=%d maxMergeMs=%d backpressureWaits=%d" +
+                " failures=%d live=%d floorEntries=%d totalWriteAmp=%.2f",
+            s.seals(),
+            s.merges(),
+            s.tailSize(),
+            s.segments(),
+            Arrays.toString(s.segmentSizes()),
+            s.bytesHeld() / 1e6,
+            s.sealMillis(),
+            s.mergeMillis(),
+            s.maxSealMillis(),
+            s.maxMergeMillis(),
+            s.backpressureWaits(),
+            s.failures(),
+            s.live(),
+            s.floorEntries(),
+            s.totalWriteAmp()
+        );
     }
 
     static void memory(Out out, String tag) {
         System.gc();
         System.gc();
         Runtime rt = Runtime.getRuntime();
-        out.line(f("MEMORY %s heapUsedMB=%.0f heapCommittedMB=%.0f rssMB=%.0f rssPeakMB=%.0f", tag, (rt.totalMemory() - rt.freeMemory()) / 1e6, rt.totalMemory() / 1e6,
-                statusKb("VmRSS") / 1024.0, statusKb("VmHWM") / 1024.0));
+        out.line(
+            f(
+                "MEMORY %s heapUsedMB=%.0f heapCommittedMB=%.0f rssMB=%.0f rssPeakMB=%.0f",
+                tag,
+                (rt.totalMemory() - rt.freeMemory()) / 1e6,
+                rt.totalMemory() / 1e6,
+                statusKb("VmRSS") / 1024.0,
+                statusKb("VmHWM") / 1024.0
+            )
+        );
     }
 
     // ------------------------------------------------------------------------------------------------ the engine under test, and the real data
@@ -599,6 +755,7 @@ public final class Bench {
 
     /** what {@link #prepare} found: the real data set (null for generated data) and the constructor of the JVector arm (null for the tier) */
     static final class Plan {
+
         RealData real;
         Constructor<?> jvector;
     }
@@ -618,47 +775,65 @@ public final class Bench {
                 throw new IllegalArgumentException("cannot read --data " + o.s("data") + ": " + e, e);
             }
             RealData real = plan.real;
-            if (real.metric() != Metric.COSINE)
-                throw new IllegalArgumentException("--data " + o.s("data") + " is an l2 set; this harness scores by the cosine (PacedWrites reads l2 sets)");
-            if (o.given.contains("n") && o.i("n") != real.count)
-                throw new IllegalArgumentException("--n " + o.i("n") + " does not match the data file, which holds " + real.count
-                        + " vectors (with --data the size comes from the file; prepare a smaller file with --limit)");
-            if (o.given.contains("dim") && o.i("dim") != real.dim)
-                throw new IllegalArgumentException("--dim " + o.i("dim") + " does not match the data file, which holds vectors of dimension " + real.dim);
-            if (o.i("k") > real.truthK)
-                throw new IllegalArgumentException("--k " + o.i("k") + " is more than the " + real.truthK + " exact answers per query that the data file holds");
-            if (o.given.contains("queries") && o.i("queries") > real.queries)
-                throw new IllegalArgumentException("--queries " + o.i("queries") + " is more than the " + real.queries + " queries that the data file holds");
+            if (real.metric() != Metric.COSINE) throw new IllegalArgumentException(
+                "--data " + o.s("data") + " is an l2 set; this harness scores by the cosine (PacedWrites reads l2 sets)"
+            );
+            if (o.given.contains("n") && o.i("n") != real.count) throw new IllegalArgumentException(
+                "--n " +
+                    o.i("n") +
+                    " does not match the data file, which holds " +
+                    real.count +
+                    " vectors (with --data the size comes from the file; prepare a smaller file with --limit)"
+            );
+            if (o.given.contains("dim") && o.i("dim") != real.dim) throw new IllegalArgumentException(
+                "--dim " + o.i("dim") + " does not match the data file, which holds vectors of dimension " + real.dim
+            );
+            if (o.i("k") > real.truthK) throw new IllegalArgumentException(
+                "--k " + o.i("k") + " is more than the " + real.truthK + " exact answers per query that the data file holds"
+            );
+            if (o.given.contains("queries") && o.i("queries") > real.queries) throw new IllegalArgumentException(
+                "--queries " + o.i("queries") + " is more than the " + real.queries + " queries that the data file holds"
+            );
             o.m.put("n", String.valueOf(real.count));
             o.m.put("dim", String.valueOf(real.dim));
             if (!o.given.contains("queries")) o.m.put("queries", String.valueOf(Math.min(o.i("queries"), real.queries)));
         }
         if (plan.real != null || engine.equals("jvector")) {
             // the writers of the concurrent phase draw their vectors from the generator, and the JVector arm has no concurrent writes
-            if (o.given.contains("conc-seconds") && o.i("conc-seconds") > 0)
-                throw new IllegalArgumentException("--conc-seconds is not available with --data or --engine jvector: the concurrent phase adds generated vectors to the tier");
+            if (o.given.contains("conc-seconds") && o.i("conc-seconds") > 0) throw new IllegalArgumentException(
+                "--conc-seconds is not available with --data or --engine jvector: the concurrent phase adds generated vectors to the tier"
+            );
             o.m.put("conc-seconds", "0");
         }
         String quant = o.s("quant");
-        if (!quant.equals("none") && !quant.equals(engine.equals("jvector") ? "int8" : "sq8"))
-            throw new IllegalArgumentException("--quant is none or sq8 with --engine tiervec, and none or int8 with --engine jvector, not " + quant);
-        for (double t : o.ds("targets")) if (!(t > 0 && t <= 1)) throw new IllegalArgumentException("--targets are recall values above 0 and at most 1, not " + t);
+        if (!quant.equals("none") && !quant.equals(engine.equals("jvector") ? "int8" : "sq8")) throw new IllegalArgumentException(
+            "--quant is none or sq8 with --engine tiervec, and none or int8 with --engine jvector, not " + quant
+        );
+        for (double t : o.ds("targets"))
+            if (!(t > 0 && t <= 1)) throw new IllegalArgumentException("--targets are recall values above 0 and at most 1, not " + t);
         if (o.ds("targets").length > 0 && efGrid(o).length == 0) throw new IllegalArgumentException("--ef-grid holds no beam width of at least --k");
         if (o.i("props") > 0) {
-            if (engine.equals("jvector")) throw new IllegalArgumentException("--props checks the writes of the tier, it is not available with --engine jvector");
+            if (engine.equals("jvector")) throw new IllegalArgumentException(
+                "--props checks the writes of the tier, it is not available with --engine jvector"
+            );
             if (o.i("conc-seconds") > 0) throw new IllegalArgumentException("--props needs --conc-seconds 0: it expects the ids of the build");
         }
         if (engine.equals("jvector")) {
             // the filtered cells of the JVector arm run when --shares is given (one search per share, there is no plan to choose)
             if (!o.given.contains("shares")) o.m.put("shares", "");
-            if (o.given.contains("scan-below")) throw new IllegalArgumentException("--scan-below is a plan of the tier: the JVector arm has one filtered search");
+            if (o.given.contains("scan-below")) throw new IllegalArgumentException(
+                "--scan-below is a plan of the tier: the JVector arm has one filtered search"
+            );
             if (o.given.contains("load")) throw new IllegalArgumentException("--load is an option of the tier: JVector builds the graph in one parallel pass");
             try {
                 Class<?> arm = Class.forName("ai.humem.tiervec.JVectorArm");
                 plan.jvector = arm.getDeclaredConstructor(float[][].class, int.class, int.class, int.class, float.class, float.class, int.class, boolean.class);
                 plan.jvector.setAccessible(true);
             } catch (ClassNotFoundException | LinkageError | NoSuchMethodException e) {
-                throw new IllegalArgumentException("--engine jvector needs the JVector arm and the JVector jars on the class path (docs/BENCHMARKS.md, \"The JVector arm\"): " + e, e);
+                throw new IllegalArgumentException(
+                    "--engine jvector needs the JVector arm and the JVector jars on the class path (docs/BENCHMARKS.md, \"The JVector arm\"): " + e,
+                    e
+                );
             }
         }
         return plan;
@@ -667,6 +842,7 @@ public final class Bench {
     // ------------------------------------------------------------------------------------------------ the run
 
     static final class Run {
+
         final Opts o;
         final Out out;
         final List<String> failures = new ArrayList<>();
@@ -680,10 +856,10 @@ public final class Bench {
         long[][][] truth;
         TieredIndex tier;
         long filterSeed;
-        final RealData real;      // null: the generated data
+        final RealData real; // null: the generated data
         final Constructor<?> jvectorCtor; // null: the engine is the tier
-        Arm arm;                  // the JVector arm once it is built, else null
-        int mode;                 // the search mode of the JVector arm that the cells run in
+        Arm arm; // the JVector arm once it is built, else null
+        int mode; // the search mode of the JVector arm that the cells run in
 
         Run(Opts o, Out out, Plan plan) {
             this.o = o;
@@ -712,7 +888,9 @@ public final class Bench {
             out.line("FAIL " + why);
         }
 
-        void phase(String name) { out.line("PHASE " + name + " at=" + Instant.now()); }
+        void phase(String name) {
+            out.line("PHASE " + name + " at=" + Instant.now());
+        }
 
         // ---- DATA
 
@@ -729,7 +907,10 @@ public final class Bench {
             for (int g = 0; g < truth.length; g++) {
                 int min = Integer.MAX_VALUE;
                 for (long[] t : truth[g]) min = Math.min(min, t.length);
-                tl.append(g == 0 ? "unfiltered" : f("share%s", o.ds("shares")[g - 1])).append(":minTruthSize=").append(min).append(' ');
+                tl.append(g == 0 ? "unfiltered" : f("share%s", o.ds("shares")[g - 1]))
+                    .append(":minTruthSize=")
+                    .append(min)
+                    .append(' ');
             }
             out.line("TRUTH " + tl.toString().trim());
         }
@@ -738,7 +919,12 @@ public final class Bench {
         static double overlap(long[] a, long[] b) {
             if (b.length == 0) return 1;
             int c = 0;
-            for (long x : b) for (long y : a) if (x == y) { c++; break; }
+            for (long x : b)
+                for (long y : a)
+                    if (x == y) {
+                        c++;
+                        break;
+                    }
             return (double) c / b.length;
         }
 
@@ -764,13 +950,26 @@ public final class Bench {
                 for (int q = 0; q < nq; q++) ov += overlap(truth[0][q], fileTruth[q]);
                 ov /= Math.max(1, nq);
                 out.line(f("TRUTH-CHECK fileVsExactScanOverlap=%.4f queries=%d", ov, nq));
-                if (ov < 0.98) fail(f("the exact answers in the data file share only %.4f of their ids with the exact scan of the harness over the same vectors", ov));
+                if (ov < 0.98) fail(
+                    f("the exact answers in the data file share only %.4f of their ids with the exact scan of the harness over the same vectors", ov)
+                );
                 truth[0] = fileTruth;
             } else {
                 truth = new long[][][] { fileTruth };
             }
-            out.line(f("DATA source=file n=%d dim=%d queries=%d checksumFirst1000AndQuery0=%08x loadSeconds=%.1f exactScanSeconds=%.1f exactScanThreads=%d %s", n, dim, nq,
-                    dataChecksum(), loadS, exactS, threads, Gc.take().since(g0)));
+            out.line(
+                f(
+                    "DATA source=file n=%d dim=%d queries=%d checksumFirst1000AndQuery0=%08x loadSeconds=%.1f exactScanSeconds=%.1f exactScanThreads=%d %s",
+                    n,
+                    dim,
+                    nq,
+                    dataChecksum(),
+                    loadS,
+                    exactS,
+                    threads,
+                    Gc.take().since(g0)
+                )
+            );
             truthLine();
         }
 
@@ -793,8 +992,19 @@ public final class Bench {
             t0 = System.nanoTime();
             truth = exact(data, null, n, qs, k, shares, filterSeed, threads);
             double exactS = (System.nanoTime() - t0) / 1e9;
-            out.line(f("DATA n=%d dim=%d queries=%d checksumFirst1000AndQuery0=%08x generateSeconds=%.1f exactScanSeconds=%.1f exactScanThreads=%d %s", n, dim, nq, dataChecksum(), genS, exactS,
-                    threads, Gc.take().since(g0)));
+            out.line(
+                f(
+                    "DATA n=%d dim=%d queries=%d checksumFirst1000AndQuery0=%08x generateSeconds=%.1f exactScanSeconds=%.1f exactScanThreads=%d %s",
+                    n,
+                    dim,
+                    nq,
+                    dataChecksum(),
+                    genS,
+                    exactS,
+                    threads,
+                    Gc.take().since(g0)
+                )
+            );
             truthLine();
         }
 
@@ -809,8 +1019,16 @@ public final class Bench {
             Gc g0 = Gc.take();
             long t0 = System.nanoTime();
             try {
-                arm = (Arm) jvectorCtor.newInstance(data, dim, o.i("m"), o.i("efc"), (float) o.d("jvector-alpha"), (float) o.d("jvector-overflow"), o.i("build-threads"),
-                        o.s("quant").equals("int8"));
+                arm = (Arm) jvectorCtor.newInstance(
+                    data,
+                    dim,
+                    o.i("m"),
+                    o.i("efc"),
+                    (float) o.d("jvector-alpha"),
+                    (float) o.d("jvector-overflow"),
+                    o.i("build-threads"),
+                    o.s("quant").equals("int8")
+                );
             } catch (InvocationTargetException e) {
                 Throwable c = e.getCause();
                 if (c instanceof Exception ex) throw ex;
@@ -832,9 +1050,20 @@ public final class Bench {
             }
             phase("build");
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(o.i("m")).withEfConstruction(o.i("efc"));
-            GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), ef, gp0.alpha(), o.s("quant").equals("sq8"), gp0.seed(), gp0.outsideDraws());
-            TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(o.i("tail-limit"), o.i("small-limit")).withMaxSegments(o.i("max-segments"))
-                    .withMergeFan(o.i("merge-fan")).withGraph(gp);
+            GraphIndex.Params gp = new GraphIndex.Params(
+                gp0.M(),
+                gp0.efConstruction(),
+                ef,
+                gp0.alpha(),
+                o.s("quant").equals("sq8"),
+                gp0.seed(),
+                gp0.outsideDraws()
+            );
+            TieredIndex.Config cfg = TieredIndex.Config.defaults()
+                .withTail(o.i("tail-limit"), o.i("small-limit"))
+                .withMaxSegments(o.i("max-segments"))
+                .withMergeFan(o.i("merge-fan"))
+                .withGraph(gp);
             if (o.i("build-threads") > 0) cfg = cfg.withBuildThreads(o.i("build-threads"));
             out.line("CONFIG " + cfg);
             tier = new TieredIndex(dim, Metric.COSINE, cfg);
@@ -867,11 +1096,21 @@ public final class Bench {
                 addS = (System.nanoTime() - t0) / 1e9;
                 long left = Math.max(1, (deadline - System.nanoTime()) / 1_000_000L);
                 boolean idle = timedOut || tier.awaitIdle(left);
-            if (timedOut) throw new IllegalStateException("the build did not finish within " + o.l("build-timeout-s") + " s, the later phases are skipped");
+                if (timedOut) throw new IllegalStateException("the build did not finish within " + o.l("build-timeout-s") + " s, the later phases are skipped");
                 if (!idle) fail("build: the tier was not idle within the timeout");
                 idleS = (System.nanoTime() - t0) / 1e9;
             }
-            out.line(f("BUILD load=%s addSeconds=%.1f settledSeconds=%.1f insertsPerSecondSettled=%.0f size=%d %s", o.s("load"), addS, idleS, n / idleS, tier.size(), Gc.take().since(g0)));
+            out.line(
+                f(
+                    "BUILD load=%s addSeconds=%.1f settledSeconds=%.1f insertsPerSecondSettled=%.0f size=%d %s",
+                    o.s("load"),
+                    addS,
+                    idleS,
+                    n / idleS,
+                    tier.size(),
+                    Gc.take().since(g0)
+                )
+            );
             out.line("BUILD-STATS " + stats(tier.stats()));
             if (tier.size() != (timedOut ? tier.size() : n)) fail("size after build is " + tier.size() + ", expected " + n);
             if (tier.lastError() != null) fail("tier.lastError after build: " + tier.lastError());
@@ -917,7 +1156,9 @@ public final class Bench {
             if (tier != null) tier.filterScanBelow(scanBelow);
             boolean scans = al != null && scanBelow >= share && scanBelow > 0;
             long[] lat = new long[reps * nq];
-            double rsum = 0, rmin = 1, maxScoreErr = 0;
+            double rsum = 0,
+                rmin = 1,
+                maxScoreErr = 0;
             int bad = 0;
             long ln = 0;
             Gc g0 = Gc.take();
@@ -949,14 +1190,36 @@ public final class Bench {
             double sumS = 0;
             for (long v : so) sumS += v / 1e9;
             double rec = rsum / nq;
-            out.line(f("SEARCH kind=%s share=%s scanBelow=%s scanFirst=%b k=%d ef=%d recall=%.4f recallMin=%.2f p50us=%d p99us=%d p999us=%d meanUs=%.0f maxUs=%d"
-                            + " opsPerSecond=%.1f samples=%d badAnswers=%d maxScoreError=%.2e %s", kind, share < 0 ? "none" : String.valueOf(share), scanBelow, scans, k, efv, rec, rmin,
-                    pct(so, .5) / 1000, pct(so, .99) / 1000, pct(so, .999) / 1000, sumS / Math.max(1, so.length) * 1e6, so.length == 0 ? 0 : so[so.length - 1] / 1000,
-                    so.length / Math.max(1e-9, sumS), so.length, bad, maxScoreErr, Gc.take().since(g0)) + (modeNames().size() > 1 ? " mode=" + modeNames().get(mode) : ""));
+            out.line(
+                f(
+                    "SEARCH kind=%s share=%s scanBelow=%s scanFirst=%b k=%d ef=%d recall=%.4f recallMin=%.2f p50us=%d p99us=%d p999us=%d meanUs=%.0f maxUs=%d" +
+                        " opsPerSecond=%.1f samples=%d badAnswers=%d maxScoreError=%.2e %s",
+                    kind,
+                    share < 0 ? "none" : String.valueOf(share),
+                    scanBelow,
+                    scans,
+                    k,
+                    efv,
+                    rec,
+                    rmin,
+                    pct(so, .5) / 1000,
+                    pct(so, .99) / 1000,
+                    pct(so, .999) / 1000,
+                    (sumS / Math.max(1, so.length)) * 1e6,
+                    so.length == 0 ? 0 : so[so.length - 1] / 1000,
+                    so.length / Math.max(1e-9, sumS),
+                    so.length,
+                    bad,
+                    maxScoreErr,
+                    Gc.take().since(g0)
+                ) + (modeNames().size() > 1 ? " mode=" + modeNames().get(mode) : "")
+            );
             if (bad > 0) fail("search cell " + kind + " share " + share + " scanBelow " + scanBelow + ": " + bad + " bad answers");
             // the floors are for the configured ef; the cells of the ef sweep are a curve, not a bar
             double floor = scans ? minScanRecall : minRecall;
-            if (efv == ef && rec < floor) fail(f("search cell %s share %s scanBelow %s: recall %.4f is below the floor %.4f", kind, share, scanBelow, rec, floor));
+            if (efv == ef && rec < floor) fail(
+                f("search cell %s share %s scanBelow %s: recall %.4f is below the floor %.4f", kind, share, scanBelow, rec, floor)
+            );
         }
 
         // ---- MATCHED
@@ -1028,8 +1291,19 @@ public final class Bench {
                     Gc g0 = Gc.take();
                     double[] r = timed(grid[i]);
                     at.put(i, r);
-                    out.line(f("MATCH-TIMED mode=%s ef=%d recall=%.5f p50us=%.3f p99us=%.3f meanUs=%.3f samples=%d %s", name, grid[i], rec[i], r[0], r[1], r[2], Math.max(1, reps) * nq,
-                            Gc.take().since(g0)));
+                    out.line(
+                        f(
+                            "MATCH-TIMED mode=%s ef=%d recall=%.5f p50us=%.3f p99us=%.3f meanUs=%.3f samples=%d %s",
+                            name,
+                            grid[i],
+                            rec[i],
+                            r[0],
+                            r[1],
+                            r[2],
+                            Math.max(1, reps) * nq,
+                            Gc.take().since(g0)
+                        )
+                    );
                 }
                 for (int t = 0; t < targets.length; t++) {
                     int hi = reach[t];
@@ -1041,10 +1315,27 @@ public final class Bench {
                     }
                     int lo = Math.max(0, hi - 1);
                     double w = hi == lo ? 1 : (targets[t] - rec[lo]) / (rec[hi] - rec[lo]);
-                    double[] a = at.get(lo), b = at.get(hi);
-                    double p50 = a[0] + w * (b[0] - a[0]), p99 = a[1] + w * (b[1] - a[1]), mean = a[2] + w * (b[2] - a[2]);
-                    out.line(f("MATCHED mode=%s target=%s status=%s efLo=%d efHi=%d recallLo=%.5f recallHi=%.5f p50us=%.3f p99us=%.3f meanUs=%.3f qps=%.1f", name, targets[t],
-                            hi == lo ? "floor" : "ok", grid[lo], grid[hi], rec[lo], rec[hi], p50, p99, mean, 1e6 / mean));
+                    double[] a = at.get(lo),
+                        b = at.get(hi);
+                    double p50 = a[0] + w * (b[0] - a[0]),
+                        p99 = a[1] + w * (b[1] - a[1]),
+                        mean = a[2] + w * (b[2] - a[2]);
+                    out.line(
+                        f(
+                            "MATCHED mode=%s target=%s status=%s efLo=%d efHi=%d recallLo=%.5f recallHi=%.5f p50us=%.3f p99us=%.3f meanUs=%.3f qps=%.1f",
+                            name,
+                            targets[t],
+                            hi == lo ? "floor" : "ok",
+                            grid[lo],
+                            grid[hi],
+                            rec[lo],
+                            rec[hi],
+                            p50,
+                            p99,
+                            mean,
+                            1e6 / mean
+                        )
+                    );
                 }
             }
             mode = 0;
@@ -1072,14 +1363,22 @@ public final class Bench {
             double seconds = (System.nanoTime() - t0) / 1e9;
             List<Path> files;
             try (Stream<Path> s = Files.list(dir)) {
-                files = s.filter(Files::isRegularFile).filter(p -> !p.getFileName().toString().equals(DirectoryLock.FILE)).sorted().toList(); // the empty lock file is not part of the index
+                files = s
+                    .filter(Files::isRegularFile)
+                    .filter(p -> !p.getFileName().toString().equals(DirectoryLock.FILE))
+                    .sorted()
+                    .toList(); // the empty lock file is not part of the index
             }
             long bytes = 0;
             StringBuilder detail = new StringBuilder();
             for (Path file : files) {
                 long size = Files.size(file);
                 bytes += size;
-                detail.append(detail.length() == 0 ? "" : ",").append(file.getFileName()).append(':').append(size);
+                detail
+                    .append(detail.length() == 0 ? "" : ",")
+                    .append(file.getFileName())
+                    .append(':')
+                    .append(size);
             }
             if (bytes == 0) fail("disk: nothing was written");
             out.line(f("DISK seconds=%.1f files=%d bytes=%d detail=%s", seconds, files.size(), bytes, detail));
@@ -1101,7 +1400,9 @@ public final class Bench {
             return false;
         }
 
-        static boolean first(Hit[] h, long id) { return h.length > 0 && h[0].id() == id; }
+        static boolean first(Hit[] h, long id) {
+            return h.length > 0 && h[0].id() == id;
+        }
 
         /** 1 when the answer holds the id with a score that is not the one of the vector the id has now (an old copy was returned) */
         int stale(Hit[] h, long id, float[] q, float[] now) {
@@ -1123,11 +1424,17 @@ public final class Bench {
             tier.filterScanBelow(0);
             SplittableRandom r = new SplittableRandom(seed ^ 0x9120F5L);
             int reused = Math.min(writes, n);
-            float[][] added = new float[writes][], replaced = new float[reused][];
-            int newMissed = 0, newNotFirst = 0, deletedReturned = 0, reusedMissed = 0, reusedNotFirst = 0, staleNext = 0;
+            float[][] added = new float[writes][],
+                replaced = new float[reused][];
+            int newMissed = 0,
+                newNotFirst = 0,
+                deletedReturned = 0,
+                reusedMissed = 0,
+                reusedNotFirst = 0,
+                staleNext = 0;
             TieredIndex.Stats before = tier.stats();
             for (int i = 0; i < writes; i++) {
-                added[i] = near(data[(int) (i * 7919L % n)], r);
+                added[i] = near(data[(int) ((i * 7919L) % n)], r);
                 tier.add((long) n + i, added[i]);
                 Hit[] h = tier.search(added[i], k, null, ef);
                 if (!holds(h, (long) n + i)) newMissed++;
@@ -1146,7 +1453,9 @@ public final class Bench {
             }
             tier.sealNow();
             boolean idle = tier.awaitIdle(600_000L);
-            int newFirstSettled = 0, reusedFirstSettled = 0, staleSettled = 0;
+            int newFirstSettled = 0,
+                reusedFirstSettled = 0,
+                staleSettled = 0;
             for (int i = 0; i < writes; i++) if (first(tier.search(added[i], k, null, ef), (long) n + i)) newFirstSettled++;
             for (int id = 0; id < reused; id++) {
                 Hit[] h = tier.search(replaced[id], k, null, ef);
@@ -1155,10 +1464,28 @@ public final class Bench {
             }
             TieredIndex.Stats after = tier.stats();
             long expected = (long) n + writes;
-            out.line(f("PROPS newIds=%d newMissedByNextSearch=%d newNotFirstAtOnce=%d reusedIds=%d deletedIdReturned=%d reusedMissedByNextSearch=%d reusedNotFirstAtOnce=%d"
-                            + " staleScoresAtOnce=%d settledIdle=%b settledNewFirst=%d settledReusedFirst=%d settledStaleScores=%d sealsDuring=%d mergesDuring=%d size=%d expectedSize=%d",
-                    writes, newMissed, newNotFirst, reused, deletedReturned, reusedMissed, reusedNotFirst, staleNext, idle, newFirstSettled, reusedFirstSettled, staleSettled,
-                    after.seals() - before.seals(), after.merges() - before.merges(), tier.size(), expected));
+            out.line(
+                f(
+                    "PROPS newIds=%d newMissedByNextSearch=%d newNotFirstAtOnce=%d reusedIds=%d deletedIdReturned=%d reusedMissedByNextSearch=%d reusedNotFirstAtOnce=%d" +
+                        " staleScoresAtOnce=%d settledIdle=%b settledNewFirst=%d settledReusedFirst=%d settledStaleScores=%d sealsDuring=%d mergesDuring=%d size=%d expectedSize=%d",
+                    writes,
+                    newMissed,
+                    newNotFirst,
+                    reused,
+                    deletedReturned,
+                    reusedMissed,
+                    reusedNotFirst,
+                    staleNext,
+                    idle,
+                    newFirstSettled,
+                    reusedFirstSettled,
+                    staleSettled,
+                    after.seals() - before.seals(),
+                    after.merges() - before.merges(),
+                    tier.size(),
+                    expected
+                )
+            );
             if (newMissed + reusedMissed > 0) fail("props: " + (newMissed + reusedMissed) + " writes were not in the answer of the next search");
             if (deletedReturned > 0) fail("props: " + deletedReturned + " searches returned an id after its delete");
             if (staleNext + staleSettled > 0) fail("props: " + (staleNext + staleSettled) + " answers held a reused id with the score of another vector");
@@ -1173,79 +1500,94 @@ public final class Bench {
             final int seconds = o.i("conc-seconds");
             if (seconds <= 0) return;
             phase("concurrent");
-            final int writers = Math.max(1, o.i("writers")), searchers = Math.max(1, o.i("searchers")), windowS = Math.max(1, o.i("conc-window-s"));
-            final double writeRate = o.d("write-rate"), deleteRate = o.d("delete-rate");
+            final int writers = Math.max(1, o.i("writers")),
+                searchers = Math.max(1, o.i("searchers")),
+                windowS = Math.max(1, o.i("conc-window-s"));
+            final double writeRate = o.d("write-rate"),
+                deleteRate = o.d("delete-rate");
             final AtomicBoolean stop = new AtomicBoolean();
             final ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
             final AtomicLong[] added = new AtomicLong[writers];
             for (int w = 0; w < writers; w++) added[w] = new AtomicLong();
-            final AtomicLong deleted = new AtomicLong(), searches = new AtomicLong(), orderViol = new AtomicLong(), deletedReturned = new AtomicLong();
+            final AtomicLong deleted = new AtomicLong(),
+                searches = new AtomicLong(),
+                orderViol = new AtomicLong(),
+                deletedReturned = new AtomicLong();
             final AtomicLong deletedBelowV = new AtomicLong(); // written by the deleter only: every id below it has been deleted
-            final LongList[] lat = new LongList[searchers], win = new LongList[searchers];
+            final LongList[] lat = new LongList[searchers],
+                win = new LongList[searchers];
             final long start = System.nanoTime();
             final int windows = (seconds + windowS - 1) / windowS;
             List<Thread> ths = new ArrayList<>();
             for (int w = 0; w < writers; w++) {
                 final int wi = w;
-                ths.add(new Thread(() -> {
-                    try {
-                        long t0 = System.nanoTime(), j = 0;
-                        double rate = writeRate / writers;
-                        while (!stop.get()) {
-                            long id = ADD_BASE + ((long) wi * ADD_STRIDE) + j;
-                            tier.add(id, gen.vec(id));
-                            j++;
-                            added[wi].set(j);
-                            pace(t0, j, rate);
+                ths.add(
+                    new Thread(() -> {
+                        try {
+                            long t0 = System.nanoTime(),
+                                j = 0;
+                            double rate = writeRate / writers;
+                            while (!stop.get()) {
+                                long id = ADD_BASE + (long) wi * ADD_STRIDE + j;
+                                tier.add(id, gen.vec(id));
+                                j++;
+                                added[wi].set(j);
+                                pace(t0, j, rate);
+                            }
+                        } catch (Throwable e) {
+                            errors.add(e);
                         }
-                    } catch (Throwable e) {
-                        errors.add(e);
-                    }
-                }, "bench-writer-" + w));
+                    }, "bench-writer-" + w)
+                );
             }
             if (deleteRate > 0) {
-                ths.add(new Thread(() -> {
-                    try {
-                        long t0 = System.nanoTime(), j = 0;
-                        while (!stop.get() && j < n) {
-                            tier.delete(j);
-                            j++;
-                            deleted.set(j);
-                            deletedBelowV.set(j);
-                            pace(t0, j, deleteRate);
+                ths.add(
+                    new Thread(() -> {
+                        try {
+                            long t0 = System.nanoTime(),
+                                j = 0;
+                            while (!stop.get() && j < n) {
+                                tier.delete(j);
+                                j++;
+                                deleted.set(j);
+                                deletedBelowV.set(j);
+                                pace(t0, j, deleteRate);
+                            }
+                        } catch (Throwable e) {
+                            errors.add(e);
                         }
-                    } catch (Throwable e) {
-                        errors.add(e);
-                    }
-                }, "bench-deleter"));
+                    }, "bench-deleter")
+                );
             }
             for (int s = 0; s < searchers; s++) {
                 final int si = s;
                 lat[s] = new LongList();
                 win[s] = new LongList();
-                ths.add(new Thread(() -> {
-                    try {
-                        long c = si * 7919L;
-                        while (!stop.get()) {
-                            float[] q = qs[(int) (c++ % nq)];
-                            long below = deletedBelowV.get();
-                            long a = System.nanoTime();
-                            Hit[] h = tier.search(q, k, null, ef);
-                            long b = System.nanoTime();
-                            lat[si].add(b - a);
-                            win[si].add(Math.min(windows - 1, (b - start) / (windowS * 1_000_000_000L)));
-                            searches.incrementAndGet();
-                            String m = malformed(h, k);
-                            if (m != null) {
-                                orderViol.incrementAndGet();
-                                if (errors.size() < 20) errors.add(new IllegalStateException("malformed answer: " + m));
+                ths.add(
+                    new Thread(() -> {
+                        try {
+                            long c = si * 7919L;
+                            while (!stop.get()) {
+                                float[] q = qs[(int) (c++ % nq)];
+                                long below = deletedBelowV.get();
+                                long a = System.nanoTime();
+                                Hit[] h = tier.search(q, k, null, ef);
+                                long b = System.nanoTime();
+                                lat[si].add(b - a);
+                                win[si].add(Math.min(windows - 1, (b - start) / (windowS * 1_000_000_000L)));
+                                searches.incrementAndGet();
+                                String m = malformed(h, k);
+                                if (m != null) {
+                                    orderViol.incrementAndGet();
+                                    if (errors.size() < 20) errors.add(new IllegalStateException("malformed answer: " + m));
+                                }
+                                for (Hit x : h) if (x.id() < below) deletedReturned.incrementAndGet();
                             }
-                            for (Hit x : h) if (x.id() < below) deletedReturned.incrementAndGet();
+                        } catch (Throwable e) {
+                            errors.add(e);
                         }
-                    } catch (Throwable e) {
-                        errors.add(e);
-                    }
-                }, "bench-searcher-" + s));
+                    }, "bench-searcher-" + s)
+                );
             }
             Gc g0 = Gc.take();
             for (Thread t : ths) t.start();
@@ -1258,8 +1600,21 @@ public final class Bench {
                     long ad = 0;
                     for (AtomicLong x : added) ad += x.get();
                     TieredIndex.Stats st = tier.stats();
-                    out.line(f("CONC-T seconds=%.0f adds=%d deletes=%d searches=%d tail=%d segments=%d seals=%d merges=%d backpressureWaits=%d errors=%d", (System.nanoTime() - start) / 1e9, ad,
-                            deleted.get(), searches.get(), st.tailSize(), st.segments(), st.seals(), st.merges(), st.backpressureWaits(), errors.size()));
+                    out.line(
+                        f(
+                            "CONC-T seconds=%.0f adds=%d deletes=%d searches=%d tail=%d segments=%d seals=%d merges=%d backpressureWaits=%d errors=%d",
+                            (System.nanoTime() - start) / 1e9,
+                            ad,
+                            deleted.get(),
+                            searches.get(),
+                            st.tailSize(),
+                            st.segments(),
+                            st.seals(),
+                            st.merges(),
+                            st.backpressureWaits(),
+                            errors.size()
+                        )
+                    );
                 }
             }
             stop.set(true);
@@ -1275,18 +1630,48 @@ public final class Bench {
             for (LongList l : lat) for (int i = 0; i < l.n; i++) all.add(l.a[i]);
             long[] so = Arrays.copyOf(all.a, all.n);
             Arrays.sort(so);
-            out.line(f("CONC seconds=%.1f writers=%d searchers=%d addsTargetPerSecond=%s addsPerSecond=%.0f adds=%d deletesTargetPerSecond=%s deletesPerSecond=%.0f deletes=%d searchesPerSecond=%.0f searches=%d"
-                            + " searchP50us=%d searchP99us=%d searchP999us=%d searchMaxUs=%d errors=%d orderViolations=%d deletedReturned=%d %s", elapsed, writers, searchers,
-                    writeRate <= 0 ? "unthrottled" : String.valueOf(writeRate), totalAdds / elapsed, totalAdds, deleteRate <= 0 ? "none" : String.valueOf(deleteRate), dels / elapsed, dels,
-                    searches.get() / elapsed, searches.get(), pct(so, .5) / 1000, pct(so, .99) / 1000, pct(so, .999) / 1000, so.length == 0 ? 0 : so[so.length - 1] / 1000, errors.size(),
-                    orderViol.get(), deletedReturned.get(), Gc.take().since(g0)));
+            out.line(
+                f(
+                    "CONC seconds=%.1f writers=%d searchers=%d addsTargetPerSecond=%s addsPerSecond=%.0f adds=%d deletesTargetPerSecond=%s deletesPerSecond=%.0f deletes=%d searchesPerSecond=%.0f searches=%d" +
+                        " searchP50us=%d searchP99us=%d searchP999us=%d searchMaxUs=%d errors=%d orderViolations=%d deletedReturned=%d %s",
+                    elapsed,
+                    writers,
+                    searchers,
+                    writeRate <= 0 ? "unthrottled" : String.valueOf(writeRate),
+                    totalAdds / elapsed,
+                    totalAdds,
+                    deleteRate <= 0 ? "none" : String.valueOf(deleteRate),
+                    dels / elapsed,
+                    dels,
+                    searches.get() / elapsed,
+                    searches.get(),
+                    pct(so, .5) / 1000,
+                    pct(so, .99) / 1000,
+                    pct(so, .999) / 1000,
+                    so.length == 0 ? 0 : so[so.length - 1] / 1000,
+                    errors.size(),
+                    orderViol.get(),
+                    deletedReturned.get(),
+                    Gc.take().since(g0)
+                )
+            );
             for (int w = 0; w < windows; w++) {
                 LongList one = new LongList();
                 for (int s = 0; s < searchers; s++) for (int i = 0; i < lat[s].n; i++) if (win[s].a[i] == w) one.add(lat[s].a[i]);
                 long[] ws = Arrays.copyOf(one.a, one.n);
                 Arrays.sort(ws);
-                out.line(f("CONC-WINDOW window=%d fromSeconds=%d searches=%d searchesPerSecond=%.0f p50us=%d p99us=%d maxUs=%d", w, w * windowS, ws.length,
-                        ws.length / (double) windowS, pct(ws, .5) / 1000, pct(ws, .99) / 1000, ws.length == 0 ? 0 : ws[ws.length - 1] / 1000));
+                out.line(
+                    f(
+                        "CONC-WINDOW window=%d fromSeconds=%d searches=%d searchesPerSecond=%.0f p50us=%d p99us=%d maxUs=%d",
+                        w,
+                        w * windowS,
+                        ws.length,
+                        ws.length / (double) windowS,
+                        pct(ws, .5) / 1000,
+                        pct(ws, .99) / 1000,
+                        ws.length == 0 ? 0 : ws[ws.length - 1] / 1000
+                    )
+                );
             }
             int shown = 0;
             for (Throwable e : errors) {
@@ -1294,7 +1679,9 @@ public final class Bench {
             }
             if (!errors.isEmpty()) fail("concurrent phase: " + errors.size() + " errors, first: " + errors.peek());
             if (orderViol.get() > 0) fail("concurrent phase: " + orderViol.get() + " malformed answers");
-            if (deletedReturned.get() > 0) fail("concurrent phase: " + deletedReturned.get() + " answers held an id whose delete had returned before the search began");
+            if (deletedReturned.get() > 0) fail(
+                "concurrent phase: " + deletedReturned.get() + " answers held an id whose delete had returned before the search began"
+            );
 
             // the end state
             long tIdle = System.nanoTime();
@@ -1302,7 +1689,18 @@ public final class Bench {
             out.line(f("CONC-SETTLE idle=%b seconds=%.1f %s", idle, (System.nanoTime() - tIdle) / 1e9, stats(tier.stats())));
             long expected = (long) n - dels + totalAdds;
             boolean sizeOk = tier.size() == expected;
-            out.line("CONC-CHECK size=" + tier.size() + " expected=" + expected + " sizeMatches=" + sizeOk + " lastError=" + tier.lastError() + " workerAlive=" + tier.workerAlive());
+            out.line(
+                "CONC-CHECK size=" +
+                    tier.size() +
+                    " expected=" +
+                    expected +
+                    " sizeMatches=" +
+                    sizeOk +
+                    " lastError=" +
+                    tier.lastError() +
+                    " workerAlive=" +
+                    tier.workerAlive()
+            );
             if (!sizeOk) fail("size after the concurrent phase is " + tier.size() + ", expected " + expected + " (lost or phantom vectors)");
             if (tier.lastError() != null) fail("tier.lastError after the concurrent phase: " + tier.lastError());
             if (!tier.workerAlive()) fail("the tier worker is not alive after the concurrent phase");
@@ -1324,7 +1722,7 @@ public final class Bench {
                 for (int x = lo; x < hi; x++) {
                     int w = 0;
                     while (startOf[w + 1] <= x) w++;
-                    long id = ADD_BASE + ((long) w * ADD_STRIDE) + (x - startOf[w]);
+                    long id = ADD_BASE + (long) w * ADD_STRIDE + (x - startOf[w]);
                     vecs[base + x] = gen.vec(id);
                     ids[base + x] = id;
                 }
@@ -1344,14 +1742,24 @@ public final class Bench {
             }
             Arrays.sort(fl);
             double rec = rs / Math.max(1, fq);
-            out.line(f("CONC-RECALL queries=%d live=%d recall=%.4f p50us=%d p99us=%d badAnswers=%d (the tier is idle, unfiltered, single thread)", fq, live, rec, pct(fl, .5) / 1000, pct(fl, .99) / 1000, bad));
+            out.line(
+                f(
+                    "CONC-RECALL queries=%d live=%d recall=%.4f p50us=%d p99us=%d badAnswers=%d (the tier is idle, unfiltered, single thread)",
+                    fq,
+                    live,
+                    rec,
+                    pct(fl, .5) / 1000,
+                    pct(fl, .99) / 1000,
+                    bad
+                )
+            );
             if (bad > 0) fail("recall check after the concurrent phase: " + bad + " malformed answers");
             if (rec < minRecall) fail(f("recall after the concurrent phase is %.4f, below the floor %.4f", rec, minRecall));
         }
 
         static void pace(long startNs, long done, double rate) {
             if (rate <= 0) return;
-            long due = startNs + (long) (done / rate * 1e9);
+            long due = startNs + (long) ((done / rate) * 1e9);
             long now = System.nanoTime();
             if (due > now) LockSupport.parkNanos(due - now);
         }
@@ -1388,7 +1796,15 @@ public final class Bench {
                 e.printStackTrace(System.out);
             }
             out.line(f("MEMORY end rssPeakMB=%.0f", statusKb("VmHWM") / 1024.0));
-            out.line(f("BENCH-SUMMARY status=%s failures=%d wallSeconds=%.0f ended=%s", r.failures.isEmpty() ? "OK" : "FAIL", r.failures.size(), (System.nanoTime() - t0) / 1e9, Instant.now()));
+            out.line(
+                f(
+                    "BENCH-SUMMARY status=%s failures=%d wallSeconds=%.0f ended=%s",
+                    r.failures.isEmpty() ? "OK" : "FAIL",
+                    r.failures.size(),
+                    (System.nanoTime() - t0) / 1e9,
+                    Instant.now()
+                )
+            );
             for (String x : r.failures) out.line("BENCH-FAILURE " + x);
             out.line("BENCH-END");
             code = r.failures.isEmpty() ? 0 : 1;

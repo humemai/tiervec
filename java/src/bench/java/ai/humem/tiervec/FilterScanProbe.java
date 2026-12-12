@@ -13,6 +13,7 @@ import java.util.function.LongPredicate;
  * It checks no bar and writes no verdict.
  */
 public final class FilterScanProbe {
+
     private FilterScanProbe() {}
 
     public static void main(String[] args) throws Exception {
@@ -68,7 +69,9 @@ public final class FilterScanProbe {
                 best = Math.min(best, System.nanoTime() - a);
                 passed = c;
             }
-            ScaleGate.say(ScaleGate.f("PROBE-PREDICATE share=%s rows=%d passed=%d bestMs=%.3f nsPerRow=%.2f", sh.trim(), n, passed, best / 1e6, (double) best / n));
+            ScaleGate.say(
+                ScaleGate.f("PROBE-PREDICATE share=%s rows=%d passed=%d bestMs=%.3f nsPerRow=%.2f", sh.trim(), n, passed, best / 1e6, (double) best / n)
+            );
         }
         t.close();
         ScaleGate.say("PROBE-DONE");

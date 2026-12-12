@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Stream;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
  * every change of the tier, and every difference in the directory, makes it publish as before. The crashes are in {@link SimulatedFsCrashTest}.
  */
 class UnchangedCheckpointTest {
+
     private static final int DIM = TierReopenTest.DIM;
     private static final float[][] DATA = vectors(400, DIM, 2261);
     private static final float[][] QUERIES = vectors(20, DIM, 2262);
@@ -92,14 +92,24 @@ class UnchangedCheckpointTest {
         recorded(t, dir, () -> assertTrue(t.delete(201)), "a delete in the tail");
         recorded(t, dir, () -> t.apply(new TieredIndex.Batch(List.of(new TieredIndex.IdVector(301, DATA[303])), List.of(8L))), "a batch");
         // the next two change no version: the rows only move
-        recorded(t, dir, () -> {
-            t.sealNow();
-            assertTrue(t.awaitIdle(60_000));
-        }, "a seal");
-        recorded(t, dir, () -> {
-            t.mergeNow();
-            assertTrue(t.awaitIdle(60_000));
-        }, "a merge");
+        recorded(
+            t,
+            dir,
+            () -> {
+                t.sealNow();
+                assertTrue(t.awaitIdle(60_000));
+            },
+            "a seal"
+        );
+        recorded(
+            t,
+            dir,
+            () -> {
+                t.mergeNow();
+                assertTrue(t.awaitIdle(60_000));
+            },
+            "a merge"
+        );
     }
 
     private void recorded(TieredIndex t, Path dir, Runnable change, String what) throws IOException {
@@ -123,8 +133,10 @@ class UnchangedCheckpointTest {
         cases.put("a damaged tombstone file", (dir, m) -> flipLastByte(dir.resolve(Manifest.tombName(m.generation()))));
         cases.put("a damaged manifest", (dir, m) -> flipLastByte(dir.resolve(Manifest.manifestName(m.generation()))));
         cases.put("a missing tail", (dir, m) -> Files.delete(dir.resolve(Manifest.tailName(m.generation()))));
-        cases.put("a manifest of a newer minor", (dir, m) -> Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9)));
-        cases.put("a cut-off later publish", (dir, m) -> Files.write(dir.resolve(Manifest.manifestName(m.generation() + 5) + ".tmp"), new byte[] {1}));
+        cases.put("a manifest of a newer minor", (dir, m) ->
+            Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9))
+        );
+        cases.put("a cut-off later publish", (dir, m) -> Files.write(dir.resolve(Manifest.manifestName(m.generation() + 5) + ".tmp"), new byte[] { 1 }));
         int n = 0;
         for (Map.Entry<String, Damage> c : cases.entrySet()) {
             Path dir = tmp.resolve("case-" + n++);
@@ -165,8 +177,8 @@ class UnchangedCheckpointTest {
         assertEquals(2, Manifest.readLatest(dir).generation(), "the tier last wrote elsewhere");
 
         // files of older numbers that no manifest names: the checkpoint that publishes nothing removes them, as a publish does
-        Path tomb = Files.write(dir.resolve(Manifest.tombName(1)), new byte[] {1});
-        Path part = Files.write(dir.resolve(Manifest.segName(999) + ".tmp"), new byte[] {1});
+        Path tomb = Files.write(dir.resolve(Manifest.tombName(1)), new byte[] { 1 });
+        Path part = Files.write(dir.resolve(Manifest.segName(999) + ".tmp"), new byte[] { 1 });
         t.checkpoint(dir);
         assertEquals(2, Manifest.readLatest(dir).generation());
         assertTrue(Files.notExists(tomb) && Files.notExists(part));
@@ -179,9 +191,11 @@ class UnchangedCheckpointTest {
         TieredIndex t = build();
         t.checkpoint(dir);
         t.add(300, DATA[300]);
-        assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
-            if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("the flush of the directory failed");
-        }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("the flush of the directory failed");
+            })
+        );
         t.close();
 
         TieredIndex u = track(TieredIndex.open(dir, TierReopenTest.cfg()));
@@ -236,7 +250,10 @@ class UnchangedCheckpointTest {
         try (Stream<Path> s = Files.list(dir)) {
             for (Path p : (Iterable<Path>) s::iterator) {
                 if (p.getFileName().toString().equals(DirectoryLock.FILE)) continue; // another process may not read a locked file on Windows
-                out.put(p.getFileName().toString(), java.util.Arrays.hashCode(Files.readAllBytes(p)) + " " + Files.size(p) + " " + Files.getLastModifiedTime(p));
+                out.put(
+                    p.getFileName().toString(),
+                    java.util.Arrays.hashCode(Files.readAllBytes(p)) + " " + Files.size(p) + " " + Files.getLastModifiedTime(p)
+                );
             }
         }
         return out;

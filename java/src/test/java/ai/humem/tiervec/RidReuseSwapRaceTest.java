@@ -2,8 +2,8 @@ package ai.humem.tiervec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CountDownLatch;
@@ -24,7 +24,10 @@ import org.junit.jupiter.api.Test;
  * that search ends (a leaked entry would keep a hidden copy hidden for ever and fail the last assertion).
  */
 class RidReuseSwapRaceTest {
-    static final int DIM = 32, ROWS = 1000, TARGET = 1500;
+
+    static final int DIM = 32,
+        ROWS = 1000,
+        TARGET = 1500;
 
     @Test
     void searchThatStartedBeforeAMergeSwapDoesNotReturnAnIdDeletedBeforeItStarted() throws Exception {
@@ -79,8 +82,16 @@ class RidReuseSwapRaceTest {
             Hit[] hits = result.get();
             assertNotNull(hits, "the search returned nothing");
             for (Hit h : hits) {
-                assertTrue(h.id() != TARGET, "id " + TARGET + " was deleted before the search started, yet the search returned it with score " + h.score()
-                        + " after a merge swapped in a new segment and dropped the floor entry (floor entries now: " + ix.stats().floorEntries() + ")");
+                assertTrue(
+                    h.id() != TARGET,
+                    "id " +
+                        TARGET +
+                        " was deleted before the search started, yet the search returned it with score " +
+                        h.score() +
+                        " after a merge swapped in a new segment and dropped the floor entry (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
             long end = System.nanoTime() + 10_000_000_000L; // the worker drops the entry once no search holds the old view
             while (ix.stats().floorEntries() != 0 && System.nanoTime() < end) Thread.sleep(10);

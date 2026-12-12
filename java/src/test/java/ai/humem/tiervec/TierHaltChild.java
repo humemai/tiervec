@@ -13,6 +13,7 @@ import java.util.List;
  * <p>Arguments: index directory, directory for the expected answers, number of the checkpoint to cut (from 1), name of the {@link FaultHook.Step}, seed.
  */
 public final class TierHaltChild {
+
     private TierHaltChild() {}
 
     public static void main(String[] args) throws Exception {

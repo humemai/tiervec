@@ -58,14 +58,33 @@ import java.util.TreeMap;
  * flush.
  */
 final class CrashFs {
-    enum Kind { CREATE, MKDIR, WRITE, TRUNCATE, SYNC_FILE, SYNC_DIR, RENAME, DELETE, NOTHING }
+
+    enum Kind {
+        CREATE,
+        MKDIR,
+        WRITE,
+        TRUNCATE,
+        SYNC_FILE,
+        SYNC_DIR,
+        RENAME,
+        DELETE,
+        NOTHING
+    }
 
     /** one recorded change. {@code dir} is the directory of a name change or of a directory flush, {@code node} the file or directory it is about */
     record Op(Kind kind, int dir, int node, String name, String to, long position, byte[] data) {
         @Override
         public String toString() {
-            return kind + (name == null ? "" : " " + name) + (to == null ? "" : " -> " + to) + (kind == Kind.WRITE ? " " + data.length + " bytes at " + position : "")
-                    + " [node " + node + (dir >= 0 ? " in " + dir : "") + "]";
+            return (
+                kind +
+                (name == null ? "" : " " + name) +
+                (to == null ? "" : " -> " + to) +
+                (kind == Kind.WRITE ? " " + data.length + " bytes at " + position : "") +
+                " [node " +
+                node +
+                (dir >= 0 ? " in " + dir : "") +
+                "]"
+            );
         }
     }
 
@@ -131,6 +150,7 @@ final class CrashFs {
     }
 
     private static final class FileState {
+
         byte[] written = new byte[0];
         int length;
         byte[] flushed = new byte[0];
@@ -167,18 +187,24 @@ final class CrashFs {
     }
 
     private static final class DirState {
+
         final Map<String, Integer> flushed = new TreeMap<>();
         final List<Op> pending = new ArrayList<>();
     }
 
     /** what a prefix of the log leaves, before it is decided which of the unflushed changes survive */
     static final class Disk {
+
         private final Map<Integer, FileState> files = new HashMap<>();
         private final Map<Integer, DirState> dirs = new TreeMap<>();
 
         /** the number of name changes that no directory flush has made durable */
         int pending() {
-            return dirs.values().stream().mapToInt(d -> d.pending.size()).sum();
+            return dirs
+                .values()
+                .stream()
+                .mapToInt(d -> d.pending.size())
+                .sum();
         }
 
         /** the unflushed name changes, in the order that {@link #image} numbers them */
@@ -240,6 +266,7 @@ final class CrashFs {
 
     /** a directory tree by relative path, parents before their children */
     static final class Image {
+
         final Map<String, Item> entries = new LinkedHashMap<>();
 
         void writeTo(Path emptyDir, java.util.function.BiConsumer<Path, Integer> each) throws IOException {
@@ -315,21 +342,68 @@ final class CrashFs {
     }
 
     private final class Fs extends FileSystem {
-        @Override public FileSystemProvider provider() { return provider; }
-        @Override public void close() {}
-        @Override public boolean isOpen() { return true; }
-        @Override public boolean isReadOnly() { return false; }
-        @Override public String getSeparator() { return realRoot.getFileSystem().getSeparator(); }
-        @Override public Iterable<Path> getRootDirectories() { throw new UnsupportedOperationException(); }
-        @Override public Iterable<FileStore> getFileStores() { throw new UnsupportedOperationException(); }
-        @Override public Set<String> supportedFileAttributeViews() { return Set.of("basic"); }
-        @Override public Path getPath(String first, String... more) { return new CrashPath(realRoot.getFileSystem().getPath(first, more)); }
-        @Override public PathMatcher getPathMatcher(String s) { throw new UnsupportedOperationException(); }
-        @Override public UserPrincipalLookupService getUserPrincipalLookupService() { throw new UnsupportedOperationException(); }
-        @Override public WatchService newWatchService() { throw new UnsupportedOperationException(); }
+
+        @Override
+        public FileSystemProvider provider() {
+            return provider;
+        }
+
+        @Override
+        public void close() {}
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public boolean isReadOnly() {
+            return false;
+        }
+
+        @Override
+        public String getSeparator() {
+            return realRoot.getFileSystem().getSeparator();
+        }
+
+        @Override
+        public Iterable<Path> getRootDirectories() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Iterable<FileStore> getFileStores() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<String> supportedFileAttributeViews() {
+            return Set.of("basic");
+        }
+
+        @Override
+        public Path getPath(String first, String... more) {
+            return new CrashPath(realRoot.getFileSystem().getPath(first, more));
+        }
+
+        @Override
+        public PathMatcher getPathMatcher(String s) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public UserPrincipalLookupService getUserPrincipalLookupService() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public WatchService newWatchService() {
+            throw new UnsupportedOperationException();
+        }
     }
 
     private final class CrashPath implements Path {
+
         final Path real;
 
         CrashPath(Path real) {
@@ -340,27 +414,110 @@ final class CrashFs {
             return p == null ? null : new CrashPath(p);
         }
 
-        @Override public FileSystem getFileSystem() { return fs; }
-        @Override public boolean isAbsolute() { return real.isAbsolute(); }
-        @Override public Path getRoot() { return wrap(real.getRoot()); }
-        @Override public Path getFileName() { return wrap(real.getFileName()); }
-        @Override public Path getParent() { return wrap(real.getParent()); }
-        @Override public int getNameCount() { return real.getNameCount(); }
-        @Override public Path getName(int i) { return wrap(real.getName(i)); }
-        @Override public Path subpath(int a, int b) { return wrap(real.subpath(a, b)); }
-        @Override public boolean startsWith(Path other) { return real.startsWith(real(other)); }
-        @Override public boolean endsWith(Path other) { return real.endsWith(real(other)); }
-        @Override public Path normalize() { return wrap(real.normalize()); }
-        @Override public Path resolve(Path other) { return wrap(real.resolve(real(other))); }
-        @Override public Path relativize(Path other) { return wrap(real.relativize(real(other))); }
-        @Override public URI toUri() { throw new UnsupportedOperationException(); }
-        @Override public Path toAbsolutePath() { return wrap(real.toAbsolutePath()); }
-        @Override public Path toRealPath(LinkOption... o) throws IOException { return wrap(real.toRealPath(o)); }
-        @Override public WatchKey register(WatchService w, WatchEvent.Kind<?>[] e, WatchEvent.Modifier... m) { throw new UnsupportedOperationException(); }
-        @Override public int compareTo(Path other) { return real.compareTo(real(other)); }
-        @Override public boolean equals(Object o) { return o instanceof CrashPath c && c.fs() == fs && c.real.equals(real); }
-        @Override public int hashCode() { return real.hashCode(); }
-        @Override public String toString() { return real.toString(); }
+        @Override
+        public FileSystem getFileSystem() {
+            return fs;
+        }
+
+        @Override
+        public boolean isAbsolute() {
+            return real.isAbsolute();
+        }
+
+        @Override
+        public Path getRoot() {
+            return wrap(real.getRoot());
+        }
+
+        @Override
+        public Path getFileName() {
+            return wrap(real.getFileName());
+        }
+
+        @Override
+        public Path getParent() {
+            return wrap(real.getParent());
+        }
+
+        @Override
+        public int getNameCount() {
+            return real.getNameCount();
+        }
+
+        @Override
+        public Path getName(int i) {
+            return wrap(real.getName(i));
+        }
+
+        @Override
+        public Path subpath(int a, int b) {
+            return wrap(real.subpath(a, b));
+        }
+
+        @Override
+        public boolean startsWith(Path other) {
+            return real.startsWith(real(other));
+        }
+
+        @Override
+        public boolean endsWith(Path other) {
+            return real.endsWith(real(other));
+        }
+
+        @Override
+        public Path normalize() {
+            return wrap(real.normalize());
+        }
+
+        @Override
+        public Path resolve(Path other) {
+            return wrap(real.resolve(real(other)));
+        }
+
+        @Override
+        public Path relativize(Path other) {
+            return wrap(real.relativize(real(other)));
+        }
+
+        @Override
+        public URI toUri() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Path toAbsolutePath() {
+            return wrap(real.toAbsolutePath());
+        }
+
+        @Override
+        public Path toRealPath(LinkOption... o) throws IOException {
+            return wrap(real.toRealPath(o));
+        }
+
+        @Override
+        public WatchKey register(WatchService w, WatchEvent.Kind<?>[] e, WatchEvent.Modifier... m) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int compareTo(Path other) {
+            return real.compareTo(real(other));
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof CrashPath c && c.fs() == fs && c.real.equals(real);
+        }
+
+        @Override
+        public int hashCode() {
+            return real.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return real.toString();
+        }
 
         private Fs fs() {
             return fs;
@@ -375,10 +532,26 @@ final class CrashFs {
     }
 
     private final class Provider extends FileSystemProvider {
-        @Override public String getScheme() { return "crash"; }
-        @Override public FileSystem newFileSystem(URI u, Map<String, ?> env) { throw new UnsupportedOperationException(); }
-        @Override public FileSystem getFileSystem(URI u) { return fs; }
-        @Override public Path getPath(URI u) { throw new UnsupportedOperationException(); }
+
+        @Override
+        public String getScheme() {
+            return "crash";
+        }
+
+        @Override
+        public FileSystem newFileSystem(URI u, Map<String, ?> env) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public FileSystem getFileSystem(URI u) {
+            return fs;
+        }
+
+        @Override
+        public Path getPath(URI u) {
+            throw new UnsupportedOperationException();
+        }
 
         @Override
         public FileChannel newFileChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
@@ -416,8 +589,13 @@ final class CrashFs {
                 }
             }
             return new DirectoryStream<>() {
-                @Override public Iterator<Path> iterator() { return out.iterator(); }
-                @Override public void close() {}
+                @Override
+                public Iterator<Path> iterator() {
+                    return out.iterator();
+                }
+
+                @Override
+                public void close() {}
             };
         }
 
@@ -446,7 +624,8 @@ final class CrashFs {
 
         @Override
         public void move(Path source, Path target, CopyOption... options) throws IOException {
-            Path from = real(source), to = real(target);
+            Path from = real(source),
+                to = real(target);
             if (!Arrays.asList(options).contains(StandardCopyOption.ATOMIC_MOVE) || !from.getParent().equals(to.getParent())) {
                 throw new UnsupportedOperationException("only an atomic rename within a directory is recorded");
             }
@@ -459,11 +638,30 @@ final class CrashFs {
             }
         }
 
-        @Override public void copy(Path a, Path b, CopyOption... o) { throw new UnsupportedOperationException("copy is not recorded"); }
-        @Override public boolean isSameFile(Path a, Path b) throws IOException { return Files.isSameFile(real(a), real(b)); }
-        @Override public boolean isHidden(Path p) { return false; }
-        @Override public FileStore getFileStore(Path p) throws IOException { return Files.getFileStore(real(p)); }
-        @Override public void checkAccess(Path p, AccessMode... modes) throws IOException { real(p).getFileSystem().provider().checkAccess(real(p), modes); }
+        @Override
+        public void copy(Path a, Path b, CopyOption... o) {
+            throw new UnsupportedOperationException("copy is not recorded");
+        }
+
+        @Override
+        public boolean isSameFile(Path a, Path b) throws IOException {
+            return Files.isSameFile(real(a), real(b));
+        }
+
+        @Override
+        public boolean isHidden(Path p) {
+            return false;
+        }
+
+        @Override
+        public FileStore getFileStore(Path p) throws IOException {
+            return Files.getFileStore(real(p));
+        }
+
+        @Override
+        public void checkAccess(Path p, AccessMode... modes) throws IOException {
+            real(p).getFileSystem().provider().checkAccess(real(p), modes);
+        }
 
         @Override
         public <V extends FileAttributeView> V getFileAttributeView(Path p, Class<V> type, LinkOption... o) {
@@ -475,11 +673,19 @@ final class CrashFs {
             return Files.readAttributes(real(p), type, o);
         }
 
-        @Override public Map<String, Object> readAttributes(Path p, String a, LinkOption... o) throws IOException { return Files.readAttributes(real(p), a, o); }
-        @Override public void setAttribute(Path p, String a, Object v, LinkOption... o) { throw new UnsupportedOperationException(); }
+        @Override
+        public Map<String, Object> readAttributes(Path p, String a, LinkOption... o) throws IOException {
+            return Files.readAttributes(real(p), a, o);
+        }
+
+        @Override
+        public void setAttribute(Path p, String a, Object v, LinkOption... o) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     private final class Channel extends FileChannel {
+
         private final FileChannel ch;
         private final int node;
         private final boolean directory;
@@ -520,18 +726,70 @@ final class CrashFs {
             return this;
         }
 
-        @Override public int read(ByteBuffer dst) throws IOException { return ch.read(dst); }
-        @Override public int read(ByteBuffer dst, long position) throws IOException { return ch.read(dst, position); }
-        @Override public long read(ByteBuffer[] dsts, int off, int len) throws IOException { return ch.read(dsts, off, len); }
-        @Override public long position() throws IOException { return ch.position(); }
-        @Override public FileChannel position(long p) throws IOException { ch.position(p); return this; }
-        @Override public long size() throws IOException { return ch.size(); }
-        @Override public long write(ByteBuffer[] s, int off, int len) { throw new UnsupportedOperationException("a gathering write is not recorded"); }
-        @Override public long transferTo(long p, long n, WritableByteChannel t) { throw new UnsupportedOperationException(); }
-        @Override public long transferFrom(ReadableByteChannel s, long p, long n) { throw new UnsupportedOperationException("a transfer is not recorded"); }
-        @Override public MappedByteBuffer map(MapMode m, long p, long n) { throw new UnsupportedOperationException("a mapping is not recorded"); }
-        @Override public FileLock lock(long p, long n, boolean shared) { throw new UnsupportedOperationException(); }
-        @Override public FileLock tryLock(long p, long n, boolean shared) { throw new UnsupportedOperationException(); }
-        @Override protected void implCloseChannel() throws IOException { ch.close(); }
+        @Override
+        public int read(ByteBuffer dst) throws IOException {
+            return ch.read(dst);
+        }
+
+        @Override
+        public int read(ByteBuffer dst, long position) throws IOException {
+            return ch.read(dst, position);
+        }
+
+        @Override
+        public long read(ByteBuffer[] dsts, int off, int len) throws IOException {
+            return ch.read(dsts, off, len);
+        }
+
+        @Override
+        public long position() throws IOException {
+            return ch.position();
+        }
+
+        @Override
+        public FileChannel position(long p) throws IOException {
+            ch.position(p);
+            return this;
+        }
+
+        @Override
+        public long size() throws IOException {
+            return ch.size();
+        }
+
+        @Override
+        public long write(ByteBuffer[] s, int off, int len) {
+            throw new UnsupportedOperationException("a gathering write is not recorded");
+        }
+
+        @Override
+        public long transferTo(long p, long n, WritableByteChannel t) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long transferFrom(ReadableByteChannel s, long p, long n) {
+            throw new UnsupportedOperationException("a transfer is not recorded");
+        }
+
+        @Override
+        public MappedByteBuffer map(MapMode m, long p, long n) {
+            throw new UnsupportedOperationException("a mapping is not recorded");
+        }
+
+        @Override
+        public FileLock lock(long p, long n, boolean shared) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public FileLock tryLock(long p, long n, boolean shared) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        protected void implCloseChannel() throws IOException {
+            ch.close();
+        }
     }
 }

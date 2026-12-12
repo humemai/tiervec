@@ -23,7 +23,6 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
-
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -91,6 +90,7 @@ import java.util.zip.CRC32;
  * in an answer, a mapping of the compactor that is not one ordinal per live row), and 2 for a wrong option or a run that would not be counted.
  */
 public final class CompactorMerges {
+
     private CompactorMerges() {}
 
     static final VectorTypeSupport VTS = VectorizationProvider.getInstance().getVectorTypeSupport();
@@ -99,29 +99,29 @@ public final class CompactorMerges {
 
     static Map<String, String> defaults() {
         Map<String, String> d = new LinkedHashMap<>();
-        d.put("arm", "");               // required, one of ARMS
-        d.put("base", "100000");        // rows of the first build
-        d.put("churn-pct", "5");        // rows deleted per generation, percent of the live rows; as many rows added, percent of the base
+        d.put("arm", ""); // required, one of ARMS
+        d.put("base", "100000"); // rows of the first build
+        d.put("churn-pct", "5"); // rows deleted per generation, percent of the live rows; as many rows added, percent of the base
         d.put("generations", "10");
         d.put("dim", "128");
-        d.put("latent", "16");          // dimension of the space the rows are near
+        d.put("latent", "16"); // dimension of the space the rows are near
         d.put("clusters", "64");
-        d.put("noise", "0.3");          // standard deviation of the isotropic noise of a coordinate, before the row is made a unit vector
+        d.put("noise", "0.3"); // standard deviation of the isotropic noise of a coordinate, before the row is made a unit vector
         d.put("queries", "200");
         d.put("k", "10");
-        d.put("ef", "100");             // search beam of every arm (JVector: rerankK)
-        d.put("efc", "100");            // build beam of every arm
-        d.put("m", "16");               // tiervec M (2 M links on layer 0); JVector gets a maximum degree of 2 M
-        d.put("jv-alpha", "1.2");       // the values of JVector's own examples
+        d.put("ef", "100"); // search beam of every arm (JVector: rerankK)
+        d.put("efc", "100"); // build beam of every arm
+        d.put("m", "16"); // tiervec M (2 M links on layer 0); JVector gets a maximum degree of 2 M
+        d.put("jv-alpha", "1.2"); // the values of JVector's own examples
         d.put("jv-overflow", "1.2");
-        d.put("threads", "2");          // threads of a build, a seal and a merge, in every arm
-        d.put("ef-more", "");           // more search beams, comma separated, whose recall is reported too
-        d.put("self-sample", "1000");   // live rows searched with their own vector at every checkpoint
+        d.put("threads", "2"); // threads of a build, a seal and a merge, in every arm
+        d.put("ef-more", ""); // more search beams, comma separated, whose recall is reported too
+        d.put("self-sample", "1000"); // live rows searched with their own vector at every checkpoint
         d.put("self-queries", "10000"); // live rows searched with their own vector for the lost-row count of #256 (all when fewer are live)
-        d.put("data", "");              // a directory of scripts/prep_pool.py (pool.f32, meta.properties) instead of generated rows
+        d.put("data", ""); // a directory of scripts/prep_pool.py (pool.f32, meta.properties) instead of generated rows
         d.put("seed", "42");
-        d.put("work", "");              // required: an empty directory for the files of the arm
-        d.put("jvector-label", "");     // what JVector is: a release, or the repository and commit of a build
+        d.put("work", ""); // required: an empty directory for the files of the arm
+        d.put("jvector-label", ""); // what JVector is: a release, or the repository and commit of a build
         d.put("host-label", "");
         d.put("repo", ".");
         d.put("out", "");
@@ -132,14 +132,17 @@ public final class CompactorMerges {
         Map<String, String> o = defaults();
         try {
             for (int i = 0; i < args.length; i += 2) {
-                if (!args[i].startsWith("--") || !o.containsKey(args[i].substring(2)) || i + 1 >= args.length)
-                    throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")");
+                if (!args[i].startsWith("--") || !o.containsKey(args[i].substring(2)) || i + 1 >= args.length) throw new IllegalArgumentException(
+                    "bad option " + args[i] + " (options are --key value pairs: " + defaults().keySet() + ")"
+                );
                 o.put(args[i].substring(2), args[i + 1]);
             }
             if (!ARMS.contains(o.get("arm"))) throw new IllegalArgumentException("--arm is one of " + ARMS);
             if (o.get("work").isEmpty()) throw new IllegalArgumentException("--work is required");
             double churn = Double.parseDouble(o.get("churn-pct"));
-            if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException("--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT);
+            if (!(churn > 0 && churn <= MergeGenerations.MAX_DELETE_PCT)) throw new IllegalArgumentException(
+                "--churn-pct is above 0 and at most " + MergeGenerations.MAX_DELETE_PCT
+            );
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.exit(2);
@@ -147,7 +150,12 @@ public final class CompactorMerges {
         }
         boolean tier = o.get("arm").startsWith("tier");
         if (tier ? !DistanceCount.active() : !JvCount.active()) {
-            System.err.println("the comparison counts distance computations: compile " + (tier ? "the copy of scripts/instrument_distances.py" : "the copy of VectorUtil of scripts/instrument_jvector.py, before the JVector jar on the class path"));
+            System.err.println(
+                "the comparison counts distance computations: compile " +
+                    (tier
+                        ? "the copy of scripts/instrument_distances.py"
+                        : "the copy of VectorUtil of scripts/instrument_jvector.py, before the JVector jar on the class path")
+            );
             System.exit(2);
             return;
         }
@@ -156,18 +164,20 @@ public final class CompactorMerges {
 
     /** distance work of all threads so far: whole float vectors, elements of partial products, codes */
     static long[] work() {
-        long[] j = JvCount.soFar(), t = DistanceCount.allThreads();
-        return new long[] {j[0] + t[0], j[1], j[2] + t[1]};
+        long[] j = JvCount.soFar(),
+            t = DistanceCount.allThreads();
+        return new long[] { j[0] + t[0], j[1], j[2] + t[1] };
     }
 
     /** write_bytes and wchar of /proc/self/io */
     static long[] io() {
-        long wb = -1, wc = -1;
+        long wb = -1,
+            wc = -1;
         for (String l : Bench.readLines("/proc/self/io")) {
             if (l.startsWith("write_bytes:")) wb = Long.parseLong(l.substring(12).trim());
             if (l.startsWith("wchar:")) wc = Long.parseLong(l.substring(6).trim());
         }
-        return new long[] {wb, wc};
+        return new long[] { wb, wc };
     }
 
     static Object read(Object owner, String name) {
@@ -214,15 +224,19 @@ public final class CompactorMerges {
         try (var in = Files.newBufferedReader(dir.resolve("meta.properties"))) {
             meta.load(in);
         }
-        int count = Integer.parseInt(meta.getProperty("count")), dim = Integer.parseInt(meta.getProperty("dim"));
+        int count = Integer.parseInt(meta.getProperty("count")),
+            dim = Integer.parseInt(meta.getProperty("dim"));
         Path f = dir.resolve("pool.f32");
-        if (Files.size(f) != (long) count * dim * Float.BYTES) throw new IllegalArgumentException(f + " has " + Files.size(f) + " bytes, not " + count + " vectors of " + dim);
+        if (Files.size(f) != (long) count * dim * Float.BYTES) throw new IllegalArgumentException(
+            f + " has " + Files.size(f) + " bytes, not " + count + " vectors of " + dim
+        );
         if (count < n + nq) throw new IllegalArgumentException("the pool holds " + count + " vectors, the run needs " + n + " rows and " + nq + " queries");
         int[] perm = new int[count];
         for (int i = 0; i < count; i++) perm[i] = i;
         SplittableRandom r = new SplittableRandom(Bench.mix(seed) + 31);
         for (int i = 0; i < n + nq; i++) MergeGenerations.swap(perm, i, i + r.nextInt(count - i));
-        float[][] qs = new float[nq][dim], rows = new float[n][dim];
+        float[][] qs = new float[nq][dim],
+            rows = new float[n][dim];
         ByteBuffer buf = ByteBuffer.allocate(dim * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
         try (FileChannel ch = FileChannel.open(f)) {
             for (int i = 0; i < n + nq; i++) {
@@ -233,8 +247,17 @@ public final class CompactorMerges {
                 buf.asFloatBuffer().get(i < nq ? qs[i] : rows[i - nq]);
             }
         }
-        String about = "source=pool poolCount=" + count + " poolSha256=" + meta.getProperty("poolSha256", "unknown") + " poolSource=" + meta.getProperty("source", "unknown")
-                + " poolRevision=" + meta.getProperty("revision", "unknown") + " poolShards=" + meta.getProperty("shards", "unknown");
+        String about =
+            "source=pool poolCount=" +
+            count +
+            " poolSha256=" +
+            meta.getProperty("poolSha256", "unknown") +
+            " poolSource=" +
+            meta.getProperty("source", "unknown") +
+            " poolRevision=" +
+            meta.getProperty("revision", "unknown") +
+            " poolShards=" +
+            meta.getProperty("shards", "unknown");
         return new Data(rows, qs, dim, about);
     }
 
@@ -279,6 +302,7 @@ public final class CompactorMerges {
     // ---- tiervec ----
 
     static final class TierArm implements Arm {
+
         final Run run;
         final TieredIndex.MergeMode mode;
         final Path dir;
@@ -290,24 +314,48 @@ public final class CompactorMerges {
             this.dir = run.work.resolve("tier");
         }
 
-        @Override public void build(int[] ids) throws Exception {
+        @Override
+        public void build(int[] ids) throws Exception {
             GraphIndex.Params gp0 = GraphIndex.Params.defaults().withM(run.m).withEfConstruction(run.efc);
             GraphIndex.Params gp = new GraphIndex.Params(gp0.M(), gp0.efConstruction(), run.ef, gp0.alpha(), false, gp0.seed(), gp0.outsideDraws());
             TieredIndex.Config d = TieredIndex.Config.defaults();
-            TieredIndex.Config cfg = new TieredIndex.Config(MergeGenerations.TAIL_LIMIT, 0L, d.smallLimit(), MergeGenerations.MAX_SEGMENTS, d.mergeFan(),
-                    d.deadFraction(), 0, d.hardTailFactor(), Quant.NONE, gp, run.threads, false, 0.0, mode);
+            TieredIndex.Config cfg = new TieredIndex.Config(
+                MergeGenerations.TAIL_LIMIT,
+                0L,
+                d.smallLimit(),
+                MergeGenerations.MAX_SEGMENTS,
+                d.mergeFan(),
+                d.deadFraction(),
+                0,
+                d.hardTailFactor(),
+                Quant.NONE,
+                gp,
+                run.threads,
+                false,
+                0.0,
+                mode
+            );
             run.out.line("CONFIG " + cfg);
             tier = new TieredIndex(run.dim, Metric.COSINE, cfg);
-            tier.rebuildFrom(new AbstractList<TieredIndex.IdVector>() {
-                @Override public TieredIndex.IdVector get(int i) { return new TieredIndex.IdVector(ids[i], run.rows[ids[i]]); }
+            tier.rebuildFrom(
+                new AbstractList<TieredIndex.IdVector>() {
+                    @Override
+                    public TieredIndex.IdVector get(int i) {
+                        return new TieredIndex.IdVector(ids[i], run.rows[ids[i]]);
+                    }
 
-                @Override public int size() { return ids.length; }
-            });
+                    @Override
+                    public int size() {
+                        return ids.length;
+                    }
+                }
+            );
             Files.createDirectories(dir);
             tier.checkpoint(dir);
         }
 
-        @Override public void seal(int[] deleted, int[] added) {
+        @Override
+        public void seal(int[] deleted, int[] added) {
             for (int id : deleted) if (!tier.delete(id)) throw new IllegalStateException("the delete of the live id " + id + " returned false");
             for (int id : added) tier.add(id, run.rows[id]);
             tier.sealNow();
@@ -315,16 +363,19 @@ public final class CompactorMerges {
             if (sizes.length != 2) throw new IllegalStateException("before the merge the tier has segments " + Arrays.toString(sizes));
         }
 
-        @Override public long[] merge(int[] live, int liveCount) {
+        @Override
+        public long[] merge(int[] live, int liveCount) {
             TieredIndex.Stats s0 = tier.stats();
             tier.mergeNow();
             TieredIndex.Stats s1 = tier.stats();
-            if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null)
-                throw new IllegalStateException("mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError());
-            return new long[] {s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1};
+            if (s1.merges() - s0.merges() != 1 || s1.segments() != 1 || s1.failures() != 0 || tier.lastError() != null) throw new IllegalStateException(
+                "mergeNow ran " + (s1.merges() - s0.merges()) + " merges, segments " + Arrays.toString(s1.segmentSizes()) + ", " + tier.lastError()
+            );
+            return new long[] { s1.segmentSizes()[0], s1.mergedVectors() - s0.mergedVectors(), -1, -1 };
         }
 
-        @Override public long persist() throws IOException {
+        @Override
+        public long persist() throws IOException {
             Map<String, Long> before = files(dir);
             tier.checkpoint(dir);
             long bytes = 0;
@@ -340,19 +391,21 @@ public final class CompactorMerges {
             return m;
         }
 
-        @Override public long[] search(float[] q, int k, int ef) {
+        @Override
+        public long[] search(float[] q, int k, int ef) {
             Hit[] h = tier.search(q, k, null, ef);
             long[] ids = new long[h.length];
             for (int i = 0; i < h.length; i++) ids[i] = h[i].id();
             return ids;
         }
 
-        @Override public long[] shape() {
+        @Override
+        public long[] shape() {
             GraphShape s = new GraphShape();
-            s.add(tier, new float[][] {new float[run.dim]});
+            s.add(tier, new float[][] { new float[run.dim] });
             long total = 0;
             for (Object segment : (Object[]) read(read(tier, "view"), "segs")) total += ((SealedGraph) read(segment, "g")).n;
-            return new long[] {s.nodes, total - s.nodes, s.unreached};
+            return new long[] { s.nodes, total - s.nodes, s.unreached };
         }
 
         /**
@@ -371,14 +424,16 @@ public final class CompactorMerges {
                 lv[(int) g.ids[r]] = g.level[r];
             }
             for (int r = 0; r < g.n; r++) for (int e = g.off0[r]; e < g.off0[r + 1]; e++) in[(int) g.ids[g.edges0[e]]]++;
-            return new int[][] {in, lv};
+            return new int[][] { in, lv };
         }
 
-        @Override public String about() {
+        @Override
+        public String about() {
             return "library=tiervec mode=" + mode;
         }
 
-        @Override public void close() {
+        @Override
+        public void close() {
             if (tier != null) tier.close();
         }
     }
@@ -387,6 +442,7 @@ public final class CompactorMerges {
 
     /** the vectors of a graph's ordinals; with live set, a request for an ordinal that is not live is counted, and fails when fail is set */
     static final class OrdVectors implements RandomAccessVectorValues {
+
         final VectorFloat<?>[] all;
         final int[] idOf;
         final int n, dim;
@@ -402,11 +458,18 @@ public final class CompactorMerges {
             this.deadAsks = deadAsks;
         }
 
-        @Override public int size() { return n; }
+        @Override
+        public int size() {
+            return n;
+        }
 
-        @Override public int dimension() { return dim; }
+        @Override
+        public int dimension() {
+            return dim;
+        }
 
-        @Override public VectorFloat<?> getVector(int ord) {
+        @Override
+        public VectorFloat<?> getVector(int ord) {
             if (live != null && !live.get(ord)) {
                 deadAsks.incrementAndGet();
                 throw new IllegalStateException("the compactor asked the caller for the vector of the deleted ordinal " + ord);
@@ -414,12 +477,19 @@ public final class CompactorMerges {
             return all[idOf[ord]];
         }
 
-        @Override public boolean isValueShared() { return false; }
+        @Override
+        public boolean isValueShared() {
+            return false;
+        }
 
-        @Override public RandomAccessVectorValues copy() { return this; }
+        @Override
+        public RandomAccessVectorValues copy() {
+            return this;
+        }
     }
 
     abstract static class JvArm implements Arm {
+
         final Run run;
         final ForkJoinPool pool;
         final int degree;
@@ -435,13 +505,28 @@ public final class CompactorMerges {
         }
 
         GraphIndexBuilder builder(RandomAccessVectorValues ravv) {
-            return new GraphIndexBuilder(BuildScoreProvider.randomAccessScoreProvider(ravv, VSF), run.dim, degree, run.efc, run.jvOverflow, run.jvAlpha, true, true, pool, pool);
+            return new GraphIndexBuilder(
+                BuildScoreProvider.randomAccessScoreProvider(ravv, VSF),
+                run.dim,
+                degree,
+                run.efc,
+                run.jvOverflow,
+                run.jvAlpha,
+                true,
+                true,
+                pool,
+                pool
+            );
         }
 
         /** writes a graph with its vectors inline (storedDim = dim) or without them (storedDim = 0); the bytes of the file */
         long write(ImmutableGraphIndex g, RandomAccessVectorValues v, int storedDim, Path p) throws IOException {
             VectorFloat<?> empty = VTS.createFloatVector(0);
-            try (GraphIndexWriter w = GraphIndexWriter.getBuilderFor(GraphIndexWriterTypes.RANDOM_ACCESS_PARALLEL, g, p).with(new InlineVectors(storedDim)).build()) {
+            try (
+                GraphIndexWriter w = GraphIndexWriter.getBuilderFor(GraphIndexWriterTypes.RANDOM_ACCESS_PARALLEL, g, p)
+                    .with(new InlineVectors(storedDim))
+                    .build()
+            ) {
                 w.write(Map.of(FeatureId.INLINE_VECTORS, ord -> new InlineVectors.State(storedDim == 0 ? empty : v.getVector(ord))));
             }
             return Files.size(p);
@@ -455,9 +540,17 @@ public final class CompactorMerges {
             searcher = new GraphSearcher(g);
         }
 
-        @Override public long[] search(float[] q, int k, int ef) {
+        @Override
+        public long[] search(float[] q, int k, int ef) {
             RandomAccessVectorValues v = new OrdVectors(run.vf, idOf, nodes, run.dim, null, null);
-            SearchResult r = searcher.search(DefaultSearchScoreProvider.exact(VTS.createFloatVector(q), VSF, v), k, Math.max(ef, k), Float.NEGATIVE_INFINITY, 0.0f, Bits.ALL);
+            SearchResult r = searcher.search(
+                DefaultSearchScoreProvider.exact(VTS.createFloatVector(q), VSF, v),
+                k,
+                Math.max(ef, k),
+                Float.NEGATIVE_INFINITY,
+                0.0f,
+                Bits.ALL
+            );
             SearchResult.NodeScore[] ns = r.getNodes();
             long[] ids = new long[ns.length];
             for (int i = 0; i < ns.length; i++) ids[i] = idOf[ns[i].node];
@@ -465,13 +558,15 @@ public final class CompactorMerges {
         }
 
         /** every ordinal of these graphs is a live row; the live ordinals that a walk from the entry on layer 0 does not reach */
-        @Override public long[] shape() throws IOException {
+        @Override
+        public long[] shape() throws IOException {
             boolean[] seen = new boolean[nodes];
             try (ImmutableGraphIndex.View view = graph.getView()) {
                 ImmutableGraphIndex.NodeAtLevel e = view.entryNode();
                 if (e != null) {
                     int[] queue = new int[nodes];
-                    int head = 0, tail = 0;
+                    int head = 0,
+                        tail = 0;
                     queue[tail++] = e.node;
                     seen[e.node] = true;
                     while (head < tail) {
@@ -488,17 +583,32 @@ public final class CompactorMerges {
             }
             long unreached = 0;
             for (boolean s : seen) if (!s) unreached++;
-            return new long[] {nodes, 0, unreached};
+            return new long[] { nodes, 0, unreached };
         }
 
         String jar() {
             Path p = Path.of(GraphIndexBuilder.class.getProtectionDomain().getCodeSource().getLocation().getPath());
-            return "library=jvector jar=" + p.getFileName() + " jarSha256=" + sha256(p) + " label=" + (run.o.get("jvector-label").isEmpty() ? "none" : run.o.get("jvector-label"))
-                    + " provider=" + VectorizationProvider.getInstance().getClass().getSimpleName() + " maxDegree=" + degree + " alpha=" + run.jvAlpha + " overflow=" + run.jvOverflow
-                    + " hierarchy=true refine=true";
+            return (
+                "library=jvector jar=" +
+                p.getFileName() +
+                " jarSha256=" +
+                sha256(p) +
+                " label=" +
+                (run.o.get("jvector-label").isEmpty() ? "none" : run.o.get("jvector-label")) +
+                " provider=" +
+                VectorizationProvider.getInstance().getClass().getSimpleName() +
+                " maxDegree=" +
+                degree +
+                " alpha=" +
+                run.jvAlpha +
+                " overflow=" +
+                run.jvOverflow +
+                " hierarchy=true refine=true"
+            );
         }
 
-        @Override public void close() throws Exception {
+        @Override
+        public void close() throws Exception {
             if (searcher != null) searcher.close();
             pool.shutdown();
         }
@@ -506,6 +616,7 @@ public final class CompactorMerges {
 
     /** a base on disk, a live graph on disk, and the compactor; external: graphs without vectors and the vectors from the caller (#777) */
     static final class CompactArm extends JvArm {
+
         final boolean external;
         final AtomicLong deadAsks = new AtomicLong();
         final int[] ordOf;
@@ -524,9 +635,12 @@ public final class CompactorMerges {
             Arrays.fill(ordOf, -1);
         }
 
-        int stored() { return external ? 0 : run.dim; }
+        int stored() {
+            return external ? 0 : run.dim;
+        }
 
-        @Override public void build(int[] ids) throws Exception {
+        @Override
+        public void build(int[] ids) throws Exception {
             RandomAccessVectorValues v = new OrdVectors(run.vf, ids, ids.length, run.dim, null, null);
             try (GraphIndexBuilder b = builder(v)) {
                 ImmutableGraphIndex g = b.build(v);
@@ -539,7 +653,9 @@ public final class CompactorMerges {
         void openBase(int[] ids) throws IOException {
             baseRs = ReaderSupplierFactory.open(baseFile);
             base = OnDiskGraphIndex.load(baseRs);
-            if (base.getIdUpperBound() != ids.length) throw new IllegalStateException("the base holds " + base.getIdUpperBound() + " ordinals, " + ids.length + " rows were written");
+            if (base.getIdUpperBound() != ids.length) throw new IllegalStateException(
+                "the base holds " + base.getIdUpperBound() + " ordinals, " + ids.length + " rows were written"
+            );
             baseLive = new FixedBitSet(ids.length);
             for (int i = 0; i < ids.length; i++) {
                 baseLive.set(i);
@@ -548,7 +664,8 @@ public final class CompactorMerges {
             searchOn(base, ids, ids.length);
         }
 
-        @Override public void seal(int[] deleted, int[] added) throws Exception {
+        @Override
+        public void seal(int[] deleted, int[] added) throws Exception {
             for (int id : deleted) {
                 int o = ordOf[id];
                 if (o < 0 || !baseLive.get(o)) throw new IllegalStateException("the deleted row " + id + " is not a live node of the base");
@@ -567,7 +684,8 @@ public final class CompactorMerges {
             live = OnDiskGraphIndex.load(liveRs);
         }
 
-        @Override public long[] merge(int[] liveRows, int liveCount) throws Exception {
+        @Override
+        public long[] merge(int[] liveRows, int liveCount) throws Exception {
             FixedBitSet liveAll = new FixedBitSet(liveIds.length);
             for (int i = 0; i < liveIds.length; i++) liveAll.set(i);
             List<OnDiskGraphIndex> sources = List.of(base, live);
@@ -576,12 +694,21 @@ public final class CompactorMerges {
             if (external) {
                 Constructor<OnDiskGraphIndexCompactor> k;
                 try {
-                    k = OnDiskGraphIndexCompactor.class.getConstructor(List.class, List.class, List.class, List.class, VectorSimilarityFunction.class, ForkJoinPool.class);
+                    k = OnDiskGraphIndexCompactor.class.getConstructor(
+                        List.class,
+                        List.class,
+                        List.class,
+                        List.class,
+                        VectorSimilarityFunction.class,
+                        ForkJoinPool.class
+                    );
                 } catch (NoSuchMethodException e) {
                     throw new IllegalStateException("this JVector has no constructor with vectors from the caller (datastax/jvector#777)", e);
                 }
-                List<RandomAccessVectorValues> vectors = List.of(new OrdVectors(run.vf, idOf, base.getIdUpperBound(), run.dim, baseLive, deadAsks),
-                        new OrdVectors(run.vf, liveIds, liveIds.length, run.dim, liveAll, deadAsks));
+                List<RandomAccessVectorValues> vectors = List.of(
+                    new OrdVectors(run.vf, idOf, base.getIdUpperBound(), run.dim, baseLive, deadAsks),
+                    new OrdVectors(run.vf, liveIds, liveIds.length, run.dim, liveAll, deadAsks)
+                );
                 c = k.newInstance(sources, vectors, null, alive, VSF, pool);
             } else {
                 c = new OnDiskGraphIndexCompactor(sources, alive, VSF, pool);
@@ -593,27 +720,32 @@ public final class CompactorMerges {
             int written = baseLive.cardinality() + liveIds.length;
             int[] ids = new int[written];
             Arrays.fill(ids, -1);
-            int[][] srcIds = {idOf, liveIds};
-            FixedBitSet[] srcLive = {baseLive, liveAll};
+            int[][] srcIds = { idOf, liveIds };
+            FixedBitSet[] srcLive = { baseLive, liveAll };
             for (int s = 0; s < 2; s++) {
                 for (int o = 0; o < srcIds[s].length; o++) {
                     int to = maps.get(s).oldToNew(o);
                     if (!srcLive[s].get(o)) {
-                        if (to != OrdinalMapper.OMITTED) throw new IllegalStateException("the deleted ordinal " + o + " of source " + s + " has the output ordinal " + to);
+                        if (to != OrdinalMapper.OMITTED) throw new IllegalStateException(
+                            "the deleted ordinal " + o + " of source " + s + " has the output ordinal " + to
+                        );
                         continue;
                     }
-                    if (to < 0 || to >= written || ids[to] != -1) throw new IllegalStateException("source " + s + " ordinal " + o + " maps to " + to + " of " + written);
+                    if (to < 0 || to >= written || ids[to] != -1) throw new IllegalStateException(
+                        "source " + s + " ordinal " + o + " maps to " + to + " of " + written
+                    );
                     ids[to] = srcIds[s][o];
                 }
             }
             if (written != liveCount) throw new IllegalStateException("the merge wrote " + written + " rows, " + liveCount + " are live");
             pendingIds = ids;
-            return new long[] {written, 0, written - retainedOnly, Files.size(next)};
+            return new long[] { written, 0, written - retainedOnly, Files.size(next) };
         }
 
         int[] pendingIds;
 
-        @Override public long persist() throws Exception {
+        @Override
+        public long persist() throws Exception {
             searcher.close();
             searcher = null;
             base.close();
@@ -627,11 +759,13 @@ public final class CompactorMerges {
             return 0;
         }
 
-        @Override public String about() {
+        @Override
+        public String about() {
             return jar() + " compactor=" + (external ? "callerVectors" : "inlineVectors") + " deadAsks=" + deadAsks.get();
         }
 
-        @Override public void close() throws Exception {
+        @Override
+        public void close() throws Exception {
             super.close();
             if (base != null) base.close();
             if (baseRs != null) baseRs.close();
@@ -640,6 +774,7 @@ public final class CompactorMerges {
 
     /** a JVector graph built again over the live rows at every merge */
     static final class RebuildArm extends JvArm {
+
         GraphIndexBuilder current;
         RandomAccessVectorValues vectors;
 
@@ -657,25 +792,35 @@ public final class CompactorMerges {
             searchOn(g, ids, ids.length);
         }
 
-        @Override public void build(int[] ids) throws Exception { rebuild(ids); }
-
-        @Override public void seal(int[] deleted, int[] added) {}
-
-        @Override public long[] merge(int[] live, int liveCount) throws Exception {
-            rebuild(Arrays.copyOf(live, liveCount));
-            return new long[] {liveCount, liveCount, liveCount, -1};
+        @Override
+        public void build(int[] ids) throws Exception {
+            rebuild(ids);
         }
 
-        @Override public long persist() throws IOException {
+        @Override
+        public void seal(int[] deleted, int[] added) {}
+
+        @Override
+        public long[] merge(int[] live, int liveCount) throws Exception {
+            rebuild(Arrays.copyOf(live, liveCount));
+            return new long[] { liveCount, liveCount, liveCount, -1 };
+        }
+
+        @Override
+        public long persist() throws IOException {
             Path p = run.work.resolve("rebuilt.graph");
             long bytes = write(graph, vectors, run.dim, p);
             Files.delete(p);
             return bytes;
         }
 
-        @Override public String about() { return jar() + " compactor=none"; }
+        @Override
+        public String about() {
+            return jar() + " compactor=none";
+        }
 
-        @Override public void close() throws Exception {
+        @Override
+        public void close() throws Exception {
             super.close();
             if (current != null) current.close();
         }
@@ -684,6 +829,7 @@ public final class CompactorMerges {
     // ---- the driver ----
 
     static final class Run {
+
         final Map<String, String> o;
         final int base, add, generations, dim, nq, k, ef, efc, m, threads, selfSample, selfQueries;
         final int[] efMore;
@@ -704,7 +850,7 @@ public final class CompactorMerges {
             this.o = o;
             base = num("base");
             churn = Double.parseDouble(o.get("churn-pct"));
-            add = (int) Math.round(base * churn / 100);
+            add = (int) Math.round((base * churn) / 100);
             generations = num("generations");
             nq = num("queries");
             k = num("k");
@@ -714,7 +860,11 @@ public final class CompactorMerges {
             threads = num("threads");
             selfSample = num("self-sample");
             selfQueries = num("self-queries");
-            efMore = o.get("ef-more").isEmpty() ? new int[0] : Arrays.stream(o.get("ef-more").split(",")).mapToInt(x -> Integer.parseInt(x.trim())).toArray();
+            efMore = o.get("ef-more").isEmpty()
+                ? new int[0]
+                : Arrays.stream(o.get("ef-more").split(","))
+                      .mapToInt(x -> Integer.parseInt(x.trim()))
+                      .toArray();
             jvAlpha = Float.parseFloat(o.get("jv-alpha"));
             jvOverflow = Float.parseFloat(o.get("jv-overflow"));
             seed = Long.parseLong(o.get("seed"));
@@ -736,7 +886,9 @@ public final class CompactorMerges {
             for (int i = 0; i < n; i++) vf[i] = VTS.createFloatVector(rows[i]);
         }
 
-        private int num(String key) { return Integer.parseInt(o.get(key)); }
+        private int num(String key) {
+            return Integer.parseInt(o.get(key));
+        }
 
         private void fail(String why) {
             failures.add(why);
@@ -774,13 +926,21 @@ public final class CompactorMerges {
                 long a = System.nanoTime();
                 arm.build(Arrays.copyOf(live, base));
                 long[] w1 = work();
-                out.line(Bench.f("BASE rows=%d buildFull=%d buildSubEq=%.0f buildCodes=%d buildSeconds=%.3f", base, w1[0] - w0[0], (w1[1] - w0[1]) / (double) dim, w1[2] - w0[2],
-                        (System.nanoTime() - a) / 1e9));
+                out.line(
+                    Bench.f(
+                        "BASE rows=%d buildFull=%d buildSubEq=%.0f buildCodes=%d buildSeconds=%.3f",
+                        base,
+                        w1[0] - w0[0],
+                        (w1[1] - w0[1]) / (double) dim,
+                        w1[2] - w0[2],
+                        (System.nanoTime() - a) / 1e9
+                    )
+                );
                 out.line("ABOUT " + arm.about());
                 checkpoint(arm, 0, live, liveCount, 0, 0, null, null, null, 0, 0, 0, null);
                 int nextId = base;
                 for (int g = 1; g <= generations; g++) {
-                    int deletes = (int) Math.round(liveCount * churn / 100);
+                    int deletes = (int) Math.round((liveCount * churn) / 100);
                     SplittableRandom r = new SplittableRandom(Bench.mix(seed) + g);
                     for (int i = 0; i < deletes; i++) MergeGenerations.swap(live, i, i + r.nextInt(liveCount - i));
                     int[] deleted = Arrays.copyOf(live, deletes);
@@ -809,8 +969,14 @@ public final class CompactorMerges {
                     long persistNs = System.nanoTime() - tp;
                     long[] io1 = io();
                     long[] s3 = work();
-                    checkpoint(arm, g, live, liveCount, deletes, add, diff(s0, s1), diff(s1, s2), diff(s2, s3), sealNs, mergeNs, persistNs,
-                            new long[] {merged[0], merged[1], merged[2], merged[3] < 0 ? persisted : merged[3] + persisted, io1[0] - io0[0], io1[1] - io0[1]});
+                    checkpoint(arm, g, live, liveCount, deletes, add, diff(s0, s1), diff(s1, s2), diff(s2, s3), sealNs, mergeNs, persistNs, new long[] {
+                        merged[0],
+                        merged[1],
+                        merged[2],
+                        merged[3] < 0 ? persisted : merged[3] + persisted,
+                        io1[0] - io0[0],
+                        io1[1] - io0[1]
+                    });
                 }
                 out.line("ABOUT-END " + arm.about());
                 out.line(Bench.f("MEMORY end rssPeakMB=%.0f", Bench.statusKb("VmHWM") / 1024.0));
@@ -822,7 +988,9 @@ public final class CompactorMerges {
                 scanPool.shutdown();
             }
             for (String why : failures) out.line("CMERGE-FAILURE " + why);
-            out.line(Bench.f("SUMMARY status=%s failures=%d wallSeconds=%.1f", failures.isEmpty() ? "OK" : "FAIL", failures.size(), (System.nanoTime() - t0) / 1e9));
+            out.line(
+                Bench.f("SUMMARY status=%s failures=%d wallSeconds=%.1f", failures.isEmpty() ? "OK" : "FAIL", failures.size(), (System.nanoTime() - t0) / 1e9)
+            );
             out.line("END");
             out.close();
             return failures.isEmpty() ? 0 : 1;
@@ -840,16 +1008,38 @@ public final class CompactorMerges {
             String sha = Bench.sh("git", "-C", o.get("repo"), "rev-parse", "HEAD");
             out.line("COMMIT sha=" + (sha == null ? "unknown" : sha));
             out.line("CPU model=\"" + Bench.cpuinfoOf(0)[0] + "\" availableProcessors=" + Runtime.getRuntime().availableProcessors());
-            out.line("JDK version=" + System.getProperty("java.version") + " vendor=" + System.getProperty("java.vendor") + " runtime=" + System.getProperty("java.runtime.version"));
+            out.line(
+                "JDK version=" +
+                    System.getProperty("java.version") +
+                    " vendor=" +
+                    System.getProperty("java.vendor") +
+                    " runtime=" +
+                    System.getProperty("java.runtime.version")
+            );
             out.line("JVM maxHeapMiB=" + Runtime.getRuntime().maxMemory() / (1 << 20));
             StringBuilder ps = new StringBuilder();
-            for (Map.Entry<String, String> e : new TreeMap<>(o).entrySet()) ps.append(ps.length() == 0 ? "" : " ").append(e.getKey()).append('=').append(e.getValue());
+            for (Map.Entry<String, String> e : new TreeMap<>(o).entrySet())
+                ps.append(ps.length() == 0 ? "" : " ")
+                    .append(e.getKey())
+                    .append('=')
+                    .append(e.getValue());
             out.line("PARAMS " + ps);
             CRC32 c = new CRC32();
             for (float[] x : rows) for (float v : x) MergeGenerations.crc(c, Float.floatToIntBits(v));
             CRC32 cq = new CRC32();
             for (float[] x : qs) for (float v : x) MergeGenerations.crc(cq, Float.floatToIntBits(v));
-            out.line(Bench.f("DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d rowsCrc=%08x queriesCrc=%08x ", rows.length, base, add, nq, dim, c.getValue(), cq.getValue()) + source);
+            out.line(
+                Bench.f(
+                    "DATA rows=%d base=%d addPerGeneration=%d queries=%d dim=%d rowsCrc=%08x queriesCrc=%08x ",
+                    rows.length,
+                    base,
+                    add,
+                    nq,
+                    dim,
+                    c.getValue(),
+                    cq.getValue()
+                ) + source
+            );
         }
 
         /** the exact top k of a query over the live rows: score, then lower id first */
@@ -877,18 +1067,42 @@ public final class CompactorMerges {
             return t;
         }
 
-        void checkpoint(Arm arm, int g, int[] live, int liveCount, int deletes, int added, long[] seal, long[] merge, long[] persist, long sealNs, long mergeNs,
-                        long persistNs, long[] rowsAndBytes) throws Exception {
+        void checkpoint(
+            Arm arm,
+            int g,
+            int[] live,
+            int liveCount,
+            int deletes,
+            int added,
+            long[] seal,
+            long[] merge,
+            long[] persist,
+            long sealNs,
+            long mergeNs,
+            long persistNs,
+            long[] rowsAndBytes
+        ) throws Exception {
             int[] liveNow = Arrays.copyOf(live, liveCount);
-            long[][] truth = scanPool.submit(() -> IntStream.range(0, nq).parallel().mapToObj(q -> exact(qs[q], liveNow, liveCount)).toArray(long[][]::new)).get();
-            double sum = 0, min = 1;
-            int below = 0, bad = 0;
+            long[][] truth = scanPool
+                .submit(() ->
+                    IntStream.range(0, nq)
+                        .parallel()
+                        .mapToObj(q -> exact(qs[q], liveNow, liveCount))
+                        .toArray(long[][]::new)
+                )
+                .get();
+            double sum = 0,
+                min = 1;
+            int below = 0,
+                bad = 0;
             long[] w0 = work();
             for (int q = 0; q < nq; q++) {
                 long[] h = arm.search(qs[q], k, ef);
                 bad += badAnswers(h, Math.min(k, liveCount));
                 long[] t = truth[q];
-                long hit = Arrays.stream(h).filter(id -> Arrays.stream(t).anyMatch(x -> x == id)).count();
+                long hit = Arrays.stream(h)
+                    .filter(id -> Arrays.stream(t).anyMatch(x -> x == id))
+                    .count();
                 double rec = t.length == 0 ? 1 : hit / (double) t.length;
                 sum += rec;
                 min = Math.min(min, rec);
@@ -908,13 +1122,16 @@ public final class CompactorMerges {
             }
             StringBuilder more = new StringBuilder();
             for (int e : efMore) {
-                double es = 0, emin = 1;
+                double es = 0,
+                    emin = 1;
                 int ebelow = 0;
                 for (int q = 0; q < nq; q++) {
                     long[] h = arm.search(qs[q], k, e);
                     bad += badAnswers(h, Math.min(k, liveCount));
                     long[] t = truth[q];
-                    long hit = Arrays.stream(h).filter(id -> Arrays.stream(t).anyMatch(x -> x == id)).count();
+                    long hit = Arrays.stream(h)
+                        .filter(id -> Arrays.stream(t).anyMatch(x -> x == id))
+                        .count();
                     double rec = t.length == 0 ? 1 : hit / (double) t.length;
                     es += rec;
                     emin = Math.min(emin, rec);
@@ -926,7 +1143,8 @@ public final class CompactorMerges {
             SplittableRandom r2 = new SplittableRandom(Bench.mix(seed + 11) + g);
             int selfQ = Math.min(selfQueries, liveCount);
             if (selfQ < liveCount) for (int i = 0; i < selfQ; i++) MergeGenerations.swap(pick2, i, i + r2.nextInt(liveCount - i));
-            int lost = 0, ties = 0;
+            int lost = 0,
+                ties = 0;
             // #283: the in-degree of the rows of a tiervec arm by the generation that added them, and what each lost row is
             int[][] deg = arm instanceof TierArm t ? t.degrees() : null;
             int[][] selfHist = deg == null ? null : new int[g + 1][HIST];
@@ -947,8 +1165,18 @@ public final class CompactorMerges {
                     if (deg != null) {
                         long[] h20 = arm.search(v, k, 20);
                         long[] h100 = arm.search(v, k, 100);
-                        lostRows.add(Bench.f("SELFLOST g=%d id=%d from=%d indeg=%d level=%d ef20=%d ef100=%d", g, id, origin(id), deg[0][id], deg[1][id],
-                                Arrays.stream(h20).anyMatch(x -> x == id) ? 1 : 0, Arrays.stream(h100).anyMatch(x -> x == id) ? 1 : 0));
+                        lostRows.add(
+                            Bench.f(
+                                "SELFLOST g=%d id=%d from=%d indeg=%d level=%d ef20=%d ef100=%d",
+                                g,
+                                id,
+                                origin(id),
+                                deg[0][id],
+                                deg[1][id],
+                                Arrays.stream(h20).anyMatch(x -> x == id) ? 1 : 0,
+                                Arrays.stream(h100).anyMatch(x -> x == id) ? 1 : 0
+                            )
+                        );
                     }
                 }
             }
@@ -970,14 +1198,55 @@ public final class CompactorMerges {
             if (bad > 0) fail("generation " + g + ": " + bad + " bad answers (a deleted or unknown id, a repeated id, or fewer than k ids)");
             StringBuilder b = new StringBuilder(Bench.f("GEN g=%d deleted=%d added=%d live=%d", g, deletes, added, liveCount));
             if (g > 0) {
-                b.append(Bench.f(" sealFull=%d sealSubEq=%.0f sealCodes=%d sealSeconds=%.3f sealBytes=%d", seal[0], seal[1] / (double) dim, seal[2], sealNs / 1e9, sealBytes));
-                b.append(Bench.f(" mergeFull=%d mergeSubEq=%.0f mergeCodes=%d mergeSeconds=%.3f persistFull=%d persistSeconds=%.3f", merge[0], merge[1] / (double) dim, merge[2],
-                        mergeNs / 1e9, persist[0], persistNs / 1e9));
-                b.append(Bench.f(" rowsWritten=%d rowsBuilt=%d rowsRelinked=%d outBytes=%d ioWriteBytes=%d ioWchar=%d", rowsAndBytes[0], rowsAndBytes[1], rowsAndBytes[2],
-                        rowsAndBytes[3], rowsAndBytes[4], rowsAndBytes[5]));
+                b.append(
+                    Bench.f(
+                        " sealFull=%d sealSubEq=%.0f sealCodes=%d sealSeconds=%.3f sealBytes=%d",
+                        seal[0],
+                        seal[1] / (double) dim,
+                        seal[2],
+                        sealNs / 1e9,
+                        sealBytes
+                    )
+                );
+                b.append(
+                    Bench.f(
+                        " mergeFull=%d mergeSubEq=%.0f mergeCodes=%d mergeSeconds=%.3f persistFull=%d persistSeconds=%.3f",
+                        merge[0],
+                        merge[1] / (double) dim,
+                        merge[2],
+                        mergeNs / 1e9,
+                        persist[0],
+                        persistNs / 1e9
+                    )
+                );
+                b.append(
+                    Bench.f(
+                        " rowsWritten=%d rowsBuilt=%d rowsRelinked=%d outBytes=%d ioWriteBytes=%d ioWchar=%d",
+                        rowsAndBytes[0],
+                        rowsAndBytes[1],
+                        rowsAndBytes[2],
+                        rowsAndBytes[3],
+                        rowsAndBytes[4],
+                        rowsAndBytes[5]
+                    )
+                );
             }
-            b.append(Bench.f(" graphLive=%d deletedLeft=%d missing=%d unreached=%d recall=%.5f recallMin=%.2f below09=%d selfSample=%d selfMiss=%d searchFullPerQuery=%.1f bad=%d",
-                    shape[0], shape[1], liveCount - shape[0], shape[2], sum / nq, min, below, sample, selfMiss, (w1[0] - w0[0]) / (double) nq, bad));
+            b.append(
+                Bench.f(
+                    " graphLive=%d deletedLeft=%d missing=%d unreached=%d recall=%.5f recallMin=%.2f below09=%d selfSample=%d selfMiss=%d searchFullPerQuery=%.1f bad=%d",
+                    shape[0],
+                    shape[1],
+                    liveCount - shape[0],
+                    shape[2],
+                    sum / nq,
+                    min,
+                    below,
+                    sample,
+                    selfMiss,
+                    (w1[0] - w0[0]) / (double) nq,
+                    bad
+                )
+            );
             out.line(b.append(more).toString());
         }
 
@@ -991,7 +1260,8 @@ public final class CompactorMerges {
 
         /** rows=, mean= (of the in-degrees, the last bucket counted at its lower bound) and hist= (the counts per in-degree, comma separated) */
         static String histText(int[] h) {
-            long n = 0, sum = 0;
+            long n = 0,
+                sum = 0;
             for (int d = 0; d < h.length; d++) {
                 n += h[d];
                 sum += (long) d * h[d];

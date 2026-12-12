@@ -54,6 +54,7 @@ interface SealedVectors {
      * (a segment of 1 GiB has about 5,000). The cost per distance is one shift, one mask, and one more array load.
      */
     final class OnHeap implements SealedVectors {
+
         /** the most bytes of one array that this class aims for (a row of more than this has an array of its own); below half of the smallest G1 region */
         static final int CHUNK_BYTES = 256 << 10;
 
@@ -159,6 +160,7 @@ interface SealedVectors {
      * vectors is written to a file and then replaced by one that maps it; nothing else searches it.
      */
     final class Blocks implements SealedVectors {
+
         private final float[][] blocks;
         private final int[] ords;
         private final int dim, shift, mask;
@@ -236,6 +238,7 @@ interface SealedVectors {
      * space. The file must not change while it is mapped: the checksum of the section is checked before it is mapped, not at a read.
      */
     final class Mapped implements SealedVectors {
+
         /** set when this process maps its first piece, and never cleared */
         private static volatile boolean used;
 
@@ -264,7 +267,10 @@ interface SealedVectors {
             for (int i = 0; i < pieces.length; i++) {
                 final int first = i << shift;
                 final long bytes = (long) Math.min(perPiece, rows - first) * rowBytes;
-                pieces[i] = ch.map(FileChannel.MapMode.READ_ONLY, offset + (long) first * rowBytes, bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+                pieces[i] = ch
+                    .map(FileChannel.MapMode.READ_ONLY, offset + (long) first * rowBytes, bytes)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .asFloatBuffer();
                 used = true;
             }
             return new Mapped(pieces, dim, shift, rows * dim);

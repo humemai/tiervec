@@ -28,10 +28,13 @@ import java.util.stream.IntStream;
  * registered run uses the defaults with 10,000 and 100,000 rows, each with the seeds 1, 2 and 3.
  */
 public final class FilterDeleted {
-    static final String[] STATES = {"fresh", "random30", "cluster30"};
-    static final String[] ARMS = {"walk", "scanfirst", "acorn", "navix", "acorn-wide", "navix-wide"};
+
+    static final String[] STATES = { "fresh", "random30", "cluster30" };
+    static final String[] ARMS = { "walk", "scanfirst", "acorn", "navix", "acorn-wide", "navix-wide" };
     private static final double HIDDEN = 0.3;
-    private static final int K = 10, EF = 100, NEIGHBOURS = 100;
+    private static final int K = 10,
+        EF = 100,
+        NEIGHBOURS = 100;
 
     private final List<String> lines = new ArrayList<>();
     private final List<String> table = new ArrayList<>();
@@ -65,8 +68,10 @@ public final class FilterDeleted {
             o.put(name, args[i + 1]);
         }
         long seed = Long.parseLong(o.get("seed"));
-        int rows = Integer.parseInt(o.get("rows")), dim = Integer.parseInt(o.get("dim"));
-        int clusters = Integer.parseInt(o.get("clusters")), queries = Integer.parseInt(o.get("queries"));
+        int rows = Integer.parseInt(o.get("rows")),
+            dim = Integer.parseInt(o.get("dim"));
+        int clusters = Integer.parseInt(o.get("clusters")),
+            queries = Integer.parseInt(o.get("queries"));
         if (rows < 1000 || dim < 2 || clusters < 2 || queries < 1) {
             System.err.println("needs at least 1000 rows, a dimension and clusters of at least 2, and a query");
             System.exit(2);
@@ -88,8 +93,17 @@ public final class FilterDeleted {
     private void run(Map<String, String> o, long seed, int rows, int dim, int clusters, int queries) {
         line("FILTER-DELETED format=1");
         String commit = Bench.sh("git", "rev-parse", "HEAD");
-        String machine = "commit=" + (commit == null ? "unknown" : commit) + " jdk=" + System.getProperty("java.runtime.version")
-                + " arch=" + System.getProperty("os.arch") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes();
+        String machine =
+            "commit=" +
+            (commit == null ? "unknown" : commit) +
+            " jdk=" +
+            System.getProperty("java.runtime.version") +
+            " arch=" +
+            System.getProperty("os.arch") +
+            " kernels=" +
+            (Kernels.VECTOR ? "vector" : "scalar") +
+            " lanes=" +
+            Kern.lanes();
         line("RUN started=" + Instant.now() + " " + machine);
         line("OPTIONS " + o + " k=" + K + " ef=" + EF + " hidden=" + HIDDEN);
 
@@ -114,52 +128,119 @@ public final class FilterDeleted {
         for (int i = 0; i < rows; i++) building.add(i, data[i]);
         SealedGraph graph = building.seal();
         if (graph.size() != rows) throw new IllegalStateException("the sealed graph holds " + graph.size() + " of " + rows + " rows");
-        line("GRAPH rows=" + graph.size() + " M=" + graph.params.M() + " efConstruction=" + graph.params.efConstruction() + " alpha=" + graph.params.alpha()
-                + " sq8=" + graph.params.sq8() + " maxLevel=" + graph.maxLevel + " layer0Edges=" + graph.edges0.length);
+        line(
+            "GRAPH rows=" +
+                graph.size() +
+                " M=" +
+                graph.params.M() +
+                " efConstruction=" +
+                graph.params.efConstruction() +
+                " alpha=" +
+                graph.params.alpha() +
+                " sq8=" +
+                graph.params.sq8() +
+                " maxLevel=" +
+                graph.maxLevel +
+                " layer0Edges=" +
+                graph.edges0.length
+        );
 
         // the similarity of every row to every query, by a loop of the benchmark: no counted kernel
         float[][] sims = new float[queries][rows];
-        IntStream.range(0, queries).parallel().forEach(i -> {
-            for (int row = 0; row < rows; row++) sims[i][row] = FilterScreen.dot(asked[i], data[row]);
-        });
+        IntStream.range(0, queries)
+            .parallel()
+            .forEach(i -> {
+                for (int row = 0; row < rows; row++) sims[i][row] = FilterScreen.dot(asked[i], data[row]);
+            });
 
-        table.add(String.join("\t", "seed", "rows", "state", "filter", "share", "correlation", "arm", "recall", "distancesPerQuery",
-                "filterCallsPerQuery", "scanRate", "walkRowsPerQuery", "rowsVisitedPerQuery", "listEntriesPerQuery", "shortAnswers"));
+        table.add(
+            String.join(
+                "\t",
+                "seed",
+                "rows",
+                "state",
+                "filter",
+                "share",
+                "correlation",
+                "arm",
+                "recall",
+                "distancesPerQuery",
+                "filterCallsPerQuery",
+                "scanRate",
+                "walkRowsPerQuery",
+                "rowsVisitedPerQuery",
+                "listEntriesPerQuery",
+                "shortAnswers"
+            )
+        );
         summary.add("## Deleted filter screen, " + rows + " rows, seed " + seed);
         summary.add("");
-        summary.add(dim + " dimensions, " + clusters + " clusters, " + queries + " queries per cell, k " + K + ", ef " + EF + ". "
-                + machine.replace(" ", ", ") + ". No timing.");
+        summary.add(
+            dim +
+                " dimensions, " +
+                clusters +
+                " clusters, " +
+                queries +
+                " queries per cell, k " +
+                K +
+                ", ef " +
+                EF +
+                ". " +
+                machine.replace(" ", ", ") +
+                ". No timing."
+        );
         summary.add("");
-        summary.add("| State | Filter | Share | Correlation | Arm | Recall@10 | Distances | Filter calls | Scan rate | Walk rows | Rows visited "
-                + "| List entries | Short answers |");
+        summary.add(
+            "| State | Filter | Share | Correlation | Arm | Recall@10 | Distances | Filter calls | Scan rate | Walk rows | Rows visited " +
+                "| List entries | Short answers |"
+        );
         summary.add("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 
         FilterWalk[] walks = {
-                new FilterWalk(graph, FilterWalk.Rule.SHIPPED),
-                null,
-                new FilterWalk(graph, FilterWalk.Rule.ACORN, true, 1),
-                new FilterWalk(graph, FilterWalk.Rule.NAVIX, true, 1),
-                new FilterWalk(graph, FilterWalk.Rule.ACORN, true, 2),
-                new FilterWalk(graph, FilterWalk.Rule.NAVIX, true, 2)};
+            new FilterWalk(graph, FilterWalk.Rule.SHIPPED),
+            null,
+            new FilterWalk(graph, FilterWalk.Rule.ACORN, true, 1),
+            new FilterWalk(graph, FilterWalk.Rule.NAVIX, true, 1),
+            new FilterWalk(graph, FilterWalk.Rule.ACORN, true, 2),
+            new FilterWalk(graph, FilterWalk.Rule.NAVIX, true, 2)
+        };
         for (int state = 0; state < STATES.length; state++) {
             boolean[] hidden = hidden(new SplittableRandom(Bench.mix(seed * 1_000_003L + state)), state, members, rows);
             boolean[] live = new boolean[rows];
             for (int i = 0; i < rows; i++) live[i] = !hidden[i];
-            int[] liveIds = IntStream.range(0, rows).filter(i -> live[i]).toArray();
+            int[] liveIds = IntStream.range(0, rows)
+                .filter(i -> live[i])
+                .toArray();
             int[][] liveMembers = new int[clusters][];
-            for (int c = 0; c < clusters; c++) liveMembers[c] = Arrays.stream(members[c]).filter(i -> live[i]).toArray();
+            for (int c = 0; c < clusters; c++) liveMembers[c] = Arrays.stream(members[c])
+                .filter(i -> live[i])
+                .toArray();
             // as a tier names the hidden rows of a segment: by the row of the graph, and null when there is none
             IntPredicate visible = state == 0 ? null : row -> live[(int) graph.ids[row]];
-            line("STATE " + STATES[state] + " rows=" + rows + " hidden=" + (rows - liveIds.length)
-                    + " liveByCluster=" + Arrays.toString(Arrays.stream(liveMembers).mapToInt(m -> m.length).toArray()));
+            line(
+                "STATE " +
+                    STATES[state] +
+                    " rows=" +
+                    rows +
+                    " hidden=" +
+                    (rows - liveIds.length) +
+                    " liveByCluster=" +
+                    Arrays.toString(
+                        Arrays.stream(liveMembers)
+                            .mapToInt(m -> m.length)
+                            .toArray()
+                    )
+            );
             int[][] nearest = new int[queries][];
-            IntStream.range(0, queries).parallel().forEach(i -> nearest[i] = FilterScreen.top(sims[i], live, NEIGHBOURS));
+            IntStream.range(0, queries)
+                .parallel()
+                .forEach(i -> nearest[i] = FilterScreen.top(sims[i], live, NEIGHBOURS));
 
             List<int[]> cells = new ArrayList<>(); // {kind, index of the share}; kind 3 has no filter of the host
             for (int kind = 0; kind < FilterScreen.KINDS.length; kind++) {
-                for (int s = 0; s < FilterScreen.SHARES.length; s++) cells.add(new int[] {kind, s});
+                for (int s = 0; s < FilterScreen.SHARES.length; s++) cells.add(new int[] { kind, s });
             }
-            if (state != 0) cells.add(new int[] {FilterScreen.KINDS.length, 0});
+            if (state != 0) cells.add(new int[] { FilterScreen.KINDS.length, 0 });
             for (int[] cell : cells) {
                 int kind = cell[0];
                 boolean none = kind == FilterScreen.KINDS.length;
@@ -193,15 +274,19 @@ public final class FilterDeleted {
                     int[] truth = FilterScreen.top(sims[i], allowed, K);
                     for (int a = 0; a < ARMS.length; a++) {
                         long[] asks = new long[1];
-                        LongPredicate filter = none ? null : id -> {
-                            asks[0]++;
-                            if (hidden[(int) id]) fail("the filter was asked about a hidden row");
-                            return allowed[(int) id];
-                        };
+                        LongPredicate filter = none
+                            ? null
+                            : id -> {
+                                  asks[0]++;
+                                  if (hidden[(int) id]) fail("the filter was asked about a hidden row");
+                                  return allowed[(int) id];
+                              };
                         long before = DistanceCount.soFar();
                         Hit[] hits;
                         boolean scanned;
-                        long walkRows = 0, entries = 0, distances;
+                        long walkRows = 0,
+                            entries = 0,
+                            distances;
                         if (ARMS[a].equals("walk")) {
                             hits = graph.search(asked[i], K, filter, visible, EF, 0.0, null);
                             distances = DistanceCount.soFar() - before;
@@ -247,15 +332,56 @@ public final class FilterDeleted {
                 for (int a = 0; a < ARMS.length; a++) {
                     Cell sum = sums[a];
                     double q = queries;
-                    String[] row = {Long.toString(seed), Integer.toString(rows), STATES[state], name, Double.toString(share),
-                            Bench.f("%.3f", correlation / q), ARMS[a], Bench.f("%.4f", sum.recall / q), Bench.f("%.1f", sum.distances / q),
-                            Bench.f("%.1f", sum.calls / q), Bench.f("%.4f", sum.scans / q), Bench.f("%.1f", sum.walkRows / q),
-                            Bench.f("%.1f", sum.visited / q), Bench.f("%.1f", sum.entries / q), Integer.toString(sum.shortOnes)};
+                    String[] row = {
+                        Long.toString(seed),
+                        Integer.toString(rows),
+                        STATES[state],
+                        name,
+                        Double.toString(share),
+                        Bench.f("%.3f", correlation / q),
+                        ARMS[a],
+                        Bench.f("%.4f", sum.recall / q),
+                        Bench.f("%.1f", sum.distances / q),
+                        Bench.f("%.1f", sum.calls / q),
+                        Bench.f("%.4f", sum.scans / q),
+                        Bench.f("%.1f", sum.walkRows / q),
+                        Bench.f("%.1f", sum.visited / q),
+                        Bench.f("%.1f", sum.entries / q),
+                        Integer.toString(sum.shortOnes)
+                    };
                     table.add(String.join("\t", row));
-                    line("RESULT seed=" + row[0] + " rows=" + row[1] + " state=" + row[2] + " filter=" + row[3] + " share=" + row[4] + " correlation="
-                            + row[5] + " arm=" + row[6] + " recall=" + row[7] + " distancesPerQuery=" + row[8] + " filterCallsPerQuery=" + row[9]
-                            + " scanRate=" + row[10] + " walkRowsPerQuery=" + row[11] + " rowsVisitedPerQuery=" + row[12] + " listEntriesPerQuery="
-                            + row[13] + " shortAnswers=" + row[14]);
+                    line(
+                        "RESULT seed=" +
+                            row[0] +
+                            " rows=" +
+                            row[1] +
+                            " state=" +
+                            row[2] +
+                            " filter=" +
+                            row[3] +
+                            " share=" +
+                            row[4] +
+                            " correlation=" +
+                            row[5] +
+                            " arm=" +
+                            row[6] +
+                            " recall=" +
+                            row[7] +
+                            " distancesPerQuery=" +
+                            row[8] +
+                            " filterCallsPerQuery=" +
+                            row[9] +
+                            " scanRate=" +
+                            row[10] +
+                            " walkRowsPerQuery=" +
+                            row[11] +
+                            " rowsVisitedPerQuery=" +
+                            row[12] +
+                            " listEntriesPerQuery=" +
+                            row[13] +
+                            " shortAnswers=" +
+                            row[14]
+                    );
                     summary.add("| " + String.join(" | ", Arrays.copyOfRange(row, 2, row.length)) + " |");
                 }
             }
@@ -267,6 +393,7 @@ public final class FilterDeleted {
 
     /** the sums of one arm in one cell */
     private static final class Cell {
+
         double recall;
         long distances, calls, walkRows, visited, entries;
         int scans, shortOnes;

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
  * recycle step, which comes after the orphan repair, so forceInto could cut the only live link into a row that looked as if it had two.
  */
 class GraphInDegreeTest {
+
     static final int DIM = 8;
 
     static float[] vec(long serial) {

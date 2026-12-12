@@ -20,6 +20,7 @@ import java.util.TreeSet;
  * is how a real host serializes {@code apply} per index.
  */
 final class FakeHost implements RecordSource {
+
     /** one committed transaction: the adds, then the deletes */
     record Txn(List<TieredIndex.IdVector> adds, List<Long> deletes) {}
 
@@ -27,12 +28,12 @@ final class FakeHost implements RecordSource {
     final long seed;
     private long epoch;
     private final List<Txn> log = new ArrayList<>();
-    private int durable;                 // transactions of the log that survive a crash
+    private int durable; // transactions of the log that survive a crash
     private long nextId = 1;
-    private long serial;                 // never rewound: an id that is minted again gets another vector
+    private long serial; // never rewound: an id that is minted again gets another vector
     private final TreeMap<Long, float[]> records = new TreeMap<>();
     private final TreeSet<Long> everMinted = new TreeSet<>();
-    private boolean pinned;              // after a crash the recovered maximum is the one found at recovery, whatever the host mints before it opens the index
+    private boolean pinned; // after a crash the recovered maximum is the one found at recovery, whatever the host mints before it opens the index
     private long pinnedMax;
 
     FakeHost(int dim, long seed, long epoch) {
@@ -221,7 +222,12 @@ final class FakeHost implements RecordSource {
             Hit[] r = t.search(e.getValue(), 1, id -> id == target);
             assertEquals(1, r.length, what + ": live id " + target + " is not found");
             assertEquals(target, r[0].id(), what + ": id");
-            assertEquals(TierT.score(metric, e.getValue(), e.getValue()), r[0].score(), 1e-3f, what + ": id " + target + " holds another vector than the host's");
+            assertEquals(
+                TierT.score(metric, e.getValue(), e.getValue()),
+                r[0].score(),
+                1e-3f,
+                what + ": id " + target + " holds another vector than the host's"
+            );
         }
         float[] probe = TierT.vec(h.seed, 987_654_321L, h.dim);
         TreeSet<Long> dead;

@@ -2,7 +2,6 @@ package ai.humem.tiervec;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -25,18 +24,25 @@ import java.util.zip.CRC32C;
  * a manifest checksum over such a file would not tie the manifest to the content.
  */
 final class TailFile {
+
     private TailFile() {}
 
-    static final byte[] MAGIC = {'T', 'V', 'T', 'A', 'I', 'L', '0', '1'};
+    static final byte[] MAGIC = { 'T', 'V', 'T', 'A', 'I', 'L', '0', '1' };
     /** a reader refuses a larger major and opens a larger minor, like the segment format */
-    static final int MAJOR = 1, MINOR = 1;
+    static final int MAJOR = 1,
+        MINOR = 1;
     /** the minor version from which the vectors are the ones that the tail held (normalized under COSINE), not the ones that the host passed */
     static final int HELD_FROM_MINOR = 1;
     /** bytes of the header in this version; the last 4 are its CRC32C. A newer minor may make it longer, up to {@link #MAX_HEADER} */
     static final int HEADER_LEN = 40;
     static final int MAX_HEADER = 4096;
     /** byte offsets of the header fields */
-    static final int H_MAJOR = 8, H_MINOR = 10, H_LEN = 12, H_GEN = 16, H_ROWS = 24, H_DIM = 32;
+    static final int H_MAJOR = 8,
+        H_MINOR = 10,
+        H_LEN = 12,
+        H_GEN = 16,
+        H_ROWS = 24,
+        H_DIM = 32;
     private static final int BUFFER = 1 << 16;
 
     /** the rows of a tail: row {@code i} has {@code ids[i]}, {@code vers[i]} and {@code vecs[i]}; versions increase strictly with the row */
@@ -78,7 +84,13 @@ final class TailFile {
         if (n == 0) throw new IllegalArgumentException("an empty tail has no file");
         if (rows.vers().length != n || rows.vecs().length != n) throw new IllegalArgumentException("the arrays of the tail rows differ in length");
         ByteBuffer b = ByteBuffer.allocate(BUFFER).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(MAGIC).putShort((short) MAJOR).putShort((short) MINOR).putInt(HEADER_LEN).putLong(generation).putLong(n).putInt(dim);
+        b.put(MAGIC)
+            .putShort((short) MAJOR)
+            .putShort((short) MINOR)
+            .putInt(HEADER_LEN)
+            .putLong(generation)
+            .putLong(n)
+            .putInt(dim);
         b.putInt(SegmentFormat.crc32c(b.array(), 0, HEADER_LEN - 4));
         final CRC32C crc = new CRC32C();
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
@@ -187,13 +199,17 @@ final class TailFile {
         final int hl = (int) headerLen;
         if (SegmentFormat.crc32c(h.array(), 0, hl - 4) != h.getInt(hl - 4)) throw new CorruptException("CRC32C mismatch in the tail header", "TAIL");
         final int major = h.getShort(H_MAJOR) & 0xFFFF;
-        if (major < 1 || major > MAJOR) throw new UnsupportedException("tail format major version " + major + " is not supported (this reader supports " + MAJOR + ")");
+        if (major < 1 || major > MAJOR) throw new UnsupportedException(
+            "tail format major version " + major + " is not supported (this reader supports " + MAJOR + ")"
+        );
         final long gen = h.getLong(H_GEN);
         final long rows = h.getLong(H_ROWS);
         final long dim = Integer.toUnsignedLong(h.getInt(H_DIM));
         if (gen != m.generation() || rows != m.tailRows() || dim != m.fingerprint().dim()) {
-            throw new CorruptException("tail file " + file.getFileName() + " does not belong to this manifest: generation " + gen + ", " + rows
-                    + " rows of dimension " + dim, "TAIL");
+            throw new CorruptException(
+                "tail file " + file.getFileName() + " does not belong to this manifest: generation " + gen + ", " + rows + " rows of dimension " + dim,
+                "TAIL"
+            );
         }
         // the rows fill the file after the header exactly; written as a division so that no row count can overflow
         final long body = size - hl;
@@ -215,6 +231,7 @@ final class TailFile {
 
     /** reads the bytes after the header from front to back through one buffer, and keeps their CRC32C */
     private static final class In {
+
         private final FileChannel ch;
         private final long end;
         private long position;

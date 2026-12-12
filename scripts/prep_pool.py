@@ -13,6 +13,7 @@ dropped. The rest are clustered into --clusters clusters by spherical k-means (k
 no label changes or --iterations is reached). OUT_DIR gets pool.f32 (little endian float32), cluster.u8 (one label per vector), centres.f32,
 and meta.properties.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -32,7 +33,9 @@ def unit(m: np.ndarray) -> np.ndarray:
 def assign(x: np.ndarray, centres: np.ndarray) -> np.ndarray:
     """The centre with the largest dot product, in float64, in blocks."""
     c = centres.astype(np.float64)
-    return np.concatenate([np.argmax(x[s:s + 50_000].astype(np.float64) @ c.T, axis=1) for s in range(0, len(x), 50_000)])
+    return np.concatenate(
+        [np.argmax(x[s : s + 50_000].astype(np.float64) @ c.T, axis=1) for s in range(0, len(x), 50_000)]
+    )
 
 
 def main() -> None:
@@ -72,7 +75,9 @@ def main() -> None:
     sample = x[rng.choice(len(x), size=min(50_000, len(x)), replace=False)].astype(np.float64)
     centres = [sample[rng.integers(len(sample))]]
     for _ in range(args.clusters - 1):
-        far = np.maximum(0.0, 1.0 - np.max(sample @ np.asarray(centres).T, axis=1))  # half the squared distance to the nearest centre
+        far = np.maximum(
+            0.0, 1.0 - np.max(sample @ np.asarray(centres).T, axis=1)
+        )  # half the squared distance to the nearest centre
         centres.append(sample[rng.choice(len(sample), p=far / far.sum())])
     c = unit(np.asarray(centres)).astype("<f4")
     labels = assign(x, c)

@@ -52,46 +52,78 @@ import java.util.stream.Stream;
  * per check and run) in {@code --dir}. Exit code 0: every gate passed in every run; 1: a check failed or was not measured; 2: a wrong option.
  */
 public final class ScaleGate {
+
     private ScaleGate() {}
 
     static final String POSTED = "results/321/gates.properties";
     static final List<String> GATES = List.of("ingest", "memory", "recall", "filtered", "latency", "writes", "restart", "crash");
     /** the keys that every gates file holds; beside them {@code memory.heldGB.<dim>}, the estimate of the held bytes at {@code memory.heldRows} rows */
-    static final List<String> GATE_KEYS = List.of("runs", "k", "queries", "recall.min", "filtered.shares", "filtered.recallMin", "filtered.p99MaxMs",
-            "latency.passes", "latency.p50MaxMs", "latency.p99MaxMs", "churn.replaceShare", "churn.deleteShare", "writes.seconds", "writes.idleSeconds",
-            "writes.addsPerSecond", "writes.deletesPerSecond", "writes.searchesPerSecond", "writes.p99MaxRatio", "writes.addMaxMs", "writes.minPaceShare",
-            "ingest.maxHours", "ingest.abortHours", "memory.peakAnonMaxGiB", "memory.heldRows", "memory.heldMaxFactor", "memory.maxInputCachedShare",
-            "restart.maxSeconds", "restart.maxResidentShare", "crash.minKills", "crash.minPerPhase", "crash.maxAttempts", "crash.batchRows", "crash.changeRows",
-            "crash.phaseWaitSeconds");
+    static final List<String> GATE_KEYS = List.of(
+        "runs",
+        "k",
+        "queries",
+        "recall.min",
+        "filtered.shares",
+        "filtered.recallMin",
+        "filtered.p99MaxMs",
+        "latency.passes",
+        "latency.p50MaxMs",
+        "latency.p99MaxMs",
+        "churn.replaceShare",
+        "churn.deleteShare",
+        "writes.seconds",
+        "writes.idleSeconds",
+        "writes.addsPerSecond",
+        "writes.deletesPerSecond",
+        "writes.searchesPerSecond",
+        "writes.p99MaxRatio",
+        "writes.addMaxMs",
+        "writes.minPaceShare",
+        "ingest.maxHours",
+        "ingest.abortHours",
+        "memory.peakAnonMaxGiB",
+        "memory.heldRows",
+        "memory.heldMaxFactor",
+        "memory.maxInputCachedShare",
+        "restart.maxSeconds",
+        "restart.maxResidentShare",
+        "crash.minKills",
+        "crash.minPerPhase",
+        "crash.maxAttempts",
+        "crash.batchRows",
+        "crash.changeRows",
+        "crash.phaseWaitSeconds"
+    );
     private static final String HELD = "memory.heldGB.";
-    private static final long SEED = 42, FILTER_SEED = SEED ^ 0x7A11E5L;
+    private static final long SEED = 42,
+        FILTER_SEED = SEED ^ 0x7A11E5L;
     /** ids per exact search of the check of the whole index */
     private static final int SCAN = 1 << 16;
-    private static final String[] PHASES = {"seal", "merge", "checkpoint"};
+    private static final String[] PHASES = { "seal", "merge", "checkpoint" };
 
     static Map<String, String> defaults() {
         Map<String, String> d = new LinkedHashMap<>();
-        d.put("data", "");              // the parts of the rows, see InputVectors: files, part@rowsToSkip, separated by commas
-        d.put("queries", "");           // the query vectors (InputVectors): the first are measured, the next warm up; empty: those of a prepared set
-        d.put("truth", "");             // published answers of the first --n rows (big-ann-benchmarks: queries x k uint32 ids best first, then float32 scores; k=100, 5,000 queries at 768, 89,812 at 1,536); empty: computed here only
-        d.put("n", "0");                // rows to load; the new vectors of the churn and the writes are the rows after them while they last, then the replaced and deleted rows under new ids
-        d.put("metric", "");            // dot (default), cosine, or l2; a single prepared set says its own
-        d.put("dir", "");               // an empty or new directory for the results and the index
+        d.put("data", ""); // the parts of the rows, see InputVectors: files, part@rowsToSkip, separated by commas
+        d.put("queries", ""); // the query vectors (InputVectors): the first are measured, the next warm up; empty: those of a prepared set
+        d.put("truth", ""); // published answers of the first --n rows (big-ann-benchmarks: queries x k uint32 ids best first, then float32 scores; k=100, 5,000 queries at 768, 89,812 at 1,536); empty: computed here only
+        d.put("n", "0"); // rows to load; the new vectors of the churn and the writes are the rows after them while they last, then the replaced and deleted rows under new ids
+        d.put("metric", ""); // dot (default), cosine, or l2; a single prepared set says its own
+        d.put("dir", ""); // an empty or new directory for the results and the index
         d.put("memory-budget-gb", "0"); // HostEnv.memoryBudgetBytes in GiB; required by gate
-        d.put("threads", "0");          // threads of the host's executor and buildThreads; 0 is the library's default
-        d.put("gates", "");             // a gates file; empty is the posted one under --repo
+        d.put("threads", "0"); // threads of the host's executor and buildThreads; 0 is the library's default
+        d.put("gates", ""); // a gates file; empty is the posted one under --repo
         d.put("repo", ".");
         d.put("host-label", "");
-        d.put("out", "");               // gen: the .fbin file of the rows
-        d.put("rows", "0");             // gen
-        d.put("dim", "0");              // gen
-        d.put("query-rows", "100");     // gen: rows of the --queries file
-        d.put("truth-rows", "0");       // gen: with --truth, the exact answers of the queries over this many rows
-        d.put("mode", "gate");          // the children: gate or study
-        d.put("run-dir", "");           // the children
-        d.put("attempt", "0");          // writer
-        d.put("only-run", "0");         // gate, study: 0 runs every run of the gates file; N runs the Nth alone (a claim per run), see docs/BENCHMARKS.md
-        d.put("in-flight", "false");    // verify: a checkpoint had begun and not returned when the writer was killed
+        d.put("out", ""); // gen: the .fbin file of the rows
+        d.put("rows", "0"); // gen
+        d.put("dim", "0"); // gen
+        d.put("query-rows", "100"); // gen: rows of the --queries file
+        d.put("truth-rows", "0"); // gen: with --truth, the exact answers of the queries over this many rows
+        d.put("mode", "gate"); // the children: gate or study
+        d.put("run-dir", ""); // the children
+        d.put("attempt", "0"); // writer
+        d.put("only-run", "0"); // gate, study: 0 runs every run of the gates file; N runs the Nth alone (a claim per run), see docs/BENCHMARKS.md
+        d.put("in-flight", "false"); // verify: a checkpoint had begun and not returned when the writer was killed
         return d;
     }
 
@@ -102,8 +134,11 @@ public final class ScaleGate {
             Map<String, String> o = defaults();
             Map<String, String> sets = new LinkedHashMap<>();
             for (int i = 1; i < args.length; i += 2) {
-                if (i + 1 >= args.length || !args[i].startsWith("--") || !(args[i].equals("--set") || o.containsKey(args[i].substring(2))))
-                    throw new IllegalArgumentException("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ", and --set key=value in study)");
+                if (
+                    i + 1 >= args.length || !args[i].startsWith("--") || !(args[i].equals("--set") || o.containsKey(args[i].substring(2)))
+                ) throw new IllegalArgumentException(
+                    "bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ", and --set key=value in study)"
+                );
                 if (args[i].equals("--set")) {
                     int eq = args[i + 1].indexOf('=');
                     if (eq < 1) throw new IllegalArgumentException("--set takes key=value, not " + args[i + 1]);
@@ -130,11 +165,10 @@ public final class ScaleGate {
         } catch (Throwable e) {
             say("FAIL " + e);
             e.printStackTrace(System.out);
-            for (Throwable c = e; c != null && command.equals("run"); c = c.getCause())
-                if (c instanceof OutOfMemoryError) {
-                    gate("memory", "outOfMemory", 1, "<=", 0);
-                    break;
-                }
+            for (Throwable c = e; c != null && command.equals("run"); c = c.getCause()) if (c instanceof OutOfMemoryError) {
+                gate("memory", "outOfMemory", 1, "<=", 0);
+                break;
+            }
             code = 3;
         }
         System.out.flush();
@@ -151,7 +185,9 @@ public final class ScaleGate {
         System.out.flush();
     }
 
-    static String f(String fmt, Object... a) { return Bench.f(fmt, a); }
+    static String f(String fmt, Object... a) {
+        return Bench.f(fmt, a);
+    }
 
     static String num(double v) {
         return Double.isNaN(v) ? "NaN" : v == Math.rint(v) && Math.abs(v) < 1e15 ? Long.toString((long) v) : f("%.6f", v);
@@ -159,7 +195,11 @@ public final class ScaleGate {
 
     static String pairs(Map<String, ?> m) {
         StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, ?> e : m.entrySet()) sb.append(sb.length() == 0 ? "" : " ").append(e.getKey()).append('=').append(e.getValue());
+        for (Map.Entry<String, ?> e : m.entrySet())
+            sb.append(sb.length() == 0 ? "" : " ")
+                .append(e.getKey())
+                .append('=')
+                .append(e.getValue());
         return sb.toString();
     }
 
@@ -177,14 +217,18 @@ public final class ScaleGate {
 
     /** a clustered Gaussian set in the fbin layout ({@link Bench.Gen}), its queries, and with --truth their exact answers by the dot product */
     static int gen(Map<String, String> o) throws Exception {
-        int rows = Integer.parseInt(o.get("rows")), dim = Integer.parseInt(o.get("dim")), nq = Integer.parseInt(o.get("query-rows"));
-        if (o.get("out").isEmpty() || o.get("queries").isEmpty() || rows < 1 || dim < 1 || nq < 1)
-            throw new IllegalArgumentException("gen needs --out, --queries, --rows, and --dim");
+        int rows = Integer.parseInt(o.get("rows")),
+            dim = Integer.parseInt(o.get("dim")),
+            nq = Integer.parseInt(o.get("query-rows"));
+        if (o.get("out").isEmpty() || o.get("queries").isEmpty() || rows < 1 || dim < 1 || nq < 1) throw new IllegalArgumentException(
+            "gen needs --out, --queries, --rows, and --dim"
+        );
         Bench.Gen g = new Bench.Gen(dim, SEED, 100, 0.4f);
         fbin(Path.of(o.get("out")), rows, dim, g::vec);
         fbin(Path.of(o.get("queries")), nq, dim, i -> g.vec(Bench.QUERY_BASE + i));
         if (!o.get("truth").isEmpty()) {
-            int n = Integer.parseInt(o.get("truth-rows")), k = 10;
+            int n = Integer.parseInt(o.get("truth-rows")),
+                k = 10;
             if (n < k || n > rows) throw new IllegalArgumentException("--truth-rows is " + k + " to --rows");
             InputVectors base = InputVectors.open(o.get("out"));
             InputVectors qs = InputVectors.open(o.get("queries"));
@@ -223,6 +267,7 @@ public final class ScaleGate {
 
     /** the host of the tier: a fixed pool of threads, a timer, a memory budget, and every build permitted except while it holds builds back */
     static final class Host implements HostEnv {
+
         final long budget;
         final int threads;
         /** true while the answers before and after a restart are taken: a seal or a merge between two of them would change them */
@@ -242,11 +287,23 @@ public final class ScaleGate {
             timer = Executors.newSingleThreadScheduledExecutor(daemons);
         }
 
-        @Override public java.util.concurrent.Executor executor() { return pool; }
-        @Override public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) { return hold ? null : () -> {}; }
-        @Override public long memoryBudgetBytes() { return budget; }
+        @Override
+        public java.util.concurrent.Executor executor() {
+            return pool;
+        }
 
-        @Override public boolean schedule(Runnable task, long delayNanos) {
+        @Override
+        public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+            return hold ? null : () -> {};
+        }
+
+        @Override
+        public long memoryBudgetBytes() {
+            return budget;
+        }
+
+        @Override
+        public boolean schedule(Runnable task, long delayNanos) {
             timer.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
             return true;
         }
@@ -268,14 +325,15 @@ public final class ScaleGate {
 
     /** {bytes of the files, bytes of them in the page cache as fincore (util-linux) says, or -1 when it cannot say} */
     static long[] residency(List<Path> files) throws IOException {
-        long bytes = 0, resident = 0;
+        long bytes = 0,
+            resident = 0;
         for (Path file : files) {
             bytes += Files.size(file);
             String res = Bench.sh("fincore", "--bytes", "--noheadings", "--output", "RES", file.toString());
             if (res == null || resident < 0) resident = -1;
             else resident += Long.parseLong(res.trim());
         }
-        return new long[] {bytes, resident};
+        return new long[] { bytes, resident };
     }
 
     static String share(long[] residency) {
@@ -304,6 +362,7 @@ public final class ScaleGate {
 
     /** the peak of the anonymous resident memory and swap of this process, sampled every 100 ms; -1 where /proc does not say */
     static final class Mem {
+
         private volatile long peakKb = -1;
 
         Mem() {
@@ -330,11 +389,22 @@ public final class ScaleGate {
         static String line() {
             java.lang.management.MemoryMXBean mx = java.lang.management.ManagementFactory.getMemoryMXBean();
             long direct = 0;
-            for (java.lang.management.BufferPoolMXBean b : java.lang.management.ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class)) direct += b.getMemoryUsed();
+            for (java.lang.management.BufferPoolMXBean b : java.lang.management.ManagementFactory.getPlatformMXBeans(
+                java.lang.management.BufferPoolMXBean.class
+            ))
+                direct += b.getMemoryUsed();
             double gib = 1024.0 * 1024 * 1024;
-            return f("MEM phase=%s rssAnonGiB=%.2f swapGiB=%.2f heapUsedGiB=%.2f heapCommittedGiB=%.2f heapMaxGiB=%.2f nonHeapUsedGiB=%.2f directGiB=%.2f",
-                    phase, Bench.statusKb("RssAnon") / 1048576.0, Math.max(0, Bench.statusKb("VmSwap")) / 1048576.0, mx.getHeapMemoryUsage().getUsed() / gib,
-                    mx.getHeapMemoryUsage().getCommitted() / gib, mx.getHeapMemoryUsage().getMax() / gib, mx.getNonHeapMemoryUsage().getUsed() / gib, direct / gib);
+            return f(
+                "MEM phase=%s rssAnonGiB=%.2f swapGiB=%.2f heapUsedGiB=%.2f heapCommittedGiB=%.2f heapMaxGiB=%.2f nonHeapUsedGiB=%.2f directGiB=%.2f",
+                phase,
+                Bench.statusKb("RssAnon") / 1048576.0,
+                Math.max(0, Bench.statusKb("VmSwap")) / 1048576.0,
+                mx.getHeapMemoryUsage().getUsed() / gib,
+                mx.getHeapMemoryUsage().getCommitted() / gib,
+                mx.getHeapMemoryUsage().getMax() / gib,
+                mx.getNonHeapMemoryUsage().getUsed() / gib,
+                direct / gib
+            );
         }
 
         private synchronized void sample() {
@@ -351,6 +421,7 @@ public final class ScaleGate {
 
     /** which row of the data file each id holds, -1 for an id that is not live: what the index must serve */
     static final class State {
+
         int[] row;
         int ids;
 
@@ -369,10 +440,15 @@ public final class ScaleGate {
             if (id >= ids) ids = id + 1;
         }
 
-        int rowOf(long id) { return id >= 0 && id < ids ? row[(int) id] : -1; }
+        int rowOf(long id) {
+            return id >= 0 && id < ids ? row[(int) id] : -1;
+        }
 
         long[] liveIds() {
-            return java.util.stream.IntStream.range(0, ids).filter(i -> row[i] >= 0).asLongStream().toArray();
+            return java.util.stream.IntStream.range(0, ids)
+                .filter(i -> row[i] >= 0)
+                .asLongStream()
+                .toArray();
         }
 
         void save(Path file) throws IOException {
@@ -397,6 +473,7 @@ public final class ScaleGate {
     // ------------------------------------------------------------------------------------------------ the options and the data, and the children
 
     static final class Setup {
+
         final Map<String, String> o, sets;
         final Map<String, String> gates = new TreeMap<>();
         final Path gatesFile;
@@ -416,9 +493,13 @@ public final class ScaleGate {
             if (!mode.equals("gate") && !mode.equals("study")) throw new IllegalArgumentException("--mode is gate or study");
             double gb = Double.parseDouble(o.get("memory-budget-gb"));
             if (mode.equals("gate")) {
-                if (!sets.isEmpty()) throw new IllegalArgumentException("gate runs on the library's defaults and takes no --set " + sets.keySet() + " (study does)");
+                if (!sets.isEmpty()) throw new IllegalArgumentException(
+                    "gate runs on the library's defaults and takes no --set " + sets.keySet() + " (study does)"
+                );
                 for (String p : System.getProperties().stringPropertyNames())
-                    if (p.startsWith("ai.humem.")) throw new IllegalArgumentException("gate runs on the library's defaults and takes no -D" + p + " (study does)");
+                    if (p.startsWith("ai.humem.")) throw new IllegalArgumentException(
+                        "gate runs on the library's defaults and takes no -D" + p + " (study does)"
+                    );
                 if (!(gb > 0)) throw new IllegalArgumentException("gate needs --memory-budget-gb, the budget that the host gives the library");
             }
             budget = gb > 0 ? (long) (gb * (1L << 30)) : Long.MAX_VALUE;
@@ -429,9 +510,14 @@ public final class ScaleGate {
                 p.load(r);
             }
             for (String key : p.stringPropertyNames()) gates.put(key, p.getProperty(key).trim());
-            List<String> named = gates.keySet().stream().filter(key -> !key.startsWith(HELD)).toList();
-            if (!new java.util.TreeSet<>(named).equals(new java.util.TreeSet<>(GATE_KEYS)))
-                throw new IllegalArgumentException(gatesFile + " must hold the keys " + GATE_KEYS + " and " + HELD + "<dim>, and no other; it holds " + gates.keySet());
+            List<String> named = gates
+                .keySet()
+                .stream()
+                .filter(key -> !key.startsWith(HELD))
+                .toList();
+            if (!new java.util.TreeSet<>(named).equals(new java.util.TreeSet<>(GATE_KEYS))) throw new IllegalArgumentException(
+                gatesFile + " must hold the keys " + GATE_KEYS + " and " + HELD + "<dim>, and no other; it holds " + gates.keySet()
+            );
             for (String key : gates.keySet()) if (!key.equals("filtered.shares")) g(key);
             shares();
 
@@ -441,14 +527,18 @@ public final class ScaleGate {
             k = (int) g("k");
             String m = o.get("metric");
             real = Files.isDirectory(data) ? RealData.open(data) : null;
-            if (real != null && !m.isEmpty() && !m.equals(real.metric().name().toLowerCase(java.util.Locale.ROOT)))
-                throw new IllegalArgumentException("--metric " + m + " does not match the prepared set, which is " + real.metric());
-            metric = real != null ? real.metric() : switch (m) {
-                case "", "dot" -> Metric.DOT;
-                case "cosine" -> Metric.COSINE;
-                case "l2" -> Metric.L2;
-                default -> throw new IllegalArgumentException("--metric is dot, cosine, or l2");
-            };
+            if (real != null && !m.isEmpty() && !m.equals(real.metric().name().toLowerCase(java.util.Locale.ROOT))) throw new IllegalArgumentException(
+                "--metric " + m + " does not match the prepared set, which is " + real.metric()
+            );
+            metric =
+                real != null
+                    ? real.metric()
+                    : switch (m) {
+                          case "", "dot" -> Metric.DOT;
+                          case "cosine" -> Metric.COSINE;
+                          case "l2" -> Metric.L2;
+                          default -> throw new IllegalArgumentException("--metric is dot, cosine, or l2");
+                      };
             base = InputVectors.open(o.get("data"));
             // the first queries are measured; the ones after them warm up before a latency series and are never judged
             float[][] all;
@@ -477,15 +567,24 @@ public final class ScaleGate {
             writeAdds = (int) Math.round(g("writes.addsPerSecond") * g("writes.seconds"));
             writeDeletes = (int) Math.round(g("writes.deletesPerSecond") * g("writes.seconds"));
             long fresh = (long) replaced + writeAdds;
-            if (n < k || n > base.rows)
-                throw new IllegalArgumentException("--n " + n + " is " + k + " to the " + base.rows + " rows that " + data + " holds");
+            if (n < k || n > base.rows) throw new IllegalArgumentException("--n " + n + " is " + k + " to the " + base.rows + " rows that " + data + " holds");
             // the new vectors of the churn and the writes are the rows after the loaded ones while they last, then the vectors of the replaced and
             // deleted rows under new ids (issue #321: the whole Caselaw set is the gate, so no row follows it)
-            if (fresh > (long) (base.rows - n) + replaced + deleted)
-                throw new IllegalArgumentException("--n " + n + " needs " + fresh + " new vectors for the churn and the writes; " + data + " holds " + (base.rows - n)
-                        + " rows after it and the churn replaces and deletes " + ((long) replaced + deleted));
-            if ((long) replaced + deleted + writeDeletes > n)
-                throw new IllegalArgumentException("--n " + n + " is below the " + ((long) replaced + deleted + writeDeletes) + " rows that the churn and the writes replace or delete");
+            if (fresh > (long) (base.rows - n) + replaced + deleted) throw new IllegalArgumentException(
+                "--n " +
+                    n +
+                    " needs " +
+                    fresh +
+                    " new vectors for the churn and the writes; " +
+                    data +
+                    " holds " +
+                    (base.rows - n) +
+                    " rows after it and the churn replaces and deletes " +
+                    ((long) replaced + deleted)
+            );
+            if ((long) replaced + deleted + writeDeletes > n) throw new IllegalArgumentException(
+                "--n " + n + " is below the " + ((long) replaced + deleted + writeDeletes) + " rows that the churn and the writes replace or delete"
+            );
 
             int t = Integer.parseInt(o.get("threads"));
             Map<String, String> cfg = new LinkedHashMap<>(sets);
@@ -500,7 +599,8 @@ public final class ScaleGate {
             for (int i = 0; i < n; i++) order[i] = i;
             SplittableRandom r = new SplittableRandom(SEED);
             for (int i = n - 1; i > 0; i--) {
-                int j = r.nextInt(i + 1), x = order[i];
+                int j = r.nextInt(i + 1),
+                    x = order[i];
                 order[i] = order[j];
                 order[j] = x;
             }
@@ -532,19 +632,43 @@ public final class ScaleGate {
         }
 
         double[] shares() {
-            return Arrays.stream(gates.get("filtered.shares").split(",")).mapToDouble(s -> Double.parseDouble(s.trim())).toArray();
+            return Arrays.stream(gates.get("filtered.shares").split(","))
+                .mapToDouble(s -> Double.parseDouble(s.trim()))
+                .toArray();
         }
 
-        Path dir() { return Path.of(o.get("run-dir")); }
+        Path dir() {
+            return Path.of(o.get("run-dir"));
+        }
 
         /** every setting that is in effect, as the index and its host report it */
         void settings(TieredIndex t, Host h) {
-            say("HOST memoryBudgetBytes=" + (h.budget == Long.MAX_VALUE ? "none" : Long.toString(h.budget)) + " threads=" + h.threads
-                    + " executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers");
+            say(
+                "HOST memoryBudgetBytes=" +
+                    (h.budget == Long.MAX_VALUE ? "none" : Long.toString(h.budget)) +
+                    " threads=" +
+                    h.threads +
+                    " executor=fixed-pool timer=true buildPermits=always-but-during-the-restart-answers"
+            );
             say("CONFIG " + pairs(t.config().toMap()));
-            say("EFFECTIVE filterScanBelow=" + t.filterScanBelow() + " walkFirst=" + FilterPlan.walkFirst + " tailLimit=" + t.effectiveTailLimit()
-                    + " segmentRowCap=" + packageValue(t, "segmentRowCap") + " sealRatePerSec=" + t.sealRatePerSec() + " maxHeapBytes=" + Runtime.getRuntime().maxMemory()
-                    + " cgroupMemoryMax=" + cgroupMemoryMax() + " jvmArgs=" + ManagementFactory.getRuntimeMXBean().getInputArguments());
+            say(
+                "EFFECTIVE filterScanBelow=" +
+                    t.filterScanBelow() +
+                    " walkFirst=" +
+                    FilterPlan.walkFirst +
+                    " tailLimit=" +
+                    t.effectiveTailLimit() +
+                    " segmentRowCap=" +
+                    packageValue(t, "segmentRowCap") +
+                    " sealRatePerSec=" +
+                    t.sealRatePerSec() +
+                    " maxHeapBytes=" +
+                    Runtime.getRuntime().maxMemory() +
+                    " cgroupMemoryMax=" +
+                    cgroupMemoryMax() +
+                    " jvmArgs=" +
+                    ManagementFactory.getRuntimeMXBean().getInputArguments()
+            );
         }
 
         /** the value of a package method that a version of the library may or may not have: "none" when it does not */
@@ -563,8 +687,18 @@ public final class ScaleGate {
         /** the exact answers over the live ids of the state: group 0 unfiltered, group g the ids of share g - 1 */
         long[][][] exact(State s, double[] shares) throws Exception {
             long[] ids = s.liveIds();
-            return Bench.exact((i, into) -> base.get(s.row[(int) ids[i]], into), metric, dim, ids, ids.length, qs, k, shares, FILTER_SEED,
-                    Runtime.getRuntime().availableProcessors());
+            return Bench.exact(
+                (i, into) -> base.get(s.row[(int) ids[i]], into),
+                metric,
+                dim,
+                ids,
+                ids.length,
+                qs,
+                k,
+                shares,
+                FILTER_SEED,
+                Runtime.getRuntime().availableProcessors()
+            );
         }
 
         /** true when the score of a hit is the score of the vector that its id holds */
@@ -608,7 +742,9 @@ public final class ScaleGate {
             for (float[] q : warm) t.search(q, k, allow);
             Hit[][] first = new Hit[qs.length][];
             long[] lat = new long[Math.max(1, (int) g("latency.passes")) * qs.length];
-            long read = storageBytesRead(), faults = majorFaults(), rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
+            long read = storageBytesRead(),
+                faults = majorFaults(),
+                rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
             for (int i = 0; i < lat.length; i++) {
                 long a = System.nanoTime();
                 Hit[] h = t.search(qs[i % qs.length], k, allow);
@@ -629,11 +765,20 @@ public final class ScaleGate {
 
         /** what the searches of a series read from storage: 4 KiB pages and major page faults of this process, per search */
         private static void reads(String kind, int searches, long bytesBefore, long faultsBefore, long fp32Rows) {
-            long bytes = storageBytesRead(), faults = majorFaults();
-            say("READS kind=" + kind + " searches=" + searches
-                    + " storagePagesPerSearch=" + (bytes < 0 ? "unknown" : f("%.2f", (bytes - bytesBefore) / 4096.0 / searches))
-                    + " majorFaultsPerSearch=" + (faults < 0 ? "unknown" : f("%.3f", (double) (faults - faultsBefore) / searches))
-                    + " fp32RowsPerSearch=" + f("%.2f", (double) fp32Rows / searches));
+            long bytes = storageBytesRead(),
+                faults = majorFaults();
+            say(
+                "READS kind=" +
+                    kind +
+                    " searches=" +
+                    searches +
+                    " storagePagesPerSearch=" +
+                    (bytes < 0 ? "unknown" : f("%.2f", (bytes - bytesBefore) / 4096.0 / searches)) +
+                    " majorFaultsPerSearch=" +
+                    (faults < 0 ? "unknown" : f("%.3f", (double) (faults - faultsBefore) / searches)) +
+                    " fp32RowsPerSearch=" +
+                    f("%.2f", (double) fp32Rows / searches)
+            );
         }
 
         List<String> answers(TieredIndex t) {
@@ -652,11 +797,14 @@ public final class ScaleGate {
 
         /** waits until no seal or merge is due, and gives up when the maintenance keeps failing or the time is over */
         private void idle(TieredIndex t, long timeoutMs, String when) {
-            long start = System.nanoTime(), line = start;
+            long start = System.nanoTime(),
+                line = start;
             while (!t.awaitIdle(1000)) {
                 healthy(t, when);
                 long now = System.nanoTime();
-                if (now - start > timeoutMs * 1_000_000L) throw new IllegalStateException("the tier was not idle " + when + " within " + timeoutMs / 1000 + " s");
+                if (now - start > timeoutMs * 1_000_000L) throw new IllegalStateException(
+                    "the tier was not idle " + when + " within " + timeoutMs / 1000 + " s"
+                );
                 if (now - line > 60_000_000_000L) {
                     line = now;
                     say("WAIT " + Bench.stats(t.stats()));
@@ -666,8 +814,10 @@ public final class ScaleGate {
         }
 
         private static void healthy(TieredIndex t, String when) {
-            if (t.health() != TieredIndex.Health.OK)
-                throw new IllegalStateException("the maintenance is " + t.health() + " " + when + ": " + t.lastError(), t.lastError());
+            if (t.health() != TieredIndex.Health.OK) throw new IllegalStateException(
+                "the maintenance is " + t.health() + " " + when + ": " + t.lastError(),
+                t.lastError()
+            );
         }
 
         // ---- run: load, search, churn, writes, checkpoint
@@ -722,12 +872,26 @@ public final class ScaleGate {
             say(f("LOADED rows=%d addSeconds=%.1f settledSeconds=%.1f %s", n, addS, settledS, Bench.stats(t.stats())));
             gate("ingest", "settleHours", settledS / 3600, "<=", g("ingest.maxHours"));
             Map<String, Long> metrics = t.metrics();
-            say("LAYOUT segments=" + metrics.get("tiervec.segments") + " segmentsMapped=" + metrics.get("tiervec.segmentsMapped")
-                    + " segmentsSq8=" + metrics.get("tiervec.segmentsSq8") + " segmentRowLimit=" + metrics.get("tiervec.segmentRowLimit")
-                    + " tailLimit=" + metrics.get("tiervec.tailLimit")
-                    + " perSegment(rows/hidden/mapped/sq8)=" + t.segmentLayouts().stream().map(l -> l.rows() + "/" + l.hidden() + "/" + (l.mapped() ? 1 : 0) + "/" + (l.sq8() ? 1 : 0)).collect(java.util.stream.Collectors.joining(",")));
+            say(
+                "LAYOUT segments=" +
+                    metrics.get("tiervec.segments") +
+                    " segmentsMapped=" +
+                    metrics.get("tiervec.segmentsMapped") +
+                    " segmentsSq8=" +
+                    metrics.get("tiervec.segmentsSq8") +
+                    " segmentRowLimit=" +
+                    metrics.get("tiervec.segmentRowLimit") +
+                    " tailLimit=" +
+                    metrics.get("tiervec.tailLimit") +
+                    " perSegment(rows/hidden/mapped/sq8)=" +
+                    t
+                        .segmentLayouts()
+                        .stream()
+                        .map(l -> l.rows() + "/" + l.hidden() + "/" + (l.mapped() ? 1 : 0) + "/" + (l.sq8() ? 1 : 0))
+                        .collect(java.util.stream.Collectors.joining(","))
+            );
             if (gates.containsKey(HELD + dim)) {
-                double expected = g(HELD + dim) * 1e9 * n / g("memory.heldRows");
+                double expected = (g(HELD + dim) * 1e9 * n) / g("memory.heldRows");
                 say("HELD bytesHeld=" + t.bytesHeld() + " expectedBytes=" + num(expected));
                 gate("memory", "bytesHeldOverExpected", t.bytesHeld() / expected, "<=", g("memory.heldMaxFactor"));
             } else {
@@ -737,7 +901,10 @@ public final class ScaleGate {
 
             say("PHASE search");
             // the segment files that a search could read: none while every vector is on the heap and no checkpoint has written one
-            List<Path> segments = filesIn(index).stream().filter(file -> file.toString().endsWith(".tvs")).toList();
+            List<Path> segments = filesIn(index)
+                .stream()
+                .filter(file -> file.toString().endsWith(".tvs"))
+                .toList();
             long[] cached = residency(segments);
             say("VECTORFILES files=" + segments.size() + " bytes=" + cached[0] + " residentBytes=" + cached[1] + " cachedShare=" + share(cached));
             Cell c = cell("idle", t, s, truth[0], null);
@@ -748,13 +915,25 @@ public final class ScaleGate {
             gate("latency", "p50Ms", Bench.pct(c.lat, .5) / 1e6, "<=", g("latency.p50MaxMs"));
             gate("latency", "p99Ms", Bench.pct(c.lat, .99) / 1e6, "<=", g("latency.p99MaxMs"));
             for (int i = 0; i < shares.length; i++) {
-                long helpedBefore = t.metrics().get("tiervec.scanJobsOnHelpers"), togetherBefore = t.metrics().get("tiervec.searchesWithParallelScan");
+                long helpedBefore = t.metrics().get("tiervec.scanJobsOnHelpers"),
+                    togetherBefore = t.metrics().get("tiervec.searchesWithParallelScan");
                 Cell fc = cell("filtered-" + shares[i], t, s, truth[1 + i], Bench.allow(shares[i], FILTER_SEED));
                 // issue #321, option A: the exact scans of one search run on the host's executor and on the calling thread. A search is one caller
                 // (searchThreads=1 of the idle series); the scans use up to hostThreads helpers beside it, so up to hostThreads + 1 threads
-                say("FILTERED-THREADS share=" + shares[i] + " searchThreads=1 hostThreads=" + threads + " scanThreadsMax=" + (threads + 1)
-                        + " segments=" + t.segmentCount() + " searchesWithParallelScan=" + (t.metrics().get("tiervec.searchesWithParallelScan") - togetherBefore)
-                        + " scanJobsOnHelpers=" + (t.metrics().get("tiervec.scanJobsOnHelpers") - helpedBefore));
+                say(
+                    "FILTERED-THREADS share=" +
+                        shares[i] +
+                        " searchThreads=1 hostThreads=" +
+                        threads +
+                        " scanThreadsMax=" +
+                        (threads + 1) +
+                        " segments=" +
+                        t.segmentCount() +
+                        " searchesWithParallelScan=" +
+                        (t.metrics().get("tiervec.searchesWithParallelScan") - togetherBefore) +
+                        " scanJobsOnHelpers=" +
+                        (t.metrics().get("tiervec.scanJobsOnHelpers") - helpedBefore)
+                );
                 int least = Integer.MAX_VALUE;
                 for (long[] x : truth[1 + i]) least = Math.min(least, x.length);
                 say("FILTERED share=" + shares[i] + " filter=predicate minTruthSize=" + least + " p50Ms=" + num(Bench.pct(fc.lat, .5) / 1e6));
@@ -784,7 +963,7 @@ public final class ScaleGate {
 
             say("PHASE checkpoint");
             List<String> answers;
-            for (int attempt = 1;; attempt++) {
+            for (int attempt = 1; ; attempt++) {
                 idle(t, abortMs, "before the checkpoint");
                 // the TASK lines of the writes phase, after its gates and outside the measured searches; the idle has waited for the tasks that outlived the streams
                 if (attempt == 1) taskLines(t, writesFromNs, "writes", ScaleGate::say);
@@ -817,16 +996,19 @@ public final class ScaleGate {
         /** paced searches of the idle index, then the same pace beside a thread that adds and a thread that deletes at their rates */
         private long writes(TieredIndex t, State s, int[] order) throws Exception {
             say("PHASE writes");
-            double rate = g("writes.searchesPerSecond"), addRate = g("writes.addsPerSecond"), deleteRate = g("writes.deletesPerSecond");
+            double rate = g("writes.searchesPerSecond"),
+                addRate = g("writes.addsPerSecond"),
+                deleteRate = g("writes.deletesPerSecond");
             Paced quiet = searches(t, (int) Math.round(rate * g("writes.idleSeconds")), rate, () -> false);
             say("PACED phase=idle " + quiet.describe());
             AtomicReference<Throwable> error = new AtomicReference<>();
-            long[] maxAddNs = {0}, done = {0, 0};
+            long[] maxAddNs = { 0 },
+                done = { 0, 0 };
             long t0 = System.nanoTime();
             Thread adder = new Thread(() -> {
                 float[] buf = new float[dim];
                 for (int i = 0; i < writeAdds; i++) {
-                    PacedWrites.parkUntil(t0 + (long) (i / addRate * 1e9));
+                    PacedWrites.parkUntil(t0 + (long) ((i / addRate) * 1e9));
                     int row = freshRow((long) replaced + i, order);
                     base.get(row, buf);
                     long a = System.nanoTime();
@@ -838,7 +1020,7 @@ public final class ScaleGate {
             }, "gate-adder");
             Thread deleter = new Thread(() -> {
                 for (int i = 0; i < writeDeletes; i++) {
-                    PacedWrites.parkUntil(t0 + (long) (i / deleteRate * 1e9));
+                    PacedWrites.parkUntil(t0 + (long) ((i / deleteRate) * 1e9));
                     int id = order[replaced + deleted + i];
                     if (!t.delete(id)) throw new IllegalStateException("delete of the live id " + id + " said it was not there");
                     s.row[id] = -1;
@@ -854,7 +1036,16 @@ public final class ScaleGate {
             deleter.join();
             if (error.get() != null) throw new IllegalStateException("a writer failed: " + error.get(), error.get());
             say("PACED phase=writes " + busy.describe());
-            say(f("WRITES adds=%d deletes=%d addSeconds=%.1f deleteSeconds=%.1f %s", writeAdds, writeDeletes, done[0] / 1e9, done[1] / 1e9, Bench.stats(t.stats())));
+            say(
+                f(
+                    "WRITES adds=%d deletes=%d addSeconds=%.1f deleteSeconds=%.1f %s",
+                    writeAdds,
+                    writeDeletes,
+                    done[0] / 1e9,
+                    done[1] / 1e9,
+                    Bench.stats(t.stats())
+                )
+            );
             gate("writes", "p99OverIdleP99", (double) Bench.pct(busy.lat, .99) / Bench.pct(quiet.lat, .99), "<=", g("writes.p99MaxRatio"));
             gate("writes", "maxAddMs", maxAddNs[0] / 1e6, "<=", g("writes.addMaxMs"));
             gate("writes", "wrongAnswers", quiet.bad + busy.bad, "<=", 0);
@@ -870,10 +1061,11 @@ public final class ScaleGate {
             Bench.LongList lat = new Bench.LongList();
             int bad = 0;
             long t0 = System.nanoTime();
-            long lastWin = t0, lastEnd = t0;
+            long lastWin = t0,
+                lastEnd = t0;
             int winFrom = 0;
             for (int i = 0; i < planned || more.getAsBoolean(); i++) {
-                PacedWrites.parkUntil(t0 + (long) (i / rate * 1e9));
+                PacedWrites.parkUntil(t0 + (long) ((i / rate) * 1e9));
                 long a = System.nanoTime();
                 Hit[] h = t.search(qs[i % qs.length], k, null);
                 lastEnd = System.nanoTime();
@@ -902,7 +1094,8 @@ public final class ScaleGate {
             List<Path> files = filesIn(index);
             evict(files);
             long[] cache = residency(files);
-            long bytes = cache[0], resident = cache[1];
+            long bytes = cache[0],
+                resident = cache[1];
             Host host = new Host(budget, threads);
             host.hold = true;
             long t0 = System.nanoTime();
@@ -911,8 +1104,17 @@ public final class ScaleGate {
             t.search(qs[0], k, null);
             long first = System.nanoTime();
             settings(t, host);
-            say(f("RESTART files=%d bytes=%d residentBytesBeforeOpen=%d openSeconds=%.3f firstSearchSeconds=%.3f %s", files.size(), bytes, resident, (opened - t0) / 1e9,
-                    (first - opened) / 1e9, Bench.stats(t.stats())));
+            say(
+                f(
+                    "RESTART files=%d bytes=%d residentBytesBeforeOpen=%d openSeconds=%.3f firstSearchSeconds=%.3f %s",
+                    files.size(),
+                    bytes,
+                    resident,
+                    (opened - t0) / 1e9,
+                    (first - opened) / 1e9,
+                    Bench.stats(t.stats())
+                )
+            );
             gate("restart", "openPlusFirstSearchSeconds", (first - t0) / 1e9, "<=", g("restart.maxSeconds"));
             if (resident < 0) notMeasured("restart", "residentShareBeforeOpen");
             else gate("restart", "residentShareBeforeOpen", (double) resident / bytes, "<=", g("restart.maxResidentShare"));
@@ -925,7 +1127,9 @@ public final class ScaleGate {
             evict(files);
             long[] cold = residency(files);
             long[] lat = new long[qs.length];
-            long read = storageBytesRead(), faults = majorFaults(), rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
+            long read = storageBytesRead(),
+                faults = majorFaults(),
+                rowsBefore = t.metrics().get("tiervec.fp32RowsRead");
             for (int q = 0; q < qs.length; q++) {
                 long a = System.nanoTime();
                 t.search(qs[q], k, null);
@@ -933,8 +1137,16 @@ public final class ScaleGate {
             }
             reads("cold", qs.length, read, faults, t.metrics().get("tiervec.fp32RowsRead") - rowsBefore);
             Arrays.sort(lat);
-            say("LATENCY kind=cold cachedShareBefore=" + share(cold) + " samples=" + lat.length + " p50Ms=" + num(Bench.pct(lat, .5) / 1e6) + " p99Ms="
-                    + num(Bench.pct(lat, .99) / 1e6));
+            say(
+                "LATENCY kind=cold cachedShareBefore=" +
+                    share(cold) +
+                    " samples=" +
+                    lat.length +
+                    " p50Ms=" +
+                    num(Bench.pct(lat, .5) / 1e6) +
+                    " p99Ms=" +
+                    num(Bench.pct(lat, .99) / 1e6)
+            );
             mem.gate("peakAnonReopenGiB", g("memory.peakAnonMaxGiB"));
             t.close();
             return 0;
@@ -948,7 +1160,9 @@ public final class ScaleGate {
          * the new generation must serve as {@code pending.bin}, and after it returns that file becomes {@code state.bin}.
          */
         int writer() throws Exception {
-            Path index = dir().resolve("index"), stateFile = dir().resolve("state.bin"), pending = dir().resolve("pending.bin");
+            Path index = dir().resolve("index"),
+                stateFile = dir().resolve("state.bin"),
+                pending = dir().resolve("pending.bin");
             State s = State.load(stateFile);
             Host host = new Host(budget, threads);
             TieredIndex t = TieredIndex.open(index, config, host);
@@ -967,13 +1181,15 @@ public final class ScaleGate {
             long attempt = Long.parseLong(o.get("attempt"));
             SplittableRandom r = new SplittableRandom(SEED + 1000 * attempt);
             float[] buf = new float[dim];
-            int batch = (int) g("crash.batchRows"), changes = (int) g("crash.changeRows");
+            int batch = (int) g("crash.batchRows"),
+                changes = (int) g("crash.changeRows");
             int[] order = order();
             // a writer that nobody kills stops by itself, after the longest wait of the driver and an hour
             long end = System.nanoTime() + ((long) g("crash.phaseWaitSeconds") + 3600) * 1_000_000_000L;
             for (long cycle = 1; System.nanoTime() < end && !System.out.checkError(); cycle++) {
                 for (int i = 0; i < batch; i++) {
-                    int id = s.ids, row = freshRow(id, order);
+                    int id = s.ids,
+                        row = freshRow(id, order);
                     t.add(id, base.get(row, buf));
                     s.put(id, row);
                 }
@@ -1009,7 +1225,9 @@ public final class ScaleGate {
          * matched is the base of the next writer.
          */
         int verify() throws Exception {
-            Path index = dir().resolve("index"), stateFile = dir().resolve("state.bin"), pending = dir().resolve("pending.bin");
+            Path index = dir().resolve("index"),
+                stateFile = dir().resolve("state.bin"),
+                pending = dir().resolve("pending.bin");
             List<String> names = new ArrayList<>(List.of("state"));
             List<State> states = new ArrayList<>(List.of(State.load(stateFile)));
             if (Boolean.parseBoolean(o.get("in-flight")) && Files.exists(pending)) {
@@ -1028,10 +1246,18 @@ public final class ScaleGate {
             boolean[] present = new boolean[ids];
             Bench.parallel(threads, (ids + SCAN - 1) / SCAN, (worker, lo, hi) -> {
                 for (int chunk = lo; chunk < hi; chunk++) {
-                    long from = (long) chunk * SCAN, to = from + SCAN;
+                    long from = (long) chunk * SCAN,
+                        to = from + SCAN;
                     SizedIdFilter in = new SizedIdFilter() {
-                        @Override public boolean test(long id) { return id >= from && id < to; }
-                        @Override public long allowedCount() { return SCAN; }
+                        @Override
+                        public boolean test(long id) {
+                            return id >= from && id < to;
+                        }
+
+                        @Override
+                        public long allowedCount() {
+                            return SCAN;
+                        }
                     };
                     for (Hit h : t.search(qs[0], SCAN, in)) {
                         present[(int) h.id()] = true;
@@ -1044,7 +1270,10 @@ public final class ScaleGate {
             int matched = -1;
             for (int c = 0; c < states.size() && matched < 0; c++) {
                 State s = states.get(c);
-                long lost = 0, resurrected = 0, wrong = 0, live = 0;
+                long lost = 0,
+                    resurrected = 0,
+                    wrong = 0,
+                    live = 0;
                 for (int id = 0; id < ids; id++) {
                     int row = s.rowOf(id);
                     if (row >= 0) live++;
@@ -1052,13 +1281,25 @@ public final class ScaleGate {
                     else if (row < 0 && present[id]) resurrected++;
                     else if (row >= 0 && !scored(qs[0], new Hit(id, score[id]), row, buf)) wrong++;
                 }
-                long[] found = {lost, resurrected, wrong, Math.abs(t.size() - live)};
+                long[] found = { lost, resurrected, wrong, Math.abs(t.size() - live) };
                 if (best == null || Arrays.stream(found).sum() < Arrays.stream(best).sum()) best = found;
                 if (Arrays.stream(found).sum() == 0) matched = c;
             }
             Throwable last = t.lastError();
-            say(f("VERIFY matched=%s lost=%d resurrected=%d wrongVector=%d sizeDelta=%d live=%d openSeconds=%.3f rebuilt=%b failures=%d", matched < 0 ? "none" : names.get(matched),
-                    best[0], best[1], best[2], best[3], t.size(), openS, t.openFallbackCause() != null, t.stats().failures() + (last == null ? 0 : 1)));
+            say(
+                f(
+                    "VERIFY matched=%s lost=%d resurrected=%d wrongVector=%d sizeDelta=%d live=%d openSeconds=%.3f rebuilt=%b failures=%d",
+                    matched < 0 ? "none" : names.get(matched),
+                    best[0],
+                    best[1],
+                    best[2],
+                    best[3],
+                    t.size(),
+                    openS,
+                    t.openFallbackCause() != null,
+                    t.stats().failures() + (last == null ? 0 : 1)
+                )
+            );
             t.close();
             if (matched < 0) return 1;
             if (names.get(matched).equals("pending")) Files.move(pending, stateFile, StandardCopyOption.ATOMIC_MOVE);
@@ -1079,7 +1320,8 @@ public final class ScaleGate {
     static String window(TieredIndex t, Bench.LongList lat, int from, long sinceStartNs, long windowStartNs, long windowEndNs) {
         long[] w = Arrays.copyOfRange(lat.a, from, lat.n);
         Arrays.sort(w);
-        long gcCount = 0, gcMs = 0;
+        long gcCount = 0,
+            gcMs = 0;
         for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
             gcCount += Math.max(0, b.getCollectionCount());
             gcMs += Math.max(0, b.getCollectionTime());
@@ -1090,21 +1332,41 @@ public final class ScaleGate {
         // TASK line after the series). The window is the half-open interval (start, end], so a task that ends on the boundary counts once. The maxima
         // cover the records visible at the snapshot: a task that ended before the window's end but was published after it is not in any WINDOW line
         // (the next window rejects it as too old), and is in the TASK lines, which are read after the idle and so are complete. And the tasks that did not fit the 4096 slots of the task log (their windows are short by those)
-        long sealMs = 0, mergeMs = 0;
+        long sealMs = 0,
+            mergeMs = 0;
         for (int i = 0; i < st.taskKinds().length; i++) {
             if (st.taskEndNs()[i] - windowStartNs <= 0 || st.taskEndNs()[i] - windowEndNs > 0) continue;
             long ms = (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L;
             if (st.taskKinds()[i] == 1) sealMs = Math.max(sealMs, ms);
             else mergeMs = Math.max(mergeMs, ms);
         }
-        return f("WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d endUtc=%s maxSealDoneMs=%d maxMergeDoneMs=%d droppedTasks=%d",
-                phase, sinceStartNs / 1e9, w.length, Bench.pct(w, .5) / 1e6, Bench.pct(w, .99) / 1e6, st.segments(), st.tailSize(), st.seals(), st.merges(),
-                gcCount, gcMs, majorFaults(), utc(windowEndNs), sealMs, mergeMs, st.taskDropped());
+        return f(
+            "WINDOW phase=%s second=%.0f searches=%d p50Ms=%.3f p99Ms=%.3f segments=%d tail=%d seals=%d merges=%d gcCount=%d gcMs=%d majorFaults=%d endUtc=%s maxSealDoneMs=%d maxMergeDoneMs=%d droppedTasks=%d",
+            phase,
+            sinceStartNs / 1e9,
+            w.length,
+            Bench.pct(w, .5) / 1e6,
+            Bench.pct(w, .99) / 1e6,
+            st.segments(),
+            st.tailSize(),
+            st.seals(),
+            st.merges(),
+            gcCount,
+            gcMs,
+            majorFaults(),
+            utc(windowEndNs),
+            sealMs,
+            mergeMs,
+            st.taskDropped()
+        );
     }
 
     /** the UTC wall time (ISO 8601, milliseconds) of a System.nanoTime() value of this JVM */
     static String utc(long nanoTime) {
-        return java.time.Instant.now().minusNanos(System.nanoTime() - nanoTime).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+        return java.time.Instant.now()
+            .minusNanos(System.nanoTime() - nanoTime)
+            .truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+            .toString();
     }
 
     /**
@@ -1115,16 +1377,31 @@ public final class ScaleGate {
         TieredIndex.Stats st = t.stats();
         for (int i = 0; i < st.taskKinds().length; i++) {
             if (st.taskEndNs()[i] - fromNs < 0) continue;
-            say.accept(f("TASK phase=%s kind=%s startUtc=%s endUtc=%s ms=%d rows=%d", phase, st.taskKinds()[i] == 1 ? "seal" : "merge", utc(st.taskStartNs()[i]), utc(st.taskEndNs()[i]),
-                    (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L, st.taskRows()[i]));
+            say.accept(
+                f(
+                    "TASK phase=%s kind=%s startUtc=%s endUtc=%s ms=%d rows=%d",
+                    phase,
+                    st.taskKinds()[i] == 1 ? "seal" : "merge",
+                    utc(st.taskStartNs()[i]),
+                    utc(st.taskEndNs()[i]),
+                    (st.taskEndNs()[i] - st.taskStartNs()[i]) / 1_000_000L,
+                    st.taskRows()[i]
+                )
+            );
         }
         if (st.taskDropped() > 0) say.accept(f("TASK phase=%s dropped=%d (the task log holds 4096)", phase, st.taskDropped()));
     }
 
     record Paced(long[] lat, int bad, double seconds, long startNs) {
         String describe() {
-            return f("searches=%d seconds=%.1f p50Ms=%.3f p99Ms=%.3f maxMs=%.3f", lat.length, seconds, Bench.pct(lat, .5) / 1e6, Bench.pct(lat, .99) / 1e6,
-                    Bench.pct(lat, 1) / 1e6);
+            return f(
+                "searches=%d seconds=%.1f p50Ms=%.3f p99Ms=%.3f maxMs=%.3f",
+                lat.length,
+                seconds,
+                Bench.pct(lat, .5) / 1e6,
+                Bench.pct(lat, .99) / 1e6,
+                Bench.pct(lat, 1) / 1e6
+            );
         }
     }
 
@@ -1132,6 +1409,7 @@ public final class ScaleGate {
 
     /** starts the fresh JVMs of every run, kills the writers, collects the checks, and writes the verdict; it holds no index itself */
     static final class Driver {
+
         private final Setup s;
         private final String[] args;
         private final List<String> rows = new ArrayList<>();
@@ -1147,22 +1425,45 @@ public final class ScaleGate {
         int drive() throws Exception {
             if (s.o.get("dir").isEmpty()) throw new IllegalArgumentException("--dir is required");
             Path dir = Path.of(s.o.get("dir"));
-            int runs = (int) s.g("runs"), only = Integer.parseInt(s.o.get("only-run"));
-            if (only < 0 || only > runs) throw new IllegalArgumentException("--only-run " + only + " is not one of the " + runs + " runs of the gates file (0 runs all of them)");
-            int first = only == 0 ? 1 : only, last = only == 0 ? runs : only;
+            int runs = (int) s.g("runs"),
+                only = Integer.parseInt(s.o.get("only-run"));
+            if (only < 0 || only > runs) throw new IllegalArgumentException(
+                "--only-run " + only + " is not one of the " + runs + " runs of the gates file (0 runs all of them)"
+            );
+            int first = only == 0 ? 1 : only,
+                last = only == 0 ? runs : only;
             Files.createDirectories(dir);
             try (Stream<Path> list = Files.list(dir)) {
                 if (list.findAny().isPresent()) throw new IllegalArgumentException("--dir " + dir + " is not empty");
             }
             long t0 = System.nanoTime();
-            String mode = s.o.get("mode"), bars = s.o.get("gates").isEmpty() ? "posted" : "custom";
+            String mode = s.o.get("mode"),
+                bars = s.o.get("gates").isEmpty() ? "posted" : "custom";
             out = new Bench.Out(dir.resolve("result.txt").toString());
             out.line("SCALEGATE-RESULT format=1 harness=ai.humem.tiervec.ScaleGate mode=" + mode + " bars=" + bars);
             MergeGenerations.machine(out, s.o, s.real);
-            out.line(f("DATA files=%s rows=%d loaded=%d dim=%d metric=%s queries=%d warmUpQueries=%d published=%b directIo=%b", s.o.get("data"), s.base.rows, s.n, s.dim,
-                    s.metric, s.qs.length, s.warm.length, s.published != null, s.base.direct));
-            out.line("GATES file=" + s.gatesFile + " sha256=" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(s.gatesFile)))
-                    + " " + pairs(s.gates));
+            out.line(
+                f(
+                    "DATA files=%s rows=%d loaded=%d dim=%d metric=%s queries=%d warmUpQueries=%d published=%b directIo=%b",
+                    s.o.get("data"),
+                    s.base.rows,
+                    s.n,
+                    s.dim,
+                    s.metric,
+                    s.qs.length,
+                    s.warm.length,
+                    s.published != null,
+                    s.base.direct
+                )
+            );
+            out.line(
+                "GATES file=" +
+                    s.gatesFile +
+                    " sha256=" +
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(s.gatesFile))) +
+                    " " +
+                    pairs(s.gates)
+            );
             out.line("TUNING " + (s.sets.isEmpty() ? "none" : pairs(s.sets)));
             for (run = first; run <= last; run++) {
                 Path runDir = dir.resolve("run-" + run);
@@ -1190,8 +1491,20 @@ public final class ScaleGate {
             }
             // a child that did not finish has a row of its own under the gate "harness"
             for (String key : status.keySet()) if (key.endsWith(" harness")) pass = false;
-            out.line(f("SCALEGATE-SUMMARY mode=%s bars=%s rows=%d dim=%d of=%d first=%d runs=%d verdict=%s wallSeconds=%.0f", mode, bars, s.n, s.dim, runs, first, last - first + 1, pass ? "PASS" : "FAIL",
-                    (System.nanoTime() - t0) / 1e9));
+            out.line(
+                f(
+                    "SCALEGATE-SUMMARY mode=%s bars=%s rows=%d dim=%d of=%d first=%d runs=%d verdict=%s wallSeconds=%.0f",
+                    mode,
+                    bars,
+                    s.n,
+                    s.dim,
+                    runs,
+                    first,
+                    last - first + 1,
+                    pass ? "PASS" : "FAIL",
+                    (System.nanoTime() - t0) / 1e9
+                )
+            );
             out.close();
             return pass ? 0 : 1;
         }
@@ -1247,7 +1560,9 @@ public final class ScaleGate {
 
         /** what the lines of a writer say it is doing: 0 a seal, 1 a merge, 2 a checkpoint (waiting for neither), -1 none of them */
         private static final class Watch {
-            int activity, phase = -1;
+
+            int activity,
+                phase = -1;
             boolean ready, inFlight, failed;
             long since;
             final long[] nanos = new long[3];
@@ -1274,14 +1589,25 @@ public final class ScaleGate {
          * after every kill, until enough kills landed inside one of the three and each of them has its share.
          */
         private void crash(Path runDir) throws Exception {
-            int min = (int) s.g("crash.minKills"), perPhase = (int) s.g("crash.minPerPhase"), attempts = (int) s.g("crash.maxAttempts");
+            int min = (int) s.g("crash.minKills"),
+                perPhase = (int) s.g("crash.minPerPhase"),
+                attempts = (int) s.g("crash.maxAttempts");
             long waitNs = (long) (s.g("crash.phaseWaitSeconds") * 1e9);
             int[] landed = new int[3];
             long[] lastNanos = new long[3];
-            long lost = 0, resurrected = 0, wrong = 0, sizeDelta = 0;
-            int openFailures = 0, writerFailures = 0, total = 0;
+            long lost = 0,
+                resurrected = 0,
+                wrong = 0,
+                sizeDelta = 0;
+            int openFailures = 0,
+                writerFailures = 0,
+                total = 0;
             SplittableRandom r = new SplittableRandom(SEED);
-            for (int attempt = 1; attempt <= attempts && (landed[0] + landed[1] + landed[2] < min || Arrays.stream(landed).min().getAsInt() < perPhase); attempt++) {
+            for (
+                int attempt = 1;
+                attempt <= attempts && (landed[0] + landed[1] + landed[2] < min || Arrays.stream(landed).min().getAsInt() < perPhase);
+                attempt++
+            ) {
                 int target = attempt % 3;
                 for (int i = 0; i < 3; i++) if (landed[i] < landed[target]) target = i;
                 Process p = command("writer", runDir, "--attempt", Integer.toString(attempt)).start();
@@ -1320,7 +1646,16 @@ public final class ScaleGate {
                 if (!w.ready) openFailures++;
                 if (!killed || w.failed) writerFailures++;
                 if (killed && w.phase >= 0) landed[w.phase]++;
-                out.line(f("KILL attempt=%d target=%s landed=%s exit=%d checkpointInFlight=%b", attempt, PHASES[target], w.phase < 0 ? "none" : PHASES[w.phase], code, w.inFlight));
+                out.line(
+                    f(
+                        "KILL attempt=%d target=%s landed=%s exit=%d checkpointInFlight=%b",
+                        attempt,
+                        PHASES[target],
+                        w.phase < 0 ? "none" : PHASES[w.phase],
+                        code,
+                        w.inFlight
+                    )
+                );
                 Process v = command("verify", runDir, "--in-flight", Boolean.toString(w.inFlight)).start();
                 Map<String, String> found = null;
                 try (BufferedReader in = reader(v)) {
@@ -1342,14 +1677,29 @@ public final class ScaleGate {
                 if (!found.get("failures").equals("0")) writerFailures++;
                 if (verified != 0 || writerFailures > 0) break; // what is on disk or in the state file cannot be the base of another writer
             }
-            take("GATE gate=crash check=killsInAPhase value=" + (landed[0] + landed[1] + landed[2]) + " op=>= bar=" + min + " status="
-                    + (landed[0] + landed[1] + landed[2] >= min ? "PASS" : "FAIL"));
-            for (int i = 0; i < 3; i++)
-                take("GATE gate=crash check=killsDuring-" + PHASES[i] + " value=" + landed[i] + " op=>= bar=" + perPhase + " status=" + (landed[i] >= perPhase ? "PASS" : "FAIL"));
-            String[] names = {"lost", "resurrected", "wrongVector", "sizeDelta", "openFailures", "writerFailures"};
-            long[] values = {lost, resurrected, wrong, sizeDelta, openFailures, writerFailures};
-            for (int i = 0; i < names.length; i++)
-                take("GATE gate=crash check=" + names[i] + " value=" + values[i] + " op=<= bar=0 status=" + (values[i] == 0 ? "PASS" : "FAIL"));
+            take(
+                "GATE gate=crash check=killsInAPhase value=" +
+                    (landed[0] + landed[1] + landed[2]) +
+                    " op=>= bar=" +
+                    min +
+                    " status=" +
+                    (landed[0] + landed[1] + landed[2] >= min ? "PASS" : "FAIL")
+            );
+            for (int i = 0; i < 3; i++) take(
+                "GATE gate=crash check=killsDuring-" +
+                    PHASES[i] +
+                    " value=" +
+                    landed[i] +
+                    " op=>= bar=" +
+                    perPhase +
+                    " status=" +
+                    (landed[i] >= perPhase ? "PASS" : "FAIL")
+            );
+            String[] names = { "lost", "resurrected", "wrongVector", "sizeDelta", "openFailures", "writerFailures" };
+            long[] values = { lost, resurrected, wrong, sizeDelta, openFailures, writerFailures };
+            for (int i = 0; i < names.length; i++) take(
+                "GATE gate=crash check=" + names[i] + " value=" + values[i] + " op=<= bar=0 status=" + (values[i] == 0 ? "PASS" : "FAIL")
+            );
             out.line("CRASH kills=" + total);
         }
     }

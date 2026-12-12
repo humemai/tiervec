@@ -19,8 +19,10 @@ import org.junit.jupiter.api.Test;
  * agreement tests hold in every mode: integer data exactly, random data within the tolerance of {@link KernDiffTest}.
  */
 class JvmQuantRoutingTest {
-    static final int[] DIMS = {1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 128, 770};
-    static final int AO = 3, BO = 5;
+
+    static final int[] DIMS = { 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 128, 770 };
+    static final int AO = 3,
+        BO = 5;
 
     static boolean arm() {
         String arch = System.getProperty("os.arch", "");
@@ -42,7 +44,10 @@ class JvmQuantRoutingTest {
             assertNull(Kernels.quantReason, "no reason when VKernels is used");
         } else if (arm()) {
             // the narrow forms need NKernels to have initialized; if it could not, the scalar twins are used and the reason says why
-            if (NKernels.S != null && !NKernels.WIDE) assertTrue(Kernels.JVM_NARROW, "aarch64 with fewer than 8 lanes uses the 128-bit forms of NKernels, reason " + Kernels.quantReason);
+            if (NKernels.S != null && !NKernels.WIDE) assertTrue(
+                Kernels.JVM_NARROW,
+                "aarch64 with fewer than 8 lanes uses the 128-bit forms of NKernels, reason " + Kernels.quantReason
+            );
             else assertTrue(Kernels.JVM_QUANT_SCALAR, "NKernels is unusable, so the scalar twins are used");
             assertNotNull(Kernels.quantReason, "a reason is given");
         } else {
@@ -60,13 +65,16 @@ class JvmQuantRoutingTest {
         Random r = new Random(41);
         for (int n : DIMS) {
             float[] q = KernDiffTest.rnd(r, n);
-            byte[] c = KernDiffTest.codes(r, n + AO), d = KernDiffTest.codes(r, n + BO), blk = KernDiffTest.codes(r, n * 16 + 5);
+            byte[] c = KernDiffTest.codes(r, n + AO),
+                d = KernDiffTest.codes(r, n + BO),
+                blk = KernDiffTest.codes(r, n * 16 + 5);
             String m = " n=" + n;
             assertEquals(NKernels.dotI8N(c, AO, d, BO, n), Kernels.dotI8(c, AO, d, BO, n), "dotI8" + m);
             assertEquals(KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)), "dotF8" + m);
             assertEquals(KernDiffTest.bits(NKernels.dotF8x4N(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)), "dotF8x4" + m);
             assertEquals(KernDiffTest.bits(NKernels.dotF8N(q, 0, c, AO, n)), KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)), "Kern.dotQ8" + m);
-            float[] o1 = new float[16], o2 = new float[16];
+            float[] o1 = new float[16],
+                o2 = new float[16];
             NKernels.block16N(q, 0, blk, 5, n, o1);
             Kernels.block16(q, 0, blk, 5, n, o2);
             assertEquals(Arrays.toString(o1), Arrays.toString(o2), "block16" + m);
@@ -80,14 +88,17 @@ class JvmQuantRoutingTest {
         Random r = new Random(42);
         for (int n : DIMS) {
             float[] q = KernDiffTest.rnd(r, n);
-            byte[] c = KernDiffTest.codes(r, n + AO), d = KernDiffTest.codes(r, n + BO), blk = KernDiffTest.codes(r, n * 16 + 5);
+            byte[] c = KernDiffTest.codes(r, n + AO),
+                d = KernDiffTest.codes(r, n + BO),
+                blk = KernDiffTest.codes(r, n * 16 + 5);
             String m = " n=" + n;
             assertEquals(VKernels.dotI8(c, AO, d, BO, n), Kernels.dotI8(c, AO, d, BO, n), "dotI8" + m);
             assertEquals(KernDiffTest.bits(VKernels.dotF8(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8(q, 0, c, AO, n)), "dotF8" + m);
             assertEquals(KernDiffTest.bits(VKernels.dotF8x4(q, 0, c, AO, n)), KernDiffTest.bits(Kernels.dotF8x4(q, 0, c, AO, n)), "dotF8x4" + m);
             assertEquals(KernDiffTest.bits(VKern.dotQ8(q, c, AO, n)), KernDiffTest.bits(Kern.dotQ8(q, c, AO, n)), "Kern.dotQ8" + m);
             if (VKernels.BLOCK_OK) {
-                float[] o1 = new float[16], o2 = new float[16];
+                float[] o1 = new float[16],
+                    o2 = new float[16];
                 VKernels.block16(q, 0, blk, 5, n, o1);
                 Kernels.block16(q, 0, blk, 5, n, o2);
                 assertEquals(Arrays.toString(o1), Arrays.toString(o2), "block16" + m);
@@ -99,7 +110,8 @@ class JvmQuantRoutingTest {
     void theFp32KernelsStayOnVKernelsOnEveryJvm() {
         Random r = new Random(43);
         for (int n : DIMS) {
-            float[] a = KernDiffTest.rnd(r, n), b = KernDiffTest.rnd(r, n);
+            float[] a = KernDiffTest.rnd(r, n),
+                b = KernDiffTest.rnd(r, n);
             assertEquals(KernDiffTest.bits(VKernels.dot(a, 0, b, 0, n)), KernDiffTest.bits(Kernels.dot(a, 0, b, 0, n)), "dot n=" + n);
             assertEquals(KernDiffTest.bits(VKernels.l2sq(a, 0, b, 0, n)), KernDiffTest.bits(Kernels.l2sq(a, 0, b, 0, n)), "l2sq n=" + n);
             assertEquals(KernDiffTest.bits(VKern.dot(a, 0, b, 0, n)), KernDiffTest.bits(Kern.dot(a, 0, b, 0, n)), "Kern.dot n=" + n);
@@ -112,7 +124,8 @@ class JvmQuantRoutingTest {
         Random r = new Random(44);
         for (int n : DIMS) {
             // values outside the window are extreme, so a read past the window or before its offset changes the sum
-            byte[] a = new byte[AO + n + 2], b = new byte[BO + n + 2];
+            byte[] a = new byte[AO + n + 2],
+                b = new byte[BO + n + 2];
             Arrays.fill(a, (byte) 127);
             Arrays.fill(b, (byte) 127);
             float[] q = new float[n];
@@ -140,7 +153,8 @@ class JvmQuantRoutingTest {
             byte[] bb = new byte[5 + n * 16 + 3];
             Arrays.fill(bb, (byte) 127);
             for (int i = 0; i < n * 16; i++) bb[5 + i] = (byte) (r.nextInt(256) - 128);
-            float[] ref = new float[16], out = new float[16];
+            float[] ref = new float[16],
+                out = new float[16];
             Arrays.fill(out, 12345f); // every lane must be written
             Kernels.block16Scalar(q, 0, bb, 5, n, ref);
             Kernels.block16(q, 0, bb, 5, n, out);
@@ -155,23 +169,26 @@ class JvmQuantRoutingTest {
             for (int rep = 0; rep < 20; rep++) {
                 float[] q = KernDiffTest.rnd(r, n);
                 byte[] c = KernDiffTest.codes(r, n);
-                double dq = 0, dqAbs = 0;
+                double dq = 0,
+                    dqAbs = 0;
                 for (int i = 0; i < n; i++) {
                     dq += (double) q[i] * c[i];
                     dqAbs += Math.abs((double) q[i] * c[i]);
                 }
                 float sq = Kernels.dotF8Scalar(q, 0, c, 0, n);
                 String m = " n=" + n;
-                for (float v : new float[] {Kernels.dotF8(q, 0, c, 0, n), Kernels.dotF8x4(q, 0, c, 0, n), Kern.dotQ8(q, c, 0, n)}) {
+                for (float v : new float[] { Kernels.dotF8(q, 0, c, 0, n), Kernels.dotF8x4(q, 0, c, 0, n), Kern.dotQ8(q, c, 0, n) }) {
                     KernDiffTest.withinN(v, sq, dqAbs, "SQ8 dot against scalar" + m);
                     KernDiffTest.withinN(v, dq, dqAbs, "SQ8 dot against exact" + m);
                 }
                 byte[] blk = KernDiffTest.codes(r, n * 16);
-                float[] ref = new float[16], out = new float[16];
+                float[] ref = new float[16],
+                    out = new float[16];
                 Kernels.block16Scalar(q, 0, blk, 0, n, ref);
                 Kernels.block16(q, 0, blk, 0, n, out);
                 for (int lane = 0; lane < 16; lane++) {
-                    double ex = 0, exAbs = 0;
+                    double ex = 0,
+                        exAbs = 0;
                     for (int j = 0; j < n; j++) {
                         ex += (double) q[j] * blk[j * 16 + lane];
                         exAbs += Math.abs((double) q[j] * blk[j * 16 + lane]);

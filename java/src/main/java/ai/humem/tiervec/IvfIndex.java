@@ -63,12 +63,14 @@ import java.util.function.LongPredicate;
  * the vectors during a rebuild (a rebuild of n vectors needs about n * dim * 4 extra bytes).
  */
 public final class IvfIndex implements VecIndex {
+
     private static final Hit[] EMPTY = new Hit[0];
     private static final VarHandle LIVE = MethodHandles.arrayElementVarHandle(long[].class);
     static final int STRIPES = 64;
 
     /** All tunables. A field that is not set keeps the default of its initializer; the comment of a field says what a value means. */
     public static final class Params {
+
         /** number of lists; 0 = round(4 * sqrt(n)) at train time */
         public int nlist = 0;
         /** lists probed per search; 0 = max(8, nlist / 16) */
@@ -124,26 +126,58 @@ public final class IvfIndex implements VecIndex {
             Params q = new Params();
             if (m == null) return q;
             for (Map.Entry<String, String> e : m.entrySet()) {
-                String k = e.getKey(), v = e.getValue();
+                String k = e.getKey(),
+                    v = e.getValue();
                 switch (k) {
-                    case "nlist": q.nlist = Integer.parseInt(v); break;
-                    case "nprobe": q.nprobe = Integer.parseInt(v); break;
-                    case "trainAt": q.trainAt = Integer.parseInt(v); break;
-                    case "quant": q.quant = Quant.valueOf(v); break;
-                    case "rerankFactor": q.rerankFactor = Integer.parseInt(v); break;
-                    case "overlap": q.overlap = Integer.parseInt(v); break;
+                    case "nlist":
+                        q.nlist = Integer.parseInt(v);
+                        break;
+                    case "nprobe":
+                        q.nprobe = Integer.parseInt(v);
+                        break;
+                    case "trainAt":
+                        q.trainAt = Integer.parseInt(v);
+                        break;
+                    case "quant":
+                        q.quant = Quant.valueOf(v);
+                        break;
+                    case "rerankFactor":
+                        q.rerankFactor = Integer.parseInt(v);
+                        break;
+                    case "overlap":
+                        q.overlap = Integer.parseInt(v);
+                        break;
                     case "kmeansIters":
-                    case "iters": q.kmeansIters = Integer.parseInt(v); break;
+                    case "iters":
+                        q.kmeansIters = Integer.parseInt(v);
+                        break;
                     case "trainSample":
-                    case "sample": q.trainSample = Integer.parseInt(v); break;
-                    case "seed": q.seed = Long.parseLong(v); break;
-                    case "threads": q.threads = Integer.parseInt(v); break;
-                    case "driftRatio": q.driftRatio = Double.parseDouble(v); break;
-                    case "skewRatio": q.skewRatio = Double.parseDouble(v); break;
-                    case "growthRatio": q.growthRatio = Double.parseDouble(v); break;
-                    case "minAddsForDrift": q.minAddsForDrift = Integer.parseInt(v); break;
-                    case "compactDeadFraction": q.compactDeadFraction = Double.parseDouble(v); break;
-                    default: throw new IllegalArgumentException("unknown IVF parameter " + k);
+                    case "sample":
+                        q.trainSample = Integer.parseInt(v);
+                        break;
+                    case "seed":
+                        q.seed = Long.parseLong(v);
+                        break;
+                    case "threads":
+                        q.threads = Integer.parseInt(v);
+                        break;
+                    case "driftRatio":
+                        q.driftRatio = Double.parseDouble(v);
+                        break;
+                    case "skewRatio":
+                        q.skewRatio = Double.parseDouble(v);
+                        break;
+                    case "growthRatio":
+                        q.growthRatio = Double.parseDouble(v);
+                        break;
+                    case "minAddsForDrift":
+                        q.minAddsForDrift = Integer.parseInt(v);
+                        break;
+                    case "compactDeadFraction":
+                        q.compactDeadFraction = Double.parseDouble(v);
+                        break;
+                    default:
+                        throw new IllegalArgumentException("unknown IVF parameter " + k);
                 }
             }
             return q;
@@ -154,6 +188,7 @@ public final class IvfIndex implements VecIndex {
 
     /** fixed capacity arrays of one list; a slot is written once; count is the publication point */
     private static final class Seg {
+
         final int cap;
         final long[] ids;
         final float[] vec;
@@ -174,7 +209,7 @@ public final class IvfIndex implements VecIndex {
         }
 
         boolean isLive(int s) {
-            return (((long) LIVE.getAcquire(live, s >>> 6)) >>> (s & 63) & 1L) != 0L;
+            return (((long) LIVE.getAcquire(live, s >>> 6) >>> (s & 63)) & 1L) != 0L;
         }
 
         void setLive(int s) {
@@ -195,6 +230,7 @@ public final class IvfIndex implements VecIndex {
 
     /** one inverted list; readers use seg (volatile) and seg.count; writers hold this monitor */
     private static final class Lst {
+
         final int dim;
         final boolean codes, l2;
         volatile Seg seg;
@@ -312,6 +348,7 @@ public final class IvfIndex implements VecIndex {
 
     /** one immutable partitioning; only the lists, the directory maps (under their stripe locks) and the adders change */
     private static final class Model {
+
         final int nlist; // 0 = untrained: one flat list, exact scan
         final float[] cent, cn;
         final Lst[] lists;
@@ -338,6 +375,7 @@ public final class IvfIndex implements VecIndex {
     }
 
     private static final class Entry {
+
         final long id;
         final float[] v; // null = delete
 
@@ -353,6 +391,7 @@ public final class IvfIndex implements VecIndex {
 
     /** open addressing set of longs (not thread-safe) */
     private static final class LongSet {
+
         long[] keys;
         boolean[] used;
         int n;
@@ -398,6 +437,7 @@ public final class IvfIndex implements VecIndex {
 
     /** bounded selection of the best cap entries (root = worst kept), same order as TopK, plus the Seg each entry came from */
     private static final class Heap {
+
         final int cap;
         final float[] s;
         final long[] id;
@@ -470,16 +510,20 @@ public final class IvfIndex implements VecIndex {
     }
 
     private static final class Asg {
-        int a = -1, b = -1;
+
+        int a = -1,
+            b = -1;
         float best;
     }
 
     private static final class AsgAll {
+
         int[] best, sec;
         float[] dist;
     }
 
     private static final class Snap {
+
         long[] ids;
         float[] data;
         int n;
@@ -570,14 +614,15 @@ public final class IvfIndex implements VecIndex {
         return fromVectors(ids, flat, dim, metric, params);
     }
 
-    private void addStored(long id, float[] data, int off) { // single threaded bulk helper, before publication of the index
+    private void addStored(long id, float[] data, int off) {
+        // single threaded bulk helper, before publication of the index
         float[] v = Arrays.copyOfRange(data, off, off + dim);
         int s = stripeOf(id);
         if (!applyAdd(model, id, v, s)) size.increment();
     }
 
     private Model flatModel() {
-        Lst[] ls = {new Lst(dim, false, l2, 16)};
+        Lst[] ls = { new Lst(dim, false, l2, 16) };
         return new Model(0, null, null, ls, newDirs(), p.overlap > 1 ? newDirs() : null, false, 0.0, 0);
     }
 
@@ -677,7 +722,8 @@ public final class IvfIndex implements VecIndex {
         LongIntMap a = m.d1[stripe];
         int old1 = a.get(id);
         int old2 = m.d2 != null ? m.d2[stripe].get(id) : -1;
-        int l1, l2 = -1;
+        int l1,
+            l2 = -1;
         if (m.nlist == 0) {
             l1 = 0;
         } else {
@@ -697,8 +743,8 @@ public final class IvfIndex implements VecIndex {
             else if (old2 != -1) m.d2[stripe].remove(id);
         }
         if (old1 != -1) {
-            m.lists[old1].tombstone(id, old1 == l1 ? slot1 : (old1 == l2 ? slot2 : -1));
-            if (old2 != -1) m.lists[old2].tombstone(id, old2 == l1 ? slot1 : (old2 == l2 ? slot2 : -1));
+            m.lists[old1].tombstone(id, old1 == l1 ? slot1 : old1 == l2 ? slot2 : -1);
+            if (old2 != -1) m.lists[old2].tombstone(id, old2 == l1 ? slot1 : old2 == l2 ? slot2 : -1);
         }
         return old1 != -1;
     }
@@ -715,9 +761,11 @@ public final class IvfIndex implements VecIndex {
     /** nearest (and second nearest) centroid: maximises 2 x.c - |c|^2, which is the L2 nearest */
     private Asg nearest(Model m, float[] v, int vo, boolean wantSecond) {
         Asg r = new Asg();
-        float bs = Float.NEGATIVE_INFINITY, ss = Float.NEGATIVE_INFINITY;
+        float bs = Float.NEGATIVE_INFINITY,
+            ss = Float.NEGATIVE_INFINITY;
         int nl = m.nlist;
-        float[] c = m.cent, cn = m.cn;
+        float[] c = m.cent,
+            cn = m.cn;
         for (int j = 0; j < nl; j++) {
             float sc = 2f * Kernels.dot(v, vo, c, j * dim, dim) - cn[j];
             if (sc > bs) {
@@ -842,8 +890,8 @@ public final class IvfIndex implements VecIndex {
         if (!dup) return r;
         Hit[] out = new Hit[r.length];
         int n = 0;
-        outer:
-        for (Hit h : r) { // best first, so the first occurrence is the best
+        outer: for (Hit h : r) {
+            // best first, so the first occurrence is the best
             for (int j = 0; j < n; j++) if (out[j].id() == h.id()) continue outer;
             out[n++] = h;
         }
@@ -873,7 +921,7 @@ public final class IvfIndex implements VecIndex {
         if (m.nlist == 0 || m.meanDist0 <= 1e-12) return 1.0;
         long c = m.distCnt.sum();
         if (c < p.minAddsForDrift) return 1.0;
-        return (m.distSum.sum() / c) / m.meanDist0;
+        return m.distSum.sum() / c / m.meanDist0;
     }
 
     /** largest list over the mean list size (1.0 when untrained or empty) */
@@ -895,7 +943,8 @@ public final class IvfIndex implements VecIndex {
     }
 
     public double deadFraction() {
-        long live = 0, dead = 0;
+        long live = 0,
+            dead = 0;
         for (Lst l : model.lists) {
             live += l.liveN;
             dead += l.dead;
@@ -1006,14 +1055,19 @@ public final class IvfIndex implements VecIndex {
             t.setDaemon(true);
             return t;
         });
-        ex.scheduleWithFixedDelay(() -> {
-            try {
-                compactIfNeeded();
-                retrainIfNeeded();
-            } catch (Throwable t) {
-                lastError = t;
-            }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        ex.scheduleWithFixedDelay(
+            () -> {
+                try {
+                    compactIfNeeded();
+                    retrainIfNeeded();
+                } catch (Throwable t) {
+                    lastError = t;
+                }
+            },
+            periodMillis,
+            periodMillis,
+            TimeUnit.MILLISECONDS
+        );
         auto = ex;
     }
 
@@ -1134,7 +1188,8 @@ public final class IvfIndex implements VecIndex {
         int chunk = (n + t * 4 - 1) / (t * 4);
         List<Future<?>> fs = new ArrayList<>();
         for (int from = 0; from < n; from += chunk) {
-            final int a = from, b = Math.min(n, from + chunk);
+            final int a = from,
+                b = Math.min(n, from + chunk);
             fs.add(pool.submit(() -> body.run(a, b)));
         }
         for (Future<?> f : fs) f.get();
@@ -1163,7 +1218,8 @@ public final class IvfIndex implements VecIndex {
                 if (tot <= 0) {
                     pick = rng.nextInt(S);
                 } else {
-                    double r = rng.nextDouble() * tot, acc = 0;
+                    double r = rng.nextDouble() * tot,
+                        acc = 0;
                     pick = S - 1;
                     for (int i = 0; i < S; i++) {
                         acc += md[i];
@@ -1215,7 +1271,8 @@ public final class IvfIndex implements VecIndex {
             for (int i = 0; i < S; i++) {
                 int j = asg[i];
                 cnt[j]++;
-                int xo = i * d, so = j * d;
+                int xo = i * d,
+                    so = j * d;
                 for (int t = 0; t < d; t++) sum[so + t] += x[xo + t];
             }
             for (int j = 0; j < nl; j++) {
@@ -1249,8 +1306,10 @@ public final class IvfIndex implements VecIndex {
         final int d = dim;
         parFor(pool, n, (from, to) -> {
             for (int i = from; i < to; i++) {
-                float bs = Float.NEGATIVE_INFINITY, ss = Float.NEGATIVE_INFINITY;
-                int bj = 0, sj = -1;
+                float bs = Float.NEGATIVE_INFINITY,
+                    ss = Float.NEGATIVE_INFINITY;
+                int bj = 0,
+                    sj = -1;
                 for (int j = 0; j < nl; j++) {
                     float sc = 2f * Kernels.dot(data, i * d, c, j * d, d) - cn[j];
                     if (sc > bs) {

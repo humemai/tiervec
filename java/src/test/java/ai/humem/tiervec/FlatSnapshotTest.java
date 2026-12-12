@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(120)
 class FlatSnapshotTest {
+
     static final int DIM = 40;
     static final int IDS = 300;
 
@@ -112,7 +113,7 @@ class FlatSnapshotTest {
     /** the writer publishes a point after every write, as a tier publishes a view; the readers search as of the points they pick up */
     @Test
     void searchesAsOfPublishedVersionsWhileAWriterRuns() throws Exception {
-        for (Quant quant : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant quant : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             FlatIndex ix = new FlatIndex(DIM, Metric.DOT, quant);
             AtomicReference<Point> published = new AtomicReference<>(new Point(0, 0, Map.of()));
             AtomicBoolean stop = new AtomicBoolean();
@@ -157,7 +158,7 @@ class FlatSnapshotTest {
                 published.set(new Point(ver, ix.slotsUsed(), Map.copyOf(model)));
                 // proof of overlap without timing: the writer goes on only while the readers keep finishing searches
                 if (ver % 100 == 0) {
-                    long target = ver / 100 * 3;
+                    long target = (ver / 100) * 3;
                     while (!stop.get() && searches.get() < target) Thread.onSpinWait();
                 }
             }

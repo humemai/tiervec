@@ -29,6 +29,7 @@ import java.util.zip.CRC32C;
  */
 @Internal
 public final class SegmentReader {
+
     private SegmentReader() {}
 
     /** a loaded segment: the graph, the per-row versions (null when the file has no VERS section) and what the metadata said */
@@ -76,8 +77,13 @@ public final class SegmentReader {
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             SegmentInfo info = inspect(ch, file);
             SegmentInfo.Section vec = info.section(S_VEC);
-            if (info.n() != written.n() || info.dim() != written.dim() || info.fileLength() != written.fileLength() || info.headerCrc() != written.headerCrc()
-                    || !vec.equals(written.section(S_VEC))) {
+            if (
+                info.n() != written.n() ||
+                info.dim() != written.dim() ||
+                info.fileLength() != written.fileLength() ||
+                info.headerCrc() != written.headerCrc() ||
+                !vec.equals(written.section(S_VEC))
+            ) {
                 throw new CorruptException("segment file " + file.getFileName() + " does not read back as it was written", "HEADER");
             }
             new Src(ch, true).checkOnly(vec);
@@ -106,8 +112,10 @@ public final class SegmentReader {
     private static CorruptException badMagic(Path file, ByteBuffer h) {
         StringBuilder got = new StringBuilder();
         for (int i = 0; i < MAGIC.length; i++) got.append(String.format("%02x", h.get(i) & 0xFF));
-        return new CorruptException("bad magic in " + file.getFileName() + ": header bytes 0 to 7 are 0x" + got + ", expected "
-                + new String(MAGIC, StandardCharsets.US_ASCII), "HEADER");
+        return new CorruptException(
+            "bad magic in " + file.getFileName() + ": header bytes 0 to 7 are 0x" + got + ", expected " + new String(MAGIC, StandardCharsets.US_ASCII),
+            "HEADER"
+        );
     }
 
     static SegmentInfo inspect(FileChannel ch, Path file) throws IOException {
@@ -126,7 +134,9 @@ public final class SegmentReader {
         final int minor = h.getShort(H_MINOR) & 0xFFFF;
         // a big-endian writer's header length and CRC do not read back, so its swapped probe is looked at first; no single flipped bit makes it
         if (h.getInt(H_PROBE) == Integer.reverseBytes(ENDIAN_PROBE)) {
-            throw new UnsupportedException("segment format major version " + major + " is not supported: the byte-order probe reads back swapped, so the header is big-endian");
+            throw new UnsupportedException(
+                "segment format major version " + major + " is not supported: the byte-order probe reads back swapped, so the header is big-endian"
+            );
         }
         final long headerLen = Integer.toUnsignedLong(h.getInt(H_LEN));
         if (headerLen < HEADER_LEN || headerLen > HEADER_BLOCK) throw new CorruptException("bad header length " + headerLen, "HEADER");
@@ -140,14 +150,16 @@ public final class SegmentReader {
         final long dimL = Integer.toUnsignedLong(h.getInt(H_DIM));
         final long strideL = Integer.toUnsignedLong(h.getInt(H_STRIDE));
         final long nL = h.getLong(H_N);
-        if (dimL < 1 || dimL > (1 << 20)) throw new CorruptException("bad dimension " + dimL, "HEADER");
-        if (strideL != dimL) throw new UnsupportedException("row stride " + strideL + " differs from the dimension " + dimL + "; padded rows are not supported in this version");
+        if (dimL < 1 || dimL > 1 << 20) throw new CorruptException("bad dimension " + dimL, "HEADER");
+        if (strideL != dimL) throw new UnsupportedException(
+            "row stride " + strideL + " differs from the dimension " + dimL + "; padded rows are not supported in this version"
+        );
         if (nL < 0 || nL * dimL > MAX_ARRAY) throw new UnsupportedException("row count " + nL + " is too large for one array");
         final Metric metric = metricOf(h.get(H_METRIC) & 0xFF);
         if ((h.get(H_IDW) & 0xFF) != ID_WIDTH) throw new UnsupportedException("id width " + (h.get(H_IDW) & 0xFF) + " is not supported");
         if ((h.get(H_LAYOUT) & 0xFF) != LAYOUT_CSR) throw new UnsupportedException("layer 0 layout " + (h.get(H_LAYOUT) & 0xFF) + " is not supported");
         final long align = Integer.toUnsignedLong(h.getInt(H_ALIGN));
-        if (align < 8 || align > (1L << 30) || (align & (align - 1)) != 0) throw new CorruptException("bad section alignment " + align, "HEADER");
+        if (align < 8 || align > 1L << 30 || (align & (align - 1)) != 0) throw new CorruptException("bad section alignment " + align, "HEADER");
         final int dim = (int) dimL;
         final int n = (int) nL;
 
@@ -171,8 +183,15 @@ public final class SegmentReader {
         if (crc32c(f.array(), 0, fl) != footerCrc) throw new CorruptException("CRC32C mismatch", "FOOTER");
         final int entryRow = f.getInt(F_ENTRY_ROW);
         final int maxLevel = f.getInt(F_MAX_LEVEL);
-        final GraphIndex.Params params = new GraphIndex.Params(f.getInt(F_M), f.getInt(F_EFC), f.getInt(F_EFS), f.getFloat(F_ALPHA),
-                (f.getInt(F_FLAGS) & 1) != 0, f.getLong(F_SEED), 0); // the outside slot is not recorded: its entry is an ordinary neighbor
+        final GraphIndex.Params params = new GraphIndex.Params(
+            f.getInt(F_M),
+            f.getInt(F_EFC),
+            f.getInt(F_EFS),
+            f.getFloat(F_ALPHA),
+            (f.getInt(F_FLAGS) & 1) != 0,
+            f.getLong(F_SEED),
+            0
+        ); // the outside slot is not recorded: its entry is an ordinary neighbor
         final long verMin = f.getLong(F_VER_MIN);
         final long verMax = f.getLong(F_VER_MAX);
         final long count = Integer.toUnsignedLong(f.getInt(F_COUNT));
@@ -193,7 +212,17 @@ public final class SegmentReader {
             long len = f.getLong(at + 24);
             int crc = f.getInt(at + 32);
             String name = sectionName(id);
-            if (cnt < 0 || off < prevEnd || len < 0 || off % align != 0 || off + len > footerOff || width < 1 || width > 8 || cnt > Long.MAX_VALUE / width || cnt * width != len) {
+            if (
+                cnt < 0 ||
+                off < prevEnd ||
+                len < 0 ||
+                off % align != 0 ||
+                off + len > footerOff ||
+                width < 1 ||
+                width > 8 ||
+                cnt > Long.MAX_VALUE / width ||
+                cnt * width != len
+            ) {
                 throw new CorruptException("bad section table entry (offset " + off + ", length " + len + ")", name);
             }
             prevEnd = off + len;
@@ -211,7 +240,7 @@ public final class SegmentReader {
             if (byId.put(id, s) != null) throw new CorruptException("section listed twice", name);
             sections.add(s);
         }
-        for (int id : new int[] {S_IDS, S_BYID, S_VEC, S_LEVEL, S_L0_OFF, S_L0_EDGES, S_UP_IDX, S_UP_OFF, S_UP_EDGES}) {
+        for (int id : new int[] { S_IDS, S_BYID, S_VEC, S_LEVEL, S_L0_OFF, S_L0_EDGES, S_UP_IDX, S_UP_OFF, S_UP_EDGES }) {
             if (!byId.containsKey(id)) throw new CorruptException("required section is missing", sectionName(id));
         }
         if (byId.containsKey(S_SQ8_CODES) != byId.containsKey(S_SQ8_PARAMS)) {
@@ -241,8 +270,7 @@ public final class SegmentReader {
         }
     }
 
-    private static Loaded load(FileChannel ch, SegmentInfo info, boolean verify, TieredIndex.VectorStorage storage, int maxPieceBytes)
-            throws IOException {
+    private static Loaded load(FileChannel ch, SegmentInfo info, boolean verify, TieredIndex.VectorStorage storage, int maxPieceBytes) throws IOException {
         Src src = new Src(ch, verify);
         final int n = info.n();
         long[] ids = src.longs(info.section(S_IDS));
@@ -259,7 +287,9 @@ public final class SegmentReader {
         int[] upOff = src.ints(info.section(S_UP_OFF));
         int[] upEdges = src.ints(info.section(S_UP_EDGES));
         byte[] codes = null;
-        float[] qbase = null, qdelta = null, qnorm = null;
+        float[] qbase = null,
+            qdelta = null,
+            qnorm = null;
         if (info.section(S_SQ8_CODES) != null) {
             codes = src.bytes(info.section(S_SQ8_CODES));
             float[] prm = src.floats(info.section(S_SQ8_PARAMS));
@@ -275,15 +305,34 @@ public final class SegmentReader {
             if (i > 0 && ids[r] <= ids[byId[i - 1]]) throw new CorruptException("rows are not in strictly increasing id order", "BYID");
         }
         // the mapping comes last: a file that fails a check above is never mapped
-        final SealedVectors vectors = vec != null ? vec
-                : SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
-        SealedGraph g = new SealedGraph(info.dim(), info.metric(), info.params(), n, vectors, codes, qbase, qdelta,
-                qnorm, ids, level, off0, edges0, upIdx, upOff, upEdges, info.entryRow(), info.maxLevel(), byId);
+        final SealedVectors vectors = vec != null ? vec : SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
+        SealedGraph g = new SealedGraph(
+            info.dim(),
+            info.metric(),
+            info.params(),
+            n,
+            vectors,
+            codes,
+            qbase,
+            qdelta,
+            qnorm,
+            ids,
+            level,
+            off0,
+            edges0,
+            upIdx,
+            upOff,
+            upEdges,
+            info.entryRow(),
+            info.maxLevel(),
+            byId
+        );
         return new Loaded(g, vers, info);
     }
 
     /** reads sections into typed arrays through a reusable little-endian chunk buffer, checksumming when asked */
     private static final class Src {
+
         final FileChannel ch;
         final boolean verify;
         final ByteBuffer buf = ByteBuffer.allocate(1 << 20).order(ByteOrder.LITTLE_ENDIAN);

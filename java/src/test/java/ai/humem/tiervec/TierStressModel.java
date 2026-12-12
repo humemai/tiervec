@@ -33,6 +33,7 @@ import java.util.function.Supplier;
  * threads as far as they were ordered.
  */
 final class TierStressModel {
+
     private TierStressModel() {}
 
     /**
@@ -40,7 +41,10 @@ final class TierStressModel {
      * and after a kill {@code open(dir, config)} must give the state of one moment of the run. {@code HOST}: a host with records, which
      * journals a batch and then applies it, and after a kill {@code open} with a {@link RecordSource} must give exactly the host's records.
      */
-    enum Mode { TIER, HOST }
+    enum Mode {
+        TIER,
+        HOST
+    }
 
     static final long EPOCH = 41;
     /** the end of a call that the journal has no end for */
@@ -62,9 +66,14 @@ final class TierStressModel {
 
     static Shape shape(long seed) {
         SplittableRandom r = new SplittableRandom(mix(seed, 0, 1));
-        int[] dims = {8, 16, 24};
-        return new Shape(dims[r.nextInt(dims.length)], Metric.values()[r.nextInt(Metric.values().length)], r.nextBoolean() ? 8 : 16,
-                r.nextBoolean() ? 40 : 64, r.nextInt(3) == 0);
+        int[] dims = { 8, 16, 24 };
+        return new Shape(
+            dims[r.nextInt(dims.length)],
+            Metric.values()[r.nextInt(Metric.values().length)],
+            r.nextBoolean() ? 8 : 16,
+            r.nextBoolean() ? 40 : 64,
+            r.nextInt(3) == 0
+        );
     }
 
     /** everything else is drawn again for every life: small limits, so that seals and merges run all the time */
@@ -72,23 +81,35 @@ final class TierStressModel {
         Shape s = shape(seed);
         SplittableRandom r = new SplittableRandom(mix(seed, life, 2));
         int tailLimit = 32 + r.nextInt(160);
-        int[] efs = {12, 40, 100};
+        int[] efs = { 12, 40, 100 };
         GraphIndex.Params graph = new GraphIndex.Params(s.m(), s.efConstruction(), efs[r.nextInt(efs.length)], 1.0f, s.sq8(), 42L, 0);
-        long[] ages = {0, 20, 200};
-        double[] dead = {0.1, 0.3, 0.6};
-        int[] rates = {0, 3_000, 30_000};
+        long[] ages = { 0, 20, 200 };
+        double[] dead = { 0.1, 0.3, 0.6 };
+        int[] rates = { 0, 3_000, 30_000 };
         // a mapped file cannot always be deleted on Windows, and the other mapped tests do not run there either
         boolean windows = System.getProperty("os.name").startsWith("Windows");
         boolean mapped = r.nextInt(3) == 0 && !windows;
-        return new TieredIndex.Config(tailLimit, ages[r.nextInt(ages.length)], 1 + r.nextInt(tailLimit), 1 + r.nextInt(4), 2 + r.nextInt(3),
-                dead[r.nextInt(dead.length)], rates[r.nextInt(rates.length)], r.nextBoolean() ? 2 : 4,
-                r.nextInt(4) == 0 ? Quant.SQ8 : Quant.NONE, graph, 1 + r.nextInt(2), r.nextInt(4) == 0, r.nextInt(4) == 0 ? 0.5 : 0.0,
-                r.nextInt(3) == 0 ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD,
-                mapped ? TieredIndex.VectorStorage.MAPPED : TieredIndex.VectorStorage.HEAP);
+        return new TieredIndex.Config(
+            tailLimit,
+            ages[r.nextInt(ages.length)],
+            1 + r.nextInt(tailLimit),
+            1 + r.nextInt(4),
+            2 + r.nextInt(3),
+            dead[r.nextInt(dead.length)],
+            rates[r.nextInt(rates.length)],
+            r.nextBoolean() ? 2 : 4,
+            r.nextInt(4) == 0 ? Quant.SQ8 : Quant.NONE,
+            graph,
+            1 + r.nextInt(2),
+            r.nextInt(4) == 0,
+            r.nextInt(4) == 0 ? 0.5 : 0.0,
+            r.nextInt(3) == 0 ? TieredIndex.MergeMode.INSERT : TieredIndex.MergeMode.REBUILD,
+            mapped ? TieredIndex.VectorStorage.MAPPED : TieredIndex.VectorStorage.HEAP
+        );
     }
 
     static double filterScanBelow(long seed, int life) {
-        double[] f = {0, 0, 0.05, 0.5};
+        double[] f = { 0, 0, 0.05, 0.5 };
         return f[(int) Math.floorMod(mix(seed, life, 3), (long) f.length)];
     }
 
@@ -105,11 +126,11 @@ final class TierStressModel {
     /** one call of a writer: the adds (id and version), then the deletes. Kind: 'a' add, 'd' delete, 'b' apply */
     record Op(char kind, long[] addIds, long[] addVers, long[] deletes) {
         static Op add(long id, long ver) {
-            return new Op('a', new long[] {id}, new long[] {ver}, new long[0]);
+            return new Op('a', new long[] { id }, new long[] { ver }, new long[0]);
         }
 
         static Op delete(long id) {
-            return new Op('d', new long[0], new long[0], new long[] {id});
+            return new Op('d', new long[0], new long[0], new long[] { id });
         }
 
         void applyTo(Map<Long, Long> state) {
@@ -127,7 +148,10 @@ final class TierStressModel {
         @Override
         public String toString() {
             StringBuilder a = new StringBuilder();
-            for (int i = 0; i < addIds.length; i++) a.append(i == 0 ? "" : ",").append(addIds[i]).append('=').append(addVers[i]);
+            for (int i = 0; i < addIds.length; i++) a.append(i == 0 ? "" : ",")
+                .append(addIds[i])
+                .append('=')
+                .append(addVers[i]);
             StringBuilder d = new StringBuilder();
             for (int i = 0; i < deletes.length; i++) d.append(i == 0 ? "" : ",").append(deletes[i]);
             return kind + " " + (a.length() == 0 ? "-" : a) + " " + (d.length() == 0 ? "-" : d);
@@ -136,7 +160,9 @@ final class TierStressModel {
         static Op parse(String kind, String adds, String dels) {
             String[] a = adds.equals("-") ? new String[0] : adds.split(",");
             String[] d = dels.equals("-") ? new String[0] : dels.split(",");
-            long[] ids = new long[a.length], vers = new long[a.length], gone = new long[d.length];
+            long[] ids = new long[a.length],
+                vers = new long[a.length],
+                gone = new long[d.length];
             for (int i = 0; i < a.length; i++) {
                 int eq = a[i].indexOf('=');
                 ids[i] = Long.parseLong(a[i].substring(0, eq));
@@ -155,6 +181,7 @@ final class TierStressModel {
      * call that touched the index has its first line.
      */
     static final class Journal implements AutoCloseable {
+
         private final FileChannel ch;
 
         Journal(Path file) throws IOException {
@@ -225,6 +252,7 @@ final class TierStressModel {
 
     /** the records of the host in HOST mode, as they are after its own recovery from the log: what {@code open} reconciles the files with */
     static final class Records implements RecordSource {
+
         private final long seed;
         private final int dim;
         private final Base base;
@@ -280,7 +308,8 @@ final class TierStressModel {
      * @return null when the state is explained, otherwise why not
      */
     static String checkCut(Map<Long, Long> base, List<List<Entry>> writers, Map<Long, Long> found, List<Entry> checkpoints) {
-        long lo = Long.MIN_VALUE, hi = Long.MAX_VALUE; // L = x + 0.5 for an integer x in [lo, hi]
+        long lo = Long.MIN_VALUE,
+            hi = Long.MAX_VALUE; // L = x + 0.5 for an integer x in [lo, hi]
         if (!checkpoints.isEmpty()) {
             for (Entry c : checkpoints) {
                 if (c.end() != OPEN) lo = c.start();
@@ -311,28 +340,50 @@ final class TierStressModel {
                 if (differ.isEmpty()) {
                     long from = p > 0 ? ops.get(p - 1).start() : Long.MIN_VALUE;
                     long to = p < ops.size() && ops.get(p).end() != OPEN ? ops.get(p).end() - 1 : Long.MAX_VALUE;
-                    ranges.add(new long[] {from, to});
+                    ranges.add(new long[] { from, to });
                 }
                 if (p == applicable) break;
                 Op op = ops.get(p).op();
                 op.applyTo(state);
                 for (long id : op.touched()) {
-                    Long a = state.get(id), b = want.get(id);
+                    Long a = state.get(id),
+                        b = want.get(id);
                     if (a == null ? b == null : a.equals(b)) differ.remove(id);
                     else differ.add(id);
                 }
             }
             if (ranges.isEmpty()) {
-                StringBuilder why = new StringBuilder("writer " + w + ": no number of its " + ops.size() + " calls (" + applicable
-                        + " can be persisted) gives the reopened state. Closest after " + best + " calls, " + bestDiffer.size() + " ids differ:");
+                StringBuilder why = new StringBuilder(
+                    "writer " +
+                        w +
+                        ": no number of its " +
+                        ops.size() +
+                        " calls (" +
+                        applicable +
+                        " can be persisted) gives the reopened state. Closest after " +
+                        best +
+                        " calls, " +
+                        bestDiffer.size() +
+                        " ids differ:"
+                );
                 Map<Long, Long> closest = own(base, w);
                 for (int p = 0; p < best; p++) ops.get(p).op().applyTo(closest);
                 for (long id : bestDiffer.subList(0, Math.min(6, bestDiffer.size()))) {
-                    why.append("\n  id ").append(id).append(": model ").append(version(closest.get(id))).append(", index ")
-                            .append(version(want.get(id))).append(", base ").append(version(base.get(id))).append(", calls:");
+                    why.append("\n  id ")
+                        .append(id)
+                        .append(": model ")
+                        .append(version(closest.get(id)))
+                        .append(", index ")
+                        .append(version(want.get(id)))
+                        .append(", base ")
+                        .append(version(base.get(id)))
+                        .append(", calls:");
                     for (int p = 0; p < ops.size(); p++) {
                         for (long t : ops.get(p).op().touched()) {
-                            if (t == id) why.append("\n    #").append(p).append(' ').append(describe(ops.get(p)));
+                            if (t == id) why.append("\n    #")
+                                .append(p)
+                                .append(' ')
+                                .append(describe(ops.get(p)));
                         }
                     }
                 }
@@ -375,7 +426,11 @@ final class TierStressModel {
     private static String tail(List<Entry> checkpoints) {
         StringBuilder s = new StringBuilder(checkpoints.size() + " started");
         for (Entry c : checkpoints.subList(Math.max(0, checkpoints.size() - 3), checkpoints.size())) {
-            s.append(" [").append(c.start()).append(", ").append(c.end() == OPEN ? "open" : Long.toString(c.end())).append(']');
+            s.append(" [")
+                .append(c.start())
+                .append(", ")
+                .append(c.end() == OPEN ? "open" : Long.toString(c.end()))
+                .append(']');
         }
         return s.toString();
     }
@@ -402,7 +457,8 @@ final class TierStressModel {
      */
     static TreeMap<Long, Long> dump(TieredIndex t, long seed, LongFunction<Iterable<Long>> versions, String what) {
         Shape s = shape(seed);
-        float[] p1 = TierT.vec(mix(seed, 0, 5), 1, s.dim()), p2 = TierT.vec(mix(seed, 0, 5), 2, s.dim());
+        float[] p1 = TierT.vec(mix(seed, 0, 5), 1, s.dim()),
+            p2 = TierT.vec(mix(seed, 0, 5), 2, s.dim());
         int cap = t.size() + 4096;
         Hit[] a = t.search(p1, cap, EVERY_ID_BY_SCAN);
         Hit[] b = t.search(p2, cap, EVERY_ID_BY_SCAN);
@@ -438,7 +494,8 @@ final class TierStressModel {
         StringBuilder s = new StringBuilder();
         int n = 0;
         for (long id : ids) {
-            Long a = want.get(id), b = got.get(id);
+            Long a = want.get(id),
+                b = got.get(id);
             if (a == null ? b == null : a.equals(b)) continue;
             if (n++ < 8) s.append("\n  id ").append(id).append(": model ").append(version(a)).append(", index ").append(version(b));
         }
@@ -522,10 +579,13 @@ final class TierStressModel {
      * the add of a newer version). A writer sets the start of a removal before it makes the call and the ends after the call has returned.
      */
     static final class Version {
+
         final long ver;
         final long writeStart;
         final Version before;
-        volatile long writeEnd = OPEN, goneStart = OPEN, goneEnd = OPEN;
+        volatile long writeEnd = OPEN,
+            goneStart = OPEN,
+            goneEnd = OPEN;
 
         Version(long ver, long writeStart, Version before) {
             this.ver = ver;
@@ -556,8 +616,17 @@ final class TierStressModel {
             StringBuilder s = new StringBuilder();
             int n = 0;
             for (Version v = newest; v != null && n < 8; v = v.before, n++) {
-                s.append("\n  version ").append(v.ver).append(" written [").append(v.writeStart).append(", ").append(stamp(v.writeEnd))
-                        .append("], removed [").append(stamp(v.goneStart)).append(", ").append(stamp(v.goneEnd)).append(']');
+                s.append("\n  version ")
+                    .append(v.ver)
+                    .append(" written [")
+                    .append(v.writeStart)
+                    .append(", ")
+                    .append(stamp(v.writeEnd))
+                    .append("], removed [")
+                    .append(stamp(v.goneStart))
+                    .append(", ")
+                    .append(stamp(v.goneEnd))
+                    .append(']');
             }
             return s.toString();
         }

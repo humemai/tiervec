@@ -7,6 +7,7 @@ import java.util.Set;
 
 /** Data and helpers shared by the segment, manifest and tier-reopen tests. */
 final class SegmentTestSupport {
+
     private SegmentTestSupport() {}
 
     static float[][] vectors(int n, int dim, long seed) {
@@ -20,7 +21,7 @@ final class SegmentTestSupport {
 
     /** ids that are unique for i below 100003 and not in row order, so the stored id permutation is not the identity */
     static long idOf(int i) {
-        return 1000L + (long) i * 7919L % 100003L;
+        return 1000L + (((long) i * 7919L) % 100003L);
     }
 
     static GraphIndex.Params params(boolean sq8) {
@@ -49,7 +50,10 @@ final class SegmentTestSupport {
     }
 
     private static double score(float[] a, float[] b, Metric m) {
-        double dot = 0, na = 0, nb = 0, sq = 0;
+        double dot = 0,
+            na = 0,
+            nb = 0,
+            sq = 0;
         for (int j = 0; j < a.length; j++) {
             dot += (double) a[j] * b[j];
             na += (double) a[j] * a[j];
@@ -58,9 +62,12 @@ final class SegmentTestSupport {
             sq += d * d;
         }
         switch (m) {
-            case L2: return -sq;
-            case DOT: return dot;
-            default: return dot / Math.sqrt(na * nb);
+            case L2:
+                return -sq;
+            case DOT:
+                return dot;
+            default:
+                return dot / Math.sqrt(na * nb);
         }
     }
 

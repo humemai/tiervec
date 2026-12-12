@@ -10,9 +10,14 @@ import java.util.Random;
  * and the line NO-INCUBATOR OK when everything holds. Plain Java, no JUnit.
  */
 public final class NoIncubatorProbe {
+
     private NoIncubatorProbe() {}
 
-    static final int DIM = 32, N = 3000, EXTRA = 60, QUERIES = 100, K = 10;
+    static final int DIM = 32,
+        N = 3000,
+        EXTRA = 60,
+        QUERIES = 100,
+        K = 10;
 
     static void fail(String msg) {
         System.out.println("FAIL " + msg);
@@ -20,7 +25,9 @@ public final class NoIncubatorProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        if (ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent()) fail("the module jdk.incubator.vector is present, this probe needs a JVM without it");
+        if (ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent()) fail(
+            "the module jdk.incubator.vector is present, this probe needs a JVM without it"
+        );
         if (Kernels.VECTOR) fail("Kernels.VECTOR is true in a JVM without the module");
         System.out.println("scalarReason=" + Kernels.scalarReason);
         if (Kernels.scalarReason == null || !Kernels.scalarReason.startsWith("Vector API unavailable")) fail("unexpected scalarReason " + Kernels.scalarReason);
@@ -31,7 +38,19 @@ public final class NoIncubatorProbe {
 
     static void run(boolean sq8) throws Exception {
         String label = sq8 ? "sq8" : "fp32";
-        TieredIndex.Config c = new TieredIndex.Config(500, 0L, 300, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8), 1);
+        TieredIndex.Config c = new TieredIndex.Config(
+            500,
+            0L,
+            300,
+            8,
+            4,
+            0.3,
+            0,
+            4,
+            Quant.NONE,
+            GraphIndex.Params.defaults().withEfConstruction(100).withSq8(sq8),
+            1
+        );
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, c);
         try {
             Random r = new Random(sq8 ? 6 : 5);
@@ -58,7 +77,8 @@ public final class NoIncubatorProbe {
                 Hit[] h = ix.search(v[i], 1, null);
                 if (h.length != 1 || h[0].id() != i) fail(label + ": the tail vector " + i + " is not the first hit for itself");
             }
-            int missed = 0, probed = 0;
+            int missed = 0,
+                probed = 0;
             for (int i = 0; i < N; i += 15) {
                 boolean seen = false;
                 for (Hit x : ix.search(v[i], 5, null)) if (x.id() == i) seen = true;
@@ -79,7 +99,8 @@ public final class NoIncubatorProbe {
         double qq = 0;
         for (float f : q) qq += (double) f * f;
         for (int i = 0; i < v.length; i++) {
-            double dot = 0, vv = 0;
+            double dot = 0,
+                vv = 0;
             for (int j = 0; j < DIM; j++) {
                 dot += (double) v[i][j] * q[j];
                 vv += (double) v[i][j] * v[i][j];

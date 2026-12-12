@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
  */
 @Tag("scalar")
 class ScalarTwinSuiteTest {
+
     @BeforeAll
     static void setUp() {
         Checks.embedded();
@@ -20,15 +21,17 @@ class ScalarTwinSuiteTest {
 
     @Test
     void flatCorrectness() {
-        int p0 = T.pass, f0 = T.fail;
+        int p0 = T.pass,
+            f0 = T.fail;
         FlatCorrectnessTest.main(new String[0]);
         Checks.clean("FlatCorrectnessTest (scalar twin)", T.pass - p0 + T.fail - f0, T.fail - f0, 10057);
     }
 
     @Test
     void ivfN6000() throws Exception {
-        int p0 = IvfT.pass, f0 = IvfT.fail;
-        IvfTest.main(new String[] {"6000"});
+        int p0 = IvfT.pass,
+            f0 = IvfT.fail;
+        IvfTest.main(new String[] { "6000" });
         Checks.clean("IvfTest n=6000 (scalar twin)", IvfT.pass - p0 + IvfT.fail - f0, IvfT.fail - f0, 1948);
     }
 }

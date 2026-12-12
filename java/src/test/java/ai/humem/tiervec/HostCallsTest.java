@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 /** The host calls of issue #290: flush, clear, drop, verify, and the opening that is awaited on the host's executor. */
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
 class HostCallsTest {
+
     private static final int DIM = 16;
 
     @TempDir
@@ -222,7 +223,12 @@ class HostCallsTest {
         t.add(4000, new float[DIM]);
         t.flush();
         for (String prefix : List.of("seg-", "tomb-", "tail-", "manifest-")) {
-            Path file = names(dir).stream().filter(x -> x.startsWith(prefix)).map(dir::resolve).findFirst().orElseThrow();
+            Path file = names(dir)
+                .stream()
+                .filter(x -> x.startsWith(prefix))
+                .map(dir::resolve)
+                .findFirst()
+                .orElseThrow();
             byte[] good = Files.readAllBytes(file);
             byte[] bad = good.clone();
             for (int i = 0; i < bad.length; i += 37) bad[i] ^= 0x10; // flipped bits all over, so one is in a section and not in padding
@@ -246,11 +252,21 @@ class HostCallsTest {
         Path dir = root.resolve("idx");
         TieredIndex t = cold(host, dir);
         t.checkpoint(dir);
-        Path gen1 = names(dir).stream().filter(x -> x.startsWith("manifest-")).map(dir::resolve).findFirst().orElseThrow();
+        Path gen1 = names(dir)
+            .stream()
+            .filter(x -> x.startsWith("manifest-"))
+            .map(dir::resolve)
+            .findFirst()
+            .orElseThrow();
         byte[] first = Files.readAllBytes(gen1);
         t.add(4000, new float[DIM]);
         t.flush();
-        Path gen2 = names(dir).stream().filter(x -> x.startsWith("manifest-")).map(dir::resolve).findFirst().orElseThrow();
+        Path gen2 = names(dir)
+            .stream()
+            .filter(x -> x.startsWith("manifest-"))
+            .map(dir::resolve)
+            .findFirst()
+            .orElseThrow();
         assertNotEquals(gen1, gen2);
         Files.write(gen1, first); // the old generation comes back beside the new one
         byte[] bad = Files.readAllBytes(gen2);
@@ -273,6 +289,7 @@ class HostCallsTest {
 
     /** an executor that keeps the tasks until the test runs them, and records the thread that ran them */
     private static final class Env implements HostEnv {
+
         final ArrayDeque<Runnable> queue = new ArrayDeque<>();
         final List<Thread> ranOn = new ArrayList<>();
         final List<BuildKind> asked = new ArrayList<>();

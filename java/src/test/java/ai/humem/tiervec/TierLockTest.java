@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** One process owns an index directory (issue #27): a second process that opens it or writes into it fails with an error that names it. */
 class TierLockTest {
+
     static final int LOCKED_CODE = 43;
     static final String READY = "holding";
     private static final int ROWS = 100;
@@ -130,9 +131,11 @@ class TierLockTest {
 
         Path cut = dir.resolve("cut");
         TieredIndex t = track(small());
-        assertThrows(IOException.class, () -> t.checkpoint(cut, step -> {
-            throw new IOException("crash after " + step);
-        }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(cut, step -> {
+                throw new IOException("crash after " + step);
+            })
+        );
         run("checkpoint", cut, 0);
     }
 
@@ -168,8 +171,7 @@ class TierLockTest {
 
             DirectoryLockedException e = assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.cfg()));
             assertEquals(index.toString(), e.directory());
-            assertThrows(DirectoryLockedException.class,
-                    () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), List::of));
+            assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), List::of));
             FakeHost h = new FakeHost(TierReopenTest.DIM, 4, 7);
             assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), h));
             TieredIndex other = track(small());

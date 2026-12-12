@@ -46,31 +46,62 @@ import java.util.stream.Stream;
  * <p>A process kill only: the operating system keeps what the process wrote. Nothing here is about power loss.
  */
 final class TierStress {
+
     private TierStress() {}
 
     /** {@code delayMs}: the longest random wait after "ready"; {@code longEvery}: every so many lives one runs for 8 to 12 s (0: none) */
     record Options(TierStressModel.Mode mode, long seed, int lives, int delayMs, int longEvery) {
         String reproduce() {
-            return "mvn -B -ntp verify -Pslow -Dtest=TierStressKillLongTest -Dsurefire.failIfNoSpecifiedTests=false -Dtiervec.stress.mode=" + mode
-                    + " -Dtiervec.stress.seed=" + seed + " -Dtiervec.stress.seeds=1 -Dtiervec.stress.lives=" + lives + " -Dtiervec.stress.delayMs=" + delayMs
-                    + " -Dtiervec.stress.longEvery=" + longEvery;
+            return (
+                "mvn -B -ntp verify -Pslow -Dtest=TierStressKillLongTest -Dsurefire.failIfNoSpecifiedTests=false -Dtiervec.stress.mode=" +
+                mode +
+                " -Dtiervec.stress.seed=" +
+                seed +
+                " -Dtiervec.stress.seeds=1 -Dtiervec.stress.lives=" +
+                lives +
+                " -Dtiervec.stress.delayMs=" +
+                delayMs +
+                " -Dtiervec.stress.longEvery=" +
+                longEvery
+            );
         }
     }
 
     /** what the runs did, so that a log shows that the kills landed where they are meant to */
     static final class Report {
+
         int lives, forgot, droppedAtOpen;
         long calls, searches, counted, rebuilds, checkpoints, generations;
         final Map<String, Integer> kills = new TreeMap<>();
 
         @Override
         public String toString() {
-            return "lives=" + lives + " calls=" + calls + " searches=" + searches + " countChecks=" + counted + " checkpoints=" + checkpoints + " rebuilds=" + rebuilds
-                    + " livesWithForgottenTransactions=" + forgot + " opensThatDroppedRows=" + droppedAtOpen + " generations=" + generations + " kills=" + kills;
+            return (
+                "lives=" +
+                lives +
+                " calls=" +
+                calls +
+                " searches=" +
+                searches +
+                " countChecks=" +
+                counted +
+                " checkpoints=" +
+                checkpoints +
+                " rebuilds=" +
+                rebuilds +
+                " livesWithForgottenTransactions=" +
+                forgot +
+                " opensThatDroppedRows=" +
+                droppedAtOpen +
+                " generations=" +
+                generations +
+                " kills=" +
+                kills
+            );
         }
     }
 
-    private static final String[] KINDS = {"delay", "step", "checkpoint", "step", "open", "step", "delay", "checkpoint"};
+    private static final String[] KINDS = { "delay", "step", "checkpoint", "step", "open", "step", "delay", "checkpoint" };
 
     /** where to kill: after the {@code count}-th line that starts with {@code marker}, {@code delayNanos} later */
     private record Plan(String marker, int count, long delayNanos, boolean steps) {}
@@ -99,7 +130,19 @@ final class TierStress {
         for (int life = 0; life < o.lives(); life++) {
             Path dir = Files.createDirectories(work.resolve("life-" + life));
             Plan p = plan(o, life, new SplittableRandom(TierStressModel.mix(o.seed(), life, 9)));
-            String what = o.mode() + " seed " + o.seed() + ", life " + life + " (kill " + p.delayNanos() / 1000 + " us after line " + p.count() + " '" + p.marker() + "')";
+            String what =
+                o.mode() +
+                " seed " +
+                o.seed() +
+                ", life " +
+                life +
+                " (kill " +
+                p.delayNanos() / 1000 +
+                " us after line " +
+                p.count() +
+                " '" +
+                p.marker() +
+                "')";
             try {
                 base.write(dir.resolve("base.txt"));
                 List<String> out = runAndKill(o, life, index, dir, p);
@@ -120,14 +163,26 @@ final class TierStress {
     // ---- the child ----
 
     private static List<String> runAndKill(Options o, int life, Path index, Path dir, Plan p) throws Exception {
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx384m", "-ea",
-                "--add-modules", "jdk.incubator.vector"));
+        List<String> cmd = new ArrayList<>(
+            List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx384m", "-ea", "--add-modules", "jdk.incubator.vector")
+        );
         if (Boolean.getBoolean("ai.humem.tiervec.scalar")) cmd.add("-Dai.humem.tiervec.scalar=true");
-        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), TierStressChild.class.getName(), index.toString(), dir.toString(), o.mode().name(),
-                Long.toString(o.seed()), Integer.toString(life), Boolean.toString(p.steps())));
+        cmd.addAll(
+            List.of(
+                "-cp",
+                System.getProperty("java.class.path"),
+                TierStressChild.class.getName(),
+                index.toString(),
+                dir.toString(),
+                o.mode().name(),
+                Long.toString(o.seed()),
+                Integer.toString(life),
+                Boolean.toString(p.steps())
+            )
+        );
         Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         List<String> lines = new ArrayList<>();
-        boolean[] ended = {false};
+        boolean[] ended = { false };
         Thread pump = new Thread(() -> {
             try (BufferedReader in = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String line = in.readLine(); line != null; line = in.readLine()) {
@@ -166,15 +221,19 @@ final class TierStress {
         while (bad < out.size() && !out.get(bad).startsWith("VIOLATION")) bad++;
         if (bad < out.size()) fail("the child reported:\n" + String.join("\n", out.subList(bad, Math.min(out.size(), bad + 120))));
         if (!reached || !aliveAtKill) {
-            fail((reached ? "the child ended by itself" : "the child did not get to the line") + ", its last output:\n"
-                    + String.join("\n", out.subList(Math.max(0, out.size() - 60), out.size())));
+            fail(
+                (reached ? "the child ended by itself" : "the child did not get to the line") +
+                    ", its last output:\n" +
+                    String.join("\n", out.subList(Math.max(0, out.size() - 60), out.size()))
+            );
         }
         return out;
     }
 
     private static boolean await(List<String> lines, boolean[] ended, Predicate<String> match, int count, long nanos) throws InterruptedException {
         long deadline = System.nanoTime() + nanos;
-        int seen = 0, next = 0;
+        int seen = 0,
+            next = 0;
         synchronized (lines) {
             while (true) {
                 for (; next < lines.size(); next++) {
@@ -217,7 +276,16 @@ final class TierStress {
      * Opens a copy of what the kill left, checks it, and writes what the next child must find to {@code next.txt}. Returns the generation that
      * the directory holds, which never goes back.
      */
-    private static long verify(Options o, int life, Path index, Path dir, TierStressModel.Base base, long generation, Report report, String what) throws Exception {
+    private static long verify(
+        Options o,
+        int life,
+        Path index,
+        Path dir,
+        TierStressModel.Base base,
+        long generation,
+        Report report,
+        String what
+    ) throws Exception {
         Path copy = dir.resolve("verify");
         copy(index, copy);
         boolean persisted = Files.isDirectory(copy) && Manifest.hasManifest(copy);
@@ -238,7 +306,9 @@ final class TierStress {
         for (List<TierStressModel.Entry> w : writers) {
             report.calls += w.size();
             for (TierStressModel.Entry e : w) {
-                for (int i = 0; i < e.op().addIds().length; i++) versions.computeIfAbsent(e.op().addIds()[i], x -> new LinkedHashSet<>()).add(e.op().addVers()[i]);
+                for (int i = 0; i < e.op().addIds().length; i++) versions
+                    .computeIfAbsent(e.op().addIds()[i], x -> new LinkedHashSet<>())
+                    .add(e.op().addVers()[i]);
                 for (long id : e.op().deletes()) versions.computeIfAbsent(id, x -> new LinkedHashSet<>());
             }
         }
@@ -280,8 +350,13 @@ final class TierStress {
      * It may also have lost the end of its log, as long as it kept every delete that a checkpoint may have persisted: the library cannot bring
      * a deleted row back (a host error), but ids above the recovered maximum are dropped by the open, and the host mints them again.
      */
-    private static TierStressModel.Base recoverHost(TierStressModel.Base base, List<TierStressModel.Entry> log, List<TierStressModel.Entry> checkpoints,
-                                                    SplittableRandom r, Report report) {
+    private static TierStressModel.Base recoverHost(
+        TierStressModel.Base base,
+        List<TierStressModel.Entry> log,
+        List<TierStressModel.Entry> checkpoints,
+        SplittableRandom r,
+        Report report
+    ) {
         int covered = 0; // the transactions that a published generation may hold
         if (!checkpoints.isEmpty()) {
             TierStressModel.Entry last = checkpoints.get(checkpoints.size() - 1);
@@ -302,8 +377,17 @@ final class TierStress {
     }
 
     /** the files of the recovered index (when they were read), searches on it, and the next publish and open. It closes {@code t}. */
-    private static void checkOpened(TieredIndex t, Options o, int life, Path dir, boolean persisted, TieredIndex.Config cfg, TreeMap<Long, Long> state,
-                                    long maxId, Map<Long, Set<Long>> versions) throws Exception {
+    private static void checkOpened(
+        TieredIndex t,
+        Options o,
+        int life,
+        Path dir,
+        boolean persisted,
+        TieredIndex.Config cfg,
+        TreeMap<Long, Long> state,
+        long maxId,
+        Map<Long, Set<Long>> versions
+    ) throws Exception {
         if (persisted) {
             Manifest m = Manifest.readLatest(dir);
             Set<String> want = new TreeSet<>();
@@ -314,9 +398,11 @@ final class TierStress {
             try (Stream<Path> s = Files.list(dir)) {
                 // a mapped tier may have sealed or merged since the open: a segment file that it holds for the next checkpoint (or has just
                 // deleted again) is not one that the open left
-                Set<String> have = s.map(f -> f.getFileName().toString()).filter(n -> !n.equals(DirectoryLock.FILE))
-                        .filter(n -> want.contains(n) || !builtSinceTheOpen(dir, n))
-                        .collect(Collectors.toCollection(TreeSet::new));
+                Set<String> have = s
+                    .map(f -> f.getFileName().toString())
+                    .filter(n -> !n.equals(DirectoryLock.FILE))
+                    .filter(n -> want.contains(n) || !builtSinceTheOpen(dir, n))
+                    .collect(Collectors.toCollection(TreeSet::new));
                 if (!want.equals(have)) fail("open left other files than those of generation " + m.generation() + ": " + have + ", expected " + want);
             }
         }
@@ -342,7 +428,12 @@ final class TierStress {
         t.checkpoint(dir);
         t.close();
         try (TieredIndex u = TieredIndex.open(dir, cfg)) {
-            TreeMap<Long, Long> again = TierStressModel.dump(u, o.seed(), id -> want.containsKey(id) ? List.of(want.get(id)) : List.of(), "after the next checkpoint");
+            TreeMap<Long, Long> again = TierStressModel.dump(
+                u,
+                o.seed(),
+                id -> want.containsKey(id) ? List.of(want.get(id)) : List.of(),
+                "after the next checkpoint"
+            );
             String differs = TierStressModel.difference(want, again);
             if (differs != null) fail("the next checkpoint and open lost or revived rows: " + differs);
         }
@@ -354,31 +445,43 @@ final class TierStress {
         List<Long> ids = new ArrayList<>(versions.keySet());
         if (ids.isEmpty()) return;
         for (int i = 0; i < 80; i++) {
-            TierStressModel.Query q = TierStressModel.query(r, shape, () -> ids.get(r.nextInt(ids.size())), () -> {
-                long id = ids.get(r.nextInt(ids.size()));
-                List<Long> v = new ArrayList<>(versions.get(id));
-                return v.isEmpty() ? null : TierStressModel.vector(seed, id, v.get(r.nextInt(v.size())), shape.dim());
-            });
+            TierStressModel.Query q = TierStressModel.query(
+                r,
+                shape,
+                () -> ids.get(r.nextInt(ids.size())),
+                () -> {
+                    long id = ids.get(r.nextInt(ids.size()));
+                    List<Long> v = new ArrayList<>(versions.get(id));
+                    return v.isEmpty() ? null : TierStressModel.vector(seed, id, v.get(r.nextInt(v.size())), shape.dim());
+                }
+            );
             Hit[] hits = q.run(t);
             String bad = q.badShape(hits);
             if (bad == null) bad = wrongHit(hits, q.q(), seed, shape, state);
             if (bad == null && q.freshness() == TieredIndex.Freshness.FRESH) {
-                long qualify = state.keySet().stream().filter(id -> q.allow() == null || q.allow().test(id)).count();
+                long qualify = state
+                    .keySet()
+                    .stream()
+                    .filter(id -> q.allow() == null || q.allow().test(id))
+                    .count();
                 if (hits.length != Math.min(q.k(), qualify)) bad = hits.length + " hits, " + qualify + " rows qualify";
             }
             if (bad != null) fail("search (" + q.what() + ") after the open: " + bad);
         }
         // searches that start right on a vector that was deleted or replaced
         List<long[]> gone = new ArrayList<>();
-        versions.forEach((id, vs) -> vs.forEach(v -> {
-            if (!v.equals(state.get(id))) gone.add(new long[] {id, v});
-        }));
+        versions.forEach((id, vs) ->
+            vs.forEach(v -> {
+                if (!v.equals(state.get(id))) gone.add(new long[] { id, v });
+            })
+        );
         for (int i = 0; i < 100 && !gone.isEmpty(); i++) {
             long[] old = gone.remove(r.nextInt(gone.size()));
             long id = old[0];
             float[] q = TierStressModel.vector(seed, id, old[1], shape.dim());
             Hit[] own = t.search(q, 2, x -> x == id);
-            String bad = own.length != (state.containsKey(id) ? 1 : 0) ? "a search for the id returns " + own.length + " hits" : wrongHit(own, q, seed, shape, state);
+            String bad =
+                own.length != (state.containsKey(id) ? 1 : 0) ? "a search for the id returns " + own.length + " hits" : wrongHit(own, q, seed, shape, state);
             if (bad == null) bad = wrongHit(t.search(q, 5, null), q, seed, shape, state);
             if (bad != null) fail("id " + id + ", old version " + old[1] + ", " + TierStressModel.version(state.get(id)) + " now: " + bad);
         }

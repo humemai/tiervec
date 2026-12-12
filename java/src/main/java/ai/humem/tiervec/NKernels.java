@@ -36,6 +36,7 @@ import jdk.incubator.vector.VectorSpecies;
  * properties file on the class path, does not fail; {@link Kernels} then selects the scalar twins and names the cause as the scalar reason.
  */
 final class NKernels {
+
     private NKernels() {}
 
     /** the species of every kernel here, or null when it could not be created (the Vector API module is missing) */
@@ -56,10 +57,16 @@ final class NKernels {
     static final VectorSpecies<Byte> B64, B128, B256;
 
     static {
-        VectorSpecies<Float> s = null, f256 = null, f128 = null;
-        VectorSpecies<Integer> i256 = null, i128 = null;
-        VectorSpecies<Short> h256 = null, h128 = null;
-        VectorSpecies<Byte> b64 = null, b128 = null, b256 = null;
+        VectorSpecies<Float> s = null,
+            f256 = null,
+            f128 = null;
+        VectorSpecies<Integer> i256 = null,
+            i128 = null;
+        VectorSpecies<Short> h256 = null,
+            h128 = null;
+        VectorSpecies<Byte> b64 = null,
+            b128 = null,
+            b256 = null;
         boolean wide = true;
         Throwable err = null;
         try {
@@ -95,7 +102,8 @@ final class NKernels {
     }
 
     static float dot(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector a0 = FloatVector.zero(S), a1 = FloatVector.zero(S);
+        FloatVector a0 = FloatVector.zero(S),
+            a1 = FloatVector.zero(S);
         int i = 0;
         int end2 = n - (n % (2 * L));
         for (; i < end2; i += 2 * L) {
@@ -112,7 +120,8 @@ final class NKernels {
     }
 
     static float l2sq(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector a0 = FloatVector.zero(S), a1 = FloatVector.zero(S);
+        FloatVector a0 = FloatVector.zero(S),
+            a1 = FloatVector.zero(S);
         int i = 0;
         int end2 = n - (n % (2 * L));
         for (; i < end2; i += 2 * L) {
@@ -194,7 +203,10 @@ final class NKernels {
 
     /** 32 elements per step, four accumulators, each from a 64-bit byte load; then 8 per step; reduceLanes; scalar tail */
     static float dotF8x4W(float[] q, int qo, byte[] c, int co, int n) {
-        FloatVector a0 = FloatVector.zero(F256), a1 = FloatVector.zero(F256), a2 = FloatVector.zero(F256), a3 = FloatVector.zero(F256);
+        FloatVector a0 = FloatVector.zero(F256),
+            a1 = FloatVector.zero(F256),
+            a2 = FloatVector.zero(F256),
+            a3 = FloatVector.zero(F256);
         int i = 0;
         int end4 = n - (n % 32);
         for (; i < end4; i += 32) {
@@ -219,7 +231,8 @@ final class NKernels {
 
     /** per dimension one 128-bit byte load, two float parts with convertShape; out is written with intoArray (no tail, no mask) */
     static void block16W(float[] q, int qo, byte[] c, int base, int n, float[] out) {
-        FloatVector lo = FloatVector.zero(F256), hi = FloatVector.zero(F256);
+        FloatVector lo = FloatVector.zero(F256),
+            hi = FloatVector.zero(F256);
         for (int j = 0; j < n; j++) {
             FloatVector qj = FloatVector.broadcast(F256, q[qo + j]);
             ByteVector b = ByteVector.fromArray(B128, c, base + j * 16);
@@ -269,7 +282,10 @@ final class NKernels {
 
     /** 16 elements per step, four accumulators, two 64-bit byte loads split with convertShape; reduceLanes; scalar tail */
     static float dotF8x4N(float[] q, int qo, byte[] c, int co, int n) {
-        FloatVector a0 = FloatVector.zero(F128), a1 = FloatVector.zero(F128), a2 = FloatVector.zero(F128), a3 = FloatVector.zero(F128);
+        FloatVector a0 = FloatVector.zero(F128),
+            a1 = FloatVector.zero(F128),
+            a2 = FloatVector.zero(F128),
+            a3 = FloatVector.zero(F128);
         int i = 0;
         int end = n - (n % 16);
         for (; i < end; i += 16) {
@@ -291,7 +307,10 @@ final class NKernels {
 
     /** per dimension one 128-bit byte load, four float parts with convertShape; out is written with intoArray (no tail, no mask) */
     static void block16N(float[] q, int qo, byte[] c, int base, int n, float[] out) {
-        FloatVector v0 = FloatVector.zero(F128), v1 = FloatVector.zero(F128), v2 = FloatVector.zero(F128), v3 = FloatVector.zero(F128);
+        FloatVector v0 = FloatVector.zero(F128),
+            v1 = FloatVector.zero(F128),
+            v2 = FloatVector.zero(F128),
+            v3 = FloatVector.zero(F128);
         for (int j = 0; j < n; j++) {
             FloatVector qj = FloatVector.broadcast(F128, q[qo + j]);
             ByteVector b = ByteVector.fromArray(B128, c, base + j * 16);

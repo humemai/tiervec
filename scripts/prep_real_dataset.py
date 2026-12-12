@@ -31,6 +31,7 @@ Memory: one batch of rows (``--batch-rows``) while reading, and one block of vec
 (``--block-rows``, lowered when the queries are many). With the defaults and 1000 queries of dimension 1536 that is under 1 GiB, and the
 script does not need more than 8 GiB for any setting that is sensible. Nothing is held for the whole set.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -75,7 +76,9 @@ def matrix_of(column: pa.Array | pa.ChunkedArray, name: str) -> np.ndarray:
     elif pa.types.is_list(t) or pa.types.is_large_list(t):
         lengths = pc.min_max(pc.list_value_length(column)).as_py()
         if lengths["min"] != lengths["max"]:
-            raise SystemExit(f"column {name} has embeddings of different lengths ({lengths['min']} to {lengths['max']})")
+            raise SystemExit(
+                f"column {name} has embeddings of different lengths ({lengths['min']} to {lengths['max']})"
+            )
         dim = lengths["min"]
     else:
         raise SystemExit(f"column {name} has the type {t}, not a list of numbers")
@@ -91,7 +94,9 @@ def normalise(m64: np.ndarray) -> tuple[np.ndarray, float, float]:
     return (m64 / norms[:, None]).astype("<f4"), float(norms.min()), float(norms.max())
 
 
-def read_and_split(shards: list[Path], column: str, out_dir: Path, queries: int, limit: int | None, seed: int, batch_rows: int):
+def read_and_split(
+    shards: list[Path], column: str, out_dir: Path, queries: int, limit: int | None, seed: int, batch_rows: int
+):
     """Pass 1: stream the rows once. The held-out rows go to the query matrix, the others to vectors.f32.tmp (in the order they have)."""
     counts = [pq.ParquetFile(s).metadata.num_rows for s in shards]
     total = sum(counts)
@@ -130,7 +135,7 @@ def read_and_split(shards: list[Path], column: str, out_dir: Path, queries: int,
                 a, b = np.searchsorted(held, [g, g + take])
                 local = held[a:b] - g
                 if local.size:
-                    qmat[qfilled:qfilled + local.size] = m32[local]
+                    qmat[qfilled : qfilled + local.size] = m32[local]
                     qfilled += local.size
                     keep = np.ones(take, dtype=bool)
                     keep[local] = False
@@ -140,7 +145,9 @@ def read_and_split(shards: list[Path], column: str, out_dir: Path, queries: int,
                 g += take
             log(f"shard {si + 1}/{len(shards)} read: {g} rows so far, {kept} kept")
     if g != used or qfilled != queries or dim is None or qmat is None:
-        raise SystemExit(f"read {g} of {used} rows and {qfilled} of {queries} queries: the shards are shorter than their metadata says")
+        raise SystemExit(
+            f"read {g} of {used} rows and {qfilled} of {queries} queries: the shards are shorter than their metadata says"
+        )
     return tmp, qmat, dim, kept, used, nmin, nmax
 
 
@@ -157,8 +164,8 @@ def exact_truth(vec_path: Path, count: int, dim: int, q32: np.ndarray, k: int, b
     mm = np.memmap(vec_path, dtype="<f4", mode="r", shape=(count, dim))
     done = 0
     for start in range(0, count, block):
-        blk = np.array(mm[start:start + block], dtype=np.float32)
-        sc = q32 @ blk.T                                     # (nq, rows of this block), float32
+        blk = np.array(mm[start : start + block], dtype=np.float32)
+        sc = q32 @ blk.T  # (nq, rows of this block), float32
         kk = min(pool, sc.shape[1])
         part = np.argpartition(sc, -kk, axis=1)[:, -kk:]
         cs = np.concatenate([best_s, np.take_along_axis(sc, part, axis=1)], axis=1)
@@ -176,23 +183,34 @@ def exact_truth(vec_path: Path, count: int, dim: int, q32: np.ndarray, k: int, b
     for qi in range(nq):
         ids = np.sort(best_i[qi])
         scores = np.array(mm[ids], dtype=np.float64) @ q64[qi]
-        order = np.lexsort((ids, -scores))                   # best score first, the lower row first on a tie
+        order = np.lexsort((ids, -scores))  # best score first, the lower row first on a tie
         result[qi] = ids[order][:k]
     del mm
     return result
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("src", type=Path, help="a directory of *.parquet files, or one parquet file")
     ap.add_argument("out", type=Path, help="the output directory (created)")
     ap.add_argument("--column", default=DEFAULT_COLUMN, help="the column of embeddings (default: %(default)s)")
     ap.add_argument("--queries", type=int, default=1000, help="queries held out of the set (default: %(default)s)")
     ap.add_argument("--truth-k", type=int, default=10, help="exact answers per query (default: %(default)s)")
-    ap.add_argument("--limit", type=int, default=None, help="use only the first N rows of the set (a smaller index, with its own exact answers)")
-    ap.add_argument("--seed", type=int, default=42, help="seed of the choice of the held-out queries (default: %(default)s)")
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="use only the first N rows of the set (a smaller index, with its own exact answers)",
+    )
+    ap.add_argument(
+        "--seed", type=int, default=42, help="seed of the choice of the held-out queries (default: %(default)s)"
+    )
     ap.add_argument("--batch-rows", type=int, default=4096, help="rows per read batch (default: %(default)s)")
-    ap.add_argument("--block-rows", type=int, default=20000, help="vectors per block of the exact scan (default: %(default)s)")
+    ap.add_argument(
+        "--block-rows", type=int, default=20000, help="vectors per block of the exact scan (default: %(default)s)"
+    )
     ap.add_argument("--force", action="store_true", help="overwrite an existing data set in the output directory")
     args = ap.parse_args()
 
@@ -203,7 +221,9 @@ def main() -> None:
     (out_dir / META).unlink(missing_ok=True)
 
     shards = list_shards(args.src)
-    tmp, qmat, dim, count, used, nmin, nmax = read_and_split(shards, args.column, out_dir, args.queries, args.limit, args.seed, args.batch_rows)
+    tmp, qmat, dim, count, used, nmin, nmax = read_and_split(
+        shards, args.column, out_dir, args.queries, args.limit, args.seed, args.batch_rows
+    )
     truth = exact_truth(tmp, count, dim, qmat, args.truth_k, args.block_rows)
 
     qmat.tofile(out_dir / QUERIES)
@@ -230,7 +250,9 @@ def main() -> None:
     with open(out_dir / META, "w", encoding="utf-8") as f:
         for key, value in meta.items():
             f.write(f"{key}={value}\n")
-    log(f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} exact answers each, in {out_dir}")
+    log(
+        f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} exact answers each, in {out_dir}"
+    )
 
 
 if __name__ == "__main__":

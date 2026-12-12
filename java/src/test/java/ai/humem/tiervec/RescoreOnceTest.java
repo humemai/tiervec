@@ -16,15 +16,24 @@ import org.junit.jupiter.api.Test;
  * (issue #329) says how many fp32 rows the searches read. No test here measures a time.
  */
 class RescoreOnceTest {
-    private static final int DIM = 16, N = 6000, SEGMENT = 2000, K = 10, EF = 100;
+
+    private static final int DIM = 16,
+        N = 6000,
+        SEGMENT = 2000,
+        K = 10,
+        EF = 100;
 
     private static TieredIndex build(float[][] v) {
         return build(v, true);
     }
 
     private static TieredIndex build(float[][] v, boolean sq8) {
-        TieredIndex.Config cfg = TieredIndex.Config.defaults().withTail(SEGMENT, 100).withMaxSegments(100).withMergeTriggerRatio(0.0).withSplitBeam(false)
-                .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0));
+        TieredIndex.Config cfg = TieredIndex.Config.defaults()
+            .withTail(SEGMENT, 100)
+            .withMaxSegments(100)
+            .withMergeTriggerRatio(0.0)
+            .withSplitBeam(false)
+            .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg);
         for (int i = 0; i < N; i++) {
             t.add(i, v[i]);
@@ -119,7 +128,11 @@ class RescoreOnceTest {
             for (int j = 0; j < DIM; j++) q[j] = (float) r.nextGaussian();
             long before = reads(t);
             t.search(q, K, null);
-            assertEquals(TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH, reads(t) - before, "fp32 rows of a search that names no ef: the compact beam, not efSearch");
+            assertEquals(
+                TieredIndex.Config.DEFAULT_COMPACT_EF_SEARCH,
+                reads(t) - before,
+                "fp32 rows of a search that names no ef: the compact beam, not efSearch"
+            );
             t.reconfigure(java.util.Map.of("compactEfSearch", "25"));
             before = reads(t);
             t.search(q, K, null);

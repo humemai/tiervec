@@ -27,6 +27,7 @@ import java.util.stream.Stream;
  * summation order the Rust build has too, so the files and the score bits are the same on every machine.
  */
 final class Conformance {
+
     private Conformance() {}
 
     static final int FORMAT = 1;
@@ -59,12 +60,22 @@ final class Conformance {
     // ---------------------------------------------------------------------------------------------------------------- cases
 
     /** what a case checks when Rust replays its operations from scratch: nothing, the same bits, or a recall bound */
-    enum Replay { NONE, EXACT, BOUND }
+    enum Replay {
+        NONE,
+        EXACT,
+        BOUND
+    }
 
     /** the shape of the searches of a case */
-    enum Queries { PLAIN, ALLOWED, SCAN, SELECTIVE }
+    enum Queries {
+        PLAIN,
+        ALLOWED,
+        SCAN,
+        SELECTIVE
+    }
 
     static final class Case {
+
         final String name;
         final String row;
         String kind = "tier";
@@ -86,16 +97,55 @@ final class Conformance {
             this.row = row;
         }
 
-        Case dim(int d) { dim = d; return this; }
-        Case metric(Metric m) { metric = m; return this; }
-        Case sq8() { sq8 = true; return this; }
-        Case outsideDraws(int n) { outsideDraws = n; return this; }
-        Case tailQuant(Quant q) { tailQuant = q; return this; }
-        Case replay(Replay r) { replay = r; return this; }
-        Case queries(Queries q) { queries = q; return this; }
-        Case mergeRows(int rows) { mergeMaxSegmentRows = rows; return this; }
-        Case ops(String... o) { ops.addAll(List.of(o)); return this; }
-        Case after(String... o) { after.addAll(List.of(o)); return this; }
+        Case dim(int d) {
+            dim = d;
+            return this;
+        }
+
+        Case metric(Metric m) {
+            metric = m;
+            return this;
+        }
+
+        Case sq8() {
+            sq8 = true;
+            return this;
+        }
+
+        Case outsideDraws(int n) {
+            outsideDraws = n;
+            return this;
+        }
+
+        Case tailQuant(Quant q) {
+            tailQuant = q;
+            return this;
+        }
+
+        Case replay(Replay r) {
+            replay = r;
+            return this;
+        }
+
+        Case queries(Queries q) {
+            queries = q;
+            return this;
+        }
+
+        Case mergeRows(int rows) {
+            mergeMaxSegmentRows = rows;
+            return this;
+        }
+
+        Case ops(String... o) {
+            ops.addAll(List.of(o));
+            return this;
+        }
+
+        Case after(String... o) {
+            after.addAll(List.of(o));
+            return this;
+        }
 
         Case flat(Quant q) {
             kind = "flat";
@@ -117,32 +167,97 @@ final class Conformance {
         }
         c.add(new Case("dim-3", "kernel-fp32").dim(3).metric(Metric.COSINE).ops("add -50 150 1 13", "seal", "checkpoint"));
         c.add(new Case("dim-37", "kernel-fp32").dim(37).ops("add -50 150 1 14", "seal", "checkpoint"));
-        c.add(new Case("filter-allowed", "filter-allowed").queries(Queries.ALLOWED).metric(Metric.COSINE)
-                .ops("add 0 200 1 15", "seal", "add 200 200 1 16", "seal", "checkpoint"));
+        c.add(
+            new Case("filter-allowed", "filter-allowed")
+                .queries(Queries.ALLOWED)
+                .metric(Metric.COSINE)
+                .ops("add 0 200 1 15", "seal", "add 200 200 1 16", "seal", "checkpoint")
+        );
         c.add(new Case("filter-scan-first", "filter-scan-first").queries(Queries.SCAN).ops("add 0 200 1 17", "seal", "delete 0 40 5", "checkpoint"));
-        c.add(new Case("filter-selective", "filter-scan-first").queries(Queries.SELECTIVE).metric(Metric.DOT)
-                .ops("add -200 400 1 18", "seal", "checkpoint"));
+        c.add(new Case("filter-selective", "filter-scan-first").queries(Queries.SELECTIVE).metric(Metric.DOT).ops("add -200 400 1 18", "seal", "checkpoint"));
         c.add(new Case("hidden-deletes", "tombstones-read").ops("add 0 150 1 19", "seal", "delete 3 30 4", "checkpoint", "delete 4 20 5", "checkpoint"));
         c.add(new Case("hidden-replaced", "tombstones-read").ops("add 0 120 1 20", "seal", "add 100 60 1 21", "seal", "delete 0 30 4", "checkpoint"));
         c.add(new Case("hidden-all", "tombstones-read").ops("add 0 100 1 22", "seal", "add 100 100 1 23", "seal", "delete 0 100 1", "checkpoint"));
-        c.add(new Case("multi-segment", "open-generation").metric(Metric.COSINE)
-                .ops("add 0 100 1 24", "seal", "add 100 100 1 25", "seal", "add 200 100 1 26", "seal", "add 300 100 1 27", "seal", "delete 7 40 9", "checkpoint"));
-        c.add(new Case("after-merge", "open-generation").mergeRows(150)
-                .ops("add 0 80 1 28", "seal", "add 80 80 1 29", "seal", "add 160 80 1 30", "seal", "add 240 80 1 31", "seal", "add 320 80 1 32", "seal",
-                        "delete 2 60 6", "merge", "checkpoint"));
+        c.add(
+            new Case("multi-segment", "open-generation")
+                .metric(Metric.COSINE)
+                .ops(
+                    "add 0 100 1 24",
+                    "seal",
+                    "add 100 100 1 25",
+                    "seal",
+                    "add 200 100 1 26",
+                    "seal",
+                    "add 300 100 1 27",
+                    "seal",
+                    "delete 7 40 9",
+                    "checkpoint"
+                )
+        );
+        c.add(
+            new Case("after-merge", "open-generation")
+                .mergeRows(150)
+                .ops(
+                    "add 0 80 1 28",
+                    "seal",
+                    "add 80 80 1 29",
+                    "seal",
+                    "add 160 80 1 30",
+                    "seal",
+                    "add 240 80 1 31",
+                    "seal",
+                    "add 320 80 1 32",
+                    "seal",
+                    "delete 2 60 6",
+                    "merge",
+                    "checkpoint"
+                )
+        );
         c.add(new Case("empty", "open-generation").ops("checkpoint"));
-        c.add(new Case("sq8-multi-hidden", "sq8-search").sq8().queries(Queries.ALLOWED).metric(Metric.COSINE)
-                .ops("add 0 120 1 33", "seal", "add 100 80 1 34", "seal", "add 200 120 1 35", "seal", "delete 150 30 3", "checkpoint"));
-        c.add(new Case("sq8-after-merge", "sq8-search").sq8().mergeRows(150)
-                .ops("add 0 80 1 36", "seal", "add 80 80 1 37", "seal", "add 160 80 1 38", "seal", "add 240 80 1 39", "seal", "delete 2 60 6", "merge", "checkpoint"));
+        c.add(
+            new Case("sq8-multi-hidden", "sq8-search")
+                .sq8()
+                .queries(Queries.ALLOWED)
+                .metric(Metric.COSINE)
+                .ops("add 0 120 1 33", "seal", "add 100 80 1 34", "seal", "add 200 120 1 35", "seal", "delete 150 30 3", "checkpoint")
+        );
+        c.add(
+            new Case("sq8-after-merge", "sq8-search")
+                .sq8()
+                .mergeRows(150)
+                .ops(
+                    "add 0 80 1 36",
+                    "seal",
+                    "add 80 80 1 37",
+                    "seal",
+                    "add 160 80 1 38",
+                    "seal",
+                    "add 240 80 1 39",
+                    "seal",
+                    "delete 2 60 6",
+                    "merge",
+                    "checkpoint"
+                )
+        );
 
         // a persisted tail: Rust refuses the directory today
         c.add(new Case("tail-reopen", "tail-read").ops("add 0 120 1 40", "seal", "add 120 120 1 41", "seal", "add 240 30 1 42", "checkpoint"));
         c.add(new Case("tail-only", "tail-read").ops("add 0 30 1 43", "checkpoint"));
-        c.add(new Case("tail-deleted", "tail-read").ops("add 0 120 1 44", "seal", "add 120 120 1 45", "seal", "add 240 30 1 46", "delete 10 20 3",
-                "delete 245 5 2", "checkpoint"));
-        c.add(new Case("tail-sq8", "sq8-build").sq8().tailQuant(Quant.SQ8).metric(Metric.COSINE)
-                .ops("add 0 120 1 47", "seal", "add 120 60 1 48", "checkpoint"));
+        c.add(
+            new Case("tail-deleted", "tail-read").ops(
+                "add 0 120 1 44",
+                "seal",
+                "add 120 120 1 45",
+                "seal",
+                "add 240 30 1 46",
+                "delete 10 20 3",
+                "delete 245 5 2",
+                "checkpoint"
+            )
+        );
+        c.add(
+            new Case("tail-sq8", "sq8-build").sq8().tailQuant(Quant.SQ8).metric(Metric.COSINE).ops("add 0 120 1 47", "seal", "add 120 60 1 48", "checkpoint")
+        );
 
         // writes after a reopen: the index of Rust is one immutable value today
         c.add(new Case("add-after-open", "add").ops("add 0 120 1 49", "seal", "checkpoint").after("add 500 20 1 50"));
@@ -152,24 +267,44 @@ final class Conformance {
 
         // Rust replays the operation list itself: the same bits for a flat scan, a recall bound for a graph that it builds
         c.add(new Case("replay-flat-tail", "tail-scan").replay(Replay.EXACT).ops("add 0 100 1 56", "delete 3 10 7", "checkpoint"));
-        c.add(new Case("replay-seal", "seal-freeze").replay(Replay.BOUND).ops("add 0 200 1 57", "seal", "add 200 200 1 58", "seal", "delete 5 40 9", "checkpoint"));
-        c.add(new Case("replay-merge", "merge-now").replay(Replay.BOUND).mergeRows(150)
-                .ops("add 0 80 1 59", "seal", "add 80 80 1 60", "seal", "add 160 80 1 61", "seal", "delete 2 40 6", "merge", "checkpoint"));
-        c.add(new Case("replay-checkpoint-reopen", "checkpoint-write").replay(Replay.EXACT)
-                .ops("add 0 60 1 62", "checkpoint", "reopen", "add 60 20 1 63", "delete 3 10 5", "checkpoint"));
+        c.add(
+            new Case("replay-seal", "seal-freeze").replay(Replay.BOUND).ops("add 0 200 1 57", "seal", "add 200 200 1 58", "seal", "delete 5 40 9", "checkpoint")
+        );
+        c.add(
+            new Case("replay-merge", "merge-now")
+                .replay(Replay.BOUND)
+                .mergeRows(150)
+                .ops("add 0 80 1 59", "seal", "add 80 80 1 60", "seal", "add 160 80 1 61", "seal", "delete 2 40 6", "merge", "checkpoint")
+        );
+        c.add(
+            new Case("replay-checkpoint-reopen", "checkpoint-write")
+                .replay(Replay.EXACT)
+                .ops("add 0 60 1 62", "checkpoint", "reopen", "add 60 20 1 63", "delete 3 10 5", "checkpoint")
+        );
 
         // the flat index keeps no files; the case is its answers
         c.add(new Case("flat-fp32", "flat-index").flat(Quant.NONE).metric(Metric.COSINE).replay(Replay.EXACT).ops("add 0 200 1 64", "delete 5 20 3"));
         c.add(new Case("flat-binary", "binary-codes").flat(Quant.BINARY).metric(Metric.COSINE).replay(Replay.EXACT).ops("add 0 200 1 65", "delete 5 20 3"));
         // the seal as a tier does it (phase 3 of the Rust port): Rust replays the list, builds the same graphs and writes the same files
-        c.add(new Case("build-layers-cosine-sq8", "graph-build").dim(24).metric(Metric.COSINE).sq8().ops("add 0 600 1 70", "seal", "delete 10 50 7", "checkpoint"));
+        c.add(
+            new Case("build-layers-cosine-sq8", "graph-build").dim(24).metric(Metric.COSINE).sq8().ops("add 0 600 1 70", "seal", "delete 10 50 7", "checkpoint")
+        );
         c.add(new Case("seal-two-segments-l2", "segment-write").dim(9).ops("add 0 150 1 71", "seal", "add 150 150 1 72", "seal", "checkpoint"));
-        c.add(new Case("seal-between-writes-dot", "seal-now").metric(Metric.DOT)
-                .ops("add 0 120 1 73", "seal", "add 100 60 1 74", "delete 3 20 5", "seal", "apply 300 20 1 75 | 0 10 3", "seal", "checkpoint"));
+        c.add(
+            new Case("seal-between-writes-dot", "seal-now")
+                .metric(Metric.DOT)
+                .ops("add 0 120 1 73", "seal", "add 100 60 1 74", "delete 3 20 5", "seal", "apply 300 20 1 75 | 0 10 3", "seal", "checkpoint")
+        );
         // the outside slot (graph.outsideDraws above 0): the entry of each layer 0 list that pruning never removes
         c.add(new Case("build-outside-slot", "graph-outside-slot").dim(12).outsideDraws(3).ops("add 0 500 1 76", "seal", "delete 10 40 7", "checkpoint"));
-        c.add(new Case("build-outside-slot-sq8", "graph-outside-slot").dim(12).metric(Metric.COSINE).sq8().outsideDraws(8)
-                .ops("add 0 400 1 77", "seal", "add 400 150 1 78", "seal", "checkpoint"));
+        c.add(
+            new Case("build-outside-slot-sq8", "graph-outside-slot")
+                .dim(12)
+                .metric(Metric.COSINE)
+                .sq8()
+                .outsideDraws(8)
+                .ops("add 0 400 1 77", "seal", "add 400 150 1 78", "seal", "checkpoint")
+        );
         long q = 9000;
         for (Case k : c) k.qseed = q++;
         return c;
@@ -179,6 +314,7 @@ final class Conformance {
 
     /** the open index of a case while its operations run, and the rows that are live */
     static final class Run implements AutoCloseable {
+
         final Case c;
         final Path dir;
         final Map<Long, Long> live = new LinkedHashMap<>();
@@ -203,23 +339,29 @@ final class Conformance {
             String[] w = op.split(" ");
             switch (w[0]) {
                 case "add" -> {
-                    long first = Long.parseLong(w[1]), stride = Long.parseLong(w[3]), seed = Long.parseLong(w[4]);
+                    long first = Long.parseLong(w[1]),
+                        stride = Long.parseLong(w[3]),
+                        seed = Long.parseLong(w[4]);
                     for (int i = 0; i < Integer.parseInt(w[2]); i++) add(first + i * stride, seed);
                 }
                 case "delete" -> {
-                    long first = Long.parseLong(w[1]), stride = Long.parseLong(w[3]);
+                    long first = Long.parseLong(w[1]),
+                        stride = Long.parseLong(w[3]);
                     for (int i = 0; i < Integer.parseInt(w[2]); i++) delete(first + i * stride);
                 }
                 case "apply" -> {
                     // apply <first> <count> <stride> <seed> | <first> <count> <stride>
                     List<TieredIndex.IdVector> adds = new ArrayList<>();
                     List<Long> deletes = new ArrayList<>();
-                    long first = Long.parseLong(w[1]), stride = Long.parseLong(w[3]), seed = Long.parseLong(w[4]);
+                    long first = Long.parseLong(w[1]),
+                        stride = Long.parseLong(w[3]),
+                        seed = Long.parseLong(w[4]);
                     for (int i = 0; i < Integer.parseInt(w[2]); i++) {
                         adds.add(new TieredIndex.IdVector(first + i * stride, vec(seed, first + i * stride, c.dim)));
                         live.put(first + i * stride, seed);
                     }
-                    long dfirst = Long.parseLong(w[6]), dstride = Long.parseLong(w[8]);
+                    long dfirst = Long.parseLong(w[6]),
+                        dstride = Long.parseLong(w[8]);
                     for (int i = 0; i < Integer.parseInt(w[7]); i++) {
                         deletes.add(dfirst + i * dstride);
                         live.remove(dfirst + i * dstride);
@@ -299,9 +441,15 @@ final class Conformance {
 
     /** a filter that says how many ids it allows */
     record Allowed(Set<Long> ids) implements SizedIdFilter {
-        @Override public boolean test(long id) { return ids.contains(id); }
+        @Override
+        public boolean test(long id) {
+            return ids.contains(id);
+        }
 
-        @Override public long allowedCount() { return ids.size(); }
+        @Override
+        public long allowedCount() {
+            return ids.size();
+        }
     }
 
     /** {@code none}, {@code eq:m:r}, {@code ne:m:r} (floorMod of the id by m is, or is not, r) or {@code set:a;b;c} */
@@ -325,22 +473,23 @@ final class Conformance {
     static List<Query> queries(Case c, Map<Long, Long> live) {
         List<Long> ids = new ArrayList<>(live.keySet());
         List<Query> out = new ArrayList<>();
-        int[] ks = {1, 5, 10, 40, 500};
-        int[] efs = {10, 50, 200};
+        int[] ks = { 1, 5, 10, 40, 500 };
+        int[] efs = { 10, 50, 200 };
         int n = c.queries == Queries.PLAIN ? 10 : 16;
         for (int i = 0; i < n; i++) {
-            int k = ks[i % ks.length], ef = efs[i % efs.length];
+            int k = ks[i % ks.length],
+                ef = efs[i % efs.length];
             String some = "none";
             if (!ids.isEmpty()) {
                 StringJoiner j = new StringJoiner(";", "set:", "");
-                for (int s = 0; s < 12; s++) j.add(Long.toString(ids.get((int) (Long.remainderUnsigned(mix(c.qseed * 1000 + i * 31 + s), ids.size())))));
+                for (int s = 0; s < 12; s++) j.add(Long.toString(ids.get((int) Long.remainderUnsigned(mix(c.qseed * 1000 + i * 31 + s), ids.size()))));
                 some = j.toString();
             }
             Query q = switch (c.queries) {
                 case PLAIN -> new Query(i, k, ef, 0, "none");
-                case ALLOWED -> new Query(i, k, ef, 0, new String[] {"none", "ne:3:0", "eq:7:0", some}[i % 4]);
-                case SCAN -> new Query(i, k, ef, new double[] {0.8, 0.2, 0.5, 0.5}[i % 4], new String[] {"ne:3:0", "eq:13:0", some, "none"}[i % 4]);
-                case SELECTIVE -> new Query(i, k, ef, new double[] {0, 0.02, 0.2, 0}[i % 4], new String[] {"eq:53:0", "eq:101:0", "eq:211:0", some}[i % 4]);
+                case ALLOWED -> new Query(i, k, ef, 0, new String[] { "none", "ne:3:0", "eq:7:0", some }[i % 4]);
+                case SCAN -> new Query(i, k, ef, new double[] { 0.8, 0.2, 0.5, 0.5 }[i % 4], new String[] { "ne:3:0", "eq:13:0", some, "none" }[i % 4]);
+                case SELECTIVE -> new Query(i, k, ef, new double[] { 0, 0.02, 0.2, 0 }[i % 4], new String[] { "eq:53:0", "eq:101:0", "eq:211:0", some }[i % 4]);
             };
             out.add(q);
         }

@@ -45,7 +45,9 @@ import java.util.stream.IntStream;
  * {@code results/298w}): the sample and the scan wait for a walk that has not ended. That is the library's default since #298.
  */
 public final class ScanBelow {
-    private static final int K = 10, EF = 100;
+
+    private static final int K = 10,
+        EF = 100;
     private static final List<String> KINDS = List.of("random", "positive", "negative");
 
     private ScanBelow() {}
@@ -57,6 +59,7 @@ public final class ScanBelow {
 
     /** the filter of one query: a lookup in an array that counts its calls */
     private static final class Counting implements LongPredicate {
+
         final boolean[] ok;
         long calls;
 
@@ -78,9 +81,24 @@ public final class ScanBelow {
 
     public static void main(String[] args) throws IOException {
         Map<String, String> o = new LinkedHashMap<>();
-        String[][] defaults = {{"index", ""}, {"data", ""}, {"metric", ""}, {"rows", "0"}, {"dim", "0"}, {"queries", "100"}, {"passes", "2"},
-            {"shares", "0.001,0.01,0.02,0.05,0.5"}, {"kinds", "random,positive,negative"}, {"seed", "1"}, {"below", "0.02"}, {"round", "1"},
-            {"label", ""}, {"out", ""}, {"warmup", "2"}, {"walk-first", "0"}};
+        String[][] defaults = {
+            { "index", "" },
+            { "data", "" },
+            { "metric", "" },
+            { "rows", "0" },
+            { "dim", "0" },
+            { "queries", "100" },
+            { "passes", "2" },
+            { "shares", "0.001,0.01,0.02,0.05,0.5" },
+            { "kinds", "random,positive,negative" },
+            { "seed", "1" },
+            { "below", "0.02" },
+            { "round", "1" },
+            { "label", "" },
+            { "out", "" },
+            { "warmup", "2" },
+            { "walk-first", "0" }
+        };
         for (String[] kv : defaults) o.put(kv[0], kv[1]);
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -125,30 +143,56 @@ public final class ScanBelow {
             return usage("a number option is not a number: " + e.getMessage());
         }
         String[] kinds = o.get("kinds").split(",");
-        String metricName = o.get("metric"), label = o.get("label");
+        String metricName = o.get("metric"),
+            label = o.get("label");
         if (o.get("index").isEmpty() || o.get("data").isEmpty() || o.get("out").isEmpty() || label.isEmpty() || rows < 1) {
             return usage("--index, --data, --rows, --label and --out are required");
         }
-        if (passes < 1 || nq < 1 || round < 0 || warmup < 0 || dim < 0 || !(below >= 0 && below <= 1)
-                || Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1)) || !KINDS.containsAll(List.of(kinds))
-                || !(metricName.equals("l2") || metricName.equals("dot"))) {
-            return usage("--passes and --queries are at least 1, --shares above 0 and at most 1, --below from 0 to 1, --kinds of " + KINDS
-                    + ", --metric l2 or dot");
+        if (
+            passes < 1 ||
+            nq < 1 ||
+            round < 0 ||
+            warmup < 0 ||
+            dim < 0 ||
+            !(below >= 0 && below <= 1) ||
+            Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1)) ||
+            !KINDS.containsAll(List.of(kinds)) ||
+            !(metricName.equals("l2") || metricName.equals("dot"))
+        ) {
+            return usage(
+                "--passes and --queries are at least 1, --shares above 0 and at most 1, --below from 0 to 1, --kinds of " + KINDS + ", --metric l2 or dot"
+            );
         }
         RealData set = RealData.open(Path.of(o.get("data")));
         Metric metric = set.metric();
         if ((metric == Metric.L2) != metricName.equals("l2")) return usage("--metric " + metricName + " for a set of the metric " + metric);
         if (rows > set.count || nq > set.queries) return usage(rows + " rows and " + nq + " queries asked, the set holds " + set.count + " and " + set.queries);
-        float[][] data = set.readVectors(rows), asked = set.readQueries(nq);
+        float[][] data = set.readVectors(rows),
+            asked = set.readQueries(nq);
         if (dim != 0 && dim != set.dim) {
             if (dim > set.dim || metric != Metric.COSINE) return usage("--dim cuts a cosine set only, to fewer dimensions than " + set.dim);
             cut(data, dim);
             cut(asked, dim);
         }
         int d = data[0].length;
-        System.out.println("RUN label=" + label + " round=" + round + " jdk=" + System.getProperty("java.runtime.version") + " vm="
-                + System.getProperty("java.vm.name") + " kernels=" + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes()
-                + " processors=" + Runtime.getRuntime().availableProcessors() + " maxHeapMiB=" + (Runtime.getRuntime().maxMemory() >> 20));
+        System.out.println(
+            "RUN label=" +
+                label +
+                " round=" +
+                round +
+                " jdk=" +
+                System.getProperty("java.runtime.version") +
+                " vm=" +
+                System.getProperty("java.vm.name") +
+                " kernels=" +
+                (Kernels.VECTOR ? "vector" : "scalar") +
+                " lanes=" +
+                Kern.lanes() +
+                " processors=" +
+                Runtime.getRuntime().availableProcessors() +
+                " maxHeapMiB=" +
+                (Runtime.getRuntime().maxMemory() >> 20)
+        );
         System.out.println("DATASET " + set.describe() + " rows=" + rows + " dim=" + d);
 
         String wf = o.get("walk-first");
@@ -166,8 +210,9 @@ public final class ScanBelow {
             TieredIndex.Stats st = many.stats();
             if (many.dim() != d || st.tailSize() != 0 || st.segments() < 1) {
                 many.close();
-                throw new IllegalStateException(p + " holds " + st.segments() + " segments of dimension " + many.dim() + " and " + st.tailSize()
-                        + " rows in the tail");
+                throw new IllegalStateException(
+                    p + " holds " + st.segments() + " segments of dimension " + many.dim() + " and " + st.tailSize() + " rows in the tail"
+                );
             }
             System.out.println("INDEX tier=" + p + " segments=" + st.segments() + " tail=" + st.tailSize() + " bytesHeld=" + st.bytesHeld());
             tier = many;
@@ -191,10 +236,10 @@ public final class ScanBelow {
         long exactMs = (System.nanoTime() - t) / 1_000_000;
         data = null;
 
-        Arm[] arms = {new Arm("A", 0.0, false), new Arm("B", below, walkFirst), new Arm("Z", 0.0, false)};
+        Arm[] arms = { new Arm("A", 0.0, false), new Arm("B", below, walkFirst), new Arm("Z", 0.0, false) };
         for (int w = 0; w < warmup; w++) {
             for (int ki = 0; ki < kinds.length; ki++) {
-                for (int si : new int[] {0, shares.length - 1}) {
+                for (int si : new int[] { 0, shares.length - 1 }) {
                     Cell c = cell(kinds[ki], ki, si, shares[si], rows, order, seed);
                     for (Arm arm : arms) pass(index, c, arm, asked, rows, null, null, 0);
                 }
@@ -222,8 +267,24 @@ public final class ScanBelow {
         } finally {
             if (tier != null) tier.close();
         }
-        System.out.println("DONE label=" + label + " round=" + round + " rows=" + rows + " dim=" + d + " cells=" + cells + " load_ms=" + loadMs
-                + " exact_ms=" + exactMs + " wall_ms=" + (System.nanoTime() - started) / 1_000_000);
+        System.out.println(
+            "DONE label=" +
+                label +
+                " round=" +
+                round +
+                " rows=" +
+                rows +
+                " dim=" +
+                d +
+                " cells=" +
+                cells +
+                " load_ms=" +
+                loadMs +
+                " exact_ms=" +
+                exactMs +
+                " wall_ms=" +
+                (System.nanoTime() - started) / 1_000_000
+        );
         return 0;
     }
 
@@ -237,30 +298,32 @@ public final class ScanBelow {
     /** per query, the rows from the nearest to the farthest: the similarity of the Rust program in float, ties by id */
     private static int[][] rankings(float[][] asked, float[][] data, boolean l2) {
         int[][] order = new int[asked.length][];
-        IntStream.range(0, asked.length).parallel().forEach(i -> {
-            float[] q = asked[i];
-            long[] keys = new long[data.length];
-            for (int r = 0; r < data.length; r++) {
-                float[] x = data[r];
-                float s = 0;
-                if (l2) {
-                    for (int j = 0; j < q.length; j++) {
-                        float e = q[j] - x[j];
-                        s += e * e;
+        IntStream.range(0, asked.length)
+            .parallel()
+            .forEach(i -> {
+                float[] q = asked[i];
+                long[] keys = new long[data.length];
+                for (int r = 0; r < data.length; r++) {
+                    float[] x = data[r];
+                    float s = 0;
+                    if (l2) {
+                        for (int j = 0; j < q.length; j++) {
+                            float e = q[j] - x[j];
+                            s += e * e;
+                        }
+                        s = -s;
+                    } else {
+                        for (int j = 0; j < q.length; j++) s += q[j] * x[j];
                     }
-                    s = -s;
-                } else {
-                    for (int j = 0; j < q.length; j++) s += q[j] * x[j];
+                    int b = Float.floatToRawIntBits(s);
+                    b ^= (b >> 31) & 0x7fffffff; // an int in the order of the floats (Rust's total_cmp)
+                    keys[r] = ((long) ~b << 32) | r; // ascending: the highest similarity first, then the lower id
                 }
-                int b = Float.floatToRawIntBits(s);
-                b ^= (b >> 31) & 0x7fffffff; // an int in the order of the floats (Rust's total_cmp)
-                keys[r] = ((long) ~b << 32) | r; // ascending: the highest similarity first, then the lower id
-            }
-            Arrays.sort(keys);
-            int[] rank = new int[data.length];
-            for (int r = 0; r < keys.length; r++) rank[r] = (int) keys[r];
-            order[i] = rank;
-        });
+                Arrays.sort(keys);
+                int[] rank = new int[data.length];
+                for (int r = 0; r < keys.length; r++) rank[r] = (int) keys[r];
+                order[i] = rank;
+            });
         return order;
     }
 
@@ -302,7 +365,8 @@ public final class ScanBelow {
 
     /** one pass of an arm over every query; with {@code out}, one line of the output */
     private static void pass(Index index, Cell c, Arm arm, float[][] asked, int n, PrintWriter out, String head, int pass) {
-        int nq = asked.length, scanned = 0;
+        int nq = asked.length,
+            scanned = 0;
         FilterPlan.walkFirst = arm.walkFirst();
         long[] ns = new long[nq];
         long calls = 0;
@@ -317,7 +381,9 @@ public final class ScanBelow {
             int found = 0;
             for (Hit h : hits) {
                 if (!f.ok[(int) h.id()]) {
-                    throw new IllegalStateException("arm " + arm.name() + " returned a row that the filter does not allow (" + c.kind() + " " + c.share() + ")");
+                    throw new IllegalStateException(
+                        "arm " + arm.name() + " returned a row that the filter does not allow (" + c.kind() + " " + c.share() + ")"
+                    );
                 }
                 for (long id : want) {
                     if (id == h.id()) {
@@ -333,8 +399,21 @@ public final class ScanBelow {
         if (out == null) return;
         double mean = Arrays.stream(ns).asDoubleStream().sum() / nq / 1e3;
         Arrays.sort(ns);
-        out.println(String.format(Locale.ROOT, "%s\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.1f", head, arm.name(), pass, quantile(ns, 0.5) / 1e3, mean,
-                quantile(ns, 0.95) / 1e3, recall / nq, (double) scanned / nq, (double) calls / nq));
+        out.println(
+            String.format(
+                Locale.ROOT,
+                "%s\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.4f\t%.4f\t%.1f",
+                head,
+                arm.name(),
+                pass,
+                quantile(ns, 0.5) / 1e3,
+                mean,
+                quantile(ns, 0.95) / 1e3,
+                recall / nq,
+                (double) scanned / nq,
+                (double) calls / nq
+            )
+        );
     }
 
     /** the quantile of the Rust program: the value at the rounded position */

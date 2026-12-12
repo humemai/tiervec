@@ -15,6 +15,7 @@ import java.util.List;
  * <p>Arguments: index directory, directory for the expected answers.
  */
 public final class TierKillChild {
+
     static final int ROWS = 150;
     static final int KEPT = 4;
     static final int TAIL = 12;

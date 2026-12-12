@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 /** The line that AUTO draws between fp32 on the heap and the compact layout: half of the room (issue #321). Arithmetic only, no index is built. */
 class AutoThresholdTest {
+
     /** the arithmetic at the published sizes of the release gates (issue #321): a host of 61 GiB gives the library 48 GiB, room 51,539,607,552 bytes */
     @Test
     void autoGoesCompactAboveHalfOfTheRoomAtThePublishedSizes() {
@@ -21,6 +22,6 @@ class AutoThresholdTest {
         assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need, false));
         assertTrue(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need - 2, false));
         assertTrue(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need, true));
-        assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * (need / 3 * 4 + 8), true));
+        assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * ((need / 3) * 4 + 8), true));
     }
 }

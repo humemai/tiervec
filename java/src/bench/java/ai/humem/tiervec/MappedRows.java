@@ -26,7 +26,13 @@ import java.util.stream.IntStream;
  * 1 when the mapped rows and the heap array differ, or when the heap graph and the mapped graph answer differently.
  */
 public final class MappedRows {
-    private static final int DISTANCES = 200_000, QUERIES = 100, SCANS = 10, ROUNDS = 15, WARMUP = 5, K = 10;
+
+    private static final int DISTANCES = 200_000,
+        QUERIES = 100,
+        SCANS = 10,
+        ROUNDS = 15,
+        WARMUP = 5,
+        K = 10;
     private static double sink;
 
     private MappedRows() {}
@@ -50,8 +56,24 @@ public final class MappedRows {
         for (BufferPoolMXBean pool : ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class)) {
             if (pool.getName().equals("mapped")) mapped = pool.getMemoryUsed();
         }
-        System.out.println("MAPPEDHEAP storage=" + storage + " rows=" + g.n + " dim=" + g.dim + " vecBytes=" + 4L * g.n * g.dim + " heapBytes=" + used
-                + " bytesHeld=" + g.bytesHeld() + " mappedBytes=" + mapped + " java=" + Runtime.version());
+        System.out.println(
+            "MAPPEDHEAP storage=" +
+                storage +
+                " rows=" +
+                g.n +
+                " dim=" +
+                g.dim +
+                " vecBytes=" +
+                4L * g.n * g.dim +
+                " heapBytes=" +
+                used +
+                " bytesHeld=" +
+                g.bytesHeld() +
+                " mappedBytes=" +
+                mapped +
+                " java=" +
+                Runtime.version()
+        );
         Reference.reachabilityFence(g);
     }
 
@@ -72,16 +94,39 @@ public final class MappedRows {
         for (int i = 0; i < rows; i++) v[i] = vector(r, dim);
         long t0 = System.nanoTime();
         try (GraphIndex g = new GraphIndex(dim, Metric.COSINE, GraphIndex.Params.defaults().withEfConstruction(64).withSq8(true))) {
-            IntStream.range(0, rows).parallel().forEach(i -> g.add(i, v[i]));
+            IntStream.range(0, rows)
+                .parallel()
+                .forEach(i -> g.add(i, v[i]));
             g.seal().serialize(file);
         }
-        System.out.println("MAPPEDROWS-BUILD rows=" + rows + " dim=" + dim + " seconds=" + (System.nanoTime() - t0) / 1_000_000_000L + " bytes=" + Files.size(file));
+        System.out.println(
+            "MAPPEDROWS-BUILD rows=" + rows + " dim=" + dim + " seconds=" + (System.nanoTime() - t0) / 1_000_000_000L + " bytes=" + Files.size(file)
+        );
     }
 
     /** the graph of g over other vectors, walking with its SQ8 codes or with the fp32 vectors */
     private static SealedGraph view(SealedGraph g, SealedVectors v, boolean sq8) {
-        return new SealedGraph(g.dim, g.metric, g.params, g.n, v, sq8 ? g.codes : null, sq8 ? g.qbase : null, sq8 ? g.qdelta : null,
-                sq8 ? g.qnorm : null, g.ids, g.level, g.off0, g.edges0, g.upIdx, g.upOff, g.upEdges, g.entryRow, g.maxLevel, g.sortedRows);
+        return new SealedGraph(
+            g.dim,
+            g.metric,
+            g.params,
+            g.n,
+            v,
+            sq8 ? g.codes : null,
+            sq8 ? g.qbase : null,
+            sq8 ? g.qdelta : null,
+            sq8 ? g.qnorm : null,
+            g.ids,
+            g.level,
+            g.off0,
+            g.edges0,
+            g.upIdx,
+            g.upOff,
+            g.upEdges,
+            g.entryRow,
+            g.maxLevel,
+            g.sortedRows
+        );
     }
 
     private static void fail(String why) {
@@ -91,7 +136,8 @@ public final class MappedRows {
 
     private static void run(Path file) throws IOException {
         SealedGraph loaded = SealedGraph.load(file);
-        final int n = loaded.n, dim = loaded.dim;
+        final int n = loaded.n,
+            dim = loaded.dim;
         if (loaded.codes == null) fail("the segment has no SQ8 codes");
         float[] heap = new float[n * dim];
         for (int row = 0; row < n; row++) loaded.copyVector(row, heap, row * dim);
@@ -101,13 +147,24 @@ public final class MappedRows {
             float[] r = inFile.row(row);
             if (!Arrays.equals(r, 0, dim, heap, row * dim, (row + 1) * dim)) fail("row " + row + " differs");
         }
-        System.out.println("MAPPEDROWS-ENV jdk=" + Runtime.version().feature() + " java=" + Runtime.version() + " processors="
-                + Runtime.getRuntime().availableProcessors() + " vector=" + Kernels.VECTOR + " lanes=" + Kern.lanes());
+        System.out.println(
+            "MAPPEDROWS-ENV jdk=" +
+                Runtime.version().feature() +
+                " java=" +
+                Runtime.version() +
+                " processors=" +
+                Runtime.getRuntime().availableProcessors() +
+                " vector=" +
+                Kernels.VECTOR +
+                " lanes=" +
+                Kern.lanes()
+        );
 
         SplittableRandom r = new SplittableRandom(42);
         float[][] queries = new float[QUERIES][];
         for (int i = 0; i < QUERIES; i++) queries[i] = vector(r, dim);
-        int[] random = new int[DISTANCES], inOrder = new int[DISTANCES];
+        int[] random = new int[DISTANCES],
+            inOrder = new int[DISTANCES];
         for (int i = 0; i < DISTANCES; i++) {
             random[i] = r.nextInt(n);
             inOrder[i] = i % n;
@@ -124,8 +181,10 @@ public final class MappedRows {
     private static void distanceCase(String name, float[] heap, SealedVectors mapped, float[] q, int[] rows, int n) {
         float[] scratch = mapped.newScratch();
         for (int row : Arrays.copyOf(rows, 1000)) {
-            float want = onHeap(q, heap, new int[] {row});
-            if (want != heapCopy(q, heap, new int[] {row}, scratch) || want != mappedCopy(q, mapped, new int[] {row}, scratch)) fail(name + " the arms differ on row " + row);
+            float want = onHeap(q, heap, new int[] { row });
+            if (want != heapCopy(q, heap, new int[] { row }, scratch) || want != mappedCopy(q, mapped, new int[] { row }, scratch)) fail(
+                name + " the arms differ on row " + row
+            );
         }
         double[][] ns = new double[3][ROUNDS];
         for (int round = -WARMUP; round < ROUNDS; round++) {
@@ -136,8 +195,18 @@ public final class MappedRows {
                 if (round >= 0) ns[arm][round] = (double) (System.nanoTime() - t0) / rows.length;
             }
         }
-        System.out.println(String.format(Locale.ROOT, "MAPPEDROWS case=%s rows=%d dim=%d unit=ns heap=%.2f heapCopyRatio=%.4f mappedRatio=%.4f",
-                name, n, q.length, median(ns[0]), median(ratios(ns[1], ns[0])), median(ratios(ns[2], ns[0]))));
+        System.out.println(
+            String.format(
+                Locale.ROOT,
+                "MAPPEDROWS case=%s rows=%d dim=%d unit=ns heap=%.2f heapCopyRatio=%.4f mappedRatio=%.4f",
+                name,
+                n,
+                q.length,
+                median(ns[0]),
+                median(ratios(ns[1], ns[0])),
+                median(ratios(ns[2], ns[0]))
+            )
+        );
     }
 
     private static float onHeap(float[] q, float[] a, int[] rows) {
@@ -179,8 +248,17 @@ public final class MappedRows {
                 if (round >= 0) ms[arm][round] = (System.nanoTime() - t0) / 1e6 / count;
             }
         }
-        System.out.println(String.format(Locale.ROOT, "MAPPEDROWS case=%s rows=%d dim=%d unit=ms heap=%.4f heapCopyRatio=- mappedRatio=%.4f",
-                name, heap.n, heap.dim, median(ms[0]), median(ratios(ms[1], ms[0]))));
+        System.out.println(
+            String.format(
+                Locale.ROOT,
+                "MAPPEDROWS case=%s rows=%d dim=%d unit=ms heap=%.4f heapCopyRatio=- mappedRatio=%.4f",
+                name,
+                heap.n,
+                heap.dim,
+                median(ms[0]),
+                median(ratios(ms[1], ms[0]))
+            )
+        );
     }
 
     /** the walk of the graph, or with a filter the exact scan of the rows that it passes */
@@ -205,7 +283,8 @@ public final class MappedRows {
         Map<String, Map<String, Map<String, String>>> heaps = new LinkedHashMap<>(); // rows x dim, then the reader
         String jdk = "?";
         for (String line : Files.readAllLines(file)) {
-            boolean env = line.startsWith("MAPPEDROWS-ENV "), heap = line.startsWith("MAPPEDHEAP ");
+            boolean env = line.startsWith("MAPPEDROWS-ENV "),
+                heap = line.startsWith("MAPPEDHEAP ");
             if (!env && !heap && !line.startsWith("MAPPEDROWS case=")) continue;
             Map<String, String> m = new LinkedHashMap<>();
             for (String part : line.substring(line.indexOf(' ') + 1).split(" ")) {
@@ -225,20 +304,49 @@ public final class MappedRows {
         for (List<Map<String, String>> rows : cases.values()) {
             Map<String, String> first = rows.get(0);
             boolean distance = first.get("unit").equals("ns");
-            System.out.println(String.format(Locale.ROOT, "| %s x %s | `%s` | %d | %.3f %s | %s | %s |", first.get("rows"), first.get("dim"), first.get("case"),
-                    rows.size(), median(column(rows, "heap")), distance ? "ns per distance" : "ms per query",
-                    distance ? spread(column(rows, "heapCopyRatio")) : "not measured", spread(column(rows, "mappedRatio"))));
+            System.out.println(
+                String.format(
+                    Locale.ROOT,
+                    "| %s x %s | `%s` | %d | %.3f %s | %s | %s |",
+                    first.get("rows"),
+                    first.get("dim"),
+                    first.get("case"),
+                    rows.size(),
+                    median(column(rows, "heap")),
+                    distance ? "ns per distance" : "ms per query",
+                    distance ? spread(column(rows, "heapCopyRatio")) : "not measured",
+                    spread(column(rows, "mappedRatio"))
+                )
+            );
         }
         System.out.println();
         System.out.println("Heap that stays used after the file is opened, one JVM for each reader, in MiB (1,048,576 bytes).");
         System.out.println();
-        System.out.println("| Rows x dim | Vector section | Used heap, `HEAP` | Used heap, `MAPPED` | `bytesHeld`, `HEAP` | `bytesHeld`, `MAPPED` | Mapped, `MAPPED` |");
+        System.out.println(
+            "| Rows x dim | Vector section | Used heap, `HEAP` | Used heap, `MAPPED` | `bytesHeld`, `HEAP` | `bytesHeld`, `MAPPED` | Mapped, `MAPPED` |"
+        );
         System.out.println("| --- | --- | --- | --- | --- | --- | --- |");
         for (Map.Entry<String, Map<String, Map<String, String>>> e : heaps.entrySet()) {
-            Map<String, String> heap = e.getValue().get("HEAP"), mapped = e.getValue().get("MAPPED");
+            Map<String, String> heap = e.getValue().get("HEAP"),
+                mapped = e.getValue().get("MAPPED");
             if (heap == null || mapped == null) throw new IllegalStateException("one reader is missing for " + e.getKey());
-            System.out.println("| " + e.getKey() + " | " + mib(heap, "vecBytes") + " | " + mib(heap, "heapBytes") + " | " + mib(mapped, "heapBytes")
-                    + " | " + mib(heap, "bytesHeld") + " | " + mib(mapped, "bytesHeld") + " | " + mib(mapped, "mappedBytes") + " |");
+            System.out.println(
+                "| " +
+                    e.getKey() +
+                    " | " +
+                    mib(heap, "vecBytes") +
+                    " | " +
+                    mib(heap, "heapBytes") +
+                    " | " +
+                    mib(mapped, "heapBytes") +
+                    " | " +
+                    mib(heap, "bytesHeld") +
+                    " | " +
+                    mib(mapped, "bytesHeld") +
+                    " | " +
+                    mib(mapped, "mappedBytes") +
+                    " |"
+            );
         }
     }
 
@@ -253,6 +361,9 @@ public final class MappedRows {
     }
 
     private static double[] column(List<Map<String, String>> rows, String key) {
-        return rows.stream().mapToDouble(m -> Double.parseDouble(m.get(key))).toArray();
+        return rows
+            .stream()
+            .mapToDouble(m -> Double.parseDouble(m.get(key)))
+            .toArray();
     }
 }

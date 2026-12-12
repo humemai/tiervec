@@ -14,11 +14,18 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @Tag("slow")
 class RidReuseLongTest {
+
     @ParameterizedTest(name = "{0} seed {1}")
     @CsvSource({
-        "n3000d32, 11", "n3000d32, 12", "n3000d32, 13",
-        "n3000d128, 11", "n3000d128, 12", "n3000d128, 13",
-        "n3000d32c, 11", "n3000d32c, 12", "n3000d32c, 13"
+        "n3000d32, 11",
+        "n3000d32, 12",
+        "n3000d32, 13",
+        "n3000d128, 11",
+        "n3000d128, 12",
+        "n3000d128, 13",
+        "n3000d32c, 11",
+        "n3000d32c, 12",
+        "n3000d32c, 13"
     })
     void allCases(String cfg, long seed) {
         List<String> cases = RidReuseProbe.CASES;

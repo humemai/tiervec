@@ -15,7 +15,6 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.ByteSequence;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
-
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayDeque;
@@ -60,6 +59,7 @@ import java.util.function.LongPredicate;
  * <p>Writes of one id must not run concurrently with each other, as in a host that orders the writes of a row.
  */
 final class JVectorMemoryArm implements MemoryArm {
+
     private static final VectorTypeSupport VTS = VectorizationProvider.getInstance().getVectorTypeSupport();
     private static final VectorSimilarityFunction DOT = VectorSimilarityFunction.DOT_PRODUCT;
     private static final List<String> SETTINGS = List.of("degree", "upperDegree", "efConstruction", "efSearch", "alpha", "neighborOverflow", "removeAt");
@@ -77,13 +77,17 @@ final class JVectorMemoryArm implements MemoryArm {
     private final ForkJoinPool pool = new ForkJoinPool(1);
     private final ConcurrentHashMap<Long, Integer> ordinalOf = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Integer> marked = new ConcurrentLinkedQueue<>();
-    private final AtomicInteger markedCount = new AtomicInteger(), nextOrdinal = new AtomicInteger();
+    private final AtomicInteger markedCount = new AtomicInteger(),
+        nextOrdinal = new AtomicInteger();
     /** a write holds the read side, a removal the write side */
     private final ReentrantReadWriteLock writes = new ReentrantReadWriteLock(true);
     /** a search holds the read side; the vectors of removed nodes are dropped under the write side */
     private final ReentrantReadWriteLock vectors = new ReentrantReadWriteLock(true);
-    private final LongAdder added = new LongAdder(), removals = new LongAdder(), removed = new LongAdder(), writerWaits = new LongAdder(),
-            writerWaitNanos = new LongAdder();
+    private final LongAdder added = new LongAdder(),
+        removals = new LongAdder(),
+        removed = new LongAdder(),
+        writerWaits = new LongAdder(),
+        writerWaitNanos = new LongAdder();
     /** distance computations that are not yet given to {@link DistanceCount}; the work of a removal runs on the thread of the pool */
     private final LongAdder distances = new LongAdder();
     private final boolean counting = DistanceCount.active();
@@ -106,8 +110,13 @@ final class JVectorMemoryArm implements MemoryArm {
         if (efSearch < 1 || !(removeAt >= 0)) throw new IllegalArgumentException("efSearch must be 1 or more, removeAt 0 or more");
         store = new Store(dim);
         BuildScoreProvider scores = BuildScoreProvider.randomAccessScoreProvider(store, DOT);
-        builder = GraphIndexBuilder.builder(counting ? counted(scores) : scores, dim, List.of(degree, upperDegree)).withBeamWidth(efConstruction)
-                .withNeighborOverflow(overflow).withAlpha(alpha).withSimdExecutor(pool).withParallelExecutor(pool).build();
+        builder = GraphIndexBuilder.builder(counting ? counted(scores) : scores, dim, List.of(degree, upperDegree))
+            .withBeamWidth(efConstruction)
+            .withNeighborOverflow(overflow)
+            .withAlpha(alpha)
+            .withSimdExecutor(pool)
+            .withParallelExecutor(pool)
+            .build();
         graph = builder.getGraph();
         searchers = ThreadLocal.withInitial(() -> {
             GraphSearcher s = new GraphSearcher(graph);
@@ -116,7 +125,8 @@ final class JVectorMemoryArm implements MemoryArm {
         });
     }
 
-    @Override public void put(long id, float[] v) {
+    @Override
+    public void put(long id, float[] v) {
         enterWrite();
         try {
             mark(ordinalOf.remove(id));
@@ -132,7 +142,8 @@ final class JVectorMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public void delete(long id) {
+    @Override
+    public void delete(long id) {
         enterWrite();
         try {
             mark(ordinalOf.remove(id));
@@ -157,7 +168,10 @@ final class JVectorMemoryArm implements MemoryArm {
     }
 
     /** the CI smoke showed unfiltered searches of small collections that return fewer ids than there are live rows (issue #160) */
-    @Override public boolean fullAnswers() { return false; }
+    @Override
+    public boolean fullAnswers() {
+        return false;
+    }
 
     /** the base layer as a search sees it, walked from the entry node; for the check of this arm */
     String reachability() {
@@ -180,8 +194,22 @@ final class JVectorMemoryArm implements MemoryArm {
             }
             if (entryDegree < 0) entryDegree = degree;
         }
-        return "entry=" + entry.node + " entryLevel=" + entry.level + " entryMarked=" + !live.get(entry.node) + " entryBaseDegree=" + entryDegree
-                + " liveReached=" + seen.stream().filter(live::get).count() + " live=" + ordinalOf.size() + " marked=" + markedCount.get();
+        return (
+            "entry=" +
+            entry.node +
+            " entryLevel=" +
+            entry.level +
+            " entryMarked=" +
+            !live.get(entry.node) +
+            " entryBaseDegree=" +
+            entryDegree +
+            " liveReached=" +
+            seen.stream().filter(live::get).count() +
+            " live=" +
+            ordinalOf.size() +
+            " marked=" +
+            markedCount.get()
+        );
     }
 
     private void mark(Integer ordinal) {
@@ -191,7 +219,8 @@ final class JVectorMemoryArm implements MemoryArm {
         markedCount.incrementAndGet();
     }
 
-    @Override public void maintain() {
+    @Override
+    public void maintain() {
         int dead = markedCount.get();
         if (dead > 0 && dead > removeAt * ordinalOf.size()) remove();
     }
@@ -219,7 +248,8 @@ final class JVectorMemoryArm implements MemoryArm {
         }
     }
 
-    @Override public Hit[] search(float[] q, int k, LongPredicate allow) {
+    @Override
+    public Hit[] search(float[] q, int k, LongPredicate allow) {
         VectorFloat<?> query = VTS.createFloatVector(q);
         vectors.readLock().lock();
         try {
@@ -240,7 +270,9 @@ final class JVectorMemoryArm implements MemoryArm {
     }
 
     /** JVector's score of {@code DOT_PRODUCT} is (1 + dot) / 2, and a hit carries the dot product, as a hit of tiervec does */
-    private static float dot(float score) { return 2f * score - 1f; }
+    private static float dot(float score) {
+        return 2f * score - 1f;
+    }
 
     private Hit[] exact(VectorFloat<?> query, int k, LongPredicate allow) {
         ImmutableGraphIndex.View view = graph.getView();
@@ -251,7 +283,11 @@ final class JVectorMemoryArm implements MemoryArm {
             if (!allow.test(e.getKey()) || !view.contains(0, o) || !live.get(o)) continue;
             all.add(new Hit(e.getKey(), dot(DOT.compare(query, store.getVector(o)))));
         }
-        all.sort(Comparator.comparingDouble((Hit h) -> h.score()).reversed().thenComparingLong(Hit::id));
+        all.sort(
+            Comparator.comparingDouble((Hit h) -> h.score())
+                .reversed()
+                .thenComparingLong(Hit::id)
+        );
         return all.subList(0, Math.min(k, all.size())).toArray(Hit[]::new);
     }
 
@@ -262,22 +298,45 @@ final class JVectorMemoryArm implements MemoryArm {
         if (n > 0) DistanceCount.full(Math.toIntExact(n));
     }
 
-    @Override public long rowsBuilt() { return added.sum(); }
+    @Override
+    public long rowsBuilt() {
+        return added.sum();
+    }
 
     /** JVector's estimate of the graph, the float32 vectors that are held (removed ones are dropped), and 12 bytes for each ordinal of the arm */
-    @Override public long bytesHeld() {
+    @Override
+    public long bytesHeld() {
         long held = nextOrdinal.get() - removed.sum();
         return graph.ramBytesUsed() + held * (4L * store.dimension() + 16) + 12L * nextOrdinal.get();
     }
 
-    @Override public String about() {
+    @Override
+    public String about() {
         String jar = GraphIndexBuilder.class.getProtectionDomain().getCodeSource().getLocation().getPath();
-        return "library=" + jar.substring(jar.lastIndexOf('/') + 1) + " provider=" + VectorizationProvider.getInstance().getClass().getSimpleName()
-                + " similarity=DOT_PRODUCT degree=" + degree + " upperDegree=" + upperDegree + " efConstruction=" + efConstruction + " efSearch=" + efSearch
-                + " alpha=" + alpha + " neighborOverflow=" + overflow + " removal=removeDeletedNodes removeAt=" + removeAt;
+        return (
+            "library=" +
+            jar.substring(jar.lastIndexOf('/') + 1) +
+            " provider=" +
+            VectorizationProvider.getInstance().getClass().getSimpleName() +
+            " similarity=DOT_PRODUCT degree=" +
+            degree +
+            " upperDegree=" +
+            upperDegree +
+            " efConstruction=" +
+            efConstruction +
+            " efSearch=" +
+            efSearch +
+            " alpha=" +
+            alpha +
+            " neighborOverflow=" +
+            overflow +
+            " removal=removeDeletedNodes removeAt=" +
+            removeAt
+        );
     }
 
-    @Override public Map<String, Long> counters() {
+    @Override
+    public Map<String, Long> counters() {
         Map<String, Long> m = new LinkedHashMap<>();
         m.put("removals", removals.sum());
         m.put("nodesRemoved", removed.sum());
@@ -286,13 +345,21 @@ final class JVectorMemoryArm implements MemoryArm {
     }
 
     /** the writes that found a removal running or waiting, and the nanoseconds they waited; for a timed study */
-    long writerWaits() { return writerWaits.sum(); }
-    long writerWaitNanos() { return writerWaitNanos.sum(); }
+    long writerWaits() {
+        return writerWaits.sum();
+    }
+
+    long writerWaitNanos() {
+        return writerWaitNanos.sum();
+    }
 
     /** the lock that a removal holds, for the check of the waits */
-    ReentrantReadWriteLock writeLockOfRemoval() { return writes; }
+    ReentrantReadWriteLock writeLockOfRemoval() {
+        return writes;
+    }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         try {
             for (GraphSearcher s : opened) s.close();
             builder.close();
@@ -308,7 +375,10 @@ final class JVectorMemoryArm implements MemoryArm {
      * through its own concurrent maps, so a reader that reaches an ordinal through the graph sees its vector.
      */
     private static final class Store implements RandomAccessVectorValues {
-        private static final int SHIFT = 10, SIZE = 1 << SHIFT, MASK = SIZE - 1;
+
+        private static final int SHIFT = 10,
+            SIZE = 1 << SHIFT,
+            MASK = SIZE - 1;
 
         private record Chunk(VectorFloat<?>[] vectors, long[] ids) {}
 
@@ -316,7 +386,9 @@ final class JVectorMemoryArm implements MemoryArm {
         private volatile Chunk[] chunks = new Chunk[0];
         private volatile int upper;
 
-        Store(int dim) { this.dim = dim; }
+        Store(int dim) {
+            this.dim = dim;
+        }
 
         synchronized void set(int ordinal, long id, VectorFloat<?> v) {
             int c = ordinal >>> SHIFT;
@@ -330,73 +402,170 @@ final class JVectorMemoryArm implements MemoryArm {
             upper = Math.max(upper, ordinal + 1);
         }
 
-        synchronized void drop(int ordinal) { chunks[ordinal >>> SHIFT].vectors()[ordinal & MASK] = null; }
+        synchronized void drop(int ordinal) {
+            chunks[ordinal >>> SHIFT].vectors()[ordinal & MASK] = null;
+        }
 
-        long idOf(int ordinal) { return chunks[ordinal >>> SHIFT].ids()[ordinal & MASK]; }
+        long idOf(int ordinal) {
+            return chunks[ordinal >>> SHIFT].ids()[ordinal & MASK];
+        }
 
-        @Override public VectorFloat<?> getVector(int ordinal) { return chunks[ordinal >>> SHIFT].vectors()[ordinal & MASK]; }
-        @Override public int size() { return upper; }
-        @Override public int dimension() { return dim; }
-        @Override public boolean isValueShared() { return false; }
-        @Override public RandomAccessVectorValues copy() { return this; }
+        @Override
+        public VectorFloat<?> getVector(int ordinal) {
+            return chunks[ordinal >>> SHIFT].vectors()[ordinal & MASK];
+        }
+
+        @Override
+        public int size() {
+            return upper;
+        }
+
+        @Override
+        public int dimension() {
+            return dim;
+        }
+
+        @Override
+        public boolean isValueShared() {
+            return false;
+        }
+
+        @Override
+        public RandomAccessVectorValues copy() {
+            return this;
+        }
     }
 
     // ---- the count of the distance computations: JVector's own score functions, each call counted ----
 
     private BuildScoreProvider counted(BuildScoreProvider in) {
         return new BuildScoreProvider() {
-            @Override public boolean isExact() { return in.isExact(); }
-            @Override public VectorFloat<?> approximateCentroid() { return in.approximateCentroid(); }
-            @Override public SearchScoreProvider searchProviderFor(VectorFloat<?> v) { return counted(in.searchProviderFor(v)); }
-            @Override public SearchScoreProvider searchProviderFor(ByteSequence<?> v) { return counted(in.searchProviderFor(v)); }
-            @Override public SearchScoreProvider searchProviderFor(int node) { return counted(in.searchProviderFor(node)); }
-            @Override public SearchScoreProvider diversityProviderFor(int node) { return counted(in.diversityProviderFor(node)); }
-            @Override public ScoreFunction diversityScoreFunctionFor(int node) { return new Counted(in.diversityScoreFunctionFor(node)); }
+            @Override
+            public boolean isExact() {
+                return in.isExact();
+            }
+
+            @Override
+            public VectorFloat<?> approximateCentroid() {
+                return in.approximateCentroid();
+            }
+
+            @Override
+            public SearchScoreProvider searchProviderFor(VectorFloat<?> v) {
+                return counted(in.searchProviderFor(v));
+            }
+
+            @Override
+            public SearchScoreProvider searchProviderFor(ByteSequence<?> v) {
+                return counted(in.searchProviderFor(v));
+            }
+
+            @Override
+            public SearchScoreProvider searchProviderFor(int node) {
+                return counted(in.searchProviderFor(node));
+            }
+
+            @Override
+            public SearchScoreProvider diversityProviderFor(int node) {
+                return counted(in.diversityProviderFor(node));
+            }
+
+            @Override
+            public ScoreFunction diversityScoreFunctionFor(int node) {
+                return new Counted(in.diversityScoreFunctionFor(node));
+            }
         };
     }
 
     private SearchScoreProvider counted(SearchScoreProvider in) {
         return new SearchScoreProvider() {
-            @Override public ScoreFunction scoreFunction() { return new Counted(in.scoreFunction()); }
-            @Override public ScoreFunction.ExactScoreFunction reranker() { return in.reranker() == null ? null : new Counted(in.reranker()); }
+            @Override
+            public ScoreFunction scoreFunction() {
+                return new Counted(in.scoreFunction());
+            }
 
-            @Override public ScoreFunction.ExactScoreFunction exactScoreFunction() {
+            @Override
+            public ScoreFunction.ExactScoreFunction reranker() {
+                return in.reranker() == null ? null : new Counted(in.reranker());
+            }
+
+            @Override
+            public ScoreFunction.ExactScoreFunction exactScoreFunction() {
                 ScoreFunction.ExactScoreFunction f = in.exactScoreFunction();
                 return f == null ? null : new Counted(f);
             }
 
-            @Override public VectorSimilarityFunction adaptiveSimilarity() { return in.adaptiveSimilarity(); }
-            @Override public float dotProductBound() { return in.dotProductBound(); }
+            @Override
+            public VectorSimilarityFunction adaptiveSimilarity() {
+                return in.adaptiveSimilarity();
+            }
+
+            @Override
+            public float dotProductBound() {
+                return in.dotProductBound();
+            }
         };
     }
 
     private final class Counted implements ScoreFunction.ExactScoreFunction {
+
         private final ScoreFunction in;
 
-        Counted(ScoreFunction in) { this.in = in; }
+        Counted(ScoreFunction in) {
+            this.in = in;
+        }
 
-        @Override public boolean isExact() { return in.isExact(); }
+        @Override
+        public boolean isExact() {
+            return in.isExact();
+        }
 
-        @Override public float similarityTo(int node) {
+        @Override
+        public float similarityTo(int node) {
             distances.increment();
             return in.similarityTo(node);
         }
 
-        @Override public void similarityTo(int[] nodes, int count, float[] scores) {
+        @Override
+        public void similarityTo(int[] nodes, int count, float[] scores) {
             distances.add(count);
             in.similarityTo(nodes, count, scores);
         }
 
-        @Override public float similarityToNeighbor(int origin, int neighbor) {
+        @Override
+        public float similarityToNeighbor(int origin, int neighbor) {
             distances.increment();
             return in.similarityToNeighbor(origin, neighbor);
         }
 
-        @Override public boolean supportsBatchScoring() { return in.supportsBatchScoring(); }
-        @Override public void enableSimilarityToNeighbors(int origin) { in.enableSimilarityToNeighbors(origin); }
-        @Override public boolean supportsSimilarityToNeighbors() { return in.supportsSimilarityToNeighbors(); }
-        @Override public boolean requiresAdaptiveTermination() { return in.requiresAdaptiveTermination(); }
-        @Override public float dotProductBound() { return in.dotProductBound(); }
-        @Override public VectorSimilarityFunction similarityFunction() { return in.similarityFunction(); }
+        @Override
+        public boolean supportsBatchScoring() {
+            return in.supportsBatchScoring();
+        }
+
+        @Override
+        public void enableSimilarityToNeighbors(int origin) {
+            in.enableSimilarityToNeighbors(origin);
+        }
+
+        @Override
+        public boolean supportsSimilarityToNeighbors() {
+            return in.supportsSimilarityToNeighbors();
+        }
+
+        @Override
+        public boolean requiresAdaptiveTermination() {
+            return in.requiresAdaptiveTermination();
+        }
+
+        @Override
+        public float dotProductBound() {
+            return in.dotProductBound();
+        }
+
+        @Override
+        public VectorSimilarityFunction similarityFunction() {
+            return in.similarityFunction();
+        }
     }
 }

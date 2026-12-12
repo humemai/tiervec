@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Shared by the JUnit wrappers around the test programs. The programs keep their own check counters; a wrapper reads the counters before and after. */
 final class Checks {
+
     private Checks() {}
 
     /** Run standalone, a program ends the JVM when a check failed. Inside surefire the wrapper reads the counters instead. */

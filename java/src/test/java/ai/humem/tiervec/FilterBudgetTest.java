@@ -20,8 +20,13 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(120)
 class FilterBudgetTest {
+
     /** with {@code EF} 10 the budget is max(50 * ef, rows / 20) = 500 rows, and the filter rejects the 3,000 nearest ones */
-    private static final int ROWS = 6000, DIM = 32, K = 10, EF = 10, QUERIES = 20;
+    private static final int ROWS = 6000,
+        DIM = 32,
+        K = 10,
+        EF = 10,
+        QUERIES = 20;
 
     @Test
     void aLiveGraphScansAfterAWalkPastItsBudget() {
@@ -86,13 +91,15 @@ class FilterBudgetTest {
                 double w = 2 * r.nextDouble() - 1;
                 s = u * u + w * w;
             } while (s >= 1 || s == 0);
-            v[i] = (float) (u * Math.sqrt(-2 * Math.log(s) / s));
+            v[i] = (float) (u * Math.sqrt((-2 * Math.log(s)) / s));
         }
         return v;
     }
 
     private static double cosine(float[] a, float[] b) {
-        double dot = 0, aa = 0, bb = 0;
+        double dot = 0,
+            aa = 0,
+            bb = 0;
         for (int i = 0; i < a.length; i++) {
             dot += (double) a[i] * b[i];
             aa += (double) a[i] * a[i];

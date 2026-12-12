@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 /** The partial result of a stopped search, on request only (issue #134). */
 @Timeout(120)
 class PartialResultTest {
+
     private static final int DIM = 16;
     private static final int K = 10;
     private static final int TAIL_FROM = 900;
@@ -23,8 +24,7 @@ class PartialResultTest {
 
     /** three segments of 300 rows, and the ids from {@code TAIL_FROM} in the tail */
     private static TieredIndex tier(float[][] data) {
-        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 0L, 50, 8, 4, 0.9, 0, 4, Quant.NONE,
-                GraphIndex.Params.defaults().withEfConstruction(64), 1);
+        TieredIndex.Config c = new TieredIndex.Config(1_000_000, 0L, 50, 8, 4, 0.9, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1);
         TieredIndex t = new TieredIndex(DIM, Metric.L2, c);
         for (int i = 0; i < N; i++) {
             t.add(i, data[i]);

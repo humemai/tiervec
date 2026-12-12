@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -31,6 +30,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * floor map from them, and the reopened tier answers as the tier in memory did, also after a crash at each step of the publish.
  */
 class TierTombstoneTest {
+
     private static final int DIM = 16;
     private static final int ROWS = 600;
     private static final int SEGMENTS = 3;
@@ -43,6 +43,7 @@ class TierTombstoneTest {
 
     /** what the tier must hold: the live ids with their current vectors, and for each id that lost a vector one of the old ones */
     private static final class Model {
+
         final Map<Long, float[]> live = new TreeMap<>();
         final Map<Long, float[]> stale = new TreeMap<>();
     }
@@ -179,7 +180,8 @@ class TierTombstoneTest {
     void aSegmentWhoseRowsAreAllHiddenReopensEmptyOfThem() throws IOException {
         Model m = new Model();
         TieredIndex t = build(m, vectors(ROWS * SEGMENTS, DIM, 3));
-        for (int i = 0; i < ROWS; i++) { // the whole first segment
+        for (int i = 0; i < ROWS; i++) {
+            // the whole first segment
             assertTrue(t.delete(idOf(i)));
             m.stale.put(idOf(i), m.live.remove(idOf(i)));
         }
@@ -218,9 +220,11 @@ class TierTombstoneTest {
 
         change(t, m, 2);
         List<String> second = TierHaltTest.digest(t, qs);
-        IOException cut = assertThrows(IOException.class, () -> t.checkpoint(dir, step -> {
-            if (step == stop) throw new IOException("crash after " + step);
-        }));
+        IOException cut = assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == stop) throw new IOException("crash after " + step);
+            })
+        );
         assertEquals("crash after " + stop, cut.getMessage());
 
         boolean renamed = stop.ordinal() >= FaultHook.Step.MANIFEST_RENAMED.ordinal();
@@ -310,8 +314,22 @@ class TierTombstoneTest {
         b.putLong(at[words.length - 1], 1L); // now the newer copy is marked and the older one is not
         b.putInt(raw.length - 4, SegmentFormat.crc32c(raw, 0, raw.length - 4));
         Files.write(file, raw);
-        Manifest forged = new Manifest(gen.generation(), gen.epoch(), gen.hwm(), gen.versionCounter(), gen.nextSegId(), gen.fingerprint(), gen.entries(),
-                gen.tombGeneration(), raw.length, Manifest.tombChecksum(raw, gen.major()), gen.tailRows(), gen.tailLength(), gen.tailCrc(), gen.major());
+        Manifest forged = new Manifest(
+            gen.generation(),
+            gen.epoch(),
+            gen.hwm(),
+            gen.versionCounter(),
+            gen.nextSegId(),
+            gen.fingerprint(),
+            gen.entries(),
+            gen.tombGeneration(),
+            raw.length,
+            Manifest.tombChecksum(raw, gen.major()),
+            gen.tailRows(),
+            gen.tailLength(),
+            gen.tailCrc(),
+            gen.major()
+        );
         Files.write(dir.resolve(Manifest.manifestName(gen.generation())), forged.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
 
         CorruptStateException refused = assertThrows(CorruptStateException.class, () -> TieredIndex.open(dir, keep()));

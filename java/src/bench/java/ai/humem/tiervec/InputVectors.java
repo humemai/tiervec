@@ -23,6 +23,7 @@ import java.util.List;
  * directory of a prepared set ({@link RealData}), whose {@code vectors.f32} has no header. {@link #get} may be called from any thread.
  */
 final class InputVectors {
+
     final int dim, rows;
     /** the files of the parts */
     final List<Path> files = new ArrayList<>();
@@ -48,7 +49,9 @@ final class InputVectors {
             if (d != 0 && l.dim != d) throw new IllegalArgumentException(l.file + " has dimension " + l.dim + ", the parts before it " + d);
             d = l.dim;
             long take = l.rows - skip;
-            if (skip < 0 || take < 1 || total + take > Integer.MAX_VALUE) throw new IllegalArgumentException(item + ": " + l.file + " holds " + l.rows + " rows");
+            if (skip < 0 || take < 1 || total + take > Integer.MAX_VALUE) throw new IllegalArgumentException(
+                item + ": " + l.file + " holds " + l.rows + " rows"
+            );
             align = Math.max(align, (int) Files.getFileStore(l.file).getBlockSize());
             FileChannel ch = openDirect(l.file);
             if (ch == null) {
@@ -93,7 +96,9 @@ final class InputVectors {
             f.read(b);
         }
         ByteBuffer head = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
-        long a = Integer.toUnsignedLong(head.getInt()), dim = Integer.toUnsignedLong(head.getInt()), c = Integer.toUnsignedLong(head.getInt());
+        long a = Integer.toUnsignedLong(head.getInt()),
+            dim = Integer.toUnsignedLong(head.getInt()),
+            c = Integer.toUnsignedLong(head.getInt());
         long size = Files.size(file);
         if (a < 1 || dim < 1 || dim > 1 << 16) throw new IllegalArgumentException(file + ": not a vector file (header: " + a + ", " + dim + ")");
         if (size != 8 + a * dim * 4 && size == 12 + 4 * a + c * dim * 4) return new Layout(file, 12 + 4 * a, (int) dim, c); // Caselaw, multi-vector
@@ -109,7 +114,11 @@ final class InputVectors {
         Part part = parts.get(p);
         long at = part.offset + (long) (row - part.first) * dim * 4;
         try {
-            readers.get().window(part, at, dim * 4).asFloatBuffer().get(into, 0, dim);
+            readers
+                .get()
+                .window(part, at, dim * 4)
+                .asFloatBuffer()
+                .get(into, 0, dim);
         } catch (IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
@@ -118,6 +127,7 @@ final class InputVectors {
 
     /** one aligned piece of a file in a buffer of the reading thread */
     private final class Window {
+
         final ByteBuffer buffer;
         Part part;
         long from, to;
@@ -126,15 +136,19 @@ final class InputVectors {
             buffer = ByteBuffer.allocateDirect(bytes + align).alignedSlice(align);
         }
 
-        boolean holds(Part p, long at, int length) { return part == p && at >= from && at + length <= to; }
+        boolean holds(Part p, long at, int length) {
+            return part == p && at >= from && at + length <= to;
+        }
 
         void read(Part p, long at, int length, int atLeast) throws IOException {
-            long start = at / align * align;
-            int want = (int) Math.min(buffer.capacity(), Math.max(atLeast, (at + length - start + align - 1) / align * align));
+            long start = (at / align) * align;
+            int want = (int) Math.min(buffer.capacity(), Math.max(atLeast, ((at + length - start + align - 1) / align) * align));
             buffer.clear().limit(want);
             part = null;
             while (start + buffer.position() < at + length)
-                if (p.channel.read(buffer, start + buffer.position()) < 0) throw new IOException("a vector file ends early at byte " + (start + buffer.position()));
+                if (p.channel.read(buffer, start + buffer.position()) < 0) throw new IOException(
+                    "a vector file ends early at byte " + (start + buffer.position())
+                );
             part = p;
             from = start;
             to = start + buffer.position();
@@ -147,8 +161,10 @@ final class InputVectors {
 
     /** a large window for rows that are read in order, and a small one, so that a row out of order does not throw the large one away */
     private final class Reader {
-        private final int large = Math.max(4 << 20, (dim * 4 / align + 2) * align);
-        private final Window stream = new Window(large), single = new Window((dim * 4 / align + 2) * align);
+
+        private final int large = Math.max(4 << 20, ((dim * 4) / align + 2) * align);
+        private final Window stream = new Window(large),
+            single = new Window(((dim * 4) / align + 2) * align);
         private long nextSingle = -1;
 
         ByteBuffer window(Part p, long at, int length) throws IOException {
@@ -176,9 +192,12 @@ final class InputVectors {
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             all = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
             while (all.hasRemaining()) if (ch.read(all) < 0) throw new IOException(file + " has no header");
-            long have = Integer.toUnsignedLong(all.getInt(0)), width = Integer.toUnsignedLong(all.getInt(4)), ids = have * width * 4;
-            if (nq > have || k > width || (size != 8 + ids && size != 8 + 2 * ids))
-                throw new IllegalArgumentException(file + ": " + have + " queries x " + width + " answers in " + size + " bytes, the run needs " + nq + " x " + k);
+            long have = Integer.toUnsignedLong(all.getInt(0)),
+                width = Integer.toUnsignedLong(all.getInt(4)),
+                ids = have * width * 4;
+            if (nq > have || k > width || (size != 8 + ids && size != 8 + 2 * ids)) throw new IllegalArgumentException(
+                file + ": " + have + " queries x " + width + " answers in " + size + " bytes, the run needs " + nq + " x " + k
+            );
             long[][] t = new long[nq][k];
             ByteBuffer row = ByteBuffer.allocate(k * 4).order(ByteOrder.LITTLE_ENDIAN);
             for (int q = 0; q < nq; q++) {
@@ -186,7 +205,9 @@ final class InputVectors {
                 while (row.hasRemaining()) if (ch.read(row, 8 + q * width * 4 + row.position()) < 0) throw new IOException(file + " ends early at query " + q);
                 for (int j = 0; j < k; j++) {
                     t[q][j] = Integer.toUnsignedLong(row.getInt(j * 4));
-                    if (t[q][j] >= rows) throw new IllegalArgumentException(file + ": query " + q + " has the id " + t[q][j] + ", the run loads " + rows + " rows");
+                    if (t[q][j] >= rows) throw new IllegalArgumentException(
+                        file + ": query " + q + " has the id " + t[q][j] + ", the run loads " + rows + " rows"
+                    );
                 }
             }
             return t;

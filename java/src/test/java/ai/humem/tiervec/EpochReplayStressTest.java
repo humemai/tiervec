@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * The long variants are in EpochReplayLongTest.
  */
 class EpochReplayStressTest {
+
     static final int DIM = 16;
     static final Metric METRIC = Metric.L2;
 
@@ -30,13 +31,13 @@ class EpochReplayStressTest {
     Path dir;
 
     @ParameterizedTest
-    @ValueSource(longs = {1, 2, 3})
+    @ValueSource(longs = { 1, 2, 3 })
     void crashAndReopenLoop(long seed) throws Exception {
         crashLoop(seed, 20, dir);
     }
 
     @ParameterizedTest
-    @ValueSource(longs = {1, 2, 3})
+    @ValueSource(longs = { 1, 2, 3 })
     void aRebuildNeverLosesAWriteThatArrivesDuringIt(long seed) throws Exception {
         rebuildRace(seed, 5, 200_000L);
     }
@@ -71,7 +72,8 @@ class EpochReplayStressTest {
                 boolean crash = rnd.nextBoolean();
                 if (rnd.nextInt(10) < 7) {
                     h.flushDeletes();
-                    if (rnd.nextBoolean()) { // otherwise the writes since the last seal are checkpointed in the tail
+                    if (rnd.nextBoolean()) {
+                        // otherwise the writes since the last seal are checkpointed in the tail
                         t.sealNow();
                         if (rnd.nextBoolean()) t.mergeNow(); // otherwise the generation keeps its hidden rows as tombstones
                     }

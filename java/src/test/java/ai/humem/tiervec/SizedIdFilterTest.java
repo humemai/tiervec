@@ -20,12 +20,14 @@ import org.junit.jupiter.api.Timeout;
 /** The size hint of an allowed-id filter and the exact plan that it picks (issue #12). */
 @Timeout(120)
 class SizedIdFilterTest {
+
     private static final int DIM = 16;
     private static final int N = 1500;
     private static final int K = 10;
 
     /** a filter over a set of ids that reports {@code count}, right or wrong, and counts its calls */
     private static final class Filter implements SizedIdFilter {
+
         final LongPredicate allow;
         final long count;
         final AtomicInteger calls = new AtomicInteger();
@@ -59,7 +61,8 @@ class SizedIdFilterTest {
             live.put((long) i, data[i]);
             if (i == 499 || i == 999 || i == 1399) t.sealNow();
         }
-        for (int i = 0; i < 200; i += 4) { // replaced: the old copy stays hidden in the first segment, the new one is in the tail
+        for (int i = 0; i < 200; i += 4) {
+            // replaced: the old copy stays hidden in the first segment, the new one is in the tail
             t.add(i, data[N + i]);
             live.put((long) i, data[N + i]);
         }
@@ -83,7 +86,12 @@ class SizedIdFilterTest {
             }
             dist.put(e.getKey(), d);
         }
-        return dist.keySet().stream().sorted(Comparator.comparing((Long id) -> dist.get(id))).limit(k).toList();
+        return dist
+            .keySet()
+            .stream()
+            .sorted(Comparator.comparing((Long id) -> dist.get(id)))
+            .limit(k)
+            .toList();
     }
 
     private static List<Long> ids(Hit[] hits) {
@@ -98,7 +106,10 @@ class SizedIdFilterTest {
         Map<Long, float[]> live = new HashMap<>();
         try (TieredIndex t = tier(data, live)) {
             assertEquals(live.size(), t.liveCount());
-            Set<Long> allowed = LongStream.range(0, N).filter(i -> i % 25 == 0).boxed().collect(Collectors.toSet());
+            Set<Long> allowed = LongStream.range(0, N)
+                .filter(i -> i % 25 == 0)
+                .boxed()
+                .collect(Collectors.toSet());
             for (int qi = 0; qi < 20; qi++) {
                 float[] q = data[2 * N + qi];
                 Filter f = new Filter(allowed::contains, allowed.size());
@@ -118,7 +129,7 @@ class SizedIdFilterTest {
             for (int qi = 0; qi < 20; qi++) {
                 float[] q = data[2 * N + qi];
                 // a count of 0 or 3 for a filter that allows every id: the scan finds the true top k
-                for (long wrong : new long[] {0, 3}) {
+                for (long wrong : new long[] { 0, 3 }) {
                     assertEquals(exact(live, q, id -> true, K), ids(t.search(q, K, new Filter(id -> true, wrong))), "count " + wrong);
                 }
                 // a count that is too large for a filter that allows three ids: the walk or its fallback, never another id

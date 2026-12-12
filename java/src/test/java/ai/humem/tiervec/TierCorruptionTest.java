@@ -12,7 +12,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import ai.humem.tiervec.SegmentFormat.CorruptException;
 import ai.humem.tiervec.SegmentFormat.UnsupportedException;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -43,12 +42,14 @@ import org.opentest4j.AssertionFailedError;
  * exactly what the writer's tier served.
  */
 class TierCorruptionTest {
+
     static final int DIM = TierReopenTest.DIM;
     static final int ROWS = 400;
 
     /** the directory of the checkpoint of generation 1: two segments, seg-000001 and seg-000002 */
     @TempDir
     static Path single;
+
     /** a directory after a crash after the rename of generation 2: generation 1 (segments 1 and 2) and generation 2 (segments 1, 2 and 3) */
     @TempDir
     static Path twoGen;
@@ -79,12 +80,19 @@ class TierCorruptionTest {
         records1 = new ArrayList<>();
         for (int i = 0; i < 2 * ROWS; i++) records1.add(new TieredIndex.IdVector(idOf(i), data[i]));
         batch(2);
-        assertThrows(IOException.class, () -> tier.checkpoint(twoGen, step -> {
-            if (step == FaultHook.Step.DIR_SYNCED_AFTER_RENAME) throw new IOException("simulated crash after the rename and before the cleanup");
-        }));
+        assertThrows(IOException.class, () ->
+            tier.checkpoint(twoGen, step -> {
+                if (step == FaultHook.Step.DIR_SYNCED_AFTER_RENAME) throw new IOException("simulated crash after the rename and before the cleanup");
+            })
+        );
         assertEquals(2, Manifest.readLatest(twoGen).generation());
         assertEquals(3, Manifest.readLatest(twoGen).entries().size());
-        assertEquals(12, SegmentReader.inspect(single.resolve(Manifest.segName(1))).sections().size());
+        assertEquals(
+            12,
+            SegmentReader.inspect(single.resolve(Manifest.segName(1)))
+                .sections()
+                .size()
+        );
         assertEquals(1, Manifest.readLatest(single).generation());
         assertEquals(2, Manifest.readLatest(single).entries().size());
         assertTrue(Files.exists(twoGen.resolve(Manifest.manifestName(1))) && Files.exists(twoGen.resolve(Manifest.manifestName(2))));
@@ -155,7 +163,8 @@ class TierCorruptionTest {
             u.close();
             fail(what + ": open returned an index with " + size + " rows from a damaged directory");
             return null;
-        } catch (CorruptStateException e) { // damage is unchecked at open, with the exception that names it as its cause
+        } catch (CorruptStateException e) {
+            // damage is unchecked at open, with the exception that names it as its cause
             return assertInstanceOf(CorruptException.class, e.getCause(), what);
         } catch (UnsupportedException e) {
             return e;
@@ -184,7 +193,9 @@ class TierCorruptionTest {
     // ---- a damaged segment file ----
 
     /** every damage here is corruption; a newer format is forged with matching checksums, further down */
-    enum Expect { CORRUPT }
+    enum Expect {
+        CORRUPT
+    }
 
     /** a way to damage the bytes of one segment file; {@code section} is the section the failure must name, when one is known */
     record Damage(String name, BiFunction<byte[], SegmentInfo, byte[]> apply, Expect expect, String section) {
@@ -212,10 +223,24 @@ class TierCorruptionTest {
             l.add(new Damage("cut in the middle of " + name, (b, i) -> cut(b, i.section(sid).offset() + i.section(sid).length() / 2), Expect.CORRUPT, null));
             l.add(new Damage("cut at the last byte of " + name, (b, i) -> cut(b, i.section(sid).offset() + i.section(sid).length() - 1), Expect.CORRUPT, null));
             l.add(new Damage("bit flipped in the first byte of " + name, (b, i) -> flip(b, i.section(sid).offset()), Expect.CORRUPT, name));
-            l.add(new Damage("bit flipped in the middle of " + name, (b, i) -> flip(b, i.section(sid).offset() + i.section(sid).length() / 2), Expect.CORRUPT, name));
-            l.add(new Damage("bit flipped in the last byte of " + name, (b, i) -> flip(b, i.section(sid).offset() + i.section(sid).length() - 1), Expect.CORRUPT, name));
+            l.add(
+                new Damage(
+                    "bit flipped in the middle of " + name,
+                    (b, i) -> flip(b, i.section(sid).offset() + i.section(sid).length() / 2),
+                    Expect.CORRUPT,
+                    name
+                )
+            );
+            l.add(
+                new Damage(
+                    "bit flipped in the last byte of " + name,
+                    (b, i) -> flip(b, i.section(sid).offset() + i.section(sid).length() - 1),
+                    Expect.CORRUPT,
+                    name
+                )
+            );
         }
-        for (int len : new int[] {0, 7, 8, 100, SegmentFormat.HEADER_BLOCK, SegmentFormat.HEADER_BLOCK + SegmentFormat.LOCATOR_LEN - 1}) {
+        for (int len : new int[] { 0, 7, 8, 100, SegmentFormat.HEADER_BLOCK, SegmentFormat.HEADER_BLOCK + SegmentFormat.LOCATOR_LEN - 1 }) {
             l.add(new Damage("cut to " + len + " bytes", (b, i) -> cut(b, len), Expect.CORRUPT, null));
         }
         l.add(new Damage("cut at the start of the footer", (b, i) -> cut(b, footerOff(b)), Expect.CORRUPT, null));
@@ -223,23 +248,30 @@ class TierCorruptionTest {
         l.add(new Damage("cut in the middle of the locator", (b, i) -> cut(b, b.length - 16), Expect.CORRUPT, null));
         l.add(new Damage("cut at the last byte", (b, i) -> cut(b, b.length - 1), Expect.CORRUPT, null));
         l.add(new Damage("a byte appended", (b, i) -> cut(b, b.length + 1), Expect.CORRUPT, null));
-        for (int pos : new int[] {10, 11, 12, 16, 24, 32, 40, 44, 48, 51}) {
+        for (int pos : new int[] { 10, 11, 12, 16, 24, 32, 40, 44, 48, 51 }) {
             l.add(new Damage("bit flipped in header byte " + pos, (b, i) -> flip(b, pos), Expect.CORRUPT, null));
         }
         // open reports the damage of the manifest's newest candidate through readLatest, whose exception has no section of its own: the cause has it
         l.add(new Damage("bit flipped in the magic", (b, i) -> flip(b, 3), Expect.CORRUPT, null));
         l.add(new Damage("bit flipped in the major version", (b, i) -> flip(b, 8), Expect.CORRUPT, null));
         l.add(new Damage("bit flipped in the second byte of the major version", (b, i) -> flip(b, 9), Expect.CORRUPT, null));
-        l.add(new Damage("magic zeroed", (b, i) -> {
-            byte[] c = b.clone();
-            Arrays.fill(c, 0, 8, (byte) 0);
-            return c;
-        }, Expect.CORRUPT, null));
+        l.add(
+            new Damage(
+                "magic zeroed",
+                (b, i) -> {
+                    byte[] c = b.clone();
+                    Arrays.fill(c, 0, 8, (byte) 0);
+                    return c;
+                },
+                Expect.CORRUPT,
+                null
+            )
+        );
         l.add(new Damage("all bytes zeroed", (b, i) -> new byte[b.length], Expect.CORRUPT, null));
-        for (int rel : new int[] {0, 5, 40, 64 + 12, 64 + 40 * 11 + 39}) {
+        for (int rel : new int[] { 0, 5, 40, 64 + 12, 64 + 40 * 11 + 39 }) {
             l.add(new Damage("bit flipped in footer byte " + rel, (b, i) -> flip(b, footerOff(b) + rel), Expect.CORRUPT, null));
         }
-        for (int rel : new int[] {0, 7, 8, 16, 20, 24, 31}) {
+        for (int rel : new int[] { 0, 7, 8, 16, 20, 24, 31 }) {
             l.add(new Damage("bit flipped in locator byte " + rel, (b, i) -> flip(b, b.length - SegmentFormat.LOCATOR_LEN + rel), Expect.CORRUPT, null));
         }
         return l.stream();
@@ -252,7 +284,7 @@ class TierCorruptionTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("segmentDamage")
     void aDamagedSegmentFileIsRefusedByOpenAndNothingIsDeleted(Damage damage) throws IOException {
-        for (long segId : new long[] {1, 2}) {
+        for (long segId : new long[] { 1, 2 }) {
             copy(single, dir);
             SegmentInfo info = SegmentReader.inspect(seg(segId));
             Files.write(seg(segId), damage.apply().apply(Files.readAllBytes(seg(segId)), info));
@@ -284,9 +316,15 @@ class TierCorruptionTest {
     void whenOpenCannotTrustTheDirectoryTheRecordsAreServedAndTheDirectoryIsLeftAlone() throws IOException {
         List<Damage> picks = new ArrayList<>();
         segmentDamage().forEach(d -> {
-            if (d.name().equals("bit flipped in the middle of VEC") || d.name().equals("cut in the middle of L0_EDGES") || d.name().equals("bit flipped in header byte 24")
-                    || d.name().equals("magic zeroed") || d.name().equals("bit flipped in the major version") || d.name().equals("bit flipped in locator byte 20")
-                    || d.name().equals("cut at the last byte of SQ8_PARAMS")) picks.add(d);
+            if (
+                d.name().equals("bit flipped in the middle of VEC") ||
+                d.name().equals("cut in the middle of L0_EDGES") ||
+                d.name().equals("bit flipped in header byte 24") ||
+                d.name().equals("magic zeroed") ||
+                d.name().equals("bit flipped in the major version") ||
+                d.name().equals("bit flipped in locator byte 20") ||
+                d.name().equals("cut at the last byte of SQ8_PARAMS")
+            ) picks.add(d);
         });
         assertEquals(7, picks.size());
         for (Damage d : picks) {
@@ -314,7 +352,7 @@ class TierCorruptionTest {
         ByteBuffer b = ByteBuffer.allocate(1);
         ch.read(b, pos);
         byte old = b.get(0);
-        ch.write(ByteBuffer.wrap(new byte[] {(byte) (old ^ (1 << bit))}), pos);
+        ch.write(ByteBuffer.wrap(new byte[] { (byte) (old ^ (1 << bit)) }), pos);
         return old;
     }
 
@@ -331,7 +369,7 @@ class TierCorruptionTest {
                     IOException e = latestRefused(dir, what);
                     // every byte, the major version included, is under the magic check, the length check or the CRC of the body (#123)
                     assertInstanceOf(CorruptException.class, e, what);
-                    ch.write(ByteBuffer.wrap(new byte[] {old}), pos);
+                    ch.write(ByteBuffer.wrap(new byte[] { old }), pos);
                 }
             }
         }
@@ -367,7 +405,7 @@ class TierCorruptionTest {
                     // the manifest holds the length and the CRC of the file it names, so this is found before the file is parsed
                     CorruptException cause = assertInstanceOf(CorruptException.class, e.getCause(), what);
                     assertEquals("TOMBSTONES", cause.section(), what);
-                    ch.write(ByteBuffer.wrap(new byte[] {old}), pos);
+                    ch.write(ByteBuffer.wrap(new byte[] { old }), pos);
                 }
             }
         }
@@ -391,8 +429,22 @@ class TierCorruptionTest {
         change.accept(t);
         SegmentForge.le(t).putInt(t.length - 4, SegmentFormat.crc32c(t, 0, t.length - 4));
         Files.write(tf, t);
-        Manifest m2 = new Manifest(m.generation(), m.epoch(), m.hwm(), m.versionCounter(), m.nextSegId(), m.fingerprint(), m.entries(), m.tombGeneration(),
-                t.length, Manifest.tombChecksum(t, m.major()), m.tailRows(), m.tailLength(), m.tailCrc(), m.major());
+        Manifest m2 = new Manifest(
+            m.generation(),
+            m.epoch(),
+            m.hwm(),
+            m.versionCounter(),
+            m.nextSegId(),
+            m.fingerprint(),
+            m.entries(),
+            m.tombGeneration(),
+            t.length,
+            Manifest.tombChecksum(t, m.major()),
+            m.tailRows(),
+            m.tailLength(),
+            m.tailCrc(),
+            m.major()
+        );
         Files.write(dir.resolve(Manifest.manifestName(m.generation())), m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
     }
 
@@ -491,8 +543,22 @@ class TierCorruptionTest {
         for (Manifest.Entry e : m.entries()) {
             entries.add(e.segId() != segId ? e : new Manifest.Entry(e.segId(), e.n(), bytes.length, headerCrc, e.verMin(), e.verMax()));
         }
-        Manifest m2 = new Manifest(m.generation(), m.epoch(), m.hwm(), m.versionCounter(), m.nextSegId(), m.fingerprint(), entries, m.tombGeneration(),
-                m.tombLength(), m.tombCrc(), m.tailRows(), m.tailLength(), m.tailCrc(), m.major());
+        Manifest m2 = new Manifest(
+            m.generation(),
+            m.epoch(),
+            m.hwm(),
+            m.versionCounter(),
+            m.nextSegId(),
+            m.fingerprint(),
+            entries,
+            m.tombGeneration(),
+            m.tombLength(),
+            m.tombCrc(),
+            m.tailRows(),
+            m.tailLength(),
+            m.tailCrc(),
+            m.major()
+        );
         Files.write(dir.resolve(Manifest.manifestName(m.generation())), m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
     }
 
@@ -592,7 +658,10 @@ class TierCorruptionTest {
                 assertServes(u, want1);
             }
             assertEquals(1, Manifest.readLatest(dir).generation(), what);
-            assertTrue(!Files.exists(seg(3)) && !Files.exists(dir.resolve(Manifest.manifestName(2))), what + ": the files of the unfinished generation were removed");
+            assertTrue(
+                !Files.exists(seg(3)) && !Files.exists(dir.resolve(Manifest.manifestName(2))),
+                what + ": the files of the unfinished generation were removed"
+            );
             clear();
         }
     }
@@ -721,7 +790,10 @@ class TierCorruptionTest {
         copy(twoGen, dir);
         byte[] m = new byte[20];
         System.arraycopy(Files.readAllBytes(dir.resolve(Manifest.manifestName(2))), 0, m, 0, 8);
-        SegmentForge.le(m).putShort(8, (short) (Manifest.FORMAT_MAJOR + 1)).putShort(10, (short) 0).putInt(12, 16);
+        SegmentForge.le(m)
+            .putShort(8, (short) (Manifest.FORMAT_MAJOR + 1))
+            .putShort(10, (short) 0)
+            .putInt(12, 16);
         Files.write(dir.resolve(Manifest.manifestName(2)), withManifestCrc(m));
         assertInstanceOf(UnsupportedException.class, latestRefused(dir, "short newer major"));
         // the same bytes as a major that this version reads are damage: its fields do not fit
@@ -736,7 +808,7 @@ class TierCorruptionTest {
 
     @Test
     void aFlippedSectionBitInTheNewestGenerationIsRefusedNotHiddenByTheOlderOne() throws IOException {
-        for (int id : new int[] {1, 4, 12}) {
+        for (int id : new int[] { 1, 4, 12 }) {
             copy(twoGen, dir);
             SegmentInfo.Section s = SegmentReader.inspect(seg(3)).section(id);
             byte[] b = Files.readAllBytes(seg(3));
@@ -755,7 +827,7 @@ class TierCorruptionTest {
     void damageToTheHeaderFooterOrLocatorOfTheNewestSegmentMakesTheOlderGenerationTheNewestThatValidates() throws IOException {
         // the documented rule: the newest manifest that validates is live; one whose segment fails the header, footer or locator check is skipped.
         // generation 1 is served as it was, and the files of generation 2 are removed by the open.
-        int[] spots = {20, 40, -1, -1};
+        int[] spots = { 20, 40, -1, -1 };
         for (int k = 0; k < spots.length; k++) {
             copy(twoGen, dir);
             byte[] b = Files.readAllBytes(seg(3));

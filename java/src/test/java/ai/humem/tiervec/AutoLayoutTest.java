@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -28,7 +27,11 @@ import org.junit.jupiter.params.provider.EnumSource;
  */
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "these tests change the layout of files that can still be mapped, which Windows may keep")
 class AutoLayoutTest {
-    private static final int DIM = 256, ROWS = 1500, CAP = 500, M = 16;
+
+    private static final int DIM = 256,
+        ROWS = 1500,
+        CAP = 500,
+        M = 16;
     private static final long SEED = 325;
 
     @TempDir
@@ -46,6 +49,7 @@ class AutoLayoutTest {
 
     /** a host with a budget that the test sets, that runs every task on the calling thread */
     private static final class Host implements HostEnv {
+
         long budget = Long.MAX_VALUE;
         final List<BuildKind> kinds = new ArrayList<>();
         final List<Long> asked = new ArrayList<>();
@@ -75,8 +79,24 @@ class AutoLayoutTest {
 
     /** seals by sealNow (or by a tail that a budget shrinks), no merge by the dead rule, one build thread so that two tiers build the same graphs */
     private static TieredIndex.Config config(TieredIndex.VectorStorage storage, boolean sq8, int maxSegments) {
-        return new TieredIndex.Config(1 << 20, 0L, 10, maxSegments, 4, 1.01, 0, 4, Quant.NONE, new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0), 1,
-                false, 0.0, TieredIndex.MergeMode.REBUILD, storage, CAP);
+        return new TieredIndex.Config(
+            1 << 20,
+            0L,
+            10,
+            maxSegments,
+            4,
+            1.01,
+            0,
+            4,
+            Quant.NONE,
+            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0),
+            1,
+            false,
+            0.0,
+            TieredIndex.MergeMode.REBUILD,
+            storage,
+            CAP
+        );
     }
 
     private static TieredIndex.Config auto() {
@@ -149,7 +169,8 @@ class AutoLayoutTest {
         t.delete(7);
         assertLayout(t, 3, 0, 0);
         assertEquals(0, MappedBuildTest.segmentFiles(dir).size(), "fp32 on the heap writes only at a checkpoint");
-        long heapBytes = t.bytesHeld(), seals = t.stats().seals();
+        long heapBytes = t.bytesHeld(),
+            seals = t.stats().seals();
 
         // a twin that was built compact from the start
         TieredIndex twin = track(new TieredIndex(DIM, Metric.COSINE, config(TieredIndex.VectorStorage.MAPPED, true, 1000)));
@@ -162,14 +183,14 @@ class AutoLayoutTest {
         AtomicBoolean once = new AtomicBoolean();
         t.setSpillHook((step, file) -> {
             if (step == TieredIndex.SpillStep.MAPPED && once.compareAndSet(false, true)) {
-                for (long id : new long[] {100, 700, 1200}) t.delete(id);
+                for (long id : new long[] { 100, 700, 1200 }) t.delete(id);
             }
         });
         host.kinds.clear();
         host.budget = below(ROWS);
         t.maintain();
         assertTrue(once.get(), "the segments were changed");
-        for (long id : new long[] {100, 700, 1200}) twin.delete(id);
+        for (long id : new long[] { 100, 700, 1200 }) twin.delete(id);
         assertLayout(t, 3, 3, 3);
         assertEquals(seals, t.stats().seals(), "no graph was built");
         assertEquals(0, t.stats().merges(), "no graph was built");
@@ -201,7 +222,7 @@ class AutoLayoutTest {
         host.budget = need + need / 10;
         again.maintain();
         assertLayout(again, 3, 3, 3);
-        host.budget = need / 3 * 4 + 64;
+        host.budget = (need / 3) * 4 + 64;
         again.maintain();
         assertLayout(again, 3, 0, 0);
         assertEquals(heapAnswers, answers(again), "back on the heap: the same answers as a directory read into the heap");
@@ -288,7 +309,7 @@ class AutoLayoutTest {
 
     @Test
     void aBudgetThatIsTooSmallRefusesARebuildAndAMergeAndLosesNothing() throws Exception {
-        for (boolean directory : new boolean[] {false, true}) {
+        for (boolean directory : new boolean[] { false, true }) {
             Host host = new Host();
             TieredIndex t = tier(config(TieredIndex.VectorStorage.AUTO, false, 1), host);
             if (directory) t.checkpoint(dir);

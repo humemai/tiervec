@@ -115,11 +115,15 @@ class SegmentCapTest {
 
     @Test
     void theLimitFollowsTheDimension() {
-        assertEquals(2_796_202, GraphIndex.maxSealedRows(768, 16));
-        assertEquals(2_097_151, GraphIndex.maxSealedRows(1024, 16));
-        assertEquals(1_398_101, GraphIndex.maxSealedRows(1536, 16));
-        assertEquals((Integer.MAX_VALUE - 8) / 32, GraphIndex.maxSealedRows(4, 16), "below 2 * M dimensions the edges set the limit");
+        assertEquals(2_796_202, GraphIndex.maxSealedRows(768, 16, false));
+        assertEquals(2_097_151, GraphIndex.maxSealedRows(1024, 16, false));
+        assertEquals(1_398_101, GraphIndex.maxSealedRows(1536, 16, false));
+        assertEquals((Integer.MAX_VALUE - 8) / 32, GraphIndex.maxSealedRows(4, 16, false), "below 2 * M dimensions the edges set the limit");
+        assertEquals((Integer.MAX_VALUE - 8) / 33, GraphIndex.maxSealedRows(4, 16, true), "the outside slot is one more link per row");
+        assertEquals(GraphIndex.maxSealedRows(768, 16, false), GraphIndex.maxSealedRows(768, 16, true), "above 2 * M + 1 dimensions the vectors set it");
         TieredIndex.Config d = TieredIndex.Config.defaults();
+        assertEquals((Integer.MAX_VALUE - 8) / 33, track(new TieredIndex(4, Metric.COSINE, d.withGraph(
+                new GraphIndex.Params(16, 200, 100, 1.0f, false, 42L, 1)).withMaxSegmentRows(Integer.MAX_VALUE))).segmentRowCap());
         assertEquals(0, d.maxSegmentRows());
         TieredIndex automatic = track(new TieredIndex(768, Metric.COSINE, d));
         assertEquals(automatic.automaticRowCap(automatic.memoryRoom(), 0), automatic.segmentRowCap(), "no setting: the heap decides");
@@ -134,7 +138,7 @@ class SegmentCapTest {
         for (int dim : new int[] {384, 768, 1536}) {
             for (GraphIndex.Params p : List.of(plain, sq8)) {
                 TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));
-                int most = GraphIndex.maxSealedRows(dim, p.M());
+                int most = GraphIndex.maxSealedRows(dim, p.M(), p.outsideDraws() > 0);
                 long held = budget / 2;
                 int half = t.automaticRowCap(budget, held);
                 assertTrue(t.estimatedBuildBytes(half) <= (budget - held) / 7 * 4, "dim " + dim + ": the build fits in the free memory");

@@ -911,10 +911,10 @@ public final class GraphIndex implements VecIndex {
 
     /**
      * The most rows that a sealed graph of this dimension and M can hold: its vectors are one array of rows * dim floats, and its layer 0
-     * edges one array of up to rows * 2 * M ints.
+     * edges one array of up to rows * (2 * M + 1) ints with the outside slot on ({@code outside}), rows * 2 * M without it.
      */
-    static int maxSealedRows(int dim, int M) {
-        return (int) Math.max(1L, SegmentFormat.MAX_ARRAY / Math.max((long) dim, 2L * M));
+    static int maxSealedRows(int dim, int M, boolean outside) {
+        return (int) Math.max(1L, SegmentFormat.MAX_ARRAY / Math.max((long) dim, 2L * M + (outside ? 1 : 0)));
     }
 
     /**
@@ -936,7 +936,7 @@ public final class GraphIndex implements VecIndex {
     }
 
     private SealedGraph seal(boolean view) {
-        int most = maxSealedRows(dim, M);
+        int most = maxSealedRows(dim, M, p.outsideDraws() > 0);
         if (live.get() > most) {
             throw new IllegalStateException("a sealed graph of dimension " + dim + " with M " + M + " holds at most " + most + " rows, and this graph has " + live.get());
         }

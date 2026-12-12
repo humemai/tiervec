@@ -65,11 +65,11 @@
              dependency of the library. It is one multi-release jar that runs on JDK 21 and 25. Exception to the newest-release rule: 4.1.0-rc.1
              is a release candidate (checked 2026-11-25: the newest release on Maven Central is 4.0.2). The int8 arm (issue #118) needs the
              byte-vector support that 4.1.0 adds. Move to 4.1.0 and delete this note when it is released. -->
-        <jvector.version>4.1.0-rc.1</jvector.version>
+        <jvector.version>4.1.0-rc.2</jvector.version>
         <!-- Profile "bench" only too: lucene-core, for the Lucene arm of the agent-memory benchmark (issue #160). It needs JDK 21 or later and
              has no dependency of its own. 10.6.0 was the newest release on Maven Central on 2026-11-28. src/bench/lucene uses the vector codec
              classes of this minor version (Lucene99 and Lucene104), so a newer version may need a change there. -->
-        <lucene.version>10.6.0</lucene.version>
+        <lucene.version>10.6.1</lucene.version>
         <maven-dependency-plugin.version>3.11.0</maven-dependency-plugin.version>
 
         <!-- Release profile (-Prelease): the newest stable versions on Maven Central when they were pinned (2026-11-12).

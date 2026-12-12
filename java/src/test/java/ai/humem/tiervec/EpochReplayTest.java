@@ -30,6 +30,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * host's live records, each with the host's vector.
  */
 class EpochReplayTest {
+
     static final int DIM = 16;
     static final Metric METRIC = Metric.L2;
     static final long EPOCH = 41;
@@ -54,26 +55,26 @@ class EpochReplayTest {
     }
 
     /** the records are handed over lazily, and the host does something the first time the library asks for one: that is a write that arrives during the build */
-    private static Iterable<TieredIndex.IdVector> whileReading(
-            Iterable<TieredIndex.IdVector> in, Runnable duringBuild) {
-        return () -> new Iterator<TieredIndex.IdVector>() {
-            private final Iterator<TieredIndex.IdVector> it = in.iterator();
-            private boolean fired;
+    private static Iterable<TieredIndex.IdVector> whileReading(Iterable<TieredIndex.IdVector> in, Runnable duringBuild) {
+        return () ->
+            new Iterator<TieredIndex.IdVector>() {
+                private final Iterator<TieredIndex.IdVector> it = in.iterator();
+                private boolean fired;
 
-            @Override
-            public boolean hasNext() {
-                if (!fired) {
-                    fired = true;
-                    duringBuild.run();
+                @Override
+                public boolean hasNext() {
+                    if (!fired) {
+                        fired = true;
+                        duringBuild.run();
+                    }
+                    return it.hasNext();
                 }
-                return it.hasNext();
-            }
 
-            @Override
-            public TieredIndex.IdVector next() {
-                return it.next();
-            }
-        };
+                @Override
+                public TieredIndex.IdVector next() {
+                    return it.next();
+                }
+            };
     }
 
     @Test
@@ -87,9 +88,10 @@ class EpochReplayTest {
         assertEquals(EPOCH, t.epoch());
         FakeHost.assertMatches(t, h, METRIC, "after the rebuild");
         assertThrows(
-                IllegalArgumentException.class,
-                () -> t.rebuildFrom(s.records(), Manifest.NONE, s.position()),
-                "the value that stands for no epoch is not an epoch");
+            IllegalArgumentException.class,
+            () -> t.rebuildFrom(s.records(), Manifest.NONE, s.position()),
+            "the value that stands for no epoch is not an epoch"
+        );
     }
 
     @Test
@@ -102,17 +104,14 @@ class EpochReplayTest {
         final Set<Long> inSnapshot = new HashSet<>();
         final FakeHost.Txn[] arrived = new FakeHost.Txn[2];
         Runnable during = () -> {
-            // 5 adds above the snapshot position, and the deletion of ids 7 and 8, which the snapshot holds. They come
-            // from another thread, which
+            // 5 adds above the snapshot position, and the deletion of ids 7 and 8, which the snapshot holds. They come from another thread, which
             // must get through: a rebuild that holds the write lock for the build would keep it waiting
-            Thread writer = new Thread(
-                    () -> {
-                        synchronized (h) {
-                            arrived[0] = h.commit(5, 7, 8);
-                            t.apply(FakeHost.batch(arrived[0]));
-                        }
-                    },
-                    "fake-host-writer");
+            Thread writer = new Thread(() -> {
+                synchronized (h) {
+                    arrived[0] = h.commit(5, 7, 8);
+                    t.apply(FakeHost.batch(arrived[0]));
+                }
+            }, "fake-host-writer");
             writer.start();
             try {
                 writer.join(10_000);
@@ -122,12 +121,10 @@ class EpochReplayTest {
             assertFalse(writer.isAlive(), "apply did not return while the build ran: the build holds the write lock");
             synchronized (h) {
                 long added = arrived[0].adds().get(0).id();
-                // an update: 2 adds, and the deletion of an id that the first batch added and of id 9, which the
-                // snapshot holds
+                // an update: 2 adds, and the deletion of an id that the first batch added and of id 9, which the snapshot holds
                 arrived[1] = h.commit(2, added, 9);
                 t.apply(FakeHost.batch(arrived[1]));
-                // a batch that the host committed before its snapshot reaches the tier late: its ids are at or below
-                // the snapshot position
+                // a batch that the host committed before its snapshot reaches the tier late: its ids are at or below the snapshot position
                 t.apply(FakeHost.batch(h.txn(0)));
             }
             // the old state serves reads while the build runs: the write is visible now
@@ -136,32 +133,37 @@ class EpochReplayTest {
             assertEquals(1, r.length);
             assertEquals(probe.id(), r[0].id(), "a write that arrives during the build is visible at once");
         };
-        t.rebuildFrom(
-                () -> {
-                    TieredIndex.Snapshot s;
-                    synchronized (h) {
-                        s = h.snapshot();
-                    }
-                    position[0] = s.position();
-                    for (TieredIndex.IdVector iv : s.records()) inSnapshot.add(iv.id());
-                    return new TieredIndex.Snapshot(s.position(), whileReading(s.records(), during));
-                },
-                EPOCH);
+        t.rebuildFrom(() -> {
+            TieredIndex.Snapshot s;
+            synchronized (h) {
+                s = h.snapshot();
+            }
+            position[0] = s.position();
+            for (TieredIndex.IdVector iv : s.records()) inSnapshot.add(iv.id());
+            return new TieredIndex.Snapshot(s.position(), whileReading(s.records(), during));
+        }, EPOCH);
 
         assertEquals(EPOCH, t.epoch());
         assertEquals(320L, position[0]);
         FakeHost.assertMatches(t, h, METRIC, "after the swap");
         assertEquals(1, t.segmentCount(), "the snapshot became one segment");
         Map<Long, float[]> live = h.live();
-        long above = live.keySet().stream().filter(id -> id > position[0]).count();
+        long above = live
+            .keySet()
+            .stream()
+            .filter(id -> id > position[0])
+            .count();
         assertEquals(above, t.pendingTail(), "the adds above the snapshot position are in the tail, once");
-        long deletedFromSnapshot =
-                inSnapshot.stream().filter(id -> !live.containsKey(id)).count();
+        long deletedFromSnapshot = inSnapshot
+            .stream()
+            .filter(id -> !live.containsKey(id))
+            .count();
         assertEquals(3L, deletedFromSnapshot);
         assertEquals(
-                (int) deletedFromSnapshot,
-                t.stats().floorEntries(),
-                "the deletes of ids of the snapshot were applied, and the late batch at or below the position was not applied again");
+            (int) deletedFromSnapshot,
+            t.stats().floorEntries(),
+            "the deletes of ids of the snapshot were applied, and the late batch at or below the position was not applied again"
+        );
     }
 
     @Test
@@ -169,23 +171,20 @@ class EpochReplayTest {
         FakeHost h = new FakeHost(DIM, 13, EPOCH);
         h.commit(100);
         final TieredIndex t = track(new TieredIndex(DIM, METRIC, FakeHost.cfg()));
-        // adds above the snapshot position and deletes of ids that the snapshot holds, applied by the thread that
-        // builds
+        // adds above the snapshot position and deletes of ids that the snapshot holds, applied by the thread that builds
         Runnable during = () -> {
             synchronized (h) {
                 t.apply(FakeHost.batch(h.commit(5, 3, 4)));
                 t.apply(FakeHost.batch(h.commit(0, 6)));
             }
         };
-        t.rebuildFrom(
-                () -> {
-                    TieredIndex.Snapshot s;
-                    synchronized (h) {
-                        s = h.snapshot();
-                    }
-                    return new TieredIndex.Snapshot(s.position(), whileReading(s.records(), during));
-                },
-                EPOCH);
+        t.rebuildFrom(() -> {
+            TieredIndex.Snapshot s;
+            synchronized (h) {
+                s = h.snapshot();
+            }
+            return new TieredIndex.Snapshot(s.position(), whileReading(s.records(), during));
+        }, EPOCH);
         FakeHost.assertMatches(t, h, METRIC, "after the swap");
     }
 
@@ -196,13 +195,11 @@ class EpochReplayTest {
         TieredIndex t = track(new TieredIndex(DIM, METRIC, FakeHost.cfg()));
         TieredIndex.Snapshot s = h.snapshot();
         t.rebuildFrom(s.records(), EPOCH, s.position());
-        assertThrows(
-                IllegalStateException.class,
-                () -> t.rebuildFrom(
-                        () -> {
-                            throw new IllegalStateException("the host failed");
-                        },
-                        EPOCH + 1));
+        assertThrows(IllegalStateException.class, () ->
+            t.rebuildFrom(() -> {
+                throw new IllegalStateException("the host failed");
+            }, EPOCH + 1)
+        );
         assertEquals(EPOCH, t.epoch(), "the epoch changes only when the swap happened");
         FakeHost.assertMatches(t, h, METRIC, "after the failed rebuild");
         FakeHost.Txn x = h.commit(3, 2);
@@ -254,8 +251,7 @@ class EpochReplayTest {
         TieredIndex w = track(TieredIndex.open(dir, FakeHost.cfg()));
         assertEquals(50, w.size());
 
-        // the host has an epoch and the persisted state has none: the state is not trusted, the index is built from the
-        // host's records
+        // the host has an epoch and the persisted state has none: the state is not trusted, the index is built from the host's records
         FakeHost other = new FakeHost(DIM, 6, EPOCH);
         other.commit(50);
         other.flush();
@@ -272,8 +268,7 @@ class EpochReplayTest {
         h.flush();
         TieredIndex t = persisted(h);
         t.close();
-        // the host compacts: it deletes records and reissues the rest in rank order under a new epoch, so id 1 is now
-        // the vector that was id 4
+        // the host compacts: it deletes records and reissues the rest in rank order under a new epoch, so id 1 is now the vector that was id 4
         h.commit(0, 1, 2, 3);
         h.flush();
         h.renumber(EPOCH + 1);
@@ -296,9 +291,7 @@ class EpochReplayTest {
         t.close();
         h.crash();
         assertEquals(300L, h.recoveredMax());
-        FakeHost.Txn minted = h.commit(
-                40); // ids 301 to 340 again, for other vectors, before the index is opened: the recovered maximum stays
-        // 300
+        FakeHost.Txn minted = h.commit(40); // ids 301 to 340 again, for other vectors, before the index is opened: the recovered maximum stays 300
         assertEquals(300L, h.recoveredMax());
         assertEquals(301L, minted.adds().get(0).id());
         h.flush();
@@ -307,21 +300,18 @@ class EpochReplayTest {
         assertNull(u.openFallbackCause(), "the persisted state is kept, only the rows above the recovered maximum go");
         FakeHost.assertMatches(u, h, METRIC, "after the drop and the replay");
 
-        // the drop was durable before the index reported ready: a reader that knows nothing about the host finds none
-        // of the lost rows,
+        // the drop was durable before the index reported ready: a reader that knows nothing about the host finds none of the lost rows,
         // and the high-water id is lowered to the recovered maximum
         TieredIndex raw = track(TieredIndex.open(dir, FakeHost.cfg()));
         assertEquals(300, raw.size());
         assertEquals(300L, Manifest.readLatest(dir).hwm());
         for (TieredIndex.IdVector iv : lost.adds()) {
             final long target = iv.id();
-            assertEquals(
-                    0, raw.search(iv.v(), 1, id -> id == target).length, "lost id " + target + " is still persisted");
+            assertEquals(0, raw.search(iv.v(), 1, id -> id == target).length, "lost id " + target + " is still persisted");
         }
         raw.close();
 
-        // dead is sticky: the host's new records under the dropped ids are persisted, and no later open brings the old
-        // vectors back
+        // dead is sticky: the host's new records under the dropped ids are persisted, and no later open brings the old vectors back
         u.sealNow();
         u.mergeNow();
         assertTrue(u.awaitIdle(60_000));
@@ -417,11 +407,11 @@ class EpochReplayTest {
         t.sealNow();
         t.mergeNow();
         assertTrue(t.awaitIdle(60_000));
-        assertThrows(
-                IOException.class,
-                () -> t.checkpoint(dir, step -> {
-                    if (step == stop) throw new IOException("crash after " + step);
-                }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == stop) throw new IOException("crash after " + step);
+            })
+        );
         t.close();
 
         boolean published = stop.ordinal() >= FaultHook.Step.MANIFEST_RENAMED.ordinal();

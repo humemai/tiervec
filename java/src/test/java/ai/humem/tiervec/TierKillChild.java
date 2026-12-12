@@ -15,6 +15,7 @@ import java.util.List;
  * <p>Arguments: index directory, directory for the expected answers.
  */
 public final class TierKillChild {
+
     static final int ROWS = 150;
     static final int KEPT = 4;
     static final int TAIL = 12;
@@ -40,13 +41,9 @@ public final class TierKillChild {
         final long start = System.nanoTime();
         final float[][] qs = SegmentTestSupport.vectors(QUERIES, TierHaltTest.DIM, 5);
         final Manifest found = Files.isDirectory(dir) ? Manifest.readLatest(dir) : null;
-        final TieredIndex t = found == null
-                ? new TieredIndex(TierHaltTest.DIM, Metric.L2, TierReopenTest.cfg())
-                : TieredIndex.open(dir, TierReopenTest.cfg());
-        // g is the generation that the next checkpoint publishes: one above every manifest, tombstone, and tail file in
-        // the directory. After an
-        // open these are the files of the live generation only. A kill during the first publish leaves such files and
-        // no manifest, no open
+        final TieredIndex t = found == null ? new TieredIndex(TierHaltTest.DIM, Metric.L2, TierReopenTest.cfg()) : TieredIndex.open(dir, TierReopenTest.cfg());
+        // g is the generation that the next checkpoint publishes: one above every manifest, tombstone, and tail file in the directory. After an
+        // open these are the files of the live generation only. A kill during the first publish leaves such files and no manifest, no open
         // removes them, and so the first generation of the next child is not 1.
         final long first = (Files.isDirectory(dir) ? Manifest.highestOnDisk(dir)[0] : 0) + 1;
         say("ready");
@@ -59,8 +56,7 @@ public final class TierKillChild {
                 t.mergeNow();
             }
             if (!t.awaitIdle(60_000)) throw new IllegalStateException("generation " + g + " did not settle");
-            // some rows stay in the tail at the checkpoint (the next batch, or the next child, seals them), one of them
-            // over a sealed id
+            // some rows stay in the tail at the checkpoint (the next batch, or the next child, seals them), one of them over a sealed id
             float[][] extra = SegmentTestSupport.vectors(TAIL, TierHaltTest.DIM, 2000 + g);
             for (int i = 0; i < TAIL - 1; i++) t.add(id(g, ROWS + i), extra[i]);
             t.add(id(g, 0), extra[TAIL - 1]);

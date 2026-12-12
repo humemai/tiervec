@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * the same property are in {@code SnapshotSearchTest}, and the threaded one is {@code ApplyStressTest} (slow).
  */
 class ApplyBatchTest {
+
     static final int DIM = 32;
     static final long SEED = 3;
 
@@ -64,6 +65,7 @@ class ApplyBatchTest {
 
     /** a search that stops inside its first call of the allow predicate for an id that {@code holdOn} accepts, and goes on when told to */
     private static final class HeldSearch {
+
         final CountDownLatch inside = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
         final AtomicBoolean first = new AtomicBoolean();
@@ -83,15 +85,13 @@ class ApplyBatchTest {
                 }
                 return show.test(id);
             };
-            thread = new Thread(
-                    () -> {
-                        try {
-                            result.set(ix.search(q, 50, allow, 200));
-                        } catch (Throwable t) {
-                            error.set(t);
-                        }
-                    },
-                    name);
+            thread = new Thread(() -> {
+                try {
+                    result.set(ix.search(q, 50, allow, 200));
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            }, name);
             thread.setDaemon(true);
             thread.start();
         }
@@ -108,10 +108,17 @@ class ApplyBatchTest {
 
     private static void assertBefore(Hit[] hits, long before, long after, String where) {
         assertEquals(
-                Set.of(before),
-                idsOf(hits),
-                "a search that was running while a batch (add " + after + ", delete " + before
-                        + ") was applied must answer" + " from the state before the batch (" + where + ")");
+            Set.of(before),
+            idsOf(hits),
+            "a search that was running while a batch (add " +
+                after +
+                ", delete " +
+                before +
+                ") was applied must answer" +
+                " from the state before the batch (" +
+                where +
+                ")"
+        );
     }
 
     @Test
@@ -119,21 +126,19 @@ class ApplyBatchTest {
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 50; id++) ix.add(id, vec(id));
-            ix.apply(batch(new long[] {100, 101}, 0, 1));
+            ix.apply(batch(new long[] { 100, 101 }, 0, 1));
             Set<Long> expect = new HashSet<>();
             for (long id = 2; id < 50; id++) expect.add(id);
             expect.add(100L);
             expect.add(101L);
-            assertEquals(
-                    expect, idsOf(ix.search(vec(100), 200, null)), "the adds are visible and the deletes are applied");
+            assertEquals(expect, idsOf(ix.search(vec(100), 200, null)), "the adds are visible and the deletes are applied");
             assertEquals(100L, ix.search(vec(100), 1, null)[0].id(), "an added vector is its own best hit");
             assertEquals(50, ix.size());
             assertEquals(50, ix.stats().live());
 
             // adds are applied before deletes: an id that is added and deleted by one batch ends deleted
-            ix.apply(batch(new long[] {200}, 200));
-            assertFalse(
-                    idsOf(ix.search(vec(200), 200, null)).contains(200L), "added and deleted in one batch: deleted");
+            ix.apply(batch(new long[] { 200 }, 200));
+            assertFalse(idsOf(ix.search(vec(200), 200, null)).contains(200L), "added and deleted in one batch: deleted");
             assertEquals(50, ix.size());
             assertEquals(50, ix.stats().live());
 
@@ -152,8 +157,7 @@ class ApplyBatchTest {
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 10; id++) ix.add(id, vec(id));
-            List<TieredIndex.IdVector> adds =
-                    List.of(new TieredIndex.IdVector(100, vec(100)), new TieredIndex.IdVector(101, new float[DIM + 1]));
+            List<TieredIndex.IdVector> adds = List.of(new TieredIndex.IdVector(100, vec(100)), new TieredIndex.IdVector(101, new float[DIM + 1]));
             TieredIndex.Batch bad = new TieredIndex.Batch(adds, List.of(0L));
             assertThrows(IllegalArgumentException.class, () -> ix.apply(bad));
             assertEquals(10, ix.size(), "a rejected batch applies none of its changes");
@@ -177,12 +181,12 @@ class ApplyBatchTest {
             // five adds of new ids, three deletes in the segment, two deletes in the tail
             TieredIndex.Batch b = batch(range(2000, 2005), 0, 1, 2, 1000, 1001);
             ix.apply(b);
-            long[] queries = {0, 1, 5, 500, 1000, 1010, 2000, 2004};
+            long[] queries = { 0, 1, 5, 500, 1000, 1010, 2000, 2004 };
             Hit[][] once = new Hit[queries.length][];
             for (int i = 0; i < queries.length; i++) once[i] = ix.search(vec(queries[i]), 10, null, 200);
             int size1 = ix.size(),
-                    live1 = ix.stats().live(),
-                    floor1 = ix.stats().floorEntries();
+                live1 = ix.stats().live(),
+                floor1 = ix.stats().floorEntries();
             assertEquals(1020, size1, "20 in the tail and 1000 in the segment, 5 added, 5 deleted");
             assertEquals(size1, live1);
 
@@ -192,23 +196,20 @@ class ApplyBatchTest {
             assertEquals(floor1, ix.stats().floorEntries(), "re-applying must not write floor entries");
             for (int i = 0; i < queries.length; i++) {
                 assertArrayEquals(
-                        once[i],
-                        ix.search(vec(queries[i]), 10, null, 200),
-                        "query " + queries[i] + " answers the same after the batch is applied again");
+                    once[i],
+                    ix.search(vec(queries[i]), 10, null, 200),
+                    "query " + queries[i] + " answers the same after the batch is applied again"
+                );
             }
 
-            // the same once more after a seal moved the added ids into a segment: the answer is the same set, and
-            // nothing is counted twice
+            // the same once more after a seal moved the added ids into a segment: the answer is the same set, and nothing is counted twice
             ix.sealNow();
             ix.apply(b);
             assertEquals(size1, ix.size());
             assertEquals(live1, ix.stats().live());
             Set<Long> gone = Set.of(0L, 1L, 2L, 1000L, 1001L);
             assertTrue(idsOf(ix.search(vec(0), 50, gone::contains, 200)).isEmpty(), "the deleted ids stay deleted");
-            assertEquals(
-                    Set.of(2000L, 2001L, 2002L, 2003L, 2004L),
-                    idsOf(ix.search(vec(2000), 50, id -> id >= 2000 && id < 2005, 200)),
-                    "each added id once");
+            assertEquals(Set.of(2000L, 2001L, 2002L, 2003L, 2004L), idsOf(ix.search(vec(2000), 50, id -> id >= 2000 && id < 2005, 200)), "each added id once");
         } finally {
             ix.close();
         }
@@ -217,20 +218,21 @@ class ApplyBatchTest {
     @Test
     void aSearchHeldInTheTailAnswersFromBeforeTheBatch() throws Exception {
         final long a = 150,
-                b = 6000; // slot 150 lies in a later word of the live bits than slot 0, where the search is held
+            b = 6000; // slot 150 lies in a later word of the live bits than slot 0, where the search is held
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 200; id++) ix.add(id, vec(id));
             HeldSearch held = new HeldSearch(ix, vec(a), id -> true, id -> id == a || id == b, "apply-held-in-tail");
             assertTrue(held.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate");
 
-            ix.apply(batch(new long[] {b}, a)); // an update: the new id comes, the old id goes
+            ix.apply(batch(new long[] { b }, a)); // an update: the new id comes, the old id goes
 
             assertBefore(held.finish(), a, b, "held in the tail scan");
             assertEquals(
-                    Set.of(b),
-                    idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
-                    "a search that starts after apply returned sees the adds and not the deletes");
+                Set.of(b),
+                idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
+                "a search that starts after apply returned sees the adds and not the deletes"
+            );
         } finally {
             ix.close();
         }
@@ -238,31 +240,27 @@ class ApplyBatchTest {
 
     @Test
     void aSearchHeldInASegmentAnswersFromBeforeTheBatch() throws Exception {
-        final long a = 500, b = 6000;
+        final long a = 500,
+            b = 6000;
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             for (long id = 0; id < 1000; id++) ix.add(id, vec(id));
             ix.sealNow();
-            assertTrue(
-                    ix.delete(7),
-                    "the segment holds a hidden copy, so searches filter it through the floor while they scan");
-            for (long id = 5000; id < 5010; id++)
-                ix.add(id, vec(id)); // a tail that is not empty, so that the search scans it before the segment
+            assertTrue(ix.delete(7), "the segment holds a hidden copy, so searches filter it through the floor while they scan");
+            for (long id = 5000; id < 5010; id++) ix.add(id, vec(id)); // a tail that is not empty, so that the search scans it before the segment
             assertEquals(1, ix.segmentCount());
 
-            HeldSearch held =
-                    new HeldSearch(ix, vec(a), id -> id < 1000, id -> id == a || id == b, "apply-held-in-segment");
-            assertTrue(
-                    held.inside.await(60, TimeUnit.SECONDS),
-                    "the search never called the allow predicate inside the segment");
+            HeldSearch held = new HeldSearch(ix, vec(a), id -> id < 1000, id -> id == a || id == b, "apply-held-in-segment");
+            assertTrue(held.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate inside the segment");
 
-            ix.apply(batch(new long[] {b}, a));
+            ix.apply(batch(new long[] { b }, a));
 
             assertBefore(held.finish(), a, b, "held in the segment scan, after the tail scan");
             assertEquals(
-                    Set.of(b),
-                    idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
-                    "a search that starts after apply returned sees the adds and not the deletes");
+                Set.of(b),
+                idsOf(ix.search(vec(a), 50, id -> id == a || id == b, 200)),
+                "a search that starts after apply returned sees the adds and not the deletes"
+            );
         } finally {
             ix.close();
         }
@@ -276,32 +274,25 @@ class ApplyBatchTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try {
-            ix.setSealHooks(
-                    () -> {
-                        entered.countDown();
-                        try {
-                            release.await(120, TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                    },
-                    null);
-            ix.apply(batch(range(
-                    0,
-                    60))); // reaches tailLimit: the worker freezes the tail, builds a segment, and stops in the hook,
-            // holding the work lock
+            ix.setSealHooks(() -> {
+                entered.countDown();
+                try {
+                    release.await(120, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, null);
+            ix.apply(batch(range(0, 60))); // reaches tailLimit: the worker freezes the tail, builds a segment, and stops in the hook, holding the work lock
             assertTrue(entered.await(60, TimeUnit.SECONDS), "the worker never reached the seal hook");
 
             AtomicReference<Throwable> error = new AtomicReference<>();
-            Thread t = new Thread(
-                    () -> {
-                        try {
-                            ix.apply(batch(range(100, 110), 0, 1, 2));
-                        } catch (Throwable e) {
-                            error.set(e);
-                        }
-                    },
-                    "apply-while-sealing");
+            Thread t = new Thread(() -> {
+                try {
+                    ix.apply(batch(range(100, 110), 0, 1, 2));
+                } catch (Throwable e) {
+                    error.set(e);
+                }
+            }, "apply-while-sealing");
             t.setDaemon(true);
             t.start();
             t.join(10_000);
@@ -319,9 +310,7 @@ class ApplyBatchTest {
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual());
         try {
             assertTrue(ix.awaitCapacity(System.nanoTime() + 1_000_000_000L), "an empty tail has room");
-            assertTrue(
-                    ix.awaitCapacity(System.nanoTime() - 1L),
-                    "a deadline that has passed still reports room when there is room");
+            assertTrue(ix.awaitCapacity(System.nanoTime() - 1L), "a deadline that has passed still reports room when there is room");
         } finally {
             ix.close();
         }
@@ -341,16 +330,14 @@ class ApplyBatchTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try {
-            ix.setSealHooks(
-                    () -> {
-                        entered.countDown();
-                        try {
-                            release.await(120, TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                    },
-                    null);
+            ix.setSealHooks(() -> {
+                entered.countDown();
+                try {
+                    release.await(120, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, null);
             ix.apply(batch(range(0, 25)));
             assertTrue(entered.await(60, TimeUnit.SECONDS), "the worker never reached the seal hook");
             assertTrue(ix.awaitCapacity(System.nanoTime() + 1_000_000_000L), "the new active tail is empty");
@@ -360,34 +347,29 @@ class ApplyBatchTest {
             boolean room = ix.awaitCapacity(t0 + 50_000_000L);
             long waitedMs = (System.nanoTime() - t0) / 1_000_000L;
             assertFalse(room, "the tail holds 45 vectors, above the hard limit of 40, and the worker is held");
-            assertTrue(
-                    waitedMs >= 45,
-                    "awaitCapacity must wait for its deadline before it says false, it waited " + waitedMs + " ms");
+            assertTrue(waitedMs >= 45, "awaitCapacity must wait for its deadline before it says false, it waited " + waitedMs + " ms");
 
             AtomicReference<Throwable> error = new AtomicReference<>();
-            Thread t = new Thread(
-                    () -> {
-                        try {
-                            ix.apply(batch(range(200, 205)));
-                        } catch (Throwable e) {
-                            error.set(e);
-                        }
-                    },
-                    "apply-at-hard-limit");
+            Thread t = new Thread(() -> {
+                try {
+                    ix.apply(batch(range(200, 205)));
+                } catch (Throwable e) {
+                    error.set(e);
+                }
+            }, "apply-at-hard-limit");
             t.setDaemon(true);
             t.start();
             t.join(5_000);
             assertFalse(t.isAlive(), "apply waited at the hard tail limit");
             assertNull(error.get(), "apply failed at the hard tail limit");
             assertEquals(
-                    Set.of(200L, 201L, 202L, 203L, 204L),
-                    idsOf(ix.search(vec(200), 50, id -> id >= 200 && id < 205, 200)),
-                    "the batch above the limit is visible");
+                Set.of(200L, 201L, 202L, 203L, 204L),
+                idsOf(ix.search(vec(200), 50, id -> id >= 200 && id < 205, 200)),
+                "the batch above the limit is visible"
+            );
             assertEquals(75, ix.size());
 
-            ix.apply(batch(
-                    new long[0],
-                    range(100, 120))); // 50 vectors in the active tail, 20 deleted: 30, room again below 40
+            ix.apply(batch(new long[0], range(100, 120))); // 50 vectors in the active tail, 20 deleted: 30, room again below 40
             t0 = System.nanoTime();
             assertTrue(ix.awaitCapacity(t0 + 5_000_000_000L), "deletes made room");
             assertTrue((System.nanoTime() - t0) / 1_000_000L < 2_000, "a call with room returns at once");
@@ -396,12 +378,10 @@ class ApplyBatchTest {
             assertFalse(ix.awaitCapacity(System.nanoTime() + 20_000_000L));
             AtomicReference<Boolean> got = new AtomicReference<>();
             CountDownLatch started = new CountDownLatch(1);
-            Thread waiter = new Thread(
-                    () -> {
-                        started.countDown();
-                        got.set(ix.awaitCapacity(System.nanoTime() + 60_000_000_000L));
-                    },
-                    "await-capacity");
+            Thread waiter = new Thread(() -> {
+                started.countDown();
+                got.set(ix.awaitCapacity(System.nanoTime() + 60_000_000_000L));
+            }, "await-capacity");
             waiter.setDaemon(true);
             waiter.start();
             assertTrue(started.await(60, TimeUnit.SECONDS));

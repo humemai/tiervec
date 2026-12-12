@@ -31,6 +31,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -302,6 +303,29 @@ public final class TieredIndex implements VecIndex {
      * class.
      */
     public record Config(
+        int tailLimit,
+        long tailAgeMs,
+        int smallLimit,
+        int maxSegments,
+        int mergeFan,
+        double deadFraction,
+        int mergeRatePerSec,
+        int hardTailFactor,
+        Quant tailQuant,
+        GraphIndex.Params graph,
+        int buildThreads,
+        boolean splitBeam,
+        double mergeTriggerRatio,
+        MergeMode mergeMode,
+        VectorStorage vectorStorage,
+        int maxSegmentRows,
+        int compactEfSearch
+    ) {
+        /** the beam of a segment that walks on SQ8 codes when a search names none: see {@link #compactEfSearch} */
+        public static final int DEFAULT_COMPACT_EF_SEARCH = 60;
+
+        /** the 16-component form without compactEfSearch: it is {@link #DEFAULT_COMPACT_EF_SEARCH} */
+        public Config(
             int tailLimit,
             long tailAgeMs,
             int smallLimit,
@@ -317,223 +341,215 @@ public final class TieredIndex implements VecIndex {
             double mergeTriggerRatio,
             MergeMode mergeMode,
             VectorStorage vectorStorage,
-            int maxSegmentRows,
-            int compactEfSearch) {
-        /** the beam of a segment that walks on SQ8 codes when a search names none: see {@link #compactEfSearch} */
-        public static final int DEFAULT_COMPACT_EF_SEARCH = 60;
-
-        /** the 16-component form without compactEfSearch: it is {@link #DEFAULT_COMPACT_EF_SEARCH} */
-        public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads,
-                boolean splitBeam,
-                double mergeTriggerRatio,
-                MergeMode mergeMode,
-                VectorStorage vectorStorage,
-                int maxSegmentRows) {
+            int maxSegmentRows
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    DEFAULT_COMPACT_EF_SEARCH);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                DEFAULT_COMPACT_EF_SEARCH
+            );
         }
 
         /** the 15-component form without maxSegmentRows: it is 0 (automatic) */
         public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads,
-                boolean splitBeam,
-                double mergeTriggerRatio,
-                MergeMode mergeMode,
-                VectorStorage vectorStorage) {
+            int tailLimit,
+            long tailAgeMs,
+            int smallLimit,
+            int maxSegments,
+            int mergeFan,
+            double deadFraction,
+            int mergeRatePerSec,
+            int hardTailFactor,
+            Quant tailQuant,
+            GraphIndex.Params graph,
+            int buildThreads,
+            boolean splitBeam,
+            double mergeTriggerRatio,
+            MergeMode mergeMode,
+            VectorStorage vectorStorage
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    0);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                0
+            );
         }
 
         /** the 14-component form without vectorStorage: it is HEAP */
         public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads,
-                boolean splitBeam,
-                double mergeTriggerRatio,
-                MergeMode mergeMode) {
+            int tailLimit,
+            long tailAgeMs,
+            int smallLimit,
+            int maxSegments,
+            int mergeFan,
+            double deadFraction,
+            int mergeRatePerSec,
+            int hardTailFactor,
+            Quant tailQuant,
+            GraphIndex.Params graph,
+            int buildThreads,
+            boolean splitBeam,
+            double mergeTriggerRatio,
+            MergeMode mergeMode
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    VectorStorage.HEAP);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                VectorStorage.HEAP
+            );
         }
 
         /** the 13-component form without mergeMode: it is REBUILD */
         public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads,
-                boolean splitBeam,
-                double mergeTriggerRatio) {
+            int tailLimit,
+            long tailAgeMs,
+            int smallLimit,
+            int maxSegments,
+            int mergeFan,
+            double deadFraction,
+            int mergeRatePerSec,
+            int hardTailFactor,
+            Quant tailQuant,
+            GraphIndex.Params graph,
+            int buildThreads,
+            boolean splitBeam,
+            double mergeTriggerRatio
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    MergeMode.REBUILD);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                MergeMode.REBUILD
+            );
         }
 
         /** the 12-component form without mergeTriggerRatio: it is 0 (off) */
         public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads,
-                boolean splitBeam) {
+            int tailLimit,
+            long tailAgeMs,
+            int smallLimit,
+            int maxSegments,
+            int mergeFan,
+            double deadFraction,
+            int mergeRatePerSec,
+            int hardTailFactor,
+            Quant tailQuant,
+            GraphIndex.Params graph,
+            int buildThreads,
+            boolean splitBeam
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    0.0);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                0.0
+            );
         }
 
         /** the 11-component form without splitBeam and mergeTriggerRatio: splitBeam is false and mergeTriggerRatio is 0 (off) */
         public Config(
-                int tailLimit,
-                long tailAgeMs,
-                int smallLimit,
-                int maxSegments,
-                int mergeFan,
-                double deadFraction,
-                int mergeRatePerSec,
-                int hardTailFactor,
-                Quant tailQuant,
-                GraphIndex.Params graph,
-                int buildThreads) {
+            int tailLimit,
+            long tailAgeMs,
+            int smallLimit,
+            int maxSegments,
+            int mergeFan,
+            double deadFraction,
+            int mergeRatePerSec,
+            int hardTailFactor,
+            Quant tailQuant,
+            GraphIndex.Params graph,
+            int buildThreads
+        ) {
             this(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    false,
-                    0.0);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                false,
+                0.0
+            );
         }
 
         public Config {
             Objects.requireNonNull(mergeMode, "mergeMode");
             Objects.requireNonNull(vectorStorage, "vectorStorage");
-            if (tailLimit < 1
-                    || smallLimit < 0
-                    || maxSegments < 1
-                    || mergeFan < 2
-                    || hardTailFactor < 2
-                    || buildThreads < 1
-                    || !(mergeTriggerRatio >= 0.0)
-                    || Double.isInfinite(mergeTriggerRatio)
-                    || maxSegmentRows < 0
-                    || compactEfSearch < 0) throw new IllegalArgumentException("bad config");
+            if (
+                tailLimit < 1 ||
+                smallLimit < 0 ||
+                maxSegments < 1 ||
+                mergeFan < 2 ||
+                hardTailFactor < 2 ||
+                buildThreads < 1 ||
+                !(mergeTriggerRatio >= 0.0) ||
+                Double.isInfinite(mergeTriggerRatio) ||
+                maxSegmentRows < 0 ||
+                compactEfSearch < 0
+            ) throw new IllegalArgumentException("bad config");
             if (tailQuant == Quant.BINARY) throw new IllegalArgumentException("tail quant must be NONE or SQ8");
         }
 
@@ -543,254 +559,266 @@ public final class TieredIndex implements VecIndex {
          */
         public static Config defaults() {
             return new Config(
-                    2000,
-                    60_000L,
-                    1000,
-                    2,
-                    2,
-                    0.3,
-                    50_000,
-                    4,
-                    Quant.NONE,
-                    GraphIndex.Params.defaults(),
-                    Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)),
-                    true,
-                    0.10,
-                    MergeMode.REBUILD,
-                    VectorStorage.AUTO);
+                2000,
+                60_000L,
+                1000,
+                2,
+                2,
+                0.3,
+                50_000,
+                4,
+                Quant.NONE,
+                GraphIndex.Params.defaults(),
+                Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)),
+                true,
+                0.10,
+                MergeMode.REBUILD,
+                VectorStorage.AUTO
+            );
         }
 
         public Config withTail(int tailLimit, int smallLimit) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withMaxSegments(int m) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    m,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                m,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withTailQuant(Quant q) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    q,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                q,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withGraph(GraphIndex.Params p) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    p,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                p,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withBuildThreads(int t) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    t,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                t,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withMergeRate(int perSec) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    perSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                perSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withMergeFan(int f) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    f,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                f,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withSplitBeam(boolean sb) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    sb,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                sb,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         public Config withMergeTriggerRatio(double r) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    r,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                r,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         /** this configuration with another way to build a merge that takes the largest segment (see {@link MergeMode}) */
         public Config withMergeMode(MergeMode mode) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mode,
+                vectorStorage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         /** this configuration with another place for the vectors of the segments that {@code open} reads (see {@link VectorStorage}) */
         public Config withVectorStorage(VectorStorage storage) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    storage,
-                    maxSegmentRows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                storage,
+                maxSegmentRows,
+                compactEfSearch
+            );
         }
 
         /**
@@ -799,45 +827,47 @@ public final class TieredIndex implements VecIndex {
          */
         public Config withCompactEfSearch(int ef) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    maxSegmentRows,
-                    ef);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                maxSegmentRows,
+                ef
+            );
         }
 
         /** this configuration with another size limit of a segment in rows, 0 for the automatic one (see {@link TieredIndex}, "Segment size") */
         public Config withMaxSegmentRows(int rows) {
             return new Config(
-                    tailLimit,
-                    tailAgeMs,
-                    smallLimit,
-                    maxSegments,
-                    mergeFan,
-                    deadFraction,
-                    mergeRatePerSec,
-                    hardTailFactor,
-                    tailQuant,
-                    graph,
-                    buildThreads,
-                    splitBeam,
-                    mergeTriggerRatio,
-                    mergeMode,
-                    vectorStorage,
-                    rows,
-                    compactEfSearch);
+                tailLimit,
+                tailAgeMs,
+                smallLimit,
+                maxSegments,
+                mergeFan,
+                deadFraction,
+                mergeRatePerSec,
+                hardTailFactor,
+                tailQuant,
+                graph,
+                buildThreads,
+                splitBeam,
+                mergeTriggerRatio,
+                mergeMode,
+                vectorStorage,
+                rows,
+                compactEfSearch
+            );
         }
 
         /**
@@ -902,40 +932,40 @@ public final class TieredIndex implements VecIndex {
      *  taskRows (rows built); taskDropped counts tasks that did not fit the 4096 slots.
      *  bigMerges and bigMergedVectors count the merges that rewrote the segment with the most live rows at pick time (a forced mergeNow included) and the rows they built; both are parts of merges and mergedVectors */
     public record Stats(
-            long seals,
-            long merges,
-            int tailSize,
-            int segments,
-            long bytesHeld,
-            long sealMillis,
-            long mergeMillis,
-            int floorEntries,
-            long failures,
-            int live,
-            long backpressureWaits,
-            long sealedVectors,
-            long mergedVectors,
-            int[] segmentSizes,
-            long adds,
-            double mergeWriteAmp,
-            double totalWriteAmp,
-            long maxSealMillis,
-            long maxMergeMillis,
-            int[] taskKinds,
-            long[] taskStartNs,
-            long[] taskEndNs,
-            int[] taskRows,
-            long taskDropped,
-            long bigMerges,
-            long bigMergedVectors) {}
+        long seals,
+        long merges,
+        int tailSize,
+        int segments,
+        long bytesHeld,
+        long sealMillis,
+        long mergeMillis,
+        int floorEntries,
+        long failures,
+        int live,
+        long backpressureWaits,
+        long sealedVectors,
+        long mergedVectors,
+        int[] segmentSizes,
+        long adds,
+        double mergeWriteAmp,
+        double totalWriteAmp,
+        long maxSealMillis,
+        long maxMergeMillis,
+        int[] taskKinds,
+        long[] taskStartNs,
+        long[] taskEndNs,
+        int[] taskRows,
+        long taskDropped,
+        long bigMerges,
+        long bigMergedVectors
+    ) {}
 
     /** one accepted write, kept for the rebuild that is running: the adds with the tier's own copies of their vectors, then the deletes */
     private record Change(long[] addIds, float[][] addVecs, long[] deletes) {}
 
     private static final Hit[] NONE = new Hit[0];
     private static final int FLAT_RERANK = 5; // the default of FlatIndex for SQ8
-    private static final long RESTORED =
-            -1; // the mark of a row that open reads as hidden: below every version, so hidden at all of them
+    private static final long RESTORED = -1; // the mark of a row that open reads as hidden: below every version, so hidden at all of them
 
     // ---- state ----
 
@@ -948,6 +978,7 @@ public final class TieredIndex implements VecIndex {
      * ({@link FlatIndex#searchAt}).
      */
     private static final class Tail {
+
         final FlatIndex flat;
         volatile long firstNs;
         /** the rows that were hidden while this tail was frozen, which a seal marks on the segment it built from the tail; guarded by mu */
@@ -989,6 +1020,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private static final class Segment {
+
         private static final VarHandle HIDDEN_AT = MethodHandles.arrayElementVarHandle(long[].class);
 
         final SealedGraph g;
@@ -998,18 +1030,12 @@ public final class TieredIndex implements VecIndex {
         volatile int dead; // rows that are hidden; written under mu, after the mark of the row
         /** hiddenAt[row]: the version at which the row was hidden, 0 while it is visible; null until the first row is hidden. A mark is set once. */
         private volatile long[] hiddenAt;
-
-        private int[]
-                order; // the hidden rows in the order in which they were hidden, the first dead of them; guarded by mu
+        private int[] order; // the hidden rows in the order in which they were hidden, the first dead of them; guarded by mu
         private volatile long firstHidden = Long.MAX_VALUE,
-                lastHidden = Long.MIN_VALUE; // the smallest and the largest mark; written under mu
-        volatile long fileId =
-                -1; // id of the segment file a manifest names for this segment (seg-<id>.tvs), -1 when it has none;
-        // written under the work lock
-        Spill spill; // the file written when this segment was built, until a checkpoint names it or it is deleted;
-        // guarded by the work lock
-        boolean sealedBeside; // sealed beside a merge, so a later merge folds it with the others (see pickMerge); set
-        // before the segment is published, never saved
+            lastHidden = Long.MIN_VALUE; // the smallest and the largest mark; written under mu
+        volatile long fileId = -1; // id of the segment file a manifest names for this segment (seg-<id>.tvs), -1 when it has none; written under the work lock
+        Spill spill; // the file written when this segment was built, until a checkpoint names it or it is deleted; guarded by the work lock
+        boolean sealedBeside; // sealed beside a merge, so a later merge folds it with the others (see pickMerge); set before the segment is published, never saved
 
         Segment(SealedGraph g, long[] idsIn, long[] versIn) {
             this.g = g;
@@ -1143,12 +1169,11 @@ public final class TieredIndex implements VecIndex {
 
     /** a segment file that this tier wrote and that no manifest names: its directory (the key of {@link PendingSegments}), name and id */
     private static final class Spill {
+
         final Path key, file;
         final long id;
         Manifest.Entry entry; // set when the file is written and flushed
-        boolean building =
-                true; // the build that writes it has not handed over the segment yet, and deletes it itself; guarded by
-        // spills
+        boolean building = true; // the build that writes it has not handed over the segment yet, and deletes it itself; guarded by spills
 
         Spill(Path key, Path file, long id) {
             this.key = key;
@@ -1179,14 +1204,12 @@ public final class TieredIndex implements VecIndex {
      * slots are never reused, marks are never removed, and a seal or a merge builds new segments and leaves the old ones as they are.
      */
     private static final class View {
+
         final Segment[] segs;
         final Tail frozen; // being sealed, or null
         final Tail active;
         final long at; // the version: every write up to it is in this view, and no later one
-        final int activeSlots,
-                activeRows,
-                frozenSlots,
-                frozenRows; // the slots written and the live rows of the tails at this version
+        final int activeSlots, activeRows, frozenSlots, frozenRows; // the slots written and the live rows of the tails at this version
 
         /** under mu, or before the tier is shared: these parts as they are now, which hold every write up to the version {@code at} */
         View(Segment[] segs, Tail frozen, Tail active, long at) {
@@ -1205,7 +1228,7 @@ public final class TieredIndex implements VecIndex {
      *  is what a graph built in one pass over the dataset has; a hash order costs cache misses on every query. */
     private static int[] orderByVersion(long[] vers, int n) {
         int[] ord = new int[n];
-        if (n < (1 << 24)) {
+        if (n < 1 << 24) {
             long[] key = new long[n];
             for (int i = 0; i < n; i++) key[i] = (vers[i] << 24) | i;
             Arrays.sort(key);
@@ -1237,26 +1260,22 @@ public final class TieredIndex implements VecIndex {
     /** hosted only: a maintenance task is with the executor or running */
     /** the number of the submission whose task is queued or running, 0 when none: only that submission frees it */
     private final AtomicLong queued = new AtomicLong();
-
     private final AtomicLong queuedSeq = new AtomicLong();
     /** a timer task for work that a cut task left is armed (at most one): see {@link #maintenanceTask} */
-    private final AtomicLong cutTimer =
-            new AtomicLong(); // the number of that timer task, 0 when none: only the task with this number frees it
-
+    private final AtomicLong cutTimer = new AtomicLong(); // the number of that timer task, 0 when none: only the task with this number frees it
     private final AtomicLong cutSeq = new AtomicLong();
     private static final long CUT_RETRY_NS = 1_000_000L;
     private volatile boolean rejected; // hosted only: the executor refused the last task
     /** per {@link HostEnv.BuildKind}: the System.nanoTime() before which a refused or failed background build is not tried again, or {@link #NOW} */
-    private final AtomicLongArray retryAt = new AtomicLongArray(new long[] {NOW, NOW, NOW});
-
+    private final AtomicLongArray retryAt = new AtomicLongArray(new long[] { NOW, NOW, NOW });
     private final long[] backoff = new long[3];
     private final AtomicLong deferrals = new AtomicLong();
-    private volatile long ageAskedFor =
-            NOW; // hosted only: Tail.firstNs of the tail for which the host's timer was last asked to look again
-    private static final long NOW = Long.MIN_VALUE, FIRST_BACKOFF = 50_000_000L, MAX_BACKOFF = 5_000_000_000L;
+    private volatile long ageAskedFor = NOW; // hosted only: Tail.firstNs of the tail for which the host's timer was last asked to look again
+    private static final long NOW = Long.MIN_VALUE,
+        FIRST_BACKOFF = 50_000_000L,
+        MAX_BACKOFF = 5_000_000_000L;
     private static final int MIN_TAIL = 64; // a memory budget does not shrink the seal threshold below this
-    private static final int LEAST_AUTOMATIC_ROWS =
-            100_000; // a memory budget does not shrink the automatic segment limit below this
+    private static final int LEAST_AUTOMATIC_ROWS = 100_000; // a memory budget does not shrink the automatic segment limit below this
     private final ReentrantLock mu = new ReentrantLock();
     /**
      * One seal, merge, rebuild or checkpoint at a time. Fair: the worker takes it again right after each task while more is due, and
@@ -1264,9 +1283,9 @@ public final class TieredIndex implements VecIndex {
      * {@code checkpoint} out for as long as the writes go on (issue #144).
      */
     private final ReentrantLock work = new ReentrantLock(true);
-
     private volatile View view;
     private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
+
     /**
      * Filtered searches: the scan-first threshold of each segment, default 0.02 (see FilterPlan and {@link SealedGraph#filterScanBelow(double)}).
      * A segment is walked first; a walk that has asked the filter more than 5 times {@code ef} and has not ended takes a sample of 256 rows,
@@ -1290,80 +1309,61 @@ public final class TieredIndex implements VecIndex {
     private volatile int activity; // 0 idle, 1 sealing, 2 merging
     private volatile Throwable lastError;
     private Path persistedDir; // the directory of the last checkpoint or open, guarded by mu
-    private Path
-            homeDir; // the directory of this tier: where flush, clear, drop and verify work; the last checkpoint or
-    // open, or the directory of an open that rebuilt; guarded by mu
-    private volatile Path
-            spillDir; // not HEAP: where a build writes its segment files, null while the tier has no writable
-    // directory; written under mu
+    private Path homeDir; // the directory of this tier: where flush, clear, drop and verify work; the last checkpoint or open, or the directory of an open that rebuilt; guarded by mu
+    private volatile Path spillDir; // not HEAP: where a build writes its segment files, null while the tier has no writable directory; written under mu
     /** AUTO only: the System.nanoTime() before which a refused or failed change of layout is not tried again, or {@link #NOW} */
     private volatile long relayoutAt = NOW;
-
     private long relayoutBackoff; // guarded by the work lock
     private volatile int relayoutFailStreak;
     /** what this tier reports to {@link HeapShare}; the rest is guarded by mu */
     private final HeapShare.Part share = HeapShare.part(this);
-
     private Segment[] sharedSegs;
     private long sharedSegBytes;
     private static final long SHARE_STEP = 16L << 10;
     /** the files of {@link #spillDir} (or of an earlier one) that no manifest names and that this tier still has to name or delete; its own monitor */
     private final Set<Spill> spills = new HashSet<>();
-
     private volatile SpillHook spillHook;
-    private DirectoryLock
-            dirLock; // the claim on the directory that this tier uses, null before it uses one and after close; guarded
-    // by mu
+    private DirectoryLock dirLock; // the claim on the directory that this tier uses, null before it uses one and after close; guarded by mu
     private Manifest persistedManifest; // the generation that directory holds, guarded by mu
     private byte[] persistedBytes; // its manifest file as this tier read or wrote it, null when unknown; guarded by mu
-    private boolean
-            persistedFlushed; // guarded by mu: this tier has flushed that generation itself (false for one that an open
-    // read)
-    private volatile Throwable
-            fallbackCause; // why open fell back to a rebuild, null when the segments were read from files
+    private boolean persistedFlushed; // guarded by mu: this tier has flushed that generation itself (false for one that an open read)
+    private volatile Throwable fallbackCause; // why open fell back to a rebuild, null when the segments were read from files
     /** the host's id epoch: set by a rebuild with an epoch, by open with a record source, and read back from a manifest; {@link Manifest#NONE} when none was ever given */
     private volatile long epoch = Manifest.NONE;
     /** the changes that arrived while a snapshot rebuild runs, in arrival order, or null when none runs; guarded by mu (see {@link #rebuildFrom(Supplier, long)}) */
     private ArrayList<Change> capture;
-
     private volatile Runnable hookBeforePublish;
     private volatile Runnable hookAfterPublish;
     private volatile Runnable hookInBatch;
     private volatile Runnable hookInMerge;
     /** the inserts of one build thread of a background merge between two looks at the tail (a power of two), and the longest rate-limit pause between two */
     private static final int LOOK_EVERY = 64;
-
     private static final long LOOK_PAUSE_NANOS = 10_000_000L;
     private final AtomicLong seals = new AtomicLong(),
-            merges = new AtomicLong(),
-            sealNanos = new AtomicLong(),
-            mergeNanos = new AtomicLong();
+        merges = new AtomicLong(),
+        sealNanos = new AtomicLong(),
+        mergeNanos = new AtomicLong();
     private final AtomicLong failures = new AtomicLong(),
-            backpressure = new AtomicLong(),
-            sealedVectors = new AtomicLong(),
-            mergedVectors = new AtomicLong();
-    private final AtomicLong maxSealNanos = new AtomicLong(), maxMergeNanos = new AtomicLong();
+        backpressure = new AtomicLong(),
+        sealedVectors = new AtomicLong(),
+        mergedVectors = new AtomicLong();
+    private final AtomicLong maxSealNanos = new AtomicLong(),
+        maxMergeNanos = new AtomicLong();
     /** the fp32 rows that searches read from the segments (issue #329, #326); a LongAdder, because searches run on many threads */
     private final LongAdder fp32Rows = new LongAdder();
-
-    private final LongAdder scanJobsOnHelpers =
-            new LongAdder(); // exact scans of a search that a task of the host's executor ran (issue #321)
-    private final LongAdder searchesWithParallelScan =
-            new LongAdder(); // searches that had two or more exact scans to run together (issue #321)
+    private final LongAdder scanJobsOnHelpers = new LongAdder(); // exact scans of a search that a task of the host's executor ran (issue #321)
+    private final LongAdder searchesWithParallelScan = new LongAdder(); // searches that had two or more exact scans to run together (issue #321)
     /** screen switch of issue #326, on by default: {@code -Dai.humem.tiervec.sharedRescore=false} gives the rescoring of every segment's own candidates */
     private static final boolean SHARED_RESCORE = !"false".equals(System.getProperty("ai.humem.tiervec.sharedRescore"));
-
     private final AtomicLong bigMerges = new AtomicLong(),
-            bigMergedVectors = new AtomicLong(); // merges that rewrote the largest segment, and the rows they built
+        bigMergedVectors = new AtomicLong(); // merges that rewrote the largest segment, and the rows they built
     private volatile long addsCount; // add() calls; incremented under mu
     private final Thread worker;
     /** background seals and merges that failed in a row, per kind; a success of that kind resets it (see {@link Health}) */
     private volatile int sealFailStreak, mergeFailStreak;
-
     private static final int DEGRADED_AFTER = 3;
     /** the counters of a bound {@link MetricSink}, in the order of {@link #COUNTERS}, or null */
     private volatile LongConsumer[] sinkCounters;
-
     private static final String[] COUNTERS = {
         "tiervec.seals",
         "tiervec.merges",
@@ -1376,29 +1376,27 @@ public final class TieredIndex implements VecIndex {
         "tiervec.deferredBuilds"
     };
     private static final int C_SEALS = 0,
-            C_MERGES = 1,
-            C_FAILURES = 2,
-            C_BACKPRESSURE = 3,
-            C_SEALED = 4,
-            C_MERGED = 5,
-            C_BIG = 6,
-            C_BIG_MERGED = 7,
-            C_DEFERRED = 8;
+        C_MERGES = 1,
+        C_FAILURES = 2,
+        C_BACKPRESSURE = 3,
+        C_SEALED = 4,
+        C_MERGED = 5,
+        C_BIG = 6,
+        C_BIG_MERGED = 7,
+        C_DEFERRED = 8;
     private static final ContractVersion CONTRACT = new ContractVersion(1, 0);
 
-    // task log: the seal and merge intervals as System.nanoTime() stamps, so a benchmark can compare them with its own
-    // timestamps. doSeal and doMerge always run
-    // under the work lock (the worker loop, sealNow, mergeNow), or, for a seal beside a merge, inside the merge's hold
-    // of it, one at a time and ended before the merge
-    // logs itself, so there is one writer at a time; stats() reads the slots below taskCount, which is written after
-    // the slot (volatile). The interval of a seal
+    // task log: the seal and merge intervals as System.nanoTime() stamps, so a benchmark can compare them with its own timestamps. doSeal and doMerge always run
+    // under the work lock (the worker loop, sealNow, mergeNow), or, for a seal beside a merge, inside the merge's hold of it, one at a time and ended before the merge
+    // logs itself, so there is one writer at a time; stats() reads the slots below taskCount, which is written after the slot (volatile). The interval of a seal
     // beside a merge lies inside the interval of that merge.
     private static final int TASK_LOG_CAP = 4096;
-    // the arrays start empty and double as tasks finish, so a tier pays for the slots that it uses (issue #227); a
-    // reader takes taskCount first, and the arrays it reads
+    // the arrays start empty and double as tasks finish, so a tier pays for the slots that it uses (issue #227); a reader takes taskCount first, and the arrays it reads
     // after that are at least that long
-    private volatile int[] taskKind = new int[0], taskRows = new int[0];
-    private volatile long[] taskStart = new long[0], taskEnd = new long[0];
+    private volatile int[] taskKind = new int[0],
+        taskRows = new int[0];
+    private volatile long[] taskStart = new long[0],
+        taskEnd = new long[0];
     private volatile int taskCount;
     private final AtomicLong taskDropped = new AtomicLong();
     /** seal builds are throttled to this many inserts per second (0 = unthrottled); a benchmark knob set by setSealRatePerSec, not a Config component */
@@ -1523,11 +1521,7 @@ public final class TieredIndex implements VecIndex {
     /** how the background maintenance is doing, see {@link Health}; a closed index keeps the state it had apart from FAILED */
     public Health health() {
         if (!closed && (hosted ? rejected : !worker.isAlive())) return Health.FAILED;
-        return sealFailStreak >= DEGRADED_AFTER
-                        || mergeFailStreak >= DEGRADED_AFTER
-                        || relayoutFailStreak >= DEGRADED_AFTER
-                ? Health.DEGRADED
-                : Health.OK;
+        return sealFailStreak >= DEGRADED_AFTER || mergeFailStreak >= DEGRADED_AFTER || relayoutFailStreak >= DEGRADED_AFTER ? Health.DEGRADED : Health.OK;
     }
 
     /**
@@ -1551,8 +1545,7 @@ public final class TieredIndex implements VecIndex {
             deferrals.get()
         };
         for (int i = 0; i < counted.length; i++) m.put(COUNTERS[i], counted[i]);
-        for (Map.Entry<String, LongSupplier> g : gauges().entrySet())
-            m.put(g.getKey(), g.getValue().getAsLong());
+        for (Map.Entry<String, LongSupplier> g : gauges().entrySet()) m.put(g.getKey(), g.getValue().getAsLong());
         return Collections.unmodifiableMap(m);
     }
 
@@ -1586,12 +1579,12 @@ public final class TieredIndex implements VecIndex {
         g.put("tiervec.mergeWriteAmpThousandths", () -> thousandths(mergedVectors.get()));
         g.put("tiervec.totalWriteAmpThousandths", () -> thousandths(sealedVectors.get() + mergedVectors.get()));
         g.put("tiervec.health", () -> health().ordinal());
-        g.put(
-                "tiervec.segmentsMapped",
-                () -> Arrays.stream(view.segs).filter(Segment::mapped).count());
-        g.put(
-                "tiervec.segmentsSq8",
-                () -> Arrays.stream(view.segs).filter(s -> s.g.codes != null).count());
+        g.put("tiervec.segmentsMapped", () -> Arrays.stream(view.segs).filter(Segment::mapped).count());
+        g.put("tiervec.segmentsSq8", () ->
+            Arrays.stream(view.segs)
+                .filter(s -> s.g.codes != null)
+                .count()
+        );
         g.put("tiervec.segmentRowLimit", this::segmentRowCap);
         g.put("tiervec.tailLimit", this::effectiveTailLimit);
         g.put("tiervec.fp32RowsRead", fp32Rows::sum);
@@ -1602,7 +1595,7 @@ public final class TieredIndex implements VecIndex {
 
     private long thousandths(long rows) {
         long a = addsCount;
-        return a > 0 ? rows * 1000L / a : 0L;
+        return a > 0 ? (rows * 1000L) / a : 0L;
     }
 
     /** adds to a counter and passes the increment to the bound sink; a sink that throws does not disturb the index */
@@ -1630,10 +1623,12 @@ public final class TieredIndex implements VecIndex {
     public Throwable lastError() {
         return lastError;
     }
+
     /** whether the worker thread of a standalone tier runs; false for a tier with a host environment, which has none */
     public boolean workerAlive() {
         return worker != null && worker.isAlive();
     }
+
     /** test hook: ends the maintenance worker while the tier stays open, which {@link #health} reports as FAILED */
     void interruptWorker() {
         worker.interrupt();
@@ -1658,6 +1653,7 @@ public final class TieredIndex implements VecIndex {
      * tiers stayed on the heap (issue #331, gate 1). The host cannot cancel a task ({@link HostEnv#schedule}), so the task must not pin the tier.
      */
     private static final class MaintainTask implements Runnable {
+
         private final WeakReference<TieredIndex> tier;
 
         private final long cutToken; // not 0: the cut retry that owns TieredIndex.cutTimer
@@ -1675,9 +1671,7 @@ public final class TieredIndex implements VecIndex {
         public void run() {
             TieredIndex t = tier.get();
             if (t == null) return;
-            if (cutToken != 0L)
-                t.cutTimer.compareAndSet(
-                        cutToken, 0L); // an older callback or another kind of timer task leaves a newer token alone
+            if (cutToken != 0L) t.cutTimer.compareAndSet(cutToken, 0L); // an older callback or another kind of timer task leaves a newer token alone
             t.maintain();
         }
     }
@@ -1695,24 +1689,22 @@ public final class TieredIndex implements VecIndex {
     }
 
     private boolean due() {
-        return (ready(HostEnv.BuildKind.SEAL) && sealDue())
-                || (relayoutReady() && relayoutNext() != null)
-                || (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false, segmentRowCap()) != null);
+        return (
+            (ready(HostEnv.BuildKind.SEAL) && sealDue()) ||
+            (relayoutReady() && relayoutNext() != null) ||
+            (ready(HostEnv.BuildKind.MERGE) && pickMerge(view.segs, false, segmentRowCap()) != null)
+        );
     }
 
     private void submit() {
-        if (work.isHeldByCurrentThread())
-            return; // inside a build of this thread (a same-thread executor): the work is looked at again later
+        if (work.isHeldByCurrentThread()) return; // inside a build of this thread (a same-thread executor): the work is looked at again later
         long claim = queuedSeq.incrementAndGet();
         if (!queued.compareAndSet(0L, claim)) return; // the task that is queued or running looks again when it ends
         try {
             env.executor().execute(() -> maintenanceTask(claim));
             rejected = false;
         } catch (RuntimeException refused) {
-            queued.compareAndSet(
-                    claim,
-                    0L); // an inline task has freed its claim already, and another submitter may hold a new one: that
-            // one stays
+            queued.compareAndSet(claim, 0L); // an inline task has freed its claim already, and another submitter may hold a new one: that one stays
 
             rejected = true;
             lastError = refused;
@@ -1751,10 +1743,8 @@ public final class TieredIndex implements VecIndex {
         boolean accepted = false;
         try {
             accepted = env.schedule(new MaintainTask(this, token), CUT_RETRY_NS);
-        } catch (
-                RuntimeException
-                        broken) { // a timer that throws is a failure of the host: recorded, and the token is free for
-            // the next cut
+        } catch (RuntimeException broken) {
+            // a timer that throws is a failure of the host: recorded, and the token is free for the next cut
             lastError = broken;
             count(failures, C_FAILURES, 1);
         } finally {
@@ -1768,20 +1758,21 @@ public final class TieredIndex implements VecIndex {
         try {
             while (!closed) {
                 if (inlineLimitPassed()) {
-                    cut = true; // run inline by a thread that waits with a deadline: the next write or the host's
-                    // timer takes it up
+                    cut = true; // run inline by a thread that waits with a deadline: the next write or the host's timer takes it up
                     break;
                 }
                 boolean did;
                 Long until = INLINE_UNTIL.get();
                 if (until == null) {
                     work.lock();
-                } else if (!lockUntil(until)) { // another thread holds work past the deadline of this waiter
+                } else if (!lockUntil(until)) {
+                    // another thread holds work past the deadline of this waiter
                     cut = true;
                     break;
                 }
                 try {
-                    if (until != null && inlineLimitPassed()) { // the lock came after the deadline: no step starts
+                    if (until != null && inlineLimitPassed()) {
+                        // the lock came after the deadline: no step starts
                         cut = true;
                         break;
                     }
@@ -1800,12 +1791,11 @@ public final class TieredIndex implements VecIndex {
             queued.compareAndSet(claim, 0L);
         }
         if (closed || !due()) return;
-        if (!cut) submit(); // what became due after the last look, while the task still held its place
+        if (!cut) submit();
+        // what became due after the last look, while the task still held its place
         else armCutTimer();
-        // A task that a waiting thread cut at its deadline gives the work (also a request that a write coalesced while
-        // the task held its
-        // place) to the host's timer, which runs it on its own thread. A host without a timer returns false: the next
-        // write or maintain() takes it up.
+        // A task that a waiting thread cut at its deadline gives the work (also a request that a write coalesced while the task held its
+        // place) to the host's timer, which runs it on its own thread. A host without a timer returns false: the next write or maintain() takes it up.
     }
 
     /** under the work lock: one background seal, change of layout, or merge, when one is due and not waiting for a retry; true when it ran */
@@ -1823,9 +1813,8 @@ public final class TieredIndex implements VecIndex {
                 }
             }
         }
-        if (relayoutReady()
-                && relayoutNext()
-                        != null) { // before a merge: a tier that turns compact frees the memory that a merge needs
+        if (relayoutReady() && relayoutNext() != null) {
+            // before a merge: a tier that turns compact frees the memory that a merge needs
             boolean ran = false;
             try {
                 boolean did = relayout();
@@ -1865,9 +1854,7 @@ public final class TieredIndex implements VecIndex {
         long wait = Math.min(MAX_BACKOFF, Math.max(FIRST_BACKOFF, backoff[k] * 2));
         backoff[k] = wait;
         retryAt.set(k, System.nanoTime() + wait);
-        env.schedule(
-                new MaintainTask(this),
-                wait); // a host without a timer returns false: the next write or maintain() tries again
+        env.schedule(new MaintainTask(this), wait); // a host without a timer returns false: the next write or maintain() tries again
     }
 
     /** the permit for a build of {@code rows} rows, or null when the host refused it, and then a background build waits before its next try */
@@ -1913,8 +1900,7 @@ public final class TieredIndex implements VecIndex {
     private long permitBytes(long rows, Layout how) {
         if (!how.mapped() || rows <= 0) return estimate(rows, how);
         long part = Math.min(rows, segmentRowCap(how, 0L));
-        return estimate(part, how)
-                + (rows - part) * how.rowBytes(dim, cfg.graph().M());
+        return estimate(part, how) + (rows - part) * how.rowBytes(dim, cfg.graph().M());
     }
 
     /** the estimate of a rebuild: {@link #estimatedBuildBytes} plus the vectors that {@code rebuildFrom} reads and holds, 4 * dim bytes per row */
@@ -1931,8 +1917,7 @@ public final class TieredIndex implements VecIndex {
 
     /** the budget of the host, or what the maximum heap of the JVM leaves beside {@code others} bytes of other tiers, the smaller */
     private static long roomBeside(HostEnv env, long others) {
-        return Math.min(
-                env.memoryBudgetBytes(), Math.max(0L, Runtime.getRuntime().maxMemory() - others));
+        return Math.min(env.memoryBudgetBytes(), Math.max(0L, Runtime.getRuntime().maxMemory() - others));
     }
 
     private boolean automatic() {
@@ -1955,10 +1940,9 @@ public final class TieredIndex implements VecIndex {
      * searches and its page cache (issue #321: 7,414,023 rows at 1,536 dimensions fill 97 per cent of 48 GiB in fp32 and held 47.7 GB against 21.5)
      */
     static boolean wantsCompact(Config cfg, int dim, long rows, long room, boolean compactNow) {
-        int part =
-                cfg.maxSegmentRows() == 0 ? LEAST_AUTOMATIC_ROWS : Math.min(cfg.maxSegmentRows(), LEAST_AUTOMATIC_ROWS);
+        int part = cfg.maxSegmentRows() == 0 ? LEAST_AUTOMATIC_ROWS : Math.min(cfg.maxSegmentRows(), LEAST_AUTOMATIC_ROWS);
         long half = room / 2;
-        return onHeap(cfg).tierBytes(rows, part, dim, cfg.graph().M()) > (compactNow ? half / 4 * 3 : half);
+        return onHeap(cfg).tierBytes(rows, part, dim, cfg.graph().M()) > (compactNow ? (half / 4) * 3 : half);
     }
 
     private static long rowsOf(View v) {
@@ -2027,8 +2011,7 @@ public final class TieredIndex implements VecIndex {
                 try {
                     View v = view;
                     Segment[] ns = v.segs.clone();
-                    int at = Arrays.asList(ns)
-                            .indexOf(s); // the work lock is held, so no seal, merge, or rebuild has taken it away
+                    int at = Arrays.asList(ns).indexOf(s); // the work lock is held, so no seal, merge, or rebuild has taken it away
                     Segment moved = s.moved(next.g); // with the rows that were hidden up to now
                     moved.spill = next.spill;
                     moved.fileId = next.fileId;
@@ -2041,9 +2024,7 @@ public final class TieredIndex implements VecIndex {
             } finally {
                 if (!swapped && compact) discardFiles(List.of(next));
             }
-            if (compact)
-                retire(List.of(
-                        s)); // a file that no manifest named; a search that still reads the old segment reads the heap
+            if (compact) retire(List.of(s)); // a file that no manifest named; a search that still reads the old segment reads the heap
             relayoutBackoff = 0;
             relayoutAt = NOW;
             relayoutFailStreak = 0;
@@ -2075,18 +2056,21 @@ public final class TieredIndex implements VecIndex {
      */
     private long smallestBytes(long segmentRows, long tailRows, long part) {
         Layout small = spillDir != null ? Layout.COMPACT : onHeap();
-        return segmentRows * small.rowBytes(dim, cfg.graph().M())
-                + tailRows * tailRowBytes()
-                + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
+        return segmentRows * small.rowBytes(dim, cfg.graph().M()) + tailRows * tailRowBytes() + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
     }
 
     private BuildRefusedException tooSmall(String build, long needed, long room) {
-        return new BuildRefusedException("the memory budget is too small for " + build
-                + ": even in the smallest layout it needs about " + needed
-                + " bytes, and " + room
-                + " are available (the smaller of the host's budget and what the heap leaves after the other tiers)."
-                + " Raise the budget or the heap"
-                + (spillDir == null ? ", or checkpoint into a directory so that fp32 vectors can be mapped" : ""));
+        return new BuildRefusedException(
+            "the memory budget is too small for " +
+                build +
+                ": even in the smallest layout it needs about " +
+                needed +
+                " bytes, and " +
+                room +
+                " are available (the smaller of the host's budget and what the heap leaves after the other tiers)." +
+                " Raise the budget or the heap" +
+                (spillDir == null ? ", or checkpoint into a directory so that fp32 vectors can be mapped" : "")
+        );
     }
 
     /** the seal threshold in force: {@code tailLimit}, or less when the memory budget of the host is small (about an eighth of it for the tail) */
@@ -2100,8 +2084,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private int hardTail() {
-        return (int) Math.min(
-                Integer.MAX_VALUE / 2, (long) cfg.hardTailFactor() * Math.max(effectiveTailLimit(), cfg.smallLimit()));
+        return (int) Math.min(Integer.MAX_VALUE / 2, (long) cfg.hardTailFactor() * Math.max(effectiveTailLimit(), cfg.smallLimit()));
     }
 
     /** the most rows of a segment that a build which starts now may have, see "Segment size" in the description of the class */
@@ -2112,10 +2095,7 @@ public final class TieredIndex implements VecIndex {
     /** {@link #segmentRowCap()} for a build in a layout whose caller holds {@code besideBytes} that the tier does not count */
     private int segmentRowCap(Layout how, long besideBytes) {
         int set = cfg.maxSegmentRows();
-        if (set != 0)
-            return Math.min(
-                    set,
-                    GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0));
+        if (set != 0) return Math.min(set, GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0));
         return automaticRowCap(memoryRoom(), heldBytesForLimit() + besideBytes, how);
     }
 
@@ -2129,12 +2109,9 @@ public final class TieredIndex implements VecIndex {
     }
 
     private int automaticRowCap(long budgetBytes, long heldBytes, Layout how) {
-        long forBuild = Math.max(budgetBytes / 8, Math.max(0L, budgetBytes - heldBytes) / 7 * 4);
-        long rows = Math.max(0L, forBuild - how.buildBlockBytes(dim))
-                / how.buildBytesPerRow(dim, cfg.graph().M());
-        return (int) Math.min(
-                GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0),
-                Math.max(LEAST_AUTOMATIC_ROWS, rows));
+        long forBuild = Math.max(budgetBytes / 8, (Math.max(0L, budgetBytes - heldBytes) / 7) * 4);
+        long rows = Math.max(0L, forBuild - how.buildBlockBytes(dim)) / how.buildBytesPerRow(dim, cfg.graph().M());
+        return (int) Math.min(GraphIndex.maxSealedRows(dim, cfg.graph().M(), cfg.graph().outsideDraws() > 0), Math.max(LEAST_AUTOMATIC_ROWS, rows));
     }
 
     /** what the segments and the tail rows hold on the heap, by arithmetic and without a lock (a pick of a merge asks often) */
@@ -2160,6 +2137,7 @@ public final class TieredIndex implements VecIndex {
     public int segmentCount() {
         return view.segs.length;
     }
+
     /** vectors in the tails (active plus frozen): what a SEALED_ONLY search does not see */
     public int pendingTail() {
         View v = view;
@@ -2238,7 +2216,7 @@ public final class TieredIndex implements VecIndex {
             checkOpen();
             wakeUp = addLocked(view, id, copy);
             publish();
-            if (capture != null) capture.add(new Change(new long[] {id}, new float[][] {copy}, new long[0]));
+            if (capture != null) capture.add(new Change(new long[] { id }, new float[][] { copy }, new long[0]));
         } finally {
             mu.unlock();
         }
@@ -2299,7 +2277,7 @@ public final class TieredIndex implements VecIndex {
             checkOpen();
             was = deleteLocked(view, id);
             if (was) publish();
-            if (capture != null) capture.add(new Change(new long[0], new float[0][], new long[] {id}));
+            if (capture != null) capture.add(new Change(new long[0], new float[0][], new long[] { id }));
         } finally {
             mu.unlock();
         }
@@ -2357,8 +2335,7 @@ public final class TieredIndex implements VecIndex {
                     long[] addIds = new long[na];
                     for (int i = 0; i < na; i++) addIds[i] = batch.adds().get(i).id();
                     long[] delIds = new long[batch.deletes().size()];
-                    for (int i = 0; i < delIds.length; i++)
-                        delIds[i] = batch.deletes().get(i);
+                    for (int i = 0; i < delIds.length; i++) delIds[i] = batch.deletes().get(i);
                     capture.add(new Change(addIds, copies, delIds));
                 }
             } finally {
@@ -2383,9 +2360,7 @@ public final class TieredIndex implements VecIndex {
             if (closed || (!hosted && !worker.isAlive()) || deadlineNanos - System.nanoTime() <= 0L) return false;
             count(backpressure, C_BACKPRESSURE, 1);
             Long outer = INLINE_UNTIL.get();
-            INLINE_UNTIL.set(
-                    deadlineNanos); // a host may run the seal on this thread, and then nobody else makes the room: no
-            // step starts after the deadline
+            INLINE_UNTIL.set(deadlineNanos); // a host may run the seal on this thread, and then nobody else makes the room: no step starts after the deadline
             try {
                 afterWrite(true);
             } finally {
@@ -2463,14 +2438,7 @@ public final class TieredIndex implements VecIndex {
         return searchImpl(q, k, allow, Freshness.FRESH, ef, ef, context).hits();
     }
 
-    private SearchResult searchImpl(
-            float[] q,
-            int k,
-            LongPredicate allow,
-            Freshness freshness,
-            int efSearch,
-            int efCompact,
-            SearchContext context) {
+    private SearchResult searchImpl(float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, int efCompact, SearchContext context) {
         checkOpen();
         if (q.length != dim) throw new IllegalArgumentException("dim " + q.length + " != " + dim);
         if (k <= 0) return new SearchResult(NONE, true, 0, 0);
@@ -2480,30 +2448,19 @@ public final class TieredIndex implements VecIndex {
         try {
             return searchView(vw, q, k, allow, freshness, efSearch, efCompact, poll);
         } catch (SearchCancelledException stopped) {
-            // a context that throws an exception of its own gets it back unchanged: only the one of the poll can carry
-            // hits
-            if (poll != null && stopped == poll.thrown && context.partialWanted())
-                stopped.keep(mergeTopK(poll.lists, poll.done, k));
+            // a context that throws an exception of its own gets it back unchanged: only the one of the poll can carry hits
+            if (poll != null && stopped == poll.thrown && context.partialWanted()) stopped.keep(mergeTopK(poll.lists, poll.done, k));
             throw stopped;
         }
     }
 
-    private SearchResult searchView(
-            View vw,
-            float[] q,
-            int k,
-            LongPredicate allow,
-            Freshness freshness,
-            int efSearch,
-            int efCompact,
-            Poll poll) {
+    private SearchResult searchView(View vw, float[] q, int k, LongPredicate allow, Freshness freshness, int efSearch, int efCompact, Poll poll) {
         Segment[] segs = vw.segs;
         Hit[][] lists = new Hit[2 + segs.length][];
         int li = 0;
         int tailScanned = 0;
-        if (poll
-                != null) { // what a stop leaves behind for a partial result: a list is counted only when its source was
-            // read to the end
+        if (poll != null) {
+            // what a stop leaves behind for a partial result: a list is counted only when its source was read to the end
             poll.lists = lists;
             poll.done = 0;
         }
@@ -2527,59 +2484,46 @@ public final class TieredIndex implements VecIndex {
         int searched = 0;
         double scanBelow = filterScanBelow;
         int ef = Math.max(k, efSearch);
-        int efC = Math.max(
-                k,
-                efCompact); // the beam of a segment that walks on codes, and the fp32 rows that the tier rescores for
-        // them
+        int efC = Math.max(k, efCompact); // the beam of a segment that walks on codes, and the fp32 rows that the tier rescores for them
         boolean small = FilterPlan.smallByHint(allow, ef);
-        long sizeSum =
-                0; // splitBeam only: rows of the segments that will be searched; 0 (the default) keeps the full beam ef
-        // in every segment
+        long sizeSum = 0; // splitBeam only: rows of the segments that will be searched; 0 (the default) keeps the full beam ef in every segment
         if (cfg.splitBeam() && segs.length > 1) {
             for (Segment t : segs) if (t.n > 0 && !t.goneAt(vw.at)) sizeSum += t.n;
         }
-        // issue #326: the segments that walk on SQ8 codes hand over their candidates by code distance, and the tier
-        // rescores the best ef of all of
-        // them in fp32, once, instead of every segment rescoring its own ef. A list slot is kept for such a segment so
-        // that the order of the lists
+        // issue #326: the segments that walk on SQ8 codes hand over their candidates by code distance, and the tier rescores the best ef of all of
+        // them in fp32, once, instead of every segment rescoring its own ef. A list slot is kept for such a segment so that the order of the lists
         // (newest first) does not change.
         SealedGraph.Found[] pending = null;
         int[] pendingSlot = null;
-        int np = 0, reads = 0;
+        int np = 0,
+            reads = 0;
         boolean codesScanned = false;
-        // issue #321, option A: a hosted tier without a context runs the exact scans that the plans of its segments
-        // chose together, as tasks of the
-        // host's executor, and the calling thread takes scans too. The walks and the plans stay on the calling thread,
-        // in the order below, and every
-        // scan fills the list slot (and the place among the candidates to rescore) that the same scan would have filled
-        // on the calling thread, so the
-        // answer is the one of a search that scans the segments one after the other. A context makes the search
-        // sequential: its poll is one thread's.
+        // issue #321, option A: a hosted tier without a context runs the exact scans that the plans of its segments chose together, as tasks of the
+        // host's executor, and the calling thread takes scans too. The walks and the plans stay on the calling thread, in the order below, and every
+        // scan fills the list slot (and the place among the candidates to rescore) that the same scan would have filled on the calling thread, so the
+        // answer is the one of a search that scans the segments one after the other. A context makes the search sequential: its poll is one thread's.
         final boolean later = hosted && poll == null && segs.length > 1;
         ScanJob[] jobs = null;
         int nj = 0;
-        for (int i = segs.length - 1; i >= 0; i--) { // newest segment first
+        for (int i = segs.length - 1; i >= 0; i--) {
+            // newest segment first
             Segment s = segs[i];
             if (s.n == 0 || s.goneAt(vw.at)) continue;
             IntPredicate rows = s.rowsAt(vw.at);
-            int efS = sizeSum > 0
-                    ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum))
-                    : ef; // ceil(ef * rows(s) / sizeSum), at least k
+            int efS = sizeSum > 0 ? Math.max(k, (int) ((ef * (long) s.n + sizeSum - 1) / sizeSum)) : ef; // ceil(ef * rows(s) / sizeSum), at least k
             if (poll != null) poll.now();
             if (SHARED_RESCORE && s.g.walksOnCodes()) {
-                // issue #321: a segment that walks on codes walks with the whole ef, whatever splitBeam says. The fp32
-                // rows read are the best ef of all the
-                // segments (above), whatever the beams are, so a split beam saves only code distances, and costs
-                // recall: at 1,536 dimensions and 1,000,000
+                // issue #321: a segment that walks on codes walks with the whole ef, whatever splitBeam says. The fp32 rows read are the best ef of all the
+                // segments (above), whatever the beams are, so a split beam saves only code distances, and costs recall: at 1,536 dimensions and 1,000,000
                 // rows in 6 segments, ef 20 in each segment gave recall 0.92 where ef 100 in each gives 0.98 or more
                 SealedGraph.Found f = small
-                        ? (later ? SealedGraph.Found.pending(s.g) : s.g.scanFound(q, k, allow, rows, poll))
-                        : later
-                                ? s.g.searchFoundLater(q, k, allow, rows, efC, scanBelow, true)
-                                : s.g.searchFound(q, k, allow, rows, efC, scanBelow, poll);
-                if (!(small && f.scanPending))
-                    reads += (int) s.g.lastFp32Rows(); // a scan that is still to run counts its own rows; a walk before
-                // it counts here
+                    ? later
+                        ? SealedGraph.Found.pending(s.g)
+                        : s.g.scanFound(q, k, allow, rows, poll)
+                    : later
+                      ? s.g.searchFoundLater(q, k, allow, rows, efC, scanBelow, true)
+                      : s.g.searchFound(q, k, allow, rows, efC, scanBelow, poll);
+                if (!(small && f.scanPending)) reads += (int) s.g.lastFp32Rows(); // a scan that is still to run counts its own rows; a walk before it counts here
                 codesScanned |= small && SealedGraph.SCAN_ON_CODES;
                 if (f.scanPending) {
                     if (jobs == null) jobs = new ScanJob[segs.length];
@@ -2603,9 +2547,7 @@ public final class TieredIndex implements VecIndex {
                     lists[li++] = NONE;
                 }
             } else if (later) {
-                SealedGraph.Found f = small
-                        ? SealedGraph.Found.pending(s.g)
-                        : s.g.searchFoundLater(q, k, allow, rows, efS, scanBelow, false);
+                SealedGraph.Found f = small ? SealedGraph.Found.pending(s.g) : s.g.searchFoundLater(q, k, allow, rows, efS, scanBelow, false);
                 if (!small) reads += (int) s.g.lastFp32Rows();
                 if (f.scanPending) {
                     if (jobs == null) jobs = new ScanJob[segs.length];
@@ -2615,8 +2557,7 @@ public final class TieredIndex implements VecIndex {
                     if (f.exact.length > 0) lists[li++] = f.exact;
                 }
             } else {
-                Hit[] h =
-                        small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
+                Hit[] h = small ? s.g.scan(q, k, allow, rows, poll) : s.g.search(q, k, allow, rows, efS, scanBelow, poll);
                 reads += (int) s.g.lastFp32Rows();
                 codesScanned |= small && SealedGraph.SCAN_ON_CODES && s.g.walksOnCodes() && h.length > 0;
                 if (h.length > 0) lists[li++] = h;
@@ -2631,21 +2572,18 @@ public final class TieredIndex implements VecIndex {
                 ScanJob job = jobs[j];
                 reads += (int) job.fp32;
                 if (job.shared) {
-                    if (job.result.exact
-                            != null) { // the scan answered in fp32 (a graph without codes), so nothing is left to
-                        // rescore for it
+                    if (job.result.exact != null) {
+                        // the scan answered in fp32 (a graph without codes), so nothing is left to rescore for it
                         lists[job.slot] = job.result.exact.length > 0 ? job.result.exact : null;
                         pending[job.pend] = null;
                     } else pending[job.pend] = job.result;
                 } else {
-                    codesScanned |=
-                            small && SealedGraph.SCAN_ON_CODES && job.seg.g.walksOnCodes() && job.hits.length > 0;
+                    codesScanned |= small && SealedGraph.SCAN_ON_CODES && job.seg.g.walksOnCodes() && job.hits.length > 0;
                     lists[job.slot] = job.hits.length > 0 ? job.hits : null;
                 }
                 dropped |= lists[job.slot] == null;
             }
-            // the slots of scans that found nothing are taken out, and the candidates of the others stay in the order
-            // of the segments
+            // the slots of scans that found nothing are taken out, and the candidates of the others stay in the order of the segments
             if (dropped) {
                 int w = 0;
                 int[] moved = new int[li];
@@ -2676,7 +2614,7 @@ public final class TieredIndex implements VecIndex {
                 for (int x = 0; x < d.length; x++) {
                     int b = Float.floatToIntBits(d[x]);
                     b ^= (b >> 31) & 0x7fffffff; // an order of the bits that follows the order of the floats
-                    keys[c++] = ((long) b << 32) | ((long) j << 20 | x) & 0xffffffffL;
+                    keys[c++] = ((long) b << 32) | ((((long) j << 20) | x) & 0xffffffffL);
                 }
             }
             Arrays.sort(keys);
@@ -2685,7 +2623,8 @@ public final class TieredIndex implements VecIndex {
             for (int j = 0; j < np; j++) pick[j] = new int[pending[j].rows.length];
             for (int x = 0; x < keep; x++) {
                 int code = (int) keys[x];
-                int j = code >>> 20, at = code & 0xfffff;
+                int j = code >>> 20,
+                    at = code & 0xfffff;
                 pick[j][cnt[j]++] = pending[j].rows[at];
             }
             for (int j = 0; j < np; j++) {
@@ -2696,14 +2635,13 @@ public final class TieredIndex implements VecIndex {
             }
         }
         fp32Rows.add(reads);
-        boolean exact = (searched == 0 || small)
-                && !codesScanned
-                && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
+        boolean exact = (searched == 0 || small) && !codesScanned && (cfg.tailQuant() == Quant.NONE || (long) FLAT_RERANK * k >= tailScanned);
         return new SearchResult(mergeTopK(lists, li, k), exact, tailScanned, searched);
     }
 
     /** one exact scan of a segment that a search has left for {@link #runScans}; the result fields are written by the thread that runs it */
     private static final class ScanJob {
+
         final Segment seg;
         final IntPredicate rows;
         final boolean shared;
@@ -2882,17 +2820,15 @@ public final class TieredIndex implements VecIndex {
         long liveRows = 0;
         for (Segment s : segs) liveRows += s.n - s.dead;
         boolean fits = liveRows <= cap; // every segment together fits in one: the size limit changes no rule
-        // the size-ratio trigger; mergeTriggerRatio 0 (the default) skips this block, and cand below is segs itself, so
-        // the count rule sees every segment
+        // the size-ratio trigger; mergeTriggerRatio 0 (the default) skips this block, and cand below is segs itself, so the count rule sees every segment
         if (fits && cfg.mergeTriggerRatio() > 0.0 && ns >= 2) {
             int big = largestIndex(segs);
-            long bigLive = segs[big].n - segs[big].dead, smallLive = 0;
+            long bigLive = segs[big].n - segs[big].dead,
+                smallLive = 0;
             for (int i = 0; i < ns; i++) if (i != big) smallLive += segs[i].n - segs[i].dead;
-            if ((double) smallLive > cfg.mergeTriggerRatio() * (double) bigLive)
-                return new ArrayList<>(Arrays.asList(segs));
+            if ((double) smallLive > cfg.mergeTriggerRatio() * (double) bigLive) return new ArrayList<>(Arrays.asList(segs));
         }
-        // the count rule; when not everything fits in one segment, a segment that is more than half full neither counts
-        // nor is taken
+        // the count rule; when not everything fits in one segment, a segment that is more than half full neither counts nor is taken
         Segment[] cand = fits ? countCandidates(segs) : atMostHalfFull(segs, cap);
         int count = fits ? ns : cand.length;
         if (count > cfg.maxSegments()) {
@@ -2901,8 +2837,7 @@ public final class TieredIndex implements VecIndex {
             int k = Math.max(2, Math.max(count - cfg.maxSegments() + 1, Math.min(cfg.mergeFan(), cand.length)));
             k = Math.min(k, cand.length);
             List<Segment> smallest = Arrays.asList(byLive).subList(0, k);
-            return new ArrayList<>(
-                    smallest.subList(0, fitting(smallest, cap))); // two segments that are at most half full always fit
+            return new ArrayList<>(smallest.subList(0, fitting(smallest, cap))); // two segments that are at most half full always fit
         }
         Segment best = null;
         double bestFrac = 0;
@@ -2920,12 +2855,12 @@ public final class TieredIndex implements VecIndex {
             one.add(best);
             return one;
         }
-        // the fold: when no rule above picks anything, the segments that were sealed beside a merge (see SealBeside)
-        // are merged into one. A
+        // the fold: when no rule above picks anything, the segments that were sealed beside a merge (see SealBeside) are merged into one. A
         // merged segment carries no such mark, so the fold builds a row once more at most.
         List<Segment> fold = new ArrayList<>();
         for (Segment s : fits ? countCandidates(segs) : segs) if (s.sealedBeside) fold.add(s);
-        if (!fits) { // the smallest of them that fit in one segment
+        if (!fits) {
+            // the smallest of them that fit in one segment
             fold.sort((a, b) -> Integer.compare(a.n - a.dead, b.n - b.dead));
             fold = new ArrayList<>(fold.subList(0, fitting(fold, cap)));
         }
@@ -3008,9 +2943,7 @@ public final class TieredIndex implements VecIndex {
                     frozen = v.frozen;
                 }
                 n = frozen.size();
-                rows = frozen.flat.rows(); // the rows as they are now, read back from the slots; the vectors are copied
-                // one at a
-                // time by the build
+                rows = frozen.flat.rows(); // the rows as they are now, read back from the slots; the vectors are copied one at a time by the build
                 if (rows.size() != n) throw new IllegalStateException("frozen tail changed under the lock");
                 ids = rows.ids;
             } finally {
@@ -3029,19 +2962,19 @@ public final class TieredIndex implements VecIndex {
             final int[] ord = orderByVersion(rows.vers, n);
             final long[] vers = permute(rows.vers, ord);
             ids = permute(ids, ord);
-            // beside a merge the seal runs on the thread that the merge lends it, and takes no other. A tail that holds
-            // more rows than a
+            // beside a merge the seal runs on the thread that the merge lends it, and takes no other. A tail that holds more rows than a
             // segment may becomes several segments, which one swap publishes
             List<Segment> sealedSegs = buildSegments(
-                    ids,
-                    vers,
-                    n,
-                    segmentRowCap(how, 0L),
-                    how,
-                    j -> rows.vector(ord[j]),
-                    false,
-                    besideMerge ? 1 : cfg.buildThreads(),
-                    null);
+                ids,
+                vers,
+                n,
+                segmentRowCap(how, 0L),
+                how,
+                j -> rows.vector(ord[j]),
+                false,
+                besideMerge ? 1 : cfg.buildThreads(),
+                null
+            );
             boolean swapped = false;
             try {
                 for (Segment seg : sealedSegs) seg.sealedBeside = besideMerge;
@@ -3051,8 +2984,7 @@ public final class TieredIndex implements VecIndex {
                 try {
                     View v = view;
                     for (Segment seg : sealedSegs) {
-                        for (Mark m : frozen.late)
-                            seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran
+                        for (Mark m : frozen.late) seg.hideOlder(m.id(), m.ver()); // the rows that were hidden while the build ran
                     }
                     Segment[] ns = Arrays.copyOf(v.segs, v.segs.length + sealedSegs.size());
                     for (int i = 0; i < sealedSegs.size(); i++) ns[v.segs.length + i] = sealedSegs.get(i);
@@ -3093,7 +3025,8 @@ public final class TieredIndex implements VecIndex {
         if (automatic()) {
             View v = view;
             long tail = v.active.size() + (v.frozen == null ? 0 : v.frozen.size());
-            long needed = smallestBytes(rowsOf(v) - tail, tail, rows), room = memoryRoom();
+            long needed = smallestBytes(rowsOf(v) - tail, tail, rows),
+                room = memoryRoom();
             if (needed > room) {
                 BuildRefusedException refused = tooSmall("a merge of " + rows + " rows", needed, room);
                 if (force) throw refused;
@@ -3124,9 +3057,7 @@ public final class TieredIndex implements VecIndex {
     private boolean merge(boolean force, Layout how) {
         long t0 = System.nanoTime();
         View v0 = view;
-        final int cap = segmentRowCap(
-                how,
-                0L); // one limit for the pick and the build, so that what was picked to fit in one segment ends in one
+        final int cap = segmentRowCap(how, 0L); // one limit for the pick and the build, so that what was picked to fit in one segment ends in one
         List<Segment> picked = pickMerge(v0.segs, force, cap);
         if (picked == null || picked.isEmpty()) return false;
         final Segment largest = v0.segs[largestIndex(v0.segs)];
@@ -3135,15 +3066,13 @@ public final class TieredIndex implements VecIndex {
         try {
             int total = 0;
             for (Segment s : picked) total += s.g.n;
-            final SealBeside beside =
-                    force ? null : new SealBeside(total); // a call of mergeNow builds and does nothing else
+            final SealBeside beside = force ? null : new SealBeside(total); // a call of mergeNow builds and does nothing else
             long[] ids = new long[total];
             long[] vers = new long[total];
             Segment[] srcSeg = new Segment[total];
             int[] srcRow = new int[total];
             int m = 0;
-            // how many rows each input had hidden when the reading began: those are seen below, the later ones are
-            // carried over at the swap
+            // how many rows each input had hidden when the reading began: those are seen below, the later ones are carried over at the swap
             final int[] seenDead = new int[picked.size()];
             long liveRows = 0; // an upper bound of the rows that the reading below takes: a hidden row stays hidden
             mu.lock();
@@ -3155,17 +3084,16 @@ public final class TieredIndex implements VecIndex {
             } finally {
                 mu.unlock();
             }
-            // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless too much of it
-            // is hidden, or the
+            // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless too much of it is hidden, or the
             // result may not fit in one segment
-            final boolean insert = cfg.mergeMode() == MergeMode.INSERT
-                    && intoLargest
-                    && picked.size() > 1
-                    && largest.dead <= cfg.deadFraction() * largest.n
-                    && liveRows <= cap
-                    && sameGraph(largest.g.params, cfg.graph());
-            final boolean[] kept =
-                    insert ? new boolean[largest.g.n] : null; // the rows of the copied graph that stay in it
+            final boolean insert =
+                cfg.mergeMode() == MergeMode.INSERT &&
+                intoLargest &&
+                picked.size() > 1 &&
+                largest.dead <= cfg.deadFraction() * largest.n &&
+                liveRows <= cap &&
+                sameGraph(largest.g.params, cfg.graph());
+            final boolean[] kept = insert ? new boolean[largest.g.n] : null; // the rows of the copied graph that stay in it
             for (Segment s : picked) {
                 for (int r = 0; r < s.g.n; r++) {
                     if (s.isHidden(r)) continue; // hidden copy: dropped here
@@ -3179,8 +3107,7 @@ public final class TieredIndex implements VecIndex {
                     m++;
                 }
             }
-            List<Segment> merged =
-                    List.of(); // empty when no row is left; several when the rows do not fit in one segment
+            List<Segment> merged = List.of(); // empty when no row is left; several when the rows do not fit in one segment
             int built = m; // the rows that this merge put into a graph
             if (m > 0) {
                 int[] ord = orderByVersion(Arrays.copyOf(vers, m), m);
@@ -3196,16 +3123,11 @@ public final class TieredIndex implements VecIndex {
                 try {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(
-                                largest.g.as(largest.g.vectors, how.sq8()),
-                                largest.g
-                                        .params
-                                        .withOutsideDraws(cfg.graph().outsideDraws())
-                                        .withSq8(how.sq8()));
+                            largest.g.as(largest.g.vectors, how.sq8()),
+                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8())
+                        );
                         for (int r = 0; r < kept.length; r++) {
-                            if (!kept[r])
-                                gi.delete(largest.g
-                                        .ids[
-                                        r]); // before the inserts: another input may hold the newer vector of the id
+                            if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
                         }
                         final long[] others = new long[m];
                         final int[] at = new int[m];
@@ -3219,9 +3141,7 @@ public final class TieredIndex implements VecIndex {
                         insertAll(gi, others, no, j -> rows.vec(at[j]), true, cfg.buildThreads(), beside);
                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
                         built = no;
-                        SealedGraph sg = how.mapped()
-                                ? gi.sealView()
-                                : gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
+                        SealedGraph sg = how.mapped() ? gi.sealView() : gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
                         gi = null; // the builder is not held while the file is written
                         merged = List.of(finish(sg, mi, mv, how));
                     } else {
@@ -3297,8 +3217,8 @@ public final class TieredIndex implements VecIndex {
      * calls {@link #end}, which waits for one that runs and forbids new ones, before it leaves its build, however it leaves it.
      */
     private final class SealBeside {
-        private final ReentrantLock turn =
-                new ReentrantLock(); // one seal at a time, so there is at most one frozen tail
+
+        private final ReentrantLock turn = new ReentrantLock(); // one seal at a time, so there is at most one frozen tail
         private final long mergeRows; // new seals start only while the ones before have sealed fewer rows than this
         private long sealed; // rows sealed beside this merge; guarded by turn
         private boolean over; // the merge has left its build, or a seal beside it failed; guarded by turn
@@ -3318,17 +3238,13 @@ public final class TieredIndex implements VecIndex {
             if (!tailHalfFull() || !turn.tryLock()) return 0L;
             try {
                 // the tail is looked at again: another thread may have sealed it between the first look and the turn
-                if (over
-                        || closed
-                        || sealed >= mergeRows
-                        || !tailHalfFull()
-                        || !ready(HostEnv.BuildKind.SEAL)
-                        || !fitsBudget()) return 0L;
-                long t0 = System.nanoTime(), before = sealedVectors.get();
+                if (over || closed || sealed >= mergeRows || !tailHalfFull() || !ready(HostEnv.BuildKind.SEAL) || !fitsBudget()) return 0L;
+                long t0 = System.nanoTime(),
+                    before = sealedVectors.get();
                 try {
                     if (!doSeal(false, true)) return 0L; // refused: the permit has set the time of the next try
-                } catch (
-                        Throwable e) { // the merge goes on; the frozen tail stays searchable, and a later seal takes it
+                } catch (Throwable e) {
+                    // the merge goes on; the frozen tail stays searchable, and a later seal takes it
                     over = true;
                     if (!closed) {
                         lastError = e;
@@ -3374,29 +3290,18 @@ public final class TieredIndex implements VecIndex {
      * last one with what is left; a build that writes segment files writes and maps each one before it builds the next, and leaves no file
      * behind when it throws; throttle and beside: see {@link #insertAll}
      */
-    private List<Segment> buildSegments(
-            long[] ids,
-            long[] vers,
-            int n,
-            int cap,
-            Layout how,
-            VecSource src,
-            boolean throttle,
-            int threads,
-            SealBeside beside) {
+    private List<Segment> buildSegments(long[] ids, long[] vers, int n, int cap, Layout how, VecSource src, boolean throttle, int threads, SealBeside beside) {
         List<Segment> segs = new ArrayList<>(1);
         boolean done = false;
         try {
             for (int lo = 0; lo < n; ) {
-                final int from = lo, len = Math.min(cap, n - lo);
+                final int from = lo,
+                    len = Math.min(cap, n - lo);
                 long[] part = len == n ? ids : Arrays.copyOfRange(ids, from, from + len);
-                // no local holds the graph: an interpreted frame would keep the builder's vectors of this part while
-                // the next one is built
-                segs.add(finish(
-                        build(part, len, how, j -> src.vec(from + j), throttle, threads, beside),
-                        part,
-                        Arrays.copyOfRange(vers, from, from + len),
-                        how));
+                // no local holds the graph: an interpreted frame would keep the builder's vectors of this part while the next one is built
+                segs.add(
+                    finish(build(part, len, how, j -> src.vec(from + j), throttle, threads, beside), part, Arrays.copyOfRange(vers, from, from + len), how)
+                );
                 lo += len;
             }
             done = true;
@@ -3420,13 +3325,8 @@ public final class TieredIndex implements VecIndex {
         try {
             return writeAndMap(dir, s, g);
         } catch (IOException e) {
-            UncheckedIOException failed =
-                    new UncheckedIOException("the segment file of a build could not be written to " + dir, e);
-            if (!automatic()
-                    || closed
-                    || heldBytesForLimit()
-                                    + g.n * onHeap().rowBytes(dim, cfg.graph().M())
-                            > memoryRoom()) throw failed;
+            UncheckedIOException failed = new UncheckedIOException("the segment file of a build could not be written to " + dir, e);
+            if (!automatic() || closed || heldBytesForLimit() + g.n * onHeap().rowBytes(dim, cfg.graph().M()) > memoryRoom()) throw failed;
             Segment kept = new Segment(g.as(g.heapCopy(), cfg.graph().sq8()), ids, vers);
             lastError = failed;
             count(failures, C_FAILURES, 1);
@@ -3440,8 +3340,7 @@ public final class TieredIndex implements VecIndex {
     private Segment writeAndMap(Path dir, Segment s, SealedGraph g) throws IOException {
         Spill sp = null;
         boolean done = false;
-        // a claim of its own: the process keeps the directory until the file is written, even if close stops waiting
-        // for this build
+        // a claim of its own: the process keeps the directory until the file is written, even if close stops waiting for this build
         try (DirectoryLock claim = DirectoryLock.acquire(dir)) {
             synchronized (spills) {
                 if (closed) throw new ClosedException("the index was closed during a build");
@@ -3478,8 +3377,7 @@ public final class TieredIndex implements VecIndex {
             try {
                 Files.deleteIfExists(sp.file);
             } catch (IOException e) {
-                // Windows can refuse to delete a mapped file: it stays, and the cleanup of a later checkpoint or open
-                // removes it
+                // Windows can refuse to delete a mapped file: it stays, and the cleanup of a later checkpoint or open removes it
             }
             PendingSegments.release(sp.key, sp.id);
         }
@@ -3509,8 +3407,7 @@ public final class TieredIndex implements VecIndex {
      * build and seal a graph over n rows (ids[i], src.vec(i)) with the codes of a layout, for a mapped one as a view over the builder's vectors
      * ({@link GraphIndex#sealView}); throttle and beside: see {@link #insertAll}
      */
-    private SealedGraph build(
-            long[] ids, int n, Layout how, VecSource src, boolean throttle, int threads, SealBeside beside) {
+    private SealedGraph build(long[] ids, int n, Layout how, VecSource src, boolean throttle, int threads, SealBeside beside) {
         GraphIndex gi = new GraphIndex(dim, metric, cfg.graph().withSq8(how.sq8()));
         insertAll(gi, ids, n, src, throttle, threads, beside);
         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
@@ -3521,18 +3418,14 @@ public final class TieredIndex implements VecIndex {
      * insert n rows (ids[i], src.vec(i)) into a graph with up to {@code threads} build threads; throttle: apply the merge rate cap; beside: the
      * seals that these threads run between their inserts, or null
      */
-    private void insertAll(
-            GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
+    private void insertAll(GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
         int th = Math.max(1, Math.min(threads, n / 256 + 1));
-        int rate =
-                throttle ? cfg.mergeRatePerSec() : sealRate; // sealRate is 0 (unthrottled) unless a benchmark sets it
+        int rate = throttle ? cfg.mergeRatePerSec() : sealRate; // sealRate is 0 (unthrottled) unless a benchmark sets it
         if (th == 1) {
             addRange(gi, ids, src, 0, n, rate, beside);
         } else if (hosted) {
-            // th ranges, claimed one by one by the calling thread and by helper tasks of the host's executor. The
-            // caller waits only for ranges
-            // that a helper has claimed, so a helper that never starts (an executor with one thread) cannot stop the
-            // build.
+            // th ranges, claimed one by one by the calling thread and by helper tasks of the host's executor. The caller waits only for ranges
+            // that a helper has claimed, so a helper that never starts (an executor with one thread) cannot stop the build.
             final int per = (n + th - 1) / th;
             final int perRate = rate > 0 ? Math.max(1, rate / th) : 0;
             final int ranges = th;
@@ -3542,8 +3435,7 @@ public final class TieredIndex implements VecIndex {
             Runnable claim = () -> {
                 for (int t = next.getAndIncrement(); t < ranges; t = next.getAndIncrement()) {
                     try {
-                        if (err.get() == null)
-                            addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate, beside);
+                        if (err.get() == null) addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate, beside);
                     } catch (Throwable e) {
                         err.compareAndSet(null, e);
                     } finally {
@@ -3574,15 +3466,13 @@ public final class TieredIndex implements VecIndex {
             for (int t = 0; t < th; t++) {
                 final int lo = Math.min(n, t * per);
                 final int hi = Math.min(n, lo + per);
-                ts[t] = new Thread(
-                        () -> {
-                            try {
-                                addRange(gi, ids, src, lo, hi, perRate, beside);
-                            } catch (Throwable e) {
-                                err[0] = e;
-                            }
-                        },
-                        "tiered-build-" + t);
+                ts[t] = new Thread(() -> {
+                    try {
+                        addRange(gi, ids, src, lo, hi, perRate, beside);
+                    } catch (Throwable e) {
+                        err[0] = e;
+                    }
+                }, "tiered-build-" + t);
                 ts[t].start();
             }
             for (Thread t : ts) {
@@ -3601,19 +3491,17 @@ public final class TieredIndex implements VecIndex {
         long t0 = System.nanoTime();
         for (int i = lo; i < hi; i++) {
             if (closed) throw new ClosedException("the index was closed during a build");
-            // the time of a seal beside the merge does not count toward the pace, so the merge does not hurry
-            // afterwards
+            // the time of a seal beside the merge does not count toward the pace, so the merge does not hurry afterwards
             if (beside != null && ((i - lo) & (LOOK_EVERY - 1)) == 0) t0 += beside.look();
             gi.add(ids[i], src.vec(i));
             if (rate > 0 && ((i - lo) & 127) == 127) {
-                long due = t0 + (long) (i - lo + 1) * 1_000_000_000L / rate;
+                long due = t0 + ((long) (i - lo + 1) * 1_000_000_000L) / rate;
                 for (long left = due - System.nanoTime(); left > 0; left = due - System.nanoTime()) {
                     if (beside == null) {
                         LockSupport.parkNanos(left);
                         break;
                     }
-                    LockSupport.parkNanos(
-                            Math.min(left, LOOK_PAUSE_NANOS)); // a slow merge rate does not keep the tail waiting
+                    LockSupport.parkNanos(Math.min(left, LOOK_PAUSE_NANOS)); // a slow merge rate does not keep the tail waiting
                     long took = beside.look();
                     t0 += took;
                     due += took;
@@ -3660,15 +3548,10 @@ public final class TieredIndex implements VecIndex {
     public boolean awaitIdle(long timeoutMs) {
         long end = System.nanoTime() + timeoutMs * 1_000_000L;
         while (System.nanoTime() < end) {
-            if (!hosted && !closed && !worker.isAlive())
-                return false; // the worker ended by itself: nothing will do the work that is due (health is FAILED)
-            if (!sealDue()
-                    && relayoutNext() == null
-                    && pickMerge(view.segs, false, segmentRowCap()) == null
-                    && work.tryLock()) {
+            if (!hosted && !closed && !worker.isAlive()) return false; // the worker ended by itself: nothing will do the work that is due (health is FAILED)
+            if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null && work.tryLock()) {
                 work.unlock();
-                if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null)
-                    return true;
+                if (!sealDue() && relayoutNext() == null && pickMerge(view.segs, false, segmentRowCap()) == null) return true;
             }
             if (closed || (!hosted && !worker.isAlive())) return false;
             Long outer = INLINE_UNTIL.get();
@@ -3758,11 +3641,7 @@ public final class TieredIndex implements VecIndex {
                         this.epoch = epoch;
                         for (Change c : capture) replay(next, c, snap.position());
                     } finally {
-                        publish(
-                                next.segs,
-                                null,
-                                next.active); // one write: a search sees the old state, or this one with every recorded
-                        // write
+                        publish(next.segs, null, next.active); // one write: a search sees the old state, or this one with every recorded write
                         swapped = true;
                     }
                 } finally {
@@ -3798,8 +3677,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private static void checkEpoch(long epoch) {
-        if (epoch == Manifest.NONE)
-            throw new IllegalArgumentException("epoch " + epoch + " is the value that stands for no epoch");
+        if (epoch == Manifest.NONE) throw new IllegalArgumentException("epoch " + epoch + " is the value that stands for no epoch");
     }
 
     /**
@@ -3832,24 +3710,17 @@ public final class TieredIndex implements VecIndex {
         List<Segment> segs = List.of();
         if (n >= cfg.smallLimit() && n > 0) {
             Layout how = layout(); // without a directory: on the heap
-            if (automatic()) { // the old state is held until the swap, beside the input and the new segments
-                long needed = bytesHeld() + 4L * dim * n + smallestBytes(n, 0, n), room = memoryRoom();
+            if (automatic()) {
+                // the old state is held until the swap, beside the input and the new segments
+                long needed = bytesHeld() + 4L * dim * n + smallestBytes(n, 0, n),
+                    room = memoryRoom();
                 if (needed > room) throw tooSmall("a rebuild of " + n + " rows", needed, room);
             }
             HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimate(n, how) + 4L * dim * n);
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
                 // the versions are 0 until prepare, which makes the segments that are published
-                segs = buildSegments(
-                        ids,
-                        new long[n],
-                        n,
-                        segmentRowCap(how, 4L * dim * n),
-                        how,
-                        j -> vecs[j].clone(),
-                        false,
-                        cfg.buildThreads(),
-                        null);
+                segs = buildSegments(ids, new long[n], n, segmentRowCap(how, 4L * dim * n), how, j -> vecs[j].clone(), false, cfg.buildThreads(), null);
             }
         }
         return new Built(ids, vecs, segs, false);
@@ -3864,9 +3735,7 @@ public final class TieredIndex implements VecIndex {
     /** the layout of a part of a rebuild after which {@code rows} rows are built: AUTO counts them beside the state that is held until the swap */
     private Layout rebuildLayout(long rows) {
         if (!automatic()) return layout();
-        return wantsCompact(cfg, dim, rows, Math.max(0L, memoryRoom() - bytesHeld()), false)
-                ? Layout.COMPACT
-                : onHeap();
+        return wantsCompact(cfg, dim, rows, Math.max(0L, memoryRoom() - bytesHeld()), false) ? Layout.COMPACT : onHeap();
     }
 
     /**
@@ -3884,8 +3753,7 @@ public final class TieredIndex implements VecIndex {
             Iterator<IdVector> it = src.iterator();
             LinkedHashMap<Long, float[]> m = new LinkedHashMap<>();
             int cap = rebuildRowCap(rebuildLayout(0), 0L);
-            // the first part decides between the exact tail and graphs, so it holds smallLimit rows at least, also when
-            // the limit is lower
+            // the first part decides between the exact tail and graphs, so it holds smallLimit rows at least, also when the limit is lower
             int want = Math.max(cap, Math.max(1, cfg.smallLimit()));
             long rows = 0;
             while (true) {
@@ -3904,8 +3772,7 @@ public final class TieredIndex implements VecIndex {
                     vecs[i++] = e.getValue();
                 }
                 m = new LinkedHashMap<>();
-                if (segs.isEmpty() && n < cfg.smallLimit())
-                    return new Built(ids, vecs, List.of(), false); // the source ended below it
+                if (segs.isEmpty() && n < cfg.smallLimit()) return new Built(ids, vecs, List.of(), false); // the source ended below it
                 rows += n;
                 Layout how = rebuildLayout(rows);
                 if (how.mapped()) {
@@ -3915,10 +3782,8 @@ public final class TieredIndex implements VecIndex {
                         Segment next;
                         try {
                             next = compacted(heap);
-                        } catch (
-                                UncheckedIOException
-                                        failed) { // the part stays on the heap; the maintenance changes it after the
-                            // swap
+                        } catch (UncheckedIOException failed) {
+                            // the part stays on the heap; the maintenance changes it after the swap
                             lastError = failed;
                             count(failures, C_FAILURES, 1);
                             break;
@@ -3936,7 +3801,8 @@ public final class TieredIndex implements VecIndex {
                 long held = 0;
                 for (Segment s : segs) held += s.bytes();
                 if (automatic()) {
-                    long needed = bytesHeld() + held + 4L * dim * n + smallestBytes(n, 0, n), room = memoryRoom();
+                    long needed = bytesHeld() + held + 4L * dim * n + smallestBytes(n, 0, n),
+                        room = memoryRoom();
                     if (needed > room) throw tooSmall("a rebuild that has read " + rows + " rows", needed, room);
                 }
                 // one segment under construction, the input that was read for it, and the segments finished before it
@@ -3944,21 +3810,16 @@ public final class TieredIndex implements VecIndex {
                     granted.close();
                     granted = null;
                 }
-                granted = env.acquireBuild(
-                        HostEnv.BuildKind.REBUILD, estimate(Math.min(n, cap), how) + 4L * dim * n + held);
-                if (granted == null)
-                    throw new BuildRefusedException(
-                            "the host refused a rebuild with parts of " + Math.min(n, cap) + " rows");
+                granted = env.acquireBuild(HostEnv.BuildKind.REBUILD, estimate(Math.min(n, cap), how) + 4L * dim * n + held);
+                if (granted == null) throw new BuildRefusedException("the host refused a rebuild with parts of " + Math.min(n, cap) + " rows");
                 long[] vers = new long[n];
                 mu.lock();
                 try {
-                    for (int j = 0; j < n; j++)
-                        vers[j] = ++counter; // below the versions that the replay of the writes made meanwhile takes
+                    for (int j = 0; j < n; j++) vers[j] = ++counter; // below the versions that the replay of the writes made meanwhile takes
                 } finally {
                     mu.unlock();
                 }
-                for (Segment part :
-                        buildSegments(ids, vers, n, cap, how, j -> vecs[j], false, cfg.buildThreads(), null)) {
+                for (Segment part : buildSegments(ids, vers, n, cap, how, j -> vecs[j], false, cfg.buildThreads(), null)) {
                     for (Segment earlier : segs) {
                         for (int r = 0; r < part.n; r++) earlier.hideOlder(part.ids[r], part.vers[r]);
                     }
@@ -3989,7 +3850,8 @@ public final class TieredIndex implements VecIndex {
             for (int j = 0; j < n; j++) nt.put(b.ids()[j], b.vecs()[j], ++counter);
         } else {
             for (int i = 0; i < segs.length; i++) {
-                if (!b.versioned()) { // the parts cover the rows in order; each row takes the next version
+                if (!b.versioned()) {
+                    // the parts cover the rows in order; each row takes the next version
                     long[] vers = new long[segs[i].n];
                     for (int j = 0; j < vers.length; j++) vers[j] = ++counter;
                     segs[i] = new Segment(segs[i].g, Arrays.copyOfRange(b.ids(), n, n + vers.length), vers);
@@ -4084,9 +3946,7 @@ public final class TieredIndex implements VecIndex {
                 boolean kept = false;
                 claim.enter();
                 try {
-                    Manifest.deleteAll(
-                            dir); // the files first: a stop after this leaves a cold directory, and not a manifest that
-                    // names empty state
+                    Manifest.deleteAll(dir); // the files first: a stop after this leaves a cold directory, and not a manifest that names empty state
                     persistedManifest = null;
                     persistedBytes = null;
                     persistedFlushed = false;
@@ -4096,9 +3956,7 @@ public final class TieredIndex implements VecIndex {
                     if (!kept) claim.close();
                 }
             }
-            rebuildFrom(
-                    List.<IdVector>of()); // the work lock is reentrant: empty tail, no segment, spill files of the old
-            // segments discarded
+            rebuildFrom(List.<IdVector>of()); // the work lock is reentrant: empty tail, no segment, spill files of the old segments discarded
         } finally {
             mu.unlock();
             work.unlock();
@@ -4206,8 +4064,7 @@ public final class TieredIndex implements VecIndex {
             View v = view;
             long[][] hidden = hiddenBitmaps(v.segs);
             TailFile.Rows tail = tailRows(v);
-            if (!Manifest.hasManifest(dir))
-                SegmentFormat.createDirectoriesDurably(dir); // a first generation is not lost with its directory
+            if (!Manifest.hasManifest(dir)) SegmentFormat.createDirectoriesDurably(dir); // a first generation is not lost with its directory
             publishGeneration(dir, v, hidden, tail, hook);
         } finally {
             mu.unlock();
@@ -4219,23 +4076,17 @@ public final class TieredIndex implements VecIndex {
      * under mu and the work lock: the part of a checkpoint that reads and writes an existing directory, under the lock of that directory, which
      * the tier keeps when the generation was published
      */
-    private void publishGeneration(Path dir, View v, long[][] hidden, TailFile.Rows tail, FaultHook hook)
-            throws IOException {
+    private void publishGeneration(Path dir, View v, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
         DirectoryLock claim = DirectoryLock.acquire(dir);
         boolean kept = false;
         claim.enter();
         try {
-            // the files of the last generation of this tier are its own only while no other tier of this process has
-            // published here since (#247)
-            Manifest cur =
-                    dir.equals(persistedDir) && Manifest.isNewest(dir, persistedBytes) ? persistedManifest : null;
+            // the files of the last generation of this tier are its own only while no other tier of this process has published here since (#247)
+            Manifest cur = dir.equals(persistedDir) && Manifest.isNewest(dir, persistedBytes) ? persistedManifest : null;
             if (cur != null && records(cur, v) && Manifest.holds(dir, cur, hidden, tail)) {
                 // nothing to record (#226): the live generation of the directory is the state of the tier
                 if (!persistedFlushed) {
-                    Manifest.flush(
-                            dir,
-                            cur); // an open read it: the process that wrote it may have been killed before its last
-                    // flush
+                    Manifest.flush(dir, cur); // an open read it: the process that wrote it may have been killed before its last flush
                     persistedFlushed = true;
                 }
                 Manifest.gc(dir, cur);
@@ -4245,9 +4096,7 @@ public final class TieredIndex implements VecIndex {
             }
             if (cur == null) {
                 try {
-                    Manifest.readLatest(
-                            dir); // throws when the directory holds a format this version does not understand: it is
-                    // not overwritten
+                    Manifest.readLatest(dir); // throws when the directory holds a format this version does not understand: it is not overwritten
                 } catch (SegmentFormat.CorruptException damaged) {
                     // damaged files are replaced by the new generation and deleted by the cleanup below
                 }
@@ -4259,9 +4108,9 @@ public final class TieredIndex implements VecIndex {
             List<Manifest.Entry> entries = new ArrayList<>();
             long[] fileIds = new long[v.segs.length];
             List<Long> written = new ArrayList<>(); // the ids that this call took for the files it wrote
-            List<Segment> offered =
-                    new ArrayList<>(); // the segments whose file, written by their build, this publish names
-            boolean publishing = false, published = false;
+            List<Segment> offered = new ArrayList<>(); // the segments whose file, written by their build, this publish names
+            boolean publishing = false,
+                published = false;
             Manifest done;
             try {
                 for (int i = 0; i < v.segs.length; i++) {
@@ -4280,8 +4129,7 @@ public final class TieredIndex implements VecIndex {
                         long id = PendingSegments.reserve(dir, nextSeg);
                         written.add(id);
                         SegmentInfo si = SegmentWriter.write(s.g, s.versByRow(), dir.resolve(Manifest.segName(id)));
-                        reuse = new Manifest.Entry(
-                                id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
+                        reuse = new Manifest.Entry(id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
                     }
                     entries.add(reuse);
                     fileIds[i] = reuse.segId();
@@ -4290,18 +4138,15 @@ public final class TieredIndex implements VecIndex {
                 GraphIndex.Params gp = cfg.graph();
                 Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8());
                 long hw = persistedHighWater(v);
-                Manifest m = new Manifest(
-                        gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
+                Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
                 publishing = true;
                 done = Manifest.publish(dir, m, hidden, tail, hook);
                 published = true;
             } finally {
                 for (long id : written) PendingSegments.release(key, id); // named now, or left for the next cleanup
                 if (publishing && !published) {
-                    // a cut publish may have left a manifest that names these files, and a failed flush may have lost
-                    // one: the tier neither
-                    // deletes them nor names them again, and the next checkpoint writes those segments from their
-                    // vectors
+                    // a cut publish may have left a manifest that names these files, and a failed flush may have lost one: the tier neither
+                    // deletes them nor names them again, and the next checkpoint writes those segments from their vectors
                     for (Segment s : offered) giveUp(s);
                 }
             }
@@ -4309,7 +4154,8 @@ public final class TieredIndex implements VecIndex {
                 Segment s = v.segs[i];
                 s.fileId = fileIds[i];
                 if (s.spill == null) continue;
-                if (s.spill.key.equals(key) && s.spill.id == fileIds[i]) giveUp(s); // named
+                if (s.spill.key.equals(key) && s.spill.id == fileIds[i]) giveUp(s);
+                // named
                 else discardFiles(List.of(s)); // written into a directory that the tier now leaves, or found missing
             }
             if (cfg.vectorStorage() != VectorStorage.HEAP) spillDir = writableOrNull(dir);
@@ -4347,13 +4193,8 @@ public final class TieredIndex implements VecIndex {
             return false;
         }
         Manifest.Entry e = sp.entry;
-        if (si.n() != e.n()
-                || si.fileLength() != e.fileLength()
-                || si.headerCrc() != e.headerCrc()
-                || si.verMin() != e.verMin()
-                || si.verMax() != e.verMax()) {
-            throw new SegmentFormat.CorruptException(
-                    "segment file " + sp.file.getFileName() + " changed after the tier wrote it", "MANIFEST");
+        if (si.n() != e.n() || si.fileLength() != e.fileLength() || si.headerCrc() != e.headerCrc() || si.verMin() != e.verMin() || si.verMax() != e.verMax()) {
+            throw new SegmentFormat.CorruptException("segment file " + sp.file.getFileName() + " changed after the tier wrote it", "MANIFEST");
         }
         return true;
     }
@@ -4387,8 +4228,7 @@ public final class TieredIndex implements VecIndex {
             if (v.segs[i].fileId != m.entries().get(i).segId()) return false; // -1 for a segment that has no file yet
         }
         GraphIndex.Params gp = cfg.graph();
-        return m.fingerprint().equals(new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8()))
-                && m.hwm() == persistedHighWater(v);
+        return m.fingerprint().equals(new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8())) && m.hwm() == persistedHighWater(v);
     }
 
     /** a tier takes the claim that an open made on its directory; when a checkpoint inside that open has given it one already, the spare is closed */
@@ -4432,8 +4272,7 @@ public final class TieredIndex implements VecIndex {
         try {
             Manifest m = Manifest.readLatest(dir);
             if (m == null) throw new NoSuchFileException(dir.toString(), null, "no manifest in the directory");
-            TieredIndex t =
-                    restore(dir, m, m.fingerprint().dim(), m.fingerprint().metric(), c, env);
+            TieredIndex t = restore(dir, m, m.fingerprint().dim(), m.fingerprint().metric(), c, env);
             t.hold(claim);
             kept = true;
             t.maintain();
@@ -4453,19 +4292,12 @@ public final class TieredIndex implements VecIndex {
      * {@link #checkpoint} replaces what is in it, except when the cause is a {@link SegmentFormat.UnsupportedException}: a checkpoint refuses
      * to overwrite files of a newer format. {@link #openFallbackCause()} tells which failure it was.
      */
-    public static TieredIndex open(
-            Path dir, int dim, Metric metric, Config cfg, Supplier<? extends Iterable<IdVector>> rebuildSource) {
+    public static TieredIndex open(Path dir, int dim, Metric metric, Config cfg, Supplier<? extends Iterable<IdVector>> rebuildSource) {
         return open(dir, dim, metric, cfg, rebuildSource, HostEnv.standalone());
     }
 
     /** {@link #open(Path, int, Metric, Config, Supplier)} for a tier that runs on a host environment */
-    public static TieredIndex open(
-            Path dir,
-            int dim,
-            Metric metric,
-            Config cfg,
-            Supplier<? extends Iterable<IdVector>> rebuildSource,
-            HostEnv env) {
+    public static TieredIndex open(Path dir, int dim, Metric metric, Config cfg, Supplier<? extends Iterable<IdVector>> rebuildSource, HostEnv env) {
         Config c = cfg != null ? cfg : Config.defaults();
         DirectoryLock claim = null;
         boolean kept = false;
@@ -4542,9 +4374,12 @@ public final class TieredIndex implements VecIndex {
                 if (m == null) {
                     cause = new NoSuchFileException(dir.toString(), null, "no manifest in the directory");
                 } else if (m.epoch() != hostEpoch) {
-                    cause = new SegmentFormat.MismatchException("the persisted state belongs to epoch "
-                            + (m.epoch() == Manifest.NONE ? "none" : Long.toString(m.epoch()))
-                            + ", the host is at epoch " + hostEpoch);
+                    cause = new SegmentFormat.MismatchException(
+                        "the persisted state belongs to epoch " +
+                            (m.epoch() == Manifest.NONE ? "none" : Long.toString(m.epoch())) +
+                            ", the host is at epoch " +
+                            hostEpoch
+                    );
                 } else {
                     TieredIndex t = restore(dir, m, dim, metric, c, env);
                     try {
@@ -4603,6 +4438,7 @@ public final class TieredIndex implements VecIndex {
      * when it is ready, so a search can never see a half built index.
      */
     public static final class Opening {
+
         private final FutureTask<TieredIndex> task;
         private volatile boolean cancelled;
 
@@ -4703,9 +4539,7 @@ public final class TieredIndex implements VecIndex {
      */
     private void writeInto(Path dir, DirectoryLock claim, Throwable cause) {
         homeDir = dir; // the tier is not shared yet
-        if (claim != null
-                && cfg.vectorStorage() != VectorStorage.HEAP
-                && !(cause instanceof SegmentFormat.UnsupportedException)) {
+        if (claim != null && cfg.vectorStorage() != VectorStorage.HEAP && !(cause instanceof SegmentFormat.UnsupportedException)) {
             spillDir = writableOrNull(dir);
         }
     }
@@ -4771,12 +4605,10 @@ public final class TieredIndex implements VecIndex {
     private void reconcile(Path dir, RecordSource host, long persistedHighWater) throws IOException {
         final long recovered = host.recoveredMax();
         boolean dropped = false;
-        long above = persistedHighWater; // the high-water id of the manifest, not of the rows in memory: the worker may
-        // already have compacted hidden rows away
+        long above = persistedHighWater; // the high-water id of the manifest, not of the rows in memory: the worker may already have compacted hidden rows away
         work.lock(); // the worker neither seals nor merges while the held ids are looked at and the drop is published
         try {
-            // the tail first: a row only ever moves from the tail into a segment, so a row that is not seen here is
-            // seen in the segments
+            // the tail first: a row only ever moves from the tail into a segment, so a row that is not seen here is seen in the segments
             for (long id : tailIds(view)) {
                 if (id > recovered) {
                     delete(id);
@@ -4788,8 +4620,8 @@ public final class TieredIndex implements VecIndex {
             for (Segment s : view.segs) {
                 for (int i = 0; i < s.n; i++) {
                     long id = s.ids[i];
-                    if (id > recovered) { // a hidden row counts too: it must not stay in a segment under an id that
-                        // the host may mint again
+                    if (id > recovered) {
+                        // a hidden row counts too: it must not stay in a segment under an id that the host may mint again
                         delete(id);
                         dropped = true;
                     } else if (!s.isHidden(s.g.sortedRows[i]) && !host.isLive(id)) {
@@ -4798,18 +4630,14 @@ public final class TieredIndex implements VecIndex {
                 }
             }
             if (dropped) {
-                // a segment that holds a dropped row is rebuilt: the row (and the rows the host deleted) is not copied
-                // into the new segment.
+                // a segment that holds a dropped row is rebuilt: the row (and the rows the host deleted) is not copied into the new segment.
                 // A drop from the tail alone builds nothing
                 try {
                     if (highWater(view.segs) > recovered) mergeNow();
                 } catch (UncheckedIOException e) {
-                    throw e.getCause(); // a mapped tier could not write the rebuilt segment: the open goes cold, as
-                    // for a failed checkpoint
+                    throw e.getCause(); // a mapped tier could not write the rebuilt segment: the open goes cold, as for a failed checkpoint
                 }
-                checkpoint(
-                        dir); // the drop is durable before the index is ready; the high-water id of the new generation
-                // is the largest id that is left
+                checkpoint(dir); // the drop is durable before the index is ready; the high-water id of the new generation is the largest id that is left
                 above = highWater(view);
             }
         } finally {
@@ -4826,30 +4654,36 @@ public final class TieredIndex implements VecIndex {
         if (!chunk.isEmpty()) apply(new Batch(chunk, List.of()));
     }
 
-    private static TieredIndex restore(Path dir, Manifest m, int dim, Metric metric, Config cfg, HostEnv env)
-            throws IOException {
+    private static TieredIndex restore(Path dir, Manifest m, int dim, Metric metric, Config cfg, HostEnv env) throws IOException {
         Manifest.Fingerprint fp = m.fingerprint();
         GraphIndex.Params gp = cfg.graph();
-        // each segment file records its own graph parameters and codes, so a directory opens whatever the codes are. M
-        // and efConstruction refuse it
-        // only when the configuration asks for a value of its own: a library whose default changed opens what an older
-        // default built (#325)
+        // each segment file records its own graph parameters and codes, so a directory opens whatever the codes are. M and efConstruction refuse it
+        // only when the configuration asks for a value of its own: a library whose default changed opens what an older default built (#325)
         GraphIndex.Params standard = GraphIndex.Params.defaults();
-        if (fp.dim() != dim
-                || fp.metric() != metric
-                || (fp.M() != gp.M() && gp.M() != standard.M())
-                || (fp.efConstruction() != gp.efConstruction() && gp.efConstruction() != standard.efConstruction())) {
-            throw new SegmentFormat.MismatchException("the persisted segments were built for " + fp + ", not for dim "
-                    + dim + " " + metric + " M " + gp.M() + " efConstruction " + gp.efConstruction());
+        if (
+            fp.dim() != dim ||
+            fp.metric() != metric ||
+            (fp.M() != gp.M() && gp.M() != standard.M()) ||
+            (fp.efConstruction() != gp.efConstruction() && gp.efConstruction() != standard.efConstruction())
+        ) {
+            throw new SegmentFormat.MismatchException(
+                "the persisted segments were built for " +
+                    fp +
+                    ", not for dim " +
+                    dim +
+                    " " +
+                    metric +
+                    " M " +
+                    gp.M() +
+                    " efConstruction " +
+                    gp.efConstruction()
+            );
         }
         List<Segment> segs = new ArrayList<>();
         long[][] hidden = Manifest.readTombstones(dir, m);
         // the rows of the tail, with their checksum compared before any of them is used
-        TailFile.Rows tail = m.tailRows() == 0
-                ? TailFile.Rows.NONE
-                : TailFile.read(dir.resolve(Manifest.tailName(m.generation())), m);
-        Map<Long, Long> hiddenBelow =
-                new HashMap<>(); // per id with a marked row: the smallest version above every marked copy
+        TailFile.Rows tail = m.tailRows() == 0 ? TailFile.Rows.NONE : TailFile.read(dir.resolve(Manifest.tailName(m.generation())), m);
+        Map<Long, Long> hiddenBelow = new HashMap<>(); // per id with a marked row: the smallest version above every marked copy
         long total = 0;
         long hiddenTotal = 0;
         long maxVer = 0;
@@ -4862,17 +4696,12 @@ public final class TieredIndex implements VecIndex {
         for (Manifest.Entry e : m.entries()) {
             SegmentReader.Loaded l = SegmentReader.readFull(dir.resolve(Manifest.segName(e.segId())), true, storage);
             SegmentInfo si = l.info();
-            if (l.vers() == null)
-                throw new SegmentFormat.CorruptException("segment " + e.segId() + " has no version section", "VERS");
+            if (l.vers() == null) throw new SegmentFormat.CorruptException("segment " + e.segId() + " has no version section", "VERS");
             if (si.n() != e.n() || si.fileLength() != e.fileLength() || si.headerCrc() != e.headerCrc()) {
-                throw new SegmentFormat.CorruptException(
-                        "segment " + e.segId() + " changed since the manifest was read", "MANIFEST");
+                throw new SegmentFormat.CorruptException("segment " + e.segId() + " changed since the manifest was read", "MANIFEST");
             }
             SealedGraph g = l.graph();
-            if (automatic)
-                g = g.as(
-                        g.vectors,
-                        compact || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
+            if (automatic) g = g.as(g.vectors, compact || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
             Segment s = new Segment(g, l.vers());
             s.fileId = e.segId();
             long[] bits = hidden[segs.size()];
@@ -4887,10 +4716,10 @@ public final class TieredIndex implements VecIndex {
             total += s.n;
             maxVer = Math.max(maxVer, si.verMax());
         }
-        if (maxVer > m.versionCounter())
-            throw new SegmentFormat.CorruptException(
-                    "a segment holds version " + maxVer + " above the manifest's counter " + m.versionCounter(),
-                    "MANIFEST");
+        if (maxVer > m.versionCounter()) throw new SegmentFormat.CorruptException(
+            "a segment holds version " + maxVer + " above the manifest's counter " + m.versionCounter(),
+            "MANIFEST"
+        );
         checkHidden(segs, hidden, hiddenBelow);
         checkTail(segs, hidden, tail, m);
         int live = Math.toIntExact(total - hiddenTotal + tail.size());
@@ -4938,8 +4767,7 @@ public final class TieredIndex implements VecIndex {
      * A tier hides only older copies of an id: a row that the tombstone file leaves visible is newer than every marked row of its id. A file
      * that says otherwise was not written by a tier and is refused.
      */
-    private static void checkHidden(List<Segment> segs, long[][] hidden, Map<Long, Long> hiddenBelow)
-            throws SegmentFormat.CorruptException {
+    private static void checkHidden(List<Segment> segs, long[][] hidden, Map<Long, Long> hiddenBelow) throws SegmentFormat.CorruptException {
         for (Map.Entry<Long, Long> e : hiddenBelow.entrySet()) {
             for (int i = 0; i < segs.size(); i++) {
                 Segment s = segs.get(i);
@@ -4948,9 +4776,9 @@ public final class TieredIndex implements VecIndex {
                 int row = s.g.sortedRows[ix];
                 if ((hidden[i][row >>> 6] & (1L << row)) == 0L) {
                     throw new SegmentFormat.CorruptException(
-                            "the tombstone file hides a newer copy of id " + e.getKey()
-                                    + " and leaves an older one visible",
-                            "TOMBSTONES");
+                        "the tombstone file hides a newer copy of id " + e.getKey() + " and leaves an older one visible",
+                        "TOMBSTONES"
+                    );
                 }
             }
         }
@@ -4961,15 +4789,13 @@ public final class TieredIndex implements VecIndex {
      * older and marked in the tombstone file, and inside an epoch no id is above the high-water id. A tail that says otherwise was not written
      * by a tier and is refused.
      */
-    private static void checkTail(List<Segment> segs, long[][] hidden, TailFile.Rows tail, Manifest m)
-            throws SegmentFormat.CorruptException {
+    private static void checkTail(List<Segment> segs, long[][] hidden, TailFile.Rows tail, Manifest m) throws SegmentFormat.CorruptException {
         Set<Long> seen = new HashSet<>();
         for (int r = 0; r < tail.size(); r++) {
             long id = tail.ids()[r];
             if (!seen.add(id)) throw new SegmentFormat.CorruptException("the tail holds id " + id + " twice", "TAIL");
             if (m.epoch() != Manifest.NONE && id > m.hwm()) {
-                throw new SegmentFormat.CorruptException(
-                        "the tail holds id " + id + " above the high-water id " + m.hwm(), "TAIL");
+                throw new SegmentFormat.CorruptException("the tail holds id " + id + " above the high-water id " + m.hwm(), "TAIL");
             }
             for (int i = 0; i < segs.size(); i++) {
                 Segment s = segs.get(i);
@@ -4977,8 +4803,7 @@ public final class TieredIndex implements VecIndex {
                 if (ix < 0) continue;
                 int row = s.g.sortedRows[ix];
                 if ((hidden[i][row >>> 6] & (1L << row)) == 0L || s.vers[ix] >= tail.vers()[r]) {
-                    throw new SegmentFormat.CorruptException(
-                            "a segment holds a visible or a newer copy of id " + id + ", which the tail holds", "TAIL");
+                    throw new SegmentFormat.CorruptException("a segment holds a visible or a newer copy of id " + id + ", which the tail holds", "TAIL");
                 }
             }
         }
@@ -5002,35 +4827,38 @@ public final class TieredIndex implements VecIndex {
 
     public Stats stats() {
         View v = view;
-        final long a = addsCount, sv = sealedVectors.get(), mv = mergedVectors.get();
+        final long a = addsCount,
+            sv = sealedVectors.get(),
+            mv = mergedVectors.get();
         final int tc = taskCount; // published task slots only
         return new Stats(
-                seals.get(),
-                merges.get(),
-                pendingTail(),
-                v.segs.length,
-                bytesHeld(),
-                sealNanos.get() / 1_000_000L,
-                mergeNanos.get() / 1_000_000L,
-                hiddenRows(v.segs),
-                failures.get(),
-                live.get(),
-                backpressure.get(),
-                sealedVectors.get(),
-                mergedVectors.get(),
-                sizesOf(v),
-                a,
-                a > 0 ? (double) mv / a : 0.0,
-                a > 0 ? (double) (sv + mv) / a : 0.0,
-                maxSealNanos.get() / 1_000_000L,
-                maxMergeNanos.get() / 1_000_000L,
-                Arrays.copyOf(taskKind, tc),
-                Arrays.copyOf(taskStart, tc),
-                Arrays.copyOf(taskEnd, tc),
-                Arrays.copyOf(taskRows, tc),
-                taskDropped.get(),
-                bigMerges.get(),
-                bigMergedVectors.get());
+            seals.get(),
+            merges.get(),
+            pendingTail(),
+            v.segs.length,
+            bytesHeld(),
+            sealNanos.get() / 1_000_000L,
+            mergeNanos.get() / 1_000_000L,
+            hiddenRows(v.segs),
+            failures.get(),
+            live.get(),
+            backpressure.get(),
+            sealedVectors.get(),
+            mergedVectors.get(),
+            sizesOf(v),
+            a,
+            a > 0 ? (double) mv / a : 0.0,
+            a > 0 ? (double) (sv + mv) / a : 0.0,
+            maxSealNanos.get() / 1_000_000L,
+            maxMergeNanos.get() / 1_000_000L,
+            Arrays.copyOf(taskKind, tc),
+            Arrays.copyOf(taskStart, tc),
+            Arrays.copyOf(taskEnd, tc),
+            Arrays.copyOf(taskRows, tc),
+            taskDropped.get(),
+            bigMerges.get(),
+            bigMergedVectors.get()
+        );
     }
 
     /** The layout of one segment: its rows, the rows hidden by deletes, whether its fp32 vectors are mapped from a file, and whether it has SQ8 codes. */

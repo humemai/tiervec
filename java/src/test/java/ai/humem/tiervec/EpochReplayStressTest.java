@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * The long variants are in EpochReplayLongTest.
  */
 class EpochReplayStressTest {
+
     static final int DIM = 16;
     static final Metric METRIC = Metric.L2;
 
@@ -30,13 +31,13 @@ class EpochReplayStressTest {
     Path dir;
 
     @ParameterizedTest
-    @ValueSource(longs = {1, 2, 3})
+    @ValueSource(longs = { 1, 2, 3 })
     void crashAndReopenLoop(long seed) throws Exception {
         crashLoop(seed, 20, dir);
     }
 
     @ParameterizedTest
-    @ValueSource(longs = {1, 2, 3})
+    @ValueSource(longs = { 1, 2, 3 })
     void aRebuildNeverLosesAWriteThatArrivesDuringIt(long seed) throws Exception {
         rebuildRace(seed, 5, 200_000L);
     }
@@ -71,16 +72,15 @@ class EpochReplayStressTest {
                 boolean crash = rnd.nextBoolean();
                 if (rnd.nextInt(10) < 7) {
                     h.flushDeletes();
-                    if (rnd.nextBoolean()) { // otherwise the writes since the last seal are checkpointed in the tail
+                    if (rnd.nextBoolean()) {
+                        // otherwise the writes since the last seal are checkpointed in the tail
                         t.sealNow();
-                        if (rnd.nextBoolean())
-                            t.mergeNow(); // otherwise the generation keeps its hidden rows as tombstones
+                        if (rnd.nextBoolean()) t.mergeNow(); // otherwise the generation keeps its hidden rows as tombstones
                     }
                     assertTrue(t.awaitIdle(60_000), "the tier did not settle");
                     FaultHook hook = FaultHook.NONE;
                     if (rnd.nextBoolean()) {
-                        final FaultHook.Step stop =
-                                FaultHook.Step.values()[rnd.nextInt(FaultHook.Step.values().length)];
+                        final FaultHook.Step stop = FaultHook.Step.values()[rnd.nextInt(FaultHook.Step.values().length)];
                         hook = step -> {
                             if (step == stop) throw new IOException("crash after " + step);
                         };
@@ -97,8 +97,7 @@ class EpochReplayStressTest {
                     t.close();
                     t = TieredIndex.open(dir, DIM, METRIC, FakeHost.cfg(), h);
                 }
-                FakeHost.assertMatches(
-                        t, h, METRIC, "seed " + seed + " iteration " + it + (crash ? " after a crash" : ""));
+                FakeHost.assertMatches(t, h, METRIC, "seed " + seed + " iteration " + it + (crash ? " after a crash" : ""));
                 assertEquals(epoch, t.epoch());
             }
         } finally {
@@ -129,22 +128,20 @@ class EpochReplayStressTest {
         final TieredIndex t = new TieredIndex(DIM, METRIC, FakeHost.cfg());
         final AtomicBoolean stop = new AtomicBoolean();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread writer = new Thread(
-                () -> {
-                    Random rnd = new Random(seed * 31 + 7);
-                    try {
-                        while (!stop.get()) {
-                            synchronized (h) {
-                                FakeHost.Txn x = h.commitRandom(rnd);
-                                t.apply(FakeHost.batch(x));
-                            }
-                            LockSupport.parkNanos(writerPauseNanos);
-                        }
-                    } catch (Throwable e) {
-                        failure.set(e);
+        Thread writer = new Thread(() -> {
+            Random rnd = new Random(seed * 31 + 7);
+            try {
+                while (!stop.get()) {
+                    synchronized (h) {
+                        FakeHost.Txn x = h.commitRandom(rnd);
+                        t.apply(FakeHost.batch(x));
                     }
-                },
-                "fake-host-writer");
+                    LockSupport.parkNanos(writerPauseNanos);
+                }
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        }, "fake-host-writer");
         try {
             t.rebuildFrom(() -> slowSnapshot(h, 0), epoch);
             writer.start();

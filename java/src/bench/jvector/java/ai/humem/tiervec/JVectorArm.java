@@ -56,8 +56,8 @@ import java.util.function.LongPredicate;
  * upper layers, and its SIMD provider is chosen by JVector (native code on Java 22 and later when the library is available, else the Vector API).
  */
 final class JVectorArm implements Bench.Arm {
-    private static final VectorTypeSupport VTS =
-            VectorizationProvider.getInstance().getVectorTypeSupport();
+
+    private static final VectorTypeSupport VTS = VectorizationProvider.getInstance().getVectorTypeSupport();
     private static final ByteVectorSimilarityFunction BYTE_DOT = ByteVectorSimilarityFunction.DOT_PRODUCT;
 
     private final int n;
@@ -71,15 +71,7 @@ final class JVectorArm implements Bench.Arm {
     private final ForkJoinPool pool; // null: JVector's own pools
     private final String description;
 
-    JVectorArm(
-            float[][] data,
-            int dim,
-            int m,
-            int efConstruction,
-            float alpha,
-            float overflow,
-            int buildThreads,
-            boolean int8) {
+    JVectorArm(float[][] data, int dim, int m, int efConstruction, float alpha, float overflow, int buildThreads, boolean int8) {
         this.n = data.length;
         this.dim = dim;
         long t0 = System.nanoTime();
@@ -101,8 +93,8 @@ final class JVectorArm implements Bench.Arm {
         double convertS = (System.nanoTime() - t0) / 1e9;
 
         GraphIndexBuilder.Builder b = int8
-                ? GraphIndexBuilder.builder(bytes, BYTE_DOT, m)
-                : GraphIndexBuilder.builder(ravv, VectorSimilarityFunction.DOT_PRODUCT, m);
+            ? GraphIndexBuilder.builder(bytes, BYTE_DOT, m)
+            : GraphIndexBuilder.builder(ravv, VectorSimilarityFunction.DOT_PRODUCT, m);
         b = b.withBeamWidth(efConstruction).withNeighborOverflow(overflow).withAlpha(alpha);
         if (buildThreads > 0) {
             pool = new ForkJoinPool(buildThreads);
@@ -118,33 +110,30 @@ final class JVectorArm implements Bench.Arm {
 
         GraphIndexBuilderConfig cfg = GraphIndexBuilderConfig.getInstance();
         description = String.format(
-                Locale.ROOT,
-                "jar=%s provider=%s similarity=DOT_PRODUCT M=%d efConstruction=%d neighborOverflow=%s alpha=%s hierarchy=%b refineFinalGraph=%b levels=%d buildThreads=%s"
-                        + " convertSeconds=%.1f graphBuildSeconds=%.1f graphRamBytesMB=%.1f quant=%s int8Scale=%s",
-                jarName(),
-                VectorizationProvider.getInstance().getClass().getSimpleName(),
-                m,
-                efConstruction,
-                overflow,
-                alpha,
-                cfg.isAddHierarchy(),
-                cfg.isRefineFinalGraph(),
-                graph.getMaxLevel() + 1,
-                buildThreads > 0 ? String.valueOf(buildThreads) : "jvector-default",
-                convertS,
-                buildS,
-                graph.ramBytesUsed() / 1e6,
-                int8 ? "int8" : "none",
-                int8 ? String.valueOf(scale) : "none");
+            Locale.ROOT,
+            "jar=%s provider=%s similarity=DOT_PRODUCT M=%d efConstruction=%d neighborOverflow=%s alpha=%s hierarchy=%b refineFinalGraph=%b levels=%d buildThreads=%s" +
+                " convertSeconds=%.1f graphBuildSeconds=%.1f graphRamBytesMB=%.1f quant=%s int8Scale=%s",
+            jarName(),
+            VectorizationProvider.getInstance().getClass().getSimpleName(),
+            m,
+            efConstruction,
+            overflow,
+            alpha,
+            cfg.isAddHierarchy(),
+            cfg.isRefineFinalGraph(),
+            graph.getMaxLevel() + 1,
+            buildThreads > 0 ? String.valueOf(buildThreads) : "jvector-default",
+            convertS,
+            buildS,
+            graph.ramBytesUsed() / 1e6,
+            int8 ? "int8" : "none",
+            int8 ? String.valueOf(scale) : "none"
+        );
     }
 
     private static String jarName() {
         try {
-            String p = GraphIndexBuilder.class
-                    .getProtectionDomain()
-                    .getCodeSource()
-                    .getLocation()
-                    .getPath();
+            String p = GraphIndexBuilder.class.getProtectionDomain().getCodeSource().getLocation().getPath();
             return p.substring(p.lastIndexOf('/') + 1);
         } catch (RuntimeException e) {
             return "unknown";
@@ -175,8 +164,7 @@ final class JVectorArm implements Bench.Arm {
         Bits bits = allow == null ? Bits.ALL : node -> allow.test(node);
         SearchScoreProvider ssp;
         if (bytes == null) {
-            ssp = DefaultSearchScoreProvider.exact(
-                    VTS.createFloatVector(q), VectorSimilarityFunction.DOT_PRODUCT, ravv);
+            ssp = DefaultSearchScoreProvider.exact(VTS.createFloatVector(q), VectorSimilarityFunction.DOT_PRODUCT, ravv);
         } else {
             ByteSequence<?> qb = toBytes(q);
             if (mode == 0) {
@@ -185,8 +173,7 @@ final class JVectorArm implements Bench.Arm {
             } else {
                 VectorFloat<?> qv = VTS.createFloatVector(q);
                 ScoreFunction.ApproximateScoreFunction walk = node -> BYTE_DOT.compare(qb, bytes.getVector(node));
-                ScoreFunction.ExactScoreFunction rerank =
-                        node -> VectorSimilarityFunction.DOT_PRODUCT.compare(qv, ravv.getVector(node));
+                ScoreFunction.ExactScoreFunction rerank = node -> VectorSimilarityFunction.DOT_PRODUCT.compare(qv, ravv.getVector(node));
                 ssp = new DefaultSearchScoreProvider(walk, rerank);
             }
         }
@@ -210,15 +197,17 @@ final class JVectorArm implements Bench.Arm {
     @Override
     public String memoryBytes() {
         long graphBytes = graph.ramBytesUsed();
-        long fp32 = (long) n * dim * 4, int8 = bytes == null ? 0 : (long) n * dim;
+        long fp32 = (long) n * dim * 4,
+            int8 = bytes == null ? 0 : (long) n * dim;
         return String.format(
-                Locale.ROOT,
-                "graphBytes=%d fp32VectorBytes=%d int8VectorBytes=%d searchBytes=%d searchWithRerankBytes=%d",
-                graphBytes,
-                fp32,
-                int8,
-                graphBytes + (bytes == null ? fp32 : int8),
-                graphBytes + fp32 + int8);
+            Locale.ROOT,
+            "graphBytes=%d fp32VectorBytes=%d int8VectorBytes=%d searchBytes=%d searchWithRerankBytes=%d",
+            graphBytes,
+            fp32,
+            int8,
+            graphBytes + (bytes == null ? fp32 : int8),
+            graphBytes + fp32 + int8
+        );
     }
 
     /** one graph file with the vectors of the arm inline: float32 values, or int8 values (the float32 values for a rerank are not in the int8 file) */
@@ -229,10 +218,11 @@ final class JVectorArm implements Bench.Arm {
             return;
         }
         IntFunction<Feature.State> state = node -> new InlineByteVectors.State(bytes.getVector(node));
-        try (GraphIndexWriter w = GraphIndexWriter.getBuilderFor(
-                        GraphIndexWriterTypes.RANDOM_ACCESS_PARALLEL, graph, dir.resolve("jvector-int8.graph"))
+        try (
+            GraphIndexWriter w = GraphIndexWriter.getBuilderFor(GraphIndexWriterTypes.RANDOM_ACCESS_PARALLEL, graph, dir.resolve("jvector-int8.graph"))
                 .with(new InlineByteVectors(dim))
-                .build()) {
+                .build()
+        ) {
             w.write(Map.of(FeatureId.INLINE_BYTE_VECTORS, state));
         }
     }

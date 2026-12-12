@@ -40,8 +40,10 @@ import java.util.stream.IntStream;
  * {@code --efs}, {@code --seed}, {@code --name} (the name of the data in the lines; empty: the directory and the dimension), {@code --out}.
  */
 public final class QuantRecall {
+
     private static final int K = 10;
-    private static final String RERANK = "1,5,10,50,100,500,1000", EFS = "20,50,100,200,400";
+    private static final String RERANK = "1,5,10,50,100,500,1000",
+        EFS = "20,50,100,200,400";
 
     private final List<String> lines = new ArrayList<>();
     private final List<String> table = new ArrayList<>();
@@ -82,9 +84,7 @@ public final class QuantRecall {
             }
             o.put(key, args[i + 1]);
         }
-        if (!List.of("binary", "sq8").contains(o.get("study"))
-                || o.get("data").isEmpty()
-                || !List.of("fp32", "sq8").contains(o.get("arm"))) {
+        if (!List.of("binary", "sq8").contains(o.get("study")) || o.get("data").isEmpty() || !List.of("fp32", "sq8").contains(o.get("arm"))) {
             System.err.println("--study is binary or sq8, --data is a directory, --arm is fp32 or sq8");
             System.exit(2);
         }
@@ -108,16 +108,28 @@ public final class QuantRecall {
         String study = o.get("study");
         int[] rows = ints(o.get("rows"));
         int most = Arrays.stream(rows).max().orElse(0);
-        int queries = Integer.parseInt(o.get("queries")), dim = Integer.parseInt(o.get("dim"));
+        int queries = Integer.parseInt(o.get("queries")),
+            dim = Integer.parseInt(o.get("dim"));
         if (most < 1000 || queries < 1) {
             System.err.println("--rows are at least 1000 and --queries at least 1");
             return 2;
         }
         line("QUANT-RECALL format=1 study=" + study);
         String commit = Bench.sh("git", "rev-parse", "HEAD");
-        line("RUN started=" + Instant.now() + " commit=" + (commit == null ? "unknown" : commit) + " jdk="
-                + System.getProperty("java.runtime.version") + " arch=" + System.getProperty("os.arch") + " kernels="
-                + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes());
+        line(
+            "RUN started=" +
+                Instant.now() +
+                " commit=" +
+                (commit == null ? "unknown" : commit) +
+                " jdk=" +
+                System.getProperty("java.runtime.version") +
+                " arch=" +
+                System.getProperty("os.arch") +
+                " kernels=" +
+                (Kernels.VECTOR ? "vector" : "scalar") +
+                " lanes=" +
+                Kern.lanes()
+        );
         line("OPTIONS " + o + " k=" + K);
         RealData set = RealData.open(Path.of(o.get("data")));
         line("DATASET " + set.describe());
@@ -126,8 +138,9 @@ public final class QuantRecall {
         float[][] data = set.readVectors(most);
         asked = set.readQueries(queries);
         if (dim != 0 && dim != set.dim) {
-            if (dim > set.dim || metric != Metric.COSINE)
-                throw new IllegalArgumentException("--dim cuts a cosine set only, to fewer dimensions than " + set.dim);
+            if (dim > set.dim || metric != Metric.COSINE) throw new IllegalArgumentException(
+                "--dim cuts a cosine set only, to fewer dimensions than " + set.dim
+            );
             cut(data, dim);
             cut(asked, dim);
         }
@@ -162,12 +175,14 @@ public final class QuantRecall {
     private Truth truth(float[][] data, int n) {
         int[][] top = new int[asked.length][];
         float[] kth = new float[asked.length];
-        IntStream.range(0, asked.length).parallel().forEach(i -> {
-            float[] s = new float[n];
-            for (int row = 0; row < n; row++) s[row] = sim(asked[i], data[row]);
-            top[i] = FilterScreen.top(s, null, K);
-            kth[i] = s[top[i][top[i].length - 1]];
-        });
+        IntStream.range(0, asked.length)
+            .parallel()
+            .forEach(i -> {
+                float[] s = new float[n];
+                for (int row = 0; row < n; row++) s[row] = sim(asked[i], data[row]);
+                top[i] = FilterScreen.top(s, null, K);
+                kth[i] = s[top[i][top[i].length - 1]];
+            });
         return new Truth(top, kth);
     }
 
@@ -193,24 +208,60 @@ public final class QuantRecall {
             Truth t = truth(data, n);
             // the exact index must equal the scan of this program, or the figures below say nothing
             double[] exact = flat(data, n, dim, Quant.NONE, 0, t);
-            line("BINARY-EXACT data=" + name + " rows=" + n + " recallMean=" + f(exact[0]) + " recallMin=" + f(exact[1])
-                    + " bytesHeld=" + (long) exact[2]);
-            if (exact[1] < 1.0)
-                fail("the exact flat index of " + n + " rows differs from the scan of the program (lowest recall "
-                        + f(exact[1]) + ")");
+            line("BINARY-EXACT data=" + name + " rows=" + n + " recallMean=" + f(exact[0]) + " recallMin=" + f(exact[1]) + " bytesHeld=" + (long) exact[2]);
+            if (exact[1] < 1.0) fail("the exact flat index of " + n + " rows differs from the scan of the program (lowest recall " + f(exact[1]) + ")");
             for (int factor : factors) {
                 double[] r = flat(data, n, dim, Quant.BINARY, factor, t);
                 boolean exactPath = (long) factor * K >= n;
-                line("BINARY data=" + name + " metric=" + metric + " dim=" + dim + " rows=" + n + " rerankFactor="
-                        + factor + " candidates=" + (long) factor * K + " queries=" + asked.length + " recallMean="
-                        + f(r[0]) + " recallMin=" + f(r[1]) + " bytesHeld=" + (long) r[2] + " exactPath=" + exactPath);
-                table.add(name + "\t" + dim + "\t" + n + "\t" + factor + "\t" + (long) factor * K + "\t" + asked.length
-                        + "\t" + f(r[0]) + "\t" + f(r[1]) + "\t" + (long) r[2] + "\t" + exactPath);
-                // the library says that a search that keeps as many candidates as there are rows scans fp32 and is
-                // exact
-                if (exactPath && r[1] < 1.0)
-                    fail("rerankFactor " + factor + " keeps " + (long) factor * K + " of " + n
-                            + " rows and is not exact (lowest recall " + f(r[1]) + ")");
+                line(
+                    "BINARY data=" +
+                        name +
+                        " metric=" +
+                        metric +
+                        " dim=" +
+                        dim +
+                        " rows=" +
+                        n +
+                        " rerankFactor=" +
+                        factor +
+                        " candidates=" +
+                        (long) factor * K +
+                        " queries=" +
+                        asked.length +
+                        " recallMean=" +
+                        f(r[0]) +
+                        " recallMin=" +
+                        f(r[1]) +
+                        " bytesHeld=" +
+                        (long) r[2] +
+                        " exactPath=" +
+                        exactPath
+                );
+                table.add(
+                    name +
+                        "\t" +
+                        dim +
+                        "\t" +
+                        n +
+                        "\t" +
+                        factor +
+                        "\t" +
+                        (long) factor * K +
+                        "\t" +
+                        asked.length +
+                        "\t" +
+                        f(r[0]) +
+                        "\t" +
+                        f(r[1]) +
+                        "\t" +
+                        (long) r[2] +
+                        "\t" +
+                        exactPath
+                );
+                // the library says that a search that keeps as many candidates as there are rows scans fp32 and is exact
+                if (exactPath && r[1] < 1.0) fail(
+                    "rerankFactor " + factor + " keeps " + (long) factor * K + " of " + n + " rows and is not exact (lowest recall " + f(r[1]) + ")"
+                );
             }
         }
     }
@@ -220,10 +271,10 @@ public final class QuantRecall {
         FlatIndex idx = new FlatIndex(dim, metric, quant, factor);
         for (int i = 0; i < n; i++) idx.add(i, data[i]);
         double[] rec = new double[asked.length];
-        IntStream.range(0, asked.length).parallel().forEach(q -> rec[q] = recall(idx.search(asked[q], K, null), t, q));
-        double[] out = {
-            Arrays.stream(rec).average().orElse(0), Arrays.stream(rec).min().orElse(0), idx.bytesHeld()
-        };
+        IntStream.range(0, asked.length)
+            .parallel()
+            .forEach(q -> rec[q] = recall(idx.search(asked[q], K, null), t, q));
+        double[] out = { Arrays.stream(rec).average().orElse(0), Arrays.stream(rec).min().orElse(0), idx.bytesHeld() };
         idx.close();
         return out;
     }
@@ -233,14 +284,7 @@ public final class QuantRecall {
     private void sq8(float[][] data, int n, String arm, int[] efs, long seed, int dim) {
         boolean sq8 = arm.equals("sq8");
         GraphIndex.Params params = GraphIndex.Params.defaults().withSq8(sq8);
-        params = new GraphIndex.Params(
-                params.M(),
-                params.efConstruction(),
-                params.efSearch(),
-                params.alpha(),
-                sq8,
-                seed,
-                params.outsideDraws());
+        params = new GraphIndex.Params(params.M(), params.efConstruction(), params.efSearch(), params.alpha(), sq8, seed, params.outsideDraws());
         // the classes are loaded before the first count, by a graph of 3 rows that is closed
         try (GraphIndex warm = new GraphIndex(dim, metric, params)) {
             for (int i = 0; i < 3; i++) warm.add(i, data[i]);
@@ -256,26 +300,86 @@ public final class QuantRecall {
         g = null;
         long sealedHeap = usedHeap() - before;
         Reference.reachabilityFence(data);
-        line("SQ8-BUILD data=" + name + " metric=" + metric + " dim=" + dim + " rows=" + n + " arm=" + arm + " seed="
-                + seed + " M=" + params.M() + " efConstruction="
-                + params.efConstruction() + " builderBytesHeld=" + builderHeld + " builderHeapBytes=" + builderHeap
-                + " sealedBytesHeld=" + sealed.bytesHeld()
-                + " sealedHeapBytes=" + sealedHeap);
-        table.add(
-                "data\tdim\trows\tarm\tseed\tef\tqueries\trecallMean\trecallMin\tbuilderBytesHeld\tbuilderHeapBytes\tsealedBytesHeld\tsealedHeapBytes");
+        line(
+            "SQ8-BUILD data=" +
+                name +
+                " metric=" +
+                metric +
+                " dim=" +
+                dim +
+                " rows=" +
+                n +
+                " arm=" +
+                arm +
+                " seed=" +
+                seed +
+                " M=" +
+                params.M() +
+                " efConstruction=" +
+                params.efConstruction() +
+                " builderBytesHeld=" +
+                builderHeld +
+                " builderHeapBytes=" +
+                builderHeap +
+                " sealedBytesHeld=" +
+                sealed.bytesHeld() +
+                " sealedHeapBytes=" +
+                sealedHeap
+        );
+        table.add("data\tdim\trows\tarm\tseed\tef\tqueries\trecallMean\trecallMin\tbuilderBytesHeld\tbuilderHeapBytes\tsealedBytesHeld\tsealedHeapBytes");
         Truth t = truth(data, n);
         for (int ef : efs) {
             double[] rec = new double[asked.length];
             IntStream.range(0, asked.length)
-                    .parallel()
-                    .forEach(q -> rec[q] = recall(sealed.search(asked[q], K, null, ef), t, q));
+                .parallel()
+                .forEach(q -> rec[q] = recall(sealed.search(asked[q], K, null, ef), t, q));
             double mean = Arrays.stream(rec).average().orElse(0),
-                    min = Arrays.stream(rec).min().orElse(0);
-            line("SQ8 data=" + name + " rows=" + n + " arm=" + arm + " seed=" + seed + " ef=" + ef + " queries="
-                    + asked.length + " recallMean=" + f(mean) + " recallMin=" + f(min));
-            table.add(name + "\t" + dim + "\t" + n + "\t" + arm + "\t" + seed + "\t" + ef + "\t" + asked.length + "\t"
-                    + f(mean) + "\t" + f(min) + "\t" + builderHeld + "\t" + builderHeap + "\t" + sealed.bytesHeld()
-                    + "\t" + sealedHeap);
+                min = Arrays.stream(rec).min().orElse(0);
+            line(
+                "SQ8 data=" +
+                    name +
+                    " rows=" +
+                    n +
+                    " arm=" +
+                    arm +
+                    " seed=" +
+                    seed +
+                    " ef=" +
+                    ef +
+                    " queries=" +
+                    asked.length +
+                    " recallMean=" +
+                    f(mean) +
+                    " recallMin=" +
+                    f(min)
+            );
+            table.add(
+                name +
+                    "\t" +
+                    dim +
+                    "\t" +
+                    n +
+                    "\t" +
+                    arm +
+                    "\t" +
+                    seed +
+                    "\t" +
+                    ef +
+                    "\t" +
+                    asked.length +
+                    "\t" +
+                    f(mean) +
+                    "\t" +
+                    f(min) +
+                    "\t" +
+                    builderHeld +
+                    "\t" +
+                    builderHeap +
+                    "\t" +
+                    sealed.bytesHeld() +
+                    "\t" +
+                    sealedHeap
+            );
         }
         Reference.reachabilityFence(sealed);
     }

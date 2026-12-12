@@ -26,13 +26,12 @@ import org.junit.jupiter.api.io.TempDir;
  * configuration) and the test that runs first has not warmed the kernels up, so its first calls run in the interpreter.
  */
 class VKernFixedOrderTest {
-    private static final int[] DIMS = {4, 5, 8, 9, 16, 17, 33, 100, 128, 770};
+
+    private static final int[] DIMS = { 4, 5, 8, 9, 16, 17, 33, 100, 128, 770 };
 
     @BeforeAll
     static void setUp() {
-        assertTrue(
-                Kernels.VECTOR,
-                "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
+        assertTrue(Kernels.VECTOR, "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
     }
 
     /** order 0: the lanes one after the other (the Java fallback of reduceLanes); order 1: that of {@link VKernels#hsum}, written as scalar code */
@@ -50,19 +49,23 @@ class VKernFixedOrderTest {
     /** VKern.dot (l2 false) or VKern.l2 (l2 true) as scalar code: two accumulators of L lanes with fma, one more single-vector loop, the lane sum, the scalar tail */
     static float model(float[] a, float[] b, int n, boolean l2, int order) {
         int lanes = VKern.L;
-        float[] s0 = new float[lanes], s1 = new float[lanes];
+        float[] s0 = new float[lanes],
+            s1 = new float[lanes];
         int i = 0;
         for (; i + 2 * lanes <= n; i += 2 * lanes) {
             for (int j = 0; j < lanes; j++) {
-                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j], x0 = l2 ? d0 : b[i + j];
-                float d1 = l2 ? a[i + lanes + j] - b[i + lanes + j] : a[i + lanes + j], x1 = l2 ? d1 : b[i + lanes + j];
+                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j],
+                    x0 = l2 ? d0 : b[i + j];
+                float d1 = l2 ? a[i + lanes + j] - b[i + lanes + j] : a[i + lanes + j],
+                    x1 = l2 ? d1 : b[i + lanes + j];
                 s0[j] = Math.fma(d0, x0, s0[j]);
                 s1[j] = Math.fma(d1, x1, s1[j]);
             }
         }
         for (; i + lanes <= n; i += lanes) {
             for (int j = 0; j < lanes; j++) {
-                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j], x0 = l2 ? d0 : b[i + j];
+                float d0 = l2 ? a[i + j] - b[i + j] : a[i + j],
+                    x0 = l2 ? d0 : b[i + j];
                 s0[j] = Math.fma(d0, x0, s0[j]);
             }
         }
@@ -70,7 +73,8 @@ class VKernFixedOrderTest {
         for (int j = 0; j < lanes; j++) sum[j] = s0[j] + s1[j];
         float s = laneSum(sum, order);
         for (; i < n; i++) {
-            float d = l2 ? a[i] - b[i] : a[i], x = l2 ? d : b[i];
+            float d = l2 ? a[i] - b[i] : a[i],
+                x = l2 ? d : b[i];
             s += d * x;
         }
         return s;
@@ -81,8 +85,7 @@ class VKernFixedOrderTest {
         int lanes = VKern.L;
         float[] s0 = new float[lanes];
         int i = 0;
-        for (; i + lanes <= n; i += lanes)
-            for (int j = 0; j < lanes; j++) s0[j] = Math.fma(q[i + j], (float) c[i + j], s0[j]);
+        for (; i + lanes <= n; i += lanes) for (int j = 0; j < lanes; j++) s0[j] = Math.fma(q[i + j], (float) c[i + j], s0[j]);
         float s = laneSum(s0, order);
         for (; i < n; i++) s += q[i] * c[i];
         return s;
@@ -93,6 +96,7 @@ class VKernFixedOrderTest {
     }
 
     private static final class Data {
+
         final float[] a, b, q;
         final byte[] c;
 
@@ -118,8 +122,7 @@ class VKernFixedOrderTest {
             int n = d.a.length;
             assertEquals(bits(model(d.a, d.b, n, false, 1)), bits(VKern.dot(d.a, 0, d.b, 0, n)), when + ": dot n=" + n);
             assertEquals(bits(model(d.a, d.b, n, true, 1)), bits(VKern.l2(d.a, 0, d.b, 0, n)), when + ": l2 n=" + n);
-            if (VKern.Q8_OK)
-                assertEquals(bits(modelQ8(d.q, d.c, n, 1)), bits(VKern.dotQ8(d.q, d.c, 0, n)), when + ": dotQ8 n=" + n);
+            if (VKern.Q8_OK) assertEquals(bits(modelQ8(d.q, d.c, n, 1)), bits(VKern.dotQ8(d.q, d.c, 0, n)), when + ": dotQ8 n=" + n);
             if (bits(model(d.a, d.b, n, false, 0)) != bits(model(d.a, d.b, n, false, 1))) distinguishes++;
             if (bits(model(d.a, d.b, n, true, 0)) != bits(model(d.a, d.b, n, true, 1))) distinguishes++;
         }
@@ -135,21 +138,23 @@ class VKernFixedOrderTest {
     @Test
     void theLaneSumHasTheSameOrderWith128BitVectors(@TempDir Path tmp) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String cp = NoIncubatorTest.locationOf(Kern.class)
-                + File.pathSeparator
-                + NoIncubatorTest.locationOf(VKernFixedOrderTest.class)
-                + File.pathSeparator
-                + System.getProperty("java.class.path");
+        String cp =
+            NoIncubatorTest.locationOf(Kern.class) +
+            File.pathSeparator +
+            NoIncubatorTest.locationOf(VKernFixedOrderTest.class) +
+            File.pathSeparator +
+            System.getProperty("java.class.path");
         Path log = tmp.resolve("narrow.log");
         ProcessBuilder pb = new ProcessBuilder(
-                java,
-                "-Xmx512m",
-                "-XX:MaxVectorSize=16",
-                "--add-modules",
-                "jdk.incubator.vector",
-                "-cp",
-                cp,
-                VKernFixedOrderTest.class.getName());
+            java,
+            "-Xmx512m",
+            "-XX:MaxVectorSize=16",
+            "--add-modules",
+            "jdk.incubator.vector",
+            "-cp",
+            cp,
+            VKernFixedOrderTest.class.getName()
+        );
         pb.redirectErrorStream(true);
         pb.redirectOutput(log.toFile());
         Process p = pb.start();
@@ -161,8 +166,7 @@ class VKernFixedOrderTest {
         String out = Files.readString(log);
         assertTrue(ended, "the child JVM did not end within 300 s:\n" + out);
         assertEquals(0, p.exitValue(), "the check failed with 128-bit vectors:\n" + out);
-        assertTrue(
-                out.contains("FIXED-ORDER OK lanes=4"), "the child JVM did not run the kernels with 4 lanes:\n" + out);
+        assertTrue(out.contains("FIXED-ORDER OK lanes=4"), "the child JVM did not run the kernels with 4 lanes:\n" + out);
     }
 
     /** the entry point of the child JVM */
@@ -186,11 +190,7 @@ class VKernFixedOrderTest {
         }
         assertTrue(Float.isFinite(sink), "the warm-up result is used");
         checkAll(data, "warm");
-        // a control for the model: the data must tell the fixed order from the other one, or the comparisons above
-        // would hold for any order
-        assertTrue(
-                cold > 10,
-                "the data separates the two orders in " + cold + " of " + 2 * data.length + " cases (lanes " + VKern.L
-                        + ")");
+        // a control for the model: the data must tell the fixed order from the other one, or the comparisons above would hold for any order
+        assertTrue(cold > 10, "the data separates the two orders in " + cold + " of " + 2 * data.length + " cases (lanes " + VKern.L + ")");
     }
 }

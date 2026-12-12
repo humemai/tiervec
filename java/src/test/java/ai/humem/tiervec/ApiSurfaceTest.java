@@ -22,10 +22,12 @@ import org.junit.jupiter.api.Test;
  * mutant tests do.
  */
 class ApiSurfaceTest {
+
     private static final Path SOURCES = Path.of("src/main/java/ai/humem/tiervec");
     private static final Path API = Path.of("..", "docs", "API.md");
     private static final Pattern PUBLIC_TOP = Pattern.compile(
-            "(?m)^public\\s+(?:final\\s+|abstract\\s+|sealed\\s+)*(?:class|interface|enum|record|@interface)\\s+(\\w+)");
+        "(?m)^public\\s+(?:final\\s+|abstract\\s+|sealed\\s+)*(?:class|interface|enum|record|@interface)\\s+(\\w+)"
+    );
     private static final Pattern FIRST_CELL = Pattern.compile("(?m)^\\|\\s*(`[^|]*`)\\s*\\|");
     private static final Pattern NAME = Pattern.compile("`([A-Za-z0-9_.]+)`");
 
@@ -71,9 +73,7 @@ class ApiSurfaceTest {
     @Test
     void everyPublicClassIsSupportedOrInternal() throws Exception {
         Set<String> publicClasses = publicTopLevel();
-        assertTrue(
-                publicClasses.size() >= 15,
-                "the scan found only " + publicClasses.size() + " public classes: " + publicClasses);
+        assertTrue(publicClasses.size() >= 15, "the scan found only " + publicClasses.size() + " public classes: " + publicClasses);
 
         Set<String> supportedNames = tableNames("Supported classes");
         Set<String> internalNames = tableNames("Internal classes");

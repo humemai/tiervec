@@ -116,7 +116,9 @@ def test_derive_truth_cutoff_ties_keep_the_lowest_ids():
     queries = np.array([[1, 1]], dtype=np.float32)
     ids, _, _ = derive_truth.derive(base, queries, 1010, 8, "ip", block=100, qblock=1)
     assert ids.tolist() == [list(range(8))]
-    ids, _, _ = derive_truth.derive(np.ones((600, 2), dtype=np.float32)[::-1].copy(), queries, 600, 4, "ip", block=50, qblock=1)
+    ids, _, _ = derive_truth.derive(
+        np.ones((600, 2), dtype=np.float32)[::-1].copy(), queries, 600, 4, "ip", block=50, qblock=1
+    )
     assert ids.tolist() == [[0, 1, 2, 3]]
 
 
@@ -169,8 +171,12 @@ def test_derive_truth_check_exit_status(tmp_path):
     assert derive_truth.main(args + ["--check", truth("good", [0, 1], [-3, -2])]) == 0
     assert derive_truth.main(args + ["--check", truth("bad", [2, 3], [-1, 0])]) == 3
     assert derive_truth.main(args + ["--check", truth("nan", [0, 1], [np.nan, -2])]) == 3
-    assert derive_truth.main(args + ["--check", truth("swapped", [1, 0], [-3, -2])]) == 3  # same set, but each id has the other's score
-    assert derive_truth.main(args + ["--check", truth("neartie", [1, 0], [-2, -3])]) == 0  # order differs, scores per id agree
+    assert (
+        derive_truth.main(args + ["--check", truth("swapped", [1, 0], [-3, -2])]) == 3
+    )  # same set, but each id has the other's score
+    assert (
+        derive_truth.main(args + ["--check", truth("neartie", [1, 0], [-2, -3])]) == 0
+    )  # order differs, scores per id agree
     assert derive_truth.main(args) == 0
 
 
@@ -193,6 +199,8 @@ def test_derive_truth_refuses_bad_shapes_and_aliases(tmp_path):
         derive_truth.main([*args[:2], str(short), *args[3:], "--check", str(short)])
     with pytest.raises(SystemExit):  # the output is the base file
         derive_truth.main([args[0], args[1], args[0], *args[3:]])
-    (tmp_path / "trunc.bin").write_bytes(struct.pack("<II", 5000, 2) + q.tobytes())  # a header of 5000 queries, 2 rows present
+    (tmp_path / "trunc.bin").write_bytes(
+        struct.pack("<II", 5000, 2) + q.tobytes()
+    )  # a header of 5000 queries, 2 rows present
     with pytest.raises(SystemExit):
         derive_truth.main([args[0], str(tmp_path / "trunc.bin"), *args[2:]])

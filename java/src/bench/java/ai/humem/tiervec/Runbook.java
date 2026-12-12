@@ -47,6 +47,7 @@ import java.util.SplittableRandom;
  * writes to recover. None of this draws a random number, so one seed gives the same rows, writes, searches, and queries with or without it.
  */
 final class Runbook {
+
     /** the kinds of operation; the ordinal is the byte in the file, so the order is part of the format. Format 2 ends at CHECKPOINT. */
     enum Kind {
         CREATE,
@@ -88,6 +89,7 @@ final class Runbook {
         static Op checkpoint(float[][] queries) {
             return new Op(Kind.CHECKPOINT, 0, null, null, queries, null);
         }
+
         /** a PERSIST, a RESTART, or a KILL, which hold nothing */
         static Op state(Kind kind) {
             return new Op(kind, 0, null, null, null, null);
@@ -102,6 +104,56 @@ final class Runbook {
      * of a checkpoint that are also scored under every filter cell. restarts: clean restarts and kills, at most one per round.
      */
     record Params(
+        long seed,
+        int dim,
+        int rows,
+        int collections,
+        double turnover,
+        int clusters,
+        double searchesPerWrite,
+        int checkpoints,
+        int queries,
+        int maxBatch,
+        int latent,
+        double filtered,
+        int filterQueries,
+        int restarts
+    ) {
+        Params {
+            if (
+                dim < 2 ||
+                rows < 4 ||
+                collections < 1 ||
+                !(turnover >= 0 && turnover < 1000) ||
+                clusters < 2 ||
+                !(searchesPerWrite >= 0 && searchesPerWrite < 1000) ||
+                checkpoints < 1 ||
+                queries < 1 ||
+                maxBatch < 0 ||
+                latent < 0 ||
+                latent > dim
+            ) {
+                throw new IllegalArgumentException("bad runbook parameters");
+            }
+            if (!(filtered >= 0 && filtered < 1000) || filterQueries < 0 || filterQueries > queries || restarts < 0 || restarts > rounds(rows, turnover)) {
+                throw new IllegalArgumentException(
+                    "bad runbook parameters: filtered " +
+                        filtered +
+                        ", filterQueries " +
+                        filterQueries +
+                        " of " +
+                        queries +
+                        " queries, restarts " +
+                        restarts +
+                        " in " +
+                        rounds(rows, turnover) +
+                        " rounds"
+                );
+            }
+        }
+
+        /** a runbook without filtered searches and restarts */
+        Params(
             long seed,
             int dim,
             int rows,
@@ -112,63 +164,9 @@ final class Runbook {
             int checkpoints,
             int queries,
             int maxBatch,
-            int latent,
-            double filtered,
-            int filterQueries,
-            int restarts) {
-        Params {
-            if (dim < 2
-                    || rows < 4
-                    || collections < 1
-                    || !(turnover >= 0 && turnover < 1000)
-                    || clusters < 2
-                    || !(searchesPerWrite >= 0 && searchesPerWrite < 1000)
-                    || checkpoints < 1
-                    || queries < 1
-                    || maxBatch < 0
-                    || latent < 0
-                    || latent > dim) {
-                throw new IllegalArgumentException("bad runbook parameters");
-            }
-            if (!(filtered >= 0 && filtered < 1000)
-                    || filterQueries < 0
-                    || filterQueries > queries
-                    || restarts < 0
-                    || restarts > rounds(rows, turnover)) {
-                throw new IllegalArgumentException("bad runbook parameters: filtered " + filtered + ", filterQueries "
-                        + filterQueries + " of " + queries + " queries, restarts " + restarts + " in "
-                        + rounds(rows, turnover) + " rounds");
-            }
-        }
-
-        /** a runbook without filtered searches and restarts */
-        Params(
-                long seed,
-                int dim,
-                int rows,
-                int collections,
-                double turnover,
-                int clusters,
-                double searchesPerWrite,
-                int checkpoints,
-                int queries,
-                int maxBatch,
-                int latent) {
-            this(
-                    seed,
-                    dim,
-                    rows,
-                    collections,
-                    turnover,
-                    clusters,
-                    searchesPerWrite,
-                    checkpoints,
-                    queries,
-                    maxBatch,
-                    latent,
-                    0,
-                    0,
-                    0);
+            int latent
+        ) {
+            this(seed, dim, rows, collections, turnover, clusters, searchesPerWrite, checkpoints, queries, maxBatch, latent, 0, 0, 0);
         }
 
         /** the row versions that a round retires */
@@ -177,7 +175,7 @@ final class Runbook {
         }
 
         private static int rounds(int rows, double turnover) {
-            return (int) Math.ceil(turnover * rows / retire(rows));
+            return (int) Math.ceil((turnover * rows) / retire(rows));
         }
 
         /** whether the runbook asks for filtered searches or restarts, which format 2 cannot hold */
@@ -187,41 +185,61 @@ final class Runbook {
 
         /** the first kind of data: noise in all dimensions, and queries near live rows */
         Params(
-                long seed,
-                int dim,
-                int rows,
-                int collections,
-                double turnover,
-                int clusters,
-                double searchesPerWrite,
-                int checkpoints,
-                int queries,
-                int maxBatch) {
+            long seed,
+            int dim,
+            int rows,
+            int collections,
+            double turnover,
+            int clusters,
+            double searchesPerWrite,
+            int checkpoints,
+            int queries,
+            int maxBatch
+        ) {
             this(seed, dim, rows, collections, turnover, clusters, searchesPerWrite, checkpoints, queries, maxBatch, 0);
         }
 
         String describe() {
-            return "seed=" + seed + " dim=" + dim + " rows=" + rows + " collections=" + collections + " turnover="
-                    + turnover + " clusters=" + clusters
-                    + " searchesPerWrite=" + searchesPerWrite + " checkpoints=" + checkpoints + " queries=" + queries
-                    + " maxBatch=" + maxBatch
-                    + " latent=" + latent
-                    + (extended()
-                            ? " filtered=" + filtered + " filterQueries=" + filterQueries + " restarts=" + restarts
-                            : "");
+            return (
+                "seed=" +
+                seed +
+                " dim=" +
+                dim +
+                " rows=" +
+                rows +
+                " collections=" +
+                collections +
+                " turnover=" +
+                turnover +
+                " clusters=" +
+                clusters +
+                " searchesPerWrite=" +
+                searchesPerWrite +
+                " checkpoints=" +
+                checkpoints +
+                " queries=" +
+                queries +
+                " maxBatch=" +
+                maxBatch +
+                " latent=" +
+                latent +
+                (extended() ? " filtered=" + filtered + " filterQueries=" + filterQueries + " restarts=" + restarts : "")
+            );
         }
     }
 
     private static final int MAGIC = 0x54564D52; // "TVMR"
     /** the format of a runbook without filtered searches and restarts, and the one of a runbook with them, whose header has three more fields */
-    private static final int FORMAT = 2, EXTENDED_FORMAT = 3;
+    private static final int FORMAT = 2,
+        EXTENDED_FORMAT = 3;
     /** the chance that a batch starts at a write that is not in one; with batches of 25 writes on average about half of the writes are batched */
     private static final double BATCH_START = 0.04;
     /**
      * The length of the noise that separates a row from the centre of its cluster (a centre has length 1), and, with latent 0, a query from the
      * row it is near.
      */
-    private static final double SPREAD = 0.8, QUERY_NOISE = 0.3;
+    private static final double SPREAD = 0.8,
+        QUERY_NOISE = 0.3;
 
     final Params params;
     final List<List<Op>> collections;
@@ -242,8 +260,7 @@ final class Runbook {
      * the pool instead of generated. The operations are chosen as for generated data.
      */
     static Runbook generate(Params p, Pool pool) {
-        // the size-threshold screen (S26, issue #275) has shapes of several collections: they are made one after the
-        // other from the one
+        // the size-threshold screen (S26, issue #275) has shapes of several collections: they are made one after the other from the one
         // pool, so their live rows are different vectors and the vectors of the rows they delete go back to it
         List<List<Op>> all = new ArrayList<>(p.collections());
         for (int c = 0; c < p.collections(); c++) all.add(new Generator(p, c, pool).run());
@@ -282,8 +299,7 @@ final class Runbook {
         if (file.getParent() != null) Files.createDirectories(file.getParent());
         MessageDigest md = sha256();
         byte[] buf = new byte[4 * params.dim()];
-        try (DataOutputStream o = new DataOutputStream(
-                new BufferedOutputStream(new DigestOutputStream(Files.newOutputStream(file), md), 1 << 16))) {
+        try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(Files.newOutputStream(file), md), 1 << 16))) {
             o.writeInt(MAGIC);
             o.writeInt(params.extended() ? EXTENDED_FORMAT : FORMAT);
             o.writeLong(params.seed());
@@ -333,7 +349,8 @@ final class Runbook {
                 o.writeDouble(op.filter().share());
                 o.writeLong(op.filter().salt());
             }
-            case PERSIST, RESTART, KILL -> {}
+            case PERSIST, RESTART, KILL -> {
+            }
         }
     }
 
@@ -347,31 +364,30 @@ final class Runbook {
 
     static Read read(Path file) throws IOException {
         MessageDigest md = sha256();
-        try (DataInputStream in = new DataInputStream(
-                new BufferedInputStream(new DigestInputStream(Files.newInputStream(file), md), 1 << 16))) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new DigestInputStream(Files.newInputStream(file), md), 1 << 16))) {
             if (in.readInt() != MAGIC) throw new IOException(file + " is not a runbook");
             int format = in.readInt();
             if (format != FORMAT && format != EXTENDED_FORMAT) {
-                throw new IOException(file + " has runbook format " + format + ", this program reads " + FORMAT
-                        + " and " + EXTENDED_FORMAT);
+                throw new IOException(file + " has runbook format " + format + ", this program reads " + FORMAT + " and " + EXTENDED_FORMAT);
             }
             boolean extended = format == EXTENDED_FORMAT;
             // the arguments are read in the order of the header
             Params p = new Params(
-                    in.readLong(),
-                    in.readInt(),
-                    in.readInt(),
-                    in.readInt(),
-                    in.readDouble(),
-                    in.readInt(),
-                    in.readDouble(),
-                    in.readInt(),
-                    in.readInt(),
-                    in.readInt(),
-                    in.readInt(),
-                    extended ? in.readDouble() : 0,
-                    extended ? in.readInt() : 0,
-                    extended ? in.readInt() : 0);
+                in.readLong(),
+                in.readInt(),
+                in.readInt(),
+                in.readInt(),
+                in.readDouble(),
+                in.readInt(),
+                in.readDouble(),
+                in.readInt(),
+                in.readInt(),
+                in.readInt(),
+                in.readInt(),
+                extended ? in.readDouble() : 0,
+                extended ? in.readInt() : 0,
+                extended ? in.readInt() : 0
+            );
             List<List<Op>> all = new ArrayList<>();
             byte[] buf = new byte[4 * p.dim()];
             int kinds = extended ? Kind.values().length : Kind.CHECKPOINT.ordinal() + 1;
@@ -448,18 +464,17 @@ final class Runbook {
     private record Planned(Kind kind, long id) {}
 
     private static final class Generator {
+
         private final Params p;
         private final SplittableRandom r;
         private final float[][] centres;
         /** the directions that the noise of the rows spans, or null when it spans every dimension */
         private final float[][] directions;
-
         private final List<Op> ops = new ArrayList<>();
         /** the live rows in the order in which their ids were added, so the first ones are the oldest (a reused id moves to the end) */
         private final LinkedHashMap<Long, Row> live = new LinkedHashMap<>();
         /** the live ids again, for a uniform pick in constant time */
         private final List<Long> ids = new ArrayList<>();
-
         private final Map<Long, Integer> at = new HashMap<>();
         private long nextId = 1;
         private double owedSearches, owedFiltered;
@@ -499,7 +514,7 @@ final class Runbook {
             int points = Math.min(p.checkpoints(), rounds);
             int restart = 0;
             for (int round = 0; round < rounds; round++) {
-                boolean stops = restart < p.restarts() && round == (long) (restart + 1) * rounds / (p.restarts() + 1);
+                boolean stops = restart < p.restarts() && round == ((long) (restart + 1) * rounds) / (p.restarts() + 1);
                 Kind stop = restart % 2 == 0 ? Kind.RESTART : Kind.KILL;
                 if (stops && stop == Kind.KILL) ops.add(Op.state(Kind.PERSIST));
                 round(retire, (half + round) % p.clusters(), round % p.clusters());
@@ -507,16 +522,16 @@ final class Runbook {
                     ops.add(Op.state(stop));
                     restart++;
                 }
-                if ((long) (round + 1) * points / rounds > (long) round * points / rounds) checkpoint();
+                if (((long) (round + 1) * points) / rounds > ((long) round * points) / rounds) checkpoint();
             }
             return ops;
         }
 
         private void round(int retire, int grows, int shrinks) {
-            int expire = retire * 3 / 10,
-                    drop = retire * 3 / 10,
-                    update = retire * 3 / 10,
-                    reuse = retire - expire - drop - update;
+            int expire = (retire * 3) / 10,
+                drop = (retire * 3) / 10,
+                update = (retire * 3) / 10,
+                reuse = retire - expire - drop - update;
             Set<Long> chosen = new HashSet<>();
             List<Planned> plan = new ArrayList<>();
             for (Long id : live.keySet()) {
@@ -530,7 +545,8 @@ final class Runbook {
             }
             for (int i = 0; i < drop; i++) {
                 long id;
-                if (i < ofCluster.size()) { // a part of a Fisher-Yates shuffle
+                if (i < ofCluster.size()) {
+                    // a part of a Fisher-Yates shuffle
                     int j = i + r.nextInt(ofCluster.size() - i);
                     Collections.swap(ofCluster, i, j);
                     id = ofCluster.get(i);
@@ -543,8 +559,7 @@ final class Runbook {
             for (int i = 0; i < update; i++) plan.add(new Planned(Kind.UPDATE, pickOther(chosen)));
             for (int i = 0; i < reuse; i++) {
                 long id = pickOther(chosen);
-                plan.add(
-                        new Planned(Kind.REUSE, id)); // twice: the first of the two in the shuffled order is the delete
+                plan.add(new Planned(Kind.REUSE, id)); // twice: the first of the two in the shuffled order is the delete
                 plan.add(new Planned(Kind.REUSE, id));
             }
             for (int i = 0; i < expire + drop; i++) plan.add(new Planned(Kind.CREATE, 0));
@@ -552,8 +567,7 @@ final class Runbook {
             Set<Long> deletedForReuse = new HashSet<>();
             for (int i = 0; i < plan.size(); i++) {
                 Planned x = plan.get(i);
-                if (x.kind() == Kind.REUSE && deletedForReuse.add(x.id()))
-                    plan.set(i, new Planned(Kind.DELETE, x.id()));
+                if (x.kind() == Kind.REUSE && deletedForReuse.add(x.id())) plan.set(i, new Planned(Kind.DELETE, x.id()));
             }
             for (int i = 0; i < plan.size(); ) {
                 if (p.maxBatch() > 0 && r.nextDouble() < BATCH_START) {
@@ -660,9 +674,7 @@ final class Runbook {
             owedFiltered += p.filtered();
             while (owedFiltered >= 1) {
                 owedFiltered -= 1;
-                RowFilter filter = RowFilter.cell(
-                        (int) (filteredSearches % RowFilter.CELLS),
-                        RowFilter.salt(p.seed(), collection, filteredSearches));
+                RowFilter filter = RowFilter.cell((int) (filteredSearches % RowFilter.CELLS), RowFilter.salt(p.seed(), collection, filteredSearches));
                 filteredSearches++;
                 ops.add(Op.filtered(q, filter));
             }

@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * check failed.
  */
 public final class LuceneMemoryArmCheck {
+
     private static final int DIM = 32;
 
     private static int checks, failures;
@@ -37,7 +38,7 @@ public final class LuceneMemoryArmCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String quant : new String[] {"none", "int8"}) {
+        for (String quant : new String[] { "none", "int8" }) {
             refreshAndNothing(quant);
             graphsAndDeletes(quant);
             batchesBesideSearches(quant);
@@ -54,20 +55,16 @@ public final class LuceneMemoryArmCheck {
     private static void refreshAndNothing(String quant) {
         SplittableRandom r = new SplittableRandom(1);
         try (LuceneMemoryArm arm = new LuceneMemoryArm(DIM, Map.of("quant", quant))) {
-            float[] v = unit(r, DIM), q = unit(r, DIM);
+            float[] v = unit(r, DIM),
+                q = unit(r, DIM);
             check(arm.search(q, 10, null).length == 0, quant + ": an empty index has no hit");
             arm.put(1, v);
             check(arm.search(q, 10, null).length == 0, quant + ": a write is not seen before a refresh");
             arm.refresh();
             Hit[] hits = arm.search(q, 10, null);
-            check(
-                    hits.length == 1 && hits[0].id() == 1 && exact(hits[0], q, v),
-                    quant + ": a write is seen after a refresh, with its exact score");
-            check(
-                    arm.search(q, 1, Violations.only(new long[] {2})).length == 0,
-                    quant + ": a filter that matches nothing has no hit");
-            System.out.println(
-                    "lucene rescore of a query that matches nothing, quant=" + quant + ": " + arm.rescoreOfNothing(q));
+            check(hits.length == 1 && hits[0].id() == 1 && exact(hits[0], q, v), quant + ": a write is seen after a refresh, with its exact score");
+            check(arm.search(q, 1, Violations.only(new long[] { 2 })).length == 0, quant + ": a filter that matches nothing has no hit");
+            System.out.println("lucene rescore of a query that matches nothing, quant=" + quant + ": " + arm.rescoreOfNothing(q));
             arm.delete(1);
             arm.refresh();
             check(arm.search(q, 10, null).length == 0, quant + ": a deleted row is gone");
@@ -85,9 +82,7 @@ public final class LuceneMemoryArmCheck {
                 live.put(id, v);
             }
             arm.refresh();
-            check(
-                    arm.counters().get("graphs") > 0 && arm.rowsBuilt() >= 2000,
-                    quant + ": the segment got a graph: " + arm.counters() + " " + arm.rowsBuilt());
+            check(arm.counters().get("graphs") > 0 && arm.rowsBuilt() >= 2000, quant + ": the segment got a graph: " + arm.counters() + " " + arm.rowsBuilt());
             recall(arm, live, r, quant + " after the load");
             for (long id = 0; id < 2000; id += 2) {
                 if (id % 4 == 0) {
@@ -101,8 +96,7 @@ public final class LuceneMemoryArmCheck {
             }
             arm.refresh();
             recall(arm, live, r, quant + " after deletes and updates");
-            System.out.println("lucene graph check quant=" + quant + " " + arm.counters() + " rowsBuilt="
-                    + arm.rowsBuilt() + " bytesHeld=" + arm.bytesHeld());
+            System.out.println("lucene graph check quant=" + quant + " " + arm.counters() + " rowsBuilt=" + arm.rowsBuilt() + " bytesHeld=" + arm.bytesHeld());
         }
     }
 
@@ -140,8 +134,9 @@ public final class LuceneMemoryArmCheck {
                         arm.refresh();
                         Hit[] hits = arm.search(q, ids.length, Violations.only(ids));
                         if (hits.length != ids.length) wrong.set(hits.length + " hits");
-                        else if (Math.abs(hits[0].score() - hits[hits.length - 1].score()) > 1e-5)
-                            wrong.set("two versions: " + hits[0] + " " + hits[hits.length - 1]);
+                        else if (Math.abs(hits[0].score() - hits[hits.length - 1].score()) > 1e-5) wrong.set(
+                            "two versions: " + hits[0] + " " + hits[hits.length - 1]
+                        );
                     }
                 } catch (Throwable t) {
                     wrong.set(t.toString());
@@ -160,9 +155,7 @@ public final class LuceneMemoryArmCheck {
                 done.set(true);
                 watcher.join(60_000);
             }
-            check(
-                    !watcher.isAlive() && wrong.get() == null,
-                    quant + ": no search beside the batches saw one in part: " + wrong.get());
+            check(!watcher.isAlive() && wrong.get() == null, quant + ": no search beside the batches saw one in part: " + wrong.get());
             arm.refresh();
             Hit[] hits = arm.search(q, ids.length, Violations.only(ids));
             check(hits.length == ids.length && exact(hits[0], q, last), quant + ": the last batch is seen");
@@ -188,8 +181,7 @@ public final class LuceneMemoryArmCheck {
             float[] q = unit(r, 1536);
             Hit[] hits = arm.search(q, 10, null);
             check(hits.length == 5, quant + ": five hits of 1,536 dimensions, not " + hits.length);
-            for (Hit h : hits)
-                check(exact(h, q, live.get(h.id())), quant + ": the exact score at 1,536 dimensions: " + h);
+            for (Hit h : hits) check(exact(h, q, live.get(h.id())), quant + ": the exact score at 1,536 dimensions: " + h);
         }
     }
 }

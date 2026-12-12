@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * drops data that was not flushed is not part of this version.
  */
 class ManifestCrashTest {
+
     @TempDir
     Path dir;
 
@@ -97,11 +98,11 @@ class ManifestCrashTest {
     void crashAfterEachStepLeavesOneGenerationAndNoOrphansSurviveGc(FaultHook.Step crashAt) throws IOException {
         Manifest m1 = generationOne();
         Manifest in2 = generationTwoInput(m1);
-        IOException crash = assertThrows(
-                IOException.class,
-                () -> Manifest.publish(dir, in2, step -> {
-                    if (step == crashAt) throw new IOException("simulated crash after " + step);
-                }));
+        IOException crash = assertThrows(IOException.class, () ->
+            Manifest.publish(dir, in2, step -> {
+                if (step == crashAt) throw new IOException("simulated crash after " + step);
+            })
+        );
         assertTrue(crash.getMessage().contains(crashAt.name()));
 
         Manifest got = Manifest.readLatest(dir);
@@ -113,7 +114,7 @@ class ManifestCrashTest {
         assertServes(got);
 
         // the next open removes every file the live generation does not name, and nothing else
-        Files.write(dir.resolve("keep.txt"), new byte[] {1, 2, 3});
+        Files.write(dir.resolve("keep.txt"), new byte[] { 1, 2, 3 });
         Manifest.gc(dir, got);
         Set<String> want = expected(got);
         want.add("keep.txt");
@@ -122,17 +123,15 @@ class ManifestCrashTest {
     }
 
     @ParameterizedTest(name = "retry after a crash after {0}")
-    @EnumSource(
-            value = FaultHook.Step.class,
-            names = {"SEGMENTS_WRITTEN", "DIR_SYNCED_AFTER_SEGMENTS", "MANIFEST_TMP_WRITTEN", "MANIFEST_TMP_SYNCED"})
+    @EnumSource(value = FaultHook.Step.class, names = { "SEGMENTS_WRITTEN", "DIR_SYNCED_AFTER_SEGMENTS", "MANIFEST_TMP_WRITTEN", "MANIFEST_TMP_SYNCED" })
     void publishCanBeRetriedAfterACrashBeforeTheRename(FaultHook.Step crashAt) throws IOException {
         Manifest m1 = generationOne();
         Manifest in2 = generationTwoInput(m1);
-        assertThrows(
-                IOException.class,
-                () -> Manifest.publish(dir, in2, step -> {
-                    if (step == crashAt) throw new IOException("crash");
-                }));
+        assertThrows(IOException.class, () ->
+            Manifest.publish(dir, in2, step -> {
+                if (step == crashAt) throw new IOException("crash");
+            })
+        );
         assertEquals(1, Manifest.readLatest(dir).generation());
         Manifest m2 = Manifest.publish(dir, in2, FaultHook.NONE); // leftovers of the crashed attempt are overwritten
         assertEquals(2, Manifest.readLatest(dir).generation());
@@ -166,9 +165,7 @@ class ManifestCrashTest {
     @Test
     void publishRefusesAGenerationThatExists() throws IOException {
         Manifest m1 = generationOne();
-        assertThrows(
-                FileAlreadyExistsException.class,
-                () -> Manifest.publish(dir, Manifest.of(1, fp, m1.entries()), FaultHook.NONE));
+        assertThrows(FileAlreadyExistsException.class, () -> Manifest.publish(dir, Manifest.of(1, fp, m1.entries()), FaultHook.NONE));
         assertEquals(m1, Manifest.readLatest(dir));
     }
 
@@ -183,7 +180,7 @@ class ManifestCrashTest {
     }
 
     @ParameterizedTest(name = "damage {0}")
-    @ValueSource(ints = {0, 1, 2, 3, 4})
+    @ValueSource(ints = { 0, 1, 2, 3, 4 })
     void aDamagedNewestManifestFallsBackToThePreviousGeneration(int kind) throws IOException {
         Manifest m1 = twoGenerations();
         Path m2 = dir.resolve(Manifest.manifestName(2));
@@ -200,9 +197,7 @@ class ManifestCrashTest {
                 Files.delete(dir.resolve(Manifest.segName(2)));
                 break;
             case 3: // intact manifest, a segment it names was cut short
-                Files.write(
-                        dir.resolve(Manifest.segName(2)),
-                        Arrays.copyOf(Files.readAllBytes(dir.resolve(Manifest.segName(2))), 9000));
+                Files.write(dir.resolve(Manifest.segName(2)), Arrays.copyOf(Files.readAllBytes(dir.resolve(Manifest.segName(2))), 9000));
                 break;
             default: // intact manifest, its tombstone file is gone
                 Files.delete(dir.resolve(Manifest.tombName(2)));
@@ -219,7 +214,7 @@ class ManifestCrashTest {
     void whenNoManifestValidatesReadLatestSaysSo() throws IOException {
         assertNull(Manifest.readLatest(dir), "an empty directory has no manifest");
         twoGenerations();
-        for (long gen : new long[] {1, 2}) {
+        for (long gen : new long[] { 1, 2 }) {
             Path p = dir.resolve(Manifest.manifestName(gen));
             byte[] raw = Files.readAllBytes(p);
             raw[10] ^= 0x01;
@@ -238,20 +233,21 @@ class ManifestCrashTest {
         assertEquals(m2, Manifest.readLatest(dir));
         // a larger major is refused even though generation 1 is intact: serving it would silently be stale
         Manifest m3 = new Manifest(
-                3,
-                Manifest.NONE,
-                Manifest.NONE,
-                0L,
-                3L,
-                fp,
-                m2.entries(),
-                2L,
-                m2.tombLength(),
-                m2.tombCrc(),
-                0L,
-                0L,
-                0,
-                Manifest.FORMAT_MAJOR);
+            3,
+            Manifest.NONE,
+            Manifest.NONE,
+            0L,
+            3L,
+            fp,
+            m2.entries(),
+            2L,
+            m2.tombLength(),
+            m2.tombCrc(),
+            0L,
+            0L,
+            0,
+            Manifest.FORMAT_MAJOR
+        );
         Files.write(dir.resolve(Manifest.manifestName(3)), m3.encode(Manifest.FORMAT_MAJOR + 1, 0));
         assertThrows(UnsupportedException.class, () -> Manifest.readLatest(dir));
     }

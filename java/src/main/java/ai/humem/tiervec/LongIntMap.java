@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 /** Open-addressing long to non-negative int map (linear probing, backward-shift delete). NOT thread-safe: callers lock. -1 means absent. */
 final class LongIntMap {
+
     private long[] keys = new long[16];
     private int[] vals = new int[16];
     private int size;
@@ -63,7 +64,7 @@ final class LongIntMap {
             j = (j + 1) & mask;
             if (vals[j] == -1) break;
             int h = hash(keys[j]) & mask;
-            boolean move = (i <= j) ? (h <= i || h > j) : (h <= i && h > j);
+            boolean move = i <= j ? h <= i || h > j : h <= i && h > j;
             if (move) {
                 keys[i] = keys[j];
                 vals[i] = vals[j];

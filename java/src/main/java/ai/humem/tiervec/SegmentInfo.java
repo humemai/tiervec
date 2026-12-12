@@ -9,20 +9,20 @@ import java.util.List;
  */
 @Internal
 public record SegmentInfo(
-        int major,
-        int minor,
-        int dim,
-        Metric metric,
-        int n,
-        long fileLength,
-        int headerCrc,
-        long verMin,
-        long verMax,
-        GraphIndex.Params params,
-        int entryRow,
-        int maxLevel,
-        List<Section> sections) {
-
+    int major,
+    int minor,
+    int dim,
+    Metric metric,
+    int n,
+    long fileLength,
+    int headerCrc,
+    long verMin,
+    long verMax,
+    GraphIndex.Params params,
+    int entryRow,
+    int maxLevel,
+    List<Section> sections
+) {
     /** one entry of the section table. {@code crc} is the CRC32C over exactly the section bytes (the padding before it is not covered). */
     public record Section(int id, int flags, int width, long count, long offset, long length, int crc) {
         public boolean required() {

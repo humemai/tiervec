@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @Tag("slow")
 class RidReuseMutantLongTest {
+
     static final String CFG = "n3000d32c";
 
     static RidReuseRig.Mutants mutants;
@@ -35,11 +36,21 @@ class RidReuseMutantLongTest {
 
     @ParameterizedTest(name = "{0} seed {1}")
     @CsvSource({
-        "X0, 11", "X0, 12", "X0, 13",
-        "M1, 11", "M1, 12", "M1, 13",
-        "M2, 11", "M2, 12", "M2, 13",
-        "M3, 11", "M3, 12", "M3, 13",
-        "M4, 11", "M4, 12", "M4, 13"
+        "X0, 11",
+        "X0, 12",
+        "X0, 13",
+        "M1, 11",
+        "M1, 12",
+        "M1, 13",
+        "M2, 11",
+        "M2, 12",
+        "M2, 13",
+        "M3, 11",
+        "M3, 12",
+        "M3, 13",
+        "M4, 11",
+        "M4, 12",
+        "M4, 13"
     })
     void fullProbe(String variant, long seed) throws Exception {
         List<String> cases = RidReuseProbe.FAST_CASES;

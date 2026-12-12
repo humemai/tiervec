@@ -12,7 +12,12 @@ import java.util.function.LongPredicate;
  * compiles and runs this program. It prints each check that fails and exits with code 1 when one did.
  */
 public final class FilterWalkCheck {
-    private static final int ROWS = 12_000, DIM = 32, CLUSTERS = 4, K = 10, EF = 100;
+
+    private static final int ROWS = 12_000,
+        DIM = 32,
+        CLUSTERS = 4,
+        K = 10,
+        EF = 100;
     private static int checks, failures;
 
     private static void check(boolean ok, String what) {
@@ -60,19 +65,19 @@ public final class FilterWalkCheck {
                 cell(graph, walk, data, queries, q -> allowed, rule + " random " + share, want <= EF, share >= 0.1);
             }
             // filters that follow the query, to one side and to the other
-            for (boolean positive : new boolean[] {true, false}) {
-                for (double share : new double[] {0.5, 0.1, 0.01}) {
+            for (boolean positive : new boolean[] { true, false }) {
+                for (double share : new double[] { 0.5, 0.1, 0.01 }) {
                     int want = (int) Math.round(share * ROWS);
                     cell(
-                            graph,
-                            walk,
-                            data,
-                            queries,
-                            q -> FilterScreen.correlated(
-                                    new SplittableRandom(q), queries[q], centres, members, ROWS, want, positive),
-                            rule + (positive ? " positive " : " negative ") + share,
-                            false,
-                            false);
+                        graph,
+                        walk,
+                        data,
+                        queries,
+                        q -> FilterScreen.correlated(new SplittableRandom(q), queries[q], centres, members, ROWS, want, positive),
+                        rule + (positive ? " positive " : " negative ") + share,
+                        false,
+                        false
+                    );
                 }
             }
             // a hint of at most ef rows is a scan
@@ -88,9 +93,7 @@ public final class FilterWalkCheck {
                 }
             };
             FilterWalk.Result small = walk.search(queries[0], K, hinted, EF);
-            check(
-                    small.scanned() && Arrays.equals(small.hits(), graph.scan(queries[0], K, hinted, null)),
-                    rule + ": a small hint is a scan");
+            check(small.scanned() && Arrays.equals(small.hits(), graph.scan(queries[0], K, hinted, null)), rule + ": a small hint is a scan");
             check(walk.search(queries[0], 0, id -> true, EF).hits().length == 0, rule + ": k 0 returns nothing");
         }
 
@@ -98,9 +101,7 @@ public final class FilterWalkCheck {
         LongPredicate most = id -> id % 5 != 0;
         FilterWalk acorn = new FilterWalk(graph, FilterWalk.Rule.ACORN);
         for (float[] q : queries) {
-            check(
-                    Arrays.equals(acorn.search(q, K, most, EF).hits(), graph.search(q, K, most, EF, 0.0)),
-                    "ACORN at a share of 0.8 is the shipped walk");
+            check(Arrays.equals(acorn.search(q, K, most, EF).hits(), graph.search(q, K, most, EF, 0.0)), "ACORN at a share of 0.8 is the shipped walk");
         }
 
         plans(graph, data, queries, centres, members);
@@ -115,9 +116,7 @@ public final class FilterWalkCheck {
                 check(h.id() % 3 != 0 && h.id() % 2 == 0, "pick: returned the deleted or filtered id " + h.id());
             }
         }
-        check(
-                pick.search(queries[0], K, id -> id % 3 == 0, EF).hits().length == 0,
-                "pick: only deleted rows allowed returns nothing");
+        check(pick.search(queries[0], K, id -> id % 3 == 0, EF).hits().length == 0, "pick: only deleted rows allowed returns nothing");
         for (FilterWalk.Rule rule : FilterWalk.Rule.values()) {
             FilterWalk walk = new FilterWalk(graph, rule);
             for (float[] q : queries) {
@@ -125,9 +124,7 @@ public final class FilterWalkCheck {
                     check(h.id() % 3 != 0 && h.id() % 2 == 0, rule + ": returned the deleted or filtered id " + h.id());
                 }
             }
-            check(
-                    walk.search(queries[0], K, id -> id % 3 == 0, EF).hits().length == 0,
-                    rule + ": only deleted rows allowed returns nothing");
+            check(walk.search(queries[0], K, id -> id % 3 == 0, EF).hits().length == 0, rule + ": only deleted rows allowed returns nothing");
         }
 
         System.out.println("filter walk checks: " + checks + " run, " + failures + " failed");
@@ -144,25 +141,26 @@ public final class FilterWalkCheck {
      */
     private static void budget(SealedGraph graph, float[][] queries) {
         FilterWalkEf before = new FilterWalkEf(graph);
-        int past = 0, within = 0;
-        for (int every : new int[] {2, 50, 500}) {
+        int past = 0,
+            within = 0;
+        for (int every : new int[] { 2, 50, 500 }) {
             LongPredicate filter = id -> id % every == 0;
             for (int q = 0; q < queries.length; q++) {
                 FilterWalkEf.Result old = before.search(queries[q], K, filter, EF);
                 Hit[] want = old.pastBudget() ? graph.scan(queries[q], K, filter, null) : old.hits();
                 check(
-                        Arrays.equals(graph.search(queries[q], K, filter, EF, 0.0), want),
-                        "budget, one id in " + every + ", query " + q
-                                + (old.pastBudget()
-                                        ? ": not the hits of the scan past the budget"
-                                        : ": not the hits of before within the budget"));
+                    Arrays.equals(graph.search(queries[q], K, filter, EF, 0.0), want),
+                    "budget, one id in " +
+                        every +
+                        ", query " +
+                        q +
+                        (old.pastBudget() ? ": not the hits of the scan past the budget" : ": not the hits of before within the budget")
+                );
                 if (old.pastBudget()) past++;
                 else within++;
             }
         }
-        check(
-                past > 0 && within > 0,
-                "budget: " + past + " walks past it and " + within + " within it, and both are needed");
+        check(past > 0 && within > 0, "budget: " + past + " walks past it and " + within + " within it, and both are needed");
     }
 
     /**
@@ -174,85 +172,67 @@ public final class FilterWalkCheck {
         long[] ids = graph.ids;
         for (IntPredicate visible : Arrays.asList(null, (IntPredicate) row -> ids[row] % 3 != 0)) {
             FilterWalk copy = new FilterWalk(graph, FilterWalk.Rule.SHIPPED);
-            int scans = 0, walks = 0;
-            for (int every : new int[] {0, 2, 50, 500}) {
+            int scans = 0,
+                walks = 0;
+            for (int every : new int[] { 0, 2, 50, 500 }) {
                 if (every == 0 && visible == null) continue;
                 long[] asks = new long[1];
-                LongPredicate filter = every == 0
+                LongPredicate filter =
+                    every == 0
                         ? null
                         : id -> {
-                            asks[0]++;
-                            return id % every == 0;
-                        };
+                              asks[0]++;
+                              return id % every == 0;
+                          };
                 for (float[] q : queries) {
                     asks[0] = 0;
                     Hit[] want = graph.search(q, K, filter, visible, EF, 0.0, null);
                     long calls = asks[0];
                     asks[0] = 0;
                     FilterWalk.Result got = copy.search(q, K, filter, visible, EF);
-                    check(
-                            Arrays.equals(got.hits(), want) && asks[0] == calls,
-                            "the copy of the shipped walk, one id in " + every);
-                    check(
-                            copy.rowsLooked > 0 && copy.entriesRead > 0,
-                            "the copy of the shipped walk counts rows and list entries");
+                    check(Arrays.equals(got.hits(), want) && asks[0] == calls, "the copy of the shipped walk, one id in " + every);
+                    check(copy.rowsLooked > 0 && copy.entriesRead > 0, "the copy of the shipped walk counts rows and list entries");
                     if (got.scanned()) scans++;
                     else walks++;
                 }
             }
-            check(
-                    scans > 0 && walks > 0,
-                    "the copy of the shipped walk: " + scans + " scans and " + walks + " walks, and both are needed");
+            check(scans > 0 && walks > 0, "the copy of the shipped walk: " + scans + " scans and " + walks + " walks, and both are needed");
         }
         IntPredicate visible = row -> ids[row] % 3 != 0;
-        for (FilterWalk.Rule rule : new FilterWalk.Rule[] {FilterWalk.Rule.ACORN, FilterWalk.Rule.NAVIX}) {
-            for (int factor : new int[] {1, 2}) {
+        for (FilterWalk.Rule rule : new FilterWalk.Rule[] { FilterWalk.Rule.ACORN, FilterWalk.Rule.NAVIX }) {
+            for (int factor : new int[] { 1, 2 }) {
                 FilterWalk walk = new FilterWalk(graph, rule, true, factor);
                 String what = rule + " with hidden rows, beam factor " + factor;
-                for (int every : new int[] {0, 1, 2, 50, 500}) {
-                    long[] asked = {0}; // calls about a hidden id
-                    LongPredicate filter = every == 0
+                for (int every : new int[] { 0, 1, 2, 50, 500 }) {
+                    long[] asked = { 0 }; // calls about a hidden id
+                    LongPredicate filter =
+                        every == 0
                             ? null
                             : id -> {
-                                if (id % 3 == 0) asked[0]++;
-                                return id % every == 0;
-                            };
+                                  if (id % 3 == 0) asked[0]++;
+                                  return id % every == 0;
+                              };
                     for (float[] q : queries) {
                         FilterWalk.Result got = walk.search(q, K, filter, visible, EF);
-                        check(
-                                got.hits().length == K || every == 500,
-                                what + ": " + got.hits().length + " hits, one id in " + every);
+                        check(got.hits().length == K || every == 500, what + ": " + got.hits().length + " hits, one id in " + every);
                         for (Hit h : got.hits()) {
-                            check(
-                                    h.id() % 3 != 0 && (every == 0 || h.id() % every == 0),
-                                    what + ": returned the id " + h.id());
+                            check(h.id() % 3 != 0 && (every == 0 || h.id() % every == 0), what + ": returned the id " + h.id());
                         }
-                        if (got.scanned())
-                            check(
-                                    Arrays.equals(got.hits(), graph.scan(q, K, filter, visible, null)),
-                                    what + ": not the hits of the scan");
+                        if (got.scanned()) check(Arrays.equals(got.hits(), graph.scan(q, K, filter, visible, null)), what + ": not the hits of the scan");
                     }
-                    check(
-                            asked[0] == 0,
-                            what + ": the filter was asked " + asked[0] + " times about a hidden id, one id in "
-                                    + every);
+                    check(asked[0] == 0, what + ": the filter was asked " + asked[0] + " times about a hidden id, one id in " + every);
                 }
-                check(
-                        walk.search(queries[0], K, id -> false, visible, EF).hits().length == 0,
-                        what + ": a filter that allows nothing returns nothing");
+                check(walk.search(queries[0], K, id -> false, visible, EF).hits().length == 0, what + ": a filter that allows nothing returns nothing");
             }
         }
     }
 
-    private static void plans(
-            SealedGraph graph, float[][] data, float[][] queries, float[][] centres, int[][] members) {
+    private static void plans(SealedGraph graph, float[][] data, float[][] queries, float[][] centres, int[][] members) {
         FilterPick pick = new FilterPick(graph, new FilterWalk(graph, FilterWalk.Rule.NAVIX));
-        check(
-                pick.search(queries[0], K, id -> false, EF).hits().length == 0,
-                "pick: a filter that allows nothing returns nothing");
+        check(pick.search(queries[0], K, id -> false, EF).hits().length == 0, "pick: a filter that allows nothing returns nothing");
         check(pick.search(queries[0], 0, id -> true, EF).hits().length == 0, "pick: k 0 returns nothing");
         for (int kind = 0; kind < FilterScreen.KINDS.length; kind++) {
-            for (double share : new double[] {0.5, 0.1, 0.01}) {
+            for (double share : new double[] { 0.5, 0.1, 0.01 }) {
                 int want = (int) Math.round(share * ROWS);
                 for (int q = 0; q < queries.length; q++) {
                     SplittableRandom r = new SplittableRandom(kind * 1000 + q);
@@ -275,20 +255,13 @@ public final class FilterWalkCheck {
                     LongPredicate filter = id -> allowed[(int) id];
                     FilterPick.Result result = pick.search(queries[q], K, filter, EF);
                     String what = "pick " + FilterScreen.KINDS[kind] + " " + share;
-                    check(
-                            result.hits().length == truth.length,
-                            what + ": " + result.hits().length + " hits, not " + truth.length);
-                    for (Hit h : result.hits())
-                        check(allowed[(int) h.id()], what + ": a hit that the filter does not allow");
-                    if (result.scanned())
-                        check(FilterScreen.recall(result.hits(), truth) == 1.0, what + ": a scan that is not exact");
+                    check(result.hits().length == truth.length, what + ": " + result.hits().length + " hits, not " + truth.length);
+                    for (Hit h : result.hits()) check(allowed[(int) h.id()], what + ": a hit that the filter does not allow");
+                    if (result.scanned()) check(FilterScreen.recall(result.hits(), truth) == 1.0, what + ": a scan that is not exact");
                     // 20 * ef is 2,000 rows, and these shares allow 1,200 and 120
-                    if (share <= 0.1)
-                        check(result.plan() == FilterPick.Plan.SCAN, what + ": " + result.plan() + ", not a scan");
+                    if (share <= 0.1) check(result.plan() == FilterPick.Plan.SCAN, what + ": " + result.plan() + ", not a scan");
                     if (result.plan() == FilterPick.Plan.WALK) {
-                        check(
-                                Arrays.equals(result.hits(), graph.search(queries[q], K, filter, EF, 0.0)),
-                                what + ": not the hits of the shipped walk");
+                        check(Arrays.equals(result.hits(), graph.search(queries[q], K, filter, EF, 0.0)), what + ": not the hits of the shipped walk");
                     }
                 }
             }
@@ -297,10 +270,8 @@ public final class FilterWalkCheck {
 
     /** a filter that allows nothing returns nothing, with and without a hint of the count, and with a wrong hint */
     private static void nothing(SealedGraph graph, FilterWalk walk, float[] q, FilterWalk.Rule rule) {
-        check(
-                walk.search(q, K, id -> false, EF).hits().length == 0,
-                rule + ": a filter that allows nothing returns nothing");
-        for (long hint : new long[] {0, ROWS, SizedIdFilter.UNKNOWN}) {
+        check(walk.search(q, K, id -> false, EF).hits().length == 0, rule + ": a filter that allows nothing returns nothing");
+        for (long hint : new long[] { 0, ROWS, SizedIdFilter.UNKNOWN }) {
             SizedIdFilter none = new SizedIdFilter() {
                 @Override
                 public boolean test(long id) {
@@ -312,13 +283,9 @@ public final class FilterWalkCheck {
                     return hint;
                 }
             };
-            check(
-                    walk.search(q, K, none, EF).hits().length == 0,
-                    rule + ": a filter that allows nothing returns nothing, hint " + hint);
+            check(walk.search(q, K, none, EF).hits().length == 0, rule + ": a filter that allows nothing returns nothing, hint " + hint);
         }
-        check(
-                graph.search(q, K, id -> false, EF, 0.0).length == 0,
-                "the shipped walk returns nothing for a filter that allows nothing");
+        check(graph.search(q, K, id -> false, EF, 0.0).length == 0, "the shipped walk returns nothing for a filter that allows nothing");
     }
 
     private interface Allowed {
@@ -330,14 +297,15 @@ public final class FilterWalkCheck {
      * answer when a scan ran, one predicate call per row in a walk, and a loose bound on recall.
      */
     private static void cell(
-            SealedGraph graph,
-            FilterWalk walk,
-            float[][] data,
-            float[][] queries,
-            Allowed filters,
-            String what,
-            boolean mustScan,
-            boolean mustWalk) {
+        SealedGraph graph,
+        FilterWalk walk,
+        float[][] data,
+        float[][] queries,
+        Allowed filters,
+        String what,
+        boolean mustScan,
+        boolean mustWalk
+    ) {
         double recall = 0;
         int scans = 0;
         for (int i = 0; i < queries.length; i++) {
@@ -347,13 +315,14 @@ public final class FilterWalkCheck {
             int[] truth = FilterScreen.top(sim, allowed, K);
             int[] calls = new int[ROWS];
             FilterWalk.Result result = walk.search(
-                    queries[i],
-                    K,
-                    id -> {
-                        calls[(int) id]++;
-                        return allowed[(int) id];
-                    },
-                    EF);
+                queries[i],
+                K,
+                id -> {
+                    calls[(int) id]++;
+                    return allowed[(int) id];
+                },
+                EF
+            );
             Set<Long> ids = new HashSet<>();
             float last = Float.POSITIVE_INFINITY;
             for (Hit h : result.hits()) {
@@ -362,9 +331,7 @@ public final class FilterWalkCheck {
                 check(h.score() <= last, what + ": hits out of order");
                 last = h.score();
             }
-            check(
-                    result.hits().length == truth.length,
-                    what + ": " + result.hits().length + " hits, not " + truth.length);
+            check(result.hits().length == truth.length, what + ": " + result.hits().length + " hits, not " + truth.length);
             double one = FilterScreen.recall(result.hits(), truth);
             if (result.scanned()) {
                 scans++;
@@ -380,12 +347,9 @@ public final class FilterWalkCheck {
         recall /= queries.length;
         System.out.println(Bench.f("%s: recall %.4f, scans %d of %d", what, recall, scans, queries.length));
         check(!mustScan || scans == queries.length, what + ": fewer than ef rows pass, so every query must scan");
-        check(
-                !mustWalk || scans < queries.length / 2,
-                what + ": the walk answered " + (queries.length - scans) + " queries, too few to test it");
-        // the bound is on random filters at the large shares; a correlated filter may lower the recall of a walk, which
-        // the screen measures
-        check(!mustWalk && !mustScan || recall >= 0.9, what + ": recall " + recall);
+        check(!mustWalk || scans < queries.length / 2, what + ": the walk answered " + (queries.length - scans) + " queries, too few to test it");
+        // the bound is on random filters at the large shares; a correlated filter may lower the recall of a walk, which the screen measures
+        check((!mustWalk && !mustScan) || recall >= 0.9, what + ": recall " + recall);
     }
 
     private static float[] row(SplittableRandom r, float[] centre) {

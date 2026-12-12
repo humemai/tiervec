@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "the mapped tests do not run on Windows")
 class MappedBuildHaltTest {
+
     static final int HALT_CODE = 43;
 
     @TempDir
@@ -52,22 +53,25 @@ class MappedBuildHaltTest {
     void theDirectoryOpensAfterAHalt(String op, String at, int number) throws Exception {
         Path log = expect.resolve("child.log");
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Process p = new ProcessBuilder(List.of(
-                        java,
-                        "--add-modules",
-                        "jdk.incubator.vector",
-                        "-Xmx256m",
-                        "-cp",
-                        System.getProperty("java.class.path"),
-                        MappedBuildHaltChild.class.getName(),
-                        dir.toString(),
-                        expect.toString(),
-                        op,
-                        at,
-                        Integer.toString(number)))
-                .redirectErrorStream(true)
-                .redirectOutput(new File(log.toString()))
-                .start();
+        Process p = new ProcessBuilder(
+            List.of(
+                java,
+                "--add-modules",
+                "jdk.incubator.vector",
+                "-Xmx256m",
+                "-cp",
+                System.getProperty("java.class.path"),
+                MappedBuildHaltChild.class.getName(),
+                dir.toString(),
+                expect.toString(),
+                op,
+                at,
+                Integer.toString(number)
+            )
+        )
+            .redirectErrorStream(true)
+            .redirectOutput(new File(log.toString()))
+            .start();
         if (!p.waitFor(120, TimeUnit.SECONDS)) {
             p.destroyForcibly();
             throw new AssertionError("the child did not end: " + Files.readString(log));
@@ -79,10 +83,7 @@ class MappedBuildHaltTest {
         TieredIndex.Config cfg = MappedBuildHaltChild.config();
         try (TieredIndex t = TieredIndex.open(dir, cfg)) {
             assertEquals(Integer.parseInt(want.get(0)), t.size());
-            TierHaltTest.assertSameAnswers(
-                    want.subList(1, want.size()),
-                    TierHaltTest.digest(t, MappedBuildHaltChild.queries()),
-                    op + " " + at);
+            TierHaltTest.assertSameAnswers(want.subList(1, want.size()), TierHaltTest.digest(t, MappedBuildHaltChild.queries()), op + " " + at);
             Manifest m = Manifest.readLatest(dir);
             Set<String> named = new TreeSet<>();
             for (Manifest.Entry e : m.entries()) named.add(Manifest.segName(e.segId()));

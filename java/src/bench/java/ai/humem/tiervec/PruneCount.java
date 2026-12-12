@@ -8,10 +8,10 @@ import java.util.Arrays;
  * of the library as it is, every count stays 0. The counts are plain statics: the replays of the benchmark write from one thread at a time.
  */
 final class PruneCount {
-    /** the callers of the selection: the lists of a new node, the list of a neighbour that is full, and the repair of consolidate() */
-    static final String[] SITES = {"insert", "reverse", "repair"};
 
-    static final String[] COUNTS = {"calls", "candidates", "examined", "keptByRule", "keptByFill", "stoppedAtLimit"};
+    /** the callers of the selection: the lists of a new node, the list of a neighbour that is full, and the repair of consolidate() */
+    static final String[] SITES = { "insert", "reverse", "repair" };
+    static final String[] COUNTS = { "calls", "candidates", "examined", "keptByRule", "keptByFill", "stoppedAtLimit" };
 
     private static int site;
     private static final long[][] TOTAL = new long[SITES.length][COUNTS.length];

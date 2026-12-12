@@ -78,7 +78,11 @@ def binary_tables(binary, exact):
             if e is not None and b is not None:
                 held.append(f"{n:,} rows: {e / n:,.0f} bytes per row exact, {b / n:,.0f} with the codes")
         if held:
-            out.append("Bytes held by the index (the fp32 vectors stay for the rerank, so the codes add to them): " + "; ".join(held) + ".")
+            out.append(
+                "Bytes held by the index (the fp32 vectors stay for the rerank, so the codes add to them): "
+                + "; ".join(held)
+                + "."
+            )
             out.append("")
     return out
 
@@ -96,15 +100,27 @@ def sq8_tables(builds, cells):
         )
         out.append("")
         efs = sorted({int(c["ef"]) for c in cells if c["data"] == data})
-        out.append("Recall@10 at each beam width (with more than one seed: the median, and the lowest to the highest seed in brackets):")
+        out.append(
+            "Recall@10 at each beam width (with more than one seed: the median, and the lowest to the highest seed in brackets):"
+        )
         out.append("")
         out.append("| arm | " + " | ".join(f"ef {ef}" for ef in efs) + " |")
         out.append("|---|" + "---:|" * len(efs))
         for arm in arms:
             row = []
             for ef in efs:
-                v = [float(c["recallMean"]) for c in cells if c["data"] == data and c["arm"] == arm and int(c["ef"]) == ef]
-                row.append("" if not v else f"{v[0]:.4f}" if len(v) == 1 else f"{statistics.median(v):.4f} ({min(v):.4f} to {max(v):.4f})")
+                v = [
+                    float(c["recallMean"])
+                    for c in cells
+                    if c["data"] == data and c["arm"] == arm and int(c["ef"]) == ef
+                ]
+                row.append(
+                    ""
+                    if not v
+                    else f"{v[0]:.4f}"
+                    if len(v) == 1
+                    else f"{statistics.median(v):.4f} ({min(v):.4f} to {max(v):.4f})"
+                )
             out.append(f"| {arm} | " + " | ".join(row) + " |")
         out.append("")
         out.append(

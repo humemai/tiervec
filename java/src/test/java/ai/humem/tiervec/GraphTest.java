@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Functional tests of the graph tier. Usage: GraphTest [quick|all|bench]. Sizes are capped at 100000 vectors. */
 public final class GraphTest {
+
     static final int DIM = 128;
 
     static float[][] data(GraphT.Gen g, int n) {
@@ -20,11 +21,10 @@ public final class GraphTest {
     static void buildParallel(GraphIndex idx, float[][] d, int threads) throws Exception {
         ExecutorService ex = Executors.newFixedThreadPool(threads);
         AtomicInteger next = new AtomicInteger();
-        for (int t = 0; t < threads; t++)
-            ex.submit(() -> {
-                int i;
-                while ((i = next.getAndIncrement()) < d.length) idxAdd(idx, i, d[i]);
-            });
+        for (int t = 0; t < threads; t++) ex.submit(() -> {
+            int i;
+            while ((i = next.getAndIncrement()) < d.length) idxAdd(idx, i, d[i]);
+        });
         ex.shutdown();
         if (!ex.awaitTermination(300, TimeUnit.SECONDS)) throw new IllegalStateException("build timeout");
     }
@@ -40,8 +40,14 @@ public final class GraphTest {
         for (int i = 0; i < n; i++) idx.add(i, d[i]);
         double buildS = (System.nanoTime() - t0) / 1e9;
         System.out.printf(
-                "  [%s] n=%d build(1 thread)=%.1fs (%.0f inserts/s) size=%d bytesHeld=%.1f MB%n",
-                label, n, buildS, n / buildS, idx.size(), idx.bytesHeld() / 1e6);
+            "  [%s] n=%d build(1 thread)=%.1fs (%.0f inserts/s) size=%d bytesHeld=%.1f MB%n",
+            label,
+            n,
+            buildS,
+            n / buildS,
+            idx.size(),
+            idx.bytesHeld() / 1e6
+        );
         GraphT.Gen qg = new GraphT.Gen(DIM, g.seed, g.cent.length, 0.4f); // same centroids, different noise
         float[][] qs = new float[nq][];
         long[][] truth = new long[nq][];
@@ -49,7 +55,7 @@ public final class GraphTest {
             qs[i] = qg.vec(1_000_000L + i);
             truth[i] = GraphT.brute(d, null, qs[i], 10, null, Metric.COSINE);
         }
-        int[] efs = {10, 20, 40, 80, 100, 200, 400, 800, 1600};
+        int[] efs = { 10, 20, 40, 80, 100, 200, 400, 800, 1600 };
         double best = 0;
         for (int ef : efs) {
             double r = 0;
@@ -63,9 +69,7 @@ public final class GraphTest {
             r /= nq;
             best = Math.max(best, r);
             long[] s = GraphT.sorted(lat, nq);
-            System.out.printf(
-                    "    ef=%-4d recall@10=%.4f  p50=%d us  p99=%d us%n",
-                    ef, r, GraphT.pct(s, 0.5) / 1000, GraphT.pct(s, 0.99) / 1000);
+            System.out.printf("    ef=%-4d recall@10=%.4f  p50=%d us  p99=%d us%n", ef, r, GraphT.pct(s, 0.5) / 1000, GraphT.pct(s, 0.99) / 1000);
         }
         GraphT.check(best >= 0.95, label + ": recall@10 >= 0.95 at some ef (best " + best + ")");
     }
@@ -73,17 +77,11 @@ public final class GraphTest {
     static void testRecall() {
         recallCurve("clustered fp32", GraphIndex.Params.defaults(), new GraphT.Gen(DIM, 7, 50, 0.4f), 20000, 300, null);
         recallCurve("uniform fp32", GraphIndex.Params.defaults(), new GraphT.Gen(DIM, 11, 1, 100f), 20000, 300, null);
-        recallCurve(
-                "clustered sq8",
-                GraphIndex.Params.defaults().withSq8(true),
-                new GraphT.Gen(DIM, 7, 50, 0.4f),
-                20000,
-                300,
-                null);
+        recallCurve("clustered sq8", GraphIndex.Params.defaults().withSq8(true), new GraphT.Gen(DIM, 7, 50, 0.4f), 20000, 300, null);
     }
 
     static void testL2Dot() {
-        for (Metric m : new Metric[] {Metric.L2, Metric.DOT}) {
+        for (Metric m : new Metric[] { Metric.L2, Metric.DOT }) {
             int n = 5000;
             GraphT.Gen g = new GraphT.Gen(DIM, 3, 20, 0.4f);
             float[][] d = data(g, n);
@@ -128,12 +126,11 @@ public final class GraphTest {
         for (int i = 0; i < n; i++) idx.add(i, d[i]);
         boolean[] del = new boolean[n];
         Set<Long> delIds = new HashSet<>();
-        for (int i = 0; i < n; i++)
-            if (i % 10 < 4) {
-                GraphT.check(idx.delete(i), "delete existing " + i);
-                del[i] = true;
-                delIds.add((long) i);
-            }
+        for (int i = 0; i < n; i++) if (i % 10 < 4) {
+            GraphT.check(idx.delete(i), "delete existing " + i);
+            del[i] = true;
+            delIds.add((long) i);
+        }
         GraphT.check(!idx.delete(0), "second delete of 0 returns false");
         GraphT.check(!idx.delete(99999999L), "delete of unknown id returns false");
         GraphT.check(idx.size() == n - delIds.size(), "size after deletes " + idx.size());
@@ -168,8 +165,15 @@ public final class GraphTest {
         }
         rAfter /= nq;
         System.out.printf(
-                "  recall@10 ef=100 before consolidate=%.4f after=%.4f; recycled=%d in %.0f ms; orphansRepaired=%d; bytes %.1f -> %.1f MB%n",
-                rBefore, rAfter, recycled, ms, idx.orphansRepaired(), b0 / 1e6, idx.bytesHeld() / 1e6);
+            "  recall@10 ef=100 before consolidate=%.4f after=%.4f; recycled=%d in %.0f ms; orphansRepaired=%d; bytes %.1f -> %.1f MB%n",
+            rBefore,
+            rAfter,
+            recycled,
+            ms,
+            idx.orphansRepaired(),
+            b0 / 1e6,
+            idx.bytesHeld() / 1e6
+        );
         GraphT.check(recycled == delIds.size(), "all tombstones recycled: " + recycled);
         GraphT.check(idx.tombstoneCount() == 0, "no tombstones after consolidate: " + idx.tombstoneCount());
         GraphT.check(!leaked, "deleted ids never returned (after consolidate)");
@@ -181,9 +185,7 @@ public final class GraphTest {
             d2[i] = g.vec(n + i);
             idx.add(n + i, d2[i]);
         }
-        GraphT.check(
-                idx.ordinalsAllocated() == hiBefore,
-                "freed slots reused: ordinals " + hiBefore + " -> " + idx.ordinalsAllocated());
+        GraphT.check(idx.ordinalsAllocated() == hiBefore, "freed slots reused: ordinals " + hiBefore + " -> " + idx.ordinalsAllocated());
         int miss = 0;
         for (int i = 0; i < extra; i++) {
             Hit[] h = idx.search(d2[i], 10, null, 100);
@@ -211,7 +213,7 @@ public final class GraphTest {
         float[][] d = data(g, n);
         GraphIndex idx = new GraphIndex(DIM, Metric.COSINE);
         for (int i = 0; i < n; i++) idx.add(i, d[i]);
-        for (int mod : new int[] {2, 10, 100, 1000}) {
+        for (int mod : new int[] { 2, 10, 100, 1000 }) {
             java.util.function.LongPredicate allow = id -> id % mod == 0;
             double r = 0;
             int nq = 100;
@@ -260,34 +262,30 @@ public final class GraphTest {
         GraphT.check(idx.filterScanBelow() == 0.02, "filterScanBelow is 0.02 by default");
         SealedGraph sg = idx.seal();
         GraphT.check(sg.filterScanBelow() == 0.02, "sealed filterScanBelow is 0.02 by default");
-        for (double bad : new double[] {-0.1, 1.5, Double.NaN}) {
+        for (double bad : new double[] { -0.1, 1.5, Double.NaN }) {
             try {
                 idx.filterScanBelow(bad);
                 GraphT.check(false, "filterScanBelow " + bad + " must throw");
-            } catch (IllegalArgumentException ok) {
-            }
+            } catch (IllegalArgumentException ok) {}
             try {
                 sg.filterScanBelow(bad);
                 GraphT.check(false, "sealed filterScanBelow " + bad + " must throw");
-            } catch (IllegalArgumentException ok) {
-            }
+            } catch (IllegalArgumentException ok) {}
             try {
                 idx.search(g.vec(1), 10, id -> true, 100, bad);
                 GraphT.check(false, "search with " + bad + " must throw");
-            } catch (IllegalArgumentException ok) {
-            }
+            } catch (IllegalArgumentException ok) {}
         }
-        String[] names = {"mutable", "sealed"};
+        String[] names = { "mutable", "sealed" };
         long walk = FilterPlan.WALK_FIRST * 100L,
-                deg0 = 2L * idx.params().M(); // the walk first of a sealed graph, and one neighbor list of layer 0
+            deg0 = 2L * idx.params().M(); // the walk first of a sealed graph, and one neighbor list of layer 0
         for (int which = 0; which < 2; which++) {
             final int w = which;
-            Searcher on =
-                    (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.05) : sg.search(q, 10, allow, 100, 0.05);
-            Searcher off =
-                    (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.0) : sg.search(q, 10, allow, 100, 0.0);
-            for (int mod : new int[] {100, 1000}) { // shares 0.01 and 0.001, below 0.05
-                long[] calls = {0};
+            Searcher on = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.05) : sg.search(q, 10, allow, 100, 0.05);
+            Searcher off = (q, allow) -> w == 0 ? idx.search(q, 10, allow, 100, 0.0) : sg.search(q, 10, allow, 100, 0.0);
+            for (int mod : new int[] { 100, 1000 }) {
+                // shares 0.01 and 0.001, below 0.05
+                long[] calls = { 0 };
                 java.util.function.LongPredicate allow = id -> {
                     calls[0]++;
                     return id % mod == 0;
@@ -301,11 +299,21 @@ public final class GraphTest {
                     calls[0] = 0;
                     Hit[] h = on.run(q, allow);
                     long c = calls[0];
-                    long lo = live + (w == 1 ? walk : 0), hi = live + FilterPlan.SAMPLE + (w == 1 ? walk + deg0 : 0);
+                    long lo = live + (w == 1 ? walk : 0),
+                        hi = live + FilterPlan.SAMPLE + (w == 1 ? walk + deg0 : 0);
                     GraphT.check(
-                            c > lo && c <= hi,
-                            names[w] + " 1/" + mod + ": " + (w == 1 ? "a walk first that does not end, " : "")
-                                    + "one estimate and one scan, " + c + " predicate calls for " + live + " live ids");
+                        c > lo && c <= hi,
+                        names[w] +
+                            " 1/" +
+                            mod +
+                            ": " +
+                            (w == 1 ? "a walk first that does not end, " : "") +
+                            "one estimate and one scan, " +
+                            c +
+                            " predicate calls for " +
+                            live +
+                            " live ids"
+                    );
                     long[] t = GraphT.brute(d, del, q, 10, id -> id % mod == 0, Metric.COSINE);
                     r += GraphT.recall(h, t);
                     if (h.length != t.length) shortQ++;
@@ -313,13 +321,13 @@ public final class GraphTest {
                 }
                 r /= nq;
                 GraphT.check(
-                        r >= 0.995 && shortQ == 0,
-                        names[w] + " 1/" + mod + ": scan-first equals brute force up to float ties, recall " + r
-                                + ", short " + shortQ);
+                    r >= 0.995 && shortQ == 0,
+                    names[w] + " 1/" + mod + ": scan-first equals brute force up to float ties, recall " + r + ", short " + shortQ
+                );
                 GraphT.check(!badIds, names[w] + " 1/" + mod + ": only allowed live ids");
             }
             // above the threshold: the walk, same hits as with the option off, fewer predicate calls than a scan
-            long[] calls = {0};
+            long[] calls = { 0 };
             java.util.function.LongPredicate half = id -> {
                 calls[0]++;
                 return id % 2 == 0;
@@ -341,44 +349,40 @@ public final class GraphTest {
         }
         // the instance setting is what the 4-argument search uses
         idx.filterScanBelow(0.05);
-        long[] calls = {0};
+        long[] calls = { 0 };
         Hit[] h = idx.search(
-                g.vec(5),
-                10,
-                id -> {
-                    calls[0]++;
-                    return id % 500 == 0;
-                },
-                100);
+            g.vec(5),
+            10,
+            id -> {
+                calls[0]++;
+                return id % 500 == 0;
+            },
+            100
+        );
         GraphT.check(
-                calls[0] > live && calls[0] <= live + FilterPlan.SAMPLE && h.length > 0,
-                "instance setting is used by search(q, k, allow, ef): " + calls[0] + " calls");
+            calls[0] > live && calls[0] <= live + FilterPlan.SAMPLE && h.length > 0,
+            "instance setting is used by search(q, k, allow, ef): " + calls[0] + " calls"
+        );
         idx.filterScanBelow(0.0);
         GraphT.check(idx.search(g.vec(5), 10, id -> id % 500 == 0, 100).length > 0, "option off again");
-        GraphT.check(
-                idx.search(g.vec(5), 10, id -> false, 100, 0.05).length == 0,
-                "reject-all with scan-first returns nothing");
+        GraphT.check(idx.search(g.vec(5), 10, id -> false, 100, 0.05).length == 0, "reject-all with scan-first returns nothing");
         GraphT.check(idx.filterScanBelow() == 0.0, "0 stays available as an explicit setting");
-        // the default: a new index has 0.02, and a sealed graph that keeps it walks first, then samples and scans at a
-        // small share in the 4-argument search
-        GraphT.check(
-                new GraphIndex(DIM, Metric.COSINE).filterScanBelow() == 0.02,
-                "a new GraphIndex has filterScanBelow 0.02");
-        long[] sealedCalls = {0};
+        // the default: a new index has 0.02, and a sealed graph that keeps it walks first, then samples and scans at a small share in the 4-argument search
+        GraphT.check(new GraphIndex(DIM, Metric.COSINE).filterScanBelow() == 0.02, "a new GraphIndex has filterScanBelow 0.02");
+        long[] sealedCalls = { 0 };
         Hit[] hs = sg.search(
-                g.vec(6),
-                10,
-                id -> {
-                    sealedCalls[0]++;
-                    return id % 500 == 0;
-                },
-                100);
+            g.vec(6),
+            10,
+            id -> {
+                sealedCalls[0]++;
+                return id % 500 == 0;
+            },
+            100
+        );
         GraphT.check(
-                sealedCalls[0] > live + walk
-                        && sealedCalls[0] <= live + FilterPlan.SAMPLE + walk + deg0
-                        && hs.length > 0,
-                "the default 0.02 walks first, then samples and scans in search(q, k, allow, ef): " + sealedCalls[0]
-                        + " calls for " + live + " live ids");
+            sealedCalls[0] > live + walk && sealedCalls[0] <= live + FilterPlan.SAMPLE + walk + deg0 && hs.length > 0,
+            "the default 0.02 walks first, then samples and scans in search(q, k, allow, ef): " + sealedCalls[0] + " calls for " + live + " live ids"
+        );
     }
 
     /**
@@ -396,9 +400,11 @@ public final class GraphTest {
         for (int i = 0; i < n; i++) idx.add(i, d[i]);
         SealedGraph sg = idx.seal();
         GraphT.check(FilterPlan.walkFirst && sg.filterScanBelow() == 0.02, "walk first at 0.02 is the default plan");
-        int ended = 0, wentOn = 0, scanned = 0;
+        int ended = 0,
+            wentOn = 0,
+            scanned = 0;
         double scanRecall = 0;
-        long[] calls = {0};
+        long[] calls = { 0 };
         for (int i = 0; i < 20; i++) {
             float[] q = g.vec(600000 + i);
             Set<Long> near = new HashSet<>();
@@ -425,7 +431,7 @@ public final class GraphTest {
                     return id % 1000 == 0;
                 }
             };
-            String[] names = {"nearest 500", "1/2", "1/20", "1/100", "1/1000"};
+            String[] names = { "nearest 500", "1/2", "1/20", "1/100", "1/1000" };
             for (int f = 0; f < filters.length; f++) {
                 calls[0] = 0;
                 Hit[] off = sg.search(q, 10, filters[f], 100, 0.0);
@@ -447,41 +453,55 @@ public final class GraphTest {
                     FilterPlan.walkFirst = true;
                 }
                 GraphT.check(
-                        cd == cw && identicalHits(byDefault, on),
-                        "walk first, " + names[f] + ", query " + i
-                                + ": the 4-argument search takes the plan of 0.02 with walk first, " + cd
-                                + " predicate calls against " + cw);
+                    cd == cw && identicalHits(byDefault, on),
+                    "walk first, " +
+                        names[f] +
+                        ", query " +
+                        i +
+                        ": the 4-argument search takes the plan of 0.02 with walk first, " +
+                        cd +
+                        " predicate calls against " +
+                        cw
+                );
                 if (cw == c0 && identicalHits(on, off)) ended++;
                 else if (cw == c0 + FilterPlan.SAMPLE && identicalHits(on, off)) wentOn++;
                 else if (cw > cs && cs >= n && identicalHits(on, plain)) {
                     scanned++;
                     scanRecall += GraphT.recall(on, GraphT.brute(d, null, q, 10, filters[f], Metric.COSINE));
-                } else
-                    GraphT.check(
-                            false,
-                            "walk first, " + names[f] + ", query " + i + ": " + cw + " predicate calls against " + c0
-                                    + " at 0 and " + cs + " at 0.02; the hits of 0: " + identicalHits(on, off)
-                                    + ", of 0.02: " + identicalHits(on, plain));
+                } else GraphT.check(
+                    false,
+                    "walk first, " +
+                        names[f] +
+                        ", query " +
+                        i +
+                        ": " +
+                        cw +
+                        " predicate calls against " +
+                        c0 +
+                        " at 0 and " +
+                        cs +
+                        " at 0.02; the hits of 0: " +
+                        identicalHits(on, off) +
+                        ", of 0.02: " +
+                        identicalHits(on, plain)
+                );
             }
         }
-        System.out.printf(
-                "  walk first: %d walks ended within the budget, %d went on after the sample, %d fell back to the scan%n",
-                ended, wentOn, scanned);
+        System.out.printf("  walk first: %d walks ended within the budget, %d went on after the sample, %d fell back to the scan%n", ended, wentOn, scanned);
+        GraphT.check(ended > 0 && wentOn > 0 && scanned > 0, "walk first takes all three ways: " + ended + " / " + wentOn + " / " + scanned);
         GraphT.check(
-                ended > 0 && wentOn > 0 && scanned > 0,
-                "walk first takes all three ways: " + ended + " / " + wentOn + " / " + scanned);
-        GraphT.check(
-                scanRecall / Math.max(1, scanned) >= 0.995,
-                "a walk that does not end falls back to the exact scan: recall " + scanRecall / Math.max(1, scanned));
+            scanRecall / Math.max(1, scanned) >= 0.995,
+            "a walk that does not end falls back to the exact scan: recall " + scanRecall / Math.max(1, scanned)
+        );
         GraphT.check(FilterPlan.walkFirst, "walk first is on again after the test");
     }
 
     /** the same ids with the same score bits, in the same order */
     static boolean identicalHits(Hit[] a, Hit[] b) {
         if (a.length != b.length) return false;
-        for (int j = 0; j < a.length; j++)
-            if (a[j].id() != b[j].id()
-                    || Float.floatToRawIntBits(a[j].score()) != Float.floatToRawIntBits(b[j].score())) return false;
+        for (int j = 0; j < a.length; j++) if (
+            a[j].id() != b[j].id() || Float.floatToRawIntBits(a[j].score()) != Float.floatToRawIntBits(b[j].score())
+        ) return false;
         return true;
     }
 
@@ -498,18 +518,15 @@ public final class GraphTest {
         int c = 0;
         for (Hit x : h2) if (x.id() == 7) c++;
         GraphT.check(c <= 1, "id 7 appears at most once: " + c);
-        for (Hit x : h2)
-            if (x.id() == 7)
-                GraphT.check(x.score() < 0.99f, "old vector of 7 no longer matches strongly: " + x.score());
+        for (Hit x : h2) if (x.id() == 7) GraphT.check(x.score() < 0.99f, "old vector of 7 no longer matches strongly: " + x.score());
     }
 
     static void testSealAndRoundTrip() {
         int n = 8000;
         GraphT.Gen g = new GraphT.Gen(DIM, 19, 40, 0.4f);
         float[][] d = data(g, n);
-        for (boolean sq8 : new boolean[] {false, true}) {
-            GraphIndex idx = new GraphIndex(
-                    DIM, Metric.COSINE, GraphIndex.Params.defaults().withSq8(sq8));
+        for (boolean sq8 : new boolean[] { false, true }) {
+            GraphIndex idx = new GraphIndex(DIM, Metric.COSINE, GraphIndex.Params.defaults().withSq8(sq8));
             for (int i = 0; i < n; i++) idx.add(i, d[i]);
             boolean[] del = new boolean[n];
             for (int i = 0; i < n; i += 7) {
@@ -519,7 +536,8 @@ public final class GraphTest {
             SealedGraph sg = idx.seal();
             GraphT.check(sg.size() == idx.size(), "sealed size " + sg.size() + " vs " + idx.size());
             int nq = 150;
-            double rm = 0, rs = 0;
+            double rm = 0,
+                rs = 0;
             boolean leak = false;
             for (int i = 0; i < nq; i++) {
                 float[] q = g.vec(600000 + i);
@@ -532,8 +550,13 @@ public final class GraphTest {
             rm /= nq;
             rs /= nq;
             System.out.printf(
-                    "  sq8=%b recall@10 mutable=%.4f sealed=%.4f; bytes mutable=%.1f MB sealed=%.1f MB%n",
-                    sq8, rm, rs, idx.bytesHeld() / 1e6, sg.bytesHeld() / 1e6);
+                "  sq8=%b recall@10 mutable=%.4f sealed=%.4f; bytes mutable=%.1f MB sealed=%.1f MB%n",
+                sq8,
+                rm,
+                rs,
+                idx.bytesHeld() / 1e6,
+                sg.bytesHeld() / 1e6
+            );
             GraphT.check(!leak, "sealed never returns deleted ids");
             GraphT.check(rs >= 0.93, "sealed recall " + rs);
             GraphT.check(sg.bytesHeld() < idx.bytesHeld(), "sealed form is smaller");
@@ -547,8 +570,7 @@ public final class GraphTest {
             try {
                 sg.add(1, q0);
                 GraphT.check(false, "sealed add must throw");
-            } catch (UnsupportedOperationException ok) {
-            }
+            } catch (UnsupportedOperationException ok) {}
             java.util.function.LongPredicate allow = id -> id % 100 == 0;
             Hit[] fh = sg.search(g.vec(3), 10, allow);
             boolean bad = fh.length != 10;
@@ -566,23 +588,24 @@ public final class GraphTest {
             rb /= nq;
             GraphT.check(rb >= 0.93, "re-inflated recall " + rb);
             back.add(5_000_000L, d[3]);
-            GraphT.check(
-                    back.search(d[3], 5, null)[0].score() > 0.999f && back.size() == sg.size() + 1,
-                    "add after fromSealed works");
+            GraphT.check(back.search(d[3], 5, null)[0].score() > 0.999f && back.size() == sg.size() + 1, "add after fromSealed works");
         }
     }
 
     static void testKernels() {
         java.util.Random r = new java.util.Random(1);
-        for (int dim : new int[] {1, 7, 8, 33, 128, 768, 1536}) {
-            float[] a = new float[dim], b = new float[dim];
+        for (int dim : new int[] { 1, 7, 8, 33, 128, 768, 1536 }) {
+            float[] a = new float[dim],
+                b = new float[dim];
             byte[] c = new byte[dim];
             for (int i = 0; i < dim; i++) {
                 a[i] = r.nextFloat() - .5f;
                 b[i] = r.nextFloat() - .5f;
                 c[i] = (byte) r.nextInt(256);
             }
-            double dot = 0, l2 = 0, dq = 0;
+            double dot = 0,
+                l2 = 0,
+                dq = 0;
             for (int i = 0; i < dim; i++) {
                 dot += (double) a[i] * b[i];
                 l2 += (double) (a[i] - b[i]) * (a[i] - b[i]);
@@ -603,9 +626,7 @@ public final class GraphTest {
         if (threads == 1) for (int i = 0; i < n; i++) idx.add(i, d[i]);
         else buildParallel(idx, d, threads);
         double s = (System.nanoTime() - t0) / 1e9;
-        System.out.printf(
-                "  BENCH n=%d dim=%d threads=%d build=%.1fs (%.0f inserts/s) bytesHeld=%.1f MB%n",
-                n, DIM, threads, s, n / s, idx.bytesHeld() / 1e6);
+        System.out.printf("  BENCH n=%d dim=%d threads=%d build=%.1fs (%.0f inserts/s) bytesHeld=%.1f MB%n", n, DIM, threads, s, n / s, idx.bytesHeld() / 1e6);
         int nq = 300;
         GraphT.Gen qg = new GraphT.Gen(DIM, 23, 100, 0.4f);
         float[][] qs = new float[nq][];
@@ -614,45 +635,51 @@ public final class GraphTest {
             qs[i] = qg.vec(2_000_000L + i);
             truth[i] = GraphT.brute(d, null, qs[i], 10, null, Metric.COSINE);
         }
-        for (int ef : new int[] {20, 50, 100, 200, 400}) {
+        for (int ef : new int[] { 20, 50, 100, 200, 400 }) {
             double r = 0;
             long[] lat = new long[nq];
-            for (int rep = 0; rep < 2; rep++)
-                for (int i = 0; i < nq; i++) {
-                    long a = System.nanoTime();
-                    Hit[] h = idx.search(qs[i], 10, null, ef);
-                    if (rep == 1) {
-                        lat[i] = System.nanoTime() - a;
-                        r += GraphT.recall(h, truth[i]);
-                    }
+            for (int rep = 0; rep < 2; rep++) for (int i = 0; i < nq; i++) {
+                long a = System.nanoTime();
+                Hit[] h = idx.search(qs[i], 10, null, ef);
+                if (rep == 1) {
+                    lat[i] = System.nanoTime() - a;
+                    r += GraphT.recall(h, truth[i]);
                 }
+            }
             long[] so = GraphT.sorted(lat, nq);
             System.out.printf(
-                    "  BENCH n=%d ef=%-4d recall@10=%.4f p50=%d us p99=%d us (single thread, warm, 2nd pass)%n",
-                    n, ef, r / nq, GraphT.pct(so, .5) / 1000, GraphT.pct(so, .99) / 1000);
+                "  BENCH n=%d ef=%-4d recall@10=%.4f p50=%d us p99=%d us (single thread, warm, 2nd pass)%n",
+                n,
+                ef,
+                r / nq,
+                GraphT.pct(so, .5) / 1000,
+                GraphT.pct(so, .99) / 1000
+            );
         }
         long a = System.nanoTime();
         SealedGraph sg = idx.seal();
         double sealMs = (System.nanoTime() - a) / 1e6;
-        System.out.printf(
-                "  BENCH sealed in %.0f ms, bytes %.1f MB (mutable %.1f MB)%n",
-                sealMs, sg.bytesHeld() / 1e6, idx.bytesHeld() / 1e6);
-        for (int ef : new int[] {50, 100, 200}) {
+        System.out.printf("  BENCH sealed in %.0f ms, bytes %.1f MB (mutable %.1f MB)%n", sealMs, sg.bytesHeld() / 1e6, idx.bytesHeld() / 1e6);
+        for (int ef : new int[] { 50, 100, 200 }) {
             double r = 0;
             long[] lat = new long[nq];
-            for (int rep = 0; rep < 2; rep++)
-                for (int i = 0; i < nq; i++) {
-                    long t = System.nanoTime();
-                    Hit[] h = sg.search(qs[i], 10, null, ef);
-                    if (rep == 1) {
-                        lat[i] = System.nanoTime() - t;
-                        r += GraphT.recall(h, truth[i]);
-                    }
+            for (int rep = 0; rep < 2; rep++) for (int i = 0; i < nq; i++) {
+                long t = System.nanoTime();
+                Hit[] h = sg.search(qs[i], 10, null, ef);
+                if (rep == 1) {
+                    lat[i] = System.nanoTime() - t;
+                    r += GraphT.recall(h, truth[i]);
                 }
+            }
             long[] so = GraphT.sorted(lat, nq);
             System.out.printf(
-                    "  BENCH sealed n=%d ef=%-4d recall@10=%.4f p50=%d us p99=%d us%n",
-                    n, ef, r / nq, GraphT.pct(so, .5) / 1000, GraphT.pct(so, .99) / 1000);
+                "  BENCH sealed n=%d ef=%-4d recall@10=%.4f p50=%d us p99=%d us%n",
+                n,
+                ef,
+                r / nq,
+                GraphT.pct(so, .5) / 1000,
+                GraphT.pct(so, .99) / 1000
+            );
         }
         GraphT.check(true, "bench ran");
     }

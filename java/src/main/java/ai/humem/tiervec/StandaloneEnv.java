@@ -7,6 +7,7 @@ import java.util.concurrent.Executor;
  * does; the executor is here for a caller that uses this environment as the base of its own.
  */
 final class StandaloneEnv implements HostEnv {
+
     static final StandaloneEnv INSTANCE = new StandaloneEnv();
     private static final Permit GRANTED = () -> {};
 

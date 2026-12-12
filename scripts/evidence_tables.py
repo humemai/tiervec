@@ -57,7 +57,16 @@ REAL = "--queries 1000 --reps 3 --ef-sweep 20,50,100,200,400,800,1600,3200 --sha
 RUNS_106_REAL = {
     "a0": ("a0-real100k-def", "100k", "13g", REAL, "real100k", "100000", "16", "200"),
     "a1": ("a1-real1m-def", "1M", "13g", REAL, "real1m", "999000", "16", "200"),
-    "a2": ("a2-real1m-efc400-m32", "1M: M 32, efConstruction 400", "13g", REAL + " --efc 400 --m 32", "real1m", "999000", "32", "400"),
+    "a2": (
+        "a2-real1m-efc400-m32",
+        "1M: M 32, efConstruction 400",
+        "13g",
+        REAL + " --efc 400 --m 32",
+        "real1m",
+        "999000",
+        "32",
+        "400",
+    ),
 }
 DIM_REAL = "768"
 CORES_REAL = "12-17"
@@ -127,10 +136,16 @@ def gate(path: Path, run: dict, heap: str, options: str, pin: str) -> None:
 
 def cells(run: dict, kind: str, ef: str, share: str = "none", scan_first: str = "false") -> list[dict]:
     """The cells of that kind, in the order they ran."""
-    return [c for c in run["search"] if c["kind"] == kind and c["ef"] == ef and c["share"] == share and c["scanFirst"] == scan_first]
+    return [
+        c
+        for c in run["search"]
+        if c["kind"] == kind and c["ef"] == ef and c["share"] == share and c["scanFirst"] == scan_first
+    ]
 
 
-def cell(run: dict, kind: str, ef: str, share: str = "none", scan_first: str = "false", may_differ: bool = False) -> dict | None:
+def cell(
+    run: dict, kind: str, ef: str, share: str = "none", scan_first: str = "false", may_differ: bool = False
+) -> dict | None:
     """The last cell of that kind. A file whose --ef-sweep names the main --ef has two, and the sweep ran later. Their recall has to agree,
     unless the caller says that the page shows both."""
     found = cells(run, kind, ef, share, scan_first)
@@ -176,7 +191,10 @@ def tables_106() -> str:
                 t["BENCH-SUMMARY"]["wallSeconds"],
             ]
         )
-    out += table(["File", "Date (UTC)", "Commit", "JDK", "Queries", "Timed passes", "Data checksum", "Heap", "Wall seconds"], rows)
+    out += table(
+        ["File", "Date (UTC)", "Commit", "JDK", "Queries", "Timed passes", "Data checksum", "Heap", "Wall seconds"],
+        rows,
+    )
 
     pair = ("s100k", "s1m")
     names = [RUNS_106[k][1] for k in pair]
@@ -194,9 +212,26 @@ def tables_106() -> str:
     for share in shares:
         walk = cell(runs["s1m"], "filtered", "100", share, "false")
         scan = cell(runs["s1m"], "filtered", "100", share, "true")
-        rows.append([share, recall(walk), millis(walk), recall(scan), millis(scan), f"{int(scan['p50us']) / int(walk['p50us']):.2f}"])
+        rows.append(
+            [
+                share,
+                recall(walk),
+                millis(walk),
+                recall(scan),
+                millis(scan),
+                f"{int(scan['p50us']) / int(walk['p50us']):.2f}",
+            ]
+        )
     out += table(
-        ["Allowed share", "recall walk", "p50 ms walk", "recall scan-first", "p50 ms scan-first", "p50 ratio, scan-first / walk"], rows
+        [
+            "Allowed share",
+            "recall walk",
+            "p50 ms walk",
+            "recall scan-first",
+            "p50 ms scan-first",
+            "p50 ratio, scan-first / walk",
+        ],
+        rows,
     )
 
     build_rows = (
@@ -209,7 +244,9 @@ def tables_106() -> str:
     )
 
     def build_table(keys: tuple[str, ...]) -> list[str]:
-        rows = [[label] + [runs[k]["tags"].get(tag, {}).get(field, "") for k in keys] for label, tag, field in build_rows]
+        rows = [
+            [label] + [runs[k]["tags"].get(tag, {}).get(field, "") for k in keys] for label, tag, field in build_rows
+        ]
         return table([""] + [RUNS_106[k][1] for k in keys], rows)
 
     out += ["### Build", ""] + build_table(pair)
@@ -223,7 +260,10 @@ def tables_106() -> str:
         [
             ["seconds", f"{float(conc['seconds']):.0f}"],
             ["writer threads, search threads", f"{conc['writers']}, {conc['searchers']}"],
-            ["adds per second (the writers were throttled to)", f"{conc['addsPerSecond']} ({float(conc['addsTargetPerSecond']):.0f})"],
+            [
+                "adds per second (the writers were throttled to)",
+                f"{conc['addsPerSecond']} ({float(conc['addsTargetPerSecond']):.0f})",
+            ],
             ["deletes per second", conc["deletesPerSecond"]],
             ["searches per second", conc["searchesPerSecond"]],
             ["search p50 ms", millis(conc, "searchP50us")],
@@ -290,7 +330,10 @@ def real_runs() -> dict:
             problems.append("the exact answers of the data files disagree with the harness's scan")
         if problems:
             raise SystemExit(f"{stem}: " + "; ".join(problems))
-    if runs["a1"]["tags"]["DATA"]["checksumFirst1000AndQuery0"] != runs["a2"]["tags"]["DATA"]["checksumFirst1000AndQuery0"]:
+    if (
+        runs["a1"]["tags"]["DATA"]["checksumFirst1000AndQuery0"]
+        != runs["a2"]["tags"]["DATA"]["checksumFirst1000AndQuery0"]
+    ):
         raise SystemExit("the two 1M arms ran on different data")
     return runs
 
@@ -381,7 +424,9 @@ def tables_106_real() -> str:
     agree = {k: at_100(runs, k, 0)["recall"] == at_100(runs, k, 1)["recall"] for k in keys}
     tails = {k: int(runs[k]["tags"]["BUILD-STATS"]["tail"]) for k in keys}
     if agree != {"a0": False, "a1": True, "a2": True} or not (tails["a0"] > 0 and tails["a1"] == tails["a2"] == 0):
-        raise SystemExit(f"the page's text on the two cells or the tail no longer fits the files: agree={agree} tail={tails}")
+        raise SystemExit(
+            f"the page's text on the two cells or the tail no longer fits the files: agree={agree} tail={tails}"
+        )
 
     def difference(high: str, low: str, which: int) -> float:
         return float(at_100(runs, high, which)["recall"]) - float(at_100(runs, low, which)["recall"])
@@ -391,10 +436,14 @@ def tables_106_real() -> str:
         ["Difference in recall@10", "sweep cells", "main-run cells"],
         [
             ["100k minus 1M, default build"] + [f"{difference('a0', 'a1', w):.4f}" for w in (1, 0)],
-            ["M 32, efConstruction 400 minus default build, at 1M"] + [f"{difference('a2', 'a1', w):.4f}" for w in (1, 0)],
+            ["M 32, efConstruction 400 minus default build, at 1M"]
+            + [f"{difference('a2', 'a1', w):.4f}" for w in (1, 0)],
         ],
     )
-    out += [f"The bar for no drop with size, written before the runs: a difference of at most {DROP_BAR} from 100k to 1M.", ""]
+    out += [
+        f"The bar for no drop with size, written before the runs: a difference of at most {DROP_BAR} from 100k to 1M.",
+        "",
+    ]
     settled = {k: float(runs[k]["tags"]["BUILD"]["settledSeconds"]) for k in keys}
     if (
         not all(difference("a0", "a1", w) <= DROP_BAR and difference("a2", "a1", w) > 0 for w in (0, 1))
@@ -405,7 +454,8 @@ def tables_106_real() -> str:
     out += ["### Filtered search at `ef` 100, allowed share 0.01", ""]
     filtered = [cell(runs[k], "filtered", "100", "0.01") for k in keys]
     out += table(
-        [""] + names, [["recall@10"] + [recall(c) for c in filtered], ["p50 ms (a direction only)"] + [millis(c) for c in filtered]]
+        [""] + names,
+        [["recall@10"] + [recall(c) for c in filtered], ["p50 ms (a direction only)"] + [millis(c) for c in filtered]],
     )
 
     build_rows = (
@@ -421,7 +471,9 @@ def tables_106_real() -> str:
         ("wall seconds of the run", "BENCH-SUMMARY", "wallSeconds"),
     )
     out += ["### Build on real data", ""]
-    out += table([""] + names, [[label] + [runs[k]["tags"][tag][field] for k in keys] for label, tag, field in build_rows])
+    out += table(
+        [""] + names, [[label] + [runs[k]["tags"][tag][field] for k in keys] for label, tag, field in build_rows]
+    )
 
     out += ["### Commands on real data", ""]
     for stem, _, heap, options, data, *_ in RUNS_106_REAL.values():

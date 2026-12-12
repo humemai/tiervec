@@ -18,6 +18,7 @@ import java.util.function.LongPredicate;
  * <p>One instance is for one thread. It reads an fp32 graph only.
  */
 final class FilterPick {
+
     enum Plan {
         WALK,
         SCAN,
@@ -28,8 +29,8 @@ final class FilterPick {
     static final int SCAN_ROWS_PER_EF = 20;
     /** the rows of the second sample, the nearest to the query that the graph reaches without a distance on layer 0 */
     static final int LOCAL = 256;
-
-    static final double SCAN_BELOW = 0.5, AWARE_UP_TO = 1.5;
+    static final double SCAN_BELOW = 0.5,
+        AWARE_UP_TO = 1.5;
     private static final double PHI = 0.6180339887498949;
 
     /**
@@ -76,14 +77,15 @@ final class FilterPick {
         }
         long[] calls = new long[1];
         Hit[] hits = g.search(
-                query,
-                k,
-                id -> {
-                    calls[0]++;
-                    return filter.test(id);
-                },
-                ef,
-                0.0);
+            query,
+            k,
+            id -> {
+                calls[0]++;
+                return filter.test(id);
+            },
+            ef,
+            0.0
+        );
         // only a scan asks the predicate about every row (FilterScreen checks that a walk of this size cannot)
         return new Result(hits, Plan.WALK, calls[0] >= g.size(), share, local, upper);
     }
@@ -95,9 +97,10 @@ final class FilterPick {
     /** the share of passing rows in the sample that {@link FilterPlan} takes */
     private double sampledShare(LongPredicate filter) {
         int sample = Math.min(FilterPlan.SAMPLE, g.n);
-        int live = 0, pass = 0;
+        int live = 0,
+            pass = 0;
         for (int j = 0; j < sample; j++) {
-            int o = sample == g.n ? j : Math.min(g.n - 1, (int) (((j + 0.5) * PHI % 1.0) * g.n));
+            int o = sample == g.n ? j : Math.min(g.n - 1, (int) ((((j + 0.5) * PHI) % 1.0) * g.n));
             if (g.isDead(o)) continue;
             live++;
             if (filter.test(g.ids[o])) pass++;
@@ -135,7 +138,10 @@ final class FilterPick {
             java.util.Arrays.fill(seen, 0);
             gen = 1;
         }
-        int head = 0, tail = 0, live = 0, pass = 0;
+        int head = 0,
+            tail = 0,
+            live = 0,
+            pass = 0;
         seen[entry] = gen;
         queue[tail++] = entry;
         while (head < tail && live < LOCAL) {

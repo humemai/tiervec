@@ -43,7 +43,9 @@ def load(root):
         seed = re.search(r"^OPTIONS .*?\bseed=(\d+)", text, re.M).group(1)
         data = "real" if re.search(r"^POOL dir=", text, re.M) else "generated"
         rows = read_tsv(results)
-        cell = cells.setdefault((data, seed, rows[0]["shape"]), {"rows": {}, "recall": defaultdict(list), "trainings": {}})
+        cell = cells.setdefault(
+            (data, seed, rows[0]["shape"]), {"rows": {}, "recall": defaultdict(list), "trainings": {}}
+        )
         again = sorted({r["variant"] for r in rows} & set(cell["rows"]))
         if again:
             sys.exit(
@@ -79,7 +81,9 @@ def at_budget(points, budget):
         return None
     for (d0, r0), (d1, r1) in zip(points, points[1:]):
         if d0 <= budget <= d1:
-            return r0 if d1 == d0 else r0 + (r1 - r0) * (math.log(budget) - math.log(d0)) / (math.log(d1) - math.log(d0))
+            return (
+                r0 if d1 == d0 else r0 + (r1 - r0) * (math.log(budget) - math.log(d0)) / (math.log(d1) - math.log(d0))
+            )
     return points[-1][1]
 
 
@@ -180,7 +184,9 @@ def main(root):
         sys.exit(
             f"no verdict: the screen has 12 cells (generated and real, seeds 1, 2, 3, shapes a10k and a30k); missing {sorted(expected - set(cells))}, unexpected {sorted(set(cells) - expected)}"
         )
-    configured = {line.split()[0] for line in VARIANTS.read_text().splitlines() if line.strip() and not line.startswith("#")}
+    configured = {
+        line.split()[0] for line in VARIANTS.read_text().splitlines() if line.strip() and not line.startswith("#")
+    }
     for key, cell in cells.items():
         if configured - set(cell["rows"]):
             sys.exit(f"the cell {key} lacks the variants {sorted(configured - set(cell['rows']))}")
@@ -219,12 +225,16 @@ def main(root):
     rabitq = [
         a
         for a in arms
-        if all(j["bars"][1] and j["bars"][2] and j["bars"][3] and j["w"] <= CHEAPER and j["b"] > DEARER for j in verdicts[a])
+        if all(
+            j["bars"][1] and j["bars"][2] and j["bars"][3] and j["w"] <= CHEAPER and j["b"] > DEARER
+            for j in verdicts[a]
+        )
     ]
     lire = [
         a
         for a in arms
-        if all(j["bars"][1] and j["bars"][2] for j in verdicts[a]) and any(not j["bars"][3] or j["w"] > CHEAPER for j in verdicts[a])
+        if all(j["bars"][1] and j["bars"][2] for j in verdicts[a])
+        and any(not j["bars"][3] or j["w"] > CHEAPER for j in verdicts[a])
     ]
     print("VERDICT passed (a code passes if either overlap does): " + (", ".join(name(a) for a in passed) or "none"))
     print("VERDICT second batch, 1-bit codes admitted by: " + (", ".join(name(a) for a in rabitq) or "none"))

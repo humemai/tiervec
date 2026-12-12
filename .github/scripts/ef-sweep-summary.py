@@ -80,7 +80,9 @@ def table(seeds, bar, default, rows_n, dim):
         lines.append(f"| {seed} | " + " | ".join(cells) + " |")
     wrong = sum(w for rows in seeds.values() for _, w in rows.values())
     lines.append("")
-    lines.append(f"Hits that were not live, not allowed, or scored with another vector, over all seeds, phases and ef: {wrong}.")
+    lines.append(
+        f"Hits that were not live, not allowed, or scored with another vector, over all seeds, phases and ef: {wrong}."
+    )
     return "\n".join(lines)
 
 

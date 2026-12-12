@@ -27,10 +27,15 @@ import org.junit.jupiter.api.Test;
  * map must be empty and the tier idle (a floor entry that nobody drops would keep a hidden copy hidden for ever).
  */
 class RebuildSwapRaceTest {
-    static final int DIM = 32, ROWS = 1000, DELETED = 1500, READDED = 500;
+
+    static final int DIM = 32,
+        ROWS = 1000,
+        DELETED = 1500,
+        READDED = 500;
 
     /** a search that stops inside its first call of the allow predicate, and goes on when told to */
     private static final class HeldSearch {
+
         final CountDownLatch inside = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
         final AtomicBoolean first = new AtomicBoolean();
@@ -50,15 +55,13 @@ class RebuildSwapRaceTest {
                 }
                 return true;
             };
-            thread = new Thread(
-                    () -> {
-                        try {
-                            result.set(ix.search(q, 10, allow, 200));
-                        } catch (Throwable t) {
-                            error.set(t);
-                        }
-                    },
-                    name);
+            thread = new Thread(() -> {
+                try {
+                    result.set(ix.search(q, 10, allow, 200));
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            }, name);
             thread.setDaemon(true);
             thread.start();
         }
@@ -77,8 +80,7 @@ class RebuildSwapRaceTest {
     void searchThatStartedBeforeARebuildSwapDoesNotReturnHiddenCopies() throws Exception {
         TieredIndex.Config d = TieredIndex.Config.defaults();
         // only sealNow and mergeNow seal and merge; the merge is not throttled
-        TieredIndex.Config cfg =
-                new TieredIndex.Config(1 << 28, 0L, 1000, 1000, 4, 1.01, 0, 4, d.tailQuant(), d.graph(), 2);
+        TieredIndex.Config cfg = new TieredIndex.Config(1 << 28, 0L, 1000, 1000, 4, 1.01, 0, 4, d.tailQuant(), d.graph(), 2);
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, cfg);
         try {
             for (int b = 0; b < 3; b++) {
@@ -92,20 +94,16 @@ class RebuildSwapRaceTest {
             assertTrue(ix.delete(DELETED), "the id is live before the delete");
             assertEquals(2, ix.stats().floorEntries(), "the add again and the delete wrote one floor entry each");
 
-            // the live records, which is what the host would hand to rebuildFrom: no deleted id, the new vector of the
-            // id that was added again
+            // the live records, which is what the host would hand to rebuildFrom: no deleted id, the new vector of the id that was added again
             List<TieredIndex.IdVector> src = new ArrayList<>();
             for (int id = 0; id < 3 * ROWS; id++) {
                 if (id == DELETED) continue;
                 src.add(new TieredIndex.IdVector(id, RidReuseProbe.vec(1, id, id == READDED ? 1 : 0, DIM)));
             }
 
-            // each query is the vector of a copy that the floor hides, so that an unhidden copy ranks first in its
-            // segment
-            HeldSearch forDeleted =
-                    new HeldSearch(ix, RidReuseProbe.vec(1, DELETED, 0, DIM), "rebuild-swap-search-deleted");
-            HeldSearch forReadded =
-                    new HeldSearch(ix, RidReuseProbe.vec(1, READDED, 0, DIM), "rebuild-swap-search-readded");
+            // each query is the vector of a copy that the floor hides, so that an unhidden copy ranks first in its segment
+            HeldSearch forDeleted = new HeldSearch(ix, RidReuseProbe.vec(1, DELETED, 0, DIM), "rebuild-swap-search-deleted");
+            HeldSearch forReadded = new HeldSearch(ix, RidReuseProbe.vec(1, READDED, 0, DIM), "rebuild-swap-search-readded");
             assertTrue(forDeleted.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate");
             assertTrue(forReadded.inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate");
 
@@ -117,25 +115,32 @@ class RebuildSwapRaceTest {
             Hit[] readdedHits = forReadded.finish();
             for (Hit h : deletedHits) {
                 assertTrue(
-                        h.id() != DELETED,
-                        "id " + DELETED
-                                + " was deleted before the search started, yet the search returned it with score "
-                                + h.score() + " after rebuildFrom swapped in a new view (floor entries now: "
-                                + ix.stats().floorEntries() + ")");
+                    h.id() != DELETED,
+                    "id " +
+                        DELETED +
+                        " was deleted before the search started, yet the search returned it with score " +
+                        h.score() +
+                        " after rebuildFrom swapped in a new view (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
             for (Hit h : readdedHits) {
                 assertTrue(
-                        h.id() != READDED || h.score() < 0.99f,
-                        "id " + READDED
-                                + " was added again before the search started, yet the search returned its older vector"
-                                + " with score " + h.score()
-                                + " after rebuildFrom swapped in a new view (floor entries now: "
-                                + ix.stats().floorEntries() + ")");
+                    h.id() != READDED || h.score() < 0.99f,
+                    "id " +
+                        READDED +
+                        " was added again before the search started, yet the search returned its older vector" +
+                        " with score " +
+                        h.score() +
+                        " after rebuildFrom swapped in a new view (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
 
             assertTrue(ix.awaitIdle(10_000), "the tier did not settle after the last search of the old view ended");
-            assertEquals(
-                    0, ix.stats().floorEntries(), "a floor entry was left after the last search of the old view ended");
+            assertEquals(0, ix.stats().floorEntries(), "a floor entry was left after the last search of the old view ended");
         } finally {
             ix.close();
         }

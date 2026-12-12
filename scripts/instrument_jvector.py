@@ -24,13 +24,18 @@ COUNTED = {
     "public static float dotProduct(VectorFloat<?> a, VectorFloat<?> b) {": C + "full(1);",
     "public static float cosine(VectorFloat<?> a, VectorFloat<?> b) {": C + "full(1);",
     "public static float squareL2Distance(VectorFloat<?> a, VectorFloat<?> b) {": C + "full(1);",
-    "public static void dotProductMulti(VectorFloat<?> vector, VectorFloat<?>[] queries, int count, float[] out) {": C + "full(count);",
-    "public static float dotProduct(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C + "sub(length);",
-    "public static float squareL2Distance(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C + "sub(length);",
-    "public static int tryClosestCentroid(VectorFloat<?> point, int pointOffset,": C + "sub((long) centroidCount * dimension);",
+    "public static void dotProductMulti(VectorFloat<?> vector, VectorFloat<?>[] queries, int count, float[] out) {": C
+    + "full(count);",
+    "public static float dotProduct(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C
+    + "sub(length);",
+    "public static float squareL2Distance(VectorFloat<?> a, int aoffset, VectorFloat<?> b, int boffset, int length) {": C
+    + "sub(length);",
+    "public static int tryClosestCentroid(VectorFloat<?> point, int pointOffset,": C
+    + "sub((long) centroidCount * dimension);",
     "public static void calculatePartialSums(VectorFloat<?> codebook, int codebookIndex, int size, int clusterCount, VectorFloat<?> query, int offset, VectorSimilarityFunction vsf, VectorFloat<?> partialSums) {": C
     + "sub((long) size * clusterCount);",
-    "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets) {": C + "codes(1);",
+    "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets) {": C
+    + "codes(1);",
     "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets, int dataOffsetsOffset, int dataOffsetsLength) {": C
     + "codes(1);",
     "public static float assembleAndSumPQ(VectorFloat<?> data, int subspaceCount, ByteSequence<?> dataOffsets1, int dataOffsetsOffset1, ByteSequence<?> dataOffsets2, int dataOffsetsOffset2, int clusterCount) {": C
@@ -51,10 +56,14 @@ COUNTED = {
 # methods that newer JVector has (main after 4.1.0-rc.1): the scores of one query against many vectors, and the score of two codes. A method of
 # this table may be absent; one that is there is counted.
 OPTIONAL = {
-    "public static void dotProduct(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C + "full(count);",
-    "public static void cosine(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C + "full(count);",
-    "public static void squareL2Distance(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C + "full(count);",
-    "public static float pqCodePairSimilarity(boolean dot, VectorFloat<?> codebooks, int clusterCount,": C + "codes(1);",
+    "public static void dotProduct(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C
+    + "full(count);",
+    "public static void cosine(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C
+    + "full(count);",
+    "public static void squareL2Distance(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C
+    + "full(count);",
+    "public static float pqCodePairSimilarity(boolean dot, VectorFloat<?> codebooks, int clusterCount,": C
+    + "codes(1);",
 }
 
 # public static methods that compute no score of two vectors (arithmetic on one vector, the NVQ helpers that do not score, checks)
@@ -93,7 +102,9 @@ def main(src: Path, out: Path) -> None:
     for line in lines:
         m = re.match(r"\s*public static (?:<[^>]*> )?\S+ (\w+)\(", line)
         if m and line.strip() not in table and m.group(1) not in NOT_SCORES:
-            sys.exit(f"{src}: the public static method {line.strip()} is not known to this script; decide whether it scores, then add it")
+            sys.exit(
+                f"{src}: the public static method {line.strip()} is not known to this script; decide whether it scores, then add it"
+            )
     result = []
     found = {k: 0 for k in table}
     i = 0

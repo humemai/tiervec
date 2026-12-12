@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * the rows back from its slots. The slots come in chunks that start at 8, so a tail of 20 rows owns 24 slots.
  */
 class TailHeldOnceTest {
+
     static final int DIM = 16;
 
     @TempDir
@@ -43,18 +44,18 @@ class TailHeldOnceTest {
 
     static TieredIndex.Config cfg(int smallLimit) {
         return new TieredIndex.Config(
-                        1_000_000,
-                        0L,
-                        smallLimit,
-                        8,
-                        4,
-                        0.3,
-                        0,
-                        4,
-                        Quant.NONE,
-                        GraphIndex.Params.defaults().withEfConstruction(64),
-                        1)
-                .withVectorStorage(TestReaders.storage);
+            1_000_000,
+            0L,
+            smallLimit,
+            8,
+            4,
+            0.3,
+            0,
+            4,
+            Quant.NONE,
+            GraphIndex.Params.defaults().withEfConstruction(64),
+            1
+        ).withVectorStorage(TestReaders.storage);
     }
 
     // ---- the chunks of the slot store
@@ -68,7 +69,7 @@ class TailHeldOnceTest {
         int next = 0;
         for (int ci = 0; ci < 40; ci++) {
             assertEquals(next, FlatIndex.startOf(ci), "start of chunk " + ci);
-            for (int s : new int[] {next, next + FlatIndex.capOf(ci) / 2, next + FlatIndex.capOf(ci) - 1}) {
+            for (int s : new int[] { next, next + FlatIndex.capOf(ci) / 2, next + FlatIndex.capOf(ci) - 1 }) {
                 assertEquals(ci, FlatIndex.chunkOf(s), "chunk of slot " + s);
             }
             next += FlatIndex.capOf(ci);
@@ -78,19 +79,14 @@ class TailHeldOnceTest {
     @ParameterizedTest
     @EnumSource(Quant.class)
     void aSmallFlatIndexOwnsOnlyTheSlotsItNeeds(Quant q) {
-        for (Sq8Kernel k : q == Quant.SQ8 ? Sq8Kernel.values() : new Sq8Kernel[] {Sq8Kernel.DEFAULT}) {
+        for (Sq8Kernel k : q == Quant.SQ8 ? Sq8Kernel.values() : new Sq8Kernel[] { Sq8Kernel.DEFAULT }) {
             FlatIndex f = new FlatIndex(DIM, Metric.L2, q, 0, k);
             long empty = f.bytesHeld();
             float[][] data = vectors(20, DIM, 7);
             for (int i = 0; i < 20; i++) f.add(i, data[i]);
             long twentyRows = f.bytesHeld() - empty;
-            long perSlot = 8L
-                    + 8
-                    + 4L * DIM
-                    + (q == Quant.SQ8 ? DIM + 8 : 0)
-                    + (q == Quant.BINARY ? 8L * ((DIM + 63) / 64) : 0);
-            // 8 + 16 slots, not the 64 of the old first chunk: the arrays of the slots, and a few small objects and map
-            // entries
+            long perSlot = 8L + 8 + 4L * DIM + (q == Quant.SQ8 ? DIM + 8 : 0) + (q == Quant.BINARY ? 8L * ((DIM + 63) / 64) : 0);
+            // 8 + 16 slots, not the 64 of the old first chunk: the arrays of the slots, and a few small objects and map entries
             assertTrue(twentyRows < 24 * perSlot + 4_000, q + " " + k + ": " + twentyRows + " bytes for 20 rows");
             Hit[] top = f.search(data[3], 1, null);
             assertEquals(3, top[0].id(), q + " " + k);
@@ -100,18 +96,16 @@ class TailHeldOnceTest {
     // ---- gate 3, as the tier counts its bytes: 1.25 x raw + 64 KiB
 
     @ParameterizedTest
-    @ValueSource(ints = {20, 200})
+    @ValueSource(ints = { 20, 200 })
     void aTailOfTheGateSizesHoldsAtMostTheBarOfGate3(int rows) {
-        for (int dim : new int[] {768, 1536}) {
+        for (int dim : new int[] { 768, 1536 }) {
             TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults()));
             float[][] data = vectors(rows, dim, 365);
             for (int i = 0; i < rows; i++) t.add(1000 + i, data[i]);
             assertEquals(rows, t.pendingTail());
             long raw = (long) rows * dim * 4;
             long bar = (long) (1.25 * raw) + 64 * 1024;
-            assertTrue(
-                    t.bytesHeld() <= bar,
-                    rows + " rows, " + dim + " dims: bytesHeld " + t.bytesHeld() + " is above " + bar);
+            assertTrue(t.bytesHeld() <= bar, rows + " rows, " + dim + " dims: bytesHeld " + t.bytesHeld() + " is above " + bar);
             assertTrue(t.bytesHeld() >= raw, "the rows are there");
         }
     }
@@ -154,10 +148,8 @@ class TailHeldOnceTest {
             t.delete(100 + i);
             gone.add(100L + i);
         }
-        for (int i = 1;
-                i < n;
-                i += 5) { // a replaced id: its first slot is dead, the second is live (the ones that were deleted
-            // come back)
+        for (int i = 1; i < n; i += 5) {
+            // a replaced id: its first slot is dead, the second is live (the ones that were deleted come back)
             t.add(100 + i, other[i]);
             gone.remove(100L + i);
         }
@@ -171,14 +163,13 @@ class TailHeldOnceTest {
         assertEquals(live, t.size());
         for (int i = 0; i < n; i++) {
             long id = 100 + i;
-            float[] want = i == 0 || (i % 5 == 1) ? other[i] : data[i];
+            float[] want = i == 0 || i % 5 == 1 ? other[i] : data[i];
             Hit[] r = t.search(want, 1, x -> x == id);
             if (gone.contains(id)) {
                 assertEquals(0, r.length, "id " + id + " was deleted and is back");
             } else {
                 assertEquals(1, r.length, "id " + id);
-                assertEquals(
-                        TierT.score(Metric.L2, want, want), r[0].score(), 1e-4f, "id " + id + " holds another vector");
+                assertEquals(TierT.score(Metric.L2, want, want), r[0].score(), 1e-4f, "id " + id + " holds another vector");
             }
         }
         Hit[] all = t.search(data[3], n, null);

@@ -14,6 +14,7 @@ package ai.humem.tiervec;
  * A float result depends only on n and the mode, never on offsets; the two modes can differ by rounding (the tests state the tolerance).
  */
 final class Kern {
+
     private Kern() {}
 
     static float dot(float[] a, int ao, float[] b, int bo, int n) {

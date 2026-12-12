@@ -32,13 +32,14 @@ import org.junit.jupiter.params.provider.EnumSource;
  * search, so every search is exact and the answers can be compared whether a row is in a segment or in the tail.
  */
 class TierTailTest {
+
     static final int DIM = TierReopenTest.DIM;
     static final long EPOCH = 7;
     /** rows of the two segments of the scenario: ids 1 to 40 and 41 to 72 */
-    static final int FIRST = 40, SECOND = 32;
+    static final int FIRST = 40,
+        SECOND = 32;
     /** the largest id of the scenario, which is in the tail; the largest id of the segments is {@code FIRST + SECOND} */
     static final long LAST = 96;
-
     static final float[][] DATA = vectors(400, DIM, 1581);
     static final float[][] QUERIES = vectors(40, DIM, 1582);
 
@@ -63,6 +64,7 @@ class TierTailTest {
 
     /** a host: the batches it committed, the records that they leave, and what it says it recovered */
     static final class Host implements RecordSource {
+
         final List<TieredIndex.Batch> batches = new ArrayList<>();
         final TreeMap<Long, float[]> records = new TreeMap<>();
         final List<Long> askedAbove = new ArrayList<>();
@@ -103,9 +105,12 @@ class TierTailTest {
         @Override
         public Iterable<TieredIndex.IdVector> liveAbove(long id) {
             askedAbove.add(id);
-            return records.tailMap(id, false).entrySet().stream()
-                    .map(e -> new TieredIndex.IdVector(e.getKey(), e.getValue()))
-                    .toList();
+            return records
+                .tailMap(id, false)
+                .entrySet()
+                .stream()
+                .map(e -> new TieredIndex.IdVector(e.getKey(), e.getValue()))
+                .toList();
         }
 
         @Override
@@ -136,9 +141,9 @@ class TierTailTest {
         assertTrue(t.awaitIdle(60_000));
         h.commit(t, ids(73, 84)); // new ids
         h.commit(t, new long[0], 3, 41, 42); // deletes of sealed ids
-        h.commit(t, new long[] {5, 75}); // a sealed id and a tail id replaced
+        h.commit(t, new long[] { 5, 75 }); // a sealed id and a tail id replaced
         h.commit(t, new long[0], 7, 78); // a sealed id and a tail id deleted ...
-        h.commit(t, new long[] {7, 78}); // ... and added again
+        h.commit(t, new long[] { 7, 78 }); // ... and added again
         h.commit(t, ids(85, LAST), 80); // more new ids, and a tail id deleted for good
         assertEquals(2, t.segmentCount());
         assertTrue(t.pendingTail() > 0);
@@ -152,8 +157,7 @@ class TierTailTest {
     }
 
     private static void assertSameBits(Hit[][] want, TieredIndex got, String what) {
-        for (int i = 0; i < QUERIES.length; i++)
-            assertArrayEquals(want[i], got.search(QUERIES[i], 10, null), what + ", query " + i);
+        for (int i = 0; i < QUERIES.length; i++) assertArrayEquals(want[i], got.search(QUERIES[i], 10, null), what + ", query " + i);
     }
 
     /** the tier holds exactly these records: no id more, none less, and each under its own vector (a stale one has another score) */
@@ -167,25 +171,25 @@ class TierTailTest {
                 assertEquals(0, r.length, what + ": id " + id + " is not live and is returned");
             } else {
                 assertEquals(1, r.length, what + ": id " + id + " is not found");
-                assertEquals(
-                        TierT.score(Metric.L2, v, v),
-                        r[0].score(),
-                        1e-3f,
-                        what + ": id " + id + " holds another vector");
+                assertEquals(TierT.score(Metric.L2, v, v), r[0].score(), 1e-3f, what + ": id " + id + " holds another vector");
             }
         }
     }
 
     private static Set<String> names(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString())
-                    .filter(n -> !n.equals(DirectoryLock.FILE))
-                    .collect(Collectors.toCollection(TreeSet::new));
+            return s
+                .map(p -> p.getFileName().toString())
+                .filter(n -> !n.equals(DirectoryLock.FILE))
+                .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
     private static Set<String> segments(Path d) throws IOException {
-        return names(d).stream().filter(n -> n.startsWith("seg-")).collect(Collectors.toCollection(TreeSet::new));
+        return names(d)
+            .stream()
+            .filter(n -> n.startsWith("seg-"))
+            .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private static Set<String> expected(Manifest m) {
@@ -237,12 +241,9 @@ class TierTailTest {
         assertSameBits(before, u, "after open");
         assertHolds(u, h.records, "after open");
 
-        // the reopened tier has nothing to record, so its checkpoint keeps the generation (#226). A directory that does
-        // not hold what this
-        // code would write (here a newer minor, read by an open) gets the tail again and no segment, and the generation
-        // before goes with its
-        // tail file. A manifest that changes under a tier after it has read it makes it write its segments again
-        // (#247).
+        // the reopened tier has nothing to record, so its checkpoint keeps the generation (#226). A directory that does not hold what this
+        // code would write (here a newer minor, read by an open) gets the tail again and no segment, and the generation before goes with its
+        // tail file. A manifest that changes under a tier after it has read it makes it write its segments again (#247).
         Set<String> segs = segments(dir);
         u.checkpoint(dir);
         Manifest first = Manifest.readLatest(dir);
@@ -258,7 +259,7 @@ class TierTailTest {
         assertSameBits(before, track(TieredIndex.open(dir, cfg())), "after the second open");
 
         // writes go on over the restored rows: a delete and a replace in the tail, then a seal that takes it
-        h.commit(u, new long[] {75, 5}, 7, 85);
+        h.commit(u, new long[] { 75, 5 }, 7, 85);
         assertHolds(u, h.records, "writes after the open");
         u.sealNow();
         assertTrue(u.awaitIdle(60_000));
@@ -279,8 +280,7 @@ class TierTailTest {
 
         TieredIndex u = track(TieredIndex.open(dir, DIM, Metric.L2, cfg(), h));
         assertNull(u.openFallbackCause());
-        assertEquals(
-                List.of(LAST), h.askedAbove, "the replay starts above the largest id of the segments and the tail");
+        assertEquals(List.of(LAST), h.askedAbove, "the replay starts above the largest id of the segments and the tail");
         assertEquals(t.pendingTail(), u.pendingTail());
         assertSameBits(before, u, "after open");
         assertHolds(u, h.records, "after open");
@@ -291,11 +291,7 @@ class TierTailTest {
             assertEquals(before[i].length, once[i].length);
             for (int j = 0; j < before[i].length; j++) {
                 assertEquals(before[i][j].id(), once[i][j].id(), "query " + i + ", hit " + j);
-                assertEquals(
-                        before[i][j].score(),
-                        once[i][j].score(),
-                        Math.abs(before[i][j].score()) * 1e-5f + 1e-6f,
-                        "query " + i + ", hit " + j);
+                assertEquals(before[i][j].score(), once[i][j].score(), Math.abs(before[i][j].score()) * 1e-5f + 1e-6f, "query " + i + ", hit " + j);
             }
         }
         assertHolds(u, h.records, "after the batches were applied again");
@@ -333,8 +329,7 @@ class TierTailTest {
         // the host mints the dropped ids again, for other vectors: they are replayed, and the old vectors stay gone
         TieredIndex throwaway = track(new TieredIndex(DIM, Metric.L2, cfg()));
         h.commit(throwaway, ids(83, 90));
-        assertHolds(
-                track(TieredIndex.open(dir, DIM, Metric.L2, cfg(), h)), h.records, "after the ids were minted again");
+        assertHolds(track(TieredIndex.open(dir, DIM, Metric.L2, cfg(), h)), h.records, "after the ids were minted again");
     }
 
     @Test
@@ -375,7 +370,7 @@ class TierTailTest {
     @ParameterizedTest
     @EnumSource(Metric.class)
     void aTierThatIsAllTailRoundTripsWithEveryMetricAndTailKernel(Metric metric) throws IOException {
-        for (Quant q : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant q : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             TieredIndex.Config c = cfg().withTailQuant(q);
             Path d = dir.resolve(q.name());
             TieredIndex t = track(new TieredIndex(DIM, metric, c));
@@ -396,16 +391,13 @@ class TierTailTest {
     void aTailThatAFailedSealLeftFrozenIsWrittenWithTheActiveOne() throws IOException {
         Host h = new Host();
         TieredIndex t = scenario(h);
-        t.setSealHooks(
-                () -> {
-                    throw new IllegalStateException("the seal fails before it publishes");
-                },
-                null);
+        t.setSealHooks(() -> {
+            throw new IllegalStateException("the seal fails before it publishes");
+        }, null);
         assertThrows(IllegalStateException.class, t::sealNow);
-        // the hook stays: the worker tries the frozen tail again, and every try has to fail for the tail to stay frozen
-        // until the test ends
+        // the hook stays: the worker tries the frozen tail again, and every try has to fail for the tail to stay frozen until the test ends
         // one more row in the new active tail, and a delete and a replace of rows of the frozen one
-        h.commit(t, new long[] {97, 90}, 91);
+        h.commit(t, new long[] { 97, 90 }, 91);
         assertEquals(2, t.segmentCount());
         Hit[][] before = answers(t);
         t.checkpoint(dir);
@@ -424,8 +416,7 @@ class TierTailTest {
         t.add(20, DATA[2]);
         t.add(30, DATA[3]); // replaced: it arrives again, last
         t.checkpoint(dir);
-        ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(dir.resolve(Manifest.tailName(1))))
-                .order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(dir.resolve(Manifest.tailName(1)))).order(ByteOrder.LITTLE_ENDIAN);
         int p = TailFile.HEADER_LEN;
         assertEquals(10, b.getLong(p));
         assertEquals(20, b.getLong(p + 8));
@@ -433,8 +424,7 @@ class TierTailTest {
         assertEquals(2, b.getLong(p + 24));
         assertEquals(3, b.getLong(p + 32));
         assertEquals(4, b.getLong(p + 40));
-        // the tail holds each vector once, so the file holds the vector as the tail holds it: the normalized one that a
-        // cosine scan reads
+        // the tail holds each vector once, so the file holds the vector as the tail holds it: the normalized one that a cosine scan reads
         float[] held = Kernels.normalized(DATA[1]);
         for (int j = 0; j < DIM; j++) assertEquals(Float.floatToRawIntBits(held[j]), b.getInt(p + 48 + 4 * j));
     }
@@ -455,20 +445,21 @@ class TierTailTest {
         // major 1 has no tail fields, and its checksum of the tombstone file covers the whole file
         byte[] tomb = Files.readAllBytes(dir.resolve(Manifest.tombName(m.tombGeneration())));
         Manifest first = new Manifest(
-                m.generation(),
-                m.epoch(),
-                m.hwm(),
-                m.versionCounter(),
-                m.nextSegId(),
-                m.fingerprint(),
-                m.entries(),
-                m.tombGeneration(),
-                m.tombLength(),
-                SegmentFormat.crc32c(tomb, 0, tomb.length),
-                0L,
-                0L,
-                0,
-                1);
+            m.generation(),
+            m.epoch(),
+            m.hwm(),
+            m.versionCounter(),
+            m.nextSegId(),
+            m.fingerprint(),
+            m.entries(),
+            m.tombGeneration(),
+            m.tombLength(),
+            SegmentFormat.crc32c(tomb, 0, tomb.length),
+            0L,
+            0L,
+            0,
+            1
+        );
         Files.write(file, first.encode(1, 0));
         assertEquals(m.encode(2, 0).length - 24, (int) Files.size(file), "major 1 has no tail fields");
         assertEquals(first, Manifest.readLatest(dir));
@@ -477,7 +468,7 @@ class TierTailTest {
         assertNull(u.openFallbackCause());
         assertSameBits(before, u, "a manifest of major 1");
         assertHolds(u, h.records, "a manifest of major 1");
-        h.commit(u, new long[] {98}, 73);
+        h.commit(u, new long[] { 98 }, 73);
         u.checkpoint(dir);
         Manifest next = Manifest.readLatest(dir);
         byte[] raw = Files.readAllBytes(dir.resolve(Manifest.manifestName(next.generation())));

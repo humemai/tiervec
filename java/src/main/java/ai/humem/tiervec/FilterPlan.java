@@ -12,6 +12,7 @@ import java.util.function.LongPredicate;
  * the cost of the estimate does not grow with the index (SAMPLE predicate calls) and the host does not have to count its allowed ids.
  */
 final class FilterPlan {
+
     /** predicate calls spent on the estimate; an index with fewer id slots is sampled completely */
     static final int SAMPLE = 256;
     /**
@@ -21,7 +22,6 @@ final class FilterPlan {
      * the plan off.
      */
     static final double DEFAULT_BELOW = 0.02;
-
     private static final double PHI = 0.6180339887498949;
     /**
      * Walk first (issue #298), on by default. With a threshold above 0, a filtered search of a {@link SealedGraph} (also a segment of a
@@ -37,8 +37,7 @@ final class FilterPlan {
     private FilterPlan() {}
 
     static void check(double below) {
-        if (!(below >= 0 && below <= 1))
-            throw new IllegalArgumentException("filterScanBelow must be in [0, 1], got " + below);
+        if (!(below >= 0 && below <= 1)) throw new IllegalArgumentException("filterScanBelow must be in [0, 1], got " + below);
     }
 
     /**
@@ -64,9 +63,10 @@ final class FilterPlan {
     static boolean scanFirst(double below, int slots, IntPredicate live, IntPredicate passes) {
         if (below <= 0 || slots <= 0) return false;
         int m = Math.min(SAMPLE, slots);
-        int seen = 0, pass = 0;
+        int seen = 0,
+            pass = 0;
         for (int j = 0; j < m; j++) {
-            int o = m == slots ? j : Math.min(slots - 1, (int) (((j + 0.5) * PHI % 1.0) * slots));
+            int o = m == slots ? j : Math.min(slots - 1, (int) ((((j + 0.5) * PHI) % 1.0) * slots));
             if (!live.test(o)) continue;
             seen++;
             if (passes.test(o)) pass++;

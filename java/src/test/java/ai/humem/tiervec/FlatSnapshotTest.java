@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(120)
 class FlatSnapshotTest {
+
     static final int DIM = 40;
     static final int IDS = 300;
 
@@ -73,40 +74,29 @@ class FlatSnapshotTest {
             write(ix, model, r, ver);
             if (ver % 131 == 0 || ver == 1500) points.add(new Point(ver, ix.slotsUsed(), Map.copyOf(model)));
         }
-        assertTrue(
-                ix.slotsUsed() > 448,
-                "the writes must fill more than three chunks, they filled " + ix.slotsUsed() + " slots");
+        assertTrue(ix.slotsUsed() > 448, "the writes must fill more than three chunks, they filled " + ix.slotsUsed() + " slots");
         LongPredicate third = id -> id % 3 == 0;
         for (Point p : points) {
             FlatIndex ref = reference(metric, p.rows());
             for (int i = 0; i < 5; i++) {
                 float[] q = TierT.vec(1234, i, DIM);
                 String where = what + ", version " + p.ver() + ", query " + i;
-                // k at least the rows: the exact path, which must give every row of the version and no other, with the
-                // score of its vector then
+                // k at least the rows: the exact path, which must give every row of the version and no other, with the score of its vector then
                 Hit[] all = ix.searchAt(q, IDS, null, null, p.slots(), p.rows().size(), p.ver());
                 assertArrayEquals(ref.search(q, IDS, null), all, where);
-                assertArrayEquals(
-                        ref.search(q, 7, third),
-                        ix.searchAt(q, 7, third, null, p.slots(), p.rows().size(), p.ver()),
-                        where + ", filtered");
-                // a small k: with SQ8 the codes pick the candidates, so the ids may differ, never the version they come
-                // from
+                assertArrayEquals(ref.search(q, 7, third), ix.searchAt(q, 7, third, null, p.slots(), p.rows().size(), p.ver()), where + ", filtered");
+                // a small k: with SQ8 the codes pick the candidates, so the ids may differ, never the version they come from
                 Hit[] few = ix.searchAt(q, 3, null, null, p.slots(), p.rows().size(), p.ver());
                 assertEquals(Math.min(3, p.rows().size()), few.length, where);
                 for (Hit h : few) {
-                    assertTrue(
-                            p.rows().containsKey(h.id()), where + ": id " + h.id() + " was not held at this version");
+                    assertTrue(p.rows().containsKey(h.id()), where + ": id " + h.id() + " was not held at this version");
                     Hit[] same = ref.search(q, 1, id -> id == h.id());
                     assertEquals(same[0].score(), h.score(), where + ": the score of id " + h.id());
                 }
             }
         }
         // a search of the present is what it was
-        assertArrayEquals(
-                reference(metric, model).search(TierT.vec(1234, 0, DIM), IDS, null),
-                ix.search(TierT.vec(1234, 0, DIM), IDS, null),
-                what);
+        assertArrayEquals(reference(metric, model).search(TierT.vec(1234, 0, DIM), IDS, null), ix.search(TierT.vec(1234, 0, DIM), IDS, null), what);
     }
 
     @Test
@@ -123,7 +113,7 @@ class FlatSnapshotTest {
     /** the writer publishes a point after every write, as a tier publishes a view; the readers search as of the points they pick up */
     @Test
     void searchesAsOfPublishedVersionsWhileAWriterRuns() throws Exception {
-        for (Quant quant : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant quant : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             FlatIndex ix = new FlatIndex(DIM, Metric.DOT, quant);
             AtomicReference<Point> published = new AtomicReference<>(new Point(0, 0, Map.of()));
             AtomicBoolean stop = new AtomicBoolean();
@@ -133,42 +123,31 @@ class FlatSnapshotTest {
             Thread[] readers = new Thread[3];
             for (int t = 0; t < readers.length; t++) {
                 final int ri = t;
-                readers[t] = new Thread(
-                        () -> {
-                            try {
-                                SplittableRandom r = new SplittableRandom(100 + ri);
-                                while (!stop.get()) {
-                                    Point p = published.get();
-                                    // one reader keeps its point while the writer moves on, so that its searches read a
-                                    // version far behind. The others
-                                    // never wait: the writer waits for finished searches, so some reader always has to
-                                    // be free to finish one
-                                    if (ri == 0) {
-                                        long until = p.ver() + 200;
-                                        while (!stop.get() && published.get().ver() < until) Thread.onSpinWait();
-                                    }
-                                    float[] q = TierT.vec(4321, r.nextInt(50), DIM);
-                                    Hit[] hits = ix.searchAt(
-                                            q,
-                                            IDS,
-                                            null,
-                                            null,
-                                            p.slots(),
-                                            p.rows().size(),
-                                            p.ver());
-                                    String wrong = compare(q, hits, p);
-                                    if (wrong != null) {
-                                        bad.compareAndSet(null, wrong);
-                                        stop.set(true);
-                                    }
-                                    searches.incrementAndGet();
-                                }
-                            } catch (Throwable e) {
-                                error.compareAndSet(null, e);
+                readers[t] = new Thread(() -> {
+                    try {
+                        SplittableRandom r = new SplittableRandom(100 + ri);
+                        while (!stop.get()) {
+                            Point p = published.get();
+                            // one reader keeps its point while the writer moves on, so that its searches read a version far behind. The others
+                            // never wait: the writer waits for finished searches, so some reader always has to be free to finish one
+                            if (ri == 0) {
+                                long until = p.ver() + 200;
+                                while (!stop.get() && published.get().ver() < until) Thread.onSpinWait();
+                            }
+                            float[] q = TierT.vec(4321, r.nextInt(50), DIM);
+                            Hit[] hits = ix.searchAt(q, IDS, null, null, p.slots(), p.rows().size(), p.ver());
+                            String wrong = compare(q, hits, p);
+                            if (wrong != null) {
+                                bad.compareAndSet(null, wrong);
                                 stop.set(true);
                             }
-                        },
-                        "flat-snapshot-reader-" + t);
+                            searches.incrementAndGet();
+                        }
+                    } catch (Throwable e) {
+                        error.compareAndSet(null, e);
+                        stop.set(true);
+                    }
+                }, "flat-snapshot-reader-" + t);
                 readers[t].setDaemon(true);
                 readers[t].start();
             }
@@ -179,7 +158,7 @@ class FlatSnapshotTest {
                 published.set(new Point(ver, ix.slotsUsed(), Map.copyOf(model)));
                 // proof of overlap without timing: the writer goes on only while the readers keep finishing searches
                 if (ver % 100 == 0) {
-                    long target = ver / 100 * 3;
+                    long target = (ver / 100) * 3;
                     while (!stop.get() && searches.get() < target) Thread.onSpinWait();
                 }
             }
@@ -196,21 +175,16 @@ class FlatSnapshotTest {
 
     /** null when the hits are exactly the rows of the point, each with the score of the vector it had then */
     private static String compare(float[] q, Hit[] hits, Point p) {
-        if (hits.length != p.rows().size())
-            return "version " + p.ver() + ": " + hits.length + " hits for "
-                    + p.rows().size() + " rows";
+        if (hits.length != p.rows().size()) return "version " + p.ver() + ": " + hits.length + " hits for " + p.rows().size() + " rows";
         for (Hit h : hits) {
             Long v = p.rows().get(h.id());
             if (v == null) return "version " + p.ver() + ": id " + h.id() + " was not held";
             float[] x = vec(h.id(), v);
             double dot = 0;
             for (int i = 0; i < DIM; i++) dot += (double) q[i] * x[i];
-            if (Math.abs(dot - h.score()) > 1e-4)
-                return "version " + p.ver() + ": id " + h.id() + " scored " + h.score() + ", its vector then scores "
-                        + dot;
+            if (Math.abs(dot - h.score()) > 1e-4) return "version " + p.ver() + ": id " + h.id() + " scored " + h.score() + ", its vector then scores " + dot;
         }
-        for (int i = 1; i < hits.length; i++)
-            if (hits[i].id() == hits[i - 1].id()) return "version " + p.ver() + ": id " + hits[i].id() + " twice";
+        for (int i = 1; i < hits.length; i++) if (hits[i].id() == hits[i - 1].id()) return "version " + p.ver() + ": id " + hits[i].id() + " twice";
         return null;
     }
 }

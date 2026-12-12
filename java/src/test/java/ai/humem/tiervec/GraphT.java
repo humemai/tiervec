@@ -6,6 +6,7 @@ import java.util.function.LongPredicate;
 
 /** Tiny test helper: asserts, deterministic vector generators, brute force, percentiles. No JUnit. */
 final class GraphT {
+
     private GraphT() {}
 
     static int failures, checks;
@@ -36,6 +37,7 @@ final class GraphT {
 
     /** Clustered generator: nClusters unit centroids, each vector = normalize(centroid + sigma * gaussian noise). Deterministic by (seed, id). */
     static final class Gen {
+
         final int dim;
         final long seed;
         final float[][] cent;
@@ -56,15 +58,16 @@ final class GraphT {
         float[] vec(long id) {
             SplittableRandom r = new SplittableRandom(seed * 0x9E3779B97F4A7C15L + id * 0xD1B54A32D192ED03L + 17);
             float[] v = new float[dim];
-            float[] c = cent[(int) (Math.floorMod(id * 0x9E3779B97F4A7C15L >>> 20, (long) cent.length))];
-            for (int i = 0; i < dim; i++) v[i] = c[i] + sigma * (float) gauss(r) / (float) Math.sqrt(dim) * 4f;
+            float[] c = cent[(int) Math.floorMod((id * 0x9E3779B97F4A7C15L) >>> 20, (long) cent.length)];
+            for (int i = 0; i < dim; i++) v[i] = c[i] + ((sigma * (float) gauss(r)) / (float) Math.sqrt(dim)) * 4f;
             norm(v);
             return v;
         }
     }
 
     static double gauss(SplittableRandom r) {
-        double u = 1 - r.nextDouble(), v = r.nextDouble();
+        double u = 1 - r.nextDouble(),
+            v = r.nextDouble();
         return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
     }
 
@@ -109,9 +112,7 @@ final class GraphT {
     }
 
     static long pct(long[] sortedNs, double p) {
-        return sortedNs.length == 0
-                ? 0
-                : sortedNs[(int) Math.min(sortedNs.length - 1, Math.floor(p * sortedNs.length))];
+        return sortedNs.length == 0 ? 0 : sortedNs[(int) Math.min(sortedNs.length - 1, Math.floor(p * sortedNs.length))];
     }
 
     static long[] sorted(long[] a, int n) {

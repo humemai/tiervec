@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  * The program selects a test by a substring of its name; each name below matches exactly one test.
  */
 class TierSuiteTest {
+
     @BeforeAll
     static void setUp() {
         Checks.embedded();
@@ -29,8 +30,9 @@ class TierSuiteTest {
         "agentRate, 8"
     })
     void quick(String name, int minChecks) {
-        int p0 = TierT.pass, f0 = TierT.fail;
-        TierTests.main(new String[] {"quick", name});
+        int p0 = TierT.pass,
+            f0 = TierT.fail;
+        TierTests.main(new String[] { "quick", name });
         Checks.clean("TierTests " + name, TierT.pass - p0 + TierT.fail - f0, TierT.fail - f0, minChecks);
     }
 }

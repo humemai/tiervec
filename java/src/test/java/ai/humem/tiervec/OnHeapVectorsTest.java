@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * this way. The gate bar at 2,000 rows is in {@link SealedHeapRegionsTest}.
  */
 class OnHeapVectorsTest {
+
     /** G1 treats an object of half a region or more as humongous, and the smallest region the JVM picks is 1 MiB */
     private static final int HUMONGOUS_BELOW = 512 << 10;
 
@@ -31,19 +32,13 @@ class OnHeapVectorsTest {
     Path tmp;
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 3, 24, 64, 384, 512, 768, 1024, 1536, 3072, 4096, 16384, 65536})
+    @ValueSource(ints = { 1, 3, 24, 64, 384, 512, 768, 1024, 1536, 3072, 4096, 16384, 65536 })
     void anArrayIsTheLargestPowerOfTwoOfRowsThatFitsTheTarget(int dim) {
         final int rows = SealedVectors.OnHeap.rowsPerChunk(dim);
         assertEquals(1, Integer.bitCount(rows), "a power of two, so that a row is found with a shift and a mask");
-        assertTrue(
-                rows == 1 || 4L * rows * dim <= SealedVectors.OnHeap.CHUNK_BYTES,
-                "rows " + rows + " of dim " + dim + " fit the target");
-        assertTrue(
-                4L * 2 * rows * dim > SealedVectors.OnHeap.CHUNK_BYTES,
-                "twice the rows would not fit, so this is the largest");
-        assertTrue(
-                4L * rows * dim + 16 < HUMONGOUS_BELOW,
-                "an array of " + rows + " rows of dim " + dim + " and its header are below half of a 1 MiB region");
+        assertTrue(rows == 1 || 4L * rows * dim <= SealedVectors.OnHeap.CHUNK_BYTES, "rows " + rows + " of dim " + dim + " fit the target");
+        assertTrue(4L * 2 * rows * dim > SealedVectors.OnHeap.CHUNK_BYTES, "twice the rows would not fit, so this is the largest");
+        assertTrue(4L * rows * dim + 16 < HUMONGOUS_BELOW, "an array of " + rows + " rows of dim " + dim + " and its header are below half of a 1 MiB region");
     }
 
     @Test
@@ -58,7 +53,7 @@ class OnHeapVectorsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 1, 63, 64, 65, 127, 128, 129, 1000})
+    @ValueSource(ints = { 0, 1, 63, 64, 65, 127, 128, 129, 1000 })
     void everyReaderGivesWhatOneFlatArrayGave(int n) {
         final int dim = 768;
         final float[] flat = new float[n * dim];
@@ -80,21 +75,18 @@ class OnHeapVectorsTest {
             assertEquals(Kern.dot(q, 0, flat, row * dim, dim), v.dot(q, row, null), "dot of row " + row);
         }
         // put: every start and length, among them the ones that cross the end of an array in the middle of a row
-        for (int from : new int[] {0, 1, dim - 1, 64 * dim - 3, 64 * dim, 64 * dim + 7}) {
-            for (int count : new int[] {0, 1, dim, 64 * dim + 5, flat.length}) {
+        for (int from : new int[] { 0, 1, dim - 1, 64 * dim - 3, 64 * dim, 64 * dim + 7 }) {
+            for (int count : new int[] { 0, 1, dim, 64 * dim + 5, flat.length }) {
                 if (from + count > flat.length) continue;
                 final FloatBuffer b = FloatBuffer.allocate(count);
                 v.put(b, from, count);
-                assertArrayEquals(
-                        java.util.Arrays.copyOfRange(flat, from, from + count),
-                        b.array(),
-                        "put from " + from + " count " + count);
+                assertArrayEquals(java.util.Arrays.copyOfRange(flat, from, from + count), b.array(), "put from " + from + " count " + count);
             }
         }
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {768, 1536})
+    @ValueSource(ints = { 768, 1536 })
     void aBuiltAWrittenAndALoadedSegmentHoldTheirVectorsInSmallArrays(int dim) throws IOException {
         final int n = 2000;
         final SealedGraph built = graph(vectors(n, dim, 5), Metric.COSINE, params(false));
@@ -111,7 +103,6 @@ class OnHeapVectorsTest {
 
         final SealedVectors.OnHeap copy = assertInstanceOf(SealedVectors.OnHeap.class, loaded.heapCopy());
         assertEquals(l.chunks(), copy.chunks());
-        for (int row = 0; row < n; row += 97)
-            assertArrayEquals(built.rawVector(row), copy.row(row), "copy of row " + row);
+        for (int row = 0; row < n; row += 97) assertArrayEquals(built.rawVector(row), copy.row(row), "copy of row " + row);
     }
 }

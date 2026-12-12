@@ -20,8 +20,13 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(120)
 class FilterBudgetTest {
+
     /** with {@code EF} 10 the budget is max(50 * ef, rows / 20) = 500 rows, and the filter rejects the 3,000 nearest ones */
-    private static final int ROWS = 6000, DIM = 32, K = 10, EF = 10, QUERIES = 20;
+    private static final int ROWS = 6000,
+        DIM = 32,
+        K = 10,
+        EF = 10,
+        QUERIES = 20;
 
     @Test
     void aLiveGraphScansAfterAWalkPastItsBudget() {
@@ -46,8 +51,7 @@ class FilterBudgetTest {
             double[] ascending = similarity.clone();
             Arrays.sort(ascending);
             double median = ascending[ROWS / 2];
-            // the nearest allowed rows are those just below the median; a hit counts when it is as near as the K-th of
-            // them, up to rounding
+            // the nearest allowed rows are those just below the median; a hit counts when it is as near as the K-th of them, up to rounding
             double kth = ascending[ROWS / 2 - K];
             int[] calls = new int[1];
             Hit[] hits = search.apply(q, id -> {
@@ -56,8 +60,7 @@ class FilterBudgetTest {
             });
             Set<Long> nearest = new HashSet<>();
             for (Hit h : hits) {
-                assertTrue(
-                        similarity[(int) h.id()] < median, "query " + query + ": a row that the filter does not allow");
+                assertTrue(similarity[(int) h.id()] < median, "query " + query + ": a row that the filter does not allow");
                 if (similarity[(int) h.id()] >= kth - 1e-6) nearest.add(h.id());
             }
             assertEquals(K, nearest.size(), "query " + query + ": hits among the " + K + " nearest allowed rows");
@@ -88,13 +91,15 @@ class FilterBudgetTest {
                 double w = 2 * r.nextDouble() - 1;
                 s = u * u + w * w;
             } while (s >= 1 || s == 0);
-            v[i] = (float) (u * Math.sqrt(-2 * Math.log(s) / s));
+            v[i] = (float) (u * Math.sqrt((-2 * Math.log(s)) / s));
         }
         return v;
     }
 
     private static double cosine(float[] a, float[] b) {
-        double dot = 0, aa = 0, bb = 0;
+        double dot = 0,
+            aa = 0,
+            bb = 0;
         for (int i = 0; i < a.length; i++) {
             dot += (double) a[i] * b[i];
             aa += (double) a[i] * a[i];

@@ -11,6 +11,7 @@ import java.util.function.LongPredicate;
 
 /** Tiny assert helper and reference code for the tier tests (named TierT so it does not clash with the flat and graph T classes). */
 final class TierT {
+
     private TierT() {}
 
     static int pass, fail;
@@ -47,7 +48,10 @@ final class TierT {
 
     /** higher is better for every metric, the same convention as Hit.score */
     static float score(Metric m, float[] q, float[] v) {
-        double dot = 0, nq = 0, nv = 0, l2 = 0;
+        double dot = 0,
+            nq = 0,
+            nv = 0,
+            l2 = 0;
         for (int i = 0; i < q.length; i++) {
             dot += (double) q[i] * v[i];
             nq += (double) q[i] * q[i];

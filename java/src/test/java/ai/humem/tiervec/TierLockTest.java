@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** One process owns an index directory (issue #27): a second process that opens it or writes into it fails with an error that names it. */
 class TierLockTest {
+
     static final int LOCKED_CODE = 43;
     static final String READY = "holding";
     private static final int ROWS = 100;
@@ -78,8 +79,7 @@ class TierLockTest {
             }
             String said = Files.readString(log);
             assertEquals(wantCode, p.exitValue(), mode + ": " + said);
-            if (wantCode == LOCKED_CODE)
-                assertTrue(said.contains(index.getFileName().toString()), "the error names the directory: " + said);
+            if (wantCode == LOCKED_CODE) assertTrue(said.contains(index.getFileName().toString()), "the error names the directory: " + said);
         } finally {
             Files.delete(log);
         }
@@ -131,11 +131,11 @@ class TierLockTest {
 
         Path cut = dir.resolve("cut");
         TieredIndex t = track(small());
-        assertThrows(
-                IOException.class,
-                () -> t.checkpoint(cut, step -> {
-                    throw new IOException("crash after " + step);
-                }));
+        assertThrows(IOException.class, () ->
+            t.checkpoint(cut, step -> {
+                throw new IOException("crash after " + step);
+            })
+        );
         run("checkpoint", cut, 0);
     }
 
@@ -159,27 +159,21 @@ class TierLockTest {
         try {
             BufferedReader said = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
             String line = CompletableFuture.supplyAsync(() -> {
-                        try {
-                            String l = said.readLine(); // the child's JVM may print warnings first
-                            while (l != null && !l.startsWith(READY)) l = said.readLine();
-                            return l;
-                        } catch (IOException e) {
-                            throw new IllegalStateException(e);
-                        }
-                    })
-                    .get(120, TimeUnit.SECONDS);
+                try {
+                    String l = said.readLine(); // the child's JVM may print warnings first
+                    while (l != null && !l.startsWith(READY)) l = said.readLine();
+                    return l;
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }).get(120, TimeUnit.SECONDS);
             assertEquals(READY + " " + ROWS, line);
 
-            DirectoryLockedException e =
-                    assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.cfg()));
+            DirectoryLockedException e = assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.cfg()));
             assertEquals(index.toString(), e.directory());
-            assertThrows(
-                    DirectoryLockedException.class,
-                    () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), List::of));
+            assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), List::of));
             FakeHost h = new FakeHost(TierReopenTest.DIM, 4, 7);
-            assertThrows(
-                    DirectoryLockedException.class,
-                    () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), h));
+            assertThrows(DirectoryLockedException.class, () -> TieredIndex.open(index, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), h));
             TieredIndex other = track(small());
             assertThrows(DirectoryLockedException.class, () -> other.checkpoint(index));
 

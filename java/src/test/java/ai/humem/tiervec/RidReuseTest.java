@@ -20,15 +20,16 @@ import org.junit.jupiter.params.provider.CsvSource;
  * Maven profile {@code pr} leaves out (issue #154). {@code mvn verify} without a profile runs all four.
  */
 class RidReuseTest {
+
     @ParameterizedTest(name = "{0} seed {1}")
-    @CsvSource({"n3000d32, 11"})
+    @CsvSource({ "n3000d32, 11" })
     void reuseAndSurvival(String cfg, long seed) {
         check(cfg, seed);
     }
 
     @Tag("postmerge")
     @ParameterizedTest(name = "{0} seed {1}")
-    @CsvSource({"n3000d32, 12", "n3000d128, 11", "n3000d128, 12"})
+    @CsvSource({ "n3000d32, 12", "n3000d128, 11", "n3000d128, 12" })
     void reuseAndSurvivalOtherRuns(String cfg, long seed) {
         check(cfg, seed);
     }

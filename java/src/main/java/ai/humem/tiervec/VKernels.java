@@ -15,6 +15,7 @@ import jdk.incubator.vector.VectorSpecies;
  * species are static final, no Vector object crosses a call.
  */
 final class VKernels {
+
     private VKernels() {}
 
     static final VectorSpecies<Float> FS = FloatVector.SPECIES_PREFERRED;
@@ -24,9 +25,7 @@ final class VKernels {
     private static final VectorSpecies<Integer> I256 = IntVector.SPECIES_256;
     /** bytes species with the same lane count as FS (needs at least 64 bits, i.e. FL >= 8) */
     static final boolean F8_OK = FL >= 8;
-
-    private static final VectorSpecies<Byte> BS =
-            F8_OK ? VectorSpecies.of(byte.class, VectorShape.forBitSize(FL * 8)) : ByteVector.SPECIES_64;
+    private static final VectorSpecies<Byte> BS = F8_OK ? VectorSpecies.of(byte.class, VectorShape.forBitSize(FL * 8)) : ByteVector.SPECIES_64;
     /** the 16-vector block kernel exists for 256-bit and 512-bit float lanes */
     static final boolean BLOCK_OK = FL == 8 || FL == 16;
 
@@ -40,7 +39,8 @@ final class VKernels {
     }
 
     static float dot(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector a0 = FloatVector.zero(FS), a1 = FloatVector.zero(FS);
+        FloatVector a0 = FloatVector.zero(FS),
+            a1 = FloatVector.zero(FS);
         int i = 0;
         int end2 = n - (n % (2 * FL));
         for (; i < end2; i += 2 * FL) {
@@ -59,7 +59,8 @@ final class VKernels {
     }
 
     static float l2sq(float[] a, int ao, float[] b, int bo, int n) {
-        FloatVector a0 = FloatVector.zero(FS), a1 = FloatVector.zero(FS);
+        FloatVector a0 = FloatVector.zero(FS),
+            a1 = FloatVector.zero(FS);
         int i = 0;
         int end2 = n - (n % (2 * FL));
         for (; i < end2; i += 2 * FL) {
@@ -87,13 +88,10 @@ final class VKernels {
         int i = 0;
         int end = n - (n % 16);
         for (; i < end; i += 16) {
-            ShortVector as =
-                    (ShortVector) ByteVector.fromArray(B128, a, ao + i).convertShape(VectorOperators.B2S, S256, 0);
-            ShortVector bs =
-                    (ShortVector) ByteVector.fromArray(B128, b, bo + i).convertShape(VectorOperators.B2S, S256, 0);
+            ShortVector as = (ShortVector) ByteVector.fromArray(B128, a, ao + i).convertShape(VectorOperators.B2S, S256, 0);
+            ShortVector bs = (ShortVector) ByteVector.fromArray(B128, b, bo + i).convertShape(VectorOperators.B2S, S256, 0);
             ShortVector p = as.mul(bs);
-            acc = acc.add((IntVector) p.convertShape(VectorOperators.S2I, I256, 0))
-                    .add((IntVector) p.convertShape(VectorOperators.S2I, I256, 1));
+            acc = acc.add((IntVector) p.convertShape(VectorOperators.S2I, I256, 0)).add((IntVector) p.convertShape(VectorOperators.S2I, I256, 1));
         }
         int s = acc.reduceLanes(VectorOperators.ADD);
         for (; i < n; i++) s += a[ao + i] * b[bo + i];
@@ -117,19 +115,16 @@ final class VKernels {
     /** same as dotF8 with four independent accumulators (variant F8X4), to hide the fma latency. Requires F8_OK. */
     static float dotF8x4(float[] q, int qo, byte[] c, int co, int n) {
         FloatVector a0 = FloatVector.zero(FS),
-                a1 = FloatVector.zero(FS),
-                a2 = FloatVector.zero(FS),
-                a3 = FloatVector.zero(FS);
+            a1 = FloatVector.zero(FS),
+            a2 = FloatVector.zero(FS),
+            a3 = FloatVector.zero(FS);
         int i = 0;
         int end4 = n - (n % (4 * FL));
         for (; i < end4; i += 4 * FL) {
             FloatVector c0 = (FloatVector) ByteVector.fromArray(BS, c, co + i).convertShape(VectorOperators.B2F, FS, 0);
-            FloatVector c1 =
-                    (FloatVector) ByteVector.fromArray(BS, c, co + i + FL).convertShape(VectorOperators.B2F, FS, 0);
-            FloatVector c2 =
-                    (FloatVector) ByteVector.fromArray(BS, c, co + i + 2 * FL).convertShape(VectorOperators.B2F, FS, 0);
-            FloatVector c3 =
-                    (FloatVector) ByteVector.fromArray(BS, c, co + i + 3 * FL).convertShape(VectorOperators.B2F, FS, 0);
+            FloatVector c1 = (FloatVector) ByteVector.fromArray(BS, c, co + i + FL).convertShape(VectorOperators.B2F, FS, 0);
+            FloatVector c2 = (FloatVector) ByteVector.fromArray(BS, c, co + i + 2 * FL).convertShape(VectorOperators.B2F, FS, 0);
+            FloatVector c3 = (FloatVector) ByteVector.fromArray(BS, c, co + i + 3 * FL).convertShape(VectorOperators.B2F, FS, 0);
             a0 = FloatVector.fromArray(FS, q, qo + i).fma(c0, a0);
             a1 = FloatVector.fromArray(FS, q, qo + i + FL).fma(c1, a1);
             a2 = FloatVector.fromArray(FS, q, qo + i + 2 * FL).fma(c2, a2);
@@ -152,7 +147,8 @@ final class VKernels {
      */
     static void block16(float[] q, int qo, byte[] c, int base, int n, float[] out) {
         if (FL == 8) {
-            FloatVector lo = FloatVector.zero(FS), hi = FloatVector.zero(FS);
+            FloatVector lo = FloatVector.zero(FS),
+                hi = FloatVector.zero(FS);
             for (int j = 0; j < n; j++) {
                 FloatVector qj = FloatVector.broadcast(FS, q[qo + j]);
                 ByteVector b = ByteVector.fromArray(B128, c, base + j * 16);
@@ -161,14 +157,12 @@ final class VKernels {
             }
             lo.intoArray(out, 0);
             hi.intoArray(out, 8);
-        } else { // FL == 16
+        } else {
+            // FL == 16
             FloatVector acc = FloatVector.zero(FS);
             for (int j = 0; j < n; j++) {
                 FloatVector qj = FloatVector.broadcast(FS, q[qo + j]);
-                acc = qj.fma(
-                        (FloatVector)
-                                ByteVector.fromArray(B128, c, base + j * 16).convertShape(VectorOperators.B2F, FS, 0),
-                        acc);
+                acc = qj.fma((FloatVector) ByteVector.fromArray(B128, c, base + j * 16).convertShape(VectorOperators.B2F, FS, 0), acc);
             }
             acc.intoArray(out, 0);
         }

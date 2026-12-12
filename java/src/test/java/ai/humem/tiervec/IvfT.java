@@ -5,6 +5,7 @@ import java.util.function.LongPredicate;
 
 /** Assert helper, seeded clustered data and a plain scalar brute-force oracle for the IVF tests (independent of the Kernels class). */
 final class IvfT {
+
     private IvfT() {}
 
     static int pass, fail;
@@ -21,8 +22,7 @@ final class IvfT {
     }
 
     static void section(String name, int passBefore, int failBefore) {
-        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, "
-                + (fail - failBefore) + " failed)");
+        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, " + (fail - failBefore) + " failed)");
     }
 
     static void done(String suite) {
@@ -46,8 +46,7 @@ final class IvfT {
         return v;
     }
 
-    static float[][] clustered(
-            int n, int dim, int clusters, double sigma, long centerSeed, long pointSeed, float shift) {
+    static float[][] clustered(int n, int dim, int clusters, double sigma, long centerSeed, long pointSeed, float shift) {
         float[][] centers = centers(clusters, dim, centerSeed);
         Random r = new Random(pointSeed);
         float[][] out = new float[n][];
@@ -96,8 +95,7 @@ final class IvfT {
     }
 
     /** exact top k over stored[i] with id ids[i] (a null stored[i] or alive[i] == false is skipped); qraw is the raw query */
-    static Hit[] brute(
-            Metric m, long[] ids, float[][] stored, boolean[] alive, float[] qraw, int k, LongPredicate allow) {
+    static Hit[] brute(Metric m, long[] ids, float[][] stored, boolean[] alive, float[] qraw, int k, LongPredicate allow) {
         float[] q = m == Metric.COSINE ? normalize(qraw) : qraw;
         int cnt = 0;
         float[] ts = new float[k];
@@ -150,8 +148,7 @@ final class IvfT {
         return true;
     }
 
-    static Hit[][] truths(
-            Metric m, long[] ids, float[][] stored, boolean[] alive, float[][] qs, int k, LongPredicate allow) {
+    static Hit[][] truths(Metric m, long[] ids, float[][] stored, boolean[] alive, float[][] qs, int k, LongPredicate allow) {
         Hit[][] t = new Hit[qs.length][];
         for (int i = 0; i < qs.length; i++) t[i] = brute(m, ids, stored, alive, qs[i], k, allow);
         return t;
@@ -166,6 +163,6 @@ final class IvfT {
         for (int i = 0; i < qs.length; i++) got[i] = ix.search(qs[i], k, null, nprobe);
         long dt = System.nanoTime() - t0;
         for (int i = 0; i < qs.length; i++) rsum += recall(got[i], truth[i]);
-        return new double[] {rsum / qs.length, dt / 1000.0 / qs.length};
+        return new double[] { rsum / qs.length, dt / 1000.0 / qs.length };
     }
 }

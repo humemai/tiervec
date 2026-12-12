@@ -13,6 +13,7 @@ import java.util.function.LongPredicate;
  * It checks no bar and writes no verdict.
  */
 public final class FilterScanProbe {
+
     private FilterScanProbe() {}
 
     public static void main(String[] args) throws Exception {
@@ -21,11 +22,8 @@ public final class FilterScanProbe {
         o.put("passes", "3");
         Map<String, String> sets = new LinkedHashMap<>();
         for (int i = 0; i < args.length; i += 2) {
-            if (i + 1 >= args.length
-                    || !args[i].startsWith("--")
-                    || !(args[i].equals("--set") || o.containsKey(args[i].substring(2)))) {
-                System.err.println("bad option " + args[i] + " (options are --key value pairs: " + o.keySet()
-                        + ", and --set key=value)");
+            if (i + 1 >= args.length || !args[i].startsWith("--") || !(args[i].equals("--set") || o.containsKey(args[i].substring(2)))) {
+                System.err.println("bad option " + args[i] + " (options are --key value pairs: " + o.keySet() + ", and --set key=value)");
                 System.exit(2);
             }
             if (args[i].equals("--set")) {
@@ -43,12 +41,9 @@ public final class FilterScanProbe {
         float[] buf = new float[s.dim];
         int n = s.n;
         for (int i = 0; i < n; i++) t.add(i, s.base.get(i, buf));
-        while (!t.awaitIdle(1000))
-            if (t.health() != TieredIndex.Health.OK)
-                throw new IllegalStateException("maintenance " + t.health(), t.lastError());
+        while (!t.awaitIdle(1000)) if (t.health() != TieredIndex.Health.OK) throw new IllegalStateException("maintenance " + t.health(), t.lastError());
         Map<String, Long> m = t.metrics();
-        ScaleGate.say("PROBE-LAYOUT rows=" + n + " dim=" + s.dim + " segments=" + m.get("tiervec.segments") + " tuning="
-                + sets);
+        ScaleGate.say("PROBE-LAYOUT rows=" + n + " dim=" + s.dim + " segments=" + m.get("tiervec.segments") + " tuning=" + sets);
         int passes = Integer.parseInt(o.get("passes"));
         for (String sh : o.get("shares").split(",")) {
             double share = Double.parseDouble(sh.trim());
@@ -61,9 +56,7 @@ public final class FilterScanProbe {
                 lat[i] = System.nanoTime() - a;
             }
             Arrays.sort(lat);
-            ScaleGate.say(ScaleGate.f(
-                    "PROBE-FILTERED share=%s p50Ms=%.3f p99Ms=%.3f",
-                    sh.trim(), Bench.pct(lat, .5) / 1e6, Bench.pct(lat, .99) / 1e6));
+            ScaleGate.say(ScaleGate.f("PROBE-FILTERED share=%s p50Ms=%.3f p99Ms=%.3f", sh.trim(), Bench.pct(lat, .5) / 1e6, Bench.pct(lat, .99) / 1e6));
         }
         for (String sh : o.get("shares").split(",")) {
             LongPredicate allow = Bench.allow(Double.parseDouble(sh.trim()), 42 ^ 0x7A11E5L);
@@ -76,9 +69,9 @@ public final class FilterScanProbe {
                 best = Math.min(best, System.nanoTime() - a);
                 passed = c;
             }
-            ScaleGate.say(ScaleGate.f(
-                    "PROBE-PREDICATE share=%s rows=%d passed=%d bestMs=%.3f nsPerRow=%.2f",
-                    sh.trim(), n, passed, best / 1e6, (double) best / n));
+            ScaleGate.say(
+                ScaleGate.f("PROBE-PREDICATE share=%s rows=%d passed=%d bestMs=%.3f nsPerRow=%.2f", sh.trim(), n, passed, best / 1e6, (double) best / n)
+            );
         }
         t.close();
         ScaleGate.say("PROBE-DONE");

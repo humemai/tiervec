@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 class SearchContextTest {
+
     private static final int DIM = 24;
     private static final int INTERVAL = Poll.INTERVAL;
     private static final int NEVER = Integer.MAX_VALUE;
@@ -46,10 +47,14 @@ class SearchContextTest {
 
     /** expires at poll number {@code expireAt} (the first poll is 1), and counts the predicate calls between two polls */
     private static final class Counting implements SearchContext, LongPredicate {
+
         final int expireAt;
         final LongPredicate filter;
         int polls;
-        long calls, atLastPoll, maxGap, minId = Long.MAX_VALUE;
+        long calls,
+            atLastPoll,
+            maxGap,
+            minId = Long.MAX_VALUE;
 
         Counting(int expireAt) {
             this(expireAt, id -> true);
@@ -93,13 +98,11 @@ class SearchContextTest {
         assertTrue(full.gap() <= INTERVAL, full.maxGap + " candidates between two polls");
         assertTrue(candidatesAtLeast > 2 * INTERVAL, "the search is too small to show a poll inside a scan");
         assertTrue(full.polls >= candidatesAtLeast / INTERVAL, "the full search polled " + full.polls + " times");
-        for (int expireAt : new int[] {1, 2, 3, (full.polls + 3) / 2, full.polls}) {
+        for (int expireAt : new int[] { 1, 2, 3, (full.polls + 3) / 2, full.polls }) {
             Counting c = new Counting(expireAt, filter);
             assertThrows(SearchCancelledException.class, () -> search.run(c), "expiry at poll " + expireAt);
             assertEquals(expireAt, c.polls, "no poll after the one that expired");
-            assertTrue(
-                    c.calls <= (long) (expireAt - 1) * INTERVAL,
-                    "expiry at poll " + expireAt + ": " + c.calls + " candidates");
+            assertTrue(c.calls <= (long) (expireAt - 1) * INTERVAL, "expiry at poll " + expireAt + ": " + c.calls + " candidates");
             assertTrue(c.gap() <= INTERVAL, c.maxGap + " candidates between two polls");
             assertTrue(c.calls <= full.calls, "the cancelled search did no more work than the full one");
             if (expireAt <= 3) assertTrue(c.calls < full.calls, "the search stopped before its end");
@@ -108,7 +111,7 @@ class SearchContextTest {
 
     @Test
     void theTailScanStopsWithinTheInterval() {
-        for (Quant q : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant q : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             try (TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual(q))) {
                 addRange(ix, 0, 5000);
                 assertStopsWithinTheInterval(id -> true, 5000, c -> ix.search(query(0), 10, c, c));
@@ -136,8 +139,7 @@ class SearchContextTest {
             // few ids pass: with the plan off, the walk spends its visit budget and falls back to the scan
             ix.filterScanBelow(0);
             assertStopsWithinTheInterval(id -> id % 1000 == 0, 5000, c -> ix.search(query(0), 10, c, 10, c));
-            // the scan-first plan, walk first (issue #298): few ids pass, so the walk does not end within its budget;
-            // then a sample of the
+            // the scan-first plan, walk first (issue #298): few ids pass, so the walk does not end within its budget; then a sample of the
             // predicate, then the scan
             ix.filterScanBelow(1.0);
             assertStopsWithinTheInterval(id -> id % 100 == 0, 5000, c -> ix.search(query(1), 10, c, c));
@@ -167,23 +169,20 @@ class SearchContextTest {
 
     @Test
     void aContextThatNeverExpiresChangesNoAnswer() {
-        for (Quant q : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant q : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             try (TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, manual(q))) {
                 for (int s = 0; s < 3; s++) {
                     addRange(ix, s * 1500, (s + 1) * 1500);
                     ix.sealNow();
                 }
                 addRange(ix, 4500, 5100);
-                for (int id = 0; id < 5100; id += 17)
-                    ix.delete(id); // hidden copies: the segments are searched through the floor
+                for (int id = 0; id < 5100; id += 17) ix.delete(id); // hidden copies: the segments are searched through the floor
                 for (int id = 5; id < 5100; id += 101) ix.add(id, TierT.vec(2, id, DIM));
 
-                LongPredicate[] filters = {
-                    null, id -> true, id -> id % 2 == 0, id -> id % 10 == 3, id -> id % 100 == 7, id -> false
-                };
+                LongPredicate[] filters = { null, id -> true, id -> id % 2 == 0, id -> id % 10 == 3, id -> id % 100 == 7, id -> false };
                 SplittableRandom r = new SplittableRandom(11);
                 SearchContext never = () -> false;
-                for (double scanBelow : new double[] {0.0, 0.05, 1.0}) {
+                for (double scanBelow : new double[] { 0.0, 0.05, 1.0 }) {
                     ix.filterScanBelow(scanBelow);
                     for (int i = 0; i < 25; i++) {
                         float[] qv = query(r.nextInt(1_000_000));
@@ -206,12 +205,8 @@ class SearchContextTest {
 
                             assertArrayEquals(plain, ix.search(qv, k, p, never), where);
                             assertArrayEquals(wide, ix.search(qv, k, p, ef, never), where + ", ef " + ef);
-                            assertSameResult(
-                                    sealed,
-                                    ix.search(qv, k, p, TieredIndex.Freshness.SEALED_ONLY, never),
-                                    where + ", sealed only");
-                            assertSameResult(
-                                    fresh, ix.search(qv, k, p, TieredIndex.Freshness.FRESH, never), where + ", fresh");
+                            assertSameResult(sealed, ix.search(qv, k, p, TieredIndex.Freshness.SEALED_ONLY, never), where + ", sealed only");
+                            assertSameResult(fresh, ix.search(qv, k, p, TieredIndex.Freshness.FRESH, never), where + ", fresh");
                             assertArrayEquals(plain, ix.search(qv, k, p), where + ", without a context again");
                         }
                     }
@@ -237,19 +232,17 @@ class SearchContextTest {
             AtomicLong finished = new AtomicLong();
             CountDownLatch looping = new CountDownLatch(3);
             AtomicReference<Throwable> end = new AtomicReference<>();
-            Thread t = new Thread(
-                    () -> {
-                        try {
-                            for (; ; ) {
-                                ix.search(query(0), 10, null, cancel::get);
-                                finished.incrementAndGet();
-                                looping.countDown();
-                            }
-                        } catch (Throwable e) {
-                            end.set(e);
-                        }
-                    },
-                    "search-loop");
+            Thread t = new Thread(() -> {
+                try {
+                    for (;;) {
+                        ix.search(query(0), 10, null, cancel::get);
+                        finished.incrementAndGet();
+                        looping.countDown();
+                    }
+                } catch (Throwable e) {
+                    end.set(e);
+                }
+            }, "search-loop");
             t.setDaemon(true);
             t.start();
             assertTrue(looping.await(30, TimeUnit.SECONDS), "the loop did not start");
@@ -280,15 +273,13 @@ class SearchContextTest {
                 return true;
             };
             AtomicReference<Object> end = new AtomicReference<>();
-            Thread t = new Thread(
-                    () -> {
-                        try {
-                            end.set(ix.search(query(0), 10, hold, cancel::get));
-                        } catch (Throwable e) {
-                            end.set(e);
-                        }
-                    },
-                    "held-search");
+            Thread t = new Thread(() -> {
+                try {
+                    end.set(ix.search(query(0), 10, hold, cancel::get));
+                } catch (Throwable e) {
+                    end.set(e);
+                }
+            }, "held-search");
             t.setDaemon(true);
             t.start();
             assertTrue(inside.await(30, TimeUnit.SECONDS), "the search did not reach the predicate");
@@ -336,16 +327,10 @@ class SearchContextTest {
             SearchContext expired = () -> true;
             assertEquals(0, ix.search(query(0), 0, null, expired).length, "k <= 0 asks for nothing");
             assertThrows(IllegalArgumentException.class, () -> ix.search(new float[DIM + 1], 10, null, expired));
-            assertArrayEquals(
-                    ix.search(query(0), 10, null),
-                    ix.search(query(0), 10, null, (SearchContext) null),
-                    "null is no context");
+            assertArrayEquals(ix.search(query(0), 10, null), ix.search(query(0), 10, null, (SearchContext) null), "null is no context");
         }
         try (TieredIndex empty = new TieredIndex(DIM, Metric.COSINE, manual(Quant.NONE))) {
-            assertThrows(
-                    SearchCancelledException.class,
-                    () -> empty.search(query(0), 10, null, () -> true),
-                    "the context is polled at the start");
+            assertThrows(SearchCancelledException.class, () -> empty.search(query(0), 10, null, () -> true), "the context is polled at the start");
         }
     }
 }

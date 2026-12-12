@@ -76,7 +76,9 @@ def matrix_of(column: pa.Array | pa.ChunkedArray, name: str) -> np.ndarray:
     elif pa.types.is_list(t) or pa.types.is_large_list(t):
         lengths = pc.min_max(pc.list_value_length(column)).as_py()
         if lengths["min"] != lengths["max"]:
-            raise SystemExit(f"column {name} has embeddings of different lengths ({lengths['min']} to {lengths['max']})")
+            raise SystemExit(
+                f"column {name} has embeddings of different lengths ({lengths['min']} to {lengths['max']})"
+            )
         dim = lengths["min"]
     else:
         raise SystemExit(f"column {name} has the type {t}, not a list of numbers")
@@ -92,7 +94,9 @@ def normalise(m64: np.ndarray) -> tuple[np.ndarray, float, float]:
     return (m64 / norms[:, None]).astype("<f4"), float(norms.min()), float(norms.max())
 
 
-def read_and_split(shards: list[Path], column: str, out_dir: Path, queries: int, limit: int | None, seed: int, batch_rows: int):
+def read_and_split(
+    shards: list[Path], column: str, out_dir: Path, queries: int, limit: int | None, seed: int, batch_rows: int
+):
     """Pass 1: stream the rows once. The held-out rows go to the query matrix, the others to vectors.f32.tmp (in the order they have)."""
     counts = [pq.ParquetFile(s).metadata.num_rows for s in shards]
     total = sum(counts)
@@ -141,7 +145,9 @@ def read_and_split(shards: list[Path], column: str, out_dir: Path, queries: int,
                 g += take
             log(f"shard {si + 1}/{len(shards)} read: {g} rows so far, {kept} kept")
     if g != used or qfilled != queries or dim is None or qmat is None:
-        raise SystemExit(f"read {g} of {used} rows and {qfilled} of {queries} queries: the shards are shorter than their metadata says")
+        raise SystemExit(
+            f"read {g} of {used} rows and {qfilled} of {queries} queries: the shards are shorter than their metadata says"
+        )
     return tmp, qmat, dim, kept, used, nmin, nmax
 
 
@@ -184,18 +190,27 @@ def exact_truth(vec_path: Path, count: int, dim: int, q32: np.ndarray, k: int, b
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("src", type=Path, help="a directory of *.parquet files, or one parquet file")
     ap.add_argument("out", type=Path, help="the output directory (created)")
     ap.add_argument("--column", default=DEFAULT_COLUMN, help="the column of embeddings (default: %(default)s)")
     ap.add_argument("--queries", type=int, default=1000, help="queries held out of the set (default: %(default)s)")
     ap.add_argument("--truth-k", type=int, default=10, help="exact answers per query (default: %(default)s)")
     ap.add_argument(
-        "--limit", type=int, default=None, help="use only the first N rows of the set (a smaller index, with its own exact answers)"
+        "--limit",
+        type=int,
+        default=None,
+        help="use only the first N rows of the set (a smaller index, with its own exact answers)",
     )
-    ap.add_argument("--seed", type=int, default=42, help="seed of the choice of the held-out queries (default: %(default)s)")
+    ap.add_argument(
+        "--seed", type=int, default=42, help="seed of the choice of the held-out queries (default: %(default)s)"
+    )
     ap.add_argument("--batch-rows", type=int, default=4096, help="rows per read batch (default: %(default)s)")
-    ap.add_argument("--block-rows", type=int, default=20000, help="vectors per block of the exact scan (default: %(default)s)")
+    ap.add_argument(
+        "--block-rows", type=int, default=20000, help="vectors per block of the exact scan (default: %(default)s)"
+    )
     ap.add_argument("--force", action="store_true", help="overwrite an existing data set in the output directory")
     args = ap.parse_args()
 
@@ -235,7 +250,9 @@ def main() -> None:
     with open(out_dir / META, "w", encoding="utf-8") as f:
         for key, value in meta.items():
             f.write(f"{key}={value}\n")
-    log(f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} exact answers each, in {out_dir}")
+    log(
+        f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} exact answers each, in {out_dir}"
+    )
 
 
 if __name__ == "__main__":

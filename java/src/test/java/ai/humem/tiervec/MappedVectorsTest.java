@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * temporary directory behind, because a file can still be mapped when a test ends, and Windows can refuse to delete it then.
  */
 class MappedVectorsTest {
+
     private static final TieredIndex.VectorStorage MAPPED = TieredIndex.VectorStorage.MAPPED;
     private static final int DIM = TierReopenTest.DIM;
 
@@ -49,14 +50,7 @@ class MappedVectorsTest {
 
     // the last column is the most bytes of one mapping: below one row, a few rows, and the real limit
     @ParameterizedTest(name = "{0} sq8={1} dim={2} piece={3}")
-    @CsvSource({
-        "L2,false,24,1",
-        "COSINE,false,24,200",
-        "DOT,false,24,4096",
-        "L2,true,24,1000",
-        "COSINE,true,24,2147483647",
-        "L2,false,512,100000"
-    })
+    @CsvSource({ "L2,false,24,1", "COSINE,false,24,200", "DOT,false,24,4096", "L2,true,24,1000", "COSINE,true,24,2147483647", "L2,false,512,100000" })
     void mappedRowsBehaveLikeTheHeapArray(Metric metric, boolean sq8, int dim, int piece) throws IOException {
         final int n = 600;
         SealedGraph heap = graph(vectors(n, dim, 31), metric, params(sq8));
@@ -74,7 +68,8 @@ class MappedVectorsTest {
         assertArrayEquals(all, vectorsOf(mapped));
         assertArrayEquals(heap.rawVector(n - 1), mapped.rawVector(n - 1));
         // a range that starts and ends inside a row, over as many mappings as there are
-        final int from = 3 * dim + 5, count = all.length - from - 7;
+        final int from = 3 * dim + 5,
+            count = all.length - from - 7;
         FloatBuffer out = FloatBuffer.allocate(count);
         v.put(out, from, count);
         assertArrayEquals(Arrays.copyOfRange(all, from, from + count), out.array());
@@ -86,8 +81,7 @@ class MappedVectorsTest {
             assertArrayEquals(heap.scan(q, 10, few, null), mapped.scan(q, 10, few, null));
         }
 
-        // written again from the mapping, the file is the same byte for byte, and a merge reads the same rows into a
-        // graph
+        // written again from the mapping, the file is the same byte for byte, and a merge reads the same rows into a graph
         Path again = tmp.resolve("b.tvs");
         SegmentWriter.write(mapped, versOf(n), again);
         assertArrayEquals(Files.readAllBytes(f), Files.readAllBytes(again));
@@ -96,7 +90,9 @@ class MappedVectorsTest {
 
     @Test
     void searchingThreadsDoNotShareAScratchArray() throws Exception {
-        final int n = 1500, dim = 32, threads = 8;
+        final int n = 1500,
+            dim = 32,
+            threads = 8;
         SealedGraph heap = graph(vectors(n, dim, 41), Metric.COSINE, params(false));
         Path f = tmp.resolve("threads.tvs");
         SegmentWriter.write(heap, versOf(n), f);
@@ -110,12 +106,14 @@ class MappedVectorsTest {
             List<Future<?>> done = new ArrayList<>();
             for (int t = 0; t < threads; t++) {
                 final int first = 7 * t;
-                done.add(pool.submit(() -> {
-                    for (int r = 0; r < 20 * qs.length; r++) {
-                        int i = (first + r) % qs.length;
-                        assertArrayEquals(want[i], mapped.search(qs[i], 10, null), "query " + i);
-                    }
-                }));
+                done.add(
+                    pool.submit(() -> {
+                        for (int r = 0; r < 20 * qs.length; r++) {
+                            int i = (first + r) % qs.length;
+                            assertArrayEquals(want[i], mapped.search(qs[i], 10, null), "query " + i);
+                        }
+                    })
+                );
             }
             for (Future<?> d : done) d.get(120, TimeUnit.SECONDS);
         } finally {
@@ -147,12 +145,13 @@ class MappedVectorsTest {
         float[][] data = vectors(2400, DIM, 51);
         float[][] more = vectors(400, DIM, 53);
         float[][] qs = vectors(50, DIM, 52);
-        Path forHeap = tmp.resolve("heap"), forMapped = tmp.resolve("mapped"), copy = tmp.resolve("copy");
+        Path forHeap = tmp.resolve("heap"),
+            forMapped = tmp.resolve("mapped"),
+            copy = tmp.resolve("copy");
         checkpointSegments(forHeap, data);
         checkpointSegments(forMapped, data);
         TieredIndex.Config mappedCfg = TierReopenTest.cfg().withVectorStorage(MAPPED);
-        try (TieredIndex heap = TieredIndex.open(forHeap, TierReopenTest.cfg());
-                TieredIndex mapped = TieredIndex.open(forMapped, mappedCfg)) {
+        try (TieredIndex heap = TieredIndex.open(forHeap, TierReopenTest.cfg()); TieredIndex mapped = TieredIndex.open(forMapped, mappedCfg)) {
             assertEquals(MAPPED, mapped.config().vectorStorage());
             assertThrows(IllegalArgumentException.class, () -> mapped.reconfigure(Map.of("vectorStorage", "HEAP")));
             assertEquals(heap.bytesHeld() - 4L * data.length * DIM, mapped.bytesHeld());
@@ -179,12 +178,8 @@ class MappedVectorsTest {
             mapped.mergeNow();
             assertTrue(heap.awaitIdle(60_000) && mapped.awaitIdle(60_000));
             assertSameAnswers(heap, mapped, qs);
-            long inSegments =
-                    Arrays.stream(mapped.segmentSizes()).asLongStream().sum();
-            assertEquals(
-                    heap.bytesHeld() - 4L * inSegments * DIM,
-                    mapped.bytesHeld(),
-                    "the merged segment is mapped without a reopen");
+            long inSegments = Arrays.stream(mapped.segmentSizes()).asLongStream().sum();
+            assertEquals(heap.bytesHeld() - 4L * inSegments * DIM, mapped.bytesHeld(), "the merged segment is mapped without a reopen");
 
             mapped.checkpoint(copy);
             try (TieredIndex read = TieredIndex.open(copy, mappedCfg)) {
@@ -194,7 +189,7 @@ class MappedVectorsTest {
     }
 
     @ParameterizedTest(name = "section id {0}")
-    @ValueSource(ints = {4, 5, 7}) // VEC, and two sections that are read after it
+    @ValueSource(ints = { 4, 5, 7 }) // VEC, and two sections that are read after it
     void aRefusedFileIsNotLeftMapped(int id) throws IOException {
         SealedGraph g = graph(vectors(300, 8, 5), Metric.L2, params(false));
         Path f = tmp.resolve("damaged.tvs");
@@ -221,8 +216,7 @@ class MappedVectorsTest {
         Path dir = tmp.resolve("retired");
         checkpointSegments(dir, vectors(1600, DIM, 61));
         Path first = dir.resolve(Manifest.segName(1));
-        SealedGraph held = SegmentReader.readFull(first, true, MAPPED)
-                .graph(); // the file stays mapped while this graph is reachable
+        SealedGraph held = SegmentReader.readFull(first, true, MAPPED).graph(); // the file stays mapped while this graph is reachable
         float[] row = held.rawVector(0);
 
         mergeAndCheckpointMapped(dir);

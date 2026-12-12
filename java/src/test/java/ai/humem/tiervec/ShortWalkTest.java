@@ -17,7 +17,11 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(120)
 class ShortWalkTest {
-    private static final int COPIES = 80, ROWS = 2 * COPIES, DIM = 8, K = 10;
+
+    private static final int COPIES = 80,
+        ROWS = 2 * COPIES,
+        DIM = 8,
+        K = 10;
 
     private interface Search {
         Hit[] top(float[] q, int k, LongPredicate allow);

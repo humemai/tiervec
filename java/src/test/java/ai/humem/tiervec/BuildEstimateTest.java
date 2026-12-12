@@ -20,10 +20,12 @@ import org.junit.jupiter.api.Test;
  * estimate, and the live peaks measured in results/13, which stay at or below it.
  */
 class BuildEstimateTest {
+
     private static final Pattern FIELD = Pattern.compile("(\\w+)=(\\S+)");
 
     /** a host that runs every task on the calling thread and records the estimate of each permit it is asked for */
     private static final class Host implements HostEnv {
+
         final List<BuildKind> kinds = new ArrayList<>();
         final List<Long> estimates = new ArrayList<>();
 
@@ -43,8 +45,7 @@ class BuildEstimateTest {
     /** the settings of the runs in results/13: M 16, efConstruction 200, and a tail that never seals on its own */
     private static TieredIndex tier(int dim, boolean sq8, HostEnv env) {
         GraphIndex.Params graph = GraphIndex.Params.defaults().withSq8(sq8);
-        TieredIndex.Config cfg =
-                new TieredIndex.Config(1 << 26, 0L, 0, 64, 4, 0.3, 0, 4, Quant.NONE, graph, 4, false, 0.0);
+        TieredIndex.Config cfg = new TieredIndex.Config(1 << 26, 0L, 0, 64, 4, 0.3, 0, 4, Quant.NONE, graph, 4, false, 0.0);
         return new TieredIndex(dim, Metric.COSINE, cfg, env);
     }
 
@@ -55,14 +56,10 @@ class BuildEstimateTest {
         TieredIndex t128 = tier(128, false, new Host());
         TieredIndex t768 = tier(768, false, new Host());
         try {
-            // per row twice the vector and 12 * M bytes of links, and 200 bytes; one block of 1,024 slots of the
-            // builder; a rebuild 4 * dim more per row
+            // per row twice the vector and 12 * M bytes of links, and 200 bytes; one block of 1,024 slots of the builder; a rebuild 4 * dim more per row
             assertEquals(38_153_344L, t384.estimatedBuildBytes(10_000));
             assertEquals(53_513_344L, t384.estimatedRebuildBytes(10_000));
-            assertEquals(
-                    2_003_296L,
-                    sq384.estimatedBuildBytes(1),
-                    "one row of 384 dimensions with SQ8 codes still needs a whole block");
+            assertEquals(2_003_296L, sq384.estimatedBuildBytes(1), "one row of 384 dimensions with SQ8 codes still needs a whole block");
             assertEquals(2_004_832L, sq384.estimatedRebuildBytes(1));
             assertEquals(80_944_768L, t128.estimatedBuildBytes(50_000));
             assertEquals(22_766_208L, t768.estimatedRebuildBytes(2_000));
@@ -91,20 +88,11 @@ class BuildEstimateTest {
             List<TieredIndex.IdVector> src = new ArrayList<>();
             for (int i = 0; i < 500; i++) src.add(new TieredIndex.IdVector(i, data[i]));
             t.rebuildFrom(src);
+            assertEquals(List.of(HostEnv.BuildKind.SEAL, HostEnv.BuildKind.SEAL, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.REBUILD), host.kinds);
             assertEquals(
-                    List.of(
-                            HostEnv.BuildKind.SEAL,
-                            HostEnv.BuildKind.SEAL,
-                            HostEnv.BuildKind.MERGE,
-                            HostEnv.BuildKind.REBUILD),
-                    host.kinds);
-            assertEquals(
-                    List.of(
-                            t.estimatedBuildBytes(300),
-                            t.estimatedBuildBytes(300),
-                            t.estimatedBuildBytes(600),
-                            t.estimatedRebuildBytes(500)),
-                    host.estimates);
+                List.of(t.estimatedBuildBytes(300), t.estimatedBuildBytes(300), t.estimatedBuildBytes(600), t.estimatedRebuildBytes(500)),
+                host.estimates
+            );
         } finally {
             t.close();
         }
@@ -129,10 +117,8 @@ class BuildEstimateTest {
                     long rows = Long.parseLong(f.get("rows"));
                     long above = Long.parseLong(f.get("peak")) - Long.parseLong(f.get("base"));
                     TieredIndex t = tiers.computeIfAbsent(dim + "/" + sq8, k -> tier(dim, sq8, new Host()));
-                    long estimate =
-                            kind.startsWith("rebuild") ? t.estimatedRebuildBytes(rows) : t.estimatedBuildBytes(rows);
-                    assertTrue(
-                            above <= estimate, line + ": live peak " + above + " bytes above the estimate " + estimate);
+                    long estimate = kind.startsWith("rebuild") ? t.estimatedRebuildBytes(rows) : t.estimatedBuildBytes(rows);
+                    assertTrue(above <= estimate, line + ": live peak " + above + " bytes above the estimate " + estimate);
                     if ((double) above / estimate > highest) {
                         highest = (double) above / estimate;
                         where = line;

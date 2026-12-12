@@ -8,6 +8,7 @@ package ai.humem.tiervec;
  * exceptions.
  */
 public final class CorruptStateException extends TiervecException {
+
     private static final long serialVersionUID = 1L;
 
     /**

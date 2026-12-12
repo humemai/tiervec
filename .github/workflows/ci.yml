@@ -189,9 +189,10 @@ jobs:
       SHARDS_RESULT: ${{ needs.fast-shards-jdk25.result }}
     steps: *gate_steps
 
-  # Code style, on every pull request and push (no file filter: the two checks take well under a minute). The Java format is Spotless with
-  # palantir-java-format (java/pom.xml; fix a failure with `mvn -f java/pom.xml spotless:apply`). The Python is ruff, lint and format (ruff.toml;
-  # fix with `uvx ruff@0.17.7 format <paths>`). The Rust side is checked in rust.yml.
+  # Code style, on every pull request and push (no file filter: the two checks take well under a minute). The Java format is prettier-java with the
+  # options of ArcadeDB (.prettierrc.yml; tiervec's Java runs inside ArcadeDB), tools pinned in .github/prettier-java/package.json; fix a failure with
+  # `cd .github/prettier-java && npm ci --ignore-scripts && cd ../.. && .github/prettier-java/node_modules/.bin/prettier --write 'java/src/**/*.java'`.
+  # The Python is ruff, lint and format (ruff.toml; fix with `uvx ruff@0.17.7 format <paths>`). The Rust side is checked in rust.yml.
   lint:
     name: code style (Java, Python)
     runs-on: ubuntu-latest
@@ -200,13 +201,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-      - name: Java format (Spotless)
-        run: mvn -B -ntp -f java/pom.xml spotless:check
+      - name: Java format (prettier-java)
+        run: |
+          npm ci --ignore-scripts --prefix .github/prettier-java
+          .github/prettier-java/node_modules/.bin/prettier --check 'java/src/**/*.java'
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:

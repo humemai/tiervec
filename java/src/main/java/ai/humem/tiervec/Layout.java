@@ -8,7 +8,6 @@ package ai.humem.tiervec;
  * {@code M}; none is a measurement.
  */
 record Layout(boolean sq8, boolean mapped) {
-
     /** the layout that a tier under {@code AUTO} takes when its rows do not fit in fp32 on the heap */
     static final Layout COMPACT = new Layout(true, true);
 
@@ -50,6 +49,6 @@ record Layout(boolean sq8, boolean mapped) {
      * the free heap that G1 wants above it (7/4 of the estimate, issue 13)
      */
     long tierBytes(long rows, long part, int dim, int m) {
-        return rows * rowBytes(dim, m) + buildBytes(Math.min(rows, part), dim, m) / 4 * 7;
+        return rows * rowBytes(dim, m) + (buildBytes(Math.min(rows, part), dim, m) / 4) * 7;
     }
 }

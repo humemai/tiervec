@@ -59,11 +59,10 @@ import java.util.function.LongPredicate;
  * <p>Writes of one id must not run concurrently with each other, as in a host that orders the writes of a row.
  */
 final class JVectorMemoryArm implements MemoryArm {
-    private static final VectorTypeSupport VTS =
-            VectorizationProvider.getInstance().getVectorTypeSupport();
+
+    private static final VectorTypeSupport VTS = VectorizationProvider.getInstance().getVectorTypeSupport();
     private static final VectorSimilarityFunction DOT = VectorSimilarityFunction.DOT_PRODUCT;
-    private static final List<String> SETTINGS =
-            List.of("degree", "upperDegree", "efConstruction", "efSearch", "alpha", "neighborOverflow", "removeAt");
+    private static final List<String> SETTINGS = List.of("degree", "upperDegree", "efConstruction", "efSearch", "alpha", "neighborOverflow", "removeAt");
 
     private final int degree, upperDegree, efConstruction, efSearch;
     private final float alpha, overflow;
@@ -76,36 +75,31 @@ final class JVectorMemoryArm implements MemoryArm {
      * {@code removeDeletedNodes} picks neighbors with {@code ThreadLocalRandom} for a node with no replacement candidate
      */
     private final ForkJoinPool pool = new ForkJoinPool(1);
-
     private final ConcurrentHashMap<Long, Integer> ordinalOf = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Integer> marked = new ConcurrentLinkedQueue<>();
-    private final AtomicInteger markedCount = new AtomicInteger(), nextOrdinal = new AtomicInteger();
+    private final AtomicInteger markedCount = new AtomicInteger(),
+        nextOrdinal = new AtomicInteger();
     /** a write holds the read side, a removal the write side */
     private final ReentrantReadWriteLock writes = new ReentrantReadWriteLock(true);
     /** a search holds the read side; the vectors of removed nodes are dropped under the write side */
     private final ReentrantReadWriteLock vectors = new ReentrantReadWriteLock(true);
-
     private final LongAdder added = new LongAdder(),
-            removals = new LongAdder(),
-            removed = new LongAdder(),
-            writerWaits = new LongAdder(),
-            writerWaitNanos = new LongAdder();
+        removals = new LongAdder(),
+        removed = new LongAdder(),
+        writerWaits = new LongAdder(),
+        writerWaitNanos = new LongAdder();
     /** distance computations that are not yet given to {@link DistanceCount}; the work of a removal runs on the thread of the pool */
     private final LongAdder distances = new LongAdder();
-
     private final boolean counting = DistanceCount.active();
     private final ConcurrentLinkedQueue<GraphSearcher> opened = new ConcurrentLinkedQueue<>();
     private final ThreadLocal<GraphSearcher> searchers;
 
     JVectorMemoryArm(int dim, Map<String, String> settings) {
         for (String key : settings.keySet()) {
-            if (!SETTINGS.contains(key))
-                throw new IllegalArgumentException("the arm jvector has no setting '" + key + "' (" + SETTINGS + ")");
+            if (!SETTINGS.contains(key)) throw new IllegalArgumentException("the arm jvector has no setting '" + key + "' (" + SETTINGS + ")");
         }
-        // the build and search settings of the graphs of tiervec where they mean the same (M 16: 32 links on the base
-        // layer and 16 above,
-        // efConstruction 200; the efSearch of tiervec was 100 until #321 and the arm keeps 100), and the values of
-        // JVector's tuning page for the two settings of its pruning
+        // the build and search settings of the graphs of tiervec where they mean the same (M 16: 32 links on the base layer and 16 above,
+        // efConstruction 200; the efSearch of tiervec was 100 until #321 and the arm keeps 100), and the values of JVector's tuning page for the two settings of its pruning
         degree = Integer.parseInt(settings.getOrDefault("degree", "32"));
         upperDegree = Integer.parseInt(settings.getOrDefault("upperDegree", "16"));
         efConstruction = Integer.parseInt(settings.getOrDefault("efConstruction", "200"));
@@ -113,17 +107,16 @@ final class JVectorMemoryArm implements MemoryArm {
         alpha = Float.parseFloat(settings.getOrDefault("alpha", "1.2"));
         overflow = Float.parseFloat(settings.getOrDefault("neighborOverflow", "1.2"));
         removeAt = Double.parseDouble(settings.getOrDefault("removeAt", "0.2"));
-        if (efSearch < 1 || !(removeAt >= 0))
-            throw new IllegalArgumentException("efSearch must be 1 or more, removeAt 0 or more");
+        if (efSearch < 1 || !(removeAt >= 0)) throw new IllegalArgumentException("efSearch must be 1 or more, removeAt 0 or more");
         store = new Store(dim);
         BuildScoreProvider scores = BuildScoreProvider.randomAccessScoreProvider(store, DOT);
         builder = GraphIndexBuilder.builder(counting ? counted(scores) : scores, dim, List.of(degree, upperDegree))
-                .withBeamWidth(efConstruction)
-                .withNeighborOverflow(overflow)
-                .withAlpha(alpha)
-                .withSimdExecutor(pool)
-                .withParallelExecutor(pool)
-                .build();
+            .withBeamWidth(efConstruction)
+            .withNeighborOverflow(overflow)
+            .withAlpha(alpha)
+            .withSimdExecutor(pool)
+            .withParallelExecutor(pool)
+            .build();
         graph = builder.getGraph();
         searchers = ThreadLocal.withInitial(() -> {
             GraphSearcher s = new GraphSearcher(graph);
@@ -201,10 +194,22 @@ final class JVectorMemoryArm implements MemoryArm {
             }
             if (entryDegree < 0) entryDegree = degree;
         }
-        return "entry=" + entry.node + " entryLevel=" + entry.level + " entryMarked=" + !live.get(entry.node)
-                + " entryBaseDegree=" + entryDegree + " liveReached="
-                + seen.stream().filter(live::get).count() + " live=" + ordinalOf.size() + " marked="
-                + markedCount.get();
+        return (
+            "entry=" +
+            entry.node +
+            " entryLevel=" +
+            entry.level +
+            " entryMarked=" +
+            !live.get(entry.node) +
+            " entryBaseDegree=" +
+            entryDegree +
+            " liveReached=" +
+            seen.stream().filter(live::get).count() +
+            " live=" +
+            ordinalOf.size() +
+            " marked=" +
+            markedCount.get()
+        );
     }
 
     private void mark(Integer ordinal) {
@@ -253,8 +258,7 @@ final class JVectorMemoryArm implements MemoryArm {
             searcher.setView(graph.getView());
             Bits bits = allow == null ? Bits.ALL : node -> allow.test(store.idOf(node));
             SearchScoreProvider scores = DefaultSearchScoreProvider.exact(query, DOT, store);
-            SearchResult found = searcher.search(
-                    counting ? counted(scores) : scores, k, Math.max(efSearch, k), Float.NEGATIVE_INFINITY, 0.0f, bits);
+            SearchResult found = searcher.search(counting ? counted(scores) : scores, k, Math.max(efSearch, k), Float.NEGATIVE_INFINITY, 0.0f, bits);
             SearchResult.NodeScore[] nodes = found.getNodes();
             Hit[] hits = new Hit[nodes.length];
             for (int i = 0; i < nodes.length; i++) hits[i] = new Hit(store.idOf(nodes[i].node), dot(nodes[i].score));
@@ -279,7 +283,11 @@ final class JVectorMemoryArm implements MemoryArm {
             if (!allow.test(e.getKey()) || !view.contains(0, o) || !live.get(o)) continue;
             all.add(new Hit(e.getKey(), dot(DOT.compare(query, store.getVector(o)))));
         }
-        all.sort(Comparator.comparingDouble((Hit h) -> h.score()).reversed().thenComparingLong(Hit::id));
+        all.sort(
+            Comparator.comparingDouble((Hit h) -> h.score())
+                .reversed()
+                .thenComparingLong(Hit::id)
+        );
         return all.subList(0, Math.min(k, all.size())).toArray(Hit[]::new);
     }
 
@@ -304,17 +312,27 @@ final class JVectorMemoryArm implements MemoryArm {
 
     @Override
     public String about() {
-        String jar = GraphIndexBuilder.class
-                .getProtectionDomain()
-                .getCodeSource()
-                .getLocation()
-                .getPath();
-        return "library=" + jar.substring(jar.lastIndexOf('/') + 1) + " provider="
-                + VectorizationProvider.getInstance().getClass().getSimpleName()
-                + " similarity=DOT_PRODUCT degree=" + degree + " upperDegree=" + upperDegree + " efConstruction="
-                + efConstruction + " efSearch=" + efSearch
-                + " alpha=" + alpha + " neighborOverflow=" + overflow + " removal=removeDeletedNodes removeAt="
-                + removeAt;
+        String jar = GraphIndexBuilder.class.getProtectionDomain().getCodeSource().getLocation().getPath();
+        return (
+            "library=" +
+            jar.substring(jar.lastIndexOf('/') + 1) +
+            " provider=" +
+            VectorizationProvider.getInstance().getClass().getSimpleName() +
+            " similarity=DOT_PRODUCT degree=" +
+            degree +
+            " upperDegree=" +
+            upperDegree +
+            " efConstruction=" +
+            efConstruction +
+            " efSearch=" +
+            efSearch +
+            " alpha=" +
+            alpha +
+            " neighborOverflow=" +
+            overflow +
+            " removal=removeDeletedNodes removeAt=" +
+            removeAt
+        );
     }
 
     @Override
@@ -357,7 +375,10 @@ final class JVectorMemoryArm implements MemoryArm {
      * through its own concurrent maps, so a reader that reaches an ordinal through the graph sees its vector.
      */
     private static final class Store implements RandomAccessVectorValues {
-        private static final int SHIFT = 10, SIZE = 1 << SHIFT, MASK = SIZE - 1;
+
+        private static final int SHIFT = 10,
+            SIZE = 1 << SHIFT,
+            MASK = SIZE - 1;
 
         private record Chunk(VectorFloat<?>[] vectors, long[] ids) {}
 
@@ -373,8 +394,7 @@ final class JVectorMemoryArm implements MemoryArm {
             int c = ordinal >>> SHIFT;
             if (c >= chunks.length) {
                 Chunk[] more = Arrays.copyOf(chunks, c + 1);
-                for (int i = chunks.length; i < more.length; i++)
-                    more[i] = new Chunk(new VectorFloat<?>[SIZE], new long[SIZE]);
+                for (int i = chunks.length; i < more.length; i++) more[i] = new Chunk(new VectorFloat<?>[SIZE], new long[SIZE]);
                 chunks = more;
             }
             chunks[c].vectors()[ordinal & MASK] = v;
@@ -488,6 +508,7 @@ final class JVectorMemoryArm implements MemoryArm {
     }
 
     private final class Counted implements ScoreFunction.ExactScoreFunction {
+
         private final ScoreFunction in;
 
         Counted(ScoreFunction in) {

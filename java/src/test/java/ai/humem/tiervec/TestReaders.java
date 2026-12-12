@@ -8,6 +8,7 @@ import java.nio.file.Path;
  * {@code Mapped...Test} (#27). Surefire starts one JVM per test class, so a subclass that changes {@link #storage} changes no other class.
  */
 final class TestReaders {
+
     static TieredIndex.VectorStorage storage = TieredIndex.VectorStorage.HEAP;
 
     private TestReaders() {}

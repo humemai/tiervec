@@ -10,19 +10,20 @@ import java.util.function.LongPredicate;
  * {@code filterScanBelow} 0, so that the rule stays measurable beside the library. One instance is for one thread. It reads an fp32 graph only.
  */
 final class FilterWalkEf {
+
     /** the hits, whether an exact scan answered, and whether the budget stopped the walk */
     record Result(Hit[] hits, boolean scanned, boolean pastBudget) {}
 
     private final SealedGraph g;
     private final float[] scratch;
-    private final Heap cand = new Heap(), res = new Heap();
+    private final Heap cand = new Heap(),
+        res = new Heap();
     private final int[] seen;
     private int gen;
     private float[] q;
 
     FilterWalkEf(SealedGraph g) {
-        if (g.codes != null && g.params.sq8())
-            throw new IllegalArgumentException("the walk of before reads fp32 graphs only");
+        if (g.codes != null && g.params.sq8()) throw new IllegalArgumentException("the walk of before reads fp32 graphs only");
         this.g = g;
         this.scratch = g.vectors.newScratch();
         this.seen = new int[g.n];
@@ -67,7 +68,8 @@ final class FilterWalkEf {
         }
         cand.clear();
         res.clear();
-        int budget = Math.max(50 * ef, g.n / 20), visited = 0;
+        int budget = Math.max(50 * ef, g.n / 20),
+            visited = 0;
         seen[entry] = gen;
         cand.push(entryDist, entry);
         if (!g.isDead(entry) && filter.test(g.ids[entry])) res.push(-entryDist, entry);

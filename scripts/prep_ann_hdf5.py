@@ -39,12 +39,16 @@ def distances(train: np.ndarray, q: np.ndarray) -> np.ndarray:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("src", type=Path, help="the HDF5 file")
     ap.add_argument("out", type=Path, help="the output directory (created)")
     ap.add_argument("--queries", type=int, default=1000, help="the first N test vectors (default: %(default)s)")
     ap.add_argument("--truth-k", type=int, default=10, help="neighbors per query (default: %(default)s)")
-    ap.add_argument("--check", type=int, default=20, help="queries checked against an exact scan (default: %(default)s)")
+    ap.add_argument(
+        "--check", type=int, default=20, help="queries checked against an exact scan (default: %(default)s)"
+    )
     ap.add_argument("--force", action="store_true", help="overwrite an existing data set in the output directory")
     args = ap.parse_args()
 
@@ -66,7 +70,11 @@ def main() -> None:
         neighbors = f["neighbors"]
         if test.shape[1] != dim:
             raise SystemExit(f"the queries have dimension {test.shape[1]}, the index {dim}")
-        if not 1 <= args.queries <= test.shape[0] or neighbors.shape[0] != test.shape[0] or not 1 <= args.truth_k <= neighbors.shape[1]:
+        if (
+            not 1 <= args.queries <= test.shape[0]
+            or neighbors.shape[0] != test.shape[0]
+            or not 1 <= args.truth_k <= neighbors.shape[1]
+        ):
             raise SystemExit(
                 f"--queries {args.queries} or --truth-k {args.truth_k} do not fit {test.shape[0]} queries with {neighbors.shape[1]} neighbors"
             )
@@ -110,7 +118,9 @@ def main() -> None:
     with open(out / META, "w", encoding="utf-8") as f:
         for key, value in meta.items():
             f.write(f"{key}={value}\n")
-    print(f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} neighbors each, in {out}")
+    print(
+        f"done: {count} vectors of dimension {dim}, {args.queries} queries with {args.truth_k} neighbors each, in {out}"
+    )
 
 
 if __name__ == "__main__":

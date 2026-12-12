@@ -20,6 +20,7 @@ import java.util.TreeSet;
  * is how a real host serializes {@code apply} per index.
  */
 final class FakeHost implements RecordSource {
+
     /** one committed transaction: the adds, then the deletes */
     record Txn(List<TieredIndex.IdVector> adds, List<Long> deletes) {}
 
@@ -32,9 +33,7 @@ final class FakeHost implements RecordSource {
     private long serial; // never rewound: an id that is minted again gets another vector
     private final TreeMap<Long, float[]> records = new TreeMap<>();
     private final TreeSet<Long> everMinted = new TreeSet<>();
-    private boolean
-            pinned; // after a crash the recovered maximum is the one found at recovery, whatever the host mints before
-    // it opens the index
+    private boolean pinned; // after a crash the recovered maximum is the one found at recovery, whatever the host mints before it opens the index
     private long pinnedMax;
 
     FakeHost(int dim, long seed, long epoch) {
@@ -45,18 +44,7 @@ final class FakeHost implements RecordSource {
 
     /** no automatic seal, and a graph from 10 vectors on, so that a rebuild of a few dozen records makes a segment */
     static TieredIndex.Config cfg() {
-        return new TieredIndex.Config(
-                1_000_000,
-                0L,
-                10,
-                8,
-                4,
-                0.3,
-                0,
-                4,
-                Quant.NONE,
-                GraphIndex.Params.defaults().withEfConstruction(64),
-                1);
+        return new TieredIndex.Config(1_000_000, 0L, 10, 8, 4, 0.3, 0, 4, Quant.NONE, GraphIndex.Params.defaults().withEfConstruction(64), 1);
     }
 
     static TieredIndex.Batch batch(Txn t) {
@@ -193,8 +181,7 @@ final class FakeHost implements RecordSource {
 
     private List<TieredIndex.IdVector> liveFrom(long above) {
         List<TieredIndex.IdVector> out = new ArrayList<>();
-        for (Map.Entry<Long, float[]> e : records.tailMap(above, false).entrySet())
-            out.add(new TieredIndex.IdVector(e.getKey(), e.getValue()));
+        for (Map.Entry<Long, float[]> e : records.tailMap(above, false).entrySet()) out.add(new TieredIndex.IdVector(e.getKey(), e.getValue()));
         return out;
     }
 
@@ -236,10 +223,11 @@ final class FakeHost implements RecordSource {
             assertEquals(1, r.length, what + ": live id " + target + " is not found");
             assertEquals(target, r[0].id(), what + ": id");
             assertEquals(
-                    TierT.score(metric, e.getValue(), e.getValue()),
-                    r[0].score(),
-                    1e-3f,
-                    what + ": id " + target + " holds another vector than the host's");
+                TierT.score(metric, e.getValue(), e.getValue()),
+                r[0].score(),
+                1e-3f,
+                what + ": id " + target + " holds another vector than the host's"
+            );
         }
         float[] probe = TierT.vec(h.seed, 987_654_321L, h.dim);
         TreeSet<Long> dead;
@@ -252,9 +240,7 @@ final class FakeHost implements RecordSource {
             assertEquals(0, r.length, what + ": id " + id + " is not live in the host but the tier returns it");
         }
         for (Hit hit : t.search(probe, 10, null)) {
-            assertTrue(
-                    live.containsKey(hit.id()),
-                    what + ": a plain search returned id " + hit.id() + ", which the host does not hold");
+            assertTrue(live.containsKey(hit.id()), what + ": a plain search returned id " + hit.id() + ", which the host does not hold");
         }
     }
 }

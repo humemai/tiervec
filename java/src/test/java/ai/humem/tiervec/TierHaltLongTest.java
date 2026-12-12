@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 @Tag("slow")
 class TierHaltLongTest {
+
     static final int SEEDS = 8;
 
     @TempDir
@@ -29,8 +30,7 @@ class TierHaltLongTest {
         List<Arguments> l = new ArrayList<>();
         for (FaultHook.Step s : FaultHook.Step.values()) {
             for (int gen = 1; gen <= TierHaltTest.GENS; gen++) {
-                for (int k = 0; k < SEEDS; k++)
-                    l.add(Arguments.of(s, gen, 20_000L + 1000L * s.ordinal() + 100L * gen + 2L * k));
+                for (int k = 0; k < SEEDS; k++) l.add(Arguments.of(s, gen, 20_000L + 1000L * s.ordinal() + 100L * gen + 2L * k));
             }
         }
         return l.stream();
@@ -38,8 +38,7 @@ class TierHaltLongTest {
 
     @ParameterizedTest(name = "halt after {0} in checkpoint {1}, seed {2}")
     @MethodSource("points")
-    void aHaltAtAnyStepOfAnyCheckpointLeavesTheGenerationBeforeOrTheOneBeingPublished(
-            FaultHook.Step step, int gen, long seed) throws Exception {
+    void aHaltAtAnyStepOfAnyCheckpointLeavesTheGenerationBeforeOrTheOneBeingPublished(FaultHook.Step step, int gen, long seed) throws Exception {
         TierHaltTest.haltAndCheck(dir, expect, step, gen, seed);
     }
 }

@@ -16,6 +16,7 @@ import java.util.function.LongPredicate;
  */
 @Internal
 public final class SealedGraph implements VecIndex {
+
     final int dim;
     final Metric metric;
     final GraphIndex.Params params;
@@ -35,67 +36,70 @@ public final class SealedGraph implements VecIndex {
     private final ThreadLocal<Sc> tl = ThreadLocal.withInitial(Sc::new);
 
     SealedGraph(
-            int dim,
-            Metric metric,
-            GraphIndex.Params params,
-            int n,
-            SealedVectors vectors,
-            byte[] codes,
-            float[] qbase,
-            float[] qdelta,
-            float[] qnorm,
-            long[] ids,
-            byte[] level,
-            int[] off0,
-            int[] edges0,
-            int[] upIdx,
-            int[] upOff,
-            int[] upEdges,
-            int entryRow,
-            int maxLevel) {
+        int dim,
+        Metric metric,
+        GraphIndex.Params params,
+        int n,
+        SealedVectors vectors,
+        byte[] codes,
+        float[] qbase,
+        float[] qdelta,
+        float[] qnorm,
+        long[] ids,
+        byte[] level,
+        int[] off0,
+        int[] edges0,
+        int[] upIdx,
+        int[] upOff,
+        int[] upEdges,
+        int entryRow,
+        int maxLevel
+    ) {
         this(
-                dim,
-                metric,
-                params,
-                n,
-                vectors,
-                codes,
-                qbase,
-                qdelta,
-                qnorm,
-                ids,
-                level,
-                off0,
-                edges0,
-                upIdx,
-                upOff,
-                upEdges,
-                entryRow,
-                maxLevel,
-                sortRows(ids, n));
+            dim,
+            metric,
+            params,
+            n,
+            vectors,
+            codes,
+            qbase,
+            qdelta,
+            qnorm,
+            ids,
+            level,
+            off0,
+            edges0,
+            upIdx,
+            upOff,
+            upEdges,
+            entryRow,
+            maxLevel,
+            sortRows(ids, n)
+        );
     }
 
     /** the same graph with the id order given: {@code byId[i]} is the row of the i-th smallest id. A segment file stores it, so a load skips the sort. */
     SealedGraph(
-            int dim,
-            Metric metric,
-            GraphIndex.Params params,
-            int n,
-            SealedVectors vectors,
-            byte[] codes,
-            float[] qbase,
-            float[] qdelta,
-            float[] qnorm,
-            long[] ids,
-            byte[] level,
-            int[] off0,
-            int[] edges0,
-            int[] upIdx,
-            int[] upOff,
-            int[] upEdges,
-            int entryRow,
-            int maxLevel,
-            int[] byId) {
+        int dim,
+        Metric metric,
+        GraphIndex.Params params,
+        int n,
+        SealedVectors vectors,
+        byte[] codes,
+        float[] qbase,
+        float[] qdelta,
+        float[] qnorm,
+        long[] ids,
+        byte[] level,
+        int[] off0,
+        int[] edges0,
+        int[] upIdx,
+        int[] upOff,
+        int[] upEdges,
+        int entryRow,
+        int maxLevel,
+        int[] byId
+    ) {
         this.dim = dim;
         this.metric = metric;
         this.params = params;
@@ -125,25 +129,26 @@ public final class SealedGraph implements VecIndex {
     /** the same graph over other storage of the same vectors, with no row deleted: a built segment whose vectors are mapped from its file */
     SealedGraph withVectors(SealedVectors other) {
         return new SealedGraph(
-                dim,
-                metric,
-                params,
-                n,
-                other,
-                codes,
-                qbase,
-                qdelta,
-                qnorm,
-                ids,
-                level,
-                off0,
-                edges0,
-                upIdx,
-                upOff,
-                upEdges,
-                entryRow,
-                maxLevel,
-                sortedRows);
+            dim,
+            metric,
+            params,
+            n,
+            other,
+            codes,
+            qbase,
+            qdelta,
+            qnorm,
+            ids,
+            level,
+            off0,
+            edges0,
+            upIdx,
+            upOff,
+            upEdges,
+            entryRow,
+            maxLevel,
+            sortedRows
+        );
     }
 
     /**
@@ -152,7 +157,9 @@ public final class SealedGraph implements VecIndex {
      */
     SealedGraph as(SealedVectors other, boolean sq8) {
         byte[] c = sq8 ? codes : null;
-        float[] base = sq8 ? qbase : null, delta = sq8 ? qdelta : null, norm = sq8 ? qnorm : null;
+        float[] base = sq8 ? qbase : null,
+            delta = sq8 ? qdelta : null,
+            norm = sq8 ? qnorm : null;
         if (sq8 && c == null) {
             c = new byte[n * dim];
             base = new float[n];
@@ -165,25 +172,26 @@ public final class SealedGraph implements VecIndex {
             }
         }
         return new SealedGraph(
-                dim,
-                metric,
-                params.withSq8(sq8),
-                n,
-                other,
-                c,
-                base,
-                delta,
-                norm,
-                ids,
-                level,
-                off0,
-                edges0,
-                upIdx,
-                upOff,
-                upEdges,
-                entryRow,
-                maxLevel,
-                sortedRows);
+            dim,
+            metric,
+            params.withSq8(sq8),
+            n,
+            other,
+            c,
+            base,
+            delta,
+            norm,
+            ids,
+            level,
+            off0,
+            edges0,
+            upIdx,
+            upOff,
+            upEdges,
+            entryRow,
+            maxLevel,
+            sortedRows
+        );
     }
 
     /** the vectors in new heap arrays ({@link SealedVectors.OnHeap}), row after row */
@@ -221,9 +229,11 @@ public final class SealedGraph implements VecIndex {
     }
 
     static final class Sc {
+
         int[] stamp = new int[0];
         int gen;
-        final Heap cand = new Heap(), res = new Heap();
+        final Heap cand = new Heap(),
+            res = new Heap();
         float[] q;
         float sumq, qq;
         int[] outN = new int[256];
@@ -231,8 +241,7 @@ public final class SealedGraph implements VecIndex {
         int outCount;
         boolean exhausted;
         int seen; // the rows that the last walk looked at, the one that it started from included
-        long fp32; // the rows whose fp32 vector the calls since the last prepare read (issue #329): one count per
-        // distance in fp32
+        long fp32; // the rows whose fp32 vector the calls since the last prepare read (issue #329): one count per distance in fp32
         float[] row; // the scratch of the vectors for this thread, null when their distances need none
 
         void prep(int n) {
@@ -260,6 +269,7 @@ public final class SealedGraph implements VecIndex {
      * the distance on the codes (lower is better, the scale of {@link #dist} of the metric), with no row rescored.
      */
     static final class Found {
+
         final SealedGraph g;
         final Hit[] exact;
         final int[] rows;
@@ -278,6 +288,7 @@ public final class SealedGraph implements VecIndex {
             this.d = d;
             this.scanPending = scanPending;
         }
+
         /** the exact scan of {@code g} is still to run */
         static Found pending(SealedGraph g) {
             return new Found(g, null, null, null, true);
@@ -290,8 +301,7 @@ public final class SealedGraph implements VecIndex {
      * {@link #scanFound} (deferRescore) or {@link #scan} on any thread, which gives the answer that the scan inside the search would have given. A search
      * that does not end in a scan answers as {@code searchFound} or {@code search} does, in {@code exact} or in {@code rows}.
      */
-    Found searchFoundLater(
-            float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, boolean deferRescore) {
+    Found searchFoundLater(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, boolean deferRescore) {
         Found[] out = new Found[1];
         boolean[] later = new boolean[1];
         Hit[] hits = searchImpl(q, k, allow, rows, ef, scanBelow, null, deferRescore ? out : null, later);
@@ -351,25 +361,29 @@ public final class SealedGraph implements VecIndex {
     public int rowCount() {
         return n;
     }
+
     /** id of a row */
     public long idAt(int row) {
         return ids[row];
     }
+
     /** true when the row was soft-deleted */
     public boolean isDeleted(int row) {
         return isDead(row);
     }
+
     /** copy of the stored fp32 vector of a row (unit length when the metric is COSINE, because vectors are normalized at add) */
     public float[] rawVector(int row) {
         return vectors.row(row);
     }
+
     /** copy a row vector into dst starting at dstOff, no allocation */
     public void copyVector(int row, float[] dst, int dstOff) {
         vectors.copy(row, dst, dstOff);
     }
 
     boolean isDead(int r) {
-        return (dead.get(r >>> 6) >>> (r & 63) & 1L) != 0;
+        return ((dead.get(r >>> 6) >>> (r & 63)) & 1L) != 0;
     }
 
     @Override
@@ -403,7 +417,7 @@ public final class SealedGraph implements VecIndex {
         if (r < 0) return false;
         int w = r >>> 6;
         long bit = 1L << (r & 63);
-        for (; ; ) {
+        for (;;) {
             long cur = dead.get(w);
             if ((cur & bit) != 0) return false;
             if (dead.compareAndSet(w, cur, cur | bit)) {
@@ -437,6 +451,7 @@ public final class SealedGraph implements VecIndex {
     }
 
     private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
+
     /**
      * Scan-first threshold for filtered searches. Default 0.02; 0 = off. A filtered search walks first: a walk that has asked the filter more
      * than 5 times {@code ef} and has not ended takes a sample of 256 rows, and when the sampled share is at most this threshold the exact
@@ -475,16 +490,7 @@ public final class SealedGraph implements VecIndex {
     }
 
     /** {@code defer} not null: a walk on codes does not rescore, it leaves its candidates in {@code defer[0]} and returns null */
-    private Hit[] searchImpl(
-            float[] q,
-            int k,
-            LongPredicate allow,
-            IntPredicate rows,
-            int ef,
-            double scanBelow,
-            Poll poll,
-            Found[] defer,
-            boolean[] later) {
+    private Hit[] searchImpl(float[] q, int k, LongPredicate allow, IntPredicate rows, int ef, double scanBelow, Poll poll, Found[] defer, boolean[] later) {
         FilterPlan.check(scanBelow);
         if (k <= 0 || n == 0) return new Hit[0];
         Sc s = prepare(q);
@@ -513,34 +519,26 @@ public final class SealedGraph implements VecIndex {
             }
         }
         s.prep(n);
-        boolean walkFirst = filtered
-                && scanBelow > 0
-                && FilterPlan.walkFirst; // issue #298, the default: the sample waits for the walk
+        boolean walkFirst = filtered && scanBelow > 0 && FilterPlan.walkFirst; // issue #298, the default: the sample waits for the walk
         if (filtered && scanBelow > 0 && !walkFirst) {
-            if (poll != null)
-                poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
-            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows)))
-                return scanOr(later, s, k, allow, rows, poll, defer);
+            if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
+            if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return scanOr(later, s, k, allow, rows, poll, defer);
         }
         int budget = filtered ? Math.max(50 * ef, n / 20) : 0;
         if (walkFirst) {
-            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll))
-                return scanOr(later, s, k, allow, rows, poll, defer);
+            if (walkFirstBeam(s, cur, curD, ef, allow, rows, q8, budget, scanBelow, poll)) return scanOr(later, s, k, allow, rows, poll, defer);
         } else beam(s, cur, curD, ef, allow, rows, q8, budget, poll);
         // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds (issue #209)
         if (filtered && s.exhausted) return scanOr(later, s, k, allow, rows, poll, defer);
         if (defer != null && q8) {
-            // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not
-            // see every row: the scan answers
+            // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not see every row: the scan answers
             if (s.outCount < k && s.seen < n) return scanOr(later, s, k, allow, rows, poll, defer);
             defer[0] = new Found(this, null, Arrays.copyOf(s.outN, s.outCount), Arrays.copyOf(s.outD, s.outCount));
             return null;
         }
         Hit[] hits = collect(s, k, q8, poll);
-        // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have
-        // missed rows that pass
-        // (issue #220). A delete may also have taken a row between the walk that picked it and the collection (issue
-        // #230).
+        // the lists may not lead to every row: a walk that holds fewer than k hits and has not seen every row may have missed rows that pass
+        // (issue #220). A delete may also have taken a row between the walk that picked it and the collection (issue #230).
         boolean lost = hits.length < Math.min(k, s.outCount);
         return hits.length < k && (lost || s.seen < n) ? scanOr(later, s, k, allow, rows, poll, defer) : hits;
     }
@@ -582,17 +580,9 @@ public final class SealedGraph implements VecIndex {
         return s;
     }
 
-    private void beam(
-            Sc s,
-            int entryNode,
-            float entryDist,
-            int ef,
-            LongPredicate allow,
-            IntPredicate rows,
-            boolean q8,
-            int budget,
-            Poll poll) {
-        Heap cand = s.cand, res = s.res;
+    private void beam(Sc s, int entryNode, float entryDist, int ef, LongPredicate allow, IntPredicate rows, boolean q8, int budget, Poll poll) {
+        Heap cand = s.cand,
+            res = s.res;
         cand.clear();
         res.clear();
         s.exhausted = false;
@@ -647,17 +637,19 @@ public final class SealedGraph implements VecIndex {
      * stopped the walk). False: {@code s} holds what {@link #beam} leaves; step by step it is the walk of {@link #beam}.
      */
     private boolean walkFirstBeam(
-            Sc s,
-            int entryNode,
-            float entryDist,
-            int ef,
-            LongPredicate allow,
-            IntPredicate rows,
-            boolean q8,
-            int budget,
-            double scanBelow,
-            Poll poll) {
-        Heap cand = s.cand, res = s.res;
+        Sc s,
+        int entryNode,
+        float entryDist,
+        int ef,
+        LongPredicate allow,
+        IntPredicate rows,
+        boolean q8,
+        int budget,
+        double scanBelow,
+        Poll poll
+    ) {
+        Heap cand = s.cand,
+            res = s.res;
         cand.clear();
         res.clear();
         s.exhausted = false;
@@ -679,8 +671,7 @@ public final class SealedGraph implements VecIndex {
                 return true;
             }
             if (calls > 0 && asked > calls) {
-                if (poll != null)
-                    poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
+                if (poll != null) poll.before(Math.min(FilterPlan.SAMPLE, Poll.INTERVAL)); // the predicate calls of the sample
                 if (FilterPlan.scanFirst(scanBelow, n, r -> !isDead(r), r -> passes(r, allow, rows))) return true;
                 calls = 0;
                 continue;
@@ -723,20 +714,19 @@ public final class SealedGraph implements VecIndex {
 
     private Hit[] collect(Sc s, int k, boolean q8, Poll poll) {
         int m = s.outCount;
-        if (q8)
-            for (int i = 0; i < m; i++) {
-                if (poll != null) poll.before(1);
-                int r = s.outN[i];
-                float d = distFp(s, r);
-                int j = i;
-                while (j > 0 && s.outD[j - 1] > d) {
-                    s.outD[j] = s.outD[j - 1];
-                    s.outN[j] = s.outN[j - 1];
-                    j--;
-                }
-                s.outD[j] = d;
-                s.outN[j] = r;
+        if (q8) for (int i = 0; i < m; i++) {
+            if (poll != null) poll.before(1);
+            int r = s.outN[i];
+            float d = distFp(s, r);
+            int j = i;
+            while (j > 0 && s.outD[j - 1] > d) {
+                s.outD[j] = s.outD[j - 1];
+                s.outN[j] = s.outN[j - 1];
+                j--;
             }
+            s.outD[j] = d;
+            s.outN[j] = r;
+        }
         Hit[] out = new Hit[Math.min(k, m)];
         int c = 0;
         for (int i = 0; i < m && c < k; i++) {
@@ -753,8 +743,7 @@ public final class SealedGraph implements VecIndex {
     static final boolean SCAN_ON_CODES = !"false".equals(System.getProperty("ai.humem.tiervec.scanOnCodes"));
 
     /** the exact scan, or when {@code later} is not null a note in {@code later[0]} that the caller runs it (null returned) */
-    private Hit[] scanOr(
-            boolean[] later, Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll, Found[] defer) {
+    private Hit[] scanOr(boolean[] later, Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll, Found[] defer) {
         if (later != null) {
             later[0] = true;
             return null;
@@ -768,25 +757,22 @@ public final class SealedGraph implements VecIndex {
 
     /** {@code defer} not null and the scan on codes: the best rows by code distance go to {@code defer[0]}, nothing is rescored, and null returns */
     private Hit[] scanExact(Sc s, int k, LongPredicate allow, IntPredicate rows, Poll poll, Found[] defer) {
-        // with codes the scan ranks the passing rows on the codes, which are in memory, and rescores the best
-        // SCAN_RESCORE in fp32; without codes it reads
+        // with codes the scan ranks the passing rows on the codes, which are in memory, and rescores the best SCAN_RESCORE in fp32; without codes it reads
         // the fp32 vector of every passing row (issue #326)
         final boolean onCodes = SCAN_ON_CODES && codes != null && params.sq8();
         final int keep = onCodes ? Math.max(k, SCAN_RESCORE) : k;
         while (true) {
             Heap h = s.res;
             h.clear();
-            for (int from = 0;
-                    from < n;
-                    from += 64) { // counted by the block: a count per row costs more than a cheap predicate
+            for (int from = 0; from < n; from += 64) {
+                // counted by the block: a count per row costs more than a cheap predicate
                 int to = Math.min(n, from + 64);
                 if (poll != null) poll.before(to - from);
-                // one volatile read of the dead bits per block of 64 rows, not one per row: a delete that lands inside
-                // the block is caught by the
+                // one volatile read of the dead bits per block of 64 rows, not one per row: a delete that lands inside the block is caught by the
                 // re-check of collect and the repeat below (issue #230), as a delete between two blocks is
                 final long deadBits = dead.get(from >>> 6);
                 for (int r = from; r < to; r++) {
-                    if ((deadBits >>> (r & 63) & 1L) != 0 || !passes(r, allow, rows)) continue;
+                    if (((deadBits >>> (r & 63)) & 1L) != 0 || !passes(r, allow, rows)) continue;
                     float d = onCodes ? dist(s, r, true) : distFp(s, r);
                     if (h.n < keep) h.push(-d, r);
                     else if (d < -h.topKey()) {
@@ -818,13 +804,14 @@ public final class SealedGraph implements VecIndex {
 
     @Override
     public long bytesHeld() {
-        long b = vectors.heapBytes()
-                + (codes != null ? codes.length + 12L * n : 0)
-                + 8L * n
-                + n
-                + 4L * (off0.length + edges0.length + upIdx.length + upOff.length + upEdges.length)
-                + 12L * n
-                + 8L * ((n + 63) / 64);
+        long b =
+            vectors.heapBytes() +
+            (codes != null ? codes.length + 12L * n : 0) +
+            8L * n +
+            n +
+            4L * (off0.length + edges0.length + upIdx.length + upOff.length + upEdges.length) +
+            12L * n +
+            8L * ((n + 63) / 64);
         return b;
     }
 }

@@ -7,6 +7,7 @@ package ai.humem.tiervec;
  * reports ({@code size}, {@code stats}, {@code metrics}, {@code health}, {@code config}) keep working.
  */
 public final class ClosedException extends TiervecException {
+
     private static final long serialVersionUID = 1L;
 
     /**

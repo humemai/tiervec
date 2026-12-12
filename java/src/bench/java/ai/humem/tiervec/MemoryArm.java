@@ -133,8 +133,7 @@ interface MemoryArm extends AutoCloseable {
      */
     record Variant(String name, String arm, Map<String, String> settings) {
         /** the settings of a tier that would make a replay depend on timing or on thread scheduling, with the values that the benchmark fixes */
-        private static final Map<String, String> FIXED =
-                Map.of("buildThreads", "1", "tailAgeMs", "0", "mergeRatePerSec", "0");
+        private static final Map<String, String> FIXED = Map.of("buildThreads", "1", "tailAgeMs", "0", "mergeRatePerSec", "0");
 
         /** variants separated by ';' or by line breaks; a part that starts with '#' is a comment. A name may appear once. */
         static List<Variant> parseAll(String text) {
@@ -144,9 +143,7 @@ interface MemoryArm extends AutoCloseable {
                 for (String part : line.split(";")) {
                     if (part.isBlank()) continue;
                     Variant v = parse(part.strip());
-                    for (Variant other : all)
-                        if (other.name().equals(v.name()))
-                            throw new IllegalArgumentException("two variants are named " + v.name());
+                    for (Variant other : all) if (other.name().equals(v.name())) throw new IllegalArgumentException("two variants are named " + v.name());
                     all.add(v);
                 }
             }
@@ -157,14 +154,14 @@ interface MemoryArm extends AutoCloseable {
         /** one variant; its settings are checked here, so that a wrong one ends the run before any replay */
         static Variant parse(String text) {
             String[] words = text.split("\\s+");
-            if (words.length < 2 || !words[0].matches("[A-Za-z0-9._-]+"))
-                throw new IllegalArgumentException("a variant is 'name arm key=value ...', not '" + text + "'");
+            if (words.length < 2 || !words[0].matches("[A-Za-z0-9._-]+")) throw new IllegalArgumentException(
+                "a variant is 'name arm key=value ...', not '" + text + "'"
+            );
             Map<String, String> settings = new LinkedHashMap<>();
             for (int i = 2; i < words.length; i++) {
                 int eq = words[i].indexOf('=');
                 if (eq < 1 || settings.put(words[i].substring(0, eq), words[i].substring(eq + 1)) != null) {
-                    throw new IllegalArgumentException(
-                            "bad or repeated setting '" + words[i] + "' of the variant " + words[0]);
+                    throw new IllegalArgumentException("bad or repeated setting '" + words[i] + "' of the variant " + words[0]);
                 }
             }
             Variant v = new Variant(words[0], words[1], settings);
@@ -176,9 +173,9 @@ interface MemoryArm extends AutoCloseable {
             StringBuilder s = new StringBuilder();
             for (Map.Entry<String, String> e : settings.entrySet())
                 s.append(s.length() == 0 ? "" : ",")
-                        .append(e.getKey())
-                        .append('=')
-                        .append(e.getValue());
+                    .append(e.getKey())
+                    .append('=')
+                    .append(e.getValue());
             return s.length() == 0 ? "defaults" : s.toString();
         }
 
@@ -192,41 +189,29 @@ interface MemoryArm extends AutoCloseable {
                     // reopen is a setting of the arm, not of the tier: see Tier.beforeCheckpoint
                     Map<String, String> ofTier = new LinkedHashMap<>(settings);
                     String reopen = ofTier.containsKey("reopen") ? ofTier.remove("reopen") : "false";
-                    if (!reopen.equals("true") && !reopen.equals("false"))
-                        throw new IllegalArgumentException("reopen must be true or false");
-                    // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see
-                    // Tier.beforeWrite
-                    double perMinute = Double.parseDouble(
-                            ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
-                    long ageMs =
-                            Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
+                    if (!reopen.equals("true") && !reopen.equals("false")) throw new IllegalArgumentException("reopen must be true or false");
+                    // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see Tier.beforeWrite
+                    double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
+                    long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
                     if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
                         throw new IllegalArgumentException(
-                                "writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant "
-                                        + name + ")");
+                            "writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")"
+                        );
                     }
                     TieredIndex.Config c = tierConfig(ofTier);
                     if (c.vectorStorage() == TieredIndex.VectorStorage.MAPPED && reopen.equals("false")) {
-                        throw new IllegalArgumentException(
-                                "vectorStorage acts on the segments that open reads: set reopen=true (variant " + name
-                                        + ")");
+                        throw new IllegalArgumentException("vectorStorage acts on the segments that open reads: set reopen=true (variant " + name + ")");
                     }
-                    if (perMinute > 0 && reopen.equals("true"))
-                        throw new IllegalArgumentException(
-                                "writesPerMinute and reopen do not go together (variant " + name + ")");
+                    if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException(
+                        "writesPerMinute and reopen do not go together (variant " + name + ")"
+                    );
                     yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
                 }
                 case "graph" -> {
                     refuse(
-                            settings,
-                            List.of(
-                                    "graph.M",
-                                    "graph.efConstruction",
-                                    "graph.efSearch",
-                                    "graph.alpha",
-                                    "graph.sq8",
-                                    "graph.outsideDraws",
-                                    "consolidateAt"));
+                        settings,
+                        List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws", "consolidateAt")
+                    );
                     GraphIndex.Params p = graphParams();
                     double at = Double.parseDouble(value("consolidateAt", 0.2));
                     if (!(at >= 0)) throw new IllegalArgumentException("consolidateAt must be 0 or more");
@@ -234,54 +219,44 @@ interface MemoryArm extends AutoCloseable {
                 }
                 case "ivf" -> new Ivf(dim, ivfParams());
                 case "rebuild" -> {
-                    refuse(
-                            settings,
-                            List.of(
-                                    "graph.M",
-                                    "graph.efConstruction",
-                                    "graph.efSearch",
-                                    "graph.alpha",
-                                    "graph.sq8",
-                                    "graph.outsideDraws"));
+                    refuse(settings, List.of("graph.M", "graph.efConstruction", "graph.efSearch", "graph.alpha", "graph.sq8", "graph.outsideDraws"));
                     yield new Rebuild(dim, graphParams());
                 }
                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
                 case "lucene" -> external("ai.humem.tiervec.LuceneMemoryArm", dim);
-                default ->
-                    throw new IllegalArgumentException("unknown arm '" + arm + "' of the variant " + name
-                            + " (exact, tier, graph, ivf, rebuild, jvector, lucene)");
+                default -> throw new IllegalArgumentException(
+                    "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene)"
+                );
             };
         }
 
         /** an arm that needs the jars of the profile {@code bench}, reached by reflection so that the rest compiles without them */
         private MemoryArm external(String type, int dim) {
             try {
-                return (MemoryArm) Class.forName(type)
-                        .getDeclaredConstructor(int.class, Map.class)
-                        .newInstance(dim, settings);
+                return (MemoryArm) Class.forName(type).getDeclaredConstructor(int.class, Map.class).newInstance(dim, settings);
             } catch (java.lang.reflect.InvocationTargetException e) {
                 if (e.getCause() instanceof RuntimeException r) throw r; // a wrong setting
                 throw new IllegalStateException("the arm " + arm + " did not open", e.getCause());
             } catch (ReflectiveOperationException | LinkageError e) {
                 throw new IllegalArgumentException(
-                        "the arm " + arm + " needs the jars of the profile bench and java/src/bench/" + arm
-                                + " on the class path: " + e);
+                    "the arm " + arm + " needs the jars of the profile bench and java/src/bench/" + arm + " on the class path: " + e
+                );
             }
         }
 
         private GraphIndex.Params graphParams() {
             GraphIndex.Params d = GraphIndex.Params.defaults();
             String sq8 = value("graph.sq8", d.sq8());
-            if (!sq8.equals("true") && !sq8.equals("false"))
-                throw new IllegalArgumentException("graph.sq8 must be true or false");
+            if (!sq8.equals("true") && !sq8.equals("false")) throw new IllegalArgumentException("graph.sq8 must be true or false");
             return new GraphIndex.Params(
-                    Integer.parseInt(value("graph.M", d.M())),
-                    Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
-                    Integer.parseInt(value("graph.efSearch", d.efSearch())),
-                    Float.parseFloat(value("graph.alpha", d.alpha())),
-                    sq8.equals("true"),
-                    d.seed(),
-                    Integer.parseInt(value("graph.outsideDraws", d.outsideDraws())));
+                Integer.parseInt(value("graph.M", d.M())),
+                Integer.parseInt(value("graph.efConstruction", d.efConstruction())),
+                Integer.parseInt(value("graph.efSearch", d.efSearch())),
+                Float.parseFloat(value("graph.alpha", d.alpha())),
+                sq8.equals("true"),
+                d.seed(),
+                Integer.parseInt(value("graph.outsideDraws", d.outsideDraws()))
+            );
         }
 
         /**
@@ -289,9 +264,9 @@ interface MemoryArm extends AutoCloseable {
          * calling thread, so that its distances are counted as write work and a replay of one runbook gives the same lists every time.
          */
         private IvfIndex.Params ivfParams() {
-            if (settings.containsKey("threads"))
-                throw new IllegalArgumentException(
-                        "the benchmark fixes threads=1, a variant cannot set it (variant " + name + ")");
+            if (settings.containsKey("threads")) throw new IllegalArgumentException(
+                "the benchmark fixes threads=1, a variant cannot set it (variant " + name + ")"
+            );
             Map<String, String> m = new LinkedHashMap<>(settings);
             m.put("threads", "1");
             return IvfIndex.Params.fromMap(m);
@@ -303,9 +278,7 @@ interface MemoryArm extends AutoCloseable {
 
         private void refuse(Map<String, String> given, List<String> known) {
             for (String key : given.keySet()) {
-                if (!known.contains(key))
-                    throw new IllegalArgumentException(
-                            "the arm " + arm + " has no setting '" + key + "' (variant " + name + ")");
+                if (!known.contains(key)) throw new IllegalArgumentException("the arm " + arm + " has no setting '" + key + "' (variant " + name + ")");
             }
         }
 
@@ -314,8 +287,7 @@ interface MemoryArm extends AutoCloseable {
             Map<String, String> m = new LinkedHashMap<>(settings);
             for (Map.Entry<String, String> e : FIXED.entrySet()) {
                 if (m.put(e.getKey(), e.getValue()) != null) {
-                    throw new IllegalArgumentException(
-                            "the benchmark fixes " + e.getKey() + "=" + e.getValue() + ", a variant cannot set it");
+                    throw new IllegalArgumentException("the benchmark fixes " + e.getKey() + "=" + e.getValue() + ", a variant cannot set it");
                 }
             }
             return TieredIndex.Config.fromMap(m);
@@ -324,6 +296,7 @@ interface MemoryArm extends AutoCloseable {
 
     /** every live row is scanned: {@link FlatIndex}, with its compaction run when its policy asks for it */
     final class Exact implements MemoryArm {
+
         private FlatIndex index;
         /** the file that persist() writes and reopen() reads, made at the first persist */
         private Path saved;
@@ -403,6 +376,7 @@ interface MemoryArm extends AutoCloseable {
      * made it due.
      */
     final class Tier implements MemoryArm {
+
         private static final HostEnv INLINE = new HostEnv() {
             @Override
             public Executor executor() {
@@ -421,11 +395,9 @@ interface MemoryArm extends AutoCloseable {
         private final boolean reopen;
         /** the directory of the checkpoints of an arm that reopens, made at the first of them, and the one of persist() */
         private Path dir, saved;
-
         private long reopens;
         /** what the tiers that a reopen closed had counted, and the first failure of their maintenance */
         private long built, rebuilt;
-
         private String earlier;
 
         /**
@@ -437,11 +409,9 @@ interface MemoryArm extends AutoCloseable {
          * is older than {@code virtualAgeMs}. It seals with {@link TieredIndex#sealNow()} and then lets the tier run the merges that became due.
          */
         private final double msPerWrite;
-
         private final long ageMs;
         /** the clock, and the time of the first row of the tail */
         private double now, first;
-
         private TieredIndex.Stats last;
         private final Map<String, Long> sizes = new LinkedHashMap<>();
         private long segmentsMax;
@@ -460,19 +430,11 @@ interface MemoryArm extends AutoCloseable {
             if (msPerWrite > 0) {
                 last = index.stats();
                 for (String kind : List.of("age", "size")) {
-                    for (String k : List.of(
-                            "Seals",
-                            "SealRows",
-                            "SealRows1",
-                            "SealRows2to10",
-                            "SealRows11to100",
-                            "SealRows101to1000",
-                            "SealRowsOver1000")) {
+                    for (String k : List.of("Seals", "SealRows", "SealRows1", "SealRows2to10", "SealRows11to100", "SealRows101to1000", "SealRowsOver1000")) {
                         sizes.put(kind + k, 0L);
                     }
                 }
-                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched"))
-                    sizes.put(k, 0L);
+                for (String k : List.of("sealsShared", "merges", "mergedRows", "searchCalls", "segmentsSearched")) sizes.put(k, 0L);
             }
         }
 
@@ -505,16 +467,15 @@ interface MemoryArm extends AutoCloseable {
         /** the seals and merges since the last look; a seal is of the kind given, and a look that saw several seals shares their rows out */
         private void account(String kind) {
             TieredIndex.Stats s = index.stats();
-            long seals = s.seals() - last.seals(), rows = s.sealedVectors() - last.sealedVectors();
+            long seals = s.seals() - last.seals(),
+                rows = s.sealedVectors() - last.sealedVectors();
             if (seals > 0) {
                 if (seals > 1) sizes.merge("sealsShared", seals, Long::sum);
                 for (long i = 0; i < seals; i++) {
                     long r = rows / seals + (i < rows % seals ? 1 : 0);
                     sizes.merge(kind + "Seals", 1L, Long::sum);
                     sizes.merge(kind + "SealRows", r, Long::sum);
-                    String bucket = r <= 1
-                            ? "1"
-                            : r <= 10 ? "2to10" : r <= 100 ? "11to100" : r <= 1000 ? "101to1000" : "Over1000";
+                    String bucket = r <= 1 ? "1" : r <= 10 ? "2to10" : r <= 100 ? "11to100" : r <= 1000 ? "101to1000" : "Over1000";
                     sizes.merge(kind + "SealRows" + bucket, 1L, Long::sum);
                 }
             }
@@ -546,8 +507,7 @@ interface MemoryArm extends AutoCloseable {
             TieredIndex.Stats s = index.stats();
             built += s.sealedVectors() + s.mergedVectors();
             rebuilt += s.mergedVectors();
-            if (earlier == null && index.lastError() != null)
-                earlier = index.lastError().toString();
+            if (earlier == null && index.lastError() != null) earlier = index.lastError().toString();
             index.close();
             index = TieredIndex.open(from, config, INLINE);
         }
@@ -596,19 +556,14 @@ interface MemoryArm extends AutoCloseable {
                 return own;
             }
             if (!reopen || dir == null) return Map.of();
-            long segmentRows =
-                    Arrays.stream(index.segmentSizes()).asLongStream().sum();
+            long segmentRows = Arrays.stream(index.segmentSizes()).asLongStream().sum();
             Map<String, Long> own = new LinkedHashMap<>();
             own.put("reopens", reopens);
             own.put("segmentRows", segmentRows);
             own.put("tailRows", (long) index.stats().tailSize());
-            own.put(
-                    "mappedVectorBytes",
-                    config.vectorStorage() == TieredIndex.VectorStorage.MAPPED ? 4L * dim * segmentRows : 0L);
+            own.put("mappedVectorBytes", config.vectorStorage() == TieredIndex.VectorStorage.MAPPED ? 4L * dim * segmentRows : 0L);
             try (Stream<Path> files = Files.list(dir)) {
-                own.put(
-                        "segmentDirectoryBytes",
-                        files.mapToLong(f -> f.toFile().length()).sum());
+                own.put("segmentDirectoryBytes", files.mapToLong(f -> f.toFile().length()).sum());
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -720,6 +675,7 @@ interface MemoryArm extends AutoCloseable {
      * {@code consolidateAt} times the live ones.
      */
     final class Graph implements MemoryArm {
+
         private final GraphIndex index;
         private final double consolidateAt;
         private long added;
@@ -783,13 +739,13 @@ interface MemoryArm extends AutoCloseable {
      * runs on the calling thread inside {@code maintain()}, after the write that made it due, so its distances count as write work.
      */
     final class Ivf implements MemoryArm {
+
         private final IvfIndex index;
         private final IvfIndex.Params params;
         /** the trainings so far at each checkpoint, so that a result says between which checkpoints the lists were trained again */
         private final Map<String, Long> atCheckpoint = new LinkedHashMap<>();
         /** the checkpoints and the trainings of the arms that this one replaced at restarts, so that both numbers go on across them */
         private int checkpointsBefore;
-
         private long trainingsBefore;
 
         Ivf(int dim, IvfIndex.Params params) {
@@ -815,9 +771,7 @@ interface MemoryArm extends AutoCloseable {
 
         @Override
         public void beforeCheckpoint() {
-            atCheckpoint.put(
-                    "trainingsAtCheckpoint" + (checkpointsBefore + atCheckpoint.size()),
-                    trainingsBefore + index.rebuildCount());
+            atCheckpoint.put("trainingsAtCheckpoint" + (checkpointsBefore + atCheckpoint.size()), trainingsBefore + index.rebuildCount());
         }
 
         @Override
@@ -844,8 +798,7 @@ interface MemoryArm extends AutoCloseable {
 
         @Override
         public String about() {
-            return "quant=" + params.quant + " overlap=" + params.overlap + " nprobe=" + params.nprobe + " nlist="
-                    + params.nlist;
+            return "quant=" + params.quant + " overlap=" + params.overlap + " nprobe=" + params.nprobe + " nlist=" + params.nlist;
         }
 
         @Override
@@ -870,6 +823,7 @@ interface MemoryArm extends AutoCloseable {
      * arm says nothing about searches under writes.
      */
     final class Rebuild implements MemoryArm {
+
         private final int dim;
         private final GraphIndex.Params params;
         private final FlatIndex exact;

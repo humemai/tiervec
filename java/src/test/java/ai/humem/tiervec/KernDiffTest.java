@@ -36,22 +36,21 @@ import org.junit.jupiter.api.Test;
  * tests the index arithmetic of the loops and tails without any rounding.
  */
 class KernDiffTest {
+
     static final double REL_TOL = 1e-5;
-    static final int AO = 3, BO = 5, CO = 7;
+    static final int AO = 3,
+        BO = 5,
+        CO = 7;
 
     @BeforeAll
     static void setUp() {
-        assertTrue(
-                Kernels.VECTOR,
-                "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
+        assertTrue(Kernels.VECTOR, "the Vector API kernels must be the ones under test (is --add-modules jdk.incubator.vector set?)");
     }
 
     static int[] dims() {
-        Set<Integer> s = new TreeSet<>(List.of(
-                0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 768, 1000,
-                1536));
+        Set<Integer> s = new TreeSet<>(List.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 768, 1000, 1536));
         int l = VKern.L;
-        for (int d : new int[] {l - 1, l, l + 1, 2 * l - 1, 2 * l, 2 * l + 1, 4 * l + 3}) s.add(d);
+        for (int d : new int[] { l - 1, l, l + 1, 2 * l - 1, 2 * l, 2 * l + 1, 4 * l + 3 }) s.add(d);
         return s.stream().mapToInt(Integer::intValue).toArray();
     }
 
@@ -68,9 +67,7 @@ class KernDiffTest {
     }
 
     static void within(double x, double y, double scale, String what) {
-        assertTrue(
-                Math.abs(x - y) <= REL_TOL * scale,
-                what + ": " + x + " against " + y + ", scale " + scale + ", tolerance " + REL_TOL * scale);
+        assertTrue(Math.abs(x - y) <= REL_TOL * scale, what + ": " + x + " against " + y + ", scale " + scale + ", tolerance " + REL_TOL * scale);
     }
 
     @Test
@@ -78,14 +75,21 @@ class KernDiffTest {
         Random r = new Random(11);
         for (int n : dims()) {
             // values outside the window are large, so a read past the window or before its offset changes the sum
-            float[] a = new float[AO + n + 2], b = new float[BO + n + 2], q = new float[n];
+            float[] a = new float[AO + n + 2],
+                b = new float[BO + n + 2],
+                q = new float[n];
             byte[] c = new byte[CO + n + 2];
             Arrays.fill(a, 1000f);
             Arrays.fill(b, 1000f);
             Arrays.fill(c, (byte) 127);
-            long dot = 0, l2 = 0, dq = 0;
+            long dot = 0,
+                l2 = 0,
+                dq = 0;
             for (int i = 0; i < n; i++) {
-                int x = r.nextInt(17) - 8, y = r.nextInt(17) - 8, z = r.nextInt(256) - 128, w = r.nextInt(17) - 8;
+                int x = r.nextInt(17) - 8,
+                    y = r.nextInt(17) - 8,
+                    z = r.nextInt(256) - 128,
+                    w = r.nextInt(17) - 8;
                 a[AO + i] = x;
                 b[BO + i] = y;
                 c[CO + i] = (byte) z;
@@ -109,9 +113,15 @@ class KernDiffTest {
         Random r = new Random(12);
         for (int n : dims()) {
             for (int rep = 0; rep < 20; rep++) {
-                float[] a = rnd(r, n), b = rnd(r, n), q = rnd(r, n);
+                float[] a = rnd(r, n),
+                    b = rnd(r, n),
+                    q = rnd(r, n);
                 byte[] c = codes(r, n);
-                double dot = 0, dotAbs = 0, l2 = 0, dq = 0, dqAbs = 0;
+                double dot = 0,
+                    dotAbs = 0,
+                    l2 = 0,
+                    dq = 0,
+                    dqAbs = 0;
                 for (int i = 0; i < n; i++) {
                     dot += (double) a[i] * b[i];
                     dotAbs += Math.abs((double) a[i] * b[i]);
@@ -121,11 +131,13 @@ class KernDiffTest {
                     dqAbs += Math.abs((double) q[i] * c[i]);
                 }
                 String m = " n=" + n;
-                float vd = VKern.dot(a, 0, b, 0, n), sd = Kernels.dotScalar(a, 0, b, 0, n);
+                float vd = VKern.dot(a, 0, b, 0, n),
+                    sd = Kernels.dotScalar(a, 0, b, 0, n);
                 within(vd, sd, dotAbs, "dot, vector against scalar" + m);
                 within(vd, dot, dotAbs, "dot, vector against exact" + m);
                 within(sd, dot, dotAbs, "dot, scalar against exact" + m);
-                float vl = VKern.l2(a, 0, b, 0, n), sl = Kernels.l2sqScalar(a, 0, b, 0, n);
+                float vl = VKern.l2(a, 0, b, 0, n),
+                    sl = Kernels.l2sqScalar(a, 0, b, 0, n);
                 within(vl, sl, l2, "l2, vector against scalar" + m);
                 within(vl, l2, l2, "l2, vector against exact" + m);
                 within(sl, l2, l2, "l2, scalar against exact" + m);
@@ -144,8 +156,10 @@ class KernDiffTest {
     void zeroVectorsGiveZero() {
         Random r = new Random(13);
         for (int n : dims()) {
-            float[] z = new float[n], x = rnd(r, n);
-            byte[] cz = new byte[n], cx = codes(r, n);
+            float[] z = new float[n],
+                x = rnd(r, n);
+            byte[] cz = new byte[n],
+                cx = codes(r, n);
             double xx = 0;
             for (float f : x) xx += (double) f * f;
             String m = " n=" + n;
@@ -169,19 +183,19 @@ class KernDiffTest {
     // ---- NKernels: the fp32 kernels of a native image, tested here on the JVM against the scalar twins ----
 
     /** relative tolerance of NKernels against the scalar twin and the exact value, times the sum of the absolute terms, plus an absolute floor */
-    static final double N_REL_TOL = 1e-4, N_ABS_FLOOR = 1e-6;
+    static final double N_REL_TOL = 1e-4,
+        N_ABS_FLOOR = 1e-6;
 
     static int[] nDims() {
         Set<Integer> s = new TreeSet<>(List.of(0, 1, 7, 8, 9, 100, 128, 770));
         int l = NKernels.L;
-        for (int d : new int[] {l - 1, l, l + 1, 2 * l - 1, 2 * l, 2 * l + 1, 4 * l + 3}) s.add(d);
+        for (int d : new int[] { l - 1, l, l + 1, 2 * l - 1, 2 * l, 2 * l + 1, 4 * l + 3 }) s.add(d);
         return s.stream().mapToInt(Integer::intValue).toArray();
     }
 
     static void withinN(double x, double y, double scale, String what) {
         double tol = N_REL_TOL * scale + N_ABS_FLOOR;
-        assertTrue(
-                Math.abs(x - y) <= tol, what + ": " + x + " against " + y + ", scale " + scale + ", tolerance " + tol);
+        assertTrue(Math.abs(x - y) <= tol, what + ": " + x + " against " + y + ", scale " + scale + ", tolerance " + tol);
     }
 
     @Test
@@ -199,12 +213,15 @@ class KernDiffTest {
         Random r = new Random(21);
         for (int n : nDims()) {
             // values outside the window are large, so a read past the window or before its offset changes the sum
-            float[] a = new float[AO + n + 2], b = new float[BO + n + 2];
+            float[] a = new float[AO + n + 2],
+                b = new float[BO + n + 2];
             Arrays.fill(a, 1000f);
             Arrays.fill(b, 1000f);
-            long dot = 0, l2 = 0;
+            long dot = 0,
+                l2 = 0;
             for (int i = 0; i < n; i++) {
-                int x = r.nextInt(17) - 8, y = r.nextInt(17) - 8;
+                int x = r.nextInt(17) - 8,
+                    y = r.nextInt(17) - 8;
                 a[AO + i] = x;
                 b[BO + i] = y;
                 dot += (long) x * y;
@@ -221,8 +238,11 @@ class KernDiffTest {
         Random r = new Random(22);
         for (int n : nDims()) {
             for (int rep = 0; rep < 20; rep++) {
-                float[] a = rnd(r, n), b = rnd(r, n);
-                double dot = 0, dotAbs = 0, l2 = 0;
+                float[] a = rnd(r, n),
+                    b = rnd(r, n);
+                double dot = 0,
+                    dotAbs = 0,
+                    l2 = 0;
                 for (int i = 0; i < n; i++) {
                     dot += (double) a[i] * b[i];
                     dotAbs += Math.abs((double) a[i] * b[i]);
@@ -230,24 +250,21 @@ class KernDiffTest {
                     l2 += d * d;
                 }
                 String m = " n=" + n;
-                float nd = NKernels.dot(a, 0, b, 0, n), sd = Kernels.dotScalar(a, 0, b, 0, n);
+                float nd = NKernels.dot(a, 0, b, 0, n),
+                    sd = Kernels.dotScalar(a, 0, b, 0, n);
                 withinN(nd, sd, dotAbs, "dot, NKernels against scalar" + m);
                 withinN(nd, dot, dotAbs, "dot, NKernels against exact" + m);
-                float nl = NKernels.l2sq(a, 0, b, 0, n), sl = Kernels.l2sqScalar(a, 0, b, 0, n);
+                float nl = NKernels.l2sq(a, 0, b, 0, n),
+                    sl = Kernels.l2sqScalar(a, 0, b, 0, n);
                 withinN(nl, sl, l2, "l2sq, NKernels against scalar" + m);
                 withinN(nl, l2, l2, "l2sq, NKernels against exact" + m);
                 // a call on equal data at another offset gives the same bits
-                float[] a2 = new float[n + 3], b2 = new float[n + 5];
+                float[] a2 = new float[n + 3],
+                    b2 = new float[n + 5];
                 System.arraycopy(a, 0, a2, 3, n);
                 System.arraycopy(b, 0, b2, 5, n);
-                assertEquals(
-                        Float.floatToIntBits(nd),
-                        Float.floatToIntBits(NKernels.dot(a2, 3, b2, 5, n)),
-                        "dot at offsets" + m);
-                assertEquals(
-                        Float.floatToIntBits(nl),
-                        Float.floatToIntBits(NKernels.l2sq(a2, 3, b2, 5, n)),
-                        "l2sq at offsets" + m);
+                assertEquals(Float.floatToIntBits(nd), Float.floatToIntBits(NKernels.dot(a2, 3, b2, 5, n)), "dot at offsets" + m);
+                assertEquals(Float.floatToIntBits(nl), Float.floatToIntBits(NKernels.l2sq(a2, 3, b2, 5, n)), "l2sq at offsets" + m);
             }
         }
     }
@@ -256,7 +273,8 @@ class KernDiffTest {
     void nKernelsZeroVectorsGiveZero() {
         Random r = new Random(23);
         for (int n : nDims()) {
-            float[] z = new float[n], x = rnd(r, n);
+            float[] z = new float[n],
+                x = rnd(r, n);
             double xx = 0;
             for (float f : x) xx += (double) f * f;
             String m = " n=" + n;
@@ -271,19 +289,13 @@ class KernDiffTest {
         // on a JVM Kernels and Kern use VKernels and VKern, bit for bit
         assertTrue(!Kernels.IN_IMAGE && Kernels.JVM_VECTOR, "this test runs on a JVM with the Vector API");
         Random r = new Random(24);
-        float[] a = rnd(r, 770), b = rnd(r, 770);
-        assertEquals(
-                Float.floatToIntBits(VKernels.dot(a, 0, b, 0, 770)),
-                Float.floatToIntBits(Kernels.dot(a, 0, b, 0, 770)),
-                "Kernels.dot");
-        assertEquals(
-                Float.floatToIntBits(VKernels.l2sq(a, 0, b, 0, 770)),
-                Float.floatToIntBits(Kernels.l2sq(a, 0, b, 0, 770)),
-                "Kernels.l2sq");
+        float[] a = rnd(r, 770),
+            b = rnd(r, 770);
+        assertEquals(Float.floatToIntBits(VKernels.dot(a, 0, b, 0, 770)), Float.floatToIntBits(Kernels.dot(a, 0, b, 0, 770)), "Kernels.dot");
+        assertEquals(Float.floatToIntBits(VKernels.l2sq(a, 0, b, 0, 770)), Float.floatToIntBits(Kernels.l2sq(a, 0, b, 0, 770)), "Kernels.l2sq");
     }
 
-    // ---- NKernels: the int8, SQ8 and block kernels of a native image (issue #48), tested here on the JVM against the
-    // scalar twins ----
+    // ---- NKernels: the int8, SQ8 and block kernels of a native image (issue #48), tested here on the JVM against the scalar twins ----
 
     interface I8Kernel {
         int apply(byte[] a, int ao, byte[] b, int bo, int n);
@@ -298,9 +310,8 @@ class KernDiffTest {
     }
 
     /** the lengths of the native-image tests: 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 128 and 770, and 0 */
-    static final int[] Q_DIMS = {0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 128, 770};
-
-    static final int[] BLOCK_DIMS = {0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 33, 100, 128, 770};
+    static final int[] Q_DIMS = { 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 128, 770 };
+    static final int[] BLOCK_DIMS = { 0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 33, 100, 128, 770 };
 
     static Map<String, I8Kernel> i8Forms() {
         Map<String, I8Kernel> m = new LinkedHashMap<>();
@@ -334,7 +345,8 @@ class KernDiffTest {
         Random r = new Random(31);
         for (int n : Q_DIMS) {
             // bytes outside the window are 127, so a read past the window or before its offset changes the sum
-            byte[] a = new byte[AO + n + 2], b = new byte[BO + n + 2];
+            byte[] a = new byte[AO + n + 2],
+                b = new byte[BO + n + 2];
             Arrays.fill(a, (byte) 127);
             Arrays.fill(b, (byte) 127);
             for (int i = 0; i < n; i++) {
@@ -342,8 +354,7 @@ class KernDiffTest {
                 b[BO + i] = (byte) (r.nextInt(255) - 127);
             }
             int ref = Kernels.dotI8Scalar(a, AO, b, BO, n);
-            for (Map.Entry<String, I8Kernel> e : i8Forms().entrySet())
-                assertEquals(ref, e.getValue().apply(a, AO, b, BO, n), e.getKey() + " n=" + n);
+            for (Map.Entry<String, I8Kernel> e : i8Forms().entrySet()) assertEquals(ref, e.getValue().apply(a, AO, b, BO, n), e.getKey() + " n=" + n);
             // the extremes: every product is -127 * 127, which fits a short
             for (int i = 0; i < n; i++) {
                 a[AO + i] = (byte) 127;
@@ -364,7 +375,8 @@ class KernDiffTest {
             Arrays.fill(c, (byte) 127);
             long dq = 0;
             for (int i = 0; i < n; i++) {
-                int w = r.nextInt(17) - 8, z = r.nextInt(256) - 128;
+                int w = r.nextInt(17) - 8,
+                    z = r.nextInt(256) - 128;
                 q[AO + i] = w;
                 c[CO + i] = (byte) z;
                 dq += (long) w * z;
@@ -382,7 +394,8 @@ class KernDiffTest {
             for (int rep = 0; rep < 20; rep++) {
                 float[] q = rnd(r, n);
                 byte[] c = codes(r, n);
-                double dq = 0, dqAbs = 0;
+                double dq = 0,
+                    dqAbs = 0;
                 for (int i = 0; i < n; i++) {
                     dq += (double) q[i] * c[i];
                     dqAbs += Math.abs((double) q[i] * c[i]);
@@ -398,10 +411,7 @@ class KernDiffTest {
                     withinN(v, sq, dqAbs, m + ", against scalar");
                     withinN(v, dq, dqAbs, m + ", against exact");
                     // a call on equal data at other offsets gives the same bits
-                    assertEquals(
-                            Float.floatToIntBits(v),
-                            Float.floatToIntBits(e.getValue().apply(q2, 3, c2, 7, n)),
-                            m + " at offsets");
+                    assertEquals(Float.floatToIntBits(v), Float.floatToIntBits(e.getValue().apply(q2, 3, c2, 7, n)), m + " at offsets");
                 }
             }
         }
@@ -410,12 +420,12 @@ class KernDiffTest {
     @Test
     void nKernelsBlock16IntegerAndRandomData() {
         Random r = new Random(34);
-        int qo = 3, base = 5;
+        int qo = 3,
+            base = 5;
         for (int n : BLOCK_DIMS) {
             for (int rep = 0; rep < 10; rep++) {
                 boolean ints = rep < 3;
-                // outside the window q is 1000 and the codes are 127, so a read past the window or before its offset
-                // changes a sum
+                // outside the window q is 1000 and the codes are 127, so a read past the window or before its offset changes a sum
                 float[] q = new float[qo + n + 2];
                 byte[] c = new byte[base + n * 16 + 3];
                 Arrays.fill(q, 1000f);
@@ -429,7 +439,8 @@ class KernDiffTest {
                     Arrays.fill(out, 12345f); // every lane must be written
                     e.getValue().apply(q, qo, c, base, n, out);
                     for (int lane = 0; lane < 16; lane++) {
-                        double ex = 0, exAbs = 0;
+                        double ex = 0,
+                            exAbs = 0;
                         for (int j = 0; j < n; j++) {
                             ex += (double) q[qo + j] * c[base + j * 16 + lane];
                             exAbs += Math.abs((double) q[qo + j] * c[base + j * 16 + lane]);
@@ -452,20 +463,18 @@ class KernDiffTest {
         Random r = new Random(35);
         int n = 770;
         float[] q = rnd(r, n);
-        byte[] c = codes(r, n), d = codes(r, n), blk = codes(r, n * 16);
+        byte[] c = codes(r, n),
+            d = codes(r, n),
+            blk = codes(r, n * 16);
+        assertEquals(NKernels.WIDE ? NKernels.dotI8W(c, 0, d, 0, n) : NKernels.dotI8N(c, 0, d, 0, n), NKernels.dotI8(c, 0, d, 0, n), "dotI8");
+        assertEquals(bits(NKernels.WIDE ? NKernels.dotF8W(q, 0, c, 0, n) : NKernels.dotF8N(q, 0, c, 0, n)), bits(NKernels.dotF8(q, 0, c, 0, n)), "dotF8");
         assertEquals(
-                NKernels.WIDE ? NKernels.dotI8W(c, 0, d, 0, n) : NKernels.dotI8N(c, 0, d, 0, n),
-                NKernels.dotI8(c, 0, d, 0, n),
-                "dotI8");
-        assertEquals(
-                bits(NKernels.WIDE ? NKernels.dotF8W(q, 0, c, 0, n) : NKernels.dotF8N(q, 0, c, 0, n)),
-                bits(NKernels.dotF8(q, 0, c, 0, n)),
-                "dotF8");
-        assertEquals(
-                bits(NKernels.WIDE ? NKernels.dotF8x4W(q, 0, c, 0, n) : NKernels.dotF8x4N(q, 0, c, 0, n)),
-                bits(NKernels.dotF8x4(q, 0, c, 0, n)),
-                "dotF8x4");
-        float[] o1 = new float[16], o2 = new float[16];
+            bits(NKernels.WIDE ? NKernels.dotF8x4W(q, 0, c, 0, n) : NKernels.dotF8x4N(q, 0, c, 0, n)),
+            bits(NKernels.dotF8x4(q, 0, c, 0, n)),
+            "dotF8x4"
+        );
+        float[] o1 = new float[16],
+            o2 = new float[16];
         if (NKernels.WIDE) NKernels.block16W(q, 0, blk, 0, n, o1);
         else NKernels.block16N(q, 0, blk, 0, n, o1);
         NKernels.block16(q, 0, blk, 0, n, o2);
@@ -474,28 +483,24 @@ class KernDiffTest {
 
     @Test
     void inAJvmTheQuantKernelsDoNotUseNKernels() {
-        // on a JVM with 8 or more float lanes Kernels uses VKernels for the int8, SQ8 and block kernels (the JVM path
-        // is unchanged), bit for bit;
-        // with fewer lanes (NEON on aarch64) it uses the 128-bit forms of NKernels or the scalar twins, see
-        // JvmQuantRoutingTest
-        assertTrue(
-                !Kernels.IN_IMAGE && Kernels.JVM_VECTOR && !Kernels.NATIVE_VECTOR,
-                "this test runs on a JVM with the Vector API");
-        Assumptions.assumeTrue(
-                Kernels.JVM_QUANT_VK,
-                "the 128-bit float lanes of this host route these kernels away from VKernels (JvmQuantRoutingTest)");
+        // on a JVM with 8 or more float lanes Kernels uses VKernels for the int8, SQ8 and block kernels (the JVM path is unchanged), bit for bit;
+        // with fewer lanes (NEON on aarch64) it uses the 128-bit forms of NKernels or the scalar twins, see JvmQuantRoutingTest
+        assertTrue(!Kernels.IN_IMAGE && Kernels.JVM_VECTOR && !Kernels.NATIVE_VECTOR, "this test runs on a JVM with the Vector API");
+        Assumptions.assumeTrue(Kernels.JVM_QUANT_VK, "the 128-bit float lanes of this host route these kernels away from VKernels (JvmQuantRoutingTest)");
         Random r = new Random(36);
         int n = 770;
         float[] q = rnd(r, n);
-        byte[] c = codes(r, n), d = codes(r, n), blk = codes(r, n * 16);
+        byte[] c = codes(r, n),
+            d = codes(r, n),
+            blk = codes(r, n * 16);
         assertEquals(VKernels.dotI8(c, 0, d, 0, n), Kernels.dotI8(c, 0, d, 0, n), "Kernels.dotI8");
         if (VKernels.F8_OK) {
             assertEquals(bits(VKernels.dotF8(q, 0, c, 0, n)), bits(Kernels.dotF8(q, 0, c, 0, n)), "Kernels.dotF8");
-            assertEquals(
-                    bits(VKernels.dotF8x4(q, 0, c, 0, n)), bits(Kernels.dotF8x4(q, 0, c, 0, n)), "Kernels.dotF8x4");
+            assertEquals(bits(VKernels.dotF8x4(q, 0, c, 0, n)), bits(Kernels.dotF8x4(q, 0, c, 0, n)), "Kernels.dotF8x4");
         }
         if (VKernels.BLOCK_OK) {
-            float[] o1 = new float[16], o2 = new float[16];
+            float[] o1 = new float[16],
+                o2 = new float[16];
             VKernels.block16(q, 0, blk, 0, n, o1);
             Kernels.block16(q, 0, blk, 0, n, o2);
             assertEquals(Arrays.toString(o1), Arrays.toString(o2), "Kernels.block16");
@@ -517,21 +522,27 @@ class KernDiffTest {
 
     @Test
     void top10SetsOfAFixedDatasetAreEqual() {
-        int n = 3000, dim = 33, nq = 50, k = 10;
+        int n = 3000,
+            dim = 33,
+            nq = 50,
+            k = 10;
         Random r = new Random(14);
         float[][] data = new float[n][];
         for (int i = 0; i < n; i++) data[i] = rnd(r, dim);
-        for (boolean l2 : new boolean[] {true, false}) {
+        for (boolean l2 : new boolean[] { true, false }) {
             int flips = 0;
             for (int qi = 0; qi < nq; qi++) {
                 float[] q = rnd(r, dim);
-                float[] vs = new float[n], ss = new float[n];
+                float[] vs = new float[n],
+                    ss = new float[n];
                 for (int i = 0; i < n; i++) {
                     vs[i] = l2 ? VKern.l2(q, 0, data[i], 0, dim) : -VKern.dot(q, 0, data[i], 0, dim);
                     ss[i] = l2 ? Kernels.l2sqScalar(q, 0, data[i], 0, dim) : -Kernels.dotScalar(q, 0, data[i], 0, dim);
                 }
-                int[] tv = top(vs, k), ts = top(ss, k);
-                Set<Integer> sv = new HashSet<>(), sc = new HashSet<>();
+                int[] tv = top(vs, k),
+                    ts = top(ss, k);
+                Set<Integer> sv = new HashSet<>(),
+                    sc = new HashSet<>();
                 for (int i = 0; i < k; i++) {
                     sv.add(tv[i]);
                     sc.add(ts[i]);
@@ -547,13 +558,12 @@ class KernDiffTest {
                 diff.removeAll(both);
                 for (int id : diff) {
                     assertTrue(
-                            Math.abs(ss[id] - kth) <= REL_TOL * (Math.abs(kth) + 1),
-                            (l2 ? "l2" : "dot") + " query " + qi + ": id " + id
-                                    + " differs and does not tie with the 10th score " + kth);
+                        Math.abs(ss[id] - kth) <= REL_TOL * (Math.abs(kth) + 1),
+                        (l2 ? "l2" : "dot") + " query " + qi + ": id " + id + " differs and does not tie with the 10th score " + kth
+                    );
                 }
             }
-            System.out.println("  top-10 sets, " + (l2 ? "l2" : "dot") + ": " + (nq - flips) + " of " + nq + " equal, "
-                    + flips + " flipped on a tie");
+            System.out.println("  top-10 sets, " + (l2 ? "l2" : "dot") + ": " + (nq - flips) + " of " + nq + " equal, " + flips + " flipped on a tie");
         }
     }
 
@@ -561,19 +571,12 @@ class KernDiffTest {
     void kernUsesTheVectorKernelsInThisMode() {
         Random r = new Random(15);
         int n = 129;
-        float[] a = rnd(r, n), b = rnd(r, n);
+        float[] a = rnd(r, n),
+            b = rnd(r, n);
         byte[] c = codes(r, n);
         assertEquals(VKern.L, Kern.lanes(), "lanes");
-        assertEquals(
-                Float.floatToIntBits(VKern.dot(a, 0, b, 0, n)),
-                Float.floatToIntBits(Kern.dot(a, 0, b, 0, n)),
-                "Kern.dot");
-        assertEquals(
-                Float.floatToIntBits(VKern.l2(a, 0, b, 0, n)), Float.floatToIntBits(Kern.l2(a, 0, b, 0, n)), "Kern.l2");
-        if (VKern.Q8_OK)
-            assertEquals(
-                    Float.floatToIntBits(VKern.dotQ8(a, c, 0, n)),
-                    Float.floatToIntBits(Kern.dotQ8(a, c, 0, n)),
-                    "Kern.dotQ8");
+        assertEquals(Float.floatToIntBits(VKern.dot(a, 0, b, 0, n)), Float.floatToIntBits(Kern.dot(a, 0, b, 0, n)), "Kern.dot");
+        assertEquals(Float.floatToIntBits(VKern.l2(a, 0, b, 0, n)), Float.floatToIntBits(Kern.l2(a, 0, b, 0, n)), "Kern.l2");
+        if (VKern.Q8_OK) assertEquals(Float.floatToIntBits(VKern.dotQ8(a, c, 0, n)), Float.floatToIntBits(Kern.dotQ8(a, c, 0, n)), "Kern.dotQ8");
     }
 }

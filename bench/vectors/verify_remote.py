@@ -94,7 +94,9 @@ def probe(url):
         head = r.read(8)
         m = re.fullmatch(r"bytes 0-\d+/(\d+)", r.headers.get("Content-Range", ""))
         total = (
-            int(m.group(1)) if m else (int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None)
+            int(m.group(1))
+            if m
+            else (int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None)
         )
     md5 = None
     try:
@@ -133,7 +135,9 @@ def check_headers(rep, e):
         return rep.fail(name, f"{e['url']} could not be read ({type(err).__name__}: {err})")
     rep.ok("host answers")
     if total != e["remote_content_length"]:
-        rep.fail(name, f"the host announces {total} bytes for the whole file, the manifest says {e['remote_content_length']}")
+        rep.fail(
+            name, f"the host announces {total} bytes for the whole file, the manifest says {e['remote_content_length']}"
+        )
     else:
         rep.ok("size of the whole file equals the manifest")
     if len(head) < 8 or struct.unpack("<II", head) != (e["header_count"], e["header_dim"]):
@@ -202,7 +206,9 @@ def compare_truth(queries, base, truth_ids, truth_scores, metric, k, tolerance):
         diff = float(np.abs(row[ids] - truth_scores[i, :k]).max())
         worst = max(worst, diff)
         if diff > tolerance:
-            problems.append(f"query {i}: the published scores differ from the recomputed ones by {diff:.3g} (tolerance {tolerance})")
+            problems.append(
+                f"query {i}: the published scores differ from the recomputed ones by {diff:.3g} (tolerance {tolerance})"
+            )
             continue
         if np.any(np.diff(truth_scores[i, :k]) < -tolerance):
             problems.append(f"query {i}: the published scores are not best first")

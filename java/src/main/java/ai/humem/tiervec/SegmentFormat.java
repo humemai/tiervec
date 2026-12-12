@@ -17,20 +17,20 @@ import java.util.zip.CRC32C;
  */
 @Internal
 public final class SegmentFormat {
+
     private SegmentFormat() {}
 
     /** first 8 bytes of a segment file */
-    public static final byte[] MAGIC = {'T', 'V', 'S', 'E', 'G', '0', '0', '1'};
+    public static final byte[] MAGIC = { 'T', 'V', 'S', 'E', 'G', '0', '0', '1' };
     /** first 8 bytes of the locator */
-    public static final byte[] LOCATOR_MAGIC = {'T', 'V', 'S', 'E', 'G', 'E', 'N', 'D'};
+    public static final byte[] LOCATOR_MAGIC = { 'T', 'V', 'S', 'E', 'G', 'E', 'N', 'D' };
     /** a reader refuses a larger major; a larger minor opens and ignores what it does not know */
-    public static final int MAJOR = 1, MINOR = 0;
-
+    public static final int MAJOR = 1,
+        MINOR = 0;
     public static final int HEADER_BLOCK = 4096;
     public static final int ALIGN = 4096;
     /** bytes of the header block that carry fields (the header CRC is the last 4 of them) */
     public static final int HEADER_LEN = 52;
-
     public static final int LOCATOR_LEN = 32;
     public static final int ENDIAN_PROBE = 0x01020304;
     public static final int ID_WIDTH = 8;
@@ -41,53 +41,53 @@ public final class SegmentFormat {
 
     // section ids, never reused
     public static final int S_IDS = 1,
-            S_VERS = 2,
-            S_BYID = 3,
-            S_VEC = 4,
-            S_LEVEL = 5,
-            S_L0_OFF = 6,
-            S_L0_EDGES = 7,
-            S_UP_IDX = 8,
-            S_UP_OFF = 9,
-            S_UP_EDGES = 10,
-            S_SQ8_CODES = 11,
-            S_SQ8_PARAMS = 12;
+        S_VERS = 2,
+        S_BYID = 3,
+        S_VEC = 4,
+        S_LEVEL = 5,
+        S_L0_OFF = 6,
+        S_L0_EDGES = 7,
+        S_UP_IDX = 8,
+        S_UP_OFF = 9,
+        S_UP_EDGES = 10,
+        S_SQ8_CODES = 11,
+        S_SQ8_PARAMS = 12;
 
     // byte offsets of the header fields
     static final int H_MAJOR = 8,
-            H_MINOR = 10,
-            H_LEN = 12,
-            H_PROBE = 16,
-            H_FLAGS = 20,
-            H_DIM = 24,
-            H_STRIDE = 28,
-            H_N = 32,
-            H_METRIC = 40,
-            H_IDW = 41,
-            H_LAYOUT = 42,
-            H_ALIGN = 44;
+        H_MINOR = 10,
+        H_LEN = 12,
+        H_PROBE = 16,
+        H_FLAGS = 20,
+        H_DIM = 24,
+        H_STRIDE = 28,
+        H_N = 32,
+        H_METRIC = 40,
+        H_IDW = 41,
+        H_LAYOUT = 42,
+        H_ALIGN = 44;
     // byte offsets of the footer fields; the section entries start at the offset stored in F_ENTRIES_OFF
     static final int F_ENTRY_ROW = 0,
-            F_MAX_LEVEL = 4,
-            F_M = 8,
-            F_EFC = 12,
-            F_EFS = 16,
-            F_ALPHA = 20,
-            F_SEED = 24,
-            F_VER_MIN = 32,
-            F_VER_MAX = 40,
-            F_FLAGS = 48,
-            F_COUNT = 52,
-            F_ENTRIES_OFF = 56,
-            F_META_LEN = 64;
+        F_MAX_LEVEL = 4,
+        F_M = 8,
+        F_EFC = 12,
+        F_EFS = 16,
+        F_ALPHA = 20,
+        F_SEED = 24,
+        F_VER_MIN = 32,
+        F_VER_MAX = 40,
+        F_FLAGS = 48,
+        F_COUNT = 52,
+        F_ENTRIES_OFF = 56,
+        F_META_LEN = 64;
     /** bytes of one section entry in the footer: id u16, flags u16, width u32, count u64, offset u64, length u64, crc u32, reserved u32 */
     static final int ENTRY_LEN = 40;
-
     static final int MAX_FOOTER = 1 << 20;
     static final int MAX_ARRAY = Integer.MAX_VALUE - 8;
 
     /** An integrity failure: a CRC, length, magic or structure check failed. {@link #section()} names the section when one is known. */
     public static class CorruptException extends IOException {
+
         private static final long serialVersionUID = 1L;
         private final String section;
 
@@ -116,6 +116,7 @@ public final class SegmentFormat {
      * byte order. A wrong magic is not one of these: it is damage, a {@link CorruptException}.
      */
     public static class UnsupportedException extends IOException {
+
         private static final long serialVersionUID = 1L;
 
         public UnsupportedException(String message) {
@@ -125,6 +126,7 @@ public final class SegmentFormat {
 
     /** The persisted segments belong to another index definition (dimension, metric or graph parameters differ from the ones asked for). */
     public static class MismatchException extends IOException {
+
         private static final long serialVersionUID = 1L;
 
         public MismatchException(String message) {
@@ -141,7 +143,7 @@ public final class SegmentFormat {
 
     /** the smallest multiple of {@link #ALIGN} that is at least x */
     static long alignUp(long x) {
-        return (x + ALIGN - 1) / ALIGN * ALIGN;
+        return ((x + ALIGN - 1) / ALIGN) * ALIGN;
     }
 
     /** explicit numeric metric codes (never the enum ordinal, which may change when a constant is added) */

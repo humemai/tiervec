@@ -13,8 +13,9 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @Tag("slow")
 class RidReuseBigLongTest {
+
     @ParameterizedTest(name = "{0} seed {1}")
-    @CsvSource({"n20000d32, 21", "n20000d128, 22"})
+    @CsvSource({ "n20000d32, 21", "n20000d128, 22" })
     void allCases(String cfg, long seed) {
         List<String> cases = RidReuseProbe.CASES;
         Map<String, Object> r = RidReuseProbe.runOneMap(cfg, seed, cases, true);

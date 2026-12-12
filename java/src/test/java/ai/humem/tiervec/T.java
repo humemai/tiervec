@@ -2,6 +2,7 @@ package ai.humem.tiervec;
 
 /** Tiny assert helper: counts passes and failures, prints one line per failure, exit code 1 when anything failed. */
 final class T {
+
     private T() {}
 
     static int pass, fail;
@@ -18,8 +19,7 @@ final class T {
     }
 
     static void section(String name, int passBefore, int failBefore) {
-        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, "
-                + (fail - failBefore) + " failed)");
+        System.out.println((fail == failBefore ? "PASS " : "FAIL ") + name + " (" + (pass - passBefore) + " checks, " + (fail - failBefore) + " failed)");
     }
 
     static void done(String suite) {

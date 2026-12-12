@@ -33,9 +33,9 @@ case "${1:-}" in
     mkdir -p "$out/changed-src"
     cp -r java/src/main/java/. "$out/changed-src/"
     f="$out/changed-src/ai/humem/tiervec/GraphIndex.java"
-    test "$(grep -c 'static final int CHUNK_SHIFT = 10, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;' "$f")" -eq 1
-    sed -i 's/static final int CHUNK_SHIFT = 10, CHUNK/static final int CHUNK_SHIFT = 6, CHUNK/' "$f"
-    test "$(grep -c 'static final int CHUNK_SHIFT = 6, CHUNK' "$f")" -eq 1
+    test "$(grep -c '^ *static final int CHUNK_SHIFT = 10,$' "$f")" -eq 1
+    sed -i 's/^\( *static final int CHUNK_SHIFT = \)10,$/\16,/' "$f"
+    test "$(grep -c '^ *static final int CHUNK_SHIFT = 6,$' "$f")" -eq 1
     compile "$out/changed-src" "$out/changed"
     java -Xmx512m "${vm[@]}" -cp "$out/shipped" $prog self-check
     for arm in shipped changed; do

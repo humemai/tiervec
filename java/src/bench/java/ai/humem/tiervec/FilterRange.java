@@ -39,10 +39,14 @@ import java.util.stream.IntStream;
  * results/12 measured. With 1 they walk first ({@link FilterPlan#walkFirst}, the library's default since issue #298, results/298w).
  */
 public final class FilterRange {
+
     private static final String SHARES = "0.5,0.3,0.2,0.1,0.05,0.03,0.02,0.01,0.005,0.002,0.001";
     private static final List<String> KINDS = List.of("random", "positive", "negative");
     private static final List<String> ARMS = List.of("walk", "scanfirst", "hint", "below");
-    private static final int K = 10, EF = 100, NEIGHBOURS = 100, ITERATIONS = 5;
+    private static final int K = 10,
+        EF = 100,
+        NEIGHBOURS = 100,
+        ITERATIONS = 5;
 
     /** a filtered search of what is measured, one graph or a tier, with the scan-first threshold of the arm */
     private interface Index {
@@ -103,8 +107,7 @@ public final class FilterRange {
             Path out = Path.of(o.get("out"));
             Files.createDirectories(out);
             Files.write(out.resolve("result.txt"), run.lines);
-            if (!run.table.isEmpty())
-                Files.write(out.resolve(Integer.parseInt(o.get("passes")) > 0 ? "timed.tsv" : "filter.tsv"), run.table);
+            if (!run.table.isEmpty()) Files.write(out.resolve(Integer.parseInt(o.get("passes")) > 0 ? "timed.tsv" : "filter.tsv"), run.table);
             code = run.failures == 0 ? 0 : 1;
         }
         System.exit(code);
@@ -115,25 +118,19 @@ public final class FilterRange {
         rows = Integer.parseInt(o.get("rows"));
         queries = Integer.parseInt(o.get("queries"));
         int dim = Integer.parseInt(o.get("dim")),
-                clusters = Integer.parseInt(o.get("clusters")),
-                passes = Integer.parseInt(o.get("passes"));
+            clusters = Integer.parseInt(o.get("clusters")),
+            passes = Integer.parseInt(o.get("passes"));
         boolean buildOnly = Boolean.parseBoolean(o.get("build-only"));
-        double[] shares = Arrays.stream(o.get("shares").split(","))
-                .mapToDouble(Double::parseDouble)
-                .toArray();
-        String[] kinds = o.get("kinds").split(","), arms = o.get("arms").split(",");
-        // a walk that scans is told by its filter calls, as in FilterScreen: the rows must be more than a walk can ask
-        // about
+        double[] shares = Arrays.stream(o.get("shares").split(",")).mapToDouble(Double::parseDouble).toArray();
+        String[] kinds = o.get("kinds").split(","),
+            arms = o.get("arms").split(",");
+        // a walk that scans is told by its filter calls, as in FilterScreen: the rows must be more than a walk can ask about
         if (rows <= Math.max(50 * EF, rows / 20) + 1000 || clusters < 2 || queries < 1 || passes < 0) {
-            System.err.println("needs more than " + (50 * EF + 1000)
-                    + " rows, at least 2 clusters, a query and --passes of 0 or more");
+            System.err.println("needs more than " + (50 * EF + 1000) + " rows, at least 2 clusters, a query and --passes of 0 or more");
             return 2;
         }
-        if (Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1))
-                || !KINDS.containsAll(List.of(kinds))
-                || !ARMS.containsAll(List.of(arms))) {
-            System.err.println(
-                    "--shares are above 0 and at most 1, --kinds are of " + KINDS + " and --arms of " + ARMS);
+        if (Arrays.stream(shares).anyMatch(x -> !(x > 0 && x <= 1)) || !KINDS.containsAll(List.of(kinds)) || !ARMS.containsAll(List.of(arms))) {
+            System.err.println("--shares are above 0 and at most 1, --kinds are of " + KINDS + " and --arms of " + ARMS);
             return 2;
         }
         segments = Integer.parseInt(o.get("segments"));
@@ -153,16 +150,28 @@ public final class FilterRange {
         }
         if (!buildOnly && DistanceCount.active() != (passes == 0)) {
             System.err.println(
-                    passes == 0
-                            ? "counts need the copy of the library that scripts/instrument_distances.py makes"
-                            : "a timed run needs the library as it ships, not the copy that counts distances");
+                passes == 0
+                    ? "counts need the copy of the library that scripts/instrument_distances.py makes"
+                    : "a timed run needs the library as it ships, not the copy that counts distances"
+            );
             return 2;
         }
         line("FILTER-RANGE format=1");
         String commit = Bench.sh("git", "rev-parse", "HEAD");
-        line("RUN started=" + Instant.now() + " commit=" + (commit == null ? "unknown" : commit) + " jdk="
-                + System.getProperty("java.runtime.version") + " arch=" + System.getProperty("os.arch") + " kernels="
-                + (Kernels.VECTOR ? "vector" : "scalar") + " lanes=" + Kern.lanes());
+        line(
+            "RUN started=" +
+                Instant.now() +
+                " commit=" +
+                (commit == null ? "unknown" : commit) +
+                " jdk=" +
+                System.getProperty("java.runtime.version") +
+                " arch=" +
+                System.getProperty("os.arch") +
+                " kernels=" +
+                (Kernels.VECTOR ? "vector" : "scalar") +
+                " lanes=" +
+                Kern.lanes()
+        );
         line("OPTIONS " + o + " k=" + K + " ef=" + EF);
         String name = load(o.get("data"), dim, clusters);
         dim = data[0].length;
@@ -172,10 +181,26 @@ public final class FilterRange {
         TieredIndex tier = null;
         if (segments > 1) {
             tier = tier(file);
-            line("TIER data=" + name + " metric=" + metric + " rows=" + rows + " dim=" + dim + " segments="
-                    + tier.stats().segments() + " rowsPerSegment=" + rows / segments + " tail="
-                    + tier.stats().tailSize() + " " + GraphIndex.Params.defaults() + " bytesHeld="
-                    + tier.stats().bytesHeld());
+            line(
+                "TIER data=" +
+                    name +
+                    " metric=" +
+                    metric +
+                    " rows=" +
+                    rows +
+                    " dim=" +
+                    dim +
+                    " segments=" +
+                    tier.stats().segments() +
+                    " rowsPerSegment=" +
+                    rows / segments +
+                    " tail=" +
+                    tier.stats().tailSize() +
+                    " " +
+                    GraphIndex.Params.defaults() +
+                    " bytesHeld=" +
+                    tier.stats().bytesHeld()
+            );
         } else {
             if (file != null && Files.exists(file)) {
                 graph = SealedGraph.load(file);
@@ -185,13 +210,31 @@ public final class FilterRange {
                 graph = building.seal();
                 if (file != null) SegmentWriter.write(graph, new long[rows], file);
             }
-            if (graph.size() != rows || graph.dim != dim)
-                throw new IllegalStateException("the graph holds " + graph.size() + " rows of dimension " + graph.dim);
-            line("GRAPH data=" + name + " metric=" + metric + " rows=" + rows + " dim=" + dim + " M=" + graph.params.M()
-                    + " efConstruction="
-                    + graph.params.efConstruction() + " alpha=" + graph.params.alpha() + " sq8=" + graph.params.sq8()
-                    + " layer0Edges=" + graph.edges0.length
-                    + " bytesHeld=" + graph.bytesHeld());
+            if (graph.size() != rows || graph.dim != dim) throw new IllegalStateException(
+                "the graph holds " + graph.size() + " rows of dimension " + graph.dim
+            );
+            line(
+                "GRAPH data=" +
+                    name +
+                    " metric=" +
+                    metric +
+                    " rows=" +
+                    rows +
+                    " dim=" +
+                    dim +
+                    " M=" +
+                    graph.params.M() +
+                    " efConstruction=" +
+                    graph.params.efConstruction() +
+                    " alpha=" +
+                    graph.params.alpha() +
+                    " sq8=" +
+                    graph.params.sq8() +
+                    " layer0Edges=" +
+                    graph.edges0.length +
+                    " bytesHeld=" +
+                    graph.bytesHeld()
+            );
         }
         if (buildOnly) {
             if (tier != null) tier.close();
@@ -200,20 +243,25 @@ public final class FilterRange {
 
         // the similarity of every row to every query (higher is nearer), by a loop of the benchmark: no counted kernel
         sims = new float[queries][rows];
-        IntStream.range(0, queries).parallel().forEach(i -> {
-            for (int row = 0; row < rows; row++) sims[i][row] = sim(asked[i], data[row]);
-        });
+        IntStream.range(0, queries)
+            .parallel()
+            .forEach(i -> {
+                for (int row = 0; row < rows; row++) sims[i][row] = sim(asked[i], data[row]);
+            });
         nearest = new int[queries][];
-        IntStream.range(0, queries).parallel().forEach(i -> nearest[i] = FilterScreen.top(sims[i], null, NEIGHBOURS));
+        IntStream.range(0, queries)
+            .parallel()
+            .forEach(i -> nearest[i] = FilterScreen.top(sims[i], null, NEIGHBOURS));
 
         SealedGraph one = graph;
         TieredIndex many = tier;
-        Index index = many == null
+        Index index =
+            many == null
                 ? (q, allow, scanBelow) -> one.search(q, K, allow, EF, scanBelow)
                 : (q, allow, scanBelow) -> {
-                    many.filterScanBelow(scanBelow);
-                    return many.search(q, K, allow, EF);
-                };
+                      many.filterScanBelow(scanBelow);
+                      return many.search(q, K, allow, EF);
+                  };
         if (passes == 0) counts(graph, index, name, kinds, shares, arms);
         else timed(index, name, kinds, shares, arms, passes);
         if (tier != null) tier.close();
@@ -224,21 +272,21 @@ public final class FilterRange {
     /** the tier of {@code --segments} sealed segments with the rows in the order of their ids: read from {@code dir} when it exists, else built */
     private TieredIndex tier(Path dir) throws IOException {
         int per = rows / segments,
-                threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
+            threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
         // no seal by size or age and no merge: the only seals are the calls below
         TieredIndex.Config cfg = new TieredIndex.Config(
-                        rows + 1,
-                        0L,
-                        1000,
-                        Math.max(8, segments),
-                        4,
-                        0.3,
-                        0,
-                        4,
-                        Quant.NONE,
-                        GraphIndex.Params.defaults(),
-                        threads)
-                .withMaxSegmentRows(Integer.MAX_VALUE); // the number of segments is --segments
+            rows + 1,
+            0L,
+            1000,
+            Math.max(8, segments),
+            4,
+            0.3,
+            0,
+            4,
+            Quant.NONE,
+            GraphIndex.Params.defaults(),
+            threads
+        ).withMaxSegmentRows(Integer.MAX_VALUE); // the number of segments is --segments
         TieredIndex tier;
         if (dir != null && Files.isDirectory(dir)) {
             tier = TieredIndex.open(dir, cfg);
@@ -252,8 +300,7 @@ public final class FilterRange {
         }
         TieredIndex.Stats stats = tier.stats();
         if (stats.segments() != segments || stats.tailSize() != 0 || tier.dim() != data[0].length) {
-            throw new IllegalStateException(
-                    "the tier holds " + stats.segments() + " segments and " + stats.tailSize() + " rows in the tail");
+            throw new IllegalStateException("the tier holds " + stats.segments() + " segments and " + stats.tailSize() + " rows in the tail");
         }
         return tier;
     }
@@ -288,9 +335,9 @@ public final class FilterRange {
             data = set.readVectors(rows);
             asked = set.readQueries(queries);
             if (dim != 0 && dim != set.dim) {
-                if (dim > set.dim || metric != Metric.COSINE)
-                    throw new IllegalArgumentException(
-                            "--dim cuts a cosine set only, to fewer dimensions than " + set.dim);
+                if (dim > set.dim || metric != Metric.COSINE) throw new IllegalArgumentException(
+                    "--dim cuts a cosine set only, to fewer dimensions than " + set.dim
+                );
                 cut(data, dim);
                 cut(asked, dim);
             }
@@ -314,24 +361,32 @@ public final class FilterRange {
             assign(clusterOf);
         }
         members = FilterScreen.members(clusterOf, clusters);
-        line("CLUSTERS sizes="
-                + Arrays.toString(Arrays.stream(members).mapToInt(m -> m.length).toArray()));
+        line(
+            "CLUSTERS sizes=" +
+                Arrays.toString(
+                    Arrays.stream(members)
+                        .mapToInt(m -> m.length)
+                        .toArray()
+                )
+        );
         return name;
     }
 
     private void assign(int[] clusterOf) {
-        IntStream.range(0, rows).parallel().forEach(i -> {
-            int best = 0;
-            float most = sim(data[i], centres[0]);
-            for (int c = 1; c < centres.length; c++) {
-                float s = sim(data[i], centres[c]);
-                if (s > most) {
-                    most = s;
-                    best = c;
+        IntStream.range(0, rows)
+            .parallel()
+            .forEach(i -> {
+                int best = 0;
+                float most = sim(data[i], centres[0]);
+                for (int c = 1; c < centres.length; c++) {
+                    float s = sim(data[i], centres[c]);
+                    if (s > most) {
+                        most = s;
+                        best = c;
+                    }
                 }
-            }
-            clusterOf[i] = best;
-        });
+                clusterOf[i] = best;
+            });
     }
 
     private static void cut(float[][] v, int dim) {
@@ -365,8 +420,7 @@ public final class FilterRange {
             byNearness[c] = c;
             near[c] = sim(asked[query], centres[c]);
         }
-        Arrays.sort(
-                byNearness, (a, b) -> kind == 1 ? Float.compare(near[b], near[a]) : Float.compare(near[a], near[b]));
+        Arrays.sort(byNearness, (a, b) -> kind == 1 ? Float.compare(near[b], near[a]) : Float.compare(near[a], near[b]));
         int left = m;
         for (int c : byNearness) {
             if (left == 0) break;
@@ -400,19 +454,20 @@ public final class FilterRange {
         };
         if (!arm.equals("hint")) return index.search(q, plain, threshold(arm));
         return index.search(
-                q,
-                new SizedIdFilter() {
-                    @Override
-                    public boolean test(long id) {
-                        return plain.test(id);
-                    }
+            q,
+            new SizedIdFilter() {
+                @Override
+                public boolean test(long id) {
+                    return plain.test(id);
+                }
 
-                    @Override
-                    public long allowedCount() {
-                        return m;
-                    }
-                },
-                0.0);
+                @Override
+                public long allowedCount() {
+                    return m;
+                }
+            },
+            0.0
+        );
     }
 
     private void check(String arm, Hit[] hits, boolean[] allowed) {
@@ -424,7 +479,8 @@ public final class FilterRange {
     }
 
     private void counts(SealedGraph graph, Index index, String name, String[] kinds, double[] shares, String[] arms) {
-        table.add(String.join(
+        table.add(
+            String.join(
                 "\t",
                 "seed",
                 "data",
@@ -440,7 +496,9 @@ public final class FilterRange {
                 "beforeScanPerQuery",
                 "filterCallsPerQuery",
                 "scanRate",
-                "shortAnswers"));
+                "shortAnswers"
+            )
+        );
         long distances = 0;
         double recall = 0;
         for (int i = 0; i < queries; i++) {
@@ -456,8 +514,11 @@ public final class FilterRange {
             for (int s = 0; s < shares.length; s++) {
                 int m = (int) Math.round(shares[s] * rows);
                 double[] recalls = new double[arms.length];
-                long[] dist = new long[arms.length], before = new long[arms.length], calls = new long[arms.length];
-                int[] scans = new int[arms.length], shortOnes = new int[arms.length];
+                long[] dist = new long[arms.length],
+                    before = new long[arms.length],
+                    calls = new long[arms.length];
+                int[] scans = new int[arms.length],
+                    shortOnes = new int[arms.length];
                 double correlation = 0;
                 for (int i = 0; i < queries; i++) {
                     boolean[] allowed = allowed(kind, s, i, m, all);
@@ -477,8 +538,7 @@ public final class FilterRange {
                         if (scanned) scans[a]++;
                         if (hits.length < Math.min(K, m)) shortOnes[a]++;
                         if (arms[a].equals("scanfirst") && !scanned) fail("scanfirst did not scan");
-                        if (arms[a].equals("hint") && m <= EF && computed != m)
-                            fail("a count of " + m + " did not lead to a scan alone");
+                        if (arms[a].equals("hint") && m <= EF && computed != m) fail("a count of " + m + " did not lead to a scan alone");
                         check(arms[a], hits, allowed);
                         recalls[a] += FilterScreen.recall(hits, truth);
                     }
@@ -510,7 +570,8 @@ public final class FilterRange {
 
     /** per cell: one pass that is not counted, then {@code passes} timed passes, the order of the arms reversed on every other pass */
     private void timed(Index index, String name, String[] kinds, double[] shares, String[] arms, int passes) {
-        table.add(String.join(
+        table.add(
+            String.join(
                 "\t",
                 "seed",
                 "data",
@@ -528,18 +589,20 @@ public final class FilterRange {
                 "scanRate",
                 "segments",
                 "scanFirstRate",
-                "scanFirstQueries"));
-        int per = rows / segments, sample = Math.min(FilterPlan.SAMPLE, per);
+                "scanFirstQueries"
+            )
+        );
+        int per = rows / segments,
+            sample = Math.min(FilterPlan.SAMPLE, per);
         int[] all = IntStream.range(0, rows).toArray();
         // warm-up of both plans before the first cell: the first and the last share of each kind of filter, twice
         for (int round = 0; round < 2; round++) {
             for (String kindName : kinds) {
-                for (int s : new int[] {0, shares.length - 1}) {
+                for (int s : new int[] { 0, shares.length - 1 }) {
                     int m = (int) Math.round(shares[s] * rows);
                     for (int i = 0; i < queries; i++) {
                         boolean[] allowed = allowed(KINDS.indexOf(kindName), s, i, m, all);
-                        for (String arm : arms)
-                            check(arm, search(index, arm, asked[i], allowed, m, new long[1]), allowed);
+                        for (String arm : arms) check(arm, search(index, arm, asked[i], allowed, m, new long[1]), allowed);
                     }
                 }
             }
@@ -556,25 +619,25 @@ public final class FilterRange {
                 long[][] nanos = new long[arms.length][passes * queries];
                 double[] recalls = new double[arms.length];
                 long[] calls = new long[arms.length];
-                // the plan of each search, per segment, from the filter calls: a scan from the start asks about the
-                // rows of the sample and then
-                // about every row once, a walk that ends in a scan asks more, and a walk that answers asks about fewer
-                // rows than the segment holds
-                int[] scans = new int[arms.length], first = new int[arms.length], firstQueries = new int[arms.length];
-                // the ids of each segment in the order of its rows, which a parallel build does not keep: a search that
-                // scans from the start asks
+                // the plan of each search, per segment, from the filter calls: a scan from the start asks about the rows of the sample and then
+                // about every row once, a walk that ends in a scan asks more, and a walk that answers asks about fewer rows than the segment holds
+                int[] scans = new int[arms.length],
+                    first = new int[arms.length],
+                    firstQueries = new int[arms.length];
+                // the ids of each segment in the order of its rows, which a parallel build does not keep: a search that scans from the start asks
                 // about the rows of the sample and then about every row in that order
                 int[][] order = new int[segments][per];
                 int[] seen = new int[segments];
                 index.search(
-                        asked[0],
-                        id -> {
-                            int g = (int) (id / per);
-                            if (seen[g] >= sample) order[g][seen[g] - sample] = (int) id;
-                            seen[g]++;
-                            return true;
-                        },
-                        1.0);
+                    asked[0],
+                    id -> {
+                        int g = (int) (id / per);
+                        if (seen[g] >= sample) order[g][seen[g] - sample] = (int) id;
+                        seen[g]++;
+                        return true;
+                    },
+                    1.0
+                );
                 for (int a = 0; a < arms.length; a++) {
                     for (int i = 0; i < queries; i++) {
                         long[] asks = new long[1 + segments];
@@ -584,10 +647,8 @@ public final class FilterRange {
                             boolean fromStart = threshold(arms[a]) > 0 && asks[1 + g] == sample + per;
                             int[] ids = order[g];
                             boolean[] mine = allowed[i];
-                            boolean planned =
-                                    FilterPlan.scanFirst(threshold(arms[a]), per, r -> true, r -> mine[ids[r]]);
-                            if (!arms[a].equals("hint") && planned != fromStart)
-                                fail(arms[a] + " did not follow the sample in segment " + g);
+                            boolean planned = FilterPlan.scanFirst(threshold(arms[a]), per, r -> true, r -> mine[ids[r]]);
+                            if (!arms[a].equals("hint") && planned != fromStart) fail(arms[a] + " did not follow the sample in segment " + g);
                             if (fromStart) firstHere++;
                             if (asks[1 + g] >= per) scans[a]++;
                         }

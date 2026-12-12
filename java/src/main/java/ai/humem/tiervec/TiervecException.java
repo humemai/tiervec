@@ -7,6 +7,7 @@ package ai.humem.tiervec;
  * stays an {@link java.io.IOException}. Only the library defines subclasses.
  */
 public abstract class TiervecException extends RuntimeException {
+
     private static final long serialVersionUID = 1L;
 
     TiervecException(String message) {

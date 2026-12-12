@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 50000-vector index. Descriptive numbers; also checks that results during consolidation never include a deleted id.
  */
 public final class GraphLatencyTest {
+
     static final int DIM = 128;
 
     public static void main(String[] args) throws Exception {
@@ -32,11 +33,10 @@ public final class GraphLatencyTest {
         for (Thread th : ts) th.join();
         System.out.printf("built n=%d with 8 threads in %.1fs%n", n, (System.nanoTime() - t0) / 1e9);
         boolean[] del = new boolean[n];
-        for (int i = 0; i < n; i++)
-            if (i % 5 < 2) {
-                idx.delete(i);
-                del[i] = true;
-            }
+        for (int i = 0; i < n; i++) if (i % 5 < 2) {
+            idx.delete(i);
+            del[i] = true;
+        }
         int nq = 3000;
         float[][] qs = new float[nq][];
         for (int i = 0; i < nq; i++) qs[i] = g.vec(9_000_000L + i);
@@ -68,10 +68,16 @@ public final class GraphLatencyTest {
         report("during", during, dn);
         report("after", after, after.length);
         System.out.printf(
-                "consolidate recycled=%d in %.0f ms; queries during=%d; deleted id leaked=%b; size=%d bytes=%.1f MB%n",
-                rec[0], ms[0], dn, leak, idx.size(), idx.bytesHeld() / 1e6);
+            "consolidate recycled=%d in %.0f ms; queries during=%d; deleted id leaked=%b; size=%d bytes=%.1f MB%n",
+            rec[0],
+            ms[0],
+            dn,
+            leak,
+            idx.size(),
+            idx.bytesHeld() / 1e6
+        );
         GraphT.check(!leak, "no deleted id returned during consolidate");
-        GraphT.check(rec[0] == n * 2 / 5, "recycled all tombstones " + rec[0]);
+        GraphT.check(rec[0] == (n * 2) / 5, "recycled all tombstones " + rec[0]);
         System.out.printf("RESULT checks=%d failures=%d%n", GraphT.checks, GraphT.failures);
         if (GraphT.exitOnFailure) System.exit(GraphT.failures == 0 ? 0 : 1);
     }
@@ -89,12 +95,13 @@ public final class GraphLatencyTest {
     static void report(String name, long[] l, int n) {
         long[] s = GraphT.sorted(l, n);
         System.out.printf(
-                "  %-7s n=%-7d p50=%d us p99=%d us p99.9=%d us max=%d us%n",
-                name,
-                n,
-                GraphT.pct(s, .5) / 1000,
-                GraphT.pct(s, .99) / 1000,
-                GraphT.pct(s, .999) / 1000,
-                s.length == 0 ? 0 : s[s.length - 1] / 1000);
+            "  %-7s n=%-7d p50=%d us p99=%d us p99.9=%d us max=%d us%n",
+            name,
+            n,
+            GraphT.pct(s, .5) / 1000,
+            GraphT.pct(s, .99) / 1000,
+            GraphT.pct(s, .999) / 1000,
+            s.length == 0 ? 0 : s[s.length - 1] / 1000
+        );
     }
 }

@@ -27,10 +27,15 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
 class ParallelScanTest {
-    private static final int DIM = 16, N = 6000, SEGMENT = 1000, K = 10;
+
+    private static final int DIM = 16,
+        N = 6000,
+        SEGMENT = 1000,
+        K = 10;
 
     /** the executor of a host that runs tasks inline while the tier is built, then refuses them (the calling thread does everything) or runs them on a pool */
     private static final class Host implements HostEnv {
+
         final ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "scan-test");
             t.setDaemon(true);
@@ -65,11 +70,11 @@ class ParallelScanTest {
 
     private static TieredIndex build(Host host, float[][] v, boolean sq8) {
         TieredIndex.Config cfg = TieredIndex.Config.defaults()
-                .withTail(SEGMENT, 100)
-                .withMaxSegments(100)
-                .withMergeTriggerRatio(0.0)
-                .withSplitBeam(false)
-                .withGraph(new GraphIndex.Params(16, 100, 100, 1.0f, sq8, 42L, 0));
+            .withTail(SEGMENT, 100)
+            .withMaxSegments(100)
+            .withMergeTriggerRatio(0.0)
+            .withSplitBeam(false)
+            .withGraph(new GraphIndex.Params(16, 100, 100, 1.0f, sq8, 42L, 0));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg, host);
         for (int i = 0; i < N; i++) {
             t.add(i, v[i]);
@@ -101,43 +106,36 @@ class ParallelScanTest {
         float[][] v = vectors();
         LongPredicate rare = id -> id % 250 == 3; // share 0.004: every segment scans
         LongPredicate common = id -> id % 2 == 0; // share 0.5: the walk answers
-        SizedIdFilter few =
-                new Counted(id -> id % 700 == 5, 9); // a count of at most ef: every segment scans on the hint
-        for (boolean sq8 : new boolean[] {true, false}) {
+        SizedIdFilter few = new Counted(id -> id % 700 == 5, 9); // a count of at most ef: every segment scans on the hint
+        for (boolean sq8 : new boolean[] { true, false }) {
             Host host = new Host();
             try (TieredIndex t = build(host, v, sq8)) {
                 assertEquals(6, t.segmentCount());
                 Random r = new Random(5);
                 float[][] qs = new float[40][];
                 for (int i = 0; i < qs.length; i++) qs[i] = query(r);
-                LongPredicate[] filters = {rare, common, few, null};
-                for (double below : new double[] {0.02, 1.0}) {
+                LongPredicate[] filters = { rare, common, few, null };
+                for (double below : new double[] { 0.02, 1.0 }) {
                     t.filterScanBelow(below);
                     for (LongPredicate f : filters) {
                         host.mode = 1;
                         long helped = t.metrics().get("tiervec.scanJobsOnHelpers");
                         Hit[][] alone = new Hit[qs.length][];
                         for (int i = 0; i < qs.length; i++) alone[i] = t.search(qs[i], K, f);
-                        assertEquals(
-                                helped,
-                                t.metrics().get("tiervec.scanJobsOnHelpers"),
-                                "a refusing executor leaves every scan to the caller");
+                        assertEquals(helped, t.metrics().get("tiervec.scanJobsOnHelpers"), "a refusing executor leaves every scan to the caller");
                         host.mode = 2;
-                        for (int i = 0; i < qs.length; i++)
-                            assertArrayEquals(
-                                    alone[i], t.search(qs[i], K, f), "sq8 " + sq8 + " below " + below + " query " + i);
+                        for (int i = 0; i < qs.length; i++) assertArrayEquals(
+                            alone[i],
+                            t.search(qs[i], K, f),
+                            "sq8 " + sq8 + " below " + below + " query " + i
+                        );
                         host.mode = 0; // inline: the task runs on the caller at once, the same answers again
-                        for (int i = 0; i < qs.length; i++)
-                            assertArrayEquals(alone[i], t.search(qs[i], K, f), "inline, sq8 " + sq8 + " query " + i);
+                        for (int i = 0; i < qs.length; i++) assertArrayEquals(alone[i], t.search(qs[i], K, f), "inline, sq8 " + sq8 + " query " + i);
                     }
                 }
-                assertTrue(
-                        t.metrics().get("tiervec.searchesWithParallelScan") > 0, "searches had scans to run together");
-                assertTrue(
-                        t.metrics().get("tiervec.scanJobsOnHelpers") > 0,
-                        "a task of the pool ran a scan in some search");
-                // the answers are the exact ones, not only equal to each other: the rare filter's top K are the K
-                // nearest of its ids
+                assertTrue(t.metrics().get("tiervec.searchesWithParallelScan") > 0, "searches had scans to run together");
+                assertTrue(t.metrics().get("tiervec.scanJobsOnHelpers") > 0, "a task of the pool ran a scan in some search");
+                // the answers are the exact ones, not only equal to each other: the rare filter's top K are the K nearest of its ids
                 t.filterScanBelow(0.02);
                 host.mode = 2;
                 for (int i = 0; i < 10; i++) {
@@ -156,7 +154,7 @@ class ParallelScanTest {
     @Test
     void aDeleteDuringTheScansIsNeverReturnedAndCostsNoHit() throws Exception {
         float[][] v = vectors();
-        for (boolean sq8 : new boolean[] {true, false}) {
+        for (boolean sq8 : new boolean[] { true, false }) {
             Host host = new Host();
             try (TieredIndex t = build(host, v, sq8)) {
                 host.mode = 2;
@@ -187,9 +185,7 @@ class ParallelScanTest {
                     Set<Long> seen = new HashSet<>();
                     for (Hit x : h) {
                         assertTrue(rare.test(x.id()));
-                        assertFalse(
-                                x.id() <= before,
-                                "id " + x.id() + " was deleted before the search began (up to " + before + ")");
+                        assertFalse(x.id() <= before, "id " + x.id() + " was deleted before the search began (up to " + before + ")");
                         assertTrue(seen.add(x.id()), "twice " + x.id());
                     }
                 }
@@ -207,8 +203,7 @@ class ParallelScanTest {
                     alone[i] = t.search(qs[i], K, rare);
                 }
                 host.mode = 2;
-                for (int i = 0; i < qs.length; i++)
-                    assertArrayEquals(alone[i], t.search(qs[i], K, rare), "after the deletes, query " + i);
+                for (int i = 0; i < qs.length; i++) assertArrayEquals(alone[i], t.search(qs[i], K, rare), "after the deletes, query " + i);
             } finally {
                 host.pool.shutdownNow();
             }
@@ -226,10 +221,7 @@ class ParallelScanTest {
             SearchContext never = () -> false;
             Random r = new Random(3);
             for (int i = 0; i < 10; i++) t.search(query(r), K, id -> id % 250 == 3, never);
-            assertEquals(
-                    before,
-                    t.metrics().get("tiervec.searchesWithParallelScan"),
-                    "the poll of a context is one thread's");
+            assertEquals(before, t.metrics().get("tiervec.searchesWithParallelScan"), "the poll of a context is one thread's");
         } finally {
             host.pool.shutdownNow();
         }

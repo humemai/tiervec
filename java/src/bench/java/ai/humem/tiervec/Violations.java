@@ -12,6 +12,7 @@ import java.util.Set;
  * does not promise atomic batches.
  */
 final class Violations {
+
     enum Kind {
         /** a write that a search which started after it returned does not see */
         WRITE_NOT_SEEN("writeNotSeen"),
@@ -97,14 +98,12 @@ final class Violations {
             if (Arrays.binarySearch(allowed, h.id()) >= 0) {
                 seen.add(h.id());
             } else if (live.holds(h.id()) && notAllowed++ < EXAMPLES_PER_KIND) {
-                examples.add(
-                        "notAllowed: " + where + " returned the id " + h.id() + ", which its filter does not allow");
+                examples.add("notAllowed: " + where + " returned the id " + h.id() + ", which its filter does not allow");
             }
         }
         int expected = Math.min(k, allowed.length);
         if (seen.size() >= expected) return false;
-        if (filterShortfall++ < EXAMPLES_PER_KIND)
-            examples.add("filterShortfall: " + where + " returned " + seen.size() + " of " + expected + " allowed ids");
+        if (filterShortfall++ < EXAMPLES_PER_KIND) examples.add("filterShortfall: " + where + " returned " + seen.size() + " of " + expected + " allowed ids");
         return true;
     }
 
@@ -116,8 +115,7 @@ final class Violations {
             checkHit(live, q, h, where);
         }
         int expected = Math.min(k, live.size());
-        if (seen.size() < expected)
-            add(Kind.TOO_FEW_HITS, where + " returned " + seen.size() + " of " + expected + " ids");
+        if (seen.size() < expected) add(Kind.TOO_FEW_HITS, where + " returned " + seen.size() + " of " + expected + " ids");
     }
 
     /**
@@ -129,15 +127,13 @@ final class Violations {
         for (long id : ids) allowed.add(id);
         Set<Long> seen = new HashSet<>();
         for (Hit h : hits) {
-            if (!allowed.contains(h.id()))
-                throw new IllegalStateException(
-                        where + ": the search returned the id " + h.id() + ", which its filter does not allow");
+            if (!allowed.contains(h.id())) throw new IllegalStateException(
+                where + ": the search returned the id " + h.id() + ", which its filter does not allow"
+            );
             seen.add(h.id());
             checkHit(live, q, h, where);
         }
-        for (long id : allowed)
-            if (live.holds(id) && !seen.contains(id))
-                add(Kind.WRITE_NOT_SEEN, where + " does not see the live id " + id);
+        for (long id : allowed) if (live.holds(id) && !seen.contains(id)) add(Kind.WRITE_NOT_SEEN, where + " does not see the live id " + id);
     }
 
     private void checkHit(LiveRows live, float[] q, Hit h, String where) {
@@ -145,10 +141,7 @@ final class Violations {
         if (v == null) {
             add(Kind.DELETED_RETURNED, where + " returned the id " + h.id() + ", which is not live");
         } else if (!sameScore(h.score(), q, v)) {
-            add(
-                    Kind.OLD_SCORE,
-                    where + " returned the id " + h.id() + " with score " + h.score() + ", its current vector scores "
-                            + LiveRows.cosine(q, v));
+            add(Kind.OLD_SCORE, where + " returned the id " + h.id() + " with score " + h.score() + ", its current vector scores " + LiveRows.cosine(q, v));
         }
     }
 
@@ -162,11 +155,13 @@ final class Violations {
      * part when one id shows the state before the batch and another the state after it, or when an id shows neither.
      */
     static boolean showsPart(float[] q, long[] ids, float[][] before, float[][] after, Hit[] hits) {
-        boolean sawBefore = false, sawAfter = false;
+        boolean sawBefore = false,
+            sawAfter = false;
         for (int i = 0; i < ids.length; i++) {
             Hit hit = null;
             for (Hit h : hits) if (h.id() == ids[i]) hit = h;
-            boolean isBefore = shows(hit, q, before[i]), isAfter = shows(hit, q, after[i]);
+            boolean isBefore = shows(hit, q, before[i]),
+                isAfter = shows(hit, q, after[i]);
             if (!isBefore && !isAfter) return true;
             sawBefore |= isBefore && !isAfter;
             sawAfter |= isAfter && !isBefore;

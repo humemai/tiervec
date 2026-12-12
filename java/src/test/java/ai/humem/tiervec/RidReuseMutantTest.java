@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
  * The full matrix on the mutants is in {@link RidReuseMutantLongTest}.
  */
 class RidReuseMutantTest {
+
     static final String CFG = "n3000d32c";
     static final long SEED = 11;
     static final List<String> SEALED = List.of("b_sealed");

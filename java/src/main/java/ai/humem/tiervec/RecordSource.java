@@ -6,7 +6,6 @@ package ai.humem.tiervec;
  * The host's records are the truth. Every method is called on the thread that calls {@code open}, after the host finished its own recovery.
  */
 public interface RecordSource {
-
     /** The epoch of the host's current numbering of ids. The library compares epochs for equality only. {@link Manifest#NONE} is not a valid epoch. */
     long epoch();
 

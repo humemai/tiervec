@@ -36,7 +36,9 @@ import org.junit.jupiter.params.provider.ValueSource;
  * covers; this class covers the rules that hold when the CRCs are fine.
  */
 class SegmentForgedFileTest {
-    private static final int N = 300, DIM = 4;
+
+    private static final int N = 300,
+        DIM = 4;
     private static final float[][] QS = vectors(40, DIM, 123);
 
     @TempDir
@@ -74,8 +76,7 @@ class SegmentForgedFileTest {
 
     @Test
     void everyBitOfTheVersionFieldWithAMatchingHeaderCrcIsAVersionAndNotDamage() throws IOException {
-        // #116: the other half of SegmentCorruptionTest.everyBitOfTheHeaderIsGuarded. The same one-bit changes of bytes
-        // 8 to 11 with the CRC
+        // #116: the other half of SegmentCorruptionTest.everyBitOfTheHeaderIsGuarded. The same one-bit changes of bytes 8 to 11 with the CRC
         // recomputed are intact files of another version: another major is refused as unsupported, a larger minor opens
         for (int pos = SegmentFormat.H_MAJOR; pos < SegmentFormat.H_MINOR + 2; pos++) {
             for (int bit = 0; bit < 8; bit++) {
@@ -94,7 +95,7 @@ class SegmentForgedFileTest {
     }
 
     @ParameterizedTest(name = "major {0}")
-    @ValueSource(ints = {0, 2, 3, 255, 256, 4097, 65535})
+    @ValueSource(ints = { 0, 2, 3, 255, 256, 4097, 65535 })
     void aMajorVersionThatIsNotOneIsRefusedAsUnsupportedWithValidChecksums(int major) throws IOException {
         SegmentForge forge = forge();
         forge.headBuf().putShort(SegmentFormat.H_MAJOR, (short) major);
@@ -110,7 +111,7 @@ class SegmentForgedFileTest {
     }
 
     @ParameterizedTest(name = "minor {0}")
-    @ValueSource(ints = {1, 2, 255, 65535})
+    @ValueSource(ints = { 1, 2, 255, 65535 })
     void aLargerMinorVersionOpensAndServesTheSameGraph(int minor) throws IOException {
         SegmentForge forge = forge();
         forge.headBuf().putShort(SegmentFormat.H_MINOR, (short) minor);
@@ -121,16 +122,12 @@ class SegmentForgedFileTest {
 
     @Test
     void aLargerMinorMayAppendHeaderFieldsAndFooterMetadata() throws IOException {
-        // the header length says where the header CRC is, the offset of the first section entry says where the table
-        // starts
+        // the header length says where the header CRC is, the offset of the first section entry says where the table starts
         SegmentForge forge = forge();
         ByteBuffer h = forge.headBuf();
         h.putShort(SegmentFormat.H_MINOR, (short) 3);
         h.putInt(SegmentFormat.H_LEN, 60);
-        h.putInt(
-                52,
-                0x5EED5EED); // a field of the newer minor; the old CRC slot (48 to 51) is a field now, the CRC moves to
-        // 56
+        h.putInt(52, 0x5EED5EED); // a field of the newer minor; the old CRC slot (48 to 51) is a field now, the CRC moves to 56
         forge.meta = java.util.Arrays.copyOf(forge.meta, 96); // 32 bytes of newer footer metadata
         for (int i = SegmentFormat.F_META_LEN; i < 96; i++) forge.meta[i] = (byte) (i * 7);
         Files.write(f, forge.build());
@@ -141,14 +138,11 @@ class SegmentForgedFileTest {
         // and the header CRC that moved is still checked
         byte[] b = Files.readAllBytes(f);
         b[53] ^= 0x01;
-        assertEquals(
-                "HEADER",
-                assertInstanceOf(CorruptException.class, refused(f, b, "newer header field"))
-                        .section());
+        assertEquals("HEADER", assertInstanceOf(CorruptException.class, refused(f, b, "newer header field")).section());
     }
 
     @ParameterizedTest(name = "unknown optional section id {0}")
-    @ValueSource(ints = {13, 900, 4096, 65535})
+    @ValueSource(ints = { 13, 900, 4096, 65535 })
     void aLargerMinorWithAnUnknownOptionalSectionIsOpenedAndTheSectionIsIgnored(int id) throws IOException {
         SegmentForge forge = forge();
         forge.headBuf().putShort(SegmentFormat.H_MINOR, (short) 1);
@@ -159,8 +153,7 @@ class SegmentForgedFileTest {
         assertEquals(false, si.section(id).required());
         assertEquals(13, si.sections().size());
         assertServedLikeTheOriginal(f);
-        // the reader does not look at a section it does not know, so damage there is not an integrity failure of what
-        // it serves
+        // the reader does not look at a section it does not know, so damage there is not an integrity failure of what it serves
         byte[] b = Files.readAllBytes(f);
         b[(int) (e.offset + 2500)] ^= 0x20;
         Files.write(f, b);
@@ -174,9 +167,8 @@ class SegmentForgedFileTest {
         forge.headBuf().putShort(SegmentFormat.H_MINOR, (short) minor);
         forge.appendSection(id, SegmentFormat.FLAG_REQUIRED, 1, new byte[100]);
         Files.write(f, forge.build());
-        for (boolean verify : new boolean[] {true, false}) {
-            UnsupportedException e =
-                    assertInstanceOf(UnsupportedException.class, refused(f, verify, "required section " + id));
+        for (boolean verify : new boolean[] { true, false }) {
+            UnsupportedException e = assertInstanceOf(UnsupportedException.class, refused(f, verify, "required section " + id));
             assertTrue(e.getMessage().contains("required section"), e.getMessage());
         }
         try {
@@ -188,12 +180,7 @@ class SegmentForgedFileTest {
     }
 
     static Stream<Arguments> requiredUnknown() {
-        return Stream.of(
-                Arguments.of(13, 1),
-                Arguments.of(901, 1),
-                Arguments.of(901, 0),
-                Arguments.of(901, 9),
-                Arguments.of(65535, 1));
+        return Stream.of(Arguments.of(13, 1), Arguments.of(901, 1), Arguments.of(901, 0), Arguments.of(901, 9), Arguments.of(65535, 1));
     }
 
     // ---- the byte-order probe ----
@@ -229,26 +216,16 @@ class SegmentForgedFileTest {
         byte[] be = new byte[SegmentFormat.HEADER_BLOCK];
         ByteBuffer b = ByteBuffer.wrap(be).order(ByteOrder.BIG_ENDIAN);
         System.arraycopy(forge.head, 0, be, 0, 8);
-        b.putShort(8, le.getShort(8))
-                .putShort(10, le.getShort(10))
-                .putInt(12, le.getInt(12))
-                .putInt(16, le.getInt(16));
-        b.putInt(20, le.getInt(20))
-                .putInt(24, le.getInt(24))
-                .putInt(28, le.getInt(28))
-                .putLong(32, le.getLong(32));
+        b.putShort(8, le.getShort(8)).putShort(10, le.getShort(10)).putInt(12, le.getInt(12)).putInt(16, le.getInt(16));
+        b.putInt(20, le.getInt(20)).putInt(24, le.getInt(24)).putInt(28, le.getInt(28)).putLong(32, le.getLong(32));
         System.arraycopy(forge.head, 40, be, 40, 4);
         b.putInt(44, le.getInt(44));
         b.putInt(48, SegmentFormat.crc32c(be, 0, 48));
         System.arraycopy(be, 0, forge.head, 0, SegmentFormat.HEADER_LEN);
         forge.fixHeaderCrc = false;
         Files.write(f, forge.build());
-        assertEquals(
-                0x0100,
-                ByteBuffer.wrap(forge.head).order(ByteOrder.LITTLE_ENDIAN).getShort(8),
-                "the major version reads as 256 in little-endian");
-        // the header length and the CRC of a big-endian writer do not read back; the swapped probe is what names the
-        // file, before the CRC
+        assertEquals(0x0100, ByteBuffer.wrap(forge.head).order(ByteOrder.LITTLE_ENDIAN).getShort(8), "the major version reads as 256 in little-endian");
+        // the header length and the CRC of a big-endian writer do not read back; the swapped probe is what names the file, before the CRC
         UnsupportedException e = assertInstanceOf(UnsupportedException.class, refused(f, "big-endian header"));
         assertTrue(e.getMessage().contains("major version 256"), e.getMessage());
     }
@@ -257,96 +234,50 @@ class SegmentForgedFileTest {
 
     static Stream<Arguments> headerFields() {
         return Stream.of(
-                header(
-                        "row stride differs from the dimension",
-                        b -> b.putInt(SegmentFormat.H_STRIDE, DIM + 4),
-                        UnsupportedException.class,
-                        null),
-                header("metric code 3", b -> b.put(SegmentFormat.H_METRIC, (byte) 3), UnsupportedException.class, null),
-                header(
-                        "metric code 255",
-                        b -> b.put(SegmentFormat.H_METRIC, (byte) 255),
-                        UnsupportedException.class,
-                        null),
-                header("id width 4", b -> b.put(SegmentFormat.H_IDW, (byte) 4), UnsupportedException.class, null),
-                header(
-                        "layer 0 layout 1",
-                        b -> b.put(SegmentFormat.H_LAYOUT, (byte) 1),
-                        UnsupportedException.class,
-                        null),
-                header("dimension zero", b -> b.putInt(SegmentFormat.H_DIM, 0), CorruptException.class, "HEADER"),
-                header(
-                        "dimension above 2^20",
-                        b -> b.putInt(SegmentFormat.H_DIM, (1 << 20) + 1),
-                        CorruptException.class,
-                        "HEADER"),
-                header(
-                        "dimension one above",
-                        b -> {
-                            b.putInt(SegmentFormat.H_DIM, DIM + 1);
-                            b.putInt(SegmentFormat.H_STRIDE, DIM + 1);
-                        },
-                        CorruptException.class,
-                        "VEC"),
-                header("row count one above", b -> b.putLong(SegmentFormat.H_N, N + 1), CorruptException.class, "IDS"),
-                header("row count zero", b -> b.putLong(SegmentFormat.H_N, 0), CorruptException.class, "IDS"),
-                header("row count negative", b -> b.putLong(SegmentFormat.H_N, -1), IOException.class, null),
-                header(
-                        "row count 100 million",
-                        b -> b.putLong(SegmentFormat.H_N, 100_000_000L),
-                        CorruptException.class,
-                        "IDS"),
-                header(
-                        "row count 2^31 - 9",
-                        b -> b.putLong(SegmentFormat.H_N, Integer.MAX_VALUE - 9L),
-                        IOException.class,
-                        null),
-                header("row count 2^62", b -> b.putLong(SegmentFormat.H_N, 1L << 62), IOException.class, null),
-                header(
-                        "alignment 3000, not a power of two",
-                        b -> b.putInt(SegmentFormat.H_ALIGN, 3000),
-                        CorruptException.class,
-                        "HEADER"),
-                header("alignment 4", b -> b.putInt(SegmentFormat.H_ALIGN, 4), CorruptException.class, "HEADER"),
-                header(
-                        "alignment 2^31",
-                        b -> b.putInt(SegmentFormat.H_ALIGN, 1 << 31),
-                        CorruptException.class,
-                        "HEADER"),
-                header(
-                        "alignment 8192 while the sections start at multiples of 4096",
-                        b -> b.putInt(SegmentFormat.H_ALIGN, 8192),
-                        CorruptException.class,
-                        "IDS"),
-                header("header length 51", b -> b.putInt(SegmentFormat.H_LEN, 51), CorruptException.class, "HEADER"),
-                header(
-                        "header length 4097",
-                        b -> b.putInt(SegmentFormat.H_LEN, 4097),
-                        CorruptException.class,
-                        "HEADER"),
-                header(
-                        "header length 2^32 - 1",
-                        b -> b.putInt(SegmentFormat.H_LEN, -1),
-                        CorruptException.class,
-                        "HEADER"));
+            header("row stride differs from the dimension", b -> b.putInt(SegmentFormat.H_STRIDE, DIM + 4), UnsupportedException.class, null),
+            header("metric code 3", b -> b.put(SegmentFormat.H_METRIC, (byte) 3), UnsupportedException.class, null),
+            header("metric code 255", b -> b.put(SegmentFormat.H_METRIC, (byte) 255), UnsupportedException.class, null),
+            header("id width 4", b -> b.put(SegmentFormat.H_IDW, (byte) 4), UnsupportedException.class, null),
+            header("layer 0 layout 1", b -> b.put(SegmentFormat.H_LAYOUT, (byte) 1), UnsupportedException.class, null),
+            header("dimension zero", b -> b.putInt(SegmentFormat.H_DIM, 0), CorruptException.class, "HEADER"),
+            header("dimension above 2^20", b -> b.putInt(SegmentFormat.H_DIM, (1 << 20) + 1), CorruptException.class, "HEADER"),
+            header(
+                "dimension one above",
+                b -> {
+                    b.putInt(SegmentFormat.H_DIM, DIM + 1);
+                    b.putInt(SegmentFormat.H_STRIDE, DIM + 1);
+                },
+                CorruptException.class,
+                "VEC"
+            ),
+            header("row count one above", b -> b.putLong(SegmentFormat.H_N, N + 1), CorruptException.class, "IDS"),
+            header("row count zero", b -> b.putLong(SegmentFormat.H_N, 0), CorruptException.class, "IDS"),
+            header("row count negative", b -> b.putLong(SegmentFormat.H_N, -1), IOException.class, null),
+            header("row count 100 million", b -> b.putLong(SegmentFormat.H_N, 100_000_000L), CorruptException.class, "IDS"),
+            header("row count 2^31 - 9", b -> b.putLong(SegmentFormat.H_N, Integer.MAX_VALUE - 9L), IOException.class, null),
+            header("row count 2^62", b -> b.putLong(SegmentFormat.H_N, 1L << 62), IOException.class, null),
+            header("alignment 3000, not a power of two", b -> b.putInt(SegmentFormat.H_ALIGN, 3000), CorruptException.class, "HEADER"),
+            header("alignment 4", b -> b.putInt(SegmentFormat.H_ALIGN, 4), CorruptException.class, "HEADER"),
+            header("alignment 2^31", b -> b.putInt(SegmentFormat.H_ALIGN, 1 << 31), CorruptException.class, "HEADER"),
+            header("alignment 8192 while the sections start at multiples of 4096", b -> b.putInt(SegmentFormat.H_ALIGN, 8192), CorruptException.class, "IDS"),
+            header("header length 51", b -> b.putInt(SegmentFormat.H_LEN, 51), CorruptException.class, "HEADER"),
+            header("header length 4097", b -> b.putInt(SegmentFormat.H_LEN, 4097), CorruptException.class, "HEADER"),
+            header("header length 2^32 - 1", b -> b.putInt(SegmentFormat.H_LEN, -1), CorruptException.class, "HEADER")
+        );
     }
 
-    private static Arguments header(
-            String name,
-            java.util.function.Consumer<ByteBuffer> change,
-            Class<? extends IOException> type,
-            String section) {
+    private static Arguments header(String name, java.util.function.Consumer<ByteBuffer> change, Class<? extends IOException> type, String section) {
         return Arguments.of(name, change, type, section);
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("headerFields")
     void aHeaderFieldThatThisReaderCannotUseIsRefusedWithValidChecksums(
-            String name,
-            java.util.function.Consumer<ByteBuffer> change,
-            Class<? extends IOException> type,
-            String section)
-            throws IOException {
+        String name,
+        java.util.function.Consumer<ByteBuffer> change,
+        Class<? extends IOException> type,
+        String section
+    ) throws IOException {
         SegmentForge forge = forge();
         change.accept(forge.headBuf());
         Files.write(f, forge.build());
@@ -360,141 +291,122 @@ class SegmentForgedFileTest {
     static Stream<Arguments> structure() {
         final int footerMeta = SegmentFormat.F_META_LEN;
         return Stream.of(
-                table("section offset not aligned", fg -> fg.entry(SegmentFormat.S_IDS).offset += 8, "IDS"),
-                table("section offset inside the header block", fg -> fg.entry(SegmentFormat.S_IDS).offset = 0, "IDS"),
-                table(
-                        "two sections swapped in the file order",
-                        fg -> {
-                            long a = fg.entries.get(1).offset;
-                            fg.entries.get(1).offset = fg.entries.get(2).offset;
-                            fg.entries.get(2).offset = a;
-                        },
-                        "BYID"),
-                table(
-                        "a section starts where the one before it starts",
-                        fg -> fg.entry(SegmentFormat.S_BYID).offset = fg.entry(SegmentFormat.S_VERS).offset,
-                        "BYID"),
-                table(
-                        "a section runs past the footer",
-                        fg -> fg.entry(SegmentFormat.S_SQ8_PARAMS).offset += 1 << 20,
-                        "SQ8_PARAMS"),
-                table("length is not width times count", fg -> fg.entry(SegmentFormat.S_VEC).length += 4, "VEC"),
-                table("element width zero", fg -> fg.entry(SegmentFormat.S_IDS).width = 0, "IDS"),
-                table(
-                        "element width above 8",
-                        fg -> {
-                            SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
-                            e.width = 16;
-                            e.count = e.length / 16;
-                        },
-                        "IDS"),
-                table(
-                        "element width 4 for an i64 section",
-                        fg -> {
-                            SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
-                            e.width = 4;
-                            e.count = e.length / 4;
-                        },
-                        "IDS"),
-                table(
-                        "element count one short with a matching length",
-                        fg -> {
-                            SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
-                            e.count = N - 1;
-                            e.length = 8L * (N - 1);
-                        },
-                        "IDS"),
-                table("negative element count", fg -> fg.entry(SegmentFormat.S_IDS).count = -1, "IDS"),
-                table("negative section length", fg -> fg.entry(SegmentFormat.S_IDS).length = -8, "IDS"),
-                table(
-                        "SQ8 codes without their parameters",
-                        fg -> fg.entries.remove(fg.entry(SegmentFormat.S_SQ8_PARAMS)),
-                        "SQ8_PARAMS"),
-                table(
-                        "SQ8 parameters without their codes",
-                        fg -> fg.entries.remove(fg.entry(SegmentFormat.S_SQ8_CODES)),
-                        "SQ8_PARAMS"),
-                table(
-                        "a section listed twice",
-                        fg -> fg.appendSection(SegmentFormat.S_IDS, SegmentFormat.FLAG_REQUIRED, 8, new byte[8 * N]),
-                        "IDS"),
-                footer(
-                        "more entries than the footer holds",
-                        fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, fg.entries.size() + 1),
-                        "FOOTER"),
-                footer("more than 4096 entries", fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, 5000), "FOOTER"),
-                footer("entry count 2^32 - 1", fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, -1), "FOOTER"),
-                footer(
-                        "first entry inside the metadata",
-                        fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRIES_OFF, footerMeta - 4),
-                        "FOOTER"),
-                footer(
-                        "first entry beyond the footer",
-                        fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRIES_OFF, 100_000),
-                        "FOOTER"),
-                footer(
-                        "entry row equal to the row count",
-                        fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRY_ROW, N),
-                        "FOOTER"),
-                footer("negative entry row", fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRY_ROW, -1), "FOOTER"),
-                footer("top level 128", fg -> fg.metaBuf().putInt(SegmentFormat.F_MAX_LEVEL, 128), "FOOTER"),
-                footer("negative top level", fg -> fg.metaBuf().putInt(SegmentFormat.F_MAX_LEVEL, -1), "FOOTER"),
-                loc("footer offset one too high", fg -> fg.locFooterOff = 4096L + fg.body.length + 1, "LOCATOR"),
-                loc("footer offset inside the header block", fg -> fg.locFooterOff = 100L, "LOCATOR"),
-                loc("footer offset zero", fg -> fg.locFooterOff = 0L, "LOCATOR"),
-                loc(
-                        "footer length one too long",
-                        fg -> fg.locFooterLen = fg.meta.length + 40L * fg.entries.size() + 1,
-                        "LOCATOR"),
-                loc("footer length zero", fg -> fg.locFooterLen = 0L, "LOCATOR"),
-                loc("footer length above one MiB", fg -> fg.locFooterLen = (1L << 20) + 1, "LOCATOR"),
-                loc(
-                        "file length one too long",
-                        fg -> fg.locFileLen = 4096L + fg.body.length + fg.meta.length + 40L * fg.entries.size() + 33,
-                        "LOCATOR"),
-                loc("file length zero", fg -> fg.locFileLen = 0L, "LOCATOR"),
-                loc("file length 2^63 - 1", fg -> fg.locFileLen = Long.MAX_VALUE, "LOCATOR"),
-                data(
-                        "a row listed twice in the id order",
-                        fg -> {
-                            byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
-                            System.arraycopy(a, 0, a, 4, 4); // row at position 1 := row at position 0
-                            fg.setSectionBytes(SegmentFormat.S_BYID, a);
-                        },
-                        "BYID"),
-                data(
-                        "a row number outside the rows in the id order",
-                        fg -> {
-                            byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
-                            SegmentForge.le(a).putInt(0, N);
-                            fg.setSectionBytes(SegmentFormat.S_BYID, a);
-                        },
-                        "BYID"),
-                data(
-                        "a negative row number in the id order",
-                        fg -> {
-                            byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
-                            SegmentForge.le(a).putInt(4 * (N - 1), -1);
-                            fg.setSectionBytes(SegmentFormat.S_BYID, a);
-                        },
-                        "BYID"),
-                data(
-                        "layer 0 offsets that end above the edge count",
-                        fg -> {
-                            byte[] a = fg.sectionBytes(SegmentFormat.S_L0_OFF);
-                            ByteBuffer b = SegmentForge.le(a);
-                            b.putInt(4 * N, b.getInt(4 * N) + 1);
-                            fg.setSectionBytes(SegmentFormat.S_L0_OFF, a);
-                        },
-                        "L0_OFF"),
-                data(
-                        "layer 0 offsets that do not start at zero",
-                        fg -> {
-                            byte[] a = fg.sectionBytes(SegmentFormat.S_L0_OFF);
-                            SegmentForge.le(a).putInt(0, 1);
-                            fg.setSectionBytes(SegmentFormat.S_L0_OFF, a);
-                        },
-                        "L0_OFF"));
+            table("section offset not aligned", fg -> fg.entry(SegmentFormat.S_IDS).offset += 8, "IDS"),
+            table("section offset inside the header block", fg -> fg.entry(SegmentFormat.S_IDS).offset = 0, "IDS"),
+            table(
+                "two sections swapped in the file order",
+                fg -> {
+                    long a = fg.entries.get(1).offset;
+                    fg.entries.get(1).offset = fg.entries.get(2).offset;
+                    fg.entries.get(2).offset = a;
+                },
+                "BYID"
+            ),
+            table(
+                "a section starts where the one before it starts",
+                fg -> fg.entry(SegmentFormat.S_BYID).offset = fg.entry(SegmentFormat.S_VERS).offset,
+                "BYID"
+            ),
+            table("a section runs past the footer", fg -> fg.entry(SegmentFormat.S_SQ8_PARAMS).offset += 1 << 20, "SQ8_PARAMS"),
+            table("length is not width times count", fg -> fg.entry(SegmentFormat.S_VEC).length += 4, "VEC"),
+            table("element width zero", fg -> fg.entry(SegmentFormat.S_IDS).width = 0, "IDS"),
+            table(
+                "element width above 8",
+                fg -> {
+                    SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
+                    e.width = 16;
+                    e.count = e.length / 16;
+                },
+                "IDS"
+            ),
+            table(
+                "element width 4 for an i64 section",
+                fg -> {
+                    SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
+                    e.width = 4;
+                    e.count = e.length / 4;
+                },
+                "IDS"
+            ),
+            table(
+                "element count one short with a matching length",
+                fg -> {
+                    SegmentForge.Entry e = fg.entry(SegmentFormat.S_IDS);
+                    e.count = N - 1;
+                    e.length = 8L * (N - 1);
+                },
+                "IDS"
+            ),
+            table("negative element count", fg -> fg.entry(SegmentFormat.S_IDS).count = -1, "IDS"),
+            table("negative section length", fg -> fg.entry(SegmentFormat.S_IDS).length = -8, "IDS"),
+            table("SQ8 codes without their parameters", fg -> fg.entries.remove(fg.entry(SegmentFormat.S_SQ8_PARAMS)), "SQ8_PARAMS"),
+            table("SQ8 parameters without their codes", fg -> fg.entries.remove(fg.entry(SegmentFormat.S_SQ8_CODES)), "SQ8_PARAMS"),
+            table("a section listed twice", fg -> fg.appendSection(SegmentFormat.S_IDS, SegmentFormat.FLAG_REQUIRED, 8, new byte[8 * N]), "IDS"),
+            footer("more entries than the footer holds", fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, fg.entries.size() + 1), "FOOTER"),
+            footer("more than 4096 entries", fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, 5000), "FOOTER"),
+            footer("entry count 2^32 - 1", fg -> fg.metaBuf().putInt(SegmentFormat.F_COUNT, -1), "FOOTER"),
+            footer("first entry inside the metadata", fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRIES_OFF, footerMeta - 4), "FOOTER"),
+            footer("first entry beyond the footer", fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRIES_OFF, 100_000), "FOOTER"),
+            footer("entry row equal to the row count", fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRY_ROW, N), "FOOTER"),
+            footer("negative entry row", fg -> fg.metaBuf().putInt(SegmentFormat.F_ENTRY_ROW, -1), "FOOTER"),
+            footer("top level 128", fg -> fg.metaBuf().putInt(SegmentFormat.F_MAX_LEVEL, 128), "FOOTER"),
+            footer("negative top level", fg -> fg.metaBuf().putInt(SegmentFormat.F_MAX_LEVEL, -1), "FOOTER"),
+            loc("footer offset one too high", fg -> fg.locFooterOff = 4096L + fg.body.length + 1, "LOCATOR"),
+            loc("footer offset inside the header block", fg -> fg.locFooterOff = 100L, "LOCATOR"),
+            loc("footer offset zero", fg -> fg.locFooterOff = 0L, "LOCATOR"),
+            loc("footer length one too long", fg -> fg.locFooterLen = fg.meta.length + 40L * fg.entries.size() + 1, "LOCATOR"),
+            loc("footer length zero", fg -> fg.locFooterLen = 0L, "LOCATOR"),
+            loc("footer length above one MiB", fg -> fg.locFooterLen = (1L << 20) + 1, "LOCATOR"),
+            loc("file length one too long", fg -> fg.locFileLen = 4096L + fg.body.length + fg.meta.length + 40L * fg.entries.size() + 33, "LOCATOR"),
+            loc("file length zero", fg -> fg.locFileLen = 0L, "LOCATOR"),
+            loc("file length 2^63 - 1", fg -> fg.locFileLen = Long.MAX_VALUE, "LOCATOR"),
+            data(
+                "a row listed twice in the id order",
+                fg -> {
+                    byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
+                    System.arraycopy(a, 0, a, 4, 4); // row at position 1 := row at position 0
+                    fg.setSectionBytes(SegmentFormat.S_BYID, a);
+                },
+                "BYID"
+            ),
+            data(
+                "a row number outside the rows in the id order",
+                fg -> {
+                    byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
+                    SegmentForge.le(a).putInt(0, N);
+                    fg.setSectionBytes(SegmentFormat.S_BYID, a);
+                },
+                "BYID"
+            ),
+            data(
+                "a negative row number in the id order",
+                fg -> {
+                    byte[] a = fg.sectionBytes(SegmentFormat.S_BYID);
+                    SegmentForge.le(a).putInt(4 * (N - 1), -1);
+                    fg.setSectionBytes(SegmentFormat.S_BYID, a);
+                },
+                "BYID"
+            ),
+            data(
+                "layer 0 offsets that end above the edge count",
+                fg -> {
+                    byte[] a = fg.sectionBytes(SegmentFormat.S_L0_OFF);
+                    ByteBuffer b = SegmentForge.le(a);
+                    b.putInt(4 * N, b.getInt(4 * N) + 1);
+                    fg.setSectionBytes(SegmentFormat.S_L0_OFF, a);
+                },
+                "L0_OFF"
+            ),
+            data(
+                "layer 0 offsets that do not start at zero",
+                fg -> {
+                    byte[] a = fg.sectionBytes(SegmentFormat.S_L0_OFF);
+                    SegmentForge.le(a).putInt(0, 1);
+                    fg.setSectionBytes(SegmentFormat.S_L0_OFF, a);
+                },
+                "L0_OFF"
+            )
+        );
     }
 
     private static Arguments table(String name, java.util.function.Consumer<SegmentForge> change, String section) {
@@ -503,12 +415,13 @@ class SegmentForgedFileTest {
 
     private static Arguments footer(String name, java.util.function.Consumer<SegmentForge> change, String section) {
         return Arguments.of(
-                "footer: " + name,
-                (java.util.function.Consumer<SegmentForge>) fg -> {
-                    fg.syncMeta = false;
-                    change.accept(fg);
-                },
-                section);
+            "footer: " + name,
+            (java.util.function.Consumer<SegmentForge>) fg -> {
+                fg.syncMeta = false;
+                change.accept(fg);
+            },
+            section
+        );
     }
 
     private static Arguments loc(String name, java.util.function.Consumer<SegmentForge> change, String section) {
@@ -522,31 +435,27 @@ class SegmentForgedFileTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("structure")
     void aStructureThatBreaksTheDocumentedRulesIsRefusedWithValidChecksums(
-            String name, java.util.function.Consumer<SegmentForge> change, String section) throws IOException {
+        String name,
+        java.util.function.Consumer<SegmentForge> change,
+        String section
+    ) throws IOException {
         SegmentForge forge = forge();
         change.accept(forge);
         Files.write(f, forge.build());
         CorruptException e = assertInstanceOf(CorruptException.class, refused(f, name), name);
         assertEquals(section, e.section(), name);
-        // the checks of the table, the footer and the locator also hold without the section CRCs; the data checks need
-        // the sections loaded
-        if (!name.startsWith("data:"))
-            assertEquals(
-                    section,
-                    assertInstanceOf(CorruptException.class, refused(f, false, name), name)
-                            .section(),
-                    name);
+        // the checks of the table, the footer and the locator also hold without the section CRCs; the data checks need the sections loaded
+        if (!name.startsWith("data:")) assertEquals(section, assertInstanceOf(CorruptException.class, refused(f, false, name), name).section(), name);
     }
 
     @ParameterizedTest(name = "required section id {0} missing")
-    @ValueSource(ints = {1, 3, 4, 5, 6, 7, 8, 9, 10})
+    @ValueSource(ints = { 1, 3, 4, 5, 6, 7, 8, 9, 10 })
     void aMissingRequiredSectionIsRefusedWithValidChecksums(int id) throws IOException {
         SegmentForge forge = forge();
         forge.entries.remove(forge.entry(id));
         Files.write(f, forge.build());
-        for (boolean verify : new boolean[] {true, false}) {
-            CorruptException e =
-                    assertInstanceOf(CorruptException.class, refused(f, verify, "section " + id + " missing"));
+        for (boolean verify : new boolean[] { true, false }) {
+            CorruptException e = assertInstanceOf(CorruptException.class, refused(f, verify, "section " + id + " missing"));
             assertEquals(SegmentFormat.sectionName(id), e.section());
             assertTrue(e.getMessage().contains("required section is missing"), e.getMessage());
         }
@@ -554,8 +463,7 @@ class SegmentForgedFileTest {
 
     @Test
     void theOptionalSectionsMayBeAbsentTogether() throws IOException {
-        // SQ8 codes and parameters are optional as a pair; the version section is optional too (a standalone graph has
-        // none)
+        // SQ8 codes and parameters are optional as a pair; the version section is optional too (a standalone graph has none)
         SegmentForge forge = forge();
         forge.entries.remove(forge.entry(SegmentFormat.S_SQ8_CODES));
         forge.entries.remove(forge.entry(SegmentFormat.S_SQ8_PARAMS));

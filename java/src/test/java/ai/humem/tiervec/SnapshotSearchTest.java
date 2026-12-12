@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(value = 180, unit = TimeUnit.SECONDS)
 class SnapshotSearchTest {
+
     static final int DIM = 16;
     static final int EF = 1 << 20;
     /** the rows that the random writes of a test start from */
@@ -70,8 +71,7 @@ class SnapshotSearchTest {
             float[] v = vec(e.getKey(), e.getValue());
             double dot = 0;
             for (int i = 0; i < DIM; i++) dot += (double) q[i] * v[i];
-            if (Math.abs(dot - score) > 1e-4)
-                return "id " + e.getKey() + " scored " + score + ", its vector then scores " + dot;
+            if (Math.abs(dot - score) > 1e-4) return "id " + e.getKey() + " scored " + score + ", its vector then scores " + dot;
         }
         return got.isEmpty() ? null : "ids that were not held: " + got.keySet();
     }
@@ -84,6 +84,7 @@ class SnapshotSearchTest {
 
     /** a search on its own thread that stops inside its {@code holdAt}-th call of the filter, with the state of the tier when it started */
     private static final class Held {
+
         final Map<Long, Long> then;
         final float[] q;
         final CountDownLatch inside = new CountDownLatch(1);
@@ -108,22 +109,19 @@ class SnapshotSearchTest {
                     }
                 }
             });
-            thread = new Thread(
-                    () -> {
-                        try {
-                            result.set(everything(ix, q, filter));
-                        } catch (Throwable t) {
-                            error.set(t);
-                        } finally {
-                            inside.countDown(); // a search with fewer calls than holdAt finishes without stopping
-                        }
-                    },
-                    "held-snapshot-search");
+            thread = new Thread(() -> {
+                try {
+                    result.set(everything(ix, q, filter));
+                } catch (Throwable t) {
+                    error.set(t);
+                } finally {
+                    inside.countDown(); // a search with fewer calls than holdAt finishes without stopping
+                }
+            }, "held-snapshot-search");
             thread.setDaemon(true);
             thread.start();
             try {
-                assertTrue(
-                        inside.await(60, TimeUnit.SECONDS), "the search neither stopped nor finished: " + this.where);
+                assertTrue(inside.await(60, TimeUnit.SECONDS), "the search neither stopped nor finished: " + this.where);
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
             }
@@ -145,6 +143,7 @@ class SnapshotSearchTest {
 
     /** the tier and its model, written by the test thread only */
     private static final class Writes {
+
         final TieredIndex ix;
         final Map<Long, Long> model = new HashMap<>();
         final SplittableRandom r;
@@ -156,10 +155,7 @@ class SnapshotSearchTest {
         }
 
         private long held() {
-            return model.keySet().stream()
-                    .skip(r.nextInt(model.size()))
-                    .findFirst()
-                    .orElseThrow();
+            return model.keySet().stream().skip(r.nextInt(model.size())).findFirst().orElseThrow();
         }
 
         /** an id to add: a held one (a replace) or a new one; mostly new ones while the tier holds few */
@@ -194,7 +190,7 @@ class SnapshotSearchTest {
             List<Long> deletes = new ArrayList<>();
             for (int i = 0; i < ids.size(); i++) {
                 long id = ids.get(i);
-                boolean batched = (i / 3 & 1) == 0;
+                boolean batched = ((i / 3) & 1) == 0;
                 if (i % 3 == 0 && !batched) {
                     delete(id);
                 } else if (i % 3 == 0) {
@@ -243,7 +239,7 @@ class SnapshotSearchTest {
 
     @Test
     void heldSearchesAnswerFromTheStateAtTheirStartAcrossWritesSealsMergesAndRebuilds() {
-        for (Quant tail : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant tail : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             for (TieredIndex.MergeMode mode : TieredIndex.MergeMode.values()) {
                 for (long seed = 1; seed <= 3; seed++) run(tail, mode, seed);
             }
@@ -255,22 +251,22 @@ class SnapshotSearchTest {
             Writes w = new Writes(ix, seed);
             List<Held> held = new ArrayList<>();
             int[] checked = new int[1];
-            // searches that start while a seal is between its build and its publication, and writes that the seal has
-            // to carry over
+            // searches that start while a seal is between its build and its publication, and writes that the seal has to carry over
             int[] inSeal = new int[1];
-            ix.setSealHooks(
-                    () -> {
-                        for (int i = 0; i < 4; i++) w.step();
-                        held.add(new Held(
-                                ix,
-                                w.model,
-                                TierT.vec(9, held.size(), DIM),
-                                1 + w.r.nextInt(Math.max(1, w.model.size())),
-                                "tail " + tail + ", " + mode + ", seed " + seed + ", started inside a seal"));
-                        inSeal[0]++;
-                        for (int i = 0; i < 4; i++) w.step();
-                    },
-                    null);
+            ix.setSealHooks(() -> {
+                for (int i = 0; i < 4; i++) w.step();
+                held.add(
+                    new Held(
+                        ix,
+                        w.model,
+                        TierT.vec(9, held.size(), DIM),
+                        1 + w.r.nextInt(Math.max(1, w.model.size())),
+                        "tail " + tail + ", " + mode + ", seed " + seed + ", started inside a seal"
+                    )
+                );
+                inSeal[0]++;
+                for (int i = 0; i < 4; i++) w.step();
+            }, null);
             w.fill();
             ix.sealNow();
             for (int step = 0; step < 220; step++) {
@@ -280,20 +276,13 @@ class SnapshotSearchTest {
                 else if (kind < 78) ix.sealNow();
                 else if (kind < 82) ix.mergeNow();
                 else if (kind < 84) ix.rebuildFrom(w.records());
-                else if (kind < 85)
-                    ix.rebuildFrom(
-                            () -> {
-                                List<TieredIndex.IdVector> snapshot = w.records();
-                                for (int i = 0; i < 5; i++)
-                                    w.step(); // writes during the build: recorded, and applied before the new
-                                // state is published
-                                return new TieredIndex.Snapshot(-1, snapshot);
-                            },
-                            7);
-                else if (held.size() < 5)
-                    held.add(new Held(
-                            ix, w.model, TierT.vec(9, step, DIM), 1 + w.r.nextInt(Math.max(1, w.model.size())), where));
-                while (held.size() >= 5 || !held.isEmpty() && w.r.nextInt(12) == 0) {
+                else if (kind < 85) ix.rebuildFrom(() -> {
+                    List<TieredIndex.IdVector> snapshot = w.records();
+                    for (int i = 0; i < 5; i++) w.step(); // writes during the build: recorded, and applied before the new state is published
+                    return new TieredIndex.Snapshot(-1, snapshot);
+                }, 7);
+                else if (held.size() < 5) held.add(new Held(ix, w.model, TierT.vec(9, step, DIM), 1 + w.r.nextInt(Math.max(1, w.model.size())), where));
+                while (held.size() >= 5 || (!held.isEmpty() && w.r.nextInt(12) == 0)) {
                     held.remove(w.r.nextInt(held.size())).check();
                     checked[0]++;
                 }
@@ -308,9 +297,7 @@ class SnapshotSearchTest {
                 h.check();
                 checked[0]++;
             }
-            assertTrue(
-                    checked[0] >= 10 && inSeal[0] >= 3,
-                    "too few held searches: " + checked[0] + ", " + inSeal[0] + " of them started inside a seal");
+            assertTrue(checked[0] >= 10 && inSeal[0] >= 3, "too few held searches: " + checked[0] + ", " + inSeal[0] + " of them started inside a seal");
         }
     }
 
@@ -320,41 +307,32 @@ class SnapshotSearchTest {
      */
     @Test
     void aSearchHeldInAnySourceAnswersFromItsStart() {
-        for (Quant tail : new Quant[] {Quant.NONE, Quant.SQ8}) {
+        for (Quant tail : new Quant[] { Quant.NONE, Quant.SQ8 }) {
             try (TieredIndex ix = new TieredIndex(DIM, Metric.DOT, manual(tail, TieredIndex.MergeMode.REBUILD))) {
                 Writes w = new Writes(ix, 21);
                 w.fill();
                 ix.sealNow();
                 w.fill();
                 ix.sealNow();
-                for (long id = 0; id < 2 * ROWS; id += 7)
-                    w.delete(id); // both segments have hidden rows before the searches start
+                for (long id = 0; id < 2 * ROWS; id += 7) w.delete(id); // both segments have hidden rows before the searches start
                 w.fill(); // the tail that the next seal freezes
                 List<Held> held = new ArrayList<>();
-                ix.setSealHooks(
-                        () -> {
-                            for (int i = 0; i < 100; i++) w.add(w.nextId++); // the new active tail
-                            int rows = w.model.size();
-                            // the sources are read newest first: 100 rows of the active tail, then the frozen tail,
-                            // then the two segments
-                            for (int holdAt : new int[] {1, 50, 150, 100 + ROWS + 20, rows - 20}) {
-                                held.add(new Held(ix, w.model, TierT.vec(9, holdAt, DIM), holdAt, "tail " + tail));
-                            }
-                            w.everyThird();
-                        },
-                        null);
+                ix.setSealHooks(() -> {
+                    for (int i = 0; i < 100; i++) w.add(w.nextId++); // the new active tail
+                    int rows = w.model.size();
+                    // the sources are read newest first: 100 rows of the active tail, then the frozen tail, then the two segments
+                    for (int holdAt : new int[] { 1, 50, 150, 100 + ROWS + 20, rows - 20 }) {
+                        held.add(new Held(ix, w.model, TierT.vec(9, holdAt, DIM), holdAt, "tail " + tail));
+                    }
+                    w.everyThird();
+                }, null);
                 ix.sealNow();
                 ix.setSealHooks(null, null);
                 assertEquals(5, held.size(), "the seal did not run");
                 held.add(new Held(ix, w.model, TierT.vec(9, 1000, DIM), 1, "tail " + tail + ", after the seal"));
                 w.everyThird();
                 ix.mergeNow();
-                held.add(new Held(
-                        ix,
-                        w.model,
-                        TierT.vec(9, 1001, DIM),
-                        w.model.size() / 2,
-                        "tail " + tail + ", after the merge"));
+                held.add(new Held(ix, w.model, TierT.vec(9, 1001, DIM), w.model.size() / 2, "tail " + tail + ", after the merge"));
                 w.everyThird();
                 ix.rebuildFrom(w.records());
                 for (Held h : held) h.check();
@@ -376,13 +354,13 @@ class SnapshotSearchTest {
             List<TieredIndex.IdVector> adds = new ArrayList<>();
             List<Long> deletes = new ArrayList<>();
             for (long id : before.keySet()) {
-                if (adds.size() < 20) adds.add(new TieredIndex.IdVector(id, vec(id, 100_000))); // replaced
+                if (adds.size() < 20) adds.add(new TieredIndex.IdVector(id, vec(id, 100_000)));
+                // replaced
                 else if (deletes.size() < 20) deletes.add(id);
             }
             float[] q = TierT.vec(8, 1, DIM);
             AtomicInteger ran = new AtomicInteger();
-            // the hook holds the write lock, between the adds and the deletes of the batch: a search from here is as
-            // deep inside a batch as can be
+            // the hook holds the write lock, between the adds and the deletes of the batch: a search from here is as deep inside a batch as can be
             ix.setBatchHook(() -> {
                 String wrong = difference(q, everything(ix, q, all(() -> {})), before);
                 assertNull(wrong, () -> "a search inside a batch must see none of it: " + wrong);
@@ -394,9 +372,7 @@ class SnapshotSearchTest {
             Map<Long, Long> after = new HashMap<>(before);
             adds.forEach(a -> after.put(a.id(), 100_000L));
             deletes.forEach(after::remove);
-            assertNull(
-                    difference(q, everything(ix, q, all(() -> {})), after),
-                    "a search after apply returned sees all of the batch");
+            assertNull(difference(q, everything(ix, q, all(() -> {})), after), "a search after apply returned sees all of the batch");
         }
     }
 
@@ -407,10 +383,10 @@ class SnapshotSearchTest {
      */
     @Test
     void batchesBackToBackCannotStarveASearch() throws Exception {
-        int rows = 1500, searches = 25;
+        int rows = 1500,
+            searches = 25;
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        try (TieredIndex ix = new TieredIndex(
-                DIM, Metric.DOT, new TieredIndex.Config(200, 0L, 100, 4, 3, 0.3, 0, 4, Quant.NONE, d.graph(), 1))) {
+        try (TieredIndex ix = new TieredIndex(DIM, Metric.DOT, new TieredIndex.Config(200, 0L, 100, 4, 3, 0.3, 0, 4, Quant.NONE, d.graph(), 1))) {
             List<TieredIndex.IdVector> init = new ArrayList<>();
             for (long id = 0; id < rows; id++) init.add(new TieredIndex.IdVector(id, vec(id, 0)));
             ix.apply(new TieredIndex.Batch(init, List.of()));
@@ -418,33 +394,29 @@ class SnapshotSearchTest {
             AtomicLong batches = new AtomicLong();
             AtomicReference<Throwable> error = new AtomicReference<>();
             // each batch replaces 4 rows by 4 new ids, so every version of the collection holds the same number of rows
-            Thread writer = new Thread(
-                    () -> {
-                        try {
-                            for (long next = rows; !stop.get(); next += 4) {
-                                List<TieredIndex.IdVector> adds = new ArrayList<>();
-                                List<Long> deletes = new ArrayList<>();
-                                for (long id = next; id < next + 4; id++) {
-                                    adds.add(new TieredIndex.IdVector(id, vec(id, 0)));
-                                    deletes.add(id - rows);
-                                }
-                                assertTrue(
-                                        ix.awaitCapacity(System.nanoTime() + 60_000_000_000L), "no room in the tail");
-                                ix.apply(new TieredIndex.Batch(adds, deletes));
-                                batches.incrementAndGet();
-                            }
-                        } catch (Throwable t) {
-                            error.set(t);
+            Thread writer = new Thread(() -> {
+                try {
+                    for (long next = rows; !stop.get(); next += 4) {
+                        List<TieredIndex.IdVector> adds = new ArrayList<>();
+                        List<Long> deletes = new ArrayList<>();
+                        for (long id = next; id < next + 4; id++) {
+                            adds.add(new TieredIndex.IdVector(id, vec(id, 0)));
+                            deletes.add(id - rows);
                         }
-                    },
-                    "back-to-back-batches");
+                        assertTrue(ix.awaitCapacity(System.nanoTime() + 60_000_000_000L), "no room in the tail");
+                        ix.apply(new TieredIndex.Batch(adds, deletes));
+                        batches.incrementAndGet();
+                    }
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            }, "back-to-back-batches");
             writer.setDaemon(true);
             writer.start();
             try {
                 for (int i = 0; i < searches; i++) {
                     AtomicLong calls = new AtomicLong();
-                    long deadline = System.nanoTime()
-                            + 30_000_000_000L; // only so that a broken tier fails the test instead of hanging it
+                    long deadline = System.nanoTime() + 30_000_000_000L; // only so that a broken tier fails the test instead of hanging it
                     SizedIdFilter filter = all(() -> {
                         if (calls.incrementAndGet() == 1) {
                             long target = batches.get() + 2;
@@ -456,21 +428,28 @@ class SnapshotSearchTest {
                     try {
                         hits = ix.search(TierT.vec(8, i, DIM), rows + 10, filter, EF, oneScan);
                     } catch (SearchCancelledException e) {
-                        fail("search " + i + " did not finish within one scan: " + calls.get()
-                                + " calls of the filter for " + rows + " rows, " + batches.get() + " batches applied");
+                        fail(
+                            "search " +
+                                i +
+                                " did not finish within one scan: " +
+                                calls.get() +
+                                " calls of the filter for " +
+                                rows +
+                                " rows, " +
+                                batches.get() +
+                                " batches applied"
+                        );
                         return;
                     }
                     assertEquals(rows, calls.get(), "search " + i + " looked at every row of its version once");
                     assertEquals(rows, hits.length, "search " + i);
-                    long newest = 0, oldest = Long.MAX_VALUE;
+                    long newest = 0,
+                        oldest = Long.MAX_VALUE;
                     for (Hit h : hits) {
                         newest = Math.max(newest, h.id());
                         oldest = Math.min(oldest, h.id());
                     }
-                    assertEquals(
-                            rows - 1,
-                            newest - oldest,
-                            "search " + i + ": the ids of one version are consecutive, a mixture of two leaves a gap");
+                    assertEquals(rows - 1, newest - oldest, "search " + i + ": the ids of one version are consecutive, a mixture of two leaves a gap");
                 }
             } finally {
                 stop.set(true);
@@ -491,14 +470,14 @@ class SnapshotSearchTest {
     void everyAnswerIsOneWholeStateAndNotAnOldOne() throws Exception {
         int writes = 1200;
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        for (Quant tail : new Quant[] {Quant.NONE, Quant.SQ8}) {
-            try (TieredIndex ix = new TieredIndex(
-                    DIM, Metric.DOT, new TieredIndex.Config(40, 0L, 20, 3, 2, 0.3, 0, 4, tail, d.graph(), 1))) {
+        for (Quant tail : new Quant[] { Quant.NONE, Quant.SQ8 }) {
+            try (TieredIndex ix = new TieredIndex(DIM, Metric.DOT, new TieredIndex.Config(40, 0L, 20, 3, 2, 0.3, 0, 4, tail, d.graph(), 1))) {
                 Writes w = new Writes(ix, 11);
                 w.fill();
                 AtomicReferenceArray<Map<Long, Long>> states = new AtomicReferenceArray<>(writes + 1);
                 states.set(0, Map.copyOf(w.model));
-                AtomicInteger begun = new AtomicInteger(), done = new AtomicInteger();
+                AtomicInteger begun = new AtomicInteger(),
+                    done = new AtomicInteger();
                 AtomicBoolean stop = new AtomicBoolean();
                 AtomicLong searches = new AtomicLong();
                 AtomicReference<String> bad = new AtomicReference<>();
@@ -506,37 +485,34 @@ class SnapshotSearchTest {
                 List<Thread> readers = new ArrayList<>();
                 for (int t = 0; t < 3; t++) {
                     final int ri = t;
-                    Thread reader = new Thread(
-                            () -> {
-                                try {
-                                    for (int i = 0; !stop.get(); i++) {
-                                        float[] q = TierT.vec(8, ri * 100_000L + i, DIM);
-                                        int oldest = done.get();
-                                        Hit[] hits = everything(ix, q, all(() -> {}));
-                                        int newest = begun.get();
-                                        String wrong = "no state to compare with";
-                                        for (int s = oldest; s <= newest && wrong != null; s++) {
-                                            Map<Long, Long> state;
-                                            while ((state = states.get(s)) == null && !stop.get())
-                                                Thread.onSpinWait(); // the writer records it right after the write
-                                            if (state == null) return;
-                                            wrong = difference(q, hits, state);
-                                        }
-                                        if (wrong != null) {
-                                            bad.compareAndSet(
-                                                    null,
-                                                    "the answer matches no state from write " + oldest + " to write "
-                                                            + newest + "; against the last: " + wrong);
-                                            stop.set(true);
-                                        }
-                                        searches.incrementAndGet();
-                                    }
-                                } catch (Throwable e) {
-                                    error.compareAndSet(null, e);
+                    Thread reader = new Thread(() -> {
+                        try {
+                            for (int i = 0; !stop.get(); i++) {
+                                float[] q = TierT.vec(8, ri * 100_000L + i, DIM);
+                                int oldest = done.get();
+                                Hit[] hits = everything(ix, q, all(() -> {}));
+                                int newest = begun.get();
+                                String wrong = "no state to compare with";
+                                for (int s = oldest; s <= newest && wrong != null; s++) {
+                                    Map<Long, Long> state;
+                                    while ((state = states.get(s)) == null && !stop.get()) Thread.onSpinWait(); // the writer records it right after the write
+                                    if (state == null) return;
+                                    wrong = difference(q, hits, state);
+                                }
+                                if (wrong != null) {
+                                    bad.compareAndSet(
+                                        null,
+                                        "the answer matches no state from write " + oldest + " to write " + newest + "; against the last: " + wrong
+                                    );
                                     stop.set(true);
                                 }
-                            },
-                            "snapshot-reader-" + t);
+                                searches.incrementAndGet();
+                            }
+                        } catch (Throwable e) {
+                            error.compareAndSet(null, e);
+                            stop.set(true);
+                        }
+                    }, "snapshot-reader-" + t);
                     reader.setDaemon(true);
                     reader.start();
                     readers.add(reader);
@@ -547,9 +523,8 @@ class SnapshotSearchTest {
                     states.set(i, Map.copyOf(w.model));
                     done.set(i);
                     if (i % 300 == 0) ix.rebuildFrom(w.records()); // the same state, built anew
-                    if (i % 20
-                            == 0) { // proof of overlap without timing: the writer goes on only while the searches keep
-                        // finishing
+                    if (i % 20 == 0) {
+                        // proof of overlap without timing: the writer goes on only while the searches keep finishing
                         long target = i / 20;
                         while (!stop.get() && searches.get() < target) Thread.onSpinWait();
                     }

@@ -58,6 +58,7 @@ import java.util.TreeMap;
  * flush.
  */
 final class CrashFs {
+
     enum Kind {
         CREATE,
         MKDIR,
@@ -74,9 +75,16 @@ final class CrashFs {
     record Op(Kind kind, int dir, int node, String name, String to, long position, byte[] data) {
         @Override
         public String toString() {
-            return kind + (name == null ? "" : " " + name) + (to == null ? "" : " -> " + to)
-                    + (kind == Kind.WRITE ? " " + data.length + " bytes at " + position : "") + " [node " + node
-                    + (dir >= 0 ? " in " + dir : "") + "]";
+            return (
+                kind +
+                (name == null ? "" : " " + name) +
+                (to == null ? "" : " -> " + to) +
+                (kind == Kind.WRITE ? " " + data.length + " bytes at " + position : "") +
+                " [node " +
+                node +
+                (dir >= 0 ? " in " + dir : "") +
+                "]"
+            );
         }
     }
 
@@ -88,7 +96,6 @@ final class CrashFs {
     final List<Op> log = new ArrayList<>();
     /** the node of every file and directory that exists now, by real path */
     private final Map<Path, Integer> nodes = new HashMap<>();
-
     private int nextNode = 1;
     private final Provider provider = new Provider();
     private final Fs fs = new Fs();
@@ -114,8 +121,7 @@ final class CrashFs {
     static CrashFs resume(List<Op> prefix, Path emptyDir) throws IOException {
         CrashFs c = new CrashFs(emptyDir);
         Disk d = replay(prefix, prefix.size());
-        d.image(d.pending() == 0 ? new boolean[0] : filled(d.pending()), Content.WRITTEN)
-                .writeTo(c.realRoot, (path, node) -> c.nodes.put(path, node));
+        d.image(d.pending() == 0 ? new boolean[0] : filled(d.pending()), Content.WRITTEN).writeTo(c.realRoot, (path, node) -> c.nodes.put(path, node));
         c.log.addAll(prefix);
         for (Op op : prefix) c.nextNode = Math.max(c.nextNode, op.node() + 1);
         return c;
@@ -144,6 +150,7 @@ final class CrashFs {
     }
 
     private static final class FileState {
+
         byte[] written = new byte[0];
         int length;
         byte[] flushed = new byte[0];
@@ -180,18 +187,24 @@ final class CrashFs {
     }
 
     private static final class DirState {
+
         final Map<String, Integer> flushed = new TreeMap<>();
         final List<Op> pending = new ArrayList<>();
     }
 
     /** what a prefix of the log leaves, before it is decided which of the unflushed changes survive */
     static final class Disk {
+
         private final Map<Integer, FileState> files = new HashMap<>();
         private final Map<Integer, DirState> dirs = new TreeMap<>();
 
         /** the number of name changes that no directory flush has made durable */
         int pending() {
-            return dirs.values().stream().mapToInt(d -> d.pending.size()).sum();
+            return dirs
+                .values()
+                .stream()
+                .mapToInt(d -> d.pending.size())
+                .sum();
         }
 
         /** the unflushed name changes, in the order that {@link #image} numbers them */
@@ -217,16 +230,14 @@ final class CrashFs {
             return out;
         }
 
-        private void walk(
-                int dir, String prefix, Map<Integer, Map<String, Integer>> names, Content content, Image out) {
+        private void walk(int dir, String prefix, Map<Integer, Map<String, Integer>> names, Content content, Image out) {
             for (Map.Entry<String, Integer> e : names.get(dir).entrySet()) {
                 String path = prefix + e.getKey();
                 if (names.containsKey(e.getValue())) {
                     out.entries.put(path, new Item(e.getValue(), null));
                     walk(e.getValue(), path + "/", names, content, out);
                 } else {
-                    out.entries.put(
-                            path, new Item(e.getValue(), files.get(e.getValue()).image(content)));
+                    out.entries.put(path, new Item(e.getValue(), files.get(e.getValue()).image(content)));
                 }
             }
         }
@@ -255,6 +266,7 @@ final class CrashFs {
 
     /** a directory tree by relative path, parents before their children */
     static final class Image {
+
         final Map<String, Item> entries = new LinkedHashMap<>();
 
         void writeTo(Path emptyDir, java.util.function.BiConsumer<Path, Integer> each) throws IOException {
@@ -330,6 +342,7 @@ final class CrashFs {
     }
 
     private final class Fs extends FileSystem {
+
         @Override
         public FileSystemProvider provider() {
             return provider;
@@ -390,6 +403,7 @@ final class CrashFs {
     }
 
     private final class CrashPath implements Path {
+
         final Path real;
 
         CrashPath(Path real) {
@@ -518,6 +532,7 @@ final class CrashFs {
     }
 
     private final class Provider extends FileSystemProvider {
+
         @Override
         public String getScheme() {
             return "crash";
@@ -539,8 +554,7 @@ final class CrashFs {
         }
 
         @Override
-        public FileChannel newFileChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs)
-                throws IOException {
+        public FileChannel newFileChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
             Path p = real(path);
             synchronized (CrashFs.this) {
                 final boolean existed = Files.exists(p);
@@ -551,27 +565,22 @@ final class CrashFs {
                     int n = nextNode++;
                     nodes.put(p, n);
                     record(Kind.CREATE, node(p.getParent()), n, p.getFileName().toString(), null, 0, null);
-                } else if (options.contains(StandardOpenOption.TRUNCATE_EXISTING)
-                        && options.contains(StandardOpenOption.WRITE)
-                        && before > 0) {
+                } else if (options.contains(StandardOpenOption.TRUNCATE_EXISTING) && options.contains(StandardOpenOption.WRITE) && before > 0) {
                     record(Kind.TRUNCATE, -1, node(p), null, null, 0, null);
                 }
-                // a directory above the wrapped one (the parent of the wrapped directory) is outside the model: its
-                // flush changes nothing here
+                // a directory above the wrapped one (the parent of the wrapped directory) is outside the model: its flush changes nothing here
                 int n = directory && !p.startsWith(realRoot) ? -1 : node(p);
                 return new Channel(ch, n, directory);
             }
         }
 
         @Override
-        public SeekableByteChannel newByteChannel(
-                Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
+        public SeekableByteChannel newByteChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
             return newFileChannel(path, options, attrs);
         }
 
         @Override
-        public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter)
-                throws IOException {
+        public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
             List<Path> out = new ArrayList<>();
             try (DirectoryStream<Path> ds = Files.newDirectoryStream(real(dir))) {
                 for (Path p : ds) {
@@ -605,8 +614,7 @@ final class CrashFs {
         public void delete(Path path) throws IOException {
             Path p = real(path);
             synchronized (CrashFs.this) {
-                if (Files.isDirectory(p))
-                    throw new UnsupportedOperationException("deleting a directory is not recorded");
+                if (Files.isDirectory(p)) throw new UnsupportedOperationException("deleting a directory is not recorded");
                 Files.delete(p);
                 int n = node(p);
                 nodes.remove(p);
@@ -616,9 +624,9 @@ final class CrashFs {
 
         @Override
         public void move(Path source, Path target, CopyOption... options) throws IOException {
-            Path from = real(source), to = real(target);
-            if (!Arrays.asList(options).contains(StandardCopyOption.ATOMIC_MOVE)
-                    || !from.getParent().equals(to.getParent())) {
+            Path from = real(source),
+                to = real(target);
+            if (!Arrays.asList(options).contains(StandardCopyOption.ATOMIC_MOVE) || !from.getParent().equals(to.getParent())) {
                 throw new UnsupportedOperationException("only an atomic rename within a directory is recorded");
             }
             synchronized (CrashFs.this) {
@@ -626,14 +634,7 @@ final class CrashFs {
                 int n = node(from);
                 nodes.remove(from);
                 nodes.put(to, n);
-                record(
-                        Kind.RENAME,
-                        node(from.getParent()),
-                        n,
-                        from.getFileName().toString(),
-                        to.getFileName().toString(),
-                        0,
-                        null);
+                record(Kind.RENAME, node(from.getParent()), n, from.getFileName().toString(), to.getFileName().toString(), 0, null);
             }
         }
 
@@ -668,8 +669,7 @@ final class CrashFs {
         }
 
         @Override
-        public <A extends BasicFileAttributes> A readAttributes(Path p, Class<A> type, LinkOption... o)
-                throws IOException {
+        public <A extends BasicFileAttributes> A readAttributes(Path p, Class<A> type, LinkOption... o) throws IOException {
             return Files.readAttributes(real(p), type, o);
         }
 
@@ -685,6 +685,7 @@ final class CrashFs {
     }
 
     private final class Channel extends FileChannel {
+
         private final FileChannel ch;
         private final int node;
         private final boolean directory;

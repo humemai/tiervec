@@ -30,7 +30,6 @@ import java.util.concurrent.Executor;
  * then called from more than one thread at the same time, so it must be safe for that.
  */
 public interface HostEnv {
-
     /** what a permit is asked for */
     enum BuildKind {
         SEAL,

@@ -26,13 +26,11 @@ record RowFilter(Rows rows, double share, long salt) {
     }
 
     /** the allowed shares of the benchmark; with the kinds of rows they are the cells that filtered searches are counted in */
-    private static final double[] SHARES = {0.5, 0.1, 0.01, 0.001};
-
+    private static final double[] SHARES = { 0.5, 0.1, 0.01, 0.001 };
     static final int CELLS = Rows.values().length * SHARES.length;
 
     RowFilter {
-        if (rows == null || !(share > 0 && share <= 1))
-            throw new IllegalArgumentException("bad filter: rows " + rows + ", share " + share);
+        if (rows == null || !(share > 0 && share <= 1)) throw new IllegalArgumentException("bad filter: rows " + rows + ", share " + share);
     }
 
     /** the filter of a cell, 0 to {@code CELLS - 1} */
@@ -63,6 +61,7 @@ record RowFilter(Rows rows, double share, long salt) {
 
     /** the clusters of one collection: its centres, and the nearest one of every row that was asked for */
     static final class Clusters {
+
         private final float[][] centres;
         private final Map<float[], Integer> rows = new IdentityHashMap<>();
 
@@ -82,7 +81,7 @@ record RowFilter(Rows rows, double share, long salt) {
             int[] places = new int[like.length];
             for (int c = 0; c < like.length; c++) {
                 int before = 0;
-                for (int o = 0; o < like.length; o++) if (like[o] > like[c] || like[o] == like[c] && o < c) before++;
+                for (int o = 0; o < like.length; o++) if (like[o] > like[c] || (like[o] == like[c] && o < c)) before++;
                 places[c] = farFirst ? like.length - 1 - before : before;
             }
             return places;
@@ -101,16 +100,15 @@ record RowFilter(Rows rows, double share, long salt) {
             if (places != null) place[i] = places[clusters.of(live.vector(ids[i]))];
             size[place[i]]++;
         }
-        int cut = 0, whole = 0; // the places before cut are taken whole
+        int cut = 0,
+            whole = 0; // the places before cut are taken whole
         while (whole + size[cut] < n) whole += size[cut++];
         long[] hashes = new long[size[cut]];
         for (int i = 0, h = 0; i < ids.length; i++) if (place[i] == cut) hashes[h++] = hash(ids[i]);
         Arrays.sort(hashes);
-        long last = hashes[
-                n - whole - 1]; // the hashes of different ids differ, so this takes exactly the rows that are missing
+        long last = hashes[n - whole - 1]; // the hashes of different ids differ, so this takes exactly the rows that are missing
         long[] allowed = new long[n];
-        for (int i = 0, a = 0; i < ids.length; i++)
-            if (place[i] < cut || place[i] == cut && hash(ids[i]) <= last) allowed[a++] = ids[i];
+        for (int i = 0, a = 0; i < ids.length; i++) if (place[i] < cut || (place[i] == cut && hash(ids[i]) <= last)) allowed[a++] = ids[i];
         return allowed;
     }
 

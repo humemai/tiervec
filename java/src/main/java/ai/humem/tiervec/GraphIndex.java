@@ -42,15 +42,13 @@ import java.util.function.LongPredicate;
  */
 public final class GraphIndex implements VecIndex {
 
-    public record Params(
-            int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
+    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
         /** the most rows that {@code outsideDraws} may draw */
         public static final int MAX_OUTSIDE_DRAWS = 64;
 
         public Params {
             if (outsideDraws < 0 || outsideDraws > MAX_OUTSIDE_DRAWS) {
-                throw new IllegalArgumentException(
-                        "outsideDraws is " + outsideDraws + ", it must be from 0 to " + MAX_OUTSIDE_DRAWS);
+                throw new IllegalArgumentException("outsideDraws is " + outsideDraws + ", it must be from 0 to " + MAX_OUTSIDE_DRAWS);
             }
         }
 
@@ -73,6 +71,7 @@ public final class GraphIndex implements VecIndex {
         public Params withAlpha(float a) {
             return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws);
         }
+
         /**
          * With the outside slot: above 0, an insert gives each row one layer-0 entry beyond the cap of {@code 2 * M}, the nearest of this many
          * rows drawn at random, which pruning, reverse links and forced links never remove (see docs/DESIGN.md, "The outside slot"). 0, the
@@ -86,17 +85,26 @@ public final class GraphIndex implements VecIndex {
         }
     }
 
-    static final int CHUNK_SHIFT = 10, CHUNK = 1 << CHUNK_SHIFT, MASK = CHUNK - 1;
-    static final int INIT = 0, LIVE = 1, DELETED = 2, REMOVED = 3, FREE = 4;
-    static final int L2 = 0, COS = 1, DOT = 2;
+    static final int CHUNK_SHIFT = 10,
+        CHUNK = 1 << CHUNK_SHIFT,
+        MASK = CHUNK - 1;
+    static final int INIT = 0,
+        LIVE = 1,
+        DELETED = 2,
+        REMOVED = 3,
+        FREE = 4;
+    static final int L2 = 0,
+        COS = 1,
+        DOT = 2;
     static final int[] EMPTY = new int[0];
-    static final int[][] EMPTY_LINKS = new int[][] {EMPTY};
+    static final int[][] EMPTY_LINKS = new int[][] { EMPTY };
 
     private static final VarHandle VH_OUTER = MethodHandles.arrayElementVarHandle(int[][][].class);
     private static final VarHandle VH_LAYERS = MethodHandles.arrayElementVarHandle(int[][].class);
     private static final VarHandle VH_INT = MethodHandles.arrayElementVarHandle(int[].class);
 
     static final class Chunk {
+
         final float[] vec;
         final byte[] codes;
         final float[] qbase, qdelta, qnorm;
@@ -122,9 +130,11 @@ public final class GraphIndex implements VecIndex {
     record Entry(int node, int level) {}
 
     static final class Scratch {
+
         int[] stamp = new int[1024];
         int gen;
-        final Heap cand = new Heap(), res = new Heap();
+        final Heap cand = new Heap(),
+            res = new Heap();
         volatile long epoch = Long.MAX_VALUE;
         boolean exhausted;
         int visited;
@@ -141,7 +151,8 @@ public final class GraphIndex implements VecIndex {
         int[] cn = new int[512];
         float[] cd = new float[512];
         int[] sel = new int[512];
-        boolean[] taken = new boolean[512], later = new boolean[512];
+        boolean[] taken = new boolean[512],
+            later = new boolean[512];
 
         boolean visit(int o) {
             if (o >= stamp.length) stamp = Arrays.copyOf(stamp, Math.max(o + 1, stamp.length * 2));
@@ -195,7 +206,6 @@ public final class GraphIndex implements VecIndex {
     volatile Runnable hookBeforeLive, hookBeforeEntryReplace;
     /** tests only: consolidate() runs this after it marks the tombstones removed and before it repairs the orphans */
     volatile Runnable hookBeforeOrphans;
-
     private int[] freeStack = new int[64];
     private int freeN;
     private final Object freeLock = new Object();
@@ -216,7 +226,6 @@ public final class GraphIndex implements VecIndex {
      * an ordinary layer-0 neighbor once the graph is sealed, so the segment format does not record the setting.
      */
     private final int outsideDraws;
-
     private final AtomicLong outsideSeq = new AtomicLong();
 
     public GraphIndex(int dim, Metric metric, Params p) {
@@ -260,6 +269,7 @@ public final class GraphIndex implements VecIndex {
     }
 
     private volatile double filterScanBelow = FilterPlan.DEFAULT_BELOW;
+
     /**
      * Filtered searches whose allowed share is estimated at or below this fraction scan the allowed ids exactly instead of walking the graph
      * first (see FilterPlan). Default 0.02. A scan from the start asks the filter about every live id, so a host whose filter is costly per
@@ -348,7 +358,7 @@ public final class GraphIndex implements VecIndex {
 
     private Scratch enter() {
         Scratch s = tl.get();
-        for (; ; ) {
+        for (;;) {
             long g = globalEpoch.get();
             s.epoch = g;
             if (globalEpoch.get() == g) break;
@@ -384,7 +394,8 @@ public final class GraphIndex implements VecIndex {
     }
 
     private float distNodes(int a, int b) {
-        Chunk ca = chunk(a), cb = chunk(b);
+        Chunk ca = chunk(a),
+            cb = chunk(b);
         return distFp(ca.vec, (a & MASK) * dim, cb, b & MASK);
     }
 
@@ -470,9 +481,9 @@ public final class GraphIndex implements VecIndex {
      * The SQ8 codes of the vector at {@code vec[vo]}: {@code dim} codes from {@code codes[co]} on, and the three numbers of row {@code row}.
      * A builder and a change of layout of a sealed graph ({@link SealedGraph#as}) use it, so both make the same codes of the same vector.
      */
-    static void quantize(
-            float[] vec, int vo, int dim, byte[] codes, int co, float[] qbase, float[] qdelta, float[] qnorm, int row) {
-        float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
+    static void quantize(float[] vec, int vo, int dim, byte[] codes, int co, float[] qbase, float[] qdelta, float[] qnorm, int row) {
+        float lo = Float.POSITIVE_INFINITY,
+            hi = Float.NEGATIVE_INFINITY;
         for (int i = 0; i < dim; i++) {
             float x = vec[vo + i];
             if (x < lo) lo = x;
@@ -539,17 +550,14 @@ public final class GraphIndex implements VecIndex {
                 }
             }
             if (firstCand0.length > 0) break;
-            // The walk reached no live node, so the new node would get no link, and no list would lead to it once
-            // another node is the entry
-            // point (issue #229). While the entry point that this walk started from is deleted, or there is none, the
-            // new node takes it, as the
-            // first node of an empty index does. An entry point that another call has set meanwhile may lead to live
-            // nodes: walk from there.
+            // The walk reached no live node, so the new node would get no link, and no list would lead to it once another node is the entry
+            // point (issue #229). While the entry point that this walk started from is deleted, or there is none, the new node takes it, as the
+            // first node of an empty index does. An entry point that another call has set meanwhile may lead to live nodes: walk from there.
             Runnable hook = hookBeforeLive;
             if (hook != null) hook.run();
             synchronized (entryLock) {
                 Entry cu = entry;
-                if (cu == null || cu == e && stateOf(cu.node) != LIVE) {
+                if (cu == null || (cu == e && stateOf(cu.node) != LIVE)) {
                     VH_INT.setRelease(c.state, off, LIVE);
                     entry = new Entry(o, level);
                     return;
@@ -579,10 +587,8 @@ public final class GraphIndex implements VecIndex {
                 }
             }
         }
-        // With a tombstone as the entry point, consolidate() may have looked for a successor before this node was
-        // published, found none, and
-        // removed the entry point (issue #223). The fence orders the publish above before this read: either that pass
-        // sees the node, or this add
+        // With a tombstone as the entry point, consolidate() may have looked for a successor before this node was published, found none, and
+        // removed the entry point (issue #223). The fence orders the publish above before this read: either that pass sees the node, or this add
         // sees the tombstone and takes the entry point under the lock.
         VarHandle.fullFence();
         if (level > e.level || stateOf(e.node) != LIVE) {
@@ -606,7 +612,8 @@ public final class GraphIndex implements VecIndex {
         Arrays.fill(s.later, 0, n, false);
         for (int i = 0; i < n && m < maxM; i++) {
             int c = cn[i];
-            boolean ok = true, later = twoPasses;
+            boolean ok = true,
+                later = twoPasses;
             for (int j = 0; j < m; j++) {
                 float d = distNodes(c, out[j]);
                 if ((d >= 0 ? d * alphaEff : d) <= cd[i]) {
@@ -662,7 +669,7 @@ public final class GraphIndex implements VecIndex {
             for (int i = 0; i <= regular.length; i++) {
                 int v = i < regular.length ? regular[i] : o;
                 int st = stateOf(v);
-                if (st >= REMOVED || st == INIT && v != o) continue;
+                if (st >= REMOVED || (st == INIT && v != o)) continue;
                 float d = distNodes(x, v);
                 int j = n++;
                 while (j > 0 && s.cd[j - 1] > d) {
@@ -720,11 +727,10 @@ public final class GraphIndex implements VecIndex {
                 nu[cur.length] = o;
             } else {
                 int r = -1;
-                for (int j = cur.length - 1; j >= 0; j--)
-                    if (cur[j] != out && indegOf(cur[j]) > 1) {
-                        r = j;
-                        break;
-                    }
+                for (int j = cur.length - 1; j >= 0; j--) if (cur[j] != out && indegOf(cur[j]) > 1) {
+                    r = j;
+                    break;
+                }
                 if (r >= 0) {
                     nu = cur.clone();
                     nu[r] = o;
@@ -855,14 +861,14 @@ public final class GraphIndex implements VecIndex {
      * Beam search at one layer. Collected set: LIVE nodes that pass allow (ef best). Traversal goes through every other node.
      * Fills s.outN/outD ascending. budget > 0 only with a filter: visit limit, sets s.exhausted.
      */
-    private void beam(
-            Scratch s, int entryNode, float entryDist, int ef, int layer, LongPredicate allow, boolean q8, int budget) {
+    private void beam(Scratch s, int entryNode, float entryDist, int ef, int layer, LongPredicate allow, boolean q8, int budget) {
         s.newGen();
         s.cand.clear();
         s.res.clear();
         s.exhausted = false;
         int visited = 0;
-        Heap cand = s.cand, res = s.res;
+        Heap cand = s.cand,
+            res = s.res;
         s.visit(entryNode);
         {
             Chunk ce = chunk(entryNode);
@@ -936,14 +942,11 @@ public final class GraphIndex implements VecIndex {
                 cur = greedy(s, cur, curD, l, q8);
                 curD = distC(s, chunk(cur), cur & MASK, q8);
             }
-            if (allow != null
-                    && scanBelow > 0
-                    && FilterPlan.scanFirst(
-                            scanBelow,
-                            nextOrd.get(),
-                            o -> stateOf(chunk(o), o & MASK) == LIVE,
-                            o -> chunk(o).ids[o & MASK],
-                            allow)) {
+            if (
+                allow != null &&
+                scanBelow > 0 &&
+                FilterPlan.scanFirst(scanBelow, nextOrd.get(), o -> stateOf(chunk(o), o & MASK) == LIVE, o -> chunk(o).ids[o & MASK], allow)
+            ) {
                 return scanExact(s, k, allow);
             }
             int budget = allow == null ? 0 : Math.max(50 * ef, nextOrd.get() / 20);
@@ -960,7 +963,8 @@ public final class GraphIndex implements VecIndex {
 
     private Hit[] collect(Scratch s, int k, boolean q8) {
         int n = s.outCount;
-        if (q8) { // fp32 rerank of the collected candidates
+        if (q8) {
+            // fp32 rerank of the collected candidates
             s.q = s.qbuf;
             s.qoff = 0;
             for (int i = 0; i < n; i++) {
@@ -985,11 +989,10 @@ public final class GraphIndex implements VecIndex {
             if (stateOf(c, off) != LIVE) continue; // a delete that returned before this search started must be honoured
             long id = c.ids[off];
             boolean dup = false;
-            for (int j = 0; j < m; j++)
-                if (out[j].id() == id) {
-                    dup = true;
-                    break;
-                }
+            for (int j = 0; j < m; j++) if (out[j].id() == id) {
+                dup = true;
+                break;
+            }
             if (dup) continue;
             out[m++] = new Hit(id, score(s.outD[i]));
         }
@@ -1010,7 +1013,7 @@ public final class GraphIndex implements VecIndex {
             for (int o = 0; o < hi; o++) {
                 Chunk c = chunk(o);
                 int off = o & MASK;
-                if (stateOf(c, off) != LIVE || allow != null && !allow.test(c.ids[off])) continue;
+                if (stateOf(c, off) != LIVE || (allow != null && !allow.test(c.ids[off]))) continue;
                 float d = distFp(s.q, 0, c, off);
                 if (h.n < k) h.push(-d, o);
                 else if (d < -h.topKey()) {
@@ -1043,7 +1046,7 @@ public final class GraphIndex implements VecIndex {
     /** Bit i of b. An index past the end reads as not set: a pass sizes its bitsets from a snapshot of nextOrd, and a node allocated after the snapshot has no bit in them. */
     private static boolean bit(long[] b, int i) {
         int w = i >>> 6;
-        return w < b.length && (b[w] >>> (i & 63) & 1L) != 0;
+        return w < b.length && ((b[w] >>> (i & 63)) & 1L) != 0;
     }
 
     private static void setBit(long[] b, int i) {
@@ -1092,27 +1095,22 @@ public final class GraphIndex implements VecIndex {
                 if (hook != null) hook.run();
                 synchronized (entryLock) {
                     Entry cu = entry;
-                    // none found: look again under the lock, up to the present end, for a node that an add has
-                    // published since (issue #223)
-                    if (cu != null && bit(dead, cu.node))
-                        entry = next != null ? next : highestLive(dead, nextOrd.get());
+                    // none found: look again under the lock, up to the present end, for a node that an add has published since (issue #223)
+                    if (cu != null && bit(dead, cu.node)) entry = next != null ? next : highestLive(dead, nextOrd.get());
                 }
             }
             // 3. mark removed
-            // The edges of a row that this call marks removed stop counting on the rows they lead to while the orphans
-            // are repaired: forceInto
-            // trusts an in-degree above 1 to mean a second live link, and an edge of a deleted row is not one (#465).
-            // The counts are given back
-            // right after the repair, so that the recycle (step 6) subtracts the final list as before, including edges
-            // that an insert that was
+            // The edges of a row that this call marks removed stop counting on the rows they lead to while the orphans are repaired: forceInto
+            // trusts an in-degree above 1 to mean a second live link, and an edge of a deleted row is not one (#465). The counts are given back
+            // right after the repair, so that the recycle (step 6) subtracts the final list as before, including edges that an insert that was
             // already running added to the list of a removed row.
             int[][] counted = new int[nd][];
             for (int i = 0; i < nd; i++) {
                 int o = deadList[i];
                 Chunk c = chunk(o);
                 if (VH_INT.compareAndSet(c.state, o & MASK, DELETED, REMOVED)) tombstones.decrementAndGet();
-                if (stateOf(c, o & MASK)
-                        == REMOVED) { // also a row that an earlier call marked removed and could not recycle
+                if (stateOf(c, o & MASK) == REMOVED) {
+                    // also a row that an earlier call marked removed and could not recycle
                     counted[i] = list(c, o & MASK, 0);
                     for (int v : counted[i]) addIndeg(v, -1);
                 }
@@ -1160,8 +1158,7 @@ public final class GraphIndex implements VecIndex {
                 VH_INT.setRelease(c.state, off, FREE);
             }
             synchronized (freeLock) {
-                if (freeStack.length < freeN + nd)
-                    freeStack = Arrays.copyOf(freeStack, Math.max(freeStack.length * 2, freeN + nd));
+                if (freeStack.length < freeN + nd) freeStack = Arrays.copyOf(freeStack, Math.max(freeStack.length * 2, freeN + nd));
                 for (int i = 0; i < nd; i++) {
                     int o = deadList[i];
                     if (stateOf(o) == FREE) freeStack[freeN++] = o;
@@ -1176,15 +1173,15 @@ public final class GraphIndex implements VecIndex {
 
     /** an entry point at the live node of the highest level below {@code top} that is not in {@code dead}; null when there is none */
     private Entry highestLive(long[] dead, int top) {
-        int best = -1, bl = -1;
-        for (int o = 0; o < top; o++)
-            if (!bit(dead, o) && stateOf(o) == LIVE) {
-                int lv = levelOf(o);
-                if (lv > bl) {
-                    bl = lv;
-                    best = o;
-                }
+        int best = -1,
+            bl = -1;
+        for (int o = 0; o < top; o++) if (!bit(dead, o) && stateOf(o) == LIVE) {
+            int lv = levelOf(o);
+            if (lv > bl) {
+                bl = lv;
+                best = o;
             }
+        }
         return best < 0 ? null : new Entry(best, bl);
     }
 
@@ -1212,7 +1209,8 @@ public final class GraphIndex implements VecIndex {
                         other = true;
                         break;
                     }
-                if (!other) { // only the outside entry is deleted: the rest of the list stays as it is
+                if (!other) {
+                    // only the outside entry is deleted: the rest of the list stays as it is
                     int y = pickOutside(x, regular, regular.length);
                     cx.outside[ox] = y;
                     setList(cx, ox, layer, cur, y < 0 ? regular : append(regular, y));
@@ -1224,8 +1222,7 @@ public final class GraphIndex implements VecIndex {
             if (keep) s.visit(out);
             int n = 0;
             int cap = 0;
-            for (int v : regular)
-                cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
+            for (int v : regular) cap += 1 + (v < dead.length * 64 && bit(dead, v) ? list(chunk(v), v & MASK, layer).length : 0);
             s.ensureSel(cap + 2);
             for (int v : regular) {
                 boolean dv = v < dead.length * 64 && bit(dead, v);
@@ -1281,7 +1278,8 @@ public final class GraphIndex implements VecIndex {
         int lim = Math.max(hi, e.node + 1); // the entry point can be a node allocated after the snapshot hi
         long[] seen = new long[(lim + 63) / 64];
         int[] queue = new int[lim];
-        int qh = 0, qt = 0;
+        int qh = 0,
+            qt = 0;
         queue[qt++] = e.node;
         setBit(seen, e.node);
         while (qh < qt) {
@@ -1360,8 +1358,9 @@ public final class GraphIndex implements VecIndex {
     private SealedGraph seal(boolean view) {
         int most = maxSealedRows(dim, M, p.outsideDraws() > 0);
         if (live.get() > most) {
-            throw new IllegalStateException("a sealed graph of dimension " + dim + " with M " + M + " holds at most "
-                    + most + " rows, and this graph has " + live.get());
+            throw new IllegalStateException(
+                "a sealed graph of dimension " + dim + " with M " + M + " holds at most " + most + " rows, and this graph has " + live.get()
+            );
         }
         consolidate();
         int hi = nextOrd.get();
@@ -1375,12 +1374,12 @@ public final class GraphIndex implements VecIndex {
         int[] ords = view ? new int[m] : null;
         byte[] codes = p.sq8() ? new byte[m * dim] : null;
         float[] qb = p.sq8() ? new float[m] : null,
-                qd = p.sq8() ? new float[m] : null,
-                qn = p.sq8() ? new float[m] : null;
+            qd = p.sq8() ? new float[m] : null,
+            qn = p.sq8() ? new float[m] : null;
         long[] ids = new long[m];
         byte[] level = new byte[m];
         int[] off0 = new int[m + 1];
-        int[] edges0 = new int[m * maxDeg0 / 2 + 16];
+        int[] edges0 = new int[(m * maxDeg0) / 2 + 16];
         int ne = 0;
         int[] upIdx = new int[m];
         Arrays.fill(upIdx, -1);
@@ -1407,8 +1406,7 @@ public final class GraphIndex implements VecIndex {
             off0[r] = ne;
             for (int v : list(c, off, 0))
                 if (v < hi && map[v] >= 0) {
-                    if (ne == edges0.length)
-                        edges0 = Arrays.copyOf(edges0, (int) Math.min(SegmentFormat.MAX_ARRAY, 2L * ne));
+                    if (ne == edges0.length) edges0 = Arrays.copyOf(edges0, (int) Math.min(SegmentFormat.MAX_ARRAY, 2L * ne));
                     edges0[ne++] = map[v];
                 }
             if (lv >= 1) {
@@ -1427,16 +1425,15 @@ public final class GraphIndex implements VecIndex {
         }
         off0[m] = ne;
         Entry e = entry;
-        int er = -1, ml = 0;
+        int er = -1,
+            ml = 0;
         if (e != null && e.node < hi && map[e.node] >= 0) {
             er = map[e.node];
             ml = level[er];
-        } else
-            for (int r = 0; r < m; r++)
-                if (er < 0 || level[r] > ml) {
-                    er = r;
-                    ml = level[r];
-                }
+        } else for (int r = 0; r < m; r++) if (er < 0 || level[r] > ml) {
+            er = r;
+            ml = level[r];
+        }
         SealedVectors vectors;
         if (view) {
             float[][] blocks = new float[(hi + CHUNK - 1) >>> CHUNK_SHIFT][];
@@ -1446,24 +1443,25 @@ public final class GraphIndex implements VecIndex {
             vectors = vec;
         }
         return new SealedGraph(
-                dim,
-                metric,
-                p,
-                m,
-                vectors,
-                codes,
-                qb,
-                qd,
-                qn,
-                ids,
-                level,
-                off0,
-                Arrays.copyOf(edges0, ne),
-                upIdx,
-                Arrays.copyOf(upOff, nuo),
-                Arrays.copyOf(upEdges, nue),
-                er,
-                ml);
+            dim,
+            metric,
+            p,
+            m,
+            vectors,
+            codes,
+            qb,
+            qd,
+            qn,
+            ids,
+            level,
+            off0,
+            Arrays.copyOf(edges0, ne),
+            upIdx,
+            Arrays.copyOf(upOff, nuo),
+            Arrays.copyOf(upEdges, nue),
+            er,
+            ml
+        );
     }
 
     /** Re-inflate a sealed graph into a mutable index (same lists, same levels; tombstoned rows dropped). */
@@ -1508,8 +1506,7 @@ public final class GraphIndex implements VecIndex {
         for (int o = 0; o < m; o++) for (int v : list(g.chunk(o), o & MASK, 0)) g.addIndeg(v, 1);
         g.live.set(m);
         g.nextOrd.set(m); // allocOrdinal already advanced nextOrd; keep consistent
-        if (sg.n > 0 && sg.entryRow >= 0 && map[sg.entryRow] >= 0)
-            g.entry = new Entry(map[sg.entryRow], g.levelOf(map[sg.entryRow]));
+        if (sg.n > 0 && sg.entryRow >= 0 && map[sg.entryRow] >= 0) g.entry = new Entry(map[sg.entryRow], g.levelOf(map[sg.entryRow]));
         else if (m > 0) {
             int best = 0;
             for (int o = 1; o < m; o++) if (g.levelOf(o) > g.levelOf(best)) best = o;
@@ -1536,13 +1533,14 @@ public final class GraphIndex implements VecIndex {
         int hi = nextOrd.get();
         for (Chunk c : cs) {
             if (c == null) continue;
-            b += 16L
-                    + (long) c.vec.length * 4
-                    + (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0)
-                    + (long) CHUNK * 8
-                    + (long) CHUNK * 4 /* links refs, compressed oops */
-                    + (long) CHUNK * 4 * 2
-                    + (c.outside != null ? (long) CHUNK * 4 : 0);
+            b +=
+                16L +
+                (long) c.vec.length * 4 +
+                (c.codes != null ? c.codes.length + 3L * CHUNK * 4 : 0) +
+                (long) CHUNK * 8 +
+                (long) CHUNK * 4 /* links refs, compressed oops */ +
+                (long) CHUNK * 4 * 2 +
+                (c.outside != null ? (long) CHUNK * 4 : 0);
         }
         for (int o = 0; o < hi; o++) {
             Chunk c = chunk(o);
@@ -1551,13 +1549,14 @@ public final class GraphIndex implements VecIndex {
             b += 16 + 4L * ls.length;
             for (int[] l : ls) if (l != EMPTY) b += 16 + ((4L * l.length + 7) & ~7L);
         }
-        b += idMap.size() * 80L + 8L * (freeStack.length);
+        b += idMap.size() * 80L + 8L * freeStack.length;
         return b;
     }
 
     int liveCountForTest() {
         return live.get();
     }
+
     /**
      * Exact membership of an id, for tests: the id-to-ordinal map holds the id and the node it points to is LIVE and stores that id.
      * It does not search the graph, so an approximate-search miss cannot change the answer.

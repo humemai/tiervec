@@ -18,132 +18,140 @@ import java.util.concurrent.locks.LockSupport;
  * Bounded by time AND by op counts (at most 10000 inserts per writer, so at most 80000 vectors).
  */
 public final class GraphConcurrencyTest {
-    static final int DIM = 128, WRITERS = 8, READERS = 8, MAX_PER_WRITER = 10000, LAT_CAP = 400_000;
+
+    static final int DIM = 128,
+        WRITERS = 8,
+        READERS = 8,
+        MAX_PER_WRITER = 10000,
+        LAT_CAP = 400_000;
     static final ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
     static final ConcurrentHashMap<Long, Long> deletedAt = new ConcurrentHashMap<>();
     static final Ryw ryw = new Ryw();
     static final AtomicLong inserts = new AtomicLong(),
-            deletes = new AtomicLong(),
-            phantoms = new AtomicLong(),
-            queries = new AtomicLong(),
-            orderViol = new AtomicLong(),
-            dupViol = new AtomicLong(),
-            filterViol = new AtomicLong();
+        deletes = new AtomicLong(),
+        phantoms = new AtomicLong(),
+        queries = new AtomicLong(),
+        orderViol = new AtomicLong(),
+        dupViol = new AtomicLong(),
+        filterViol = new AtomicLong();
     static volatile boolean stop;
     static volatile int phase; // 0 idle, 1 consolidating
     static final long[][] lat = new long[2][];
-    static final AtomicInteger[] latN = {new AtomicInteger(), new AtomicInteger()};
+    static final AtomicInteger[] latN = { new AtomicInteger(), new AtomicInteger() };
 
     public static void main(String[] args) throws Exception {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 60;
         boolean sq8 = args.length > 1 && args[1].equals("sq8");
         System.out.println("jdk " + System.getProperty("java.version") + " seconds=" + seconds + " sq8=" + sq8);
         GraphT.Gen gen = new GraphT.Gen(DIM, 31, 60, 0.4f);
-        GraphIndex idx =
-                new GraphIndex(DIM, Metric.COSINE, GraphIndex.Params.defaults().withSq8(sq8));
+        GraphIndex idx = new GraphIndex(DIM, Metric.COSINE, GraphIndex.Params.defaults().withSq8(sq8));
         lat[0] = new long[LAT_CAP];
         lat[1] = new long[LAT_CAP];
-        long start = System.nanoTime(), end = start + seconds * 1_000_000_000L;
+        long start = System.nanoTime(),
+            end = start + seconds * 1_000_000_000L;
         List<Thread> threads = new ArrayList<>();
         long[][] lastIds = new long[WRITERS][100];
         int[] wInserted = new int[WRITERS];
         for (int w = 0; w < WRITERS; w++) {
             final int wi = w;
-            threads.add(new Thread(
-                    () -> {
-                        try {
-                            long base = (long) wi * 1_000_000L;
-                            int seq = 0;
-                            while (!stop && System.nanoTime() < end && seq < MAX_PER_WRITER) {
-                                double t = (System.nanoTime() - start) / 1e9;
-                                if (seq > 3000 + 90 * t) {
-                                    LockSupport.parkNanos(1_000_000L);
-                                    continue;
-                                }
-                                long id = base + seq;
-                                float[] v = gen.vec(id);
-                                idx.add(id, v);
-                                inserts.incrementAndGet();
-                                lastIds[wi][seq % 100] = id;
-                                seq++;
-                                wInserted[wi] = seq;
-                                if (seq % 20 == 0) {
-                                    ryw.probe(idx, id, v);
-                                }
-                                if (seq % 5 == 0 && seq > 400) { // churn: delete an id older than the last 300
-                                    long victim = base + (seq - 300 - (seq / 5) % 50);
-                                    if (idx.delete(victim)) {
-                                        deletes.incrementAndGet();
-                                        deletedAt.put(victim, System.nanoTime());
-                                    }
-                                }
-                            }
-                        } catch (Throwable e) {
-                            errors.add(e);
-                        }
-                    },
-                    "writer-" + w));
-        }
-        for (int r = 0; r < READERS; r++) {
-            final int ri = r;
-            threads.add(new Thread(
-                    () -> {
-                        try {
-                            SplittableRandom rnd = new SplittableRandom(1000 + ri);
-                            long n = 0;
-                            while (!stop && System.nanoTime() < end + 2_000_000_000L && n < 3_000_000) {
-                                n++;
-                                float[] q = gen.vec(5_000_000L + rnd.nextInt(100000));
-                                boolean filtered = n % 10 == 0;
-                                long t0 = System.nanoTime();
-                                int ph = phase;
-                                Hit[] h = filtered
-                                        ? idx.search(q, 10, id -> id % 7 == 0, 100)
-                                        : idx.search(q, 10, null, 100);
-                                long dt = System.nanoTime() - t0;
-                                if (ph == phase) {
-                                    int slot = latN[ph].getAndIncrement();
-                                    if (slot < LAT_CAP) lat[ph][slot] = dt;
-                                }
-                                queries.incrementAndGet();
-                                for (int i = 0; i < h.length; i++) {
-                                    Long da = deletedAt.get(h[i].id());
-                                    if (da != null && da < t0) phantoms.incrementAndGet();
-                                    if (i > 0 && h[i].score() > h[i - 1].score() + 1e-6f) orderViol.incrementAndGet();
-                                    for (int j = 0; j < i; j++) if (h[j].id() == h[i].id()) dupViol.incrementAndGet();
-                                    if (filtered && h[i].id() % 7 != 0) filterViol.incrementAndGet();
-                                }
-                            }
-                        } catch (Throwable e) {
-                            errors.add(e);
-                        }
-                    },
-                    "reader-" + r));
-        }
-        final List<String> consolidations = new ArrayList<>();
-        Thread cons = new Thread(
-                () -> {
+            threads.add(
+                new Thread(() -> {
                     try {
-                        long next = start + 8_000_000_000L;
-                        for (int round = 0; round < 12 && !stop; round++) {
-                            while (System.nanoTime() < next && !stop && System.nanoTime() < end)
-                                LockSupport.parkNanos(20_000_000L);
-                            if (stop || System.nanoTime() >= end) break;
-                            phase = 1;
-                            long a = System.nanoTime();
-                            int rec = idx.consolidate();
-                            double ms = (System.nanoTime() - a) / 1e6;
-                            phase = 0;
-                            consolidations.add(String.format(
-                                    "t=%.1fs recycled=%d took=%.0f ms tombstonesLeft=%d size=%d",
-                                    (a - start) / 1e9, rec, ms, idx.tombstoneCount(), idx.size()));
-                            next = System.nanoTime() + 7_000_000_000L;
+                        long base = (long) wi * 1_000_000L;
+                        int seq = 0;
+                        while (!stop && System.nanoTime() < end && seq < MAX_PER_WRITER) {
+                            double t = (System.nanoTime() - start) / 1e9;
+                            if (seq > 3000 + 90 * t) {
+                                LockSupport.parkNanos(1_000_000L);
+                                continue;
+                            }
+                            long id = base + seq;
+                            float[] v = gen.vec(id);
+                            idx.add(id, v);
+                            inserts.incrementAndGet();
+                            lastIds[wi][seq % 100] = id;
+                            seq++;
+                            wInserted[wi] = seq;
+                            if (seq % 20 == 0) {
+                                ryw.probe(idx, id, v);
+                            }
+                            if (seq % 5 == 0 && seq > 400) {
+                                // churn: delete an id older than the last 300
+                                long victim = base + (seq - 300 - ((seq / 5) % 50));
+                                if (idx.delete(victim)) {
+                                    deletes.incrementAndGet();
+                                    deletedAt.put(victim, System.nanoTime());
+                                }
+                            }
                         }
                     } catch (Throwable e) {
                         errors.add(e);
                     }
-                },
-                "consolidator");
+                }, "writer-" + w)
+            );
+        }
+        for (int r = 0; r < READERS; r++) {
+            final int ri = r;
+            threads.add(
+                new Thread(() -> {
+                    try {
+                        SplittableRandom rnd = new SplittableRandom(1000 + ri);
+                        long n = 0;
+                        while (!stop && System.nanoTime() < end + 2_000_000_000L && n < 3_000_000) {
+                            n++;
+                            float[] q = gen.vec(5_000_000L + rnd.nextInt(100000));
+                            boolean filtered = n % 10 == 0;
+                            long t0 = System.nanoTime();
+                            int ph = phase;
+                            Hit[] h = filtered ? idx.search(q, 10, id -> id % 7 == 0, 100) : idx.search(q, 10, null, 100);
+                            long dt = System.nanoTime() - t0;
+                            if (ph == phase) {
+                                int slot = latN[ph].getAndIncrement();
+                                if (slot < LAT_CAP) lat[ph][slot] = dt;
+                            }
+                            queries.incrementAndGet();
+                            for (int i = 0; i < h.length; i++) {
+                                Long da = deletedAt.get(h[i].id());
+                                if (da != null && da < t0) phantoms.incrementAndGet();
+                                if (i > 0 && h[i].score() > h[i - 1].score() + 1e-6f) orderViol.incrementAndGet();
+                                for (int j = 0; j < i; j++) if (h[j].id() == h[i].id()) dupViol.incrementAndGet();
+                                if (filtered && h[i].id() % 7 != 0) filterViol.incrementAndGet();
+                            }
+                        }
+                    } catch (Throwable e) {
+                        errors.add(e);
+                    }
+                }, "reader-" + r)
+            );
+        }
+        final List<String> consolidations = new ArrayList<>();
+        Thread cons = new Thread(() -> {
+            try {
+                long next = start + 8_000_000_000L;
+                for (int round = 0; round < 12 && !stop; round++) {
+                    while (System.nanoTime() < next && !stop && System.nanoTime() < end) LockSupport.parkNanos(20_000_000L);
+                    if (stop || System.nanoTime() >= end) break;
+                    phase = 1;
+                    long a = System.nanoTime();
+                    int rec = idx.consolidate();
+                    double ms = (System.nanoTime() - a) / 1e6;
+                    phase = 0;
+                    consolidations.add(
+                        String.format(
+                            "t=%.1fs recycled=%d took=%.0f ms tombstonesLeft=%d size=%d",
+                            (a - start) / 1e9,
+                            rec,
+                            ms,
+                            idx.tombstoneCount(),
+                            idx.size()
+                        )
+                    );
+                    next = System.nanoTime() + 7_000_000_000L;
+                }
+            } catch (Throwable e) {
+                errors.add(e);
+            }
+        }, "consolidator");
         threads.add(cons);
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join((seconds + 60) * 1000L);
@@ -155,15 +163,16 @@ public final class GraphConcurrencyTest {
         double elapsed = (System.nanoTime() - start) / 1e9;
 
         System.out.printf(
-                "elapsed %.1fs inserts=%d deletes=%d queries=%d (%.0f q/s) size=%d tombstones=%d ordinals=%d%n",
-                elapsed,
-                inserts.get(),
-                deletes.get(),
-                queries.get(),
-                queries.get() / elapsed,
-                idx.size(),
-                idx.tombstoneCount(),
-                idx.ordinalsAllocated());
+            "elapsed %.1fs inserts=%d deletes=%d queries=%d (%.0f q/s) size=%d tombstones=%d ordinals=%d%n",
+            elapsed,
+            inserts.get(),
+            deletes.get(),
+            queries.get(),
+            queries.get() / elapsed,
+            idx.size(),
+            idx.tombstoneCount(),
+            idx.ordinalsAllocated()
+        );
         for (String c : consolidations) System.out.println("  consolidate " + c);
         GraphT.check(errors.isEmpty(), "zero exceptions, got " + errors.size());
         for (Throwable e : errors) {
@@ -171,23 +180,26 @@ public final class GraphConcurrencyTest {
             e.printStackTrace(System.out);
         }
         System.out.println(ryw.line());
+        GraphT.check(ryw.absent.get() == 0, "read-your-writes: id not present after insert (" + ryw.absent.get() + " of " + ryw.probes.get() + " probes)");
         GraphT.check(
-                ryw.absent.get() == 0,
-                "read-your-writes: id not present after insert (" + ryw.absent.get() + " of " + ryw.probes.get()
-                        + " probes)");
-        GraphT.check(
-                ryw.selfMiss.get() <= Ryw.SELF_SEARCH_TOLERANCE,
-                "self-search recall: " + ryw.selfMiss.get() + " misses of " + ryw.probes.get() + " probes at ef "
-                        + ryw.ef(idx) + ", tolerance " + Ryw.SELF_SEARCH_TOLERANCE + " per run (see issue #38)");
+            ryw.selfMiss.get() <= Ryw.SELF_SEARCH_TOLERANCE,
+            "self-search recall: " +
+                ryw.selfMiss.get() +
+                " misses of " +
+                ryw.probes.get() +
+                " probes at ef " +
+                ryw.ef(idx) +
+                ", tolerance " +
+                Ryw.SELF_SEARCH_TOLERANCE +
+                " per run (see issue #38)"
+        );
         GraphT.check(phantoms.get() == 0, "deleted ids returned after delete: " + phantoms.get());
         GraphT.check(
-                orderViol.get() == 0 && dupViol.get() == 0 && filterViol.get() == 0,
-                "order/dup/filter violations " + orderViol + "/" + dupViol + "/" + filterViol);
-        GraphT.check(
-                idx.size() == inserts.get() - deletes.get(),
-                "size " + idx.size() + " == inserts - deletes " + (inserts.get() - deletes.get()));
-        GraphT.check(
-                consolidations.size() >= 1 || seconds < 10, "at least one consolidation ran: " + consolidations.size());
+            orderViol.get() == 0 && dupViol.get() == 0 && filterViol.get() == 0,
+            "order/dup/filter violations " + orderViol + "/" + dupViol + "/" + filterViol
+        );
+        GraphT.check(idx.size() == inserts.get() - deletes.get(), "size " + idx.size() + " == inserts - deletes " + (inserts.get() - deletes.get()));
+        GraphT.check(consolidations.size() >= 1 || seconds < 10, "at least one consolidation ran: " + consolidations.size());
 
         verify(idx, gen, lastIds, "final (before extra consolidate)");
         int rec = idx.consolidate();
@@ -199,13 +211,14 @@ public final class GraphConcurrencyTest {
             int n = Math.min(latN[ph].get(), LAT_CAP);
             long[] s = GraphT.sorted(lat[ph], n);
             System.out.printf(
-                    "  reader latency %-14s n=%d p50=%d us p99=%d us p99.9=%d us max=%d us%n",
-                    ph == 0 ? "no-consolidate" : "consolidating",
-                    n,
-                    GraphT.pct(s, .5) / 1000,
-                    GraphT.pct(s, .99) / 1000,
-                    GraphT.pct(s, .999) / 1000,
-                    n == 0 ? 0 : s[n - 1] / 1000);
+                "  reader latency %-14s n=%d p50=%d us p99=%d us p99.9=%d us max=%d us%n",
+                ph == 0 ? "no-consolidate" : "consolidating",
+                n,
+                GraphT.pct(s, .5) / 1000,
+                GraphT.pct(s, .99) / 1000,
+                GraphT.pct(s, .999) / 1000,
+                n == 0 ? 0 : s[n - 1] / 1000
+            );
         }
         System.out.printf("RESULT checks=%d failures=%d%n", GraphT.checks, GraphT.failures);
         if (GraphT.exitOnFailure) System.exit(GraphT.failures == 0 ? 0 : 1);
@@ -226,12 +239,14 @@ public final class GraphConcurrencyTest {
      * These are measurements of the default ef, not a guarantee of it.
      */
     static final class Ryw {
+
         /** self-search runs at this multiple of the index's own efSearch */
         static final int SELF_SEARCH_EF_FACTOR = 10;
         /** most self-search misses a run may have (per run, 3,360 probes in the 60 s program) */
         static final long SELF_SEARCH_TOLERANCE = 1;
-
-        final AtomicLong probes = new AtomicLong(), absent = new AtomicLong(), selfMiss = new AtomicLong();
+        final AtomicLong probes = new AtomicLong(),
+            absent = new AtomicLong(),
+            selfMiss = new AtomicLong();
 
         int ef(GraphIndex idx) {
             return idx.params().efSearch() * SELF_SEARCH_EF_FACTOR;
@@ -247,13 +262,13 @@ public final class GraphConcurrencyTest {
         }
 
         String line() {
-            return "RYW membership checks=" + probes.get() + " missing=" + absent.get() + " selfSearchMisses="
-                    + selfMiss.get() + " of " + probes.get();
+            return "RYW membership checks=" + probes.get() + " missing=" + absent.get() + " selfSearchMisses=" + selfMiss.get() + " of " + probes.get();
         }
     }
 
     static void verify(GraphIndex idx, GraphT.Gen gen, long[][] lastIds, String label) {
-        int miss = 0, total = 0;
+        int miss = 0,
+            total = 0;
         for (long[] ids : lastIds)
             for (long id : ids) {
                 if (id == 0 && ids[0] == 0 && false) continue;
@@ -265,7 +280,8 @@ public final class GraphConcurrencyTest {
                 if (!f) miss++;
             }
         GraphT.check(miss == 0, label + ": writers find their last inserts, missing " + miss + " of " + total);
-        int ph = 0, checked = 0;
+        int ph = 0,
+            checked = 0;
         for (var e : deletedAt.entrySet()) {
             if (checked++ >= 3000) break;
             for (Hit x : idx.search(gen.vec(e.getKey()), 10, null, 100)) if (x.id() == e.getKey()) ph++;

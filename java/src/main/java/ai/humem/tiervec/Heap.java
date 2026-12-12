@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 /** Binary min-heap on a float key with an int payload (primitive, reusable). For a max-heap push the negated key. */
 final class Heap {
+
     float[] k = new float[64];
     int[] v = new int[64];
     int n;
@@ -47,7 +48,7 @@ final class Heap {
         float key = k[last];
         int val = v[last];
         int i = 0;
-        for (; ; ) {
+        for (;;) {
             int c = 2 * i + 1;
             if (c >= last) break;
             if (c + 1 < last && k[c + 1] < k[c]) c++;

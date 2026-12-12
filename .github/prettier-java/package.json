@@ -1,0 +1,9 @@
+{
+  "name": "tiervec-java-format",
+  "private": true,
+  "description": "Pinned tools of the Java format check (see .prettierrc.yml and the job code style of ci.yml)",
+  "devDependencies": {
+    "prettier": "3.10.2",
+    "prettier-plugin-java": "2.12.0"
+  }
+}

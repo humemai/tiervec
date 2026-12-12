@@ -9,14 +9,14 @@ import org.junit.jupiter.api.Test;
 
 /** A rebuild must settle the retrain trigger: when k-means leaves the lists skewed, adding one vector must not start another rebuild. */
 class IvfRetrainSettlesTest {
+
     static final int DIM = 64;
 
     private static IvfIndex.Params params(int trainAt) {
         IvfIndex.Params p = new IvfIndex.Params();
         p.trainAt = trainAt;
         p.nlist = 20; // lists of about 100 vectors, above the 64 a list needs before skew counts
-        p.skewRatio =
-                1.2; // below what k-means gives on clustered data, as 8 is below what it gives on high-dimensional data
+        p.skewRatio = 1.2; // below what k-means gives on clustered data, as 8 is below what it gives on high-dimensional data
         p.minAddsForDrift = Integer.MAX_VALUE; // the drift trigger stays out of this test
         p.growthRatio = 100;
         return p;
@@ -29,8 +29,7 @@ class IvfRetrainSettlesTest {
         IvfIndex ix = new IvfIndex(DIM, Metric.COSINE, params(n));
         for (int i = 0; i < n; i++) ix.add(i, a[i]);
         assertTrue(ix.isTrained());
-        assertTrue(
-                ix.listSkew() > 1.2 * 1.5, "the test needs k-means to leave skew above the bar, got " + ix.listSkew());
+        assertTrue(ix.listSkew() > 1.2 * 1.5, "the test needs k-means to leave skew above the bar, got " + ix.listSkew());
         assertFalse(ix.needsRetrain(), "right after the build, skew " + ix.listSkew());
         int built = ix.rebuildCount();
         for (int i = 0; i < 50; i++) {

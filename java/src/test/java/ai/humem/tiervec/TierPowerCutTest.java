@@ -45,6 +45,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  * and drops what was not flushed at a crash would test the order itself; this version has none, and the claim stays "process kill, not power loss".
  */
 class TierPowerCutTest {
+
     static final int DIM = TierReopenTest.DIM;
     static final int ROWS = 400;
     /** rows in the tail at each checkpoint */
@@ -106,8 +107,7 @@ class TierPowerCutTest {
     }
 
     private static void assertServes(TieredIndex u, Hit[][] want, String what) {
-        for (int i = 0; i < qs.length; i++)
-            assertArrayEquals(want[i], u.search(qs[i], 10, null), what + ", query " + i);
+        for (int i = 0; i < qs.length; i++) assertArrayEquals(want[i], u.search(qs[i], 10, null), what + ", query " + i);
     }
 
     /** the files of a directory, without the lock file (it holds nothing, and Windows does not let a locked file be read) */
@@ -115,8 +115,7 @@ class TierPowerCutTest {
         Map<String, byte[]> m = new TreeMap<>();
         try (Stream<Path> s = Files.list(d)) {
             for (Path p : (Iterable<Path>) s::iterator) {
-                if (!p.getFileName().toString().equals(DirectoryLock.FILE))
-                    m.put(p.getFileName().toString(), Files.readAllBytes(p));
+                if (!p.getFileName().toString().equals(DirectoryLock.FILE)) m.put(p.getFileName().toString(), Files.readAllBytes(p));
             }
         }
         return m;
@@ -133,9 +132,10 @@ class TierPowerCutTest {
 
     private static Set<String> names(Path d) throws IOException {
         try (Stream<Path> s = Files.list(d)) {
-            return s.map(p -> p.getFileName().toString())
-                    .filter(n -> !n.equals(DirectoryLock.FILE))
-                    .collect(Collectors.toCollection(TreeSet::new));
+            return s
+                .map(p -> p.getFileName().toString())
+                .filter(n -> !n.equals(DirectoryLock.FILE))
+                .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
@@ -151,8 +151,7 @@ class TierPowerCutTest {
 
     private static final UnaryOperator<byte[]> EMPTY = b -> new byte[0];
     private static final UnaryOperator<byte[]> HALF = b -> Arrays.copyOf(b, b.length / 2);
-    private static final UnaryOperator<byte[]> ZEROS =
-            b -> new byte[b.length]; // the length reached the disk and the bytes did not
+    private static final UnaryOperator<byte[]> ZEROS = b -> new byte[b.length]; // the length reached the disk and the bytes did not
 
     /** the name is not there after the cut */
     private static Consumer<Map<String, byte[]>> lose(String name) {
@@ -179,9 +178,9 @@ class TierPowerCutTest {
 
     static Stream<Cut> cuts() {
         final String m2 = Manifest.manifestName(2),
-                tmp = m2 + ".tmp",
-                seg3 = Manifest.segName(3),
-                tomb2 = Manifest.tombName(2);
+            tmp = m2 + ".tmp",
+            seg3 = Manifest.segName(3),
+            tomb2 = Manifest.tombName(2);
         final FaultHook.Step renamed = FaultHook.Step.MANIFEST_RENAMED;
         List<Cut> l = new ArrayList<>();
         // a process kill after each step: the files are as they are
@@ -189,48 +188,20 @@ class TierPowerCutTest {
             l.add(new Cut("process kill after " + s, s, f -> {}, s.ordinal() >= renamed.ordinal() ? 2 : 1));
         }
         // the names are not flushed before the directory flush of step 3: the new segment may be gone
-        l.add(new Cut(
-                "power cut after SEGMENTS_WRITTEN, the new segment's name is lost",
-                FaultHook.Step.SEGMENTS_WRITTEN,
-                lose(seg3),
-                1));
-        l.add(new Cut(
-                "power cut after TAIL_WRITTEN, the new tail file's name is lost",
-                FaultHook.Step.TAIL_WRITTEN,
-                lose(Manifest.tailName(2)),
-                1));
-        // the bytes of the temporary manifest are not flushed before step 5, and its name is not flushed at all before
-        // the rename
-        l.add(new Cut(
-                "power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is lost",
-                FaultHook.Step.MANIFEST_TMP_WRITTEN,
-                lose(tmp),
-                1));
-        l.add(new Cut(
-                "power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is empty",
-                FaultHook.Step.MANIFEST_TMP_WRITTEN,
-                change(tmp, EMPTY),
-                1));
-        l.add(new Cut(
-                "power cut after MANIFEST_TMP_WRITTEN, half of the temporary manifest is left",
-                FaultHook.Step.MANIFEST_TMP_WRITTEN,
-                change(tmp, HALF),
-                1));
-        l.add(new Cut(
-                "power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is zeros",
-                FaultHook.Step.MANIFEST_TMP_WRITTEN,
-                change(tmp, ZEROS),
-                1));
-        l.add(new Cut(
-                "power cut after MANIFEST_TMP_SYNCED, the name of the temporary manifest is lost",
-                FaultHook.Step.MANIFEST_TMP_SYNCED,
-                lose(tmp),
-                1));
+        l.add(new Cut("power cut after SEGMENTS_WRITTEN, the new segment's name is lost", FaultHook.Step.SEGMENTS_WRITTEN, lose(seg3), 1));
+        l.add(new Cut("power cut after TAIL_WRITTEN, the new tail file's name is lost", FaultHook.Step.TAIL_WRITTEN, lose(Manifest.tailName(2)), 1));
+        // the bytes of the temporary manifest are not flushed before step 5, and its name is not flushed at all before the rename
+        l.add(new Cut("power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is lost", FaultHook.Step.MANIFEST_TMP_WRITTEN, lose(tmp), 1));
+        l.add(new Cut("power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is empty", FaultHook.Step.MANIFEST_TMP_WRITTEN, change(tmp, EMPTY), 1));
+        l.add(
+            new Cut("power cut after MANIFEST_TMP_WRITTEN, half of the temporary manifest is left", FaultHook.Step.MANIFEST_TMP_WRITTEN, change(tmp, HALF), 1)
+        );
+        l.add(new Cut("power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is zeros", FaultHook.Step.MANIFEST_TMP_WRITTEN, change(tmp, ZEROS), 1));
+        l.add(new Cut("power cut after MANIFEST_TMP_SYNCED, the name of the temporary manifest is lost", FaultHook.Step.MANIFEST_TMP_SYNCED, lose(tmp), 1));
         // the rename is not flushed before step 7: the old name or the new one, so here the old one
         l.add(new Cut("power cut after MANIFEST_RENAMED, the rename is lost", renamed, undoRename(m2, tmp), 1));
-        // the order is broken: the rename or the name reached the disk and the bytes did not. The readers must find it
-        // and use generation 1
-        for (FaultHook.Step s : new FaultHook.Step[] {renamed, FaultHook.Step.DIR_SYNCED_AFTER_RENAME}) {
+        // the order is broken: the rename or the name reached the disk and the bytes did not. The readers must find it and use generation 1
+        for (FaultHook.Step s : new FaultHook.Step[] { renamed, FaultHook.Step.DIR_SYNCED_AFTER_RENAME }) {
             final String at = " after " + s + ", ";
             l.add(new Cut("broken order" + at + "the manifest is empty", s, change(m2, EMPTY), 1));
             l.add(new Cut("broken order" + at + "half of the manifest is left", s, change(m2, HALF), 1));
@@ -264,13 +235,9 @@ class TierPowerCutTest {
             assertNull(u.openFallbackCause(), cut.name());
             assertEquals((int) (gen + 1) * (ROWS + TAIL), u.size(), cut.name());
             assertServes(u, want, cut.name());
-            assertEquals(
-                    expected(latest),
-                    names(dir),
-                    cut.name() + ": open removed every file of the other generation and every temporary file");
+            assertEquals(expected(latest), names(dir), cut.name() + ": open removed every file of the other generation and every temporary file");
             // the work goes on from here: the next checkpoint is the next generation, and it opens
-            SegmentTestSupport.asNewerMinor(
-                    dir); // so that the next checkpoint publishes although the tier has nothing to record (#226)
+            SegmentTestSupport.asNewerMinor(dir); // so that the next checkpoint publishes although the tier has nothing to record (#226)
             u.checkpoint(dir);
         }
         assertEquals(gen + 1, Manifest.readLatest(dir).generation(), cut.name());

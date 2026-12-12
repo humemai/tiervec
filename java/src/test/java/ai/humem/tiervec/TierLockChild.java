@@ -11,6 +11,7 @@ import java.nio.file.Path;
  * {@link TierLockTest#READY} and keeps the tier until its input ends.
  */
 public final class TierLockChild {
+
     private TierLockChild() {}
 
     public static void main(String[] args) throws Exception {
@@ -20,9 +21,8 @@ public final class TierLockChild {
                 case "open" -> {
                     try {
                         TieredIndex.open(dir, TierReopenTest.DIM, Metric.L2, TierReopenTest.cfg(), () -> {
-                                    throw new AssertionError("a locked directory must not lead to a rebuild");
-                                })
-                                .close();
+                            throw new AssertionError("a locked directory must not lead to a rebuild");
+                        }).close();
                     } catch (DirectoryLockedException e) {
                         TieredIndex.open(dir, TierReopenTest.cfg()).close(); // throws the same
                     }

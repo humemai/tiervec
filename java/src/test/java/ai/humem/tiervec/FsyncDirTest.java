@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** The directory flush of a publish: it works where the JDK can open a directory, does nothing on Windows, and hides no other failure. */
 class FsyncDirTest {
+
     @TempDir
     Path tmp;
 

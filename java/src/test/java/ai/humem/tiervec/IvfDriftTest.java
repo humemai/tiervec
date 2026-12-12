@@ -6,6 +6,7 @@ package ai.humem.tiervec;
  * needsRetrain() notices it. Arg: n (default 20000).
  */
 public final class IvfDriftTest {
+
     static final int DIM = 128;
 
     public static void main(String[] args) {
@@ -17,12 +18,14 @@ public final class IvfDriftTest {
         Metric m = Metric.COSINE;
         long[] ids = IvfT.seqIds(2 * n);
         float[][] st = new float[2 * n][];
-        float[][] sa = IvfT.stored(m, a, 0, n), sb = IvfT.stored(m, b, 0, n);
+        float[][] sa = IvfT.stored(m, a, 0, n),
+            sb = IvfT.stored(m, b, 0, n);
         for (int i = 0; i < n; i++) {
             st[i] = sa[i];
             st[n + i] = sb[i];
         }
-        float[][] qa = new float[nq][], qb = new float[nq][];
+        float[][] qa = new float[nq][],
+            qb = new float[nq][];
         for (int i = 0; i < nq; i++) {
             qa[i] = a[n + i];
             qb[i] = b[n + i];
@@ -37,21 +40,28 @@ public final class IvfDriftTest {
         for (int i = 0; i < n; i++) onlyA[i] = true;
         Hit[][] ta0 = IvfT.truths(m, ids, st, onlyA, qa, 10, null);
         double[] base = IvfT.eval(ix, qa, ta0, 0, 10);
-        System.out.println("DRIFT before the shift (A only): nlist " + ix.nlist() + " recall@10 on A queries "
-                + String.format("%.4f", base[0]) + " " + String.format("%.1f", base[1]) + " us/query; drift ratio "
-                + String.format("%.3f", ix.driftRatio()) + ", skew " + String.format("%.2f", ix.listSkew())
-                + ", needsRetrain " + ix.needsRetrain());
+        System.out.println(
+            "DRIFT before the shift (A only): nlist " +
+                ix.nlist() +
+                " recall@10 on A queries " +
+                String.format("%.4f", base[0]) +
+                " " +
+                String.format("%.1f", base[1]) +
+                " us/query; drift ratio " +
+                String.format("%.3f", ix.driftRatio()) +
+                ", skew " +
+                String.format("%.2f", ix.listSkew()) +
+                ", needsRetrain " +
+                ix.needsRetrain()
+        );
         IvfT.check(base[0] >= 0.9, "baseline recall " + base[0]);
-        IvfT.check(
-                !ix.needsRetrain(),
-                "no retrain needed on the training distribution (drift " + ix.driftRatio() + ", skew " + ix.listSkew()
-                        + ")");
+        IvfT.check(!ix.needsRetrain(), "no retrain needed on the training distribution (drift " + ix.driftRatio() + ", skew " + ix.listSkew() + ")");
 
         for (int i = 0; i < n; i++) ix.add(n + i, b[i]);
         IvfT.check(ix.size() == 2 * n, "size after the shifted inserts");
         Hit[][] ta = IvfT.truths(m, ids, st, null, qa, 10, null);
         Hit[][] tb = IvfT.truths(m, ids, st, null, qb, 10, null);
-        int[] nps = {8, 16, 35, 64};
+        int[] nps = { 8, 16, 35, 64 };
         double[][] before = report("after the shift, NO retrain", ix, qa, qb, ta, tb, nps);
         boolean need = ix.needsRetrain();
         IvfT.check(need, "needsRetrain notices the drift (drift " + ix.driftRatio() + ", skew " + ix.listSkew() + ")");
@@ -63,15 +73,9 @@ public final class IvfDriftTest {
         IvfT.check(ix.nlist() == (int) Math.round(4 * Math.sqrt(2 * n)), "nlist after, got " + ix.nlist());
         IvfT.check(ix.size() == 2 * n, "size after retrain");
         double[][] after = report("after retrain()", ix, qa, qb, ta, tb, nps);
-        IvfT.check(
-                !ix.needsRetrain(),
-                "no retrain needed after retrain (drift " + ix.driftRatio() + ", skew " + ix.listSkew() + ")");
-        IvfT.check(
-                after[2][0] >= 0.9 && after[2][2] >= 0.9,
-                "recall at nprobe 35 after retrain: A " + after[2][0] + ", B " + after[2][2]);
-        IvfT.check(
-                after[2][0] >= before[2][0] - 0.02 && after[2][2] >= before[2][2] - 0.02,
-                "retrain does not lose recall at nprobe 35");
+        IvfT.check(!ix.needsRetrain(), "no retrain needed after retrain (drift " + ix.driftRatio() + ", skew " + ix.listSkew() + ")");
+        IvfT.check(after[2][0] >= 0.9 && after[2][2] >= 0.9, "recall at nprobe 35 after retrain: A " + after[2][0] + ", B " + after[2][2]);
+        IvfT.check(after[2][0] >= before[2][0] - 0.02 && after[2][2] >= before[2][2] - 0.02, "retrain does not lose recall at nprobe 35");
         IvfT.check(ix.lastError() == null, "no error");
         IvfT.done("IvfDriftTest");
     }
@@ -81,18 +85,42 @@ public final class IvfDriftTest {
         int[] sz = ix.listSizes();
         int max = 0;
         for (int s : sz) max = Math.max(max, s);
-        System.out.println("DRIFT " + label + ": nlist " + ix.nlist() + ", size " + ix.size() + ", largest list " + max
-                + ", mean list " + String.format("%.1f", (double) ix.size() / ix.nlist()) + ", drift ratio "
-                + String.format("%.3f", ix.driftRatio()) + ", skew " + String.format("%.2f", ix.listSkew())
-                + ", needsRetrain " + ix.needsRetrain());
+        System.out.println(
+            "DRIFT " +
+                label +
+                ": nlist " +
+                ix.nlist() +
+                ", size " +
+                ix.size() +
+                ", largest list " +
+                max +
+                ", mean list " +
+                String.format("%.1f", (double) ix.size() / ix.nlist()) +
+                ", drift ratio " +
+                String.format("%.3f", ix.driftRatio()) +
+                ", skew " +
+                String.format("%.2f", ix.listSkew()) +
+                ", needsRetrain " +
+                ix.needsRetrain()
+        );
         double[][] rows = new double[nps.length][];
         for (int i = 0; i < nps.length; i++) {
             double[] x = IvfT.eval(ix, qa, ta, nps[i], 10);
             double[] y = IvfT.eval(ix, qb, tb, nps[i], 10);
-            rows[i] = new double[] {x[0], x[1], y[0], y[1]};
-            System.out.println("DRIFT   nprobe " + nps[i] + ": A queries recall@10 " + String.format("%.4f", x[0]) + " "
-                    + String.format("%.1f", x[1]) + " us | B queries recall@10 " + String.format("%.4f", y[0]) + " "
-                    + String.format("%.1f", y[1]) + " us");
+            rows[i] = new double[] { x[0], x[1], y[0], y[1] };
+            System.out.println(
+                "DRIFT   nprobe " +
+                    nps[i] +
+                    ": A queries recall@10 " +
+                    String.format("%.4f", x[0]) +
+                    " " +
+                    String.format("%.1f", x[1]) +
+                    " us | B queries recall@10 " +
+                    String.format("%.4f", y[0]) +
+                    " " +
+                    String.format("%.1f", y[1]) +
+                    " us"
+            );
         }
         return rows;
     }

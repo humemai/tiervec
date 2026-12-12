@@ -12,6 +12,7 @@ import java.util.Set;
  * the library, so that a mistake in a kernel cannot hide itself.
  */
 final class LiveRows {
+
     /** a score that differs from the exact one by more than this is the score of another vector; it covers the rounding of float32 kernels */
     static final double TOLERANCE = 1e-4;
     /** two exact scores this close are a tie when recall is scored */
@@ -23,16 +24,13 @@ final class LiveRows {
     void apply(Runbook.Op write) {
         switch (write.kind()) {
             case CREATE, REUSE -> {
-                if (rows.putIfAbsent(write.id(), write.vec()) != null)
-                    throw new IllegalStateException(write.kind() + " of the live id " + write.id());
+                if (rows.putIfAbsent(write.id(), write.vec()) != null) throw new IllegalStateException(write.kind() + " of the live id " + write.id());
             }
             case UPDATE -> {
-                if (rows.replace(write.id(), write.vec()) == null)
-                    throw new IllegalStateException("UPDATE of the id " + write.id() + ", which is not live");
+                if (rows.replace(write.id(), write.vec()) == null) throw new IllegalStateException("UPDATE of the id " + write.id() + ", which is not live");
             }
             case DELETE -> {
-                if (rows.remove(write.id()) == null)
-                    throw new IllegalStateException("DELETE of the id " + write.id() + ", which is not live");
+                if (rows.remove(write.id()) == null) throw new IllegalStateException("DELETE of the id " + write.id() + ", which is not live");
             }
             default -> throw new IllegalArgumentException(write.kind() + " is not a single write");
         }
@@ -52,7 +50,9 @@ final class LiveRows {
     }
 
     static double cosine(float[] a, float[] b) {
-        double ab = 0, aa = 0, bb = 0;
+        double ab = 0,
+            aa = 0,
+            bb = 0;
         for (int i = 0; i < a.length; i++) {
             ab += (double) a[i] * b[i];
             aa += (double) a[i] * a[i];
@@ -107,14 +107,15 @@ final class LiveRows {
 
     /** the exact answer among {@code candidates}, which are different live ids, as the allowed set of a filtered search is */
     Top top(float[] q, int k, long[] candidates) {
-        int n = Math.min(k, candidates.length), held = 0;
+        int n = Math.min(k, candidates.length),
+            held = 0;
         long[] ids = new long[n];
         double[] scores = new double[n];
         for (long id : candidates) {
             double s = cosine(q, rows.get(id));
-            if (held == n && (n == 0 || s < scores[n - 1] || s == scores[n - 1] && id > ids[n - 1])) continue;
+            if (held == n && (n == 0 || s < scores[n - 1] || (s == scores[n - 1] && id > ids[n - 1]))) continue;
             int j = held < n ? held++ : n - 1;
-            while (j > 0 && (scores[j - 1] < s || scores[j - 1] == s && ids[j - 1] > id)) {
+            while (j > 0 && (scores[j - 1] < s || (scores[j - 1] == s && ids[j - 1] > id))) {
                 scores[j] = scores[j - 1];
                 ids[j] = ids[j - 1];
                 j--;

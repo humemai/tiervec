@@ -19,8 +19,11 @@ import java.util.SplittableRandom;
  * the filtered searches and {@code held} queries of the runbook, which are never rows; the other vectors are the pool of the rows.
  */
 final class RealPool implements Runbook.Pool {
+
     /** as in screen S23 (OutsideConfirm on its branch): the dimension, the clusters, and the filtered queries per cluster */
-    static final int DIM = 768, CLUSTERS = 8, FILTERED = 25;
+    static final int DIM = 768,
+        CLUSTERS = 8,
+        FILTERED = 25;
 
     private final float[][] centres = new float[CLUSTERS][];
     private final List<List<float[]>> free = new ArrayList<>();
@@ -29,7 +32,6 @@ final class RealPool implements Runbook.Pool {
     final float[][][] filtered = new float[CLUSTERS][FILTERED][];
     /** the cluster of every vector of the set */
     final Map<float[], Integer> cluster = new IdentityHashMap<>();
-
     private final String meta;
 
     RealPool(Path dir, long seed, int held) throws IOException {
@@ -38,17 +40,16 @@ final class RealPool implements Runbook.Pool {
             p.load(in);
         }
         StringBuilder m = new StringBuilder();
-        p.stringPropertyNames().stream()
-                .sorted()
-                .forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
+        p.stringPropertyNames()
+            .stream()
+            .sorted()
+            .forEach(k -> m.append(k).append('=').append(p.getProperty(k)).append(' '));
         int count = Integer.parseInt(p.getProperty("count"));
         if (Integer.parseInt(p.getProperty("dim")) != DIM || Integer.parseInt(p.getProperty("clusters")) != CLUSTERS) {
             throw new IllegalArgumentException("the set needs " + DIM + " dimensions and " + CLUSTERS + " clusters");
         }
         byte[] label = Files.readAllBytes(dir.resolve("cluster.u8"));
-        if (label.length != count)
-            throw new IllegalArgumentException(
-                    "cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
+        if (label.length != count) throw new IllegalArgumentException("cluster.u8 has " + label.length + " bytes, the set " + count + " vectors");
         float[][] c = read(dir.resolve("centres.f32"), CLUSTERS);
         System.arraycopy(c, 0, centres, 0, CLUSTERS);
         float[][] all = read(dir.resolve("pool.f32"), count);
@@ -60,22 +61,16 @@ final class RealPool implements Runbook.Pool {
         }
         for (int i = 0; i < CLUSTERS; i++) {
             List<float[]> mine = of.get(i);
-            if (mine.size() <= FILTERED + held)
-                throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
+            if (mine.size() <= FILTERED + held) throw new IllegalStateException("cluster " + i + " has only " + mine.size() + " vectors");
             SplittableRandom r = new SplittableRandom(18_000_000L + 1000 * seed + i);
-            for (int j = 0; j < FILTERED + held; j++)
-                java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
+            for (int j = 0; j < FILTERED + held; j++) java.util.Collections.swap(mine, j, j + r.nextInt(mine.size() - j));
             for (int j = 0; j < FILTERED; j++) filtered[i][j] = mine.get(j);
             queries[i] = mine.subList(FILTERED, FILTERED + held).toArray(new float[0][]);
             List<float[]> rest = new ArrayList<>(mine.subList(FILTERED + held, mine.size()));
             free.add(rest);
             m.append("pool").append(i).append('=').append(rest.size()).append(' ');
         }
-        meta = m.append("filteredPerCluster=")
-                .append(FILTERED)
-                .append(" heldPerCluster=")
-                .append(held)
-                .toString();
+        meta = m.append("filteredPerCluster=").append(FILTERED).append(" heldPerCluster=").append(held).toString();
     }
 
     private static float[][] read(Path file, int rows) throws IOException {
@@ -113,7 +108,8 @@ final class RealPool implements Runbook.Pool {
         List<float[]> mine = free.get(c);
         if (mine.isEmpty()) throw new IllegalStateException("the pool of cluster " + c + " is empty");
         int i = r.nextInt(mine.size());
-        float[] v = mine.get(i), last = mine.remove(mine.size() - 1);
+        float[] v = mine.get(i),
+            last = mine.remove(mine.size() - 1);
         if (i < mine.size()) mine.set(i, last);
         return v;
     }

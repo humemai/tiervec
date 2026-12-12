@@ -31,8 +31,15 @@ import org.junit.jupiter.api.Test;
  */
 @Tag("slow")
 class ApplyStressTest {
-    static final int DIM = 16, GROUPS = 8, MEMBERS = 4, WRITERS = 2, READERS = 4, FILLERS = 100;
-    static final long BASE = 1000, RUN_MS = 8000;
+
+    static final int DIM = 16,
+        GROUPS = 8,
+        MEMBERS = 4,
+        WRITERS = 2,
+        READERS = 4,
+        FILLERS = 100;
+    static final long BASE = 1000,
+        RUN_MS = 8000;
 
     static long idOf(long gen, int group, int member) {
         return BASE + (gen * GROUPS + group) * MEMBERS + member;
@@ -77,18 +84,28 @@ class ApplyStressTest {
             int g = groupOf(id);
             if (onlyGroup >= 0 && g != onlyGroup) return "a hit of group " + g + " in a search for group " + onlyGroup;
             long ge = genOf(id);
-            if (gen[g] >= 0 && gen[g] != ge)
-                return "group " + g + " shows generations " + gen[g] + " and " + ge
-                        + " together (the adds without the deletes of one batch)";
+            if (gen[g] >= 0 && gen[g] != ge) return (
+                "group " + g + " shows generations " + gen[g] + " and " + ge + " together (the adds without the deletes of one batch)"
+            );
             gen[g] = ge;
             count[g]++;
         }
         for (int g = 0; g < GROUPS; g++) {
             if (onlyGroup >= 0 && g != onlyGroup) continue;
             if (count[g] != MEMBERS) {
-                return "group " + g + " shows " + count[g] + " of " + MEMBERS + " ids"
-                        + (count[g] == 0 ? " (neither the old nor the new ones)" : "") + ", " + hits.length
-                        + " hits in all";
+                return (
+                    "group " +
+                    g +
+                    " shows " +
+                    count[g] +
+                    " of " +
+                    MEMBERS +
+                    " ids" +
+                    (count[g] == 0 ? " (neither the old nor the new ones)" : "") +
+                    ", " +
+                    hits.length +
+                    " hits in all"
+                );
             }
         }
         return null;
@@ -116,59 +133,59 @@ class ApplyStressTest {
             }
             ix.apply(new TieredIndex.Batch(init, List.of()));
 
-            final long[] gen =
-                    new long[GROUPS]; // each group belongs to one updater; the test thread reads it after the join
+            final long[] gen = new long[GROUPS]; // each group belongs to one updater; the test thread reads it after the join
             final AtomicBoolean stop = new AtomicBoolean();
             final AtomicReference<String> bad = new AtomicReference<>();
             final AtomicReference<Throwable> error = new AtomicReference<>();
-            final AtomicLong batches = new AtomicLong(), searches = new AtomicLong();
+            final AtomicLong batches = new AtomicLong(),
+                searches = new AtomicLong();
             List<Thread> threads = new ArrayList<>();
             for (int w = 0; w < WRITERS; w++) {
                 final int wi = w;
-                threads.add(new Thread(
-                        () -> {
-                            try {
-                                int turn = 0;
-                                while (!stop.get()) {
-                                    int g = wi + WRITERS * (turn++ % (GROUPS / WRITERS));
-                                    ix.apply(move(g, gen[g], gen[g] + 1));
-                                    gen[g]++;
-                                    batches.incrementAndGet();
-                                    LockSupport.parkNanos(500_000L);
-                                }
-                            } catch (Throwable t) {
-                                error.compareAndSet(null, t);
-                                stop.set(true);
+                threads.add(
+                    new Thread(() -> {
+                        try {
+                            int turn = 0;
+                            while (!stop.get()) {
+                                int g = wi + WRITERS * (turn++ % (GROUPS / WRITERS));
+                                ix.apply(move(g, gen[g], gen[g] + 1));
+                                gen[g]++;
+                                batches.incrementAndGet();
+                                LockSupport.parkNanos(500_000L);
                             }
-                        },
-                        "apply-updater-" + w));
+                        } catch (Throwable t) {
+                            error.compareAndSet(null, t);
+                            stop.set(true);
+                        }
+                    }, "apply-updater-" + w)
+                );
             }
             for (int r = 0; r < READERS; r++) {
                 final int ri = r;
-                threads.add(new Thread(
-                        () -> {
-                            try {
-                                SplittableRandom rnd = new SplittableRandom(100 + ri);
-                                float[] q = TierT.vec(5, ri, DIM);
-                                boolean all = (ri & 1) == 0;
-                                while (!stop.get()) {
-                                    final int g = all ? -1 : rnd.nextInt(GROUPS);
-                                    Hit[] hits = all
-                                            ? ix.search(q, GROUPS * MEMBERS + 8, id -> isMember(id))
-                                            : ix.search(q, 2 * MEMBERS + 4, id -> isMember(id) && groupOf(id) == g);
-                                    searches.incrementAndGet();
-                                    String v = violation(hits, g);
-                                    if (v != null) {
-                                        bad.compareAndSet(null, v);
-                                        stop.set(true);
-                                    }
+                threads.add(
+                    new Thread(() -> {
+                        try {
+                            SplittableRandom rnd = new SplittableRandom(100 + ri);
+                            float[] q = TierT.vec(5, ri, DIM);
+                            boolean all = (ri & 1) == 0;
+                            while (!stop.get()) {
+                                final int g = all ? -1 : rnd.nextInt(GROUPS);
+                                Hit[] hits = all
+                                    ? ix.search(q, GROUPS * MEMBERS + 8, id -> isMember(id))
+                                    : ix.search(q, 2 * MEMBERS + 4, id -> isMember(id) && groupOf(id) == g);
+                                searches.incrementAndGet();
+                                String v = violation(hits, g);
+                                if (v != null) {
+                                    bad.compareAndSet(null, v);
+                                    stop.set(true);
                                 }
-                            } catch (Throwable t) {
-                                error.compareAndSet(null, t);
-                                stop.set(true);
                             }
-                        },
-                        "apply-searcher-" + r));
+                        } catch (Throwable t) {
+                            error.compareAndSet(null, t);
+                            stop.set(true);
+                        }
+                    }, "apply-searcher-" + r)
+                );
             }
             for (Thread t : threads) t.start();
             long end = System.nanoTime() + RUN_MS * 1_000_000L;
@@ -181,13 +198,10 @@ class ApplyStressTest {
 
             if (error.get() != null) fail("a thread failed (" + label + ")", error.get());
             assertNull(bad.get(), "a search saw a batch half applied (" + label + "): " + bad.get());
-            // Proof that updaters and searchers really overlapped, not a throughput floor: CI VMs differ by 10x in
-            // speed and this test is about
+            // Proof that updaters and searchers really overlapped, not a throughput floor: CI VMs differ by 10x in speed and this test is about
             // atomicity of apply(), not speed.
             assertTrue(batches.get() >= 50, "the updaters applied only " + batches.get() + " batches (" + label + ")");
-            assertTrue(
-                    searches.get() >= 50,
-                    "the searchers finished only " + searches.get() + " searches (" + label + ")");
+            assertTrue(searches.get() >= 50, "the searchers finished only " + searches.get() + " searches (" + label + ")");
 
             ix.awaitIdle(60_000);
             Set<Long> expect = new HashSet<>();

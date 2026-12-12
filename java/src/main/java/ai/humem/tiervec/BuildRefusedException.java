@@ -7,6 +7,7 @@ package ai.humem.tiervec;
  * deferred and asked for again.
  */
 public final class BuildRefusedException extends TiervecException {
+
     private static final long serialVersionUID = 1L;
 
     /**

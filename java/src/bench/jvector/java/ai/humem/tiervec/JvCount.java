@@ -11,7 +11,10 @@ import java.util.concurrent.atomic.LongAdder;
  * quantization lookup, a byte vector, a Hamming distance).
  */
 public final class JvCount {
-    private static final LongAdder FULL = new LongAdder(), SUB = new LongAdder(), CODES = new LongAdder();
+
+    private static final LongAdder FULL = new LongAdder(),
+        SUB = new LongAdder(),
+        CODES = new LongAdder();
 
     private JvCount() {}
 
@@ -29,16 +32,14 @@ public final class JvCount {
 
     /** full, subElements and codes so far */
     public static long[] soFar() {
-        return new long[] {FULL.sum(), SUB.sum(), CODES.sum()};
+        return new long[] { FULL.sum(), SUB.sum(), CODES.sum() };
     }
 
     /** whether the VectorUtil of this class path counts: one dot product of two vectors is tried */
     static boolean active() {
-        var vts = io.github.jbellis.jvector.vector.VectorizationProvider.getInstance()
-                .getVectorTypeSupport();
+        var vts = io.github.jbellis.jvector.vector.VectorizationProvider.getInstance().getVectorTypeSupport();
         long before = FULL.sum();
-        io.github.jbellis.jvector.vector.VectorUtil.dotProduct(
-                vts.createFloatVector(new float[] {1, 0}), vts.createFloatVector(new float[] {0, 1}));
+        io.github.jbellis.jvector.vector.VectorUtil.dotProduct(vts.createFloatVector(new float[] { 1, 0 }), vts.createFloatVector(new float[] { 0, 1 }));
         return FULL.sum() > before;
     }
 }

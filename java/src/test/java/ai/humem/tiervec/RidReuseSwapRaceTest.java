@@ -24,14 +24,16 @@ import org.junit.jupiter.api.Test;
  * that search ends (a leaked entry would keep a hidden copy hidden for ever and fail the last assertion).
  */
 class RidReuseSwapRaceTest {
-    static final int DIM = 32, ROWS = 1000, TARGET = 1500;
+
+    static final int DIM = 32,
+        ROWS = 1000,
+        TARGET = 1500;
 
     @Test
     void searchThatStartedBeforeAMergeSwapDoesNotReturnAnIdDeletedBeforeItStarted() throws Exception {
         TieredIndex.Config d = TieredIndex.Config.defaults();
         // only sealNow and mergeNow seal and merge; the merge is not throttled
-        TieredIndex.Config cfg =
-                new TieredIndex.Config(1 << 28, 0L, 1000, 1000, 4, 1.01, 0, 4, d.tailQuant(), d.graph(), 2);
+        TieredIndex.Config cfg = new TieredIndex.Config(1 << 28, 0L, 1000, 1000, 4, 1.01, 0, 4, d.tailQuant(), d.graph(), 2);
         TieredIndex ix = new TieredIndex(DIM, Metric.COSINE, cfg);
         try {
             for (int b = 0; b < 3; b++) {
@@ -60,15 +62,13 @@ class RidReuseSwapRaceTest {
             };
             AtomicReference<Hit[]> result = new AtomicReference<>();
             AtomicReference<Throwable> error = new AtomicReference<>();
-            Thread searcher = new Thread(
-                    () -> {
-                        try {
-                            result.set(ix.search(q, 10, allow, 200));
-                        } catch (Throwable t) {
-                            error.set(t);
-                        }
-                    },
-                    "ridreuse-swap-search");
+            Thread searcher = new Thread(() -> {
+                try {
+                    result.set(ix.search(q, 10, allow, 200));
+                } catch (Throwable t) {
+                    error.set(t);
+                }
+            }, "ridreuse-swap-search");
             searcher.setDaemon(true);
             searcher.start();
             assertTrue(inside.await(60, TimeUnit.SECONDS), "the search never called the allow predicate");
@@ -83,20 +83,19 @@ class RidReuseSwapRaceTest {
             assertNotNull(hits, "the search returned nothing");
             for (Hit h : hits) {
                 assertTrue(
-                        h.id() != TARGET,
-                        "id " + TARGET
-                                + " was deleted before the search started, yet the search returned it with score "
-                                + h.score()
-                                + " after a merge swapped in a new segment and dropped the floor entry (floor entries now: "
-                                + ix.stats().floorEntries() + ")");
+                    h.id() != TARGET,
+                    "id " +
+                        TARGET +
+                        " was deleted before the search started, yet the search returned it with score " +
+                        h.score() +
+                        " after a merge swapped in a new segment and dropped the floor entry (floor entries now: " +
+                        ix.stats().floorEntries() +
+                        ")"
+                );
             }
-            long end =
-                    System.nanoTime() + 10_000_000_000L; // the worker drops the entry once no search holds the old view
+            long end = System.nanoTime() + 10_000_000_000L; // the worker drops the entry once no search holds the old view
             while (ix.stats().floorEntries() != 0 && System.nanoTime() < end) Thread.sleep(10);
-            assertEquals(
-                    0,
-                    ix.stats().floorEntries(),
-                    "the floor entry was not dropped after the last search of the old view ended");
+            assertEquals(0, ix.stats().floorEntries(), "the floor entry was not dropped after the last search of the old view ended");
         } finally {
             ix.close();
         }

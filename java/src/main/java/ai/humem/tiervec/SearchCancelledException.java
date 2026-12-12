@@ -6,10 +6,10 @@ package ai.humem.tiervec;
  * the index, and the same thread can search again at once.
  */
 public final class SearchCancelledException extends TiervecException {
+
     private static final long serialVersionUID = 1L;
 
-    private transient Hit[]
-            partial; // set by the search that throws this, when its context asked for the partial result
+    private transient Hit[] partial; // set by the search that throws this, when its context asked for the partial result
 
     /**
      * Creates the exception.

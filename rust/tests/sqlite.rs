@@ -478,3 +478,56 @@ fn an_expired_context_stops_the_search_before_any_read() {
         ))
     ));
 }
+
+/// a context that says stop from its `n`-th question on
+fn stops_from(
+    n: usize,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    impl Fn() -> bool + Sync,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    (calls, move || seen.fetch_add(1, Ordering::Relaxed) + 1 >= n)
+}
+
+#[test]
+fn a_context_that_expires_during_the_tail_scan_stops_the_search() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    for id in 0..3000 {
+        ix.add(&c, id, &vector(id as u64)).unwrap();
+    }
+    // the start and the load of 3000 rows ask three times (every 1024 rows); the scan of the loaded tail asks from the fourth time on
+    let (calls, stop) = stops_from(4);
+    let p = SearchParams::new(5, 200).context(&stop);
+    let r = ix.search(&c, &vector(1), &p, &mut Scratch::new());
+    assert!(matches!(
+        r,
+        Err(tiervec::SqliteError::Tiervec(
+            tiervec::Error::SearchCancelled { .. }
+        ))
+    ));
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) >= 4);
+}
+
+#[test]
+fn a_context_that_expires_while_every_segment_is_hidden_is_not_an_empty_success() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    ix.add(&c, 1, &vector(1)).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    assert!(ix.delete(&c, 1).unwrap());
+    // the start asks once; the reads of the segment and its tombstones come after
+    let (_, stop) = stops_from(2);
+    let p = SearchParams::new(1, 200)
+        .freshness(tiervec::Freshness::SealedOnly)
+        .context(&stop);
+    assert!(matches!(
+        ix.search(&c, &vector(1), &p, &mut Scratch::new()),
+        Err(tiervec::SqliteError::Tiervec(
+            tiervec::Error::SearchCancelled { .. }
+        ))
+    ));
+}

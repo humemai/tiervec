@@ -587,16 +587,29 @@ impl SqliteIndex {
                     tail.add(r.get(0)?, &vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?)?;
                 }
                 if !tail.is_empty() {
-                    lists.push(tail.search(query, params.k, params.filter)?);
+                    let ctx = params.context;
+                    match tail.search_polled(query, params.k, params.filter, &mut || {
+                        scratch.poll_before(ctx, 1)
+                    })? {
+                        Some(hits) => lists.push(hits),
+                        None => return Err(cancelled(std::mem::take(&mut lists), params).into()),
+                    }
                 }
             }
             let segments = self.segments(conn)?;
             let mut hidden = Vec::with_capacity(segments.len());
             for (id, segment) in &segments {
+                if scratch.poll_now(params.context) {
+                    return Err(cancelled(std::mem::take(&mut lists), params).into());
+                }
                 hidden.push(self.hidden_bits(conn, *id, segment)?);
             }
             Ok((segments, hidden))
         })?;
+        // a read that ended after the context did must not end in an empty success when every segment is hidden
+        if scratch.poll_now(params.context) {
+            return Err(cancelled(lists, params).into());
+        }
         let sources: Vec<Source<'_>> = segments
             .iter()
             .zip(&hidden)

@@ -1,0 +1,67 @@
+{
+  "note": "Embedding sets of issue #562 beside the OpenAI DBpedia set of S33 (#518). Every file is pinned to one revision of its Hugging Face repository and to the sha256 that Hugging Face lists for it (verified in the job before use). rows: the first rows used (base 100,000 plus 1,000 held-out queries, as for DBpedia in prep_real_dataset.py --limit 101000). 'license' is what the dataset card declares; where it declares none, 'license_note' says what is known.",
+  "sets": {
+    "gte-small": {
+      "repo": "Supabase/wikipedia-en-embeddings",
+      "revision": "a46c85b41829b8c94ec939e1402c3f45133cd717",
+      "model": "thenlper/gte-small (BERT-style sentence model, open)",
+      "dim": 384,
+      "license": "MIT",
+      "license_note": "card: embeddings published under MIT; text is Simple English Wikipedia (see Wikipedia copyrights)",
+      "format": "ndjson.gz",
+      "column": "embedding",
+      "files": [
+        {"path": "wiki_gte.ndjson.gz", "sha256": "9c0b18e6768f187862f493dbed937eb7dfdf9999019ae78afbaee946f618fe7f"}
+      ]
+    },
+    "minilm": {
+      "repo": "Supabase/wikipedia-en-embeddings",
+      "revision": "a46c85b41829b8c94ec939e1402c3f45133cd717",
+      "model": "sentence-transformers/all-MiniLM-L6-v2 (BERT-style sentence model, open)",
+      "dim": 384,
+      "license": "MIT",
+      "license_note": "card: embeddings published under MIT; text is Simple English Wikipedia (see Wikipedia copyrights)",
+      "format": "ndjson.gz",
+      "column": "all-MiniLM-L6-v2",
+      "files": [
+        {"path": "wiki_minilm.ndjson.gz", "sha256": "3bc4755a26037f4d78b8a931d84c2a7c5d5271aa6e64bb976d1d8b4cb29b97bc"}
+      ]
+    },
+    "instructor-xl": {
+      "repo": "Qdrant/arxiv-titles-instructorxl-embeddings",
+      "revision": "e68a591508e5b5971fff2c272bbd772cd6f6395b",
+      "model": "hkunlp/instructor-xl (instruction-tuned; instruction 'Represent the Research Paper title for retrieval; Input:')",
+      "dim": 768,
+      "license": "not declared on the card",
+      "license_note": "titles and DOIs of arXiv papers via the Alexandria Index; arXiv metadata is CC0; used here only to measure vector statistics, nothing is redistributed",
+      "format": "parquet",
+      "column": "vector",
+      "files": [
+        {"path": "data/part-00-arxiv-titles-instructorxl.parquet", "sha256": "d8f832e88845ec096234fe043a1a1daf9e09cb2ae6b18d555927611062f310e5"},
+        {"path": "data/part-01-arxiv-titles-instructorxl.parquet", "sha256": "744b4fbae85f617e2a5607c5380651edb7072d02b08f80834bfa2cf7a020bbcc"},
+        {"path": "data/part-02-arxiv-titles-instructorxl.parquet", "sha256": "3a08faf42c490dc3e003d3a410d848915b36aa41ca817e63dc5ab352320c0b58"}
+      ]
+    },
+    "mxbai-large": {
+      "repo": "mixedbread-ai/wikipedia-embed-en-2023-11",
+      "revision": "395eebc2bdd5d7b79a5c6d04d7fc4e66d1113494",
+      "model": "mixedbread 1024-dimension model (the card names none; mxbai-embed-large-v1 is the publisher's, BERT-style, open)",
+      "dim": 1024,
+      "license": "not declared on the card",
+      "license_note": "text is English Wikipedia (CC BY-SA); the model is Apache-2.0; used here only to measure vector statistics, nothing is redistributed",
+      "format": "parquet",
+      "column": "emb",
+      "files": [
+        {"path": "data/train-00000-of-00721.parquet", "sha256": "8a9cb009acee7ef32eaa377db78f8fb8d362a983aef7be59356eadef0ca94fd7"},
+        {"path": "data/train-00001-of-00721.parquet", "sha256": "643a8b2e18aaa468862086566a04c95509dbcf37d648640903b606a8c6260ec5"}
+      ]
+    }
+  },
+  "dbpedia": {
+    "repo": "Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M",
+    "revision": "4a9731217921bc476a0f03544f11f22ae4903fa5",
+    "model": "OpenAI text-embedding-3-large (1536 dimensions; dbpedia768 keeps the first 768 and rescales)",
+    "license": "MIT",
+    "note": "the set of S33; fetched by the workflow as before (shards 00000 to 00002)"
+  }
+}

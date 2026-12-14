@@ -771,7 +771,8 @@ impl TieredIndex {
             self.estimate_in(rows, cfg, how)
         };
         // a merge widens each live row of an fp16 segment into an fp32 row that its build reads (`merge`), beside the builder's own copy
-        let extra = extra + merge_widened_bytes(w, rows, self.dim as u64, cfg, kind);
+        let widened = merge_widened_bytes(w, rows, self.dim as u64, cfg, kind);
+        let extra = extra + widened;
         let (budget, room) = (self.memory_budget(), self.memory_room());
         if room == u64::MAX {
             return Ok(extra);
@@ -785,8 +786,9 @@ impl TieredIndex {
             let Build::Merge { force, whole } = kind else {
                 return Ok(extra); // a seal frees memory: it is never refused
             };
-            // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused
-            let smallest = self.smallest_bytes(w, rows as u64, whole);
+            // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused. The widened rows are
+            // held whole beside the build in any layout, so they count here too (a forced merge returns right after this check)
+            let smallest = self.smallest_bytes(w, rows as u64, whole) + widened;
             if smallest > room {
                 return Err(refuse(smallest, room));
             }
@@ -1447,6 +1449,42 @@ mod tests {
             assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, merge), want);
             assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, Build::Seal), 0);
         }
+    }
+
+    /// a forced AUTO merge that fits its smallest layout, but not beside the fp16 rows that it widens, is refused: the widened rows are held
+    /// whole in any layout (CodeRabbit on #574)
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_forced_automatic_merge_counts_the_widened_rows_in_its_smallest_layout() {
+        let dim = 8usize;
+        let mut c = cfg();
+        c.graph.fp16 = true;
+        c.vector_storage = crate::config::VectorStorage::Auto;
+        c.build_threads = 1;
+        let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+        for id in 0..200i64 {
+            t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        let force = Build::Merge {
+            force: true,
+            whole: false,
+        };
+        let w = lock(&t.write);
+        let how = t.layout_of(&w);
+        let smallest = t.smallest_bytes(&w, 200, false);
+        let widened = merge_widened_bytes(&w, 200, dim as u64, &c, force);
+        assert_eq!(widened, 200 * 4 * dim as u64);
+        t.set_memory_budget(smallest + widened / 2);
+        let err = t
+            .check_budget(&w, 200, &c, how, "a merge", force)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::BuildRefused { needed, .. } if needed == smallest + widened),
+            "{err:?}"
+        );
+        t.set_memory_budget(smallest + widened);
+        assert!(t.check_budget(&w, 200, &c, how, "a merge", force).is_ok());
     }
 
     /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one

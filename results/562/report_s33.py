@@ -67,7 +67,7 @@ for key in sorted(bars):
 
 # the short table: per set, over seeds 1 to 3
 print(
-    "| set | median ratio | recall@10 of `sq8-only` at `ef` 3200 | recall@10 of `sq8` at `ef` 3200 | bar 1 (reach 0.95 and 0.99), cells held of 6 | bar 2 (code distances at most 1.5 times `sq8`), cells held of 6 | code distances over `sq8` at 0.95 | at 0.99 | largest score error |"
+    "| set | median ratio | recall@10 of `sq8-only` at `ef` 3200 | recall@10 of `sq8` at `ef` 3200 | bar 1 (reach 0.95 and 0.99), cells held | bar 2 (code distances at most 1.5 times `sq8`), cells held | code distances over `sq8` at 0.95 | at 0.99 | largest score error |"
 )
 print("|---|---|---|---|---|---|---|---|---|")
 
@@ -101,5 +101,5 @@ for name in sorted({r[0] for r in rows}, key=lambda n: -ratios.get(n, 0)):
     r99 = [r[7] for r in mine if r[2] == 0.99 and r[7] is not None]
     worst = [r[8] for r in mine]
     print(
-        f"| {name} | {ratios.get(name, float('nan')):.2f} | {span(only)} | {span(base)} | {reach} | {within} | {span(r95)} | {span(r99)} | {span(worst)} |"
+        f"| {name} | {ratios.get(name, float('nan')):.2f} | {span(only)} | {span(base)} | {reach} of {len(mine)} | {within} of {len(mine)} | {span(r95)} | {span(r99)} | {span(worst)} |"
     )

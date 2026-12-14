@@ -336,6 +336,47 @@ fn a_row_written_after_the_plan_stays_in_the_tail_and_its_old_copy_is_hidden() {
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
+fn a_release_that_is_busy_ends_the_adapters_transaction() {
+    let db = Db::new("busy");
+    let writer = Connection::open(&db.0).unwrap();
+    writer
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    let ix = SqliteIndex::create(&writer, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    ix.add(&writer, 1, &vector(1)).unwrap();
+
+    // a reader inside a read transaction keeps the writer from the exclusive lock that a commit needs
+    let reader = Connection::open(&db.0).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM sqlite_master")
+        .unwrap();
+    let busy = ix.add(&writer, 2, &vector(2));
+    assert!(busy.is_err(), "the commit cannot take the exclusive lock");
+    assert!(
+        writer.is_autocommit(),
+        "the adapter's own transaction is over"
+    );
+    assert_eq!(
+        ix.len(&writer).unwrap(),
+        1,
+        "nothing of the failed call is visible"
+    );
+
+    reader.execute_batch("COMMIT").unwrap();
+    ix.add(&writer, 3, &vector(3)).unwrap();
+    assert!(writer.is_autocommit());
+    let other = Connection::open(&db.0).unwrap();
+    let oix = SqliteIndex::open(&other, "v", Config::defaults()).unwrap();
+    assert_eq!(
+        oix.len(&other).unwrap(),
+        2,
+        "the later write is committed for real"
+    );
+    assert_eq!(search(&oix, &other, &vector(3), 1)[0].id, 3);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
 fn another_connection_sees_a_commit_and_not_an_open_transaction() {
     let db = Db::new("two");
     let mut writer = db.open();

@@ -112,19 +112,28 @@ fn vector_of(bytes: &[u8], dim: usize) -> Result<Vec<f32>> {
 
 /// Runs `body` inside a savepoint: its writes stand together or not at all, whether the connection is in a transaction of the host or not.
 fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    // the SAVEPOINT of an idle connection opens a transaction that only a commit or a ROLLBACK ends: `ROLLBACK TO` keeps it open
+    let owns_transaction = conn.is_autocommit();
     conn.execute_batch("SAVEPOINT tv_atomic")?;
+    let abandon = || {
+        // a failure of the cleanup itself leaves the rest to the host; the first error is the one to report
+        let _ = if owns_transaction {
+            conn.execute_batch("ROLLBACK")
+        } else {
+            conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
+        };
+    };
     match body() {
         Ok(value) => match conn.execute_batch("RELEASE tv_atomic") {
             Ok(()) => Ok(value),
-            // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint open: close it, with its writes undone
+            // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place
             Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic");
+                abandon();
                 Err(e.into())
             }
         },
         Err(e) => {
-            // a failure of the rollback itself leaves the host's transaction to decide; the first error is the one to report
-            let _ = conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic");
+            abandon();
             Err(e)
         }
     }

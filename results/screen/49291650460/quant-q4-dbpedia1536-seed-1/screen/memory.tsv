@@ -1,0 +1,6 @@
+arm	codeBytesPerVector	fullBytesPerVector
+fp32	0.00	6144.00
+sq8	1548.00	6144.00
+sq8-only	1548.00	0.00
+q4	776.00	6144.00
+q4-only	776.00	0.00

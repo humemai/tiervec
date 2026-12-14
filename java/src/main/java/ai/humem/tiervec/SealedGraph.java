@@ -194,10 +194,18 @@ public final class SealedGraph implements VecIndex {
         );
     }
 
-    /** the vectors in new heap arrays ({@link SealedVectors.OnHeap}), row after row */
+    /** the vectors in new heap arrays ({@link SealedVectors.OnHeap}, or {@link SealedVectors.Half} for a graph with the fp16 copy), row after row */
     SealedVectors heapCopy() {
-        SealedVectors.OnHeap v = SealedVectors.OnHeap.allocate(n, dim);
         float[] row = new float[dim];
+        if (params.fp16()) {
+            SealedVectors.Half h = SealedVectors.Half.allocate(n, dim);
+            for (int r = 0; r < n; r++) {
+                vectors.copy(r, row, 0);
+                h.set(r, row, 0); // rows that are fp16 values already round to themselves
+            }
+            return h;
+        }
+        SealedVectors.OnHeap v = SealedVectors.OnHeap.allocate(n, dim);
         for (int r = 0; r < n; r++) {
             vectors.copy(r, row, 0);
             v.set(r, row, 0);

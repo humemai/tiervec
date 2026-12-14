@@ -16,7 +16,7 @@ use crate::kernel::SumOrder;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
     LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, META_LEN, Metric, SQ8_CODES, SQ8_PARAMS, Segment,
-    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VERS,
+    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
 
 const ALIGN: u64 = 4096;
@@ -101,13 +101,19 @@ impl Image {
     }
 }
 
+/// an element of the fp16 copy: the little-endian bits of the nearest fp16
+fn half_to_le(x: f32) -> [u8; 2] {
+    crate::segment::f32_to_f16(x).to_le_bytes()
+}
+
 /// The bytes of the segment file of these parts.
 pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     let n = p.ids.len();
     let mut head = vec![0u8; HEADER_BLOCK as usize];
     head[..8].copy_from_slice(MAGIC);
     head[8..10].copy_from_slice(&MAJOR.to_le_bytes());
-    // minor 0
+    // minor 0, and 1 for the fp16 copy (`VEC16`)
+    head[10..12].copy_from_slice(&u16::from(p.params.fp16).to_le_bytes());
     head[12..16].copy_from_slice(&HEADER_LEN.to_le_bytes());
     head[16..20].copy_from_slice(&ENDIAN_PROBE.to_le_bytes());
     // flags: none defined
@@ -131,9 +137,15 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
         img.section(VERS, 0, 8, n64, |o| le(o, v, i64::to_le_bytes));
     }
     img.section(BYID, REQUIRED, 4, n64, |o| le(o, p.by_id, u32::to_le_bytes));
-    img.section(VEC, REQUIRED, 4, n64 * dim64, |o| {
-        le(o, p.vectors, f32::to_le_bytes)
-    });
+    if p.params.fp16 {
+        img.section(VEC16, REQUIRED, 2, n64 * dim64, |o| {
+            le(o, p.vectors, half_to_le)
+        });
+    } else {
+        img.section(VEC, REQUIRED, 4, n64 * dim64, |o| {
+            le(o, p.vectors, f32::to_le_bytes)
+        });
+    }
     img.section(LEVEL, REQUIRED, 1, n64, |o| o.extend_from_slice(p.level));
     img.section(L0_OFF, REQUIRED, 4, n64 + 1, |o| {
         le(o, p.off0, u32::to_le_bytes)
@@ -177,7 +189,8 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     footer.extend_from_slice(&p.params.seed.to_le_bytes());
     footer.extend_from_slice(&ver_min.to_le_bytes());
     footer.extend_from_slice(&ver_max.to_le_bytes());
-    footer.extend_from_slice(&u32::from(p.params.sq8).to_le_bytes());
+    let flags = u32::from(p.params.sq8) | (u32::from(p.params.fp16) << 1);
+    footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
     footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
     footer.extend_from_slice(&0u32.to_le_bytes());
@@ -288,6 +301,7 @@ impl Segment {
                 sq8: flag,
                 seed: i.seed,
                 outside_draws: 0,
+                fp16: i.fp16,
             },
             ids: &self.ids,
             vers: self.versions.as_deref(),
@@ -427,6 +441,7 @@ mod tests {
                             .and_then(|v| v.parse().ok())
                     })
                     .unwrap_or(0),
+                fp16: i.fp16,
             };
             let mut b =
                 GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();

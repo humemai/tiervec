@@ -85,7 +85,7 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 1 | `IDS` | i64 | `n` | Id of each row, in row order. Required. |
 | 2 | `VERS` | i64 | `n` | Version of each row, written by the tier. Optional for a standalone graph. |
 | 3 | `BYID` | i32 | `n` | Rows in increasing id order. A load uses it as is and does not sort. Required. |
-| 4 | `VEC` | f32 | `n * dim` | The fp32 vectors (unit length when the metric is cosine). Required. |
+| 4 | `VEC` | f32 | `n * dim` | The fp32 vectors (unit length when the metric is cosine). Required unless the segment has `VEC16`, which replaces it. |
 | 5 | `LEVEL` | u8 | `n` | Top layer of each row. Required. |
 | 6 | `L0_OFF` | i32 | `n + 1` | CSR offsets of layer 0. Required. |
 | 7 | `L0_EDGES` | i32 | `L0_OFF[n]` | Layer 0 neighbor rows. Required. |
@@ -94,6 +94,7 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 10 | `UP_EDGES` | i32 | free | Neighbor rows of the upper layers. Required. |
 | 11 | `SQ8_CODES` | i8 | `n * dim` | Present when the graph has SQ8 codes. |
 | 12 | `SQ8_PARAMS` | f32 | `3 * n` | `qbase`, then `qdelta`, then `qnorm`. Present with section 11, never alone. |
+| 13 | `VEC16` | u16 | `n * dim` | The vectors as IEEE 754 binary16 bit patterns (the fp16 copy), instead of `VEC`. Required, and present only when `VEC` is absent. |
 
 Section ids are never reused. The `REQUIRED` flag (bit 0 of the section flags) is set on the sections a reader cannot do without, and matters only for ids a reader does not know.
 
@@ -112,7 +113,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`) |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
 | 60 | 4 | reserved |
@@ -125,7 +126,19 @@ The last 32 bytes: magic `TVSEGEND` (8), footer offset u64, footer length u32, f
 
 ### Sizes
 
-The file holds the arrays of the in-memory graph, with `VERS` and `BYID` in place of the two sorted-id arrays the graph keeps, and no deletion bitmap. So, with `VERS` present and the vectors on the heap, the sum of the section lengths equals `SealedGraph.bytesHeld()` minus `8 * ceil(n / 64)` (the bitmap). The file length is `4096`, plus the sections each rounded up to the alignment, plus `64 + 40 * sections`, plus 32. `SegmentFormatTest` checks both for two dimensions, with and without SQ8.
+The file holds the arrays of the in-memory graph, with `VERS` and `BYID` in place of the two sorted-id arrays the graph keeps, and no deletion bitmap. So, with `VERS` present and the vectors on the heap, the sum of the section lengths equals `SealedGraph.bytesHeld()` minus `8 * ceil(n / 64)` (the bitmap). The file length is `4096`, plus the sections each rounded up to the alignment, plus `64 + 40 * sections`, plus 32. `SegmentFormatTest` checks both for two dimensions, with and without SQ8. With `VEC16` the vectors count `2 * n * dim` bytes, in the file and on the heap.
+
+### The fp16 copy
+
+A segment keeps its full-precision vectors in one of two forms, chosen when the segment is built ([#568](https://github.com/humemai/tiervec/issues/568), after the screen S34 of [#563](https://github.com/humemai/tiervec/issues/563)): `VEC`, the fp32 copy, or `VEC16`, the fp16 copy. Exactly one of the two is in a file. The option is `graph.fp16`, `false` by default, so an index that does not set it changes in nothing. It is meant for a graph with `graph.sq8`: the walk runs on the SQ8 codes, the rerank reads the fp16 copy, and the copy takes half the bytes of the fp32 one. A segment without codes can have it too; its walk and its exact scans then read the fp16 values.
+
+- An element of `VEC16` is the little-endian bit pattern of the fp16 value nearest to the fp32 value, ties to even (`Float.floatToFloat16` in Java). A value beyond 65,504 in magnitude becomes infinite and nothing checks for it; embeddings are far inside that range.
+- A reader widens each element to fp32 exactly (`Float.float16ToFloat`), so the rerank, an exact scan, a merge, and the SQ8 codes that a later layout change makes all read the fp16 values. Rounding a widened value again gives the same bits, so a merge of fp16 segments into an fp16 segment changes no vector.
+- The SQ8 codes and their parameters are made from the fp32 vectors that the build was given, before they are rounded. A file records them as they are, and a reader does not make them again.
+- The footer flag bit 1 and the section agree. A file with both `VEC` and `VEC16`, with neither, or with the flag set and no `VEC16` (or the section and no flag) is `CorruptException`.
+- A file with `VEC16` has minor version 1. A file with `VEC` is written with minor 0 as before, byte for byte. A reader that does not know section 13 refuses the file, because the section is marked required (`UnsupportedException`).
+- Mapped vectors are for `VEC` only. A `VEC16` section is read into heap arrays whatever `vectorStorage` says: arrays of fp16 values in Java, and in Rust the values widened to fp32 on load ([RUST-PARITY.md](RUST-PARITY.md)), so the Rust build halves the file and not the heap.
+- Old segments: a file without `VEC16` is read as it always was, and an index opened with `graph.fp16=true` keeps such a segment as it is. A merge or a rebuild writes the form that the configuration of that moment asks for, as it does for `graph.sq8`.
 
 ## Integrity rules
 
@@ -152,7 +165,7 @@ The manifest, the tombstone file, and the tail file carry their own `major.minor
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1 | 1 |
+| Segment | 1.0, or 1.1 with `VEC16` | 1.0 and 1.1 |
 | Tombstone file | 1 | 1 |
 | Tail file | 1 | 1 |
 | Manifest | 2 | 1 and 2 |

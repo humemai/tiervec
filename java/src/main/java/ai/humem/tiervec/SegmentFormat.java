@@ -27,6 +27,8 @@ public final class SegmentFormat {
     /** a reader refuses a larger major; a larger minor opens and ignores what it does not know */
     public static final int MAJOR = 1,
         MINOR = 0;
+    /** the minor version of a file with section VEC16 (the fp16 copy, #568); a file with VEC is written with {@link #MINOR} */
+    public static final int MINOR_FP16 = 1;
     public static final int HEADER_BLOCK = 4096;
     public static final int ALIGN = 4096;
     /** bytes of the header block that carry fields (the header CRC is the last 4 of them) */
@@ -51,7 +53,8 @@ public final class SegmentFormat {
         S_UP_OFF = 9,
         S_UP_EDGES = 10,
         S_SQ8_CODES = 11,
-        S_SQ8_PARAMS = 12;
+        S_SQ8_PARAMS = 12,
+        S_VEC16 = 13;
 
     // byte offsets of the header fields
     static final int H_MAJOR = 8,
@@ -191,6 +194,8 @@ public final class SegmentFormat {
             case S_LEVEL:
             case S_SQ8_CODES:
                 return 1;
+            case S_VEC16:
+                return 2;
             default:
                 return 0;
         }
@@ -222,6 +227,8 @@ public final class SegmentFormat {
                 return "SQ8_CODES";
             case S_SQ8_PARAMS:
                 return "SQ8_PARAMS";
+            case S_VEC16:
+                return "VEC16";
             default:
                 return "UNKNOWN_" + id;
         }

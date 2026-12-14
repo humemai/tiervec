@@ -3150,7 +3150,7 @@ public final class TieredIndex implements VecIndex {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(
                             largest.g.as(largest.g.vectors, how.sq8()),
-                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8())
+                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8()).withFp16(cfg.graph().fp16())
                         );
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
@@ -3435,7 +3435,8 @@ public final class TieredIndex implements VecIndex {
             SegmentInfo si = SegmentWriter.write(g, s.versByRow(), sp.file);
             sp.entry = new Manifest.Entry(sp.id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
             spillAt(SpillStep.WRITTEN, sp.file);
-            Segment mapped = new Segment(s, g.withVectors(SegmentReader.mapVectors(sp.file, si)));
+            // the fp16 copy is never mapped: the file is written and kept for the manifest, and the segment keeps its heap arrays (#568)
+            Segment mapped = new Segment(s, g.params.fp16() ? g : g.withVectors(SegmentReader.mapVectors(sp.file, si)));
             mapped.spill = sp;
             spillAt(SpillStep.MAPPED, sp.file);
             synchronized (spills) {

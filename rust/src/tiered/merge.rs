@@ -294,6 +294,7 @@ impl TieredIndex {
                     sq8: how.sq8,
                     seed: info.seed,
                     outside_draws: cfg.graph.outside_draws,
+                    fp16: cfg.graph.fp16,
                 };
                 vec![self.build_inserted(
                     &picked[at],

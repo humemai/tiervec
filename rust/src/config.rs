@@ -48,6 +48,8 @@ pub struct GraphParams {
     pub sq8: bool,
     pub seed: i64,
     pub outside_draws: u32,
+    /// keep the full-precision vectors as an fp16 copy (`GraphIndex.Params.fp16`, section `VEC16`, docs/SEGMENT-FORMAT.md, "The fp16 copy")
+    pub fp16: bool,
 }
 
 impl GraphParams {
@@ -63,6 +65,7 @@ impl GraphParams {
             sq8: false,
             seed: 42,
             outside_draws: 0,
+            fp16: false,
         }
     }
 }
@@ -209,6 +212,7 @@ impl Config {
         put("graph.sq8", g.sq8.to_string());
         put("graph.seed", g.seed.to_string());
         put("graph.outsideDraws", g.outside_draws.to_string());
+        put("graph.fp16", g.fp16.to_string());
         put("buildThreads", self.build_threads.to_string());
         put(SPLIT_BEAM, self.split_beam.to_string());
         put("mergeTriggerRatio", java_double(self.merge_trigger_ratio));
@@ -243,7 +247,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -254,6 +258,7 @@ impl Config {
             } else {
                 format!(";graph.outsideDraws={}", g.outside_draws)
             },
+            if g.fp16 { ";graph.fp16=true" } else { "" },
         );
         let sha256 = {
             use sha2::{Digest, Sha256};
@@ -364,6 +369,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
             0,
             GraphParams::MAX_OUTSIDE_DRAWS as i64,
         )? as u32,
+        fp16: flag(&m, "graph.fp16")?,
     };
     let tail_quant = match m["tailQuant"].as_str() {
         "NONE" => Quant::None,
@@ -631,7 +637,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 23, "the 17 components, the graph as 7 keys");
+        assert_eq!(m.len(), 24, "the 17 components, the graph as 8 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

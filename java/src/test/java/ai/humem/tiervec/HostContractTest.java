@@ -198,7 +198,9 @@ class HostContractTest {
             "graph.sq8",
             "true",
             "graph.outsideDraws",
-            "8"
+            "8",
+            "graph.fp16",
+            "true"
         );
         // and does not change with any other key
         Map<String, String> otherKeys = new LinkedHashMap<>();

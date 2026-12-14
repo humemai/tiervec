@@ -224,6 +224,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `seal.graphMinRows` (new) | Sealed | 0: every seal builds a graph | No; the file says its kind | 3 |
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |
 | `graph.outsideDraws` (exists since [#315](https://github.com/humemai/tiervec/issues/315)) | Sealed, merged | 0: no outside entry | Only when not 0 | 4 |
+| `graph.fp16` (exists since [#568](https://github.com/humemai/tiervec/issues/568)) | Sealed, merged | false: the fp32 copy | Only when true, after `graph.outsideDraws` | 4 |
 | `graph.bits` (new) | Sealed, merged | 0: no 1-bit codes | Only when not 0 | 7, 10 |
 | `graph.rescore` (new) | Sealed, merged | `ALL`: every `ef` result in fp32 | No, search time | 7 |
 | `graph.efSearch`, `compactEfSearch`, `splitBeam` (exist) | Search | 200, 60, true | No | 9 |

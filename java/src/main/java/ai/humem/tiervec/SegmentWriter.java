@@ -35,7 +35,7 @@ public final class SegmentWriter {
      * @return what the file's header, footer and locator say
      */
     public static SegmentInfo write(SealedGraph g, long[] vers, Path file) throws IOException {
-        return write(g, vers, file, MAJOR, MINOR, List.of());
+        return write(g, vers, file, MAJOR, g.params.fp16() ? MINOR_FP16 : MINOR, List.of());
     }
 
     static SegmentInfo write(SealedGraph g, long[] vers, Path file, int major, int minor, List<Extra> extras) throws IOException {
@@ -79,8 +79,13 @@ public final class SegmentWriter {
             s.ints(g.sortedRows, n);
             s.end(S_BYID, FLAG_REQUIRED, 4, n);
             s.begin();
-            s.vectors(g.vectors, n * dim);
-            s.end(S_VEC, FLAG_REQUIRED, 4, (long) n * dim);
+            if (p.fp16()) {
+                s.halves(g.vectors, n * dim);
+                s.end(S_VEC16, FLAG_REQUIRED, 2, (long) n * dim);
+            } else {
+                s.vectors(g.vectors, n * dim);
+                s.end(S_VEC, FLAG_REQUIRED, 4, (long) n * dim);
+            }
             s.begin();
             s.bytes(g.level, n);
             s.end(S_LEVEL, FLAG_REQUIRED, 1, n);
@@ -120,7 +125,7 @@ public final class SegmentWriter {
             ByteBuffer f = ByteBuffer.allocate(F_META_LEN + ENTRY_LEN * s.sections.size()).order(ByteOrder.LITTLE_ENDIAN);
             f.putInt(g.entryRow).putInt(g.maxLevel).putInt(p.M()).putInt(p.efConstruction()).putInt(p.efSearch()).putFloat(p.alpha());
             f.putLong(p.seed()).putLong(verMin).putLong(verMax);
-            f.putInt(p.sq8() ? 1 : 0)
+            f.putInt((p.sq8() ? 1 : 0) | (p.fp16() ? 2 : 0))
                 .putInt(s.sections.size())
                 .putInt(F_META_LEN)
                 .putInt(0);
@@ -258,6 +263,18 @@ public final class SegmentWriter {
                 buf.clear();
                 v.put(buf.asFloatBuffer(), i, c);
                 flush(c * 4);
+                i += c;
+            }
+        }
+
+        /** the vector section as fp16 bit patterns (VEC16): {@code count} elements, each rounded to the nearest fp16 unless the vectors hold them already */
+        void halves(SealedVectors v, int count) throws IOException {
+            final int per = buf.capacity() / 2;
+            for (int i = 0; i < count; ) {
+                int c = Math.min(per, count - i);
+                buf.clear();
+                v.putHalf(buf.asShortBuffer(), i, c);
+                flush(c * 2);
                 i += c;
             }
         }

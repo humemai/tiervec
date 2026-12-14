@@ -42,7 +42,9 @@ import java.util.function.LongPredicate;
  */
 public final class GraphIndex implements VecIndex {
 
-    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
+    // fp16: a sealed graph keeps its full-precision vectors as an fp16 copy (segment file section VEC16, docs/SEGMENT-FORMAT.md, "The fp16 copy",
+    // #568) instead of the fp32 copy; false, the default, keeps fp32
+    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws, boolean fp16) {
         /** the most rows that {@code outsideDraws} may draw */
         public static final int MAX_OUTSIDE_DRAWS = 64;
 
@@ -52,24 +54,34 @@ public final class GraphIndex implements VecIndex {
             }
         }
 
+        /** the parameters with the fp32 copy, which is what every caller that does not name the copy gets */
+        public Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
+            this(M, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, false);
+        }
+
         public static Params defaults() {
-            return new Params(16, 200, 200, 1.0f, false, 42L, 0);
+            return new Params(16, 200, 200, 1.0f, false, 42L, 0, false);
         }
 
         public Params withSq8(boolean b) {
-            return new Params(M, efConstruction, efSearch, alpha, b, seed, outsideDraws);
+            return new Params(M, efConstruction, efSearch, alpha, b, seed, outsideDraws, fp16);
+        }
+
+        /** with the fp16 copy of the full-precision vectors ({@code true}) or the fp32 copy */
+        public Params withFp16(boolean b) {
+            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, b);
         }
 
         public Params withEfConstruction(int e) {
-            return new Params(M, e, efSearch, alpha, sq8, seed, outsideDraws);
+            return new Params(M, e, efSearch, alpha, sq8, seed, outsideDraws, fp16);
         }
 
         public Params withM(int m) {
-            return new Params(m, efConstruction, efSearch, alpha, sq8, seed, outsideDraws);
+            return new Params(m, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, fp16);
         }
 
         public Params withAlpha(float a) {
-            return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws);
+            return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws, fp16);
         }
 
         /**
@@ -81,7 +93,7 @@ public final class GraphIndex implements VecIndex {
          * @return the parameters with this setting
          */
         public Params withOutsideDraws(int n) {
-            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, n);
+            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, n, fp16);
         }
     }
 
@@ -1352,7 +1364,7 @@ public final class GraphIndex implements VecIndex {
      * more changes.
      */
     SealedGraph sealView() {
-        return seal(true);
+        return seal(!p.fp16()); // the fp16 copy is a new array of half the size: there is no view of it, and it is never mapped (#568)
     }
 
     private SealedGraph seal(boolean view) {
@@ -1370,7 +1382,9 @@ public final class GraphIndex implements VecIndex {
             if (stateOf(o) == LIVE) map[o] = m++;
             else map[o] = -1;
         }
-        SealedVectors.OnHeap vec = view ? null : SealedVectors.OnHeap.allocate(m, dim);
+        final boolean half = !view && p.fp16();
+        SealedVectors.OnHeap vec = view || half ? null : SealedVectors.OnHeap.allocate(m, dim);
+        SealedVectors.Half vec16 = half ? SealedVectors.Half.allocate(m, dim) : null;
         int[] ords = view ? new int[m] : null;
         byte[] codes = p.sq8() ? new byte[m * dim] : null;
         float[] qb = p.sq8() ? new float[m] : null,
@@ -1393,6 +1407,7 @@ public final class GraphIndex implements VecIndex {
             Chunk c = chunk(o);
             int off = o & MASK;
             if (view) ords[r] = o;
+            else if (half) vec16.set(r, c.vec, off * dim);
             else vec.set(r, c.vec, off * dim);
             if (codes != null) {
                 System.arraycopy(c.codes, off * dim, codes, r * dim, dim);
@@ -1440,7 +1455,7 @@ public final class GraphIndex implements VecIndex {
             for (int i = 0; i < blocks.length; i++) blocks[i] = chunk(i << CHUNK_SHIFT).vec;
             vectors = new SealedVectors.Blocks(blocks, ords, dim, CHUNK_SHIFT);
         } else {
-            vectors = vec;
+            vectors = half ? vec16 : vec;
         }
         return new SealedGraph(
             dim,

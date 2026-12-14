@@ -48,7 +48,7 @@ public final class ConfigProbe {
         Map<String, String> custom = map("tailLimit", "7", "tailAgeMs", "-1", "smallLimit", "0", "maxSegments", "9", "mergeFan", "3",
                 "deadFraction", "0.0001", "mergeRatePerSec", "-3", "hardTailFactor", "2", "tailQuant", "SQ8", "graph.M", "4",
                 "graph.efConstruction", "5", "graph.efSearch", "0", "graph.alpha", "1.5E-5", "graph.sq8", "true", "graph.seed", "-9",
-                "graph.outsideDraws", "64", "buildThreads", "2", "splitBeam", "false", "mergeTriggerRatio", "12345678.5", "mergeMode", "INSERT",
+                "graph.outsideDraws", "64", "graph.fp16", "true", "buildThreads", "2", "splitBeam", "false", "mergeTriggerRatio", "12345678.5", "mergeMode", "INSERT",
                 "vectorStorage", "MAPPED", "maxSegmentRows", "100", "compactEfSearch", "0");
         TieredIndex.Config c = TieredIndex.Config.fromMap(custom);
         dump("custom", c);
@@ -78,7 +78,7 @@ public final class ConfigProbe {
         line("stored bad value", msg(() -> TieredIndex.Config.fromStoredMap(map("tailLimit", "0"), w -> {})));
 
         // fingerprints
-        TieredIndex.Config odd = d.withGraph(new GraphIndex.Params(4, 5, 6, 0.5f, true, 9L, 3)).withTail(5, 1000);
+        TieredIndex.Config odd = d.withGraph(new GraphIndex.Params(4, 5, 6, 0.5f, true, 9L, 3, true)).withTail(5, 1000);
         TieredIndex.Config tiny = d.withGraph(GraphIndex.Params.defaults().withAlpha(1.5E-5f));
         String[] names = {"defaults", "odd", "tiny"};
         TieredIndex.Config[] configs = {d, odd, tiny};

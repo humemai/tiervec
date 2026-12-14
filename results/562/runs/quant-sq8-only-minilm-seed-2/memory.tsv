@@ -1,0 +1,14 @@
+variant	bytesWithoutCodes	codeBytesPerRow	sharedBytes	bytesPerRow
+fp32	134.42	0	0	134.42
+sq8	134.42	396	0	530.42
+sq8-only	134.42	396	0	530.42
+ham	134.42	48	1536	182.43
+ham-a	134.42	48	1536	182.43
+ham-one	134.42	48	1536	182.43
+rabitq	134.42	56	591360	196.33
+rabitq-a	134.42	56	591360	196.33
+rabitq-one	134.42	56	591360	196.33
+rabitq-bound	134.42	56	591360	196.33
+rabitq-bound-a	134.42	56	591360	196.33
+rabitq-bound-one	134.42	56	591360	196.33
+norot	134.42	56	1536	190.43

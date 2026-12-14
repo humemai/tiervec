@@ -1,0 +1,49 @@
+ONEBIT format=1
+RUN started=2026-12-14T18:59:18.215218819Z commit=26287f5f89b4dd14a18c7e4bbedb1905c5c15ff4 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {seed=3, data=target/quant/data, rows=100000, dim=0, queries=1000, out=target/quant/out/screen} k=10 clusters=16 oneCalibration=512 epsilon=1.9
+DATASET path=/home/runner/work/tiervec/tiervec/target/quant/data column=emb count=100000 created=2026-12-14T18:59:17Z dim=1024 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=dl source-norm-max=20.51849618 source-norm-min=14.37989797 source-rows=101000 truth-k=10
+DATA real rows=100000 dim=1024 queries=1000
+GRAPH rows=100000 dim=1024 M=16 efConstruction=200 alpha=1.0 layer0Edges=2374370 bytesWithoutVectorsAndCodes=12880716
+CLUSTERS sizes=[8710, 8813, 3542, 6572, 2513, 6517, 7566, 5880, 3031, 5212, 6119, 7639, 7492, 9714, 5882, 4798] partA=[false, true, true, false, true, false, true, true, true, true, true, false, true, false, false, false] rowsA=50168 largest=13 rowsOfOne=512 queries=1000 queriesOutsideA=496 queriesOutsideOne=907
+CHECK searches=6000 differ=0
+VARIANT fp32 bytesPerRow=128.81 recallAt100=0.99670
+VARIANT sq8 bytesPerRow=1164.81 recallAt100=0.99660
+VARIANT sq8-only bytesPerRow=1164.81 recallAt100=0.99130
+VARIANT ham bytesPerRow=256.85 recallAt100=0.99110
+VARIANT ham-a bytesPerRow=256.85 recallAt100=0.99110
+VARIANT ham-one bytesPerRow=256.85 recallAt100=0.98760
+VARIANT rabitq bytesPerRow=306.79 recallAt100=0.99560
+VARIANT rabitq-a bytesPerRow=306.79 recallAt100=0.99660
+VARIANT rabitq-one bytesPerRow=306.79 recallAt100=0.99580
+VARIANT rabitq-bound bytesPerRow=306.79 recallAt100=0.99380
+VARIANT rabitq-bound-a bytesPerRow=306.79 recallAt100=0.99500
+VARIANT rabitq-bound-one bytesPerRow=306.79 recallAt100=0.99420
+VARIANT norot bytesPerRow=264.85 recallAt100=0.99630
+BAR arm=sq8-only bar=1 target=0.95 value=ef_20 holds=true what=1_reach
+BAR arm=sq8-only bar=2 target=0.95 value=1.0162 holds=true what=2_code_distances_over_sq8
+BAR arm=sq8-only bar=1 target=0.99 value=ef_80 holds=true what=1_reach
+BAR arm=sq8-only bar=2 target=0.99 value=1.6792 holds=false what=2_code_distances_over_sq8
+BAR arm=rabitq bar=1 target=0.99 value=ef_80 holds=true what=1_reach
+BAR arm=rabitq bar=2 target=- value=0.2634 holds=true what=2_bytes_over_sq8
+BAR arm=rabitq bar=3 target=0.95 value=1.2822 holds=true what=3_fp32_reads_over_sq8
+BAR arm=rabitq bar=4 target=0.95 value=0.0473 holds=true what=4_fp32_reads_over_fp32
+BAR arm=rabitq bar=5 target=0.95 value=1.1687 holds=true what=5_code_distances_over_sq8
+BAR arm=rabitq bar=3 target=0.99 value=1.6336 holds=true what=3_fp32_reads_over_sq8
+BAR arm=rabitq bar=4 target=0.99 value=0.0832 holds=true what=4_fp32_reads_over_fp32
+BAR arm=rabitq bar=5 target=0.99 value=1.4480 holds=true what=5_code_distances_over_sq8
+BAR arm=rabitq bar=6 target=0.95 value=0.00706 holds=true what=6_recall_of_rabitq-a_minus_rabitq_on_outsideA_at_ef_30
+BAR arm=rabitq bar=6 target=0.99 value=0.00504 holds=true what=6_recall_of_rabitq-a_minus_rabitq_on_outsideA_at_ef_60
+BAR arm=rabitq bar=6 target=0.95 value=0.00375 holds=true what=6_recall_of_rabitq-one_minus_rabitq_on_outsideOne_at_ef_30
+BAR arm=rabitq bar=6 target=0.99 value=0.00066 holds=true what=6_recall_of_rabitq-one_minus_rabitq_on_outsideOne_at_ef_80
+BAR arm=rabitq-bound bar=1 target=0.99 value=ef_80 holds=true what=1_reach
+BAR arm=rabitq-bound bar=2 target=- value=0.2634 holds=true what=2_bytes_over_sq8
+BAR arm=rabitq-bound bar=3 target=0.95 value=1.1425 holds=true what=3_fp32_reads_over_sq8
+BAR arm=rabitq-bound bar=4 target=0.95 value=0.0422 holds=true what=4_fp32_reads_over_fp32
+BAR arm=rabitq-bound bar=5 target=0.95 value=1.1698 holds=true what=5_code_distances_over_sq8
+BAR arm=rabitq-bound bar=3 target=0.99 value=0.6626 holds=true what=3_fp32_reads_over_sq8
+BAR arm=rabitq-bound bar=4 target=0.99 value=0.0338 holds=true what=4_fp32_reads_over_fp32
+BAR arm=rabitq-bound bar=5 target=0.99 value=1.5726 holds=true what=5_code_distances_over_sq8
+BAR arm=rabitq-bound bar=6 target=0.95 value=0.00726 holds=true what=6_recall_of_rabitq-bound-a_minus_rabitq-bound_on_outsideA_at_ef_30
+BAR arm=rabitq-bound bar=6 target=0.99 value=0.00121 holds=true what=6_recall_of_rabitq-bound-a_minus_rabitq-bound_on_outsideA_at_ef_80
+BAR arm=rabitq-bound bar=6 target=0.95 value=0.00397 holds=true what=6_recall_of_rabitq-bound-one_minus_rabitq-bound_on_outsideOne_at_ef_30
+BAR arm=rabitq-bound bar=6 target=0.99 value=0.00099 holds=true what=6_recall_of_rabitq-bound-one_minus_rabitq-bound_on_outsideOne_at_ef_80

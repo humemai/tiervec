@@ -13,11 +13,18 @@
 #   seed, about 30 to 60 minutes. Both studies are the program QuantScreen.java (docs/SCREEN-IDEAS.md, "The quantization screens"), which has the bars; a
 #   job's summary table is on its run page, and its files (result.txt, curve.tsv, matched.tsv, memory.tsv, summary.md) are the artifact.
 #
+# study outlier (#562): per embedding set, the outlier ratio max |x_i| / rms(x) of each vector (median, mean, p99, max over the 100,000 base vectors), with
+#   scripts/outlier_ratio.py. One job per set. study sq8-only (#562): screen S33 unchanged (OneBitScreen: SQ8 codes without the fp32 rerank, recall@10 and the
+#   largest score error), on the sets named in `sets`, one job per set and seed. The sets other than dbpedia768 and dbpedia1536 are listed with their
+#   sources, revisions, licenses and sha256 in research/562-sq8-outliers/manifest.json and fetched by scripts/fetch_embedding_set.py.
+#
 # By hand only (workflow_dispatch), every job at once (the organization has 60 job slots):
 #   gh workflow run quant-recall.yml -f study=binary
 #   gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3
 #   gh workflow run quant-recall.yml -f study=f16 -f seeds=1,2,3
 #   gh workflow run quant-recall.yml -f study=q4 -f seeds=1,2,3
+#   gh workflow run quant-recall.yml -f study=outlier
+#   gh workflow run quant-recall.yml -f study=sq8-only -f sets=gte-small,dbpedia1536 -f seeds=1,2,3
 # The data is downloaded and prepared in the job, as in screen.yml (the DBpedia shards are pinned to one revision of the data set).
 name: Quantization recall
 
@@ -25,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       study:
-        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72). f16: fp16 full copy (#563). q4: 4-bit codes through updates and merges (#564)"
+        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72). f16: fp16 full copy (#563). q4: 4-bit codes through updates and merges (#564). outlier: outlier ratio of each set in `sets` (#562). sq8-only: screen S33 on the sets in `sets` (#562)"
         required: true
         default: binary
         type: choice
@@ -34,6 +41,13 @@ on:
           - sq8
           - f16
           - q4
+          - outlier
+          - sq8-only
+      sets:
+        description: "studies outlier and sq8-only: data sets, separated by commas: dbpedia768, dbpedia1536, gte-small, minilm, instructor-xl, mxbai-large"
+        required: false
+        default: "dbpedia768,dbpedia1536,gte-small,minilm,instructor-xl,mxbai-large"
+        type: string
       seeds:
         description: "studies sq8, f16 and q4: seeds of the graph build, separated by commas, each 1 to 9"
         required: false
@@ -56,14 +70,20 @@ jobs:
         env:
           STUDY: ${{ inputs.study }}
           SEEDS: ${{ inputs.seeds }}
+          SETS: ${{ inputs.sets }}
         run: |
           set -euo pipefail
+          [[ "$SETS" =~ ^(dbpedia768|dbpedia1536|gte-small|minilm|instructor-xl|mxbai-large)(,(dbpedia768|dbpedia1536|gte-small|minilm|instructor-xl|mxbai-large))*$ ]] || { echo "sets is names from the list of the input, separated by commas" >&2; exit 1; }
           [[ "$SEEDS" =~ ^[1-9](,[1-9])*$ ]] || { echo "seeds is digits from 1 to 9 separated by commas" >&2; exit 1; }
           if [ "$STUDY" = binary ]; then
             matrix='{"include":[
               {"data":"sift128","rows":"10000,100000,1000000","seed":"1"},
               {"data":"dbpedia768","rows":"10000,100000","seed":"1"},
               {"data":"dbpedia1536","rows":"10000,100000","seed":"1"}]}'
+          elif [ "$STUDY" = outlier ]; then
+            matrix="$(jq -cn --arg sets "$SETS" '{include: [($sets | split(",")[]) as $d | {data: $d, rows: "100000", seed: "1"}]}')"
+          elif [ "$STUDY" = sq8-only ]; then
+            matrix="$(jq -cn --arg sets "$SETS" --arg seeds "$SEEDS" '{include: [($sets | split(",")[]) as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
           elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
             # the screens of the quantization read unit vectors for the cosine: the DBpedia sets only
             matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
@@ -96,6 +116,7 @@ jobs:
         with:
           version: "0.13.4"
       - name: Compile the library and the harness
+        if: ${{ inputs.study != 'outlier' }}
         run: |
           set -euo pipefail
           java -version
@@ -110,10 +131,14 @@ jobs:
           REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
         run: |
           set -euo pipefail
-          mkdir -p target/quant/dl
+          mkdir -p target/quant/dl target/quant/out
           if [ "$DATA" = sift128 ]; then
             curl -sSfL --retry 3 -o target/quant/dl/sift.hdf5 https://ann-benchmarks.com/sift-128-euclidean.hdf5
             uv run --python 3.12 scripts/prep_ann_hdf5.py target/quant/dl/sift.hdf5 target/quant/data
+          elif [ "$DATA" != dbpedia768 ] && [ "$DATA" != dbpedia1536 ]; then
+            # the sets of issue #562: pinned files of research/562-sq8-outliers/manifest.json, sha256 verified, the first 101,000 rows
+            column="$(uv run --python 3.12 scripts/fetch_embedding_set.py "$DATA" target/quant/dl | tail -n 1)"
+            uv run --python 3.12 scripts/prep_real_dataset.py target/quant/dl target/quant/data --column "$column" --limit 101000
           else
             base=https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/resolve
             for shard in 00000 00001 00002; do
@@ -136,8 +161,17 @@ jobs:
             dbpedia768) dim=768 ;;
             *) dim=0 ;;
           esac
+          if [ "$STUDY" = outlier ]; then
+            uv run --python 3.12 scripts/outlier_ratio.py target/quant/data --dim "$dim" --name "$DATA" --out target/quant/out/outlier.json
+            exit 0
+          fi
           run=(java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantRecall --data target/quant/data --dim "$dim" --name "$DATA" --rows "$ROWS")
-          if [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
+          if [ "$STUDY" = sq8-only ]; then
+            # screen S33 as screen.yml program one-bit ran it: the program writes result.txt, onebit.tsv, matched.tsv, memory.tsv and summary.md
+            mkdir -p target/quant/out/screen
+            java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.OneBitScreen \
+              --data target/quant/data --dim "$dim" --seed "$SEED" --out target/quant/out/screen
+          elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
             java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantScreen \
               --study "$STUDY" --data target/quant/data --dim "$dim" --rows "$ROWS" --seed "$SEED" --out target/quant/out/screen
           elif [ "$STUDY" = binary ]; then
@@ -149,8 +183,11 @@ jobs:
             done
           fi
       - name: Summary of the screen
-        if: ${{ always() && (inputs.study == 'f16' || inputs.study == 'q4') }}
+        if: ${{ always() && (inputs.study == 'f16' || inputs.study == 'q4' || inputs.study == 'sq8-only') }}
         run: cat target/quant/out/screen/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Summary of the outlier ratio
+        if: ${{ always() && inputs.study == 'outlier' }}
+        run: cat target/quant/out/outlier.json >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload the result files
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

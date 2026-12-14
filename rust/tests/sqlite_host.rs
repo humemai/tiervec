@@ -574,7 +574,10 @@ fn an_index_of_the_older_layout_is_refused_with_the_fix() {
     let e = SqliteIndex::open(&c, "o", config());
     let text = format!("{}", e.err().unwrap());
     assert!(
-        text.contains("drop_index") && text.contains("create it again"),
+        text.contains("drop_index")
+            && text.contains("create it again")
+            && text.contains("o_tv_vec")
+            && text.contains("export"),
         "{text}"
     );
 }
@@ -664,4 +667,113 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
     let q = vector(3);
     assert_ne!(search(&ix, &c, &q, 1, 200)[0].id, 3);
     assert_eq!(search(&ix, &c, &vector(9_003), 1, 200)[0].id, 3);
+}
+
+#[test]
+fn a_primary_key_that_is_not_a_rowid_alias_is_refused() {
+    for ddl in [
+        "CREATE TABLE h (id INTEGER PRIMARY KEY DESC, v BLOB)",
+        "CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB) WITHOUT ROWID",
+    ] {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(ddl).unwrap();
+        let e = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config());
+        assert!(
+            format!("{}", e.err().unwrap()).contains("alias of the rowid"),
+            "{ddl}"
+        );
+    }
+}
+
+/// a database file that two connections open
+fn file_db(name: &str) -> (std::path::PathBuf, impl Fn() -> Connection) {
+    let path = std::env::temp_dir().join(format!("tiervec-577-{name}-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let p = path.clone();
+    (path, move || {
+        let c = Connection::open(&p).unwrap();
+        c.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        c.busy_timeout(std::time::Duration::ZERO).unwrap();
+        c
+    })
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn the_own_vector_search_holds_no_read_lock_while_it_walks() {
+    let (path, open) = file_db("walk");
+    let c = open();
+    let ix = SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    for i in 0..100 {
+        ix.add(&c, i, &vector(i as u64)).unwrap();
+    }
+    assert!(ix.seal(&c).unwrap());
+    let other = std::sync::Mutex::new(open());
+    other
+        .lock()
+        .unwrap()
+        .execute_batch("CREATE TABLE side (a INTEGER)")
+        .unwrap();
+    let (calls, locked) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::atomic::AtomicUsize::new(0),
+    );
+    // the filter runs during the walk of the segment: a commit of another connection must go through then
+    let filter = |_id: i64| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if other
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO side VALUES (1)", [])
+            .is_err()
+        {
+            locked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    };
+    let params = SearchParams::new(5, 50).filter(&filter);
+    let hits = ix.search(&c, &vector(3), &params, &mut Scratch::new());
+    drop(other);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(hits.unwrap().len(), 5);
+    assert!(calls.into_inner() > 0);
+    assert_eq!(locked.into_inner(), 0, "a write was blocked by the search");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_filter_that_panics_leaves_no_transaction_of_the_adapter_open() {
+    let (path, open) = file_db("panic");
+    let c = open();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    // a hosted search calls the filter inside its snapshot
+    let filter = |_id: i64| -> bool { panic!("the filter fails") };
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let params = SearchParams::new(5, 50).filter(&filter);
+        let _ = ix.search(&c, &vector(3), &params, &mut Scratch::new());
+    }));
+    assert!(caught.is_err());
+    assert!(c.is_autocommit(), "the adapter's transaction is still open");
+    let other = open();
+    other
+        .execute_batch("CREATE TABLE side (a INTEGER)")
+        .expect("another connection cannot write");
+    // a transaction of the caller is left alone
+    c.execute_batch("BEGIN").unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let params = SearchParams::new(5, 50).filter(&filter);
+        let _ = ix.search(&c, &vector(3), &params, &mut Scratch::new());
+    }));
+    assert!(caught.is_err());
+    assert!(!c.is_autocommit());
+    c.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    drop(c);
+    let _ = std::fs::remove_file(&path);
 }

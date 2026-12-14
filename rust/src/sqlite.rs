@@ -125,33 +125,44 @@ fn vector_of(bytes: &[u8], dim: usize) -> Result<Vec<f32>> {
     Ok(words.iter().map(|b| f32::from_le_bytes(*b)).collect())
 }
 
+/// Ends the adapter's own savepoint (or the transaction that it opened on an idle connection) unless it was released: when the body failed,
+/// and when it unwound (a callback of the caller panicked), so that the caller's connection is not left inside it.
+struct Abandon<'a> {
+    conn: &'a Connection,
+    owns_transaction: bool,
+    armed: bool,
+}
+
+impl Drop for Abandon<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            // a failure of the cleanup itself leaves the rest to the host; the first error is the one to report
+            let _ = if self.owns_transaction {
+                self.conn.execute_batch("ROLLBACK")
+            } else {
+                self.conn
+                    .execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
+            };
+        }
+    }
+}
+
 /// Runs `body` inside a savepoint: its writes stand together or not at all, whether the connection is in a transaction of the host or not.
 fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
     // the SAVEPOINT of an idle connection opens a transaction that only a commit or a ROLLBACK ends: `ROLLBACK TO` keeps it open
     let owns_transaction = conn.is_autocommit();
     conn.execute_batch("SAVEPOINT tv_atomic")?;
-    let abandon = || {
-        // a failure of the cleanup itself leaves the rest to the host; the first error is the one to report
-        let _ = if owns_transaction {
-            conn.execute_batch("ROLLBACK")
-        } else {
-            conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
-        };
+    let mut guard = Abandon {
+        conn,
+        owns_transaction,
+        armed: true,
     };
-    match body() {
-        Ok(value) => match conn.execute_batch("RELEASE tv_atomic") {
-            Ok(()) => Ok(value),
-            // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place
-            Err(e) => {
-                abandon();
-                Err(e.into())
-            }
-        },
-        Err(e) => {
-            abandon();
-            Err(e)
-        }
-    }
+    let value = body()?;
+    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: the guard
+    // then abandons it
+    conn.execute_batch("RELEASE tv_atomic")?;
+    guard.armed = false;
+    Ok(value)
 }
 
 /// What `prepare_seal` built: the tail as of the snapshot it read, as one segment image. Hand it to [`SqliteIndex::publish`].
@@ -201,6 +212,9 @@ fn hash_of(bytes: &[u8]) -> u64 {
     bytes.hash(&mut h);
     h.finish()
 }
+
+/// the segments of a snapshot with their ids, newest first
+type Loaded = Vec<(i64, Arc<Segment>)>;
 
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
 /// are cached by id and `uid` (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
@@ -369,6 +383,19 @@ impl SqliteIndex {
                 ))
                 .into());
             }
+            // a key that is backed by an index of its own (`INTEGER PRIMARY KEY DESC`, WITHOUT ROWID) is not an alias of the rowid: a row
+            // inserted with no id would get a NULL key
+            let keyed_by_index: i64 = conn.query_row(
+                "SELECT count(*) FROM pragma_index_list(?1, 'main') WHERE origin = 'pk'",
+                [table],
+                |r| r.get(0),
+            )?;
+            if keyed_by_index > 0 {
+                return Err(Error::Argument(format!(
+                    "the host table `{table}` has a primary key that is not an alias of the rowid (DESC, or WITHOUT ROWID): declare `id INTEGER PRIMARY KEY` in a rowid table"
+                ))
+                .into());
+            }
             let other_unique: i64 = conn.query_row(
                 "SELECT count(*) FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin <> 'pk'",
                 [table],
@@ -443,7 +470,7 @@ impl SqliteIndex {
                 .all(|c| columns.contains(*c))
         {
             return Err(Error::Mismatch(format!(
-                "the index `{name}` was made by an older layout of the tables: drop it with SqliteIndex::drop_index and create it again (it is derived data and rebuilds from the rows)"
+                "the index `{name}` was made by an older layout of the tables: drop it with SqliteIndex::drop_index and create it again. Before that, export the rows of `{name}_tv_vec` (id, v) or make sure the vectors can be replayed from their source: drop_index deletes that table, and with it the only copy of the vectors that the old index holds"
             ))
             .into());
         }
@@ -952,7 +979,7 @@ impl SqliteIndex {
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
-        let old_segments = self.segments(conn)?;
+        let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
             let unheld = !planned.contains_key(&id) && id > plan.watermark;
@@ -982,8 +1009,13 @@ impl SqliteIndex {
         }
     }
 
-    /// the segments of the table as of the connection's snapshot, newest first, loaded once each
-    fn segments(&self, conn: &Connection) -> Result<Vec<(i64, Arc<Segment>)>> {
+    /// the segments of the table as of the connection's snapshot, newest first, loaded once each. `stop` is asked before each image read
+    /// (a cached segment is not read); `None` when it said true.
+    fn segments(
+        &self,
+        conn: &Connection,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Loaded>> {
         let ids: Vec<(i64, i64)> = {
             let mut st = conn.prepare(&format!(
                 "SELECT id, uid FROM {} ORDER BY id DESC",
@@ -999,6 +1031,9 @@ impl SqliteIndex {
             let segment = match cache.get(&id) {
                 Some((_, s)) => Arc::clone(s),
                 None => {
+                    if stop() {
+                        return Ok(None);
+                    }
                     let image: Vec<u8> = conn.query_row(
                         &format!("SELECT image FROM {} WHERE id = ?1", self.t_seg),
                         [id],
@@ -1022,7 +1057,7 @@ impl SqliteIndex {
             };
             out.push((id, segment));
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// the rows of a segment that a delete or an update hid, as a bit set
@@ -1078,51 +1113,116 @@ impl SqliteIndex {
             Some(rows) => params.vectors(rows),
             None => *params,
         };
-        // the reads of the tail, the segments, the tombstones and the rescoring share one snapshot: a commit of another connection between
-        // them could hide a segment row whose replacement the tail read missed
-        let lists = atomically(conn, || {
-            let mut lists = Vec::new();
-            // the tail first, as the view of a tier does
-            if params.freshness == Freshness::Fresh {
-                let tail = FlatIndex::new(self.dim, self.metric)?;
-                let (id, v, from) = self.tail_part();
-                let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
-                let mut it = st.query([])?;
-                while let Some(r) = it.next()? {
-                    if scratch.poll_before(params.context, 1) {
-                        return Err(cancelled(Vec::new(), &params).into());
-                    }
-                    tail.add(r.get(0)?, &vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?)?;
-                }
-                if !tail.is_empty() {
-                    lists.push(tail.search(query, params.k, params.filter)?);
-                }
-            }
-            let segments = self.segments(conn)?;
-            let mut hidden = Vec::with_capacity(segments.len());
-            for (id, segment) in &segments {
-                hidden.push(self.hidden_bits(conn, *id, segment)?);
-            }
-            let sources: Vec<Source<'_>> = segments
-                .iter()
-                .zip(&hidden)
-                .filter(|((_, segment), (_, dead))| *dead < segment.info().n)
-                .map(|((_, segment), (bits, dead))| Source {
-                    segment,
-                    hidden: (*dead > 0).then_some(Hidden::Bits(bits.as_slice())),
-                    ef,
-                })
-                .collect();
-            search_sources(&sources, query, &params, ef, scratch, &mut lists);
-            if let Some(e) = host_rows.as_ref().and_then(|h| h.error.take()) {
-                return Err(e.into());
-            }
-            if scratch.poll_stopped() {
-                return Err(cancelled(lists, &params).into());
-            }
-            Ok(lists)
-        })?;
+        // the reads of the tail, the segments and the tombstones share one snapshot: a commit of another connection between them could hide a
+        // segment row whose replacement the tail read missed
+        let lists = if self.host.is_some() {
+            // the rescore reads the host rows, so the whole search stays in the snapshot
+            atomically(conn, || {
+                let snap = self.read_snapshot(conn, &params, scratch)?;
+                self.answer(snap, query, &params, ef, scratch, host_rows.as_ref())
+            })?
+        } else {
+            // everything that the walk needs is read first and the savepoint is released: the walk and the filter callbacks run with no
+            // read lock held
+            let snap = atomically(conn, || self.read_snapshot(conn, &params, scratch))?;
+            self.answer(snap, query, &params, ef, scratch, None)?
+        };
         Ok(merge(lists, params.k))
+    }
+}
+
+/// what a search reads of one snapshot: the tail rows, the segments, and the rows of each segment that a mark hides
+struct Snapshot {
+    tail: Vec<(i64, Vec<f32>)>,
+    segments: Loaded,
+    hidden: Vec<(Vec<u64>, usize)>,
+}
+
+impl SqliteIndex {
+    fn read_snapshot(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Snapshot> {
+        let mut tail = Vec::new();
+        // the tail first, as the view of a tier does
+        if params.freshness == Freshness::Fresh {
+            let (id, v, from) = self.tail_part();
+            let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
+            let mut it = st.query([])?;
+            while let Some(r) = it.next()? {
+                if scratch.poll_before(params.context, 1) {
+                    return Err(cancelled(Vec::new(), params).into());
+                }
+                tail.push((r.get(0)?, vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?));
+            }
+        }
+        let ctx = params.context;
+        let Some(segments) = self.segments(conn, &mut || scratch.poll_now(ctx))? else {
+            return Err(cancelled(Vec::new(), params).into());
+        };
+        let mut hidden = Vec::with_capacity(segments.len());
+        for (id, segment) in &segments {
+            if scratch.poll_now(params.context) {
+                return Err(cancelled(Vec::new(), params).into());
+            }
+            hidden.push(self.hidden_bits(conn, *id, segment)?);
+        }
+        Ok(Snapshot {
+            tail,
+            segments,
+            hidden,
+        })
+    }
+
+    /// the lists of the tail and of the segments for a query: the exact scan of the tail, then the walks (with the host rescore, if any)
+    fn answer(
+        &self,
+        snap: Snapshot,
+        query: &[f32],
+        params: &SearchParams<'_>,
+        ef: usize,
+        scratch: &mut Scratch,
+        host_rows: Option<&HostRows<'_>>,
+    ) -> Result<Vec<Vec<Hit>>> {
+        let mut lists = Vec::new();
+        if !snap.tail.is_empty() {
+            let tail = FlatIndex::new(self.dim, self.metric)?;
+            for (id, v) in &snap.tail {
+                tail.add(*id, v)?;
+            }
+            let ctx = params.context;
+            match tail.search_polled(query, params.k, params.filter, &mut || {
+                scratch.poll_before(ctx, 1)
+            })? {
+                Some(hits) => lists.push(hits),
+                None => return Err(cancelled(lists, params).into()),
+            }
+        }
+        // a read that ended after the context did must not end in an empty success when every segment is hidden
+        if scratch.poll_now(params.context) {
+            return Err(cancelled(lists, params).into());
+        }
+        let sources: Vec<Source<'_>> = snap
+            .segments
+            .iter()
+            .zip(&snap.hidden)
+            .filter(|((_, segment), (_, dead))| *dead < segment.info().n)
+            .map(|((_, segment), (bits, dead))| Source {
+                segment,
+                hidden: (*dead > 0).then_some(Hidden::Bits(bits.as_slice())),
+                ef,
+            })
+            .collect();
+        search_sources(&sources, query, params, ef, scratch, &mut lists);
+        if let Some(e) = host_rows.and_then(|h| h.error.take()) {
+            return Err(e.into());
+        }
+        if scratch.poll_stopped() {
+            return Err(cancelled(lists, params).into());
+        }
+        Ok(lists)
     }
 }
 

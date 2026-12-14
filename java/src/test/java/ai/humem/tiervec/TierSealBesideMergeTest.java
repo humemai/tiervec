@@ -193,10 +193,10 @@ class TierSealBesideMergeTest {
             assertEquals(++seals, t.stats().seals(), "round " + round);
         }
         assertTrue(id - BASE - TAIL > 5 * HARD, "far more rows than the tail may hold were added during one merge");
-        assertEquals(0, t.stats().merges(), "all of it while the merge was held");
         assertEquals(2, t.activity(), "the merge is still what runs");
         assertEquals(0, t.stats().backpressureWaits());
-        assertEquals(2 + 11, t.segmentCount());
+        assertTrue(t.stats().merges() > 0, "the small segments were merged beside the held merge (#560)");
+        assertTrue(t.segmentCount() < 2 + 11, "fewer segments than seals: " + t.segmentCount());
         checkModel(t, "beside the held merge");
 
         gate.openForGood();
@@ -204,6 +204,27 @@ class TierSealBesideMergeTest {
         assertEquals(1, t.segmentCount(), "the next merge takes the segments that were sealed beside the first");
         assertEquals(0, t.stats().failures());
         checkModel(t, "after the merges");
+    }
+
+    /** #560: during a long merge the segments sealed beside it do not pile up; on the old code this ends with 11 of them */
+    @Test
+    void theSmallSegmentsSealedBesideAMergeStayWithinMaxSegments() throws Exception {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Gate gate = heldLargeMerge(t);
+        long id = BASE + TAIL;
+        int most = 0;
+        for (int round = 0; round < 12; round++) {
+            addWithoutWaiting(t, id, (id += HALF + 20));
+            gate.step();
+            int small = 0;
+            for (int rows : t.sealedBesideSizes()) if (rows <= 2 * HARD) small++;
+            most = Math.max(most, small);
+            assertTrue(small <= 1, "round " + round + ": " + small + " small segments sealed beside the merge, maxSegments is 1");
+        }
+        assertTrue(most >= 1, "seals did run beside the merge");
+        assertEquals(2, t.activity(), "the merge is still what runs");
+        assertEquals(0, t.stats().backpressureWaits());
+        checkModel(t, "beside the held merge, merged small");
     }
 
     @Test
@@ -407,6 +428,152 @@ class TierSealBesideMergeTest {
         assertEquals(0, t.stats().merges());
         assertEquals(0, t.stats().failures());
         assertNull(t.lastError());
+    }
+
+    /** #560, review: full segments are never inputs of a merge beside, so a seal that the size limit splits does not make it run for ever */
+    @Test
+    void aMergeBesideDoesNotRebuildFullSegmentsForEver() throws Exception {
+        TieredIndex.Config c = new TieredIndex.Config(
+            TAIL,
+            0L,
+            50,
+            1,
+            4,
+            0.9,
+            0,
+            8,
+            Quant.NONE,
+            GraphIndex.Params.defaults().withEfConstruction(64),
+            1
+        ).withMaxSegmentRows(300);
+        TieredIndex t = tier(c, HostEnv.standalone());
+        Gate gate = new Gate();
+        t.setMergeHook(gate);
+        long id = 0;
+        for (int seg = 1; seg <= 2; seg++) {
+            // two segments of 100 rows: the worker merges them, and the gate holds that merge
+            addWithoutWaiting(t, id, (id += TAIL));
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (t.segmentCount() < seg && System.nanoTime() < end) LockSupport.parkNanos(1_000_000L);
+            assertEquals(seg, t.segmentCount());
+        }
+        gate.await();
+        addWithoutWaiting(t, id, (id += 400)); // half of the hard limit of 800: sealed beside as a segment of 300 and one of 100
+        gate.step(); // on the old code this never returned
+        assertEquals(2, t.activity(), "the merge is still what runs");
+        assertEquals(2 + 2, t.segmentCount(), "the full segment of 300 and the one of 100 were not merged again");
+        assertEquals(0, t.stats().merges());
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        checkModel(t, "after the merges");
+    }
+
+    /** #560, review: one turn does one merge's worth of work, however many small segments are waiting */
+    @Test
+    void oneTurnBesideAMergeBuildsAtMostOneMergesWorthOfRows() throws Exception {
+        Host host = new Host();
+        host.oneBuildOnly.set(false);
+        try {
+            TieredIndex t = tier(cfg(1, 1), host);
+            Gate gate = heldLargeMerge(t);
+            host.noMerge = true; // the small merges are refused while the segments pile up
+            long id = BASE + TAIL;
+            for (int round = 0; round < 11; round++) {
+                addWithoutWaiting(t, id, (id += HALF + 20));
+                gate.step();
+            }
+            assertEquals(0, t.stats().merges());
+            assertEquals(2 + 11, t.segmentCount());
+            host.noMerge = false;
+            long merges = 0;
+            for (int attempt = 0; attempt < 40 && merges == 0; attempt++) {
+                // the back-off of the refusals grows with them: try until a turn merges
+                Thread.sleep(250);
+                addWithoutWaiting(t, id, (id += HALF + 20));
+                gate.step();
+                merges = t.stats().merges();
+            }
+            assertTrue(merges >= 1, "the turn merged");
+            assertEquals(
+                1,
+                merges,
+                "one merge of four segments uses most of the 4 times the hard limit in rows that a turn may build, so no second one starts (the old code ran 3)"
+            );
+            gate.openForGood();
+            assertTrue(t.awaitIdle(60_000));
+            checkModel(t, "after the merges");
+            t.close();
+        } finally {
+            for (Gate g : gates) g.openForGood();
+            host.one.shutdownNow();
+        }
+    }
+
+    /** #560, review: the running merge is priced in the layout it started in, and the inputs by their physical rows */
+    @Test
+    void theBudgetCheckOfAMergeBesideUsesTheLayoutOfTheParentAndPhysicalRows() {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Layout heap = new Layout(false, false),
+            compact = new Layout(true, true);
+        long parentRows = 100_000,
+            input = 4 * 100;
+        assertTrue(t.permitBytes(parentRows, heap) > t.permitBytes(parentRows, compact), "the layouts are priced apart");
+        long budget = t.permitBytes(parentRows, compact) + t.permitBytes(input, heap);
+        assertTrue(t.besideMergeFits(0, budget, parentRows, compact, input, heap), "priced as it was started");
+        assertFalse(t.besideMergeFits(0, budget, parentRows, heap, input, heap), "priced by the layout of now it would not fit");
+        assertFalse(t.besideMergeFits(0, budget, parentRows, compact, input + 1000, heap), "more physical rows, more bytes");
+        assertTrue(t.besideMergeFits(7, Long.MAX_VALUE, parentRows, heap, input, heap), "no budget fits");
+    }
+
+    /** #560, review: side segments whose rows are all deleted are merged without a failure */
+    @Test
+    void sideSegmentsWhoseRowsAreAllDeletedAreMergedAway() throws Exception {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Gate gate = heldLargeMerge(t);
+        long id = BASE + TAIL;
+        for (int round = 0; round < 3; round++) {
+            long from = id;
+            addWithoutWaiting(t, id, (id += HALF));
+            for (long x = from; x < id; x++) delete(t, x);
+            gate.step();
+        }
+        assertEquals(0, t.stats().failures());
+        assertEquals(2, t.activity(), "the merge is still what runs");
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(0, t.stats().failures());
+        checkModel(t, "after the merges");
+    }
+
+    /** #560, review: a merge beside is deferred when the memory budget does not hold what is held and both builds */
+    @Test
+    void aMergeBesideIsDeferredWhenTheBudgetDoesNotFit() throws Exception {
+        Host host = new Host();
+        host.oneBuildOnly.set(false);
+        try {
+            TieredIndex t = tier(cfg(1, 1), host);
+            Gate gate = heldLargeMerge(t);
+            long id = BASE + TAIL;
+            addWithoutWaiting(t, id, (id += HALF));
+            gate.step();
+            assertEquals(1, t.sealedBesideSizes().length);
+            addWithoutWaiting(t, id, (id += HALF));
+            host.budget = t.bytesHeld() + t.permitBytes(BASE + TAIL) + t.estimatedBuildBytes(HALF); // room for the seal, not for the seal and a merge
+            gate.step();
+            assertEquals(2, t.sealedBesideSizes().length, "the second seal ran");
+            assertEquals(0, t.stats().merges(), "the merge beside was deferred");
+            host.budget = Long.MAX_VALUE;
+            addWithoutWaiting(t, id, (id += HALF));
+            gate.step();
+            assertTrue(t.stats().merges() >= 1, "with room it runs");
+            gate.openForGood();
+            assertTrue(t.awaitIdle(60_000));
+            checkModel(t, "after the merges");
+            t.close();
+        } finally {
+            for (Gate g : gates) g.openForGood();
+            host.one.shutdownNow();
+        }
     }
 
     /** a host with one thread that can refuse a second build while a merge holds its permit */

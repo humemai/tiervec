@@ -218,6 +218,19 @@ impl TieredIndex {
             });
             // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
             let pinned = self.pinned(&w.cfg, how);
+            // the fp32 rows that the build widens: the visible rows of the selected fp16 segments, but not the base of an INSERT merge, whose
+            // graph is copied
+            let widened = |base: Option<usize>| -> usize {
+                picked
+                    .iter()
+                    .zip(&seen)
+                    .enumerate()
+                    .filter(|&(i, (p, _))| Some(i) != base && p.segment.info().fp16)
+                    .map(|(_, (p, bits))| {
+                        p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
+                    })
+                    .sum()
+            };
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
@@ -227,6 +240,7 @@ impl TieredIndex {
                 Build::Merge {
                     force,
                     whole: insert.is_some(),
+                    widened: widened(insert),
                 },
             );
             if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
@@ -239,6 +253,7 @@ impl TieredIndex {
                     Build::Merge {
                         force,
                         whole: false,
+                        widened: widened(None),
                     },
                 );
                 if checked.is_ok() {

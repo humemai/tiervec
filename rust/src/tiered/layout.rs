@@ -77,12 +77,6 @@ impl Layout {
     pub(crate) fn row_bytes(&self, dim: u64, m: u64) -> u64 {
         self.sealed_vector_bytes(dim) + if self.sq8 { dim + 12 } else { 0 } + 12 * m + 100
     }
-
-    /// what a tier of `rows` rows needs to stay in this layout: the rows, and room for one more build of at most `part` rows with the free
-    /// heap that G1 wants above it, 7/4 of the estimate (`Layout.tierBytes`)
-    fn tier_bytes(&self, rows: u64, part: u64, dim: u64, m: u64) -> u64 {
-        rows * self.row_bytes(dim, m) + self.build_bytes(rows.min(part), dim, m) / 4 * 7
-    }
 }
 
 /// the permit of a change of layout of a segment of `n` rows: its image besides the original, and what the conversion makes: the codes of a
@@ -128,12 +122,34 @@ pub(crate) fn wants_compact(
     room: u64,
     compact_now: bool,
 ) -> bool {
+    wants_compact_stored(cfg, dim, [rows, 0, 0], room, compact_now)
+}
+
+/// `wants_compact` for a directory that is opened: `rows` is `[rows priced by the configuration (the tail), segment rows stored as fp32 (`VEC`),
+/// segment rows stored as the fp16 copy (`VEC16`)]`. A segment keeps the precision of its file whatever the configuration says (an fp32
+/// segment loads at 4 bytes a row element, an fp16 one at 2), so each is priced by its own.
+pub(crate) fn wants_compact_stored(
+    cfg: &Config,
+    dim: usize,
+    rows: [u64; 3],
+    room: u64,
+    compact_now: bool,
+) -> bool {
     let part = match cfg.max_segment_rows {
         0 => LEAST_AUTOMATIC_ROWS,
         r => u64::from(r).min(LEAST_AUTOMATIC_ROWS),
     };
     let half = room / 2;
-    Layout::on_heap(cfg).tier_bytes(rows, part, dim as u64, u64::from(cfg.graph.m))
+    let (dim, m) = (dim as u64, u64::from(cfg.graph.m));
+    let on = Layout::on_heap(cfg);
+    let at = |fp16| Layout { fp16, ..on };
+    let total: u64 = rows.iter().sum();
+    // the rows, and room for one more build of at most `part` rows with the free heap that G1 wants above it, 7/4 of the estimate
+    // (`Layout.tierBytes`)
+    let held = rows[0] * on.row_bytes(dim, m)
+        + rows[1] * at(false).row_bytes(dim, m)
+        + rows[2] * at(true).row_bytes(dim, m);
+    held + on.build_bytes(total.min(part), dim, m) / 4 * 7
         > if compact_now { half / 4 * 3 } else { half }
 }
 

@@ -1,6 +1,7 @@
-//! Issue #560: under a steady stream of adds and deletes, once the merges have caught up the tier holds at most `max_segments` segments,
-//! as the Java build does between merges (the Java build can hold more only while a long background merge runs, because it seals beside
-//! that merge; this crate does not, so a long merge makes writers wait instead and the count never piles up). Nothing here measures time.
+//! Issue #560: this crate does not seal beside a running merge (a long merge makes writers wait), so it does not pile segments up that way.
+//! With the default settings, under a steady stream of adds and deletes, the tier holds at most `max_segments` segments once the merges
+//! have caught up. That is not an unconditional cap: under `max_segment_rows` the count rule takes only segments that are at most half
+//! full, so full segments can stay. Nothing here measures time.
 
 use tiervec::{Config, Metric, SumOrder, TieredIndex};
 

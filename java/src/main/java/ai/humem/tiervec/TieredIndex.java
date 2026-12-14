@@ -3260,19 +3260,27 @@ public final class TieredIndex implements VecIndex {
          */
         private void mergeSmall() {
             long limit = BESIDE_FACTOR * (long) hardTail();
+            long allowance = limit; // the rows that this turn may still build: the turn does one merge's worth of work in all, then goes back to sealing
             while (!over && !closed) {
+                Layout how = layout();
+                long room = Math.min(limit, segmentRowCap(how, 0L)); // what one merge may build: the size limit of a segment as well
                 List<Segment> small = new ArrayList<>();
-                for (Segment s : view.segs) if (s.sealedBeside && !inputs.contains(s) && s.n - s.dead <= limit / 2) small.add(s);
+                for (Segment s : view.segs) if (s.sealedBeside && !inputs.contains(s) && s.n - s.dead <= room / 2) small.add(s);
                 if (small.size() <= cfg.maxSegments()) return;
                 small.sort((a, b) -> Integer.compare(a.n - a.dead, b.n - b.dead));
                 int k = Math.min(small.size(), Math.max(2, Math.min(cfg.mergeFan(), small.size())));
                 List<Segment> take = new ArrayList<>(small.subList(0, k));
-                while (take.size() > 2 && liveOf(take) > limit) take.remove(take.size() - 1);
-                if (take.size() < 2 || liveOf(take) > limit) return;
-                Layout how = layout();
+                while (take.size() > 2 && liveOf(take) > room) take.remove(take.size() - 1);
+                long rows = liveOf(take);
+                if (take.size() < 2 || rows > room || rows > allowance) return;
                 if (!ready(HostEnv.BuildKind.MERGE)) return;
-                HostEnv.Permit granted = permit(HostEnv.BuildKind.MERGE, liveOf(take), how);
+                if (hosted) {
+                    long budget = env.memoryBudgetBytes();
+                    if (budget != Long.MAX_VALUE && bytesHeld() + permitBytes(mergeRows) + permitBytes(rows, how) > budget) return; // deferred, as a merge is
+                }
+                HostEnv.Permit granted = permit(HostEnv.BuildKind.MERGE, rows, how);
                 if (granted == null) return;
+                allowance -= rows;
                 try (granted) {
                     if (!merge(false, how, take)) return;
                 } catch (Throwable e) {

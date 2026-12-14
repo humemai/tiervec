@@ -1959,8 +1959,9 @@ public final class TieredIndex implements VecIndex {
         return rows;
     }
 
-    private static boolean anyMapped(Segment[] segs) {
-        for (Segment s : segs) if (s.mapped()) return true;
+    /** whether a segment is in the compact layout now, for the hysteresis of {@link #wantsCompact}: one that a change back to the heap would change */
+    private boolean anyCompact(Segment[] segs) {
+        for (Segment s : segs) if (inOtherLayout(s, false)) return true;
         return false;
     }
 
@@ -1969,7 +1970,7 @@ public final class TieredIndex implements VecIndex {
         if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null, cfg.graph().fp16());
         if (spillDir == null) return onHeap(); // nothing can be mapped without a directory
         View v = view;
-        return wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyMapped(v.segs)) ? Layout.compact(cfg.graph().fp16()) : onHeap();
+        return wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs)) ? Layout.compact(cfg.graph().fp16()) : onHeap();
     }
 
     /** AUTO: the segment that is not in the layout of the tier and is changed next, the smallest of them, or null */
@@ -1977,7 +1978,7 @@ public final class TieredIndex implements VecIndex {
         if (!automatic()) return null;
         View v = view;
         if (v.segs.length == 0) return null;
-        boolean compact = wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyMapped(v.segs));
+        boolean compact = wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs));
         if (compact && spillDir == null) return null;
         Segment next = null;
         for (Segment s : v.segs) {
@@ -1989,10 +1990,11 @@ public final class TieredIndex implements VecIndex {
     /**
      * whether a conversion to the compact layout ({@code compact}) or back would change {@code s}. A compact conversion makes the vectors mapped
      * from the file; the fp16 copy is never mapped, so there it makes the codes (the file is written either way, #568): a segment with fp16 is
-     * compact when it has codes, and goes back to the heap form only when the configuration has none.
+     * compact when it has codes, and goes back to the heap form only when the configuration has none. The rule is chosen by the precision that the
+     * segment records, not by the configuration: a segment of fp32 from before is mapped when compact whatever the configuration says now.
      */
     private boolean inOtherLayout(Segment s, boolean compact) {
-        if (!cfg.graph().fp16()) return compact ? !s.mapped() : s.mapped();
+        if (!s.g.params.fp16()) return compact ? !s.mapped() : s.mapped();
         return compact ? s.g.codes == null : s.g.codes != null && !cfg.graph().sq8();
     }
 
@@ -2012,7 +2014,7 @@ public final class TieredIndex implements VecIndex {
     private boolean relayout() {
         Segment s = relayoutNext();
         if (s == null) return false;
-        boolean compact = cfg.graph().fp16() ? s.g.codes == null : !s.mapped();
+        boolean compact = s.g.params.fp16() ? s.g.codes == null : !s.mapped();
         // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap
         long bytes = (long) s.n * (compact ? dim + 12L : onHeap().graphVectorBytes(dim));
         HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.MERGE, bytes);

@@ -172,6 +172,35 @@ class AutoLayoutTest {
         t.maintain();
         t.maintain();
         assertEquals(List.of(), host.kinds, "the converted segments are in the compact layout: nothing is changed again");
+        // a budget in the band of the hysteresis (the rows would fit, but not in three quarters of the half): a compact tier stays compact
+        host.budget = (long) (2 * 1.1 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M));
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "a tier that is compact stays so inside the band");
+        assertLayout(t, 3, 0, 3);
+    }
+
+    /** the rule comes from the precision that a segment records: an fp32 segment with codes from before is converted to mapped under an fp16 configuration (#568) */
+    @Test
+    void anFp32SegmentWithCodesIsConvertedOnceUnderAnFp16Configuration() throws IOException {
+        TieredIndex before = tier(config(TieredIndex.VectorStorage.AUTO, true, 1000), new Host());
+        before.checkpoint(dir);
+        add(before, 0, ROWS);
+        before.sealNow();
+        before.checkpoint(dir);
+        before.close();
+        Host host = new Host();
+        TieredIndex.Config c = config(TieredIndex.VectorStorage.AUTO, true, 1000).withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, true, 7L, 0, true));
+        TieredIndex t = track(TieredIndex.open(dir, c, host));
+        assertLayout(t, 3, 0, 3);
+        host.budget = 2 * new Layout(true, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
+        host.kinds.clear();
+        t.maintain();
+        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
+        assertLayout(t, 3, 3, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "the mapped fp32 segments are compact: nothing is changed again");
     }
 
     @Test

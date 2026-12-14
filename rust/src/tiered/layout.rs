@@ -88,7 +88,8 @@ impl Layout {
 /// vectors from the file; the fp16 copy is never mapped, so for it the conversion makes the codes (the file is written either way): a segment
 /// with fp16 is compact when it has codes, and goes back to the heap form only when the configuration has none.
 pub(super) fn in_other_layout(cfg: &Config, seg: &Segment, compact: bool) -> bool {
-    if !cfg.graph.fp16 {
+    // the precision that the segment records decides, not the configuration: a segment of fp32 from before is mapped when it is compact
+    if !seg.info().fp16 {
         return seg.is_mapped() != compact;
     }
     if compact {
@@ -141,7 +142,10 @@ impl TieredIndex {
         if !w.spills() {
             return Layout::on_heap(cfg);
         }
-        let mapped_now = w.segs.iter().any(|p| p.segment.is_mapped());
+        let mapped_now = w
+            .segs
+            .iter()
+            .any(|p| in_other_layout(cfg, &p.segment, false));
         if wants_compact(
             cfg,
             self.dim,
@@ -234,7 +238,7 @@ impl TieredIndex {
             let image = part.segment.info().file_length;
             // the fp16 copy is never mapped: the compact segment that `spill_image` loads holds its rows widened to fp32 on the heap, which Java
             // does not (it keeps the fp16 arrays that it has), so only this build adds them
-            let widened = if compact && w.cfg.graph.fp16 {
+            let widened = if compact && part.segment.info().fp16 {
                 n * 4 * self.dim as u64
             } else {
                 0

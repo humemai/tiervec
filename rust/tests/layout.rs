@@ -178,6 +178,37 @@ fn an_fp16_segment_is_converted_to_compact_once_and_not_again() {
 }
 
 #[test]
+fn an_fp32_segment_with_codes_is_converted_once_under_an_fp16_configuration() {
+    // the rule comes from the precision that the segment records, not from the configuration (#568)
+    let dir = temp("relayout-fp32-under-fp16");
+    let mut old = config(VectorStorage::Auto);
+    old.graph.sq8 = true;
+    let t = TieredIndex::create_with(DIM, Metric::L2, old.clone(), SumOrder::Scalar).unwrap();
+    t.checkpoint(&dir).unwrap();
+    for r in 0..3 {
+        for id in 0..800 {
+            t.add(r * 10_000 + id, &vector(1, r * 10_000 + id)).unwrap();
+        }
+        t.seal_now().unwrap();
+    }
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    let mut c = old;
+    c.graph.fp16 = true;
+    let t = TieredIndex::open_with(&dir, c, SumOrder::Scalar).unwrap();
+    assert_eq!(t.segments_mapped(), [false, false, false]);
+    t.set_memory_budget(3_000_000);
+    let mut changed = 0;
+    while t.relayout_now().unwrap() {
+        changed += 1;
+        assert!(changed <= 3, "the same segment is changed again and again");
+    }
+    assert_eq!((changed, t.segments_mapped()), (3, vec![true; 3]));
+    assert!(!t.relayout_now().unwrap());
+    assert_eq!(top(&t, 3)[0], 3);
+}
+
+#[test]
 fn a_merge_falls_back_to_compact_before_it_is_refused() {
     let (t, dir) = tier("fallback", VectorStorage::Auto, 3, 600);
     // the smallest layout of 1,800 rows needs about 1.3 MB: 100 KB is refused, 1.5 MB builds compact

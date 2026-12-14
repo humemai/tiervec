@@ -20,3 +20,5 @@ uv run --no-project python -I report.py .
 ```
 
 The output matches `analysis.txt`.
+
+Five closed-loop cells (7 to 11, not read here because of foreign CPU) are being rerun as `w768-1m-redo` (kit amendment of 2026-12-14); they will be added when that run finishes.

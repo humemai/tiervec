@@ -619,16 +619,29 @@ impl FlatIndex {
         k: usize,
         filter: Option<&dyn IdFilter>,
     ) -> Result<Vec<Hit>, Error> {
+        Ok(self
+            .search_polled(q, k, filter, &mut || false)?
+            .unwrap_or_default())
+    }
+
+    /// `search` that asks `stop` before each live candidate it scans; `None` when `stop` said true (no hits then).
+    pub(crate) fn search_polled(
+        &self,
+        q: &[f32],
+        k: usize,
+        filter: Option<&dyn IdFilter>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Vec<Hit>>, Error> {
         if q.len() != self.dim {
             return Err(Error::Argument(format!("dim {} != {}", q.len(), self.dim)));
         }
         if k == 0 {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let g = self.read();
         let cnt = g.ids.len();
         if cnt == 0 {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let qq = stored_form(&self.kernel, self.metric, q);
         let coded = self.quant != Quant::None && g.calibrated;
@@ -636,17 +649,14 @@ impl FlatIndex {
         let cand = self.rerank.saturating_mul(want);
         if coded && cand < g.map.len() {
             let mut cs = TopK::new(cand);
-            self.scan(
-                &g,
-                &qq,
-                filter,
-                &mut cs,
-                if self.quant == Quant::Sq8 {
-                    self.sq8_mode()
-                } else {
-                    2
-                },
-            );
+            let mode = if self.quant == Quant::Sq8 {
+                self.sq8_mode()
+            } else {
+                2
+            };
+            if self.scan(&g, &qq, filter, &mut cs, mode, stop) {
+                return Ok(None);
+            }
             let mut h = TopK::new(want);
             for &slot in &cs.slot {
                 if !g.live[slot] {
@@ -655,11 +665,13 @@ impl FlatIndex {
                 let row = &g.f[slot * self.dim..(slot + 1) * self.dim];
                 h.offer(self.exact(&qq, row), g.ids[slot], slot);
             }
-            Ok(h.drain_sorted())
+            Ok(Some(h.drain_sorted()))
         } else {
             let mut h = TopK::new(want);
-            self.scan(&g, &qq, filter, &mut h, 0);
-            Ok(h.drain_sorted())
+            if self.scan(&g, &qq, filter, &mut h, 0, stop) {
+                return Ok(None);
+            }
+            Ok(Some(h.drain_sorted()))
         }
     }
 
@@ -681,7 +693,16 @@ impl FlatIndex {
     }
 
     /// mode 0: exact fp32, 1: SQ8 on int8 queries, 3 and 4: SQ8 on float queries, 5: SQ8 blocks, 2: binary codes. Higher is better.
-    fn scan(&self, g: &Inner, qq: &[f32], filter: Option<&dyn IdFilter>, h: &mut TopK, mode: u8) {
+    /// True when `stop` said so before a candidate (the heap is then incomplete).
+    fn scan(
+        &self,
+        g: &Inner,
+        qq: &[f32],
+        filter: Option<&dyn IdFilter>,
+        h: &mut TopK,
+        mode: u8,
+        stop: &mut impl FnMut() -> bool,
+    ) -> bool {
         let dim = self.dim;
         let l2 = self.metric == Metric::L2;
         let mut qc = Vec::new();
@@ -702,6 +723,9 @@ impl FlatIndex {
         for slot in 0..g.ids.len() {
             if !g.live[slot] {
                 continue;
+            }
+            if stop() {
+                return true;
             }
             let id = g.ids[slot];
             if mode == 5 && block != slot >> 4 {
@@ -756,6 +780,7 @@ impl FlatIndex {
             };
             h.offer(s, id, slot);
         }
+        false
     }
 
     /// Writes the live vectors in the format of `FlatIndex.serialize` (magic `HMFLAT01`; big-endian header, little-endian floats, a

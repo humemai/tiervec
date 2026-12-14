@@ -86,6 +86,13 @@ jobs:
         run: |
           cargo test --release --locked
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      # The SQLite adapter (#499) sits behind the feature `sqlite`; `sqlite-bundled` compiles the SQLite that its tests use.
+      - name: SQLite adapter
+        working-directory: rust
+        run: |
+          cargo clippy -p tiervec --all-targets --features sqlite-bundled --locked -- -D warnings
+          cargo test --release --locked -p tiervec --features sqlite-bundled --test sqlite
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled
       # Phase 7 (#418). The Python binding: a wheel with maturin (abi3, one wheel for every Python from 3.11), installed into a fresh environment on the
       # oldest and the newest supported Python, and the tests of rust/py/tests, which include directories that the Java build wrote.
       - name: Set up uv

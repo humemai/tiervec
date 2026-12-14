@@ -67,6 +67,8 @@ mod manifest;
 mod mapped;
 mod pending;
 mod segment;
+#[cfg(feature = "sqlite")]
+mod sqlite;
 mod sync;
 mod tail;
 mod tiered;
@@ -91,6 +93,8 @@ pub use ivf::{IvfIndex, IvfParams};
 pub use kernel::SumOrder;
 pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
+#[cfg(feature = "sqlite")]
+pub use sqlite::{SealPlan, SqliteError, SqliteIndex};
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;
 pub use tiered::{

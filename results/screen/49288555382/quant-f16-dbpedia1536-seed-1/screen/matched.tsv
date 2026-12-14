@@ -1,0 +1,9 @@
+study	kind	round	arm	target	firstEf	recallThere	codeDistances	fullReads
+f16	static	0	fp32	0.95	60	0.96940	0.00	930.01
+f16	static	0	fp32	0.99	140	0.99070	0.00	2287.29
+f16	static	0	sq8	0.95	60	0.96920	931.82	41.89
+f16	static	0	sq8	0.99	140	0.99050	2309.45	136.00
+f16	static	0	sq8-f16	0.95	60	0.96920	931.82	41.89
+f16	static	0	sq8-f16	0.99	140	0.99050	2309.45	136.00
+f16	static	0	sq8-bf16	0.95	60	0.96870	939.22	42.36
+f16	static	0	sq8-bf16	0.99	140	0.99000	2365.11	140.00

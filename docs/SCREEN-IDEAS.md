@@ -120,6 +120,8 @@ Correctness bars (wrong answers, recall or lost rows beyond the noise band, data
 | S31 | The repair of the tombstones of an `INSERT` merge keeps the live entries of each list it touches and replaces each deleted entry `v` by at most one row, the first live entry of `v` by distance from `v`, with no `select`, no fill, and no reverse link; a research switch only the benchmark calls (arm `tier-insert-patch`, with the diagnostic arm `tier-insert-patch-near`); [#318](https://github.com/humemai/tiervec/issues/318) | The three repairs before it choose the whole list again for almost every older row at every merge; a repair that only replaces the deleted entries keeps the lists of a build, so `INSERT` closes at least half of its gap to `REBUILD` | The five bars of S29 with bar 2 judged against `REBUILD` minus 0.005, on 1,000,000 generated rows and 100,000 DBpedia rows ([the S31 rule](https://github.com/humemai/tiervec/issues/318#issuecomment-7301140156)) | parked (missed a correctness bar): bars 1 and 2 were missed on both shapes; the mean degree at checkpoint 10 stayed near that of `REBUILD` (20.39 and 24.23, against 20.81 and 24.73), yet it lost more rows than `INSERT`, so the first kill condition of #318 applied; bars 3 to 5 held ([results](#s31-results)); not merged; revisit if a measurement of the edges of lost rows names a cause other than the degree and the choice of whole lists |
 | S32 | `IvfIndex` (k-means lists, `overlap` 1 and 2, retrain on drift) against one sealed graph, each at fp32 and with SQ8 codes, on the [long churn](#the-long-churn), counted; after the inverted-file indexes that take appends (LanceDB, Milvus `IVF_RABITQ`); [#404](https://github.com/humemai/tiervec/issues/404) | `IvfIndex` reaches the recall of the graph at the same distance computations, loses no more rows by their own vector, drifts no more between retrains, and costs less per written row or per row held | The four bars of [the IVF screen](#the-ivf-screen), in each of 12 cells | parked (missed a correctness bar): no arm held bars 1 and 2 in every cell; bar 1 held in 0 of 12 cells for each of the four arms (fp32 and SQ8, overlap 1 and 2), bar 2 in 12 of 12, and bars 3 and 4 in 0 of 12; the recall of `IvfIndex` was below that of the graph at the same distances in every cell, and its bytes per row were 1.45 to 3.29 times those of the graph ([results](#s32-results)); not merged; revisit when the graph misses the memory or latency gates of [#321](https://github.com/humemai/tiervec/issues/321) at 10 million rows, or when `IvfIndex` changes how it assigns rows |
 | S33 | SQ8 codes without fp32 vectors and without an fp32 rerank, for a host that stores the vectors itself; arm `sq8-only` of the [1-bit code screen](#the-1-bit-code-screen); [#518](https://github.com/humemai/tiervec/issues/518) | The arm reaches recall@10 of 0.95 and of 0.99 at some `ef` of the grid, and computes at most 1.5 times the code distances of `sq8` at the same recall | Two bars of the [1-bit code screen](#the-1-bit-code-screen), on both data sets with each of the seeds 1, 2, and 3 | not run yet; the arm is in `OneBitScreen.java`, rules written before any run |
+| S34 | The full-precision copy of each vector held as fp16 instead of fp32, for the rerank of the SQ8 codes on the graph and for storage; arms `sq8-f16` (judged) and `sq8-bf16` (reported) of the [quantization screens](#the-quantization-screens); [#563](https://github.com/humemai/tiervec/issues/563) | Recall@10 at matched recall of 0.95 and 0.99 within 1.05 times the code distances of `sq8` (the fp32 copy), at most 0.002 apart at any `ef`, and at most 0.61 times its bytes per vector for code and copy | The four bars of the [quantization screens](#the-quantization-screens), on `dbpedia768` and `dbpedia1536` with each of the seeds 1, 2, and 3 | passed: `sq8-f16` held all four bars in each of the 6 runs (36 of 36 bar checks), with no recall difference to `sq8` over the grid and 0.6004 to 0.6008 times its bytes of code and copy ([results](#s34-results)); a pass leads to an issue for the format change, no default changes |
+| S35 | 4-bit codes (16 levels per dimension of the rotated residual, two floats per row) between SQ8 and the 1-bit codes, with and without the fp32 rerank, and after rounds of updates and merges; arms `q4` and `q4-only` of the [quantization screens](#the-quantization-screens); [#564](https://github.com/humemai/tiervec/issues/564) | Both targets reached, at most 1.5 times the code distances of `sq8` (`sq8-only` for `q4-only`), at most 0.55 times its code bytes, and the same after the churn | The bars 1 to 5 of the [quantization screens](#the-quantization-screens), on both data sets with each of the seeds 1, 2, and 3 | passed with the rerank, parked without it: `q4`, `q4-stale` and `q4-refit` held every bar in each of the 6 runs (126 of 126 bar checks); `q4-only` and its churn arms held 40 of 126, reaching the 0.99 target in 0 of 30 cases ([results](#s35-results)); revisit `q4-only` if a code without the rerank becomes a goal of its own |
 
 ### The long churn
 
@@ -447,6 +449,21 @@ These rules of S20 and S21 were written on 2026-11-30, before any run of the pro
 6. Parameters from part of the data: for `-a` on `outsideA` and for `-one` on `outsideOne`, at each target, take the first `ef` at which the arm with parameters from all rows reaches the target on that subset; there the arm with parameters from the part has a recall on the same queries of at least that of the arm minus 0.01.
 
 Where a control does not reach a target, bars 3 to 5 against it hold if the arm reaches it. An arm passes when all six bars hold on both data sets with each of the three seeds. A pass sends the code to the timed measurement of [#164](https://github.com/humemai/tiervec/issues/164), under rules written before it; it does not add a code to the library. No default and no public API changes on this screen.
+
+## The quantization screens
+
+The rules of S34 and S35 were written on 2026-12-14, before any run of the program. The program is `java/src/bench/java/ai/humem/tiervec/QuantScreen.java`, run on GitHub runners by the workflow `quant-recall.yml`: `gh workflow run quant-recall.yml --ref <branch> -f study=f16 -f seeds=1,2,3` for S34 and `-f study=q4` for S35. It is Java because the walk copy and the data of the [1-bit code screen](#the-1-bit-code-screen) are there, and a screen needs no Rust parity. It times nothing and changes nothing in the library: the fp16 copy and the 4-bit codes are made inside the program, so no segment format changes. A format change that a pass leads to goes through `docs/SEGMENT-FORMAT.md` in its own issue, for both builds.
+
+- Data, graph, queries, walk, and grid as in the [1-bit code screen](#the-1-bit-code-screen): `dbpedia768` and `dbpedia1536`, 100,000 rows, 1,000 queries, cosine, `k` 10, one sealed graph built in fp32 with the default parameters and SQ8 codes, seeds 1, 2, and 3. The program fails the job when its copy of the walk returns other hits than the library does for the arm `sq8` at `ef` 10, 100, and 800.
+- Every arm walks that graph with the distance of its codes and answers from the `ef` results: `fp32` (exact distances, so every distance reads a full row; control), `sq8` (the library codes, then an fp32 rerank; control), `sq8-f16` and `sq8-bf16` (the same walk, the rerank reads the copy rounded to fp16 or bf16), `sq8-only` (no rerank, the hits ranked by the code distance), `q4` (4-bit codes, fp32 rerank), `q4-only` (4-bit codes, no rerank).
+- The 4-bit code of a row: the residual of the row against a centroid, rotated by a random orthogonal matrix (drawn from the seed) and scaled to length 1, coded to 16 levels per dimension with the scale (of 16 tried) that maximizes the cosine between the row and its code; per row the residual length and one correction factor, so `dim / 2 + 8` bytes. The distance is the estimate of the inner product of the unit residuals of query and row, as in RaBitQ (Gao and Long, 2024, and its extension to more bits, 2025), with the query in fp32. The program also prints the error of the code distance of `sq8` and of `q4` as a share of the spread of the exact distance (not a bar).
+- Churn (S35): 50,000 live ids, 3 rounds. In a round 20% of the live ids (exactly that many distinct ids, drawn at random; an id can be drawn again in a later round) get a new vector from a pool that is used once, then the sealed graph is rebuilt over the live rows (the merge of this screen, a rebuild from the full-precision copy with fresh SQ8 codes). The kind `same` draws the pool from the same mix as the first rows. The kind `shift` takes the first 50,000 rows of some of 8 clusters (spherical k-means on 20,000 rows) as the live set and orders the pool with the rows of the other clusters first, then the unused rows of the selected ones, so the rows drift; a run with no row outside the selected clusters fails. The 4-bit codes are made with the centroid of the first rows kept for all rounds (`q4-stale`) and with the centroid of the live rows at each merge (`q4-refit`); SQ8 has no shared parameter. Beam widths 20, 40, 80, 160, 320, 640, 1280, and 2560. What it does not cover: rows that sit in the tail before the merge, deletes, and the time of a merge.
+- Matched recall as in the 1-bit code screen: for 0.95 and 0.99 the first `ef` of the grid that reaches the target, with the costs interpolated linearly in recall between it and the one before.
+- Bytes (S34), measured and not computed: the files of the fp32, fp16, and bf16 copies and of the SQ8 codes (codes, base, and delta) written for the graph, divided by its rows, and the heap that each held array takes after full collections.
+
+**Bars of S34**, judged for `sq8-f16` in each run: (1) reach, both targets at some `ef` of the grid whenever `sq8` reaches them; (2) at most 1.05 times the code distances of `sq8` at each target, and when neither `sq8` nor `sq8-f16` reaches a target (a joint miss) the bar holds for that target, so identical curves that both top out below it do not park `sq8-f16`; (3) the largest difference of recall@10 to `sq8` over the grid is at most 0.002; (4) the bytes per vector of the SQ8 codes plus the copy are at most 0.61 times those of `sq8` with the fp32 copy (arithmetic: 0.60 at both dimensions). A pass leads to an issue for the format change (a copy in fp16 for the rerank, in both builds); it changes no default. A miss parks the idea with the measured gap as its revisit condition. `sq8-bf16` is reported only. The joint-miss outcome in bar (2) was written into the rule on 2026-12-14 after the f16 run and before its verdict was read; the verdict is recomputed from that run's raw files with the clarified rule.
+
+**Bars of S35**, judged for `q4` against `sq8` and for `q4-only` against `sq8-only`: (1) reach, both targets at some `ef` of the grid; (2) at most 1.5 times the code distances of the control at each target; (3) at most 0.55 times the code bytes of `sq8` (arithmetic: 0.50); (4) and (5) the bars 1 and 2 again after the third round, for `q4-stale` and `q4-refit` (with the rerank) and for `q4-stale-only` and `q4-refit-only` (without it), in each kind. The curves of every round, and the difference between `stale` and `refit`, are reported and not judged. A pass leads to a design issue for a code in the tier through its updates and merges; a miss parks it, with the gap as the revisit condition. Related and not repeated here: SQ8 without the rerank ([#562](https://github.com/humemai/tiervec/issues/562), `sq8-only` of the 1-bit code screen).
 
 ## The size-threshold screen
 
@@ -1832,3 +1849,69 @@ The verdict of the report is "parked: no arm holds bars 1 and 2 on every cell". 
 What was observed: bar 1 failed in every cell. The budget of 0.5 was a miss (below the cheapest point of the `ivf` sweep) in 18 of the 24 rows of cell and arm on the generated data and in none on the real pool. Bar 2 held in every cell because `IvfIndex` lost no more rows by their own vector than the graph: it lost fewer on the generated data and the same on the real pool. Bars 3 and 4 held in no cell; for bar 4 the bytes per row of `IvfIndex` were above 1.25 times those of the graph in every cell, and none was at most 0.8 times. What is inferred: at these sizes and this churn the lists of `IvfIndex` as shipped do not reach the recall of the graph at the same distances.
 
 What is not claimed: nothing about time, so nothing about latency or throughput; nothing above 30,000 rows, so nothing about the 1M and 10M rows of the release gates; nothing about a tuned `IvfIndex` (its retrain triggers, `nlist`, and `rerankFactor` are as shipped, and only `overlap` and `nprobe` were set). A parked result says that `IvfIndex` as it is does not match the graph at these sizes and this churn, not that no partition index could. The issue stays open. It is revisited when the graph misses the memory or latency gates of [#321](https://github.com/humemai/tiervec/issues/321) at 10 million rows, or when `IvfIndex` changes how it assigns rows.
+
+### S34 results
+
+S34 passed. [The rule](#the-quantization-screens) was written before the runs. Run [49288555382](https://github.com/humemai/tiervec/actions/runs/49288555382) on commit `d617b063ef84aed21ad150205811d102bb15bcb0` (one job per data set and seed: `dbpedia768` and `dbpedia1536` at 100,000 rows, seeds 1, 2, and 3). It ran before the review fixes of [#567](https://github.com/humemai/tiervec/pull/567); of those, only the joint-miss outcome of bar 2 concerns this arm, and `sq8` reached both targets in every run, so no target was a joint miss and the verdict is the same under the clarified rule. The files are in [results/screen/49288555382](../results/screen/49288555382).
+
+| Arm | Kind | Bar | Target | Value over the 6 runs | Runs where it holds |
+|---|---|---|---|---|---|
+| `sq8-f16` | static | 1 reach | 0.95 | ef 60 | 6 of 6 |
+| `sq8-f16` | static | 2 code distances over sq8 | 0.95 | 1.0000 | 6 of 6 |
+| `sq8-f16` | static | 1 reach | 0.99 | ef 140; ef 200 | 6 of 6 |
+| `sq8-f16` | static | 2 code distances over sq8 | 0.99 | 1.0000 | 6 of 6 |
+| `sq8-f16` | static | 3 largest recall difference to sq8 over the grid | - | 0.0000 | 6 of 6 |
+| `sq8-f16` | static | 4 bytes of code and copy over sq8 | - | 0.6004 to 0.6008 | 6 of 6 |
+
+What is not claimed: nothing about time; nothing above 100,000 rows; `sq8-bf16` is reported in `matched.tsv` and `curve.tsv` and judged by no bar.
+
+### S35 results
+
+S35 passed for the 4-bit codes with the fp32 rerank and is parked for the codes alone. [The rule](#the-quantization-screens) was written before the runs. Run [49291650460](https://github.com/humemai/tiervec/actions/runs/49291650460) on commit `76911583900bac1996151ee9716c853c2defdcf3` (the same data sets and seeds as S34; each job printed `distinctIds` equal to the 20% of the live ids in every round).
+
+| Arm | Kind | Bar | Target | Value over the 6 runs | Runs where it holds |
+|---|---|---|---|---|---|
+| `q4` | static | 1 reach | 0.95 | ef 60 | 6 of 6 |
+| `q4` | static | 2 code distances over sq8 | 0.95 | 0.9872 to 1.0081 | 6 of 6 |
+| `q4` | static | 1 reach | 0.99 | ef 140; ef 200 | 6 of 6 |
+| `q4` | static | 2 code distances over sq8 | 0.99 | 0.9996 to 1.0376 | 6 of 6 |
+| `q4` | static | 3 code bytes over sq8 | - | 0.5013 to 0.5026 | 6 of 6 |
+| `q4-only` | static | 1 reach | 0.95 | ef 80; ef 100; ef 140; ef 200 | 6 of 6 |
+| `q4-only` | static | 2 code distances over sq8-only | 0.95 | 1.4900 to 3.0308 | 1 of 6 |
+| `q4-only` | static | 1 reach | 0.99 | not reached | 0 of 6 |
+| `q4-only` | static | 2 code distances over sq8-only | 0.99 | not reached | 0 of 6 |
+| `q4-only` | static | 3 code bytes over sq8 | - | 0.5013 to 0.5026 | 6 of 6 |
+| `q4-stale` | same | 4 reach after churn | 0.95 | ef 40; ef 80 | 6 of 6 |
+| `q4-stale` | same | 5 code distances over sq8 after churn | 0.95 | 0.9766 to 1.0452 | 6 of 6 |
+| `q4-stale` | same | 4 reach after churn | 0.99 | ef 160 | 6 of 6 |
+| `q4-stale` | same | 5 code distances over sq8 after churn | 0.99 | 0.9808 to 1.0167 | 6 of 6 |
+| `q4-stale-only` | same | 4 reach after churn | 0.95 | ef 80; ef 160; ef 320 | 6 of 6 |
+| `q4-stale-only` | same | 5 code distances over sq8-only after churn | 0.95 | 1.4918 to 3.1463 | 1 of 6 |
+| `q4-stale-only` | same | 4 reach after churn | 0.99 | not reached | 0 of 6 |
+| `q4-stale-only` | same | 5 code distances over sq8-only after churn | 0.99 | not reached | 0 of 6 |
+| `q4-refit` | same | 4 reach after churn | 0.95 | ef 40; ef 80 | 6 of 6 |
+| `q4-refit` | same | 5 code distances over sq8 after churn | 0.95 | 0.9878 to 1.0171 | 6 of 6 |
+| `q4-refit` | same | 4 reach after churn | 0.99 | ef 160 | 6 of 6 |
+| `q4-refit` | same | 5 code distances over sq8 after churn | 0.99 | 0.9742 to 1.0110 | 6 of 6 |
+| `q4-refit-only` | same | 4 reach after churn | 0.95 | ef 80; ef 160 | 6 of 6 |
+| `q4-refit-only` | same | 5 code distances over sq8-only after churn | 0.95 | 1.4938 to 2.8789 | 1 of 6 |
+| `q4-refit-only` | same | 4 reach after churn | 0.99 | not reached | 0 of 6 |
+| `q4-refit-only` | same | 5 code distances over sq8-only after churn | 0.99 | not reached | 0 of 6 |
+| `q4-stale` | shift | 4 reach after churn | 0.95 | ef 40 | 6 of 6 |
+| `q4-stale` | shift | 5 code distances over sq8 after churn | 0.95 | 0.9970 to 1.0073 | 6 of 6 |
+| `q4-stale` | shift | 4 reach after churn | 0.99 | ef 160 | 6 of 6 |
+| `q4-stale` | shift | 5 code distances over sq8 after churn | 0.99 | 0.9675 to 1.0271 | 6 of 6 |
+| `q4-stale-only` | shift | 4 reach after churn | 0.95 | ef 80; ef 160 | 6 of 6 |
+| `q4-stale-only` | shift | 5 code distances over sq8-only after churn | 0.95 | 1.5225 to 2.9660 | 0 of 6 |
+| `q4-stale-only` | shift | 4 reach after churn | 0.99 | not reached | 0 of 6 |
+| `q4-stale-only` | shift | 5 code distances over sq8-only after churn | 0.99 | not reached | 0 of 6 |
+| `q4-refit` | shift | 4 reach after churn | 0.95 | ef 40 | 6 of 6 |
+| `q4-refit` | shift | 5 code distances over sq8 after churn | 0.95 | 0.9892 to 1.0090 | 6 of 6 |
+| `q4-refit` | shift | 4 reach after churn | 0.99 | ef 160 | 6 of 6 |
+| `q4-refit` | shift | 5 code distances over sq8 after churn | 0.99 | 0.9804 to 1.0212 | 6 of 6 |
+| `q4-refit-only` | shift | 4 reach after churn | 0.95 | ef 80; ef 160 | 6 of 6 |
+| `q4-refit-only` | shift | 5 code distances over sq8-only after churn | 0.95 | 1.4946 to 2.7633 | 1 of 6 |
+| `q4-refit-only` | shift | 4 reach after churn | 0.99 | not reached | 0 of 6 |
+| `q4-refit-only` | shift | 5 code distances over sq8-only after churn | 0.99 | not reached | 0 of 6 |
+
+What is not claimed: nothing about time, so nothing about the cost of a merge; nothing above 100,000 rows; nothing about deletes or rows in the tail before a merge. The difference between `stale` and `refit` is reported in `curve.tsv` and judged by no bar.

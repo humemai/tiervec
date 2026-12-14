@@ -1,0 +1,16 @@
+QUANTSCREEN format=1 study=f16
+RUN started=2026-12-14T12:41:54.729605073Z commit=d617b063ef84aed21ad150205811d102bb15bcb0 jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {study=f16, seed=3, data=target/quant/data, rows=100000, dim=768, queries=1000, churn=1, out=target/quant/out/screen} k=10
+DATASET path=/home/runner/work/tiervec/tiervec/target/quant/data column=text-embedding-3-large-1536-embedding count=100000 created=2026-12-14T12:41:54Z dim=1536 format=1 heldout=random metric=cosine normalized=true prep-script=scripts/prep_real_dataset.py queries=1000 seed=42 source=dl source-norm-max=1.00000013 source-norm-min=0.99999989 source-rows=101000 truth-k=10
+DATA real rows=100000 dim=768 queries=1000
+CHECK searches=3000 differ=0
+BAR arm=sq8-f16 target=0.95 value=ef_60 holds=true what=1_reach
+BAR arm=sq8-f16 target=0.95 value=1.0000 holds=true what=2_code_distances_over_sq8
+BAR arm=sq8-f16 target=0.99 value=ef_140 holds=true what=1_reach
+BAR arm=sq8-f16 target=0.99 value=1.0000 holds=true what=2_code_distances_over_sq8
+BAR arm=sq8-f16 target=- value=0.00000 holds=true what=3_largest_recall_difference_to_sq8_over_the_grid
+BAR arm=sq8-f16 target=- value=0.6008 holds=true what=4_bytes_of_code_and_copy_over_sq8
+ARM fp32 codeBytes=0.00 fullBytes=3072.00 recallAt100=0.98390
+ARM sq8 codeBytes=776.00 fullBytes=3072.00 recallAt100=0.98370
+ARM sq8-f16 codeBytes=776.00 fullBytes=1536.00 recallAt100=0.98370
+ARM sq8-bf16 codeBytes=776.00 fullBytes=1536.00 recallAt100=0.98240

@@ -11,10 +11,10 @@
 //!
 //! | table | holds |
 //! |---|---|
-//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, `counter` (the version of the last write) |
-//! | `<name>_tv_seg` | one row per immutable segment: its id, its row count, and the image |
+//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg` |
+//! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), its row count, and the image |
 //! | `<name>_tv_del` | `(seg, id)`: a copy of `id` in segment `seg` that a later delete or update hides |
-//! | `<name>_tv_vec` | `(id, v, seg, ver)`: the live vector of each id, `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
+//! | `<name>_tv_vec` | `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
 //!
 //! The tail is the rows with `seg = 0`. A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest
@@ -28,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::build::{GraphBuilder, Pace};
 use crate::config::Config;
+use crate::context::Freshness;
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -113,10 +114,14 @@ fn vector_of(bytes: &[u8], dim: usize) -> Result<Vec<f32>> {
 fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
     conn.execute_batch("SAVEPOINT tv_atomic")?;
     match body() {
-        Ok(value) => {
-            conn.execute_batch("RELEASE tv_atomic")?;
-            Ok(value)
-        }
+        Ok(value) => match conn.execute_batch("RELEASE tv_atomic") {
+            Ok(()) => Ok(value),
+            // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint open: close it, with its writes undone
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic");
+                Err(e.into())
+            }
+        },
         Err(e) => {
             // a failure of the rollback itself leaves the host's transaction to decide; the first error is the one to report
             let _ = conn.execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic");
@@ -127,6 +132,8 @@ fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<
 
 /// What `prepare_seal` built: the tail as of the snapshot it read, as one segment image. Hand it to [`SqliteIndex::publish`].
 pub struct SealPlan {
+    /// the vector table of the index that built it: a plan is published to that index only
+    source: String,
     version: i64,
     /// `(id, ver)` of each row of the image, in row order
     rows: Vec<(i64, i64)>,
@@ -141,7 +148,7 @@ impl SealPlan {
 }
 
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
-/// are cached by id (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
+/// are cached by id and `uid` (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
 pub struct SqliteIndex {
     t_manifest: String,
     t_seg: String,
@@ -152,7 +159,7 @@ pub struct SqliteIndex {
     cfg: Config,
     kernel: Kernel,
     order: SumOrder,
-    cache: Mutex<HashMap<i64, Arc<Segment>>>,
+    cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
 }
 
 fn table_names(name: &str) -> Result<[String; 4]> {
@@ -208,8 +215,8 @@ impl SqliteIndex {
         atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
-                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL, counter INTEGER NOT NULL);
-                 CREATE TABLE {s} (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, image BLOB NOT NULL);
+                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL);
+                 CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL, image BLOB NOT NULL);
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
                  CREATE INDEX {vi} ON {v} (seg);",
@@ -220,10 +227,7 @@ impl SqliteIndex {
                 vi = vec_seg_index,
             ))?;
             conn.execute(
-                &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, 0)",
-                    ix.t_manifest
-                ),
+                &format!("INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1)", ix.t_manifest),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
             )?;
             Ok(())
@@ -323,14 +327,6 @@ impl SqliteIndex {
             return Err(Error::Argument("a vector holds a NaN or an infinity".into()).into());
         }
         atomically(conn, || {
-            let ver: i64 = conn.query_row(
-                &format!(
-                    "UPDATE {} SET counter = counter + 1 WHERE k = 1 RETURNING counter",
-                    self.t_manifest
-                ),
-                [],
-                |r| r.get(0),
-            )?;
             let old: Option<i64> = conn
                 .query_row(
                     &format!("SELECT seg FROM {} WHERE id = ?1", self.t_vec),
@@ -340,11 +336,11 @@ impl SqliteIndex {
                 .optional()?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (id, v, seg, ver) VALUES (?1, ?2, 0, ?3)
+                    "INSERT INTO {} (id, v, seg, ver) VALUES (?1, ?2, 0, random())
                      ON CONFLICT (id) DO UPDATE SET v = excluded.v, seg = 0, ver = excluded.ver",
                     self.t_vec
                 ),
-                params![id, vector_bytes(v), ver],
+                params![id, vector_bytes(v)],
             )?;
             if let Some(seg) = old.filter(|&s| s > 0) {
                 self.hide(conn, seg, id)?;
@@ -431,6 +427,7 @@ impl SqliteIndex {
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
         let image = built_image(builder.finish(), self.dim, self.metric, graph, &vers);
         Ok(Some(SealPlan {
+            source: self.t_vec.clone(),
             version,
             rows,
             image,
@@ -440,6 +437,13 @@ impl SqliteIndex {
     /// Publishes a plan in one savepoint: the segment row, the new `version`, and the rows that the segment now holds. False, with nothing
     /// changed, when the manifest `version` is not the one that the plan read (another publish came first): prepare again.
     pub fn publish(&self, conn: &Connection, plan: &SealPlan) -> Result<bool> {
+        if plan.source != self.t_vec {
+            return Err(Error::Argument(format!(
+                "a plan of the index with the vector table {} cannot be published to the one with {}",
+                plan.source, self.t_vec
+            ))
+            .into());
+        }
         atomically(conn, || {
             if self.manifest_version(conn)? != plan.version {
                 return Ok(false);
@@ -454,7 +458,7 @@ impl SqliteIndex {
             )?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (id, n, image) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
                     self.t_seg
                 ),
                 params![seg, plan.rows.len() as i64, plan.image],
@@ -483,18 +487,20 @@ impl SqliteIndex {
 
     /// the segments of the table as of the connection's snapshot, newest first, loaded once each
     fn segments(&self, conn: &Connection) -> Result<Vec<(i64, Arc<Segment>)>> {
-        let ids: Vec<i64> = {
-            let mut st =
-                conn.prepare(&format!("SELECT id FROM {} ORDER BY id DESC", self.t_seg))?;
-            st.query_map([], |r| r.get(0))?
+        let ids: Vec<(i64, i64)> = {
+            let mut st = conn.prepare(&format!(
+                "SELECT id, uid FROM {} ORDER BY id DESC",
+                self.t_seg
+            ))?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.retain(|id, _| ids.contains(id));
+        cache.retain(|id, (uid, _)| ids.contains(&(*id, *uid)));
         let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
+        for (id, uid) in ids {
             let segment = match cache.get(&id) {
-                Some(s) => Arc::clone(s),
+                Some((_, s)) => Arc::clone(s),
                 None => {
                     let image: Vec<u8> = conn.query_row(
                         &format!("SELECT image FROM {} WHERE id = ?1", self.t_seg),
@@ -506,7 +512,7 @@ impl SqliteIndex {
                         std::path::Path::new(&format!("<segment {id} of the database>")),
                         self.order,
                     )?);
-                    cache.insert(id, Arc::clone(&s));
+                    cache.insert(id, (uid, Arc::clone(&s)));
                     s
                 }
             };
@@ -551,25 +557,37 @@ impl SqliteIndex {
             return Ok(Vec::new());
         }
         let ef = params.ef.max(params.k);
+        scratch.poll_reset();
+        if scratch.poll_now(params.context) {
+            return Err(cancelled(Vec::new(), params).into());
+        }
         let mut lists = Vec::new();
-        // the tail first, as the view of a tier does
-        let tail = FlatIndex::new(self.dim, self.metric)?;
-        {
-            let mut st =
-                conn.prepare(&format!("SELECT id, v FROM {} WHERE seg = 0", self.t_vec))?;
-            let mut it = st.query([])?;
-            while let Some(r) = it.next()? {
-                tail.add(r.get(0)?, &vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?)?;
+        // the reads of the tail, the segments and the tombstones share one snapshot: a commit of another connection between them could hide
+        // a segment row whose replacement the tail read missed
+        let (segments, hidden) = atomically(conn, || {
+            // the tail first, as the view of a tier does
+            if params.freshness == Freshness::Fresh {
+                let tail = FlatIndex::new(self.dim, self.metric)?;
+                let mut st =
+                    conn.prepare(&format!("SELECT id, v FROM {} WHERE seg = 0", self.t_vec))?;
+                let mut it = st.query([])?;
+                while let Some(r) = it.next()? {
+                    if scratch.poll_before(params.context, 1) {
+                        return Err(cancelled(Vec::new(), params).into());
+                    }
+                    tail.add(r.get(0)?, &vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?)?;
+                }
+                if !tail.is_empty() {
+                    lists.push(tail.search(query, params.k, params.filter)?);
+                }
             }
-        }
-        if !tail.is_empty() {
-            lists.push(tail.search(query, params.k, params.filter)?);
-        }
-        let segments = self.segments(conn)?;
-        let mut hidden = Vec::with_capacity(segments.len());
-        for (id, segment) in &segments {
-            hidden.push(self.hidden_bits(conn, *id, segment)?);
-        }
+            let segments = self.segments(conn)?;
+            let mut hidden = Vec::with_capacity(segments.len());
+            for (id, segment) in &segments {
+                hidden.push(self.hidden_bits(conn, *id, segment)?);
+            }
+            Ok((segments, hidden))
+        })?;
         let sources: Vec<Source<'_>> = segments
             .iter()
             .zip(&hidden)
@@ -580,13 +598,6 @@ impl SqliteIndex {
                 ef,
             })
             .collect();
-        scratch.poll_reset();
-        if scratch.poll_now(params.context) {
-            return Err(Error::SearchCancelled {
-                partial: Vec::new(),
-            }
-            .into());
-        }
         search_sources(&sources, query, params, ef, scratch, &mut lists);
         if scratch.poll_stopped() {
             return Err(cancelled(lists, params).into());

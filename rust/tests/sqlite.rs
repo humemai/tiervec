@@ -361,3 +361,79 @@ fn another_connection_sees_a_commit_and_not_an_open_transaction() {
     assert_eq!(search(&rix, &reader, &vector(100), 1)[0].id, 100);
     assert_eq!(search(&rix, &reader, &vector(9), 1)[0].id, 9);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_plan_is_published_to_its_own_index_only() {
+    let c = Connection::open_in_memory().unwrap();
+    let a = SqliteIndex::create(&c, "a", DIM, Metric::L2, Config::defaults()).unwrap();
+    let b = SqliteIndex::create(&c, "b", DIM, Metric::L2, Config::defaults()).unwrap();
+    a.add(&c, 1, &[0.0; DIM]).unwrap();
+    b.add(&c, 1, &[10.0; DIM]).unwrap();
+    let plan = a.prepare_seal(&c).unwrap().unwrap();
+    assert!(b.publish(&c, &plan).is_err());
+    assert_eq!(b.segment_count(&c).unwrap(), 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_plan_of_a_rolled_back_row_does_not_take_the_row_that_replaced_it() {
+    let mut c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    let tx = c.transaction().unwrap();
+    ix.add(&tx, 1, &[0.0; DIM]).unwrap();
+    let plan = ix.prepare_seal(&tx).unwrap().unwrap();
+    tx.rollback().unwrap();
+    ix.add(&c, 1, &[10.0; DIM]).unwrap();
+    assert!(ix.publish(&c, &plan).unwrap());
+    assert_eq!(
+        ix.tail_rows(&c).unwrap(),
+        1,
+        "the new row stays in the tail"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_segment_id_that_repeats_after_a_rollback_is_not_served_from_the_cache() {
+    let mut c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    let tx = c.transaction().unwrap();
+    ix.add(&tx, 1, &[0.0; DIM]).unwrap();
+    assert!(ix.seal(&tx).unwrap());
+    assert_eq!(search(&ix, &tx, &[0.0; DIM], 1)[0].id, 1);
+    tx.rollback().unwrap();
+    ix.add(&c, 2, &[10.0; DIM]).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    let hits = search(&ix, &c, &[10.0; DIM], 1);
+    assert_eq!(hits[0].id, 2);
+    assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn a_sealed_only_search_skips_the_tail() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    ix.add(&c, 1, &[0.0; DIM]).unwrap();
+    let p = SearchParams::new(1, 200).freshness(tiervec::Freshness::SealedOnly);
+    assert!(
+        ix.search(&c, &[0.0; DIM], &p, &mut Scratch::new())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_expired_context_stops_the_search_before_any_read() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    ix.add(&c, 1, &[0.0; DIM]).unwrap();
+    let stop = || true;
+    let p = SearchParams::new(1, 200).context(&stop);
+    assert!(matches!(
+        ix.search(&c, &[0.0; DIM], &p, &mut Scratch::new()),
+        Err(tiervec::SqliteError::Tiervec(
+            tiervec::Error::SearchCancelled { .. }
+        ))
+    ));
+}

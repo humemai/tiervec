@@ -85,6 +85,25 @@ impl Layout {
     }
 }
 
+/// the permit of a change of layout of a segment of `n` rows: its image besides the original, and what the conversion makes: the codes of a
+/// compact segment, or the vectors (and codes) of one that comes back to the heap. The fp16 copy is never mapped, so the image that a compact
+/// conversion reloads (`Segment::load_mapped`) holds a new resident array of half words, `2 * dim` a row, while the old segment lives.
+pub(super) fn relayout_bytes(
+    image: u64,
+    n: u64,
+    dim: u64,
+    compact: bool,
+    fp16: bool,
+    on_heap: Layout,
+) -> u64 {
+    image
+        + n * if compact {
+            dim + 12 + if fp16 { 2 * dim } else { 0 }
+        } else {
+            on_heap.graph_vector_bytes(dim)
+        }
+}
+
 /// Whether a change to the compact layout (`compact`) or back would change `seg` (`inOtherLayout` of Java). A compact conversion maps the fp32
 /// vectors from the file; the fp16 copy is never mapped, so for it the conversion makes the codes (the file is written either way): a segment
 /// with fp16 is compact when it has codes, and goes back to the heap form only when the configuration has none.
@@ -236,13 +255,14 @@ impl TieredIndex {
             let n = part.rows() as u64;
             // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
             // besides the new codes (or the vectors) that the conversion makes
-            let image = part.segment.info().file_length;
-            let bytes = image
-                + n * if compact {
-                    self.dim as u64 + 12
-                } else {
-                    Layout::on_heap(&w.cfg).graph_vector_bytes(self.dim as u64)
-                };
+            let bytes = relayout_bytes(
+                part.segment.info().file_length,
+                n,
+                self.dim as u64,
+                compact,
+                part.segment.info().fp16,
+                Layout::on_heap(&w.cfg),
+            );
             let Some(permit) = self.env.acquire_build(BuildKind::Merge, bytes) else {
                 return Ok(Some(false)); // the host refuses for now: the next round asks again
             };
@@ -488,5 +508,21 @@ mod tests {
         assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
         assert_eq!(heap16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
         assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
+    }
+
+    #[test]
+    fn a_compact_relayout_of_the_fp16_copy_is_charged_its_new_half_array() {
+        let (image, n, dim) = (1_000_000u64, 500u64, 768u64);
+        let heap = Layout::compact(false);
+        // fp32: mapped on reload, no new array; fp16: never mapped, so 2 * dim a row more
+        let fp32 = relayout_bytes(image, n, dim, true, false, heap);
+        let fp16 = relayout_bytes(image, n, dim, true, true, heap);
+        assert_eq!(fp32, image + n * (dim + 12));
+        assert_eq!(fp16, fp32 + n * 2 * dim);
+        // back to the heap is unchanged by the copy
+        assert_eq!(
+            relayout_bytes(image, n, dim, false, true, heap),
+            relayout_bytes(image, n, dim, false, false, heap)
+        );
     }
 }

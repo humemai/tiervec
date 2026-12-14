@@ -131,6 +131,16 @@ type RowRef<'a> = (i64, u64, &'a [f32]);
 fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
     rows.iter().map(|r| (r.0, r.1, r.2.as_slice())).collect()
 }
+/// the fp32 rows that a merge holds for its build when segments keep the fp16 copy: `4 * dim` a row (the rows are counted from the tier, so a
+/// merge of fewer fp16 segments is charged at most this)
+fn merge_widened_bytes(w: &Writer, rows: usize, dim: u64, cfg: &Config, kind: Build) -> u64 {
+    let fp16 = cfg.graph.fp16 || w.segs.iter().any(|p| p.segment.info().fp16);
+    if fp16 && matches!(kind, Build::Merge { .. }) {
+        rows as u64 * 4 * dim
+    } else {
+        0
+    }
+}
 /// the kind of a build, for the budget
 #[derive(Clone, Copy)]
 enum Build {
@@ -760,6 +770,8 @@ impl TieredIndex {
         } else {
             self.estimate_in(rows, cfg, how)
         };
+        // a merge widens each live row of an fp16 segment into an fp32 row that its build reads (`merge`), beside the builder's own copy
+        let extra = extra + merge_widened_bytes(w, rows, self.dim as u64, cfg, kind);
         let (budget, room) = (self.memory_budget(), self.memory_room());
         if room == u64::MAX {
             return Ok(extra);
@@ -1409,6 +1421,32 @@ mod tests {
 
     fn cfg() -> Config {
         Config::defaults()
+    }
+
+    /// a merge is charged the fp32 rows that it widens from fp16 segments (`4 * dim` a row), a seal and an fp32 tier are not
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_merge_permit_covers_the_rows_widened_from_the_fp16_copy() {
+        let dim = 8usize;
+        let merge = Build::Merge {
+            force: false,
+            whole: false,
+        };
+        for fp16 in [false, true] {
+            let mut c = cfg();
+            c.graph.fp16 = fp16;
+            c.graph.sq8 = true;
+            c.build_threads = 1;
+            let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+            for id in 0..200i64 {
+                t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
+            }
+            assert!(t.seal_now().unwrap());
+            let w = lock(&t.write);
+            let want = if fp16 { 200 * 4 * dim as u64 } else { 0 };
+            assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, merge), want);
+            assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, Build::Seal), 0);
+        }
     }
 
     /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one

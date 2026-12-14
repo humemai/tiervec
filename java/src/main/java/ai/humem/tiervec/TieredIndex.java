@@ -2166,6 +2166,13 @@ public final class TieredIndex implements VecIndex {
         return r;
     }
 
+    /** for tests: the rows of the segments that were sealed beside a merge (or merged beside one), oldest first */
+    int[] sealedBesideSizes() {
+        List<Integer> r = new ArrayList<>();
+        for (Segment s : view.segs) if (s.sealedBeside) r.add(s.n - s.dead);
+        return r.stream().mapToInt(Integer::intValue).toArray();
+    }
+
     void setMergeHook(Runnable atEachLook) {
         hookInMerge = atEachLook;
     }
@@ -3055,18 +3062,28 @@ public final class TieredIndex implements VecIndex {
     }
 
     private boolean merge(boolean force, Layout how) {
+        return merge(force, how, null);
+    }
+
+    /**
+     * a merge; {@code besidePick} is null for an ordinary one, which picks by the rules. A merge beside a merge (see {@link SealBeside#look})
+     * takes the segments it is given, runs on the thread of the running merge (one build thread, no seals of its own beside it), keeps the
+     * activity of the running merge, and marks its result as sealed beside, so that the fold takes it later.
+     */
+    private boolean merge(boolean force, Layout how, List<Segment> besidePick) {
         long t0 = System.nanoTime();
         View v0 = view;
+        final boolean nested = besidePick != null;
         final int cap = segmentRowCap(how, 0L); // one limit for the pick and the build, so that what was picked to fit in one segment ends in one
-        List<Segment> picked = pickMerge(v0.segs, force, cap);
+        List<Segment> picked = nested ? besidePick : pickMerge(v0.segs, force, cap);
         if (picked == null || picked.isEmpty()) return false;
         final Segment largest = v0.segs[largestIndex(v0.segs)];
         final boolean intoLargest = picked.contains(largest); // this merge rewrites the largest segment
-        activity = 2;
+        if (!nested) activity = 2;
         try {
             int total = 0;
             for (Segment s : picked) total += s.g.n;
-            final SealBeside beside = force ? null : new SealBeside(total); // a call of mergeNow builds and does nothing else
+            final SealBeside beside = force || nested ? null : new SealBeside(total, picked); // a call of mergeNow builds and does nothing else
             long[] ids = new long[total];
             long[] vers = new long[total];
             Segment[] srcSeg = new Segment[total];
@@ -3087,6 +3104,7 @@ public final class TieredIndex implements VecIndex {
             // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless too much of it is hidden, or the
             // result may not fit in one segment
             final boolean insert =
+                !nested &&
                 cfg.mergeMode() == MergeMode.INSERT &&
                 intoLargest &&
                 picked.size() > 1 &&
@@ -3145,7 +3163,7 @@ public final class TieredIndex implements VecIndex {
                         gi = null; // the builder is not held while the file is written
                         merged = List.of(finish(sg, mi, mv, how));
                     } else {
-                        merged = buildSegments(mi, mv, m, cap, how, rows, true, cfg.buildThreads(), beside);
+                        merged = buildSegments(mi, mv, m, cap, how, rows, true, nested ? 1 : cfg.buildThreads(), beside);
                     }
                 } finally {
                     if (beside != null) beside.end(); // no seal beside this merge runs or starts after this line
@@ -3160,6 +3178,7 @@ public final class TieredIndex implements VecIndex {
                     for (Segment s : v.segs) if (!picked.contains(s)) keep.add(s);
                     for (Segment s : merged) {
                         carryOver(picked, seenDead, s); // the rows that were hidden while the merge ran
+                        s.sealedBeside = nested;
                         keep.add(s);
                     }
                     Segment[] ns = keep.toArray(new Segment[0]);
@@ -3186,7 +3205,7 @@ public final class TieredIndex implements VecIndex {
             maxMergeNanos.accumulateAndGet(mergeDt, Math::max);
             return true;
         } finally {
-            activity = 0;
+            if (!nested) activity = 0;
         }
     }
 
@@ -3218,13 +3237,59 @@ public final class TieredIndex implements VecIndex {
      */
     private final class SealBeside {
 
+        /** a merge beside a running merge builds at most this many times the hard tail limit in rows; a segment above half of that is not taken */
+        private static final int BESIDE_FACTOR = 4;
+
         private final ReentrantLock turn = new ReentrantLock(); // one seal at a time, so there is at most one frozen tail
         private final long mergeRows; // new seals start only while the ones before have sealed fewer rows than this
         private long sealed; // rows sealed beside this merge; guarded by turn
         private boolean over; // the merge has left its build, or a seal beside it failed; guarded by turn
 
-        SealBeside(long mergeRows) {
+        private final List<Segment> inputs; // the inputs of the running merge, which a merge beside it never takes
+
+        SealBeside(long mergeRows, List<Segment> inputs) {
             this.mergeRows = mergeRows;
+            this.inputs = inputs;
+        }
+
+        /**
+         * After a seal beside the merge: the count rule on the small segments that earlier seals left (marked, not an input of the running
+         * merge, at most half of {@code BESIDE_FACTOR} times the hard tail limit in live rows, so two of them always fit in the limit). While more than {@code maxSegments} of them are there,
+         * the {@code mergeFan} smallest are merged on this thread, as long as their rows together stay within that size. Runs under the turn.
+         * A failure ends the seals and merges beside this merge and leaves the segments as they are.
+         */
+        private void mergeSmall() {
+            long limit = BESIDE_FACTOR * (long) hardTail();
+            while (!over && !closed) {
+                List<Segment> small = new ArrayList<>();
+                for (Segment s : view.segs) if (s.sealedBeside && !inputs.contains(s) && s.n - s.dead <= limit / 2) small.add(s);
+                if (small.size() <= cfg.maxSegments()) return;
+                small.sort((a, b) -> Integer.compare(a.n - a.dead, b.n - b.dead));
+                int k = Math.min(small.size(), Math.max(2, Math.min(cfg.mergeFan(), small.size())));
+                List<Segment> take = new ArrayList<>(small.subList(0, k));
+                while (take.size() > 2 && liveOf(take) > limit) take.remove(take.size() - 1);
+                if (take.size() < 2 || liveOf(take) > limit) return;
+                Layout how = layout();
+                if (!ready(HostEnv.BuildKind.MERGE)) return;
+                HostEnv.Permit granted = permit(HostEnv.BuildKind.MERGE, liveOf(take), how);
+                if (granted == null) return;
+                try (granted) {
+                    if (!merge(false, how, take)) return;
+                } catch (Throwable e) {
+                    over = true;
+                    if (!closed) {
+                        lastError = e;
+                        count(failures, C_FAILURES, 1);
+                    }
+                    return;
+                }
+            }
+        }
+
+        private long liveOf(List<Segment> segs) {
+            long r = 0;
+            for (Segment s : segs) r += s.n - s.dead;
+            return r;
         }
 
         /**
@@ -3254,6 +3319,7 @@ public final class TieredIndex implements VecIndex {
                     }
                 }
                 sealed += sealedVectors.get() - before;
+                mergeSmall();
                 return System.nanoTime() - t0;
             } finally {
                 turn.unlock();

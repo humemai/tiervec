@@ -193,10 +193,10 @@ class TierSealBesideMergeTest {
             assertEquals(++seals, t.stats().seals(), "round " + round);
         }
         assertTrue(id - BASE - TAIL > 5 * HARD, "far more rows than the tail may hold were added during one merge");
-        assertEquals(0, t.stats().merges(), "all of it while the merge was held");
         assertEquals(2, t.activity(), "the merge is still what runs");
         assertEquals(0, t.stats().backpressureWaits());
-        assertEquals(2 + 11, t.segmentCount());
+        assertTrue(t.stats().merges() > 0, "the small segments were merged beside the held merge (#560)");
+        assertTrue(t.segmentCount() < 2 + 11, "fewer segments than seals: " + t.segmentCount());
         checkModel(t, "beside the held merge");
 
         gate.openForGood();
@@ -204,6 +204,27 @@ class TierSealBesideMergeTest {
         assertEquals(1, t.segmentCount(), "the next merge takes the segments that were sealed beside the first");
         assertEquals(0, t.stats().failures());
         checkModel(t, "after the merges");
+    }
+
+    /** #560: during a long merge the segments sealed beside it do not pile up; on the old code this ends with 11 of them */
+    @Test
+    void theSmallSegmentsSealedBesideAMergeStayWithinMaxSegments() throws Exception {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Gate gate = heldLargeMerge(t);
+        long id = BASE + TAIL;
+        int most = 0;
+        for (int round = 0; round < 12; round++) {
+            addWithoutWaiting(t, id, (id += HALF + 20));
+            gate.step();
+            int small = 0;
+            for (int rows : t.sealedBesideSizes()) if (rows <= 2 * HARD) small++;
+            most = Math.max(most, small);
+            assertTrue(small <= 1, "round " + round + ": " + small + " small segments sealed beside the merge, maxSegments is 1");
+        }
+        assertTrue(most >= 1, "seals did run beside the merge");
+        assertEquals(2, t.activity(), "the merge is still what runs");
+        assertEquals(0, t.stats().backpressureWaits());
+        checkModel(t, "beside the held merge, merged small");
     }
 
     @Test

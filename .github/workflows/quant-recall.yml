@@ -131,7 +131,7 @@ jobs:
           REVISION: 4a9731217921bc476a0f03544f11f22ae4903fa5
         run: |
           set -euo pipefail
-          mkdir -p target/quant/dl
+          mkdir -p target/quant/dl target/quant/out
           if [ "$DATA" = sift128 ]; then
             curl -sSfL --retry 3 -o target/quant/dl/sift.hdf5 https://ann-benchmarks.com/sift-128-euclidean.hdf5
             uv run --python 3.12 scripts/prep_ann_hdf5.py target/quant/dl/sift.hdf5 target/quant/data

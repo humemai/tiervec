@@ -47,11 +47,11 @@ impl Layout {
         4 * dim + if self.sq8 { dim + 12 } else { 0 }
     }
 
-    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`): the fp16 copy, or the fp32 vector unless it is mapped
+    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`). This build reads the fp16 copy onto the heap and
+    /// widens it to fp32 (`Segment::load`), and never maps it, so with fp16 it is 4 * dim, as the fp32 vector on the heap; Java keeps 2 * dim.
+    /// Otherwise the fp32 vector unless it is mapped.
     fn sealed_vector_bytes(&self, dim: u64) -> u64 {
-        if self.fp16 {
-            2 * dim
-        } else if self.mapped {
+        if self.mapped && !self.fp16 {
             0
         } else {
             4 * dim
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fp16_copy_is_in_the_estimate_and_the_retained_row() {
+    fn the_fp16_copy_is_widened_on_the_heap_in_this_build() {
         let (dim, m) = (768u64, 16u64);
         let at = |sq8, mapped, fp16| Layout { sq8, mapped, fp16 };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
@@ -457,19 +457,17 @@ mod tests {
         let fp32_row = 2 * (4 * dim + 12 * m) + 200;
         assert_eq!(heap.build_bytes_per_row(dim, m), fp32_row);
         assert_eq!(mapped.build_bytes_per_row(dim, m), fp32_row - 4 * dim);
-        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
-        assert_eq!(
-            mapped16.build_bytes_per_row(dim, m),
-            mapped.build_bytes_per_row(dim, m) + 2 * dim
-        );
+        // the sealed segment holds the widened fp32 rows, mapped or not: the copy is never mapped
+        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row);
+        assert_eq!(mapped16.build_bytes_per_row(dim, m), fp32_row);
         assert_eq!(mapped.build_bytes(100_000, dim, m), 368_766_208);
         assert_eq!(
             mapped16.build_bytes(100_000, dim, m),
-            368_766_208 + 100_000 * 2 * dim
+            368_766_208 + 100_000 * 4 * dim
         );
         assert_eq!(heap.row_bytes(dim, m), 4 * dim + 12 * m + 100);
         assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
-        assert_eq!(heap16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
-        assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
+        assert_eq!(heap16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
+        assert_eq!(mapped16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
     }
 }

@@ -5,7 +5,7 @@ package ai.humem.tiervec;
  * in a heap array or in its mapped segment file ({@code mapped}), and SQ8 codes of them on the heap or none ({@code sq8}). Under
  * {@link TieredIndex.VectorStorage#AUTO} a tier holds its segments in one of two layouts: fp32 on the heap, or compact (SQ8 codes on the heap
  * and fp32 mapped); with {@code graph.sq8} the first one has codes too. Every figure here is arithmetic over the rows, the dimension, and
- * {@code M}; none is a measurement. With {@code fp16} (#568) the sealed vectors are an fp16 copy on the heap, 2 * dim bytes a row, and are never mapped.
+ * {@code M}; none is a measurement. With {@code fp16} (#568) the sealed vectors are an fp16 copy on the heap, 2 * dim bytes a row (the Rust build widens it to fp32 on load and holds 4 * dim), and are never mapped.
  */
 record Layout(boolean sq8, boolean mapped, boolean fp16) {
     /** the layout that a tier under {@code AUTO} takes when its rows do not fit in fp32 on the heap */

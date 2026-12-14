@@ -7,6 +7,7 @@ use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
 use crate::kernel;
 use crate::segment::{Metric, Segment};
+use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};
 
 /// The rows of a segment that a search must not return: a bit set that a tombstone file wrote, or the marks of a live tier read as of a
@@ -75,6 +76,8 @@ pub struct SearchParams<'a> {
     pub(crate) filter: Option<&'a dyn IdFilter>,
     pub(crate) context: Option<&'a dyn SearchContext>,
     pub(crate) freshness: Freshness,
+    /// where a segment with external vectors reads the rows that it rescores
+    pub(crate) vectors: Option<&'a dyn VectorSource>,
 }
 
 impl<'a> SearchParams<'a> {
@@ -89,12 +92,20 @@ impl<'a> SearchParams<'a> {
             filter: None,
             context: None,
             freshness: Freshness::Fresh,
+            vectors: None,
         }
     }
 
     /// Stops the search when the context says so (`search(q, k, allow, context)` of Java): the search returns `Error::SearchCancelled`.
     pub fn context(mut self, context: &'a dyn SearchContext) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    /// The host's vectors, for the segments that keep none of their own (issue #577): the walk runs on the SQ8 codes and the candidates are
+    /// rescored from this source. A segment with its own vectors ignores it.
+    pub fn vectors(mut self, vectors: &'a dyn VectorSource) -> Self {
+        self.vectors = Some(vectors);
         self
     }
 
@@ -317,6 +328,7 @@ struct Search<'a> {
     query_norm: f32,
     q8: bool,
     context: Option<&'a dyn SearchContext>,
+    vectors: Option<&'a dyn VectorSource>,
     /// the fp32 distances of this search, handed to the scratch when the search ends
     fp32: std::cell::Cell<u64>,
     /// the row widened from the fp16 copy, reused by every distance of this search
@@ -345,6 +357,26 @@ impl Search<'_> {
             Metric::Cosine => 1.0 - (k.dot)(query, v),
             Metric::Dot => -(k.dot)(query, v),
         }
+    }
+
+    /// the fp32 distance of a row of a segment with external vectors, read from the host: `None` when the host has no vector for the id
+    fn hosted(&self, query: &[f32], row: usize) -> Option<f32> {
+        let source = self.vectors?;
+        self.fp32.set(self.fp32.get() + 1);
+        let k = &self.seg.kernel;
+        let mut buf = self.buf.borrow_mut();
+        buf.clear();
+        buf.resize(self.seg.info.dim, 0.0);
+        if !source.row(self.seg.ids[row], &mut buf) {
+            return None;
+        }
+        // the host's column holds the vector as it was given: a cosine index normalizes it as the build does
+        crate::view::normalize(k, self.seg.info.metric, &mut buf);
+        Some(match self.seg.info.metric {
+            Metric::L2 => (k.l2)(query, &buf),
+            Metric::Cosine => 1.0 - (k.dot)(query, &buf),
+            Metric::Dot => -(k.dot)(query, &buf),
+        })
     }
 
     /// the distance of the walk: from the SQ8 codes when the graph has them
@@ -503,7 +535,26 @@ impl Search<'_> {
 
     /// the first `k` rows of `out` as hits; with `rescore` they are put in the order of their fp32 distances first
     fn collect(&self, s: &mut Scratch, k: usize, rescore: bool) -> Vec<Hit> {
-        if rescore {
+        if rescore && self.seg.info.external {
+            // the rows come from the host: a candidate that the host no longer has is dropped, and the rest keep the order of the same sort
+            let candidates = std::mem::take(&mut s.out);
+            for (i, &(code_d, row)) in candidates.iter().enumerate() {
+                if self.stop(s, 1) {
+                    s.out.extend_from_slice(&candidates[i..]);
+                    break;
+                }
+                let Some(d) = self.hosted(&s.query, row as usize) else {
+                    continue;
+                };
+                let mut j = s.out.len();
+                s.out.push((code_d, row));
+                while j > 0 && s.out[j - 1].0 > d {
+                    s.out[j] = s.out[j - 1];
+                    j -= 1;
+                }
+                s.out[j] = (d, row);
+            }
+        } else if rescore {
             for i in 0..s.out.len() {
                 if self.stop(s, 1) {
                     break;
@@ -619,6 +670,7 @@ fn prepare<'a>(
     filter: Option<&'a dyn IdFilter>,
     context: Option<&'a dyn SearchContext>,
     hidden: Option<Hidden<'a>>,
+    vectors: Option<&'a dyn VectorSource>,
     s: &mut Scratch,
 ) -> Search<'a> {
     s.fp32 = 0;
@@ -645,6 +697,7 @@ fn prepare<'a>(
         query_norm: (seg.kernel.dot)(&s.query, &s.query),
         q8: seg.sq8.is_some() && seg.info.sq8,
         context,
+        vectors,
         fp32: std::cell::Cell::new(0),
         buf: std::cell::RefCell::new(Vec::new()),
     }
@@ -677,7 +730,15 @@ pub(crate) fn scan_found(
     if params.k == 0 || seg.info.n == 0 {
         return Found::Hits(Vec::new());
     }
-    let search = prepare(seg, query, params.filter, params.context, hidden, s);
+    let search = prepare(
+        seg,
+        query,
+        params.filter,
+        params.context,
+        hidden,
+        params.vectors,
+        s,
+    );
     let found = search.scan(s, params.k, defer);
     s.fp32 = search.fp32.get();
     found
@@ -695,10 +756,11 @@ pub(crate) fn rescore(
     rows: &[u32],
     hidden: Option<Hidden<'_>>,
     context: Option<&dyn SearchContext>,
+    vectors: Option<&dyn VectorSource>,
     s: &mut Scratch,
 ) -> Vec<Hit> {
     // polls before each row (`SealedGraph.rescore` with a `Poll`); after a stop the answer is partial, and the caller must not keep it
-    let search = prepare(seg, query, None, context, hidden, s);
+    let search = prepare(seg, query, None, context, hidden, vectors, s);
     s.out.clear();
     s.out.extend(rows.iter().map(|&row| (0.0, row)));
     let hits = search.collect(s, rows.len(), true);
@@ -737,7 +799,15 @@ pub(crate) fn search_found(
     if k == 0 || n == 0 {
         return Found::Hits(Vec::new());
     }
-    let search = prepare(seg, query, params.filter, params.context, hidden, s);
+    let search = prepare(
+        seg,
+        query,
+        params.filter,
+        params.context,
+        hidden,
+        params.vectors,
+        s,
+    );
     let found = search_with(&search, seg, params, ef, s, defer);
     s.fp32 = search.fp32.get();
     found

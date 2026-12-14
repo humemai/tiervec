@@ -219,15 +219,22 @@ pub(crate) struct SearchStats {
 
 /// the vector in stored form: normalized for cosine (`Kernels.normalized` of Java), as it is
 pub(crate) fn stored_form(kernel: &Kernel, metric: Metric, v: &[f32]) -> Vec<f32> {
+    let mut out = v.to_vec();
+    normalize(kernel, metric, &mut out);
+    out
+}
+
+/// `stored_form` in place
+pub(crate) fn normalize(kernel: &Kernel, metric: Metric, v: &mut [f32]) {
     if metric != Metric::Cosine {
-        return v.to_vec();
+        return;
     }
     let nn = (kernel.flat_dot)(v, v);
     if nn > 0.0 {
         let inverse = (1.0 / f64::from(nn).sqrt()) as f32;
-        v.iter().map(|x| x * inverse).collect()
+        v.iter_mut().for_each(|x| *x *= inverse);
     } else {
-        vec![0.0; v.len()]
+        v.fill(0.0);
     }
 }
 

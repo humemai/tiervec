@@ -53,6 +53,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) sq8: Option<&'a Sq8>,
     pub(crate) entry_row: usize,
     pub(crate) max_level: usize,
+    /// the vectors are the host's: no `VEC` and no `VEC16` (`vectors` is not written), footer flag bit 2, minor version 2
+    pub(crate) external: bool,
 }
 
 pub(crate) fn metric_code(m: Metric) -> u8 {
@@ -120,8 +122,13 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     let mut head = vec![0u8; HEADER_BLOCK as usize];
     head[..8].copy_from_slice(MAGIC);
     head[8..10].copy_from_slice(&MAJOR.to_le_bytes());
-    // minor 0, and 1 for the fp16 copy (`VEC16`)
-    head[10..12].copy_from_slice(&u16::from(p.params.fp16).to_le_bytes());
+    // minor 0, 1 for the fp16 copy (`VEC16`), 2 for external vectors
+    let minor = if p.external {
+        2
+    } else {
+        u16::from(p.params.fp16)
+    };
+    head[10..12].copy_from_slice(&minor.to_le_bytes());
     head[12..16].copy_from_slice(&HEADER_LEN.to_le_bytes());
     head[16..20].copy_from_slice(&ENDIAN_PROBE.to_le_bytes());
     // flags: none defined
@@ -145,7 +152,9 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
         img.section(VERS, 0, 8, n64, |o| le(o, v, i64::to_le_bytes));
     }
     img.section(BYID, REQUIRED, 4, n64, |o| le(o, p.by_id, u32::to_le_bytes));
-    if p.params.fp16 {
+    if p.external {
+        // the host holds the vectors: this segment has links and codes only
+    } else if p.params.fp16 {
         img.section(VEC16, REQUIRED, 2, n64 * dim64, |o| match p.vectors {
             StoredVectors::F32(v) => le(o, v, half_to_le),
             StoredVectors::Half(h) => le(o, h, u16::to_le_bytes),
@@ -199,7 +208,8 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     footer.extend_from_slice(&p.params.seed.to_le_bytes());
     footer.extend_from_slice(&ver_min.to_le_bytes());
     footer.extend_from_slice(&ver_max.to_le_bytes());
-    let flags = u32::from(p.params.sq8) | (u32::from(p.params.fp16) << 1);
+    let flags =
+        u32::from(p.params.sq8) | (u32::from(p.params.fp16) << 1) | (u32::from(p.external) << 2);
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
     footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
@@ -249,6 +259,18 @@ pub(crate) fn built_image(
     params: GraphParams,
     vers: &[i64],
 ) -> Vec<u8> {
+    built_image_with(built, dim, metric, params, vers, false)
+}
+
+/// the bytes of the file of a segment that a build made, with the vectors left out when `external` (they stay in the host, issue #577)
+pub(crate) fn built_image_with(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+    external: bool,
+) -> Vec<u8> {
     let by_id = rows_by_id(&built.ids);
     image(&Parts {
         dim,
@@ -267,6 +289,7 @@ pub(crate) fn built_image(
         sq8: built.sq8.as_ref(),
         entry_row: built.entry_row,
         max_level: built.max_level,
+        external,
     })
 }
 
@@ -326,6 +349,7 @@ impl Segment {
             sq8,
             entry_row: i.entry_row,
             max_level: i.max_level,
+            external: i.external,
         })
     }
 

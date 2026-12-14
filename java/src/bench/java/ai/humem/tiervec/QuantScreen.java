@@ -647,7 +647,14 @@ public final class QuantScreen {
     /** {@code jointMiss}: when neither the arm nor the control reaches the target, the bar holds (S34: the curves are the same, the target is not the arm's to reach) */
     private void ratio(String arm, String what, double target, double[] mine, double[] other, int column, double bound, boolean jointMiss) {
         boolean holds = mine != null ? other == null || mine[column] <= bound * other[column] : jointMiss && other == null;
-        String value = mine == null ? (jointMiss && other == null ? "neither reaches it" : "not reached") : other == null ? "control does not reach it" : f(mine[column] / other[column], 4);
+        String value =
+            mine == null
+                ? jointMiss && other == null
+                    ? "neither reaches it"
+                    : "not reached"
+                : other == null
+                  ? "control does not reach it"
+                  : f(mine[column] / other[column], 4);
         bar(arm, what, f(target, 2), value, "at most " + bound, holds);
     }
 
@@ -976,8 +983,12 @@ public final class QuantScreen {
                 first[byCluster[i]] = true;
                 held += size[byCluster[i]];
             }
-            int[] inside = IntStream.range(0, rows).filter(r -> first[cluster[r]]).toArray(),
-                outside = IntStream.range(0, rows).filter(r -> !first[cluster[r]]).toArray();
+            int[] inside = IntStream.range(0, rows)
+                    .filter(r -> first[cluster[r]])
+                    .toArray(),
+                outside = IntStream.range(0, rows)
+                    .filter(r -> !first[cluster[r]])
+                    .toArray();
             line("CHURN kind=shift rowsInFirstClusters=" + inside.length + " rowsOutside=" + outside.length);
             if (outside.length == 0 || inside.length < live) {
                 fail("the shift cannot be exercised: " + inside.length + " rows in the selected clusters (need " + live + "), " + outside.length + " outside");

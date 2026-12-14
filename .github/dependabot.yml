@@ -4,8 +4,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:
@@ -17,8 +16,7 @@ updates:
   - package-ecosystem: maven
     directory: /java
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:
@@ -31,8 +29,7 @@ updates:
   - package-ecosystem: cargo
     directory: /rust
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:
@@ -45,8 +42,7 @@ updates:
   - package-ecosystem: npm
     directory: /rust/node
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:
@@ -59,8 +55,7 @@ updates:
   - package-ecosystem: rust-toolchain
     directory: /rust
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:
@@ -69,8 +64,7 @@ updates:
   - package-ecosystem: pip
     directory: /docs-site
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     commit-message:

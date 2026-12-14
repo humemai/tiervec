@@ -190,7 +190,8 @@ public final class SegmentReader {
             f.getFloat(F_ALPHA),
             (f.getInt(F_FLAGS) & 1) != 0,
             f.getLong(F_SEED),
-            0
+            0,
+            (f.getInt(F_FLAGS) & 2) != 0
         ); // the outside slot is not recorded: its entry is an ordinary neighbor
         final long verMin = f.getLong(F_VER_MIN);
         final long verMax = f.getLong(F_VER_MAX);
@@ -240,9 +241,15 @@ public final class SegmentReader {
             if (byId.put(id, s) != null) throw new CorruptException("section listed twice", name);
             sections.add(s);
         }
-        for (int id : new int[] { S_IDS, S_BYID, S_VEC, S_LEVEL, S_L0_OFF, S_L0_EDGES, S_UP_IDX, S_UP_OFF, S_UP_EDGES }) {
+        for (int id : new int[] { S_IDS, S_BYID, S_LEVEL, S_L0_OFF, S_L0_EDGES, S_UP_IDX, S_UP_OFF, S_UP_EDGES }) {
             if (!byId.containsKey(id)) throw new CorruptException("required section is missing", sectionName(id));
         }
+        // the full-precision vectors are in exactly one form: VEC (fp32) or VEC16 (the fp16 copy, #568), and the footer flag says which
+        final boolean has32 = byId.containsKey(S_VEC),
+            has16 = byId.containsKey(S_VEC16);
+        if (!has32 && !has16) throw new CorruptException("required section is missing", sectionName(S_VEC));
+        if (has32 && has16) throw new CorruptException("VEC and VEC16 must not both be present", sectionName(S_VEC16));
+        if (params.fp16() != has16) throw new CorruptException("the fp16 copy flag and the VEC16 section disagree", sectionName(S_VEC16));
         if (byId.containsKey(S_SQ8_CODES) != byId.containsKey(S_SQ8_PARAMS)) {
             throw new CorruptException("SQ8 codes and SQ8 parameters must both be present or both absent", "SQ8_PARAMS");
         }
@@ -259,6 +266,7 @@ public final class SegmentReader {
             case S_UP_IDX:
                 return n;
             case S_VEC:
+            case S_VEC16:
             case S_SQ8_CODES:
                 return (long) n * dim;
             case S_L0_OFF:
@@ -277,9 +285,13 @@ public final class SegmentReader {
         long[] vers = info.section(S_VERS) != null ? src.longs(info.section(S_VERS)) : null;
         int[] byId = src.ints(info.section(S_BYID));
         final SegmentInfo.Section vecSection = info.section(S_VEC);
+        // the fp16 copy is read into the heap whatever the storage says: it is never mapped (#568)
+        final SealedVectors.Half vec16 = vecSection == null ? src.halves(info.section(S_VEC16), n, info.dim()) : null;
         SealedVectors.OnHeap vec = null; // stays null for a mapped section, which is checksummed here and mapped at the end
-        if (storage == TieredIndex.VectorStorage.HEAP) vec = src.vectors(vecSection, n, info.dim());
-        else src.checkOnly(vecSection);
+        if (vec16 == null) {
+            if (storage == TieredIndex.VectorStorage.HEAP) vec = src.vectors(vecSection, n, info.dim());
+            else src.checkOnly(vecSection);
+        }
         byte[] level = src.bytes(info.section(S_LEVEL));
         int[] off0 = src.ints(info.section(S_L0_OFF));
         int[] edges0 = src.ints(info.section(S_L0_EDGES));
@@ -305,7 +317,8 @@ public final class SegmentReader {
             if (i > 0 && ids[r] <= ids[byId[i - 1]]) throw new CorruptException("rows are not in strictly increasing id order", "BYID");
         }
         // the mapping comes last: a file that fails a check above is never mapped
-        final SealedVectors vectors = vec != null ? vec : SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
+        SealedVectors vectors = vec16 != null ? vec16 : vec;
+        if (vectors == null) vectors = SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
         SealedGraph g = new SealedGraph(
             info.dim(),
             info.metric(),
@@ -437,6 +450,26 @@ public final class SegmentReader {
                     fill(pos, c * 4);
                     buf.asFloatBuffer().get(a, at, c);
                     pos += (long) c * 4;
+                    at += c;
+                }
+            }
+            check(s);
+            return v;
+        }
+
+        /** the fp16 vector section (VEC16), read into the arrays of {@link SealedVectors.Half}, checksummed as one section */
+        SealedVectors.Half halves(SegmentInfo.Section s, int n, int dim) throws IOException {
+            final SealedVectors.Half v = SealedVectors.Half.allocate(n, dim);
+            crc.reset();
+            final int per = buf.capacity() / 2;
+            long pos = s.offset();
+            for (int i = 0; i < v.chunks(); i++) {
+                final short[] a = v.chunk(i);
+                for (int at = 0; at < a.length; ) {
+                    int c = Math.min(per, a.length - at);
+                    fill(pos, c * 2);
+                    buf.asShortBuffer().get(a, at, c);
+                    pos += (long) c * 2;
                     at += c;
                 }
             }

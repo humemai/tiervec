@@ -59,7 +59,7 @@ class SegmentCapTest {
             0,
             4,
             Quant.NONE,
-            new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0),
+            new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 0, false),
             2
         ).withMaxSegmentRows(cap);
     }
@@ -137,7 +137,11 @@ class SegmentCapTest {
         assertEquals(
             (Integer.MAX_VALUE - 8) / 33,
             track(
-                new TieredIndex(4, Metric.COSINE, d.withGraph(new GraphIndex.Params(16, 200, 100, 1.0f, false, 42L, 1)).withMaxSegmentRows(Integer.MAX_VALUE))
+                new TieredIndex(
+                    4,
+                    Metric.COSINE,
+                    d.withGraph(new GraphIndex.Params(16, 200, 100, 1.0f, false, 42L, 1, false)).withMaxSegmentRows(Integer.MAX_VALUE)
+                )
             ).segmentRowCap()
         );
         assertEquals(0, d.maxSegmentRows());
@@ -150,7 +154,7 @@ class SegmentCapTest {
     /** #542: a real seal with the outside slot on, a dimension below 2 * M, and a small limit splits into several segments */
     @Test
     void aSealWithTheOutsideSlotSplitsAtTheLimit() {
-        TieredIndex.Config c = quiet(100).withGraph(new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 1));
+        TieredIndex.Config c = quiet(100).withGraph(new GraphIndex.Params(16, 80, 100, 1.0f, false, 7L, 1, false));
         TieredIndex t = tier(c);
         add(t, 0, 350);
         t.sealNow();
@@ -163,7 +167,7 @@ class SegmentCapTest {
     void theAutomaticLimitFollowsTheDimensionTheBudgetAndWhatIsHeld() {
         long budget = 48L << 30;
         GraphIndex.Params plain = GraphIndex.Params.defaults(),
-            sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L, 0);
+            sq8 = new GraphIndex.Params(16, 200, 100, 1.0f, true, 42L, 0, false);
         for (int dim : new int[] { 384, 768, 1536 }) {
             for (GraphIndex.Params p : List.of(plain, sq8)) {
                 TieredIndex t = track(new TieredIndex(dim, Metric.COSINE, TieredIndex.Config.defaults().withGraph(p)));

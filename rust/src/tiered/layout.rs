@@ -21,19 +21,25 @@ const MIN_TAIL: usize = 64;
 pub(crate) struct Layout {
     pub(crate) sq8: bool,
     pub(crate) mapped: bool,
+    /// the sealed vectors are the fp16 copy: 2 * dim bytes a row on the heap, never mapped (`Layout.fp16`)
+    pub(crate) fp16: bool,
 }
 
 impl Layout {
     /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap
-    pub(crate) const COMPACT: Layout = Layout {
-        sq8: true,
-        mapped: true,
-    };
+    pub(crate) fn compact(fp16: bool) -> Layout {
+        Layout {
+            sq8: true,
+            mapped: true,
+            fp16,
+        }
+    }
 
     pub(crate) fn on_heap(cfg: &Config) -> Layout {
         Layout {
             sq8: cfg.graph.sq8,
             mapped: false,
+            fp16: cfg.graph.fp16,
         }
     }
 
@@ -41,9 +47,20 @@ impl Layout {
         4 * dim + if self.sq8 { dim + 12 } else { 0 }
     }
 
+    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`). This build reads the fp16 copy onto the heap and
+    /// widens it to fp32 (`Segment::load`), and never maps it, so with fp16 it is 4 * dim, as the fp32 vector on the heap; Java keeps 2 * dim.
+    /// Otherwise the fp32 vector unless it is mapped.
+    fn sealed_vector_bytes(&self, dim: u64) -> u64 {
+        if self.mapped && !self.fp16 {
+            0
+        } else {
+            4 * dim
+        }
+    }
+
     /// the peak of a build per row (`Layout.buildBytesPerRow`)
     fn build_bytes_per_row(&self, dim: u64, m: u64) -> u64 {
-        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - if self.mapped { 4 * dim } else { 0 }
+        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - 4 * dim + self.sealed_vector_bytes(dim)
     }
 
     /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build. It counts rows only: the visited-stamp array of every
@@ -57,13 +74,28 @@ impl Layout {
 
     /// the heap that a row of a sealed segment holds (`Layout.rowBytes`)
     pub(crate) fn row_bytes(&self, dim: u64, m: u64) -> u64 {
-        (if self.mapped { 0 } else { 4 * dim }) + if self.sq8 { dim + 12 } else { 0 } + 12 * m + 100
+        self.sealed_vector_bytes(dim) + if self.sq8 { dim + 12 } else { 0 } + 12 * m + 100
     }
 
     /// what a tier of `rows` rows needs to stay in this layout: the rows, and room for one more build of at most `part` rows with the free
     /// heap that G1 wants above it, 7/4 of the estimate (`Layout.tierBytes`)
     fn tier_bytes(&self, rows: u64, part: u64, dim: u64, m: u64) -> u64 {
         rows * self.row_bytes(dim, m) + self.build_bytes(rows.min(part), dim, m) / 4 * 7
+    }
+}
+
+/// Whether a change to the compact layout (`compact`) or back would change `seg` (`inOtherLayout` of Java). A compact conversion maps the fp32
+/// vectors from the file; the fp16 copy is never mapped, so for it the conversion makes the codes (the file is written either way): a segment
+/// with fp16 is compact when it has codes, and goes back to the heap form only when the configuration has none.
+pub(super) fn in_other_layout(cfg: &Config, seg: &Segment, compact: bool) -> bool {
+    // the precision that the segment records decides, not the configuration: a segment of fp32 from before is mapped when it is compact
+    if !seg.info().fp16 {
+        return seg.is_mapped() != compact;
+    }
+    if compact {
+        seg.sq8.is_none()
+    } else {
+        seg.sq8.is_some() && !cfg.graph.sq8
     }
 }
 
@@ -104,12 +136,16 @@ impl TieredIndex {
             return Layout {
                 sq8: cfg.graph.sq8,
                 mapped: cfg.vector_storage == VectorStorage::Mapped && w.spills(),
+                fp16: cfg.graph.fp16,
             };
         }
         if !w.spills() {
             return Layout::on_heap(cfg);
         }
-        let mapped_now = w.segs.iter().any(|p| p.segment.is_mapped());
+        let mapped_now = w
+            .segs
+            .iter()
+            .any(|p| in_other_layout(cfg, &p.segment, false));
         if wants_compact(
             cfg,
             self.dim,
@@ -117,7 +153,7 @@ impl TieredIndex {
             self.memory_room(),
             mapped_now,
         ) {
-            Layout::COMPACT
+            Layout::compact(cfg.graph.fp16)
         } else {
             Layout::on_heap(cfg)
         }
@@ -149,7 +185,7 @@ impl TieredIndex {
         whole: bool,
     ) -> u64 {
         let small = if w.spills() {
-            Layout::COMPACT
+            Layout::compact(w.cfg.graph.fp16)
         } else {
             Layout::on_heap(&w.cfg)
         };
@@ -188,7 +224,7 @@ impl TieredIndex {
             let next = w
                 .segs
                 .iter()
-                .filter(|p| p.segment.is_mapped() != compact)
+                .filter(|p| in_other_layout(&w.cfg, &p.segment, compact))
                 .min_by_key(|p| p.rows())
                 .cloned();
             let Some(part) = next else {
@@ -200,7 +236,15 @@ impl TieredIndex {
             // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
             // besides the new codes (or the vectors) that the conversion makes
             let image = part.segment.info().file_length;
+            // the fp16 copy is never mapped: the compact segment that `spill_image` loads holds its rows widened to fp32 on the heap, which Java
+            // does not (it keeps the fp16 arrays that it has), so only this build adds them
+            let widened = if compact && part.segment.info().fp16 {
+                n * 4 * self.dim as u64
+            } else {
+                0
+            };
             let bytes = image
+                + widened
                 + n * if compact {
                     self.dim as u64 + 12
                 } else {
@@ -376,6 +420,7 @@ mod tests {
                     let how = Layout {
                         sq8: f[3] == "true",
                         mapped: f[4] == "true",
+                        fp16: false,
                     };
                     let (budget, held): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
                     let want: usize = f[7].parse().unwrap();
@@ -427,5 +472,28 @@ mod tests {
         for c in crate::host::capabilities() {
             assert!(names.iter().any(|n| n == c.java_name()), "{c:?}");
         }
+    }
+
+    #[test]
+    fn the_fp16_copy_is_widened_on_the_heap_in_this_build() {
+        let (dim, m) = (768u64, 16u64);
+        let at = |sq8, mapped, fp16| Layout { sq8, mapped, fp16 };
+        let (heap, mapped) = (at(false, false, false), at(false, true, false));
+        let (heap16, mapped16) = (at(false, false, true), at(false, true, true));
+        let fp32_row = 2 * (4 * dim + 12 * m) + 200;
+        assert_eq!(heap.build_bytes_per_row(dim, m), fp32_row);
+        assert_eq!(mapped.build_bytes_per_row(dim, m), fp32_row - 4 * dim);
+        // the sealed segment holds the widened fp32 rows, mapped or not: the copy is never mapped
+        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row);
+        assert_eq!(mapped16.build_bytes_per_row(dim, m), fp32_row);
+        assert_eq!(mapped.build_bytes(100_000, dim, m), 368_766_208);
+        assert_eq!(
+            mapped16.build_bytes(100_000, dim, m),
+            368_766_208 + 100_000 * 4 * dim
+        );
+        assert_eq!(heap.row_bytes(dim, m), 4 * dim + 12 * m + 100);
+        assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
+        assert_eq!(heap16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
+        assert_eq!(mapped16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
     }
 }

@@ -681,6 +681,7 @@ impl TieredIndex {
         let how = Layout {
             sq8: cfg.graph.sq8,
             mapped: cfg.vector_storage == VectorStorage::Mapped,
+            fp16: cfg.graph.fp16,
         };
         self.estimate_in(rows, cfg, how)
     }
@@ -1071,7 +1072,8 @@ impl TieredIndex {
             Frozen::Cut => return Ok(Sealed::Cut),
         };
         let busy = self.busy(1);
-        let parts = self.build_segments(&refs(&rows), &cfg, how, self.seal_rate_per_sec())?; // off the lock
+        let parts =
+            self.build_segments(&refs(&rows), &cfg, how, self.seal_rate_per_sec(), false)?; // off the lock
         // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
         // it does not run for this seal
         if let Some(hook) = self.seal_hook_pair().0 {
@@ -1198,6 +1200,7 @@ impl TieredIndex {
         cfg: &Config,
         how: Layout,
         rate: u32,
+        stored: bool,
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
         let mut pace = Pace::new();
@@ -1221,6 +1224,7 @@ impl TieredIndex {
             builder.add_many(
                 part.len(),
                 &|i| (part[i].0, part[i].2),
+                stored,
                 threads,
                 &mut pace,
                 &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
@@ -1275,6 +1279,7 @@ impl TieredIndex {
         b.add_many(
             others.len(),
             &|i| (others[i].0, others[i].2),
+            true,
             threads,
             &mut Pace::new(),
             &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
@@ -1831,7 +1836,7 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0)
+            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0, false)
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

@@ -74,7 +74,7 @@ class AutoLayoutTest {
 
     /** a budget just below what {@code rows} rows need to stay in fp32 on the heap: AUTO goes compact above half of the room, so twice their bytes */
     private static long below(long rows) {
-        return 2 * new Layout(false, false).tierBytes(rows, CAP, DIM, M) - 1;
+        return 2 * new Layout(false, false, false).tierBytes(rows, CAP, DIM, M) - 1;
     }
 
     /** seals by sealNow (or by a tail that a budget shrinks), no merge by the dead rule, one build thread so that two tiers build the same graphs */
@@ -89,7 +89,7 @@ class AutoLayoutTest {
             0,
             4,
             Quant.NONE,
-            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0),
+            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0, false),
             1,
             false,
             0.0,
@@ -151,6 +151,56 @@ class AutoLayoutTest {
                 assertEquals(1.0f, h[0].score(), 1e-4f, "id " + id);
             }
         }
+    }
+
+    /** a compact conversion of an fp16 segment makes its codes and keeps the heap copy: it is done once, and the next pass has nothing to change (#568) */
+    @Test
+    void anFp16SegmentIsConvertedToCompactOnceAndNotAgain() throws IOException {
+        Host host = new Host();
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex t = tier(c, host);
+        t.checkpoint(dir);
+        add(t, 0, ROWS);
+        t.sealNow();
+        assertLayout(t, 3, 0, 0);
+        host.budget = 2 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
+        host.kinds.clear();
+        t.maintain();
+        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
+        assertLayout(t, 3, 0, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "the converted segments are in the compact layout: nothing is changed again");
+        // a budget in the band of the hysteresis (the rows would fit, but not in three quarters of the half): a compact tier stays compact
+        host.budget = (long) (2 * 1.1 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M));
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "a tier that is compact stays so inside the band");
+        assertLayout(t, 3, 0, 3);
+    }
+
+    /** the rule comes from the precision that a segment records: an fp32 segment with codes from before is converted to mapped under an fp16 configuration (#568) */
+    @Test
+    void anFp32SegmentWithCodesIsConvertedOnceUnderAnFp16Configuration() throws IOException {
+        TieredIndex before = tier(config(TieredIndex.VectorStorage.AUTO, true, 1000), new Host());
+        before.checkpoint(dir);
+        add(before, 0, ROWS);
+        before.sealNow();
+        before.checkpoint(dir);
+        before.close();
+        Host host = new Host();
+        TieredIndex.Config c = config(TieredIndex.VectorStorage.AUTO, true, 1000).withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, true, 7L, 0, true));
+        TieredIndex t = track(TieredIndex.open(dir, c, host));
+        assertLayout(t, 3, 0, 3);
+        host.budget = 2 * new Layout(true, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
+        host.kinds.clear();
+        t.maintain();
+        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
+        assertLayout(t, 3, 3, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "the mapped fp32 segments are compact: nothing is changed again");
     }
 
     @Test
@@ -273,7 +323,7 @@ class AutoLayoutTest {
         add(t, 0, 800);
         t.sealNow();
         assertLayout(t, 2, 0, 2);
-        host.budget = 2 * new Layout(true, false).tierBytes(800, CAP, DIM, M) - 1;
+        host.budget = 2 * new Layout(true, false, false).tierBytes(800, CAP, DIM, M) - 1;
         t.maintain();
         assertLayout(t, 2, 2, 2);
         assertHolds(t, 800, List.of());

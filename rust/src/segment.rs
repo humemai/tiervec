@@ -37,12 +37,14 @@ pub(crate) const UP_OFF: u16 = 9;
 pub(crate) const UP_EDGES: u16 = 10;
 pub(crate) const SQ8_CODES: u16 = 11;
 pub(crate) const SQ8_PARAMS: u16 = 12;
+/// the fp16 copy of the vectors: instead of `VEC`, never beside it (docs/SEGMENT-FORMAT.md, "The fp16 copy")
+pub(crate) const VEC16: u16 = 13;
 const REQUIRED: [u16; 9] = [
     IDS, BYID, VEC, LEVEL, L0_OFF, L0_EDGES, UP_IDX, UP_OFF, UP_EDGES,
 ];
 
 fn section_name(id: u16) -> String {
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 13] = [
         "IDS",
         "VERS",
         "BYID",
@@ -55,6 +57,7 @@ fn section_name(id: u16) -> String {
         "UP_EDGES",
         "SQ8_CODES",
         "SQ8_PARAMS",
+        "VEC16",
     ];
     match NAMES.get(usize::from(id).wrapping_sub(1)) {
         Some(name) => (*name).to_string(),
@@ -68,8 +71,73 @@ fn width_of(id: u16) -> Option<u32> {
         IDS | VERS => Some(8),
         BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS => Some(4),
         LEVEL | SQ8_CODES => Some(1),
+        VEC16 => Some(2),
         _ => None,
     }
+}
+
+/// The fp16 value (the bits of an IEEE 754 binary16) nearest to `x`, ties to even: what `Float.floatToFloat16` of Java gives for a finite value
+/// (a value of 65,520 or more in magnitude is infinite). A NaN keeps its sign and becomes a quiet NaN.
+pub(crate) fn f32_to_f16(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let abs = b & 0x7fff_ffff;
+    if abs > 0x7f80_0000 {
+        return sign | 0x7e00;
+    }
+    if abs >= 0x477f_f000 {
+        return sign | 0x7c00; // 65,504 and half of a unit in its last place is the first infinity
+    }
+    if abs <= 0x3300_0000 {
+        return sign; // half of the smallest subnormal, and below
+    }
+    if abs < 0x3880_0000 {
+        // a subnormal: the 24 bits of the significand, shifted to units of 2^-24, rounded to even
+        let m = (abs & 0x007f_ffff) | 0x0080_0000;
+        let shift = 126 - (abs >> 23);
+        let rest = m & ((1u32 << shift) - 1);
+        let half = 1u32 << (shift - 1);
+        let mut v = m >> shift;
+        if rest > half || (rest == half && v & 1 == 1) {
+            v += 1; // 1024 is the smallest normal value
+        }
+        return sign | v as u16;
+    }
+    let man = abs & 0x007f_ffff;
+    let base = (((abs >> 23) - 112) << 10) | (man >> 13);
+    let rest = man & 0x1fff;
+    let v = if rest > 0x1000 || (rest == 0x1000 && base & 1 == 1) {
+        base + 1 // a carry out of the significand raises the exponent, as it should
+    } else {
+        base
+    };
+    sign | v as u16
+}
+
+/// The `f32` of fp16 bits (`Float.float16ToFloat`), exact.
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
+    let exp = u32::from((h >> 10) & 0x1f);
+    let man = u32::from(h & 0x03ff);
+    if exp == 0 {
+        let magnitude = man as f32 / 16_777_216.0; // man * 2^-24
+        return if h & 0x8000 != 0 {
+            -magnitude
+        } else {
+            magnitude
+        };
+    }
+    let sign = u32::from(h & 0x8000) << 16;
+    let bits = if exp == 0x1f {
+        sign | 0x7f80_0000 | (man << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (man << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// reads the bits of an fp16 element and widens them
+fn half_from_le(b: [u8; 2]) -> f32 {
+    f16_to_f32(u16::from_le_bytes(b))
 }
 
 /// The similarity of an index. A score is higher for a better match under every metric.
@@ -127,6 +195,8 @@ pub struct SegmentInfo {
     pub seed: i64,
     /// the graph walks the SQ8 codes
     pub sq8: bool,
+    /// the full-precision vectors are the fp16 copy (section `VEC16`)
+    pub fp16: bool,
     pub entry_row: usize,
     pub max_level: usize,
     pub sections: Vec<Section>,
@@ -346,7 +416,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                 }
                 let expected = match s.id {
                     IDS | VERS | BYID | LEVEL | UP_IDX => Some(n),
-                    VEC | SQ8_CODES => Some(n * dim),
+                    VEC | VEC16 | SQ8_CODES => Some(n * dim),
                     L0_OFF => Some(n + 1),
                     SQ8_PARAMS => Some(3 * n),
                     _ => None,
@@ -365,11 +435,22 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         sections.push(s);
     }
     let has = |id: u16| sections.iter().any(|s| s.id == id);
-    if let Some(&missing) = REQUIRED.iter().find(|&&id| !has(id)) {
+    // the vectors are in exactly one form: `VEC`, or `VEC16` (the fp16 copy), and the footer flag says which
+    if let Some(&missing) = REQUIRED
+        .iter()
+        .find(|&&id| !has(id) && !(id == VEC && has(VEC16)))
+    {
         return Err(Error::corrupt(
             &section_name(missing),
             "required section is missing",
         ));
+    }
+    if has(VEC) && has(VEC16) {
+        return Err(Error::corrupt("VEC16", "VEC and VEC16 are both present"));
+    }
+    let fp16 = le_u32(&f, 48) & 2 != 0;
+    if fp16 != has(VEC16) {
+        return Err(Error::corrupt("VEC16", "the fp16 flag and VEC16 disagree"));
     }
     if has(SQ8_CODES) != has(SQ8_PARAMS) {
         return Err(Error::corrupt(
@@ -393,6 +474,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         ver_min: le_u64(&f, 32) as i64,
         ver_max: le_u64(&f, 40) as i64,
         sq8: le_u32(&f, 48) & 1 != 0,
+        fp16,
         entry_row: entry_row.max(0) as usize,
         max_level: max_level.max(0) as usize,
         sections,
@@ -559,12 +641,19 @@ impl Segment {
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
-        let vec_section = *need(VEC)?;
-        let vectors = if mapped {
-            check_section(f, path, &vec_section)?;
-            Vec::new()
-        } else {
-            read_array(f, path, &vec_section, f32::from_le_bytes)?
+        // the fp16 copy (`VEC16`) is read onto the heap whatever `mapped` says, and widened to fp32: a row is a slice of `f32` (so this build
+        // halves the file and not the heap, docs/SEGMENT-FORMAT.md)
+        let vec_section = section(VEC).copied();
+        let vec_offset = vec_section.map_or(0, |s| s.offset);
+        let mapped = mapped && vec_section.is_some();
+        let vectors = match (&vec_section, section(VEC16)) {
+            (Some(s), _) if mapped => {
+                check_section(f, path, s)?;
+                Vec::new()
+            }
+            (Some(s), _) => read_array(f, path, s, f32::from_le_bytes)?,
+            (None, Some(s)) => read_array(f, path, s, half_from_le)?,
+            (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
         let off0 = read_array(f, path, need(L0_OFF)?, u32::from_le_bytes)?;
@@ -617,7 +706,7 @@ impl Segment {
             Vectors::Mapped(Map::new(
                 &again,
                 path,
-                vec_section.offset,
+                vec_offset,
                 n * dim,
                 info.file_length,
             )?)
@@ -681,5 +770,47 @@ impl Segment {
             None,
             scratch,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{f16_to_f32, f32_to_f16};
+
+    /// every fp16 value widens exactly and rounds back to its own bits (a NaN stays a NaN)
+    #[test]
+    fn every_fp16_value_survives_the_round_trip() {
+        for h in 0..=u16::MAX {
+            let x = f16_to_f32(h);
+            if x.is_nan() {
+                assert!(f32_to_f16(x) & 0x7c00 == 0x7c00 && f32_to_f16(x) & 0x03ff != 0);
+            } else {
+                assert_eq!(f32_to_f16(x), h, "bits {h:#06x} widen to {x}");
+            }
+        }
+    }
+
+    /// the values that `Float.floatToFloat16` gives (IEEE 754 binary16, ties to even)
+    #[test]
+    fn rounding_is_to_nearest_even() {
+        let cases: [(f32, u16); 14] = [
+            (0.0, 0x0000),
+            (-0.0, 0x8000),
+            (1.0, 0x3c00),
+            (-2.0, 0xc000),
+            (0.1, 0x2e66),
+            (1.0 / 3.0, 0x3555),
+            (65504.0, 0x7bff),
+            (65519.0, 0x7bff),
+            (65520.0, 0x7c00),
+            (f32::INFINITY, 0x7c00),
+            (5.960_464_5e-8, 0x0001),
+            (2.980_232_2e-8, 0x0000),
+            (1.0 + 1.0 / 2048.0, 0x3c00),
+            (1.0 + 3.0 / 2048.0, 0x3c02),
+        ];
+        for (x, bits) in cases {
+            assert_eq!(f32_to_f16(x), bits, "{x}");
+        }
     }
 }

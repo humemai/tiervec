@@ -18,7 +18,7 @@ class AutoThresholdTest {
         assertFalse(TieredIndex.wantsCompact(cfg, 768, 1_000_000L, room, false), "1M x 768 is 4.5 GB with one build");
         assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, room, false), "1M x 1,536 is 8.7 GB with one build");
         // the two sides of the line, and the way back: a compact tier returns to the heap only at three quarters of the half
-        long need = new Layout(false, false).tierBytes(1_000_000L, 100_000L, 1536, TieredIndex.Config.defaults().graph().M());
+        long need = new Layout(false, false, false).tierBytes(1_000_000L, 100_000L, 1536, TieredIndex.Config.defaults().graph().M());
         assertFalse(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need, false));
         assertTrue(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need - 2, false));
         assertTrue(TieredIndex.wantsCompact(cfg, 1536, 1_000_000L, 2 * need, true));

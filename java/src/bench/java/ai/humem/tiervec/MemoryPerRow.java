@@ -251,8 +251,8 @@ public final class MemoryPerRow {
         int m = base.graph().M();
         int part = base.maxSegmentRows() == 0 ? 100_000 : Math.min(base.maxSegmentRows(), 100_000);
         // the two sizes that the library's own arithmetic compares: what the rows need as fp32 on the heap, and in the compact layout
-        long needHeap = new Layout(base.graph().sq8(), false).tierBytes(rows, part, dim, m);
-        long needCompact = Layout.COMPACT.tierBytes(rows, part, dim, m);
+        long needHeap = new Layout(base.graph().sq8(), false, base.graph().fp16()).tierBytes(rows, part, dim, m);
+        long needCompact = Layout.compact(base.graph().fp16()).tierBytes(rows, part, dim, m);
         long budget;
         String expected;
         TieredIndex.Config cfg = base;
@@ -352,7 +352,7 @@ public final class MemoryPerRow {
             c.mergeRatePerSec(),
             c.hardTailFactor(),
             c.tailQuant(),
-            new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws()),
+            new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws(), p.fp16()),
             c.buildThreads(),
             c.splitBeam(),
             c.mergeTriggerRatio(),

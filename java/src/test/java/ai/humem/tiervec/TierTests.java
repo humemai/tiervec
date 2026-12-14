@@ -22,7 +22,7 @@ public final class TierTests {
     static boolean full;
 
     static TieredIndex.Config cfg(int tail, int small, int maxSeg) {
-        return new TieredIndex.Config(tail, 0L, small, maxSeg, 4, 0.3, 0, 4, Quant.NONE, new GraphIndex.Params(16, 100, 200, 1.0f, false, 7L, 0), 1);
+        return new TieredIndex.Config(tail, 0L, small, maxSeg, 4, 0.3, 0, 4, Quant.NONE, new GraphIndex.Params(16, 100, 200, 1.0f, false, 7L, 0, false), 1);
     }
 
     static void fill(TieredIndex ix, Map<Long, float[]> model, long seed, int from, int to) {
@@ -559,7 +559,7 @@ public final class TierTests {
             20_000,
             4,
             Quant.NONE,
-            new GraphIndex.Params(16, 100, 100, 1.0f, false, 7L, 0),
+            new GraphIndex.Params(16, 100, 100, 1.0f, false, 7L, 0, false),
             2
         );
         final TieredIndex ix = new TieredIndex(dim, Metric.COSINE, c);
@@ -643,7 +643,7 @@ public final class TierTests {
             40_000,
             4,
             Quant.NONE,
-            new GraphIndex.Params(16, 100, 150, 1.0f, false, 7L, 0),
+            new GraphIndex.Params(16, 100, 150, 1.0f, false, 7L, 0, false),
             3
         );
         final TieredIndex ix = new TieredIndex(dim, Metric.COSINE, c);

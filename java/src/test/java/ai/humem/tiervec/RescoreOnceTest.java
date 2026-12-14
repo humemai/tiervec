@@ -33,7 +33,7 @@ class RescoreOnceTest {
             .withMaxSegments(100)
             .withMergeTriggerRatio(0.0)
             .withSplitBeam(false)
-            .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0));
+            .withGraph(new GraphIndex.Params(16, 100, EF, 1.0f, sq8, 42L, 0, false));
         TieredIndex t = new TieredIndex(DIM, Metric.L2, cfg);
         for (int i = 0; i < N; i++) {
             t.add(i, v[i]);

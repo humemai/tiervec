@@ -1938,7 +1938,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private static Layout onHeap(Config cfg) {
-        return new Layout(cfg.graph().sq8(), false);
+        return new Layout(cfg.graph().sq8(), false, cfg.graph().fp16());
     }
 
     /**
@@ -1959,17 +1959,18 @@ public final class TieredIndex implements VecIndex {
         return rows;
     }
 
-    private static boolean anyMapped(Segment[] segs) {
-        for (Segment s : segs) if (s.mapped()) return true;
+    /** whether a segment is in the compact layout now, for the hysteresis of {@link #wantsCompact}: one that a change back to the heap would change */
+    private boolean anyCompact(Segment[] segs) {
+        for (Segment s : segs) if (inOtherLayout(s, false)) return true;
         return false;
     }
 
     /** the layout of a build that starts now */
     private Layout layout() {
-        if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null);
+        if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null, cfg.graph().fp16());
         if (spillDir == null) return onHeap(); // nothing can be mapped without a directory
         View v = view;
-        return wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyMapped(v.segs)) ? Layout.COMPACT : onHeap();
+        return wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs)) ? Layout.compact(cfg.graph().fp16()) : onHeap();
     }
 
     /** AUTO: the segment that is not in the layout of the tier and is changed next, the smallest of them, or null */
@@ -1977,13 +1978,24 @@ public final class TieredIndex implements VecIndex {
         if (!automatic()) return null;
         View v = view;
         if (v.segs.length == 0) return null;
-        boolean compact = wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyMapped(v.segs));
+        boolean compact = wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs));
         if (compact && spillDir == null) return null;
         Segment next = null;
         for (Segment s : v.segs) {
-            if ((compact ? !s.mapped() : s.mapped()) && (next == null || s.n < next.n)) next = s;
+            if (inOtherLayout(s, compact) && (next == null || s.n < next.n)) next = s;
         }
         return next;
+    }
+
+    /**
+     * whether a conversion to the compact layout ({@code compact}) or back would change {@code s}. A compact conversion makes the vectors mapped
+     * from the file; the fp16 copy is never mapped, so there it makes the codes (the file is written either way, #568): a segment with fp16 is
+     * compact when it has codes, and goes back to the heap form only when the configuration has none. The rule is chosen by the precision that the
+     * segment records, not by the configuration: a segment of fp32 from before is mapped when compact whatever the configuration says now.
+     */
+    private boolean inOtherLayout(Segment s, boolean compact) {
+        if (!s.g.params.fp16()) return compact ? !s.mapped() : s.mapped();
+        return compact ? s.g.codes == null : s.g.codes != null && !cfg.graph().sq8();
     }
 
     private boolean relayoutReady() {
@@ -2002,7 +2014,7 @@ public final class TieredIndex implements VecIndex {
     private boolean relayout() {
         Segment s = relayoutNext();
         if (s == null) return false;
-        boolean compact = !s.mapped();
+        boolean compact = s.g.params.fp16() ? s.g.codes == null : !s.mapped();
         // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap
         long bytes = (long) s.n * (compact ? dim + 12L : onHeap().graphVectorBytes(dim));
         HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.MERGE, bytes);
@@ -2063,7 +2075,7 @@ public final class TieredIndex implements VecIndex {
      * most {@code part} rows beside them; {@code tailRows} are in the tail, which holds each vector once
      */
     private long smallestBytes(long segmentRows, long tailRows, long part) {
-        Layout small = spillDir != null ? Layout.COMPACT : onHeap();
+        Layout small = spillDir != null ? Layout.compact(cfg.graph().fp16()) : onHeap();
         return segmentRows * small.rowBytes(dim, cfg.graph().M()) + tailRows * tailRowBytes() + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
     }
 
@@ -2987,6 +2999,7 @@ public final class TieredIndex implements VecIndex {
                 how,
                 j -> rows.vector(ord[j]),
                 false,
+                false,
                 besideMerge ? 1 : cfg.buildThreads(),
                 null
             );
@@ -3150,7 +3163,7 @@ public final class TieredIndex implements VecIndex {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(
                             largest.g.as(largest.g.vectors, how.sq8()),
-                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8())
+                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8()).withFp16(cfg.graph().fp16())
                         );
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
@@ -3164,14 +3177,14 @@ public final class TieredIndex implements VecIndex {
                                 at[no++] = i;
                             }
                         }
-                        insertAll(gi, others, no, j -> rows.vec(at[j]), true, cfg.buildThreads(), beside);
+                        insertAll(gi, others, no, j -> rows.vec(at[j]), true, true, cfg.buildThreads(), beside);
                         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
                         built = no;
                         SealedGraph sg = how.mapped() ? gi.sealView() : gi.seal(); // seal repairs the neighbor lists that pointed at deleted rows
                         gi = null; // the builder is not held while the file is written
                         merged = List.of(finish(sg, mi, mv, how));
                     } else {
-                        merged = buildSegments(mi, mv, m, cap, how, rows, true, nested ? 1 : cfg.buildThreads(), beside);
+                        merged = buildSegments(mi, mv, m, cap, how, rows, true, true, nested ? 1 : cfg.buildThreads(), beside);
                     }
                 } finally {
                     if (beside != null) beside.end(); // no seal beside this merge runs or starts after this line
@@ -3372,9 +3385,20 @@ public final class TieredIndex implements VecIndex {
     /**
      * build the segments of n rows (ids[i], src.vec(i), at version vers[i]) in a layout: one segment per {@code cap} rows in their order, the
      * last one with what is left; a build that writes segment files writes and maps each one before it builds the next, and leaves no file
-     * behind when it throws; throttle and beside: see {@link #insertAll}
+     * behind when it throws; throttle, stored and beside: see {@link #insertAll}
      */
-    private List<Segment> buildSegments(long[] ids, long[] vers, int n, int cap, Layout how, VecSource src, boolean throttle, int threads, SealBeside beside) {
+    private List<Segment> buildSegments(
+        long[] ids,
+        long[] vers,
+        int n,
+        int cap,
+        Layout how,
+        VecSource src,
+        boolean throttle,
+        boolean stored,
+        int threads,
+        SealBeside beside
+    ) {
         List<Segment> segs = new ArrayList<>(1);
         boolean done = false;
         try {
@@ -3384,7 +3408,12 @@ public final class TieredIndex implements VecIndex {
                 long[] part = len == n ? ids : Arrays.copyOfRange(ids, from, from + len);
                 // no local holds the graph: an interpreted frame would keep the builder's vectors of this part while the next one is built
                 segs.add(
-                    finish(build(part, len, how, j -> src.vec(from + j), throttle, threads, beside), part, Arrays.copyOfRange(vers, from, from + len), how)
+                    finish(
+                        build(part, len, how, j -> src.vec(from + j), throttle, stored, threads, beside),
+                        part,
+                        Arrays.copyOfRange(vers, from, from + len),
+                        how
+                    )
                 );
                 lo += len;
             }
@@ -3435,7 +3464,8 @@ public final class TieredIndex implements VecIndex {
             SegmentInfo si = SegmentWriter.write(g, s.versByRow(), sp.file);
             sp.entry = new Manifest.Entry(sp.id, si.n(), si.fileLength(), si.headerCrc(), si.verMin(), si.verMax());
             spillAt(SpillStep.WRITTEN, sp.file);
-            Segment mapped = new Segment(s, g.withVectors(SegmentReader.mapVectors(sp.file, si)));
+            // the fp16 copy is never mapped: the file is written and kept for the manifest, and the segment keeps its heap arrays (#568)
+            Segment mapped = new Segment(s, g.params.fp16() ? g : g.withVectors(SegmentReader.mapVectors(sp.file, si)));
             mapped.spill = sp;
             spillAt(SpillStep.MAPPED, sp.file);
             synchronized (spills) {
@@ -3489,24 +3519,24 @@ public final class TieredIndex implements VecIndex {
 
     /**
      * build and seal a graph over n rows (ids[i], src.vec(i)) with the codes of a layout, for a mapped one as a view over the builder's vectors
-     * ({@link GraphIndex#sealView}); throttle and beside: see {@link #insertAll}
+     * ({@link GraphIndex#sealView}); throttle, stored and beside: see {@link #insertAll}
      */
-    private SealedGraph build(long[] ids, int n, Layout how, VecSource src, boolean throttle, int threads, SealBeside beside) {
+    private SealedGraph build(long[] ids, int n, Layout how, VecSource src, boolean throttle, boolean stored, int threads, SealBeside beside) {
         GraphIndex gi = new GraphIndex(dim, metric, cfg.graph().withSq8(how.sq8()));
-        insertAll(gi, ids, n, src, throttle, threads, beside);
+        insertAll(gi, ids, n, src, throttle, stored, threads, beside);
         if (beside != null) beside.look(); // sealing the merged graph does not look at the tail
         return how.mapped() ? gi.sealView() : gi.seal();
     }
 
     /**
-     * insert n rows (ids[i], src.vec(i)) into a graph with up to {@code threads} build threads; throttle: apply the merge rate cap; beside: the
+     * insert n rows (ids[i], src.vec(i)) into a graph with up to {@code threads} build threads; throttle: apply the merge rate cap; stored: the rows come from sealed segments, so they are unit length already and are not normalized again (GraphIndex#addStored); beside: the
      * seals that these threads run between their inserts, or null
      */
-    private void insertAll(GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle, int threads, SealBeside beside) {
+    private void insertAll(GraphIndex gi, long[] ids, int n, VecSource src, boolean throttle, boolean stored, int threads, SealBeside beside) {
         int th = Math.max(1, Math.min(threads, n / 256 + 1));
         int rate = throttle ? cfg.mergeRatePerSec() : sealRate; // sealRate is 0 (unthrottled) unless a benchmark sets it
         if (th == 1) {
-            addRange(gi, ids, src, 0, n, rate, beside);
+            addRange(gi, ids, src, 0, n, rate, stored, beside);
         } else if (hosted) {
             // th ranges, claimed one by one by the calling thread and by helper tasks of the host's executor. The caller waits only for ranges
             // that a helper has claimed, so a helper that never starts (an executor with one thread) cannot stop the build.
@@ -3519,7 +3549,7 @@ public final class TieredIndex implements VecIndex {
             Runnable claim = () -> {
                 for (int t = next.getAndIncrement(); t < ranges; t = next.getAndIncrement()) {
                     try {
-                        if (err.get() == null) addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate, beside);
+                        if (err.get() == null) addRange(gi, ids, src, Math.min(n, t * per), Math.min(n, (t + 1) * per), perRate, stored, beside);
                     } catch (Throwable e) {
                         err.compareAndSet(null, e);
                     } finally {
@@ -3552,7 +3582,7 @@ public final class TieredIndex implements VecIndex {
                 final int hi = Math.min(n, lo + per);
                 ts[t] = new Thread(() -> {
                     try {
-                        addRange(gi, ids, src, lo, hi, perRate, beside);
+                        addRange(gi, ids, src, lo, hi, perRate, stored, beside);
                     } catch (Throwable e) {
                         err[0] = e;
                     }
@@ -3571,13 +3601,14 @@ public final class TieredIndex implements VecIndex {
         }
     }
 
-    private void addRange(GraphIndex gi, long[] ids, VecSource src, int lo, int hi, int rate, SealBeside beside) {
+    private void addRange(GraphIndex gi, long[] ids, VecSource src, int lo, int hi, int rate, boolean stored, SealBeside beside) {
         long t0 = System.nanoTime();
         for (int i = lo; i < hi; i++) {
             if (closed) throw new ClosedException("the index was closed during a build");
             // the time of a seal beside the merge does not count toward the pace, so the merge does not hurry afterwards
             if (beside != null && ((i - lo) & (LOOK_EVERY - 1)) == 0) t0 += beside.look();
-            gi.add(ids[i], src.vec(i));
+            if (stored) gi.addStored(ids[i], src.vec(i));
+            else gi.add(ids[i], src.vec(i));
             if (rate > 0 && ((i - lo) & 127) == 127) {
                 long due = t0 + ((long) (i - lo + 1) * 1_000_000_000L) / rate;
                 for (long left = due - System.nanoTime(); left > 0; left = due - System.nanoTime()) {
@@ -3804,7 +3835,7 @@ public final class TieredIndex implements VecIndex {
             if (granted == null) throw new BuildRefusedException("the host refused a rebuild of " + n + " rows");
             try (granted) {
                 // the versions are 0 until prepare, which makes the segments that are published
-                segs = buildSegments(ids, new long[n], n, segmentRowCap(how, 4L * dim * n), how, j -> vecs[j].clone(), false, cfg.buildThreads(), null);
+                segs = buildSegments(ids, new long[n], n, segmentRowCap(how, 4L * dim * n), how, j -> vecs[j].clone(), false, false, cfg.buildThreads(), null);
             }
         }
         return new Built(ids, vecs, segs, false);
@@ -3819,7 +3850,7 @@ public final class TieredIndex implements VecIndex {
     /** the layout of a part of a rebuild after which {@code rows} rows are built: AUTO counts them beside the state that is held until the swap */
     private Layout rebuildLayout(long rows) {
         if (!automatic()) return layout();
-        return wantsCompact(cfg, dim, rows, Math.max(0L, memoryRoom() - bytesHeld()), false) ? Layout.COMPACT : onHeap();
+        return wantsCompact(cfg, dim, rows, Math.max(0L, memoryRoom() - bytesHeld()), false) ? Layout.compact(cfg.graph().fp16()) : onHeap();
     }
 
     /**
@@ -3862,7 +3893,7 @@ public final class TieredIndex implements VecIndex {
                 if (how.mapped()) {
                     for (int j = 0; j < segs.size(); j++) {
                         Segment heap = segs.get(j);
-                        if (!automatic() || heap.mapped()) continue;
+                        if (!automatic() || !inOtherLayout(heap, true)) continue;
                         Segment next;
                         try {
                             next = compacted(heap);
@@ -3903,7 +3934,7 @@ public final class TieredIndex implements VecIndex {
                 } finally {
                     mu.unlock();
                 }
-                for (Segment part : buildSegments(ids, vers, n, cap, how, j -> vecs[j], false, cfg.buildThreads(), null)) {
+                for (Segment part : buildSegments(ids, vers, n, cap, how, j -> vecs[j], false, false, cfg.buildThreads(), null)) {
                     for (Segment earlier : segs) {
                         for (int r = 0; r < part.n; r++) earlier.hideOlder(part.ids[r], part.vers[r]);
                     }

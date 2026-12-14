@@ -190,6 +190,7 @@ fn script() -> Lines {
         ("graph.sq8", "true"),
         ("graph.seed", "-9"),
         ("graph.outsideDraws", "64"),
+        ("graph.fp16", "true"),
         ("buildThreads", "2"),
         ("splitBeam", "false"),
         ("mergeTriggerRatio", "12345678.5"),
@@ -305,6 +306,7 @@ fn script() -> Lines {
         sq8: true,
         seed: 9,
         outside_draws: 3,
+        fp16: true,
     };
     odd.tail_limit = 5;
     odd.small_limit = 1000;

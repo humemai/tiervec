@@ -3,6 +3,7 @@ package ai.humem.tiervec;
 import java.io.IOException;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.nio.channels.FileChannel;
 import java.util.Arrays;
 
@@ -38,8 +39,132 @@ interface SealedVectors {
     /** puts {@code count} floats, from index {@code from} counted over all rows, at the position of {@code dst} */
     void put(FloatBuffer dst, int from, int count);
 
+    /**
+     * puts {@code count} elements, from index {@code from} counted over all rows, at the position of {@code dst} as fp16 bit patterns (section
+     * VEC16): each float rounded to the nearest fp16, ties to even. {@link Half} overrides it with its stored bits.
+     */
+    default void putHalf(ShortBuffer dst, int from, int count) {
+        final FloatBuffer tmp = FloatBuffer.allocate(count);
+        put(tmp, from, count);
+        tmp.flip();
+        while (tmp.hasRemaining()) dst.put(Float.floatToFloat16(tmp.get()));
+    }
+
     /** heap bytes that the vectors hold (the scratch arrays of the threads are not counted) */
     long heapBytes();
+
+    /**
+     * The fp16 copy ({@code Params.fp16}, section VEC16, #568): the rows as fp16 bit patterns in several heap arrays, each of {@link #rowsPerChunk}
+     * rows (a power of two), the last one shorter, none of them humongous (as in {@link OnHeap}). Each read widens the row to fp32, exactly, into
+     * the scratch array of the thread (a distance) or into the array that the caller gives. Never mapped.
+     */
+    final class Half implements SealedVectors {
+
+        private final short[][] chunks;
+        private final int dim, shift, mask, length;
+
+        private Half(int rows, int dim) {
+            this.dim = dim;
+            this.shift = Integer.numberOfTrailingZeros(rowsPerChunk(dim));
+            this.mask = (1 << shift) - 1;
+            this.length = rows * dim;
+            this.chunks = new short[(int) (((long) rows + mask) >>> shift)][];
+            for (int i = 0; i < chunks.length; i++) chunks[i] = new short[Math.min(mask + 1, rows - (i << shift)) * dim];
+        }
+
+        /** the rows of one array: the largest power of two of rows that fit {@link OnHeap#CHUNK_BYTES}, and one row at least */
+        static int rowsPerChunk(int dim) {
+            return Integer.highestOneBit(Math.max(1, OnHeap.CHUNK_BYTES / (2 * dim)));
+        }
+
+        /** {@code rows} rows of zeros; the builder fills them with {@link #set} before it shares the object, and nothing writes after that */
+        static Half allocate(int rows, int dim) {
+            return new Half(rows, dim);
+        }
+
+        /** writes a row from {@code src} at index {@code srcOff}, rounded to fp16; only while the builder owns this object */
+        void set(int row, float[] src, int srcOff) {
+            final short[] a = chunks[row >>> shift];
+            final int at = (row & mask) * dim;
+            for (int j = 0; j < dim; j++) a[at + j] = Float.floatToFloat16(src[srcOff + j]);
+        }
+
+        /** the array that holds the rows from {@code i << shift} on, for the reader that fills them from a file */
+        short[] chunk(int i) {
+            return chunks[i];
+        }
+
+        int chunks() {
+            return chunks.length;
+        }
+
+        private float[] load(int row, float[] scratch) {
+            copy(row, scratch, 0);
+            return scratch;
+        }
+
+        @Override
+        public float l2(float[] q, int row, float[] scratch) {
+            return Kern.l2(q, 0, load(row, scratch), 0, dim);
+        }
+
+        @Override
+        public float dot(float[] q, int row, float[] scratch) {
+            return Kern.dot(q, 0, load(row, scratch), 0, dim);
+        }
+
+        @Override
+        public float[] newScratch() {
+            return new float[dim];
+        }
+
+        @Override
+        public void copy(int row, float[] dst, int dstOff) {
+            final short[] a = chunks[row >>> shift];
+            final int at = (row & mask) * dim;
+            for (int j = 0; j < dim; j++) dst[dstOff + j] = Float.float16ToFloat(a[at + j]);
+        }
+
+        @Override
+        public float[] row(int row) {
+            float[] r = new float[dim];
+            copy(row, r, 0);
+            return r;
+        }
+
+        @Override
+        public int length() {
+            return length;
+        }
+
+        @Override
+        public void put(FloatBuffer dst, int from, int count) {
+            final int perChunk = (mask + 1) * dim;
+            for (int at = from, end = from + count; at < end; ) {
+                final int in = at % perChunk;
+                final int k = Math.min(end - at, perChunk - in);
+                final short[] a = chunks[at / perChunk];
+                for (int j = 0; j < k; j++) dst.put(Float.float16ToFloat(a[in + j]));
+                at += k;
+            }
+        }
+
+        @Override
+        public void putHalf(ShortBuffer dst, int from, int count) {
+            final int perChunk = (mask + 1) * dim;
+            for (int at = from, end = from + count; at < end; ) {
+                final int in = at % perChunk;
+                final int k = Math.min(end - at, perChunk - in);
+                dst.put(chunks[at / perChunk], in, k);
+                at += k;
+            }
+        }
+
+        @Override
+        public long heapBytes() {
+            return 2L * length;
+        }
+    }
 
     /**
      * The default: the rows in several heap arrays, each of {@link #rowsPerChunk} rows (a power of two), the last one shorter. What

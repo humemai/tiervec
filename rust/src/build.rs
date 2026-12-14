@@ -419,7 +419,7 @@ impl GraphBuilder {
     /// Adds a row (`GraphIndex.add`), on this thread. The vector has the dimension of the graph.
     #[cfg(test)]
     pub(crate) fn add(&mut self, id: i64, v: &[f32]) -> Result<(), Error> {
-        self.add_many(1, &|_| (id, v), 1, &mut Pace::new(), &|_, _| Ok(()))
+        self.add_many(1, &|_| (id, v), false, 1, &mut Pace::new(), &|_, _| Ok(()))
     }
 
     /// a row whose vector is in the form of the graph already, inserted on this thread
@@ -470,6 +470,7 @@ impl GraphBuilder {
         &mut self,
         n: usize,
         row: &(dyn Fn(usize) -> (i64, &'r [f32]) + Sync),
+        stored: bool,
         threads: usize,
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
@@ -484,7 +485,14 @@ impl GraphBuilder {
         }
         for i in 0..n {
             let (id, v) = row(i);
-            let (o, level, old) = self.prepare_row(id, graph_form(self.metric, v));
+            let (o, level, old) = self.prepare_row(
+                id,
+                if stored {
+                    v.to_vec() // unit length already: a second normalization can move the last bit of the fp16 copy
+                } else {
+                    graph_form(self.metric, v)
+                },
+            );
             todo.push((o, level));
             replaced.extend(old);
         }
@@ -1370,6 +1378,7 @@ mod tests {
         b.add_many(
             rows.len(),
             &|i| (i as i64, rows[i].as_slice()),
+            false,
             3,
             &mut pace,
             &|_, _| Ok(()),
@@ -1380,6 +1389,7 @@ mod tests {
         b.add_many(
             more.len(),
             &|i| (600 + i as i64, more[i].as_slice()),
+            false,
             3,
             &mut pace,
             &|_, _| Ok(()),

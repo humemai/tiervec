@@ -142,7 +142,7 @@ class SegmentForgedFileTest {
     }
 
     @ParameterizedTest(name = "unknown optional section id {0}")
-    @ValueSource(ints = { 13, 900, 4096, 65535 })
+    @ValueSource(ints = { 14, 900, 4096, 65535 })
     void aLargerMinorWithAnUnknownOptionalSectionIsOpenedAndTheSectionIsIgnored(int id) throws IOException {
         SegmentForge forge = forge();
         forge.headBuf().putShort(SegmentFormat.H_MINOR, (short) 1);
@@ -180,7 +180,7 @@ class SegmentForgedFileTest {
     }
 
     static Stream<Arguments> requiredUnknown() {
-        return Stream.of(Arguments.of(13, 1), Arguments.of(901, 1), Arguments.of(901, 0), Arguments.of(901, 9), Arguments.of(65535, 1));
+        return Stream.of(Arguments.of(14, 1), Arguments.of(901, 1), Arguments.of(901, 0), Arguments.of(901, 9), Arguments.of(65535, 1));
     }
 
     // ---- the byte-order probe ----

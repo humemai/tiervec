@@ -513,8 +513,8 @@ class TierSealBesideMergeTest {
     @Test
     void theBudgetCheckOfAMergeBesideUsesTheLayoutOfTheParentAndPhysicalRows() {
         TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
-        Layout heap = new Layout(false, false),
-            compact = new Layout(true, true);
+        Layout heap = new Layout(false, false, false),
+            compact = new Layout(true, true, false);
         long parentRows = 100_000,
             input = 4 * 100;
         assertTrue(t.permitBytes(parentRows, heap) > t.permitBytes(parentRows, compact), "the layouts are priced apart");

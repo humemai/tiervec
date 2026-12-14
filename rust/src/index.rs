@@ -10,6 +10,7 @@ use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
 use crate::manifest::{self, Manifest, segment_name};
 use crate::segment::{Metric, Segment};
+use crate::source::VectorSource;
 
 pub(crate) struct Part {
     pub(crate) segment: Segment,
@@ -296,7 +297,15 @@ pub(crate) fn search_sources<'a>(
             lists.push(hits);
         }
     }
-    out.fp32 += rescore_once(&pending, query, efc, params.context, lists, scratch);
+    out.fp32 += rescore_once(
+        &pending,
+        query,
+        efc,
+        params.context,
+        params.vectors,
+        lists,
+        scratch,
+    );
     out
 }
 
@@ -326,6 +335,7 @@ fn rescore_once(
     query: &[f32],
     ef: usize,
     context: Option<&dyn SearchContext>,
+    vectors: Option<&dyn VectorSource>,
     lists: &mut [Vec<Hit>],
     scratch: &mut Scratch,
 ) -> u64 {
@@ -342,7 +352,7 @@ fn rescore_once(
     }
     for (p, rows) in pending.iter().zip(&picked) {
         if !rows.is_empty() {
-            let hits = graph::rescore(p.segment, query, rows, p.hidden, context, scratch);
+            let hits = graph::rescore(p.segment, query, rows, p.hidden, context, vectors, scratch);
             reads += scratch.fp32;
             if scratch.poll_stopped() {
                 return reads; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result

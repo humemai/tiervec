@@ -67,6 +67,7 @@ mod manifest;
 mod mapped;
 mod pending;
 mod segment;
+mod source;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod sync;
@@ -93,6 +94,7 @@ pub use ivf::{IvfIndex, IvfParams};
 pub use kernel::SumOrder;
 pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
+pub use source::VectorSource;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SealPlan, SqliteError, SqliteIndex};
 #[cfg(not(any(loom, shuttle)))]

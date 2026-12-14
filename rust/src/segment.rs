@@ -192,6 +192,8 @@ pub struct SegmentInfo {
     pub sq8: bool,
     /// the full-precision vectors are the fp16 copy (section `VEC16`)
     pub fp16: bool,
+    /// the segment holds no full-precision vectors: its host does, and a search needs a `VectorSource` (docs/SEGMENT-FORMAT.md, "External vectors")
+    pub external: bool,
     pub entry_row: usize,
     pub max_level: usize,
     pub sections: Vec<Section>,
@@ -430,10 +432,11 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         sections.push(s);
     }
     let has = |id: u16| sections.iter().any(|s| s.id == id);
-    // the vectors are in exactly one form: `VEC`, or `VEC16` (the fp16 copy), and the footer flag says which
+    // the vectors are in exactly one form: `VEC`, or `VEC16` (the fp16 copy), or none when the host holds them (footer flag bit 2)
+    let external = le_u32(&f, 48) & 4 != 0;
     if let Some(&missing) = REQUIRED
         .iter()
-        .find(|&&id| !has(id) && !(id == VEC && has(VEC16)))
+        .find(|&&id| !has(id) && !(id == VEC && (has(VEC16) || external)))
     {
         return Err(Error::corrupt(
             &section_name(missing),
@@ -446,6 +449,18 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     let fp16 = le_u32(&f, 48) & 2 != 0;
     if fp16 != has(VEC16) {
         return Err(Error::corrupt("VEC16", "the fp16 flag and VEC16 disagree"));
+    }
+    if external && (has(VEC) || has(VEC16)) {
+        return Err(Error::corrupt(
+            "VEC",
+            "the segment says its vectors are external and has some",
+        ));
+    }
+    if external && !(le_u32(&f, 48) & 1 != 0 && has(SQ8_CODES)) {
+        return Err(Error::corrupt(
+            "SQ8_CODES",
+            "a segment with external vectors must carry SQ8 codes",
+        ));
     }
     if has(SQ8_CODES) != has(SQ8_PARAMS) {
         return Err(Error::corrupt(
@@ -470,6 +485,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         ver_max: le_u64(&f, 40) as i64,
         sq8: le_u32(&f, 48) & 1 != 0,
         fp16,
+        external,
         entry_row: entry_row.max(0) as usize,
         max_level: max_level.max(0) as usize,
         sections,
@@ -573,7 +589,7 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, false)
+        Segment::read_from(&mut file, path, order, false, false)
     }
 
     /// Loads a segment file with its fp32 vectors mapped from the file, not read into memory (`vectorStorage MAPPED`). Every section is
@@ -582,7 +598,7 @@ impl Segment {
     pub(crate) fn load_mapped(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, true)
+        Segment::read_from(&mut file, path, order, true, false)
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
@@ -612,7 +628,18 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false)
+        Segment::read_from(&mut Cursor::new(image), path, order, false, false)
+    }
+
+    /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
+    /// vectors in its own column. A file of a directory never holds one (`load` refuses it), because nothing there could supply the vectors.
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn from_hosted_image(
+        image: Vec<u8>,
+        path: &Path,
+        order: SumOrder,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(&mut Cursor::new(image), path, order, false, true)
     }
 
     fn read_from<R: Read + Seek>(
@@ -620,8 +647,15 @@ impl Segment {
         path: &Path,
         order: SumOrder,
         mapped: bool,
+        hosted: bool,
     ) -> Result<Segment, Error> {
         let info = inspect(file, path)?;
+        if info.external && !hosted {
+            return Err(Error::Unsupported(format!(
+                "{} holds a segment with external vectors (the host keeps them), which only a host that supplies a VectorSource can read",
+                path.display()
+            )));
+        }
         let (n, dim) = (info.n, info.dim);
         let table = info.sections.clone();
         let section = |id: u16| table.iter().find(|s| s.id == id);
@@ -652,6 +686,7 @@ impl Segment {
                 half = read_array(f, path, s, u16::from_le_bytes)?;
                 Vec::new()
             }
+            (None, None) if info.external => Vec::new(),
             (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
@@ -709,6 +744,8 @@ impl Segment {
                 n * dim,
                 info.file_length,
             )?)
+        } else if info.external {
+            Vectors::External
         } else if info.fp16 {
             Vectors::Half(half)
         } else {
@@ -716,6 +753,7 @@ impl Segment {
         };
         debug_assert!(match &vectors {
             Vectors::Half(h) => h.len() == n * dim,
+            Vectors::External => true,
             v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
         });
         Ok(Segment {
@@ -749,6 +787,9 @@ impl Segment {
                 buf.extend(h[at].iter().map(|&w| f16_to_f32(w)));
                 buf
             }
+            Vectors::External => {
+                unreachable!("a segment with external vectors reads its rows from a VectorSource")
+            }
             v => &v.as_f32().unwrap_or_default()[at],
         }
     }
@@ -757,7 +798,7 @@ impl Segment {
     pub(crate) fn row_vector(&self, row: usize) -> std::borrow::Cow<'_, [f32]> {
         let mut buf = Vec::new();
         match &self.vectors {
-            Vectors::Half(_) => {
+            Vectors::Half(_) | Vectors::External => {
                 self.row_into(row, &mut buf);
                 std::borrow::Cow::Owned(buf)
             }
@@ -795,6 +836,11 @@ impl Segment {
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
         params.check(query, self.info.dim)?;
+        if self.info.external && params.vectors.is_none() {
+            return Err(Error::Argument(
+                "this segment has external vectors: name the host's VectorSource in the search parameters".into(),
+            ));
+        }
         // a segment that walks on codes takes the compact beam when the call names one
         let ef = if graph::walks_on_codes(self) {
             params.ef_compact.unwrap_or(params.ef)

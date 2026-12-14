@@ -22,6 +22,8 @@ pub(crate) enum Vectors {
     /// the fp16 copy (`VEC16`): the half words as they lie in the file, on the heap, never mapped (`SealedVectors.Half` of Java). A row is
     /// widened when a distance reads it
     Half(Vec<u16>),
+    /// no vectors in the segment: the host holds them (`VectorSource`, issue #577)
+    External,
 }
 
 pub(crate) struct Map {
@@ -38,7 +40,7 @@ impl Vectors {
         match self {
             Vectors::Heap(v) => Some(v),
             Vectors::Mapped(m) => Some(m.as_slice()),
-            Vectors::Half(_) => None,
+            Vectors::Half(_) | Vectors::External => None,
         }
     }
 
@@ -50,7 +52,7 @@ impl Vectors {
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Vectors::Heap(v) => v.len() * 4,
-            Vectors::Mapped(_) => 0,
+            Vectors::Mapped(_) | Vectors::External => 0,
             Vectors::Half(v) => v.len() * 2,
         }
     }

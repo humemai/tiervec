@@ -85,7 +85,7 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 1 | `IDS` | i64 | `n` | Id of each row, in row order. Required. |
 | 2 | `VERS` | i64 | `n` | Version of each row, written by the tier. Optional for a standalone graph. |
 | 3 | `BYID` | i32 | `n` | Rows in increasing id order. A load uses it as is and does not sort. Required. |
-| 4 | `VEC` | f32 | `n * dim` | The fp32 vectors (unit length when the metric is cosine). Required unless the segment has `VEC16`, which replaces it. |
+| 4 | `VEC` | f32 | `n * dim` | The fp32 vectors (unit length when the metric is cosine). Required unless the segment has `VEC16`, which replaces it, or has external vectors (footer flag bit 2), which leaves it out. |
 | 5 | `LEVEL` | u8 | `n` | Top layer of each row. Required. |
 | 6 | `L0_OFF` | i32 | `n + 1` | CSR offsets of layer 0. Required. |
 | 7 | `L0_EDGES` | i32 | `L0_OFF[n]` | Layer 0 neighbor rows. Required. |
@@ -113,7 +113,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`) |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors") |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
 | 60 | 4 | reserved |
@@ -140,6 +140,16 @@ A segment keeps its full-precision vectors in one of two forms, chosen when the 
 - Mapped vectors are for `VEC` only. A `VEC16` section is read into heap arrays whatever `vectorStorage` says: arrays of fp16 values in both builds (2 * dim bytes a row on the heap, a row widened when a distance reads it).
 - Old segments: a file without `VEC16` is read as it always was, and an index opened with `graph.fp16=true` keeps such a segment as it is. A merge or a rebuild writes the form that the configuration of that moment asks for, as it does for `graph.sq8`.
 
+### External vectors
+
+A third state of the vectors ([#577](https://github.com/humemai/tiervec/issues/577), part of [#499](https://github.com/humemai/tiervec/issues/499), store-once): the segment holds no full-precision vector, neither `VEC` nor `VEC16`, because the host database keeps them in its own column and that column is the only fp32 copy. Only a host that stores segments in its own storage writes such a segment (the Rust SQLite adapter, `rust/src/sqlite.rs`); a segment file in a directory never has this state.
+
+- Footer flag bit 2 is set, and the file has neither `VEC` nor `VEC16`. The file has minor version 2. Flag bit 2 with `VEC` or `VEC16`, or with no SQ8 codes (flag bit 0 and the `SQ8_CODES` section), is `CorruptException`: the walk of such a segment runs on its codes, and without them it could not walk.
+- A search needs a `VectorSource` (Rust: `SearchParams::vectors`): the walk and every scan of candidates run on the SQ8 codes, and the candidates are rescored with the vector that `VectorSource::row(id, out)` copies from the host, one point read each. The source gives the vector as the host holds it, and a cosine index normalizes it after the read. A candidate that the host has no vector for is left out of the answer. The segment image carries the row ids (`IDS`), so a row of the segment is the host row of the same id.
+- A reader that cannot supply the vectors refuses the file with `UnsupportedException` (Rust `Segment::load` of a file, and the in-memory tier). Java refuses it until it has a source: a file without `VEC` and `VEC16` is `CorruptException` there.
+- What the host promises: the vector of an id changes only through a host write that also hides the segment's copy of the id (the adapter's triggers write the hide mark in the same transaction), so a rescore never mixes the codes of an old vector with the value of a new one.
+- Merge and rebuild of such a segment read the rows from the same source. The SQLite adapter has no merge yet, so no code reads a segment's rows for a merge today.
+
 ## Integrity rules
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
@@ -165,7 +175,7 @@ The manifest, the tombstone file, and the tail file carry their own `major.minor
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1.0, or 1.1 with `VEC16` | 1.0 and 1.1 |
+| Segment | 1.0, 1.1 with `VEC16`, or 1.2 with external vectors | 1.0 and 1.1 (Rust also 1.2, from the host's storage only) |
 | Tombstone file | 1 | 1 |
 | Tail file | 1 | 1 |
 | Manifest | 2 | 1 and 2 |

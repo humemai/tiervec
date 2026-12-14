@@ -21,4 +21,4 @@ uv run --no-project python -I report.py .
 
 The output matches `analysis.txt`.
 
-Five closed-loop cells (7 to 11, not read here because of foreign CPU) are being rerun as `w768-1m-redo` (kit amendment of 2026-12-14); they will be added when that run finishes.
+Five closed-loop cells (7 to 11, not read here because of foreign CPU) ran again as `w768-1m-redo` (kit amendment of 2026-12-14), together with cells 4 to 6 as a check. Its files are in [`w768-1m-redo/`](w768-1m-redo/), in the same form (its `analysis.txt` is `report.py` run in that folder: `uv run --no-project python -I ../report.py .`). All 8 of its cells are read, and its figures replace those of cells 7 to 11 here. `w768-1m-redo/comment.py`, run from the repository root, prints the comparison posted on #60. An earlier attempt of the redo on 2026-12-14 was not read in any cell (foreign CPU from other work on the laptop) and is not kept here.

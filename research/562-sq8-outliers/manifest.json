@@ -22,7 +22,7 @@
       "license": "MIT",
       "license_note": "card: embeddings published under MIT; text is Simple English Wikipedia (see Wikipedia copyrights)",
       "format": "ndjson.gz",
-      "column": "embedding",
+      "column": "all-MiniLM-L6-v2",
       "files": [
         {"path": "wiki_minilm.ndjson.gz", "sha256": "3bc4755a26037f4d78b8a931d84c2a7c5d5271aa6e64bb976d1d8b4cb29b97bc"}
       ]

@@ -1057,7 +1057,8 @@ public final class Bench {
                 gp0.alpha(),
                 o.s("quant").equals("sq8"),
                 gp0.seed(),
-                gp0.outsideDraws()
+                gp0.outsideDraws(),
+                gp0.fp16()
             );
             TieredIndex.Config cfg = TieredIndex.Config.defaults()
                 .withTail(o.i("tail-limit"), o.i("small-limit"))

@@ -54,11 +54,6 @@ public final class GraphIndex implements VecIndex {
             }
         }
 
-        /** the parameters with the fp32 copy, which is what every caller that does not name the copy gets */
-        public Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws) {
-            this(M, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, false);
-        }
-
         public static Params defaults() {
             return new Params(16, 200, 200, 1.0f, false, 42L, 0, false);
         }

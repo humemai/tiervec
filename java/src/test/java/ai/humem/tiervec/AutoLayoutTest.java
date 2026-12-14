@@ -89,7 +89,7 @@ class AutoLayoutTest {
             0,
             4,
             Quant.NONE,
-            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0),
+            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0, false),
             1,
             false,
             0.0,

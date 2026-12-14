@@ -255,7 +255,8 @@ interface MemoryArm extends AutoCloseable {
                 Float.parseFloat(value("graph.alpha", d.alpha())),
                 sq8.equals("true"),
                 d.seed(),
-                Integer.parseInt(value("graph.outsideDraws", d.outsideDraws()))
+                Integer.parseInt(value("graph.outsideDraws", d.outsideDraws())),
+                d.fp16()
             );
         }
 

@@ -62,7 +62,7 @@ class HostContractTest {
             -1,
             6,
             Quant.SQ8,
-            new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8),
+            new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8, false),
             17,
             false,
             0.125,

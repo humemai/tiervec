@@ -126,7 +126,8 @@ class Fp16CopyTest {
         SealedGraph half = graph(data, Metric.COSINE, fp16(true));
         SealedGraph full = graph(data, Metric.COSINE, params(true));
         long[] vers = versOf(n);
-        Path f16 = tmp.resolve("half.tvs"), f32 = tmp.resolve("full.tvs");
+        Path f16 = tmp.resolve("half.tvs"),
+            f32 = tmp.resolve("full.tvs");
         SegmentInfo w16 = SegmentWriter.write(half, vers, f16);
         SegmentInfo w32 = SegmentWriter.write(full, vers, f32);
         assertEquals(w16, SegmentReader.inspect(f16));

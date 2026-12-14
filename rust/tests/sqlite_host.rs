@@ -411,25 +411,29 @@ fn an_update_with_any_conflict_policy_changes_the_mark_version() {
     let first = vector(70_000);
     c.execute("UPDATE h SET v = ?1 WHERE id = 7", [blob(&first)])
         .unwrap();
+    let ver = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT ver FROM x_tv_del WHERE seg = 0 AND id = 7",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
     let plan = ix.prepare_seal(&c).unwrap().unwrap();
-    for policy in ["IGNORE", "ABORT", "REPLACE"] {
-        let q = vector(70_001);
+    for (n, policy) in ["IGNORE", "ABORT", "REPLACE"].into_iter().enumerate() {
+        let q = vector(70_001 + n as u64);
+        let before = ver(&c);
         c.execute(
             &format!("UPDATE OR {policy} h SET v = ?1 WHERE id = 7"),
             [blob(&q)],
         )
         .unwrap();
+        assert_ne!(ver(&c), before, "{policy} left the mark version");
         assert_eq!(search(&ix, &c, &q, 1, 200)[0].id, 7, "{policy}");
-        c.execute("UPDATE h SET v = ?1 WHERE id = 7", [blob(&first)])
-            .unwrap();
     }
-    let q = vector(70_002);
-    c.execute("UPDATE OR IGNORE h SET v = ?1 WHERE id = 7", [blob(&q)])
-        .unwrap();
-    // the plan read the first version of the mark; the update moved it, so the segment does not absorb the row
+    // end to end: a plan that read the first version does not absorb the row that the updates changed
     assert!(ix.publish(&c, &plan).unwrap());
     assert_eq!(ix.tail_rows(&c).unwrap(), 1);
-    assert_eq!(search(&ix, &c, &q, 1, 200)[0].score, 0.0);
 }
 
 #[test]
@@ -457,10 +461,10 @@ fn a_plan_does_not_absorb_a_row_that_a_rollback_replaced() {
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_preparation_holds_no_read_lock_while_it_builds() {
-    let dir = std::env::temp_dir().join(format!("tiervec-577-lock-{}.db", std::process::id()));
-    let _ = std::fs::remove_file(&dir);
+    let path = std::env::temp_dir().join(format!("tiervec-577-lock-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
     let open = || {
-        let c = Connection::open(&dir).unwrap();
+        let c = Connection::open(&path).unwrap();
         c.pragma_update(None, "journal_mode", "DELETE").unwrap();
         c.busy_timeout(std::time::Duration::ZERO).unwrap();
         c
@@ -471,35 +475,193 @@ fn a_preparation_holds_no_read_lock_while_it_builds() {
     )
     .unwrap();
     c.execute_batch("BEGIN").unwrap();
-    for i in 0..4000 {
+    for i in 0..200 {
         put(&c, i, &vector(i as u64));
     }
     c.execute_batch("COMMIT").unwrap();
     let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let (busy, tries) = std::thread::scope(|s| {
-        let writer = s.spawn(|| {
-            let w = open();
-            let (mut busy, mut tries) = (0, 0);
-            while !done.load(std::sync::atomic::Ordering::Acquire) {
-                tries += 1;
-                if w.execute("INSERT INTO side VALUES (1)", []).is_err() {
-                    busy += 1;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            (busy, tries)
-        });
-        let plan = ix.prepare_seal(&c).unwrap().unwrap();
-        done.store(true, std::sync::atomic::Ordering::Release);
-        assert_eq!(plan.rows(), 4000);
-        writer.join().unwrap()
-    });
-    let _ = std::fs::remove_file(&dir);
-    assert!(tries > 5, "the writer ran {tries} times");
-    // a write may meet the short read of the tail; with the lock held through the build almost all of them would
-    assert!(
-        busy * 2 < tries,
-        "{busy} of {tries} writes found the database locked during the build"
+    // the build calls this from inside, and a write of another connection must commit then: no read lock is held
+    let writer = std::sync::Mutex::new(open());
+    let (calls, locked) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::atomic::AtomicUsize::new(0),
     );
+    let during = || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if writer
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO side VALUES (1)", [])
+            .is_err()
+        {
+            locked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let plan = ix.prepare_seal_observed(&c, &during);
+    drop(writer);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(plan.unwrap().unwrap().rows(), 200);
+    assert!(calls.into_inner() > 0, "the build never called back");
+    assert_eq!(
+        locked.into_inner(),
+        0,
+        "a write found the database locked during the build"
+    );
+}
+
+#[test]
+fn a_temp_table_of_the_same_name_does_not_answer_the_host_reads() {
+    let c = host_db();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("CREATE TEMP TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for i in 0..100 {
+        c.execute(
+            "INSERT INTO temp.h VALUES (?1, ?2)",
+            rusqlite::params![i, blob(&vector(5_000 + i as u64))],
+        )
+        .unwrap();
+    }
+    let top = search(&ix, &c, &vector(7), 1, 200)[0];
+    assert_eq!((top.id, top.score), (7, 0.0));
+}
+
+#[test]
+fn a_column_called_rowid_does_not_stand_for_the_id() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, rowid INTEGER, v BLOB)")
+        .unwrap();
+    for (id, seed) in [(5, 1u64), (9, 2)] {
+        c.execute(
+            "INSERT INTO h (id, rowid, v) VALUES (?1, 7, ?2)",
+            rusqlite::params![id, blob(&vector(seed))],
+        )
+        .unwrap();
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    let mut ids: Vec<i64> = search(&ix, &c, &vector(1), 5, 50)
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [5, 9]);
+    assert!(ix.seal(&c).unwrap());
+    assert_eq!(search(&ix, &c, &vector(2), 1, 50)[0].id, 9);
+}
+
+#[test]
+fn a_host_table_with_another_unique_constraint_is_refused() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, k INTEGER UNIQUE, v BLOB)")
+        .unwrap();
+    let e = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config());
+    assert!(format!("{}", e.err().unwrap()).contains("UNIQUE"));
+}
+
+#[test]
+fn an_index_of_the_older_layout_is_refused_with_the_fix() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE o_tv_manifest (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL,
+            metric INTEGER NOT NULL, version INTEGER NOT NULL, next_seg INTEGER NOT NULL);
+         INSERT INTO o_tv_manifest VALUES (1, 'x', 8, 2, 0, 1);",
+    )
+    .unwrap();
+    let e = SqliteIndex::open(&c, "o", config());
+    let text = format!("{}", e.err().unwrap());
+    assert!(
+        text.contains("drop_index") && text.contains("create it again"),
+        "{text}"
+    );
+}
+
+#[test]
+fn drop_index_leaves_a_trigger_of_the_host_with_the_same_name() {
+    let c = host_db();
+    let ix = SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    drop(ix);
+    c.execute_batch("CREATE TRIGGER x_tv_ins AFTER INSERT ON h BEGIN SELECT 1; END")
+        .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let kept: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'x_tv_ins'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_plan_is_refused_when_the_watermark_is_not_the_one_it_read() {
+    let c = host_db();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("BEGIN").unwrap();
+    for i in 100..200 {
+        put(&c, i, &vector(i as u64));
+    }
+    assert!(ix.seal(&c).unwrap());
+    put(&c, 300, &vector(300));
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    c.execute_batch("ROLLBACK").unwrap();
+    // the same manifest version again, with another watermark, and a row that no plan has read
+    for i in 100..110 {
+        put(&c, i, &vector(i as u64));
+    }
+    assert!(ix.seal(&c).unwrap());
+    put(&c, 150, &vector(150));
+    assert!(!ix.publish(&c, &plan).unwrap());
+    assert_eq!(ix.tail_rows(&c).unwrap(), 1);
+    assert_eq!(search(&ix, &c, &vector(150), 1, 200)[0].id, 150);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_planned_row_that_the_host_lost_is_not_offered_by_the_segment() {
+    let c = host_db();
+    put(&c, 1, &vector(1));
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("BEGIN").unwrap();
+    put(&c, 2, &vector(2));
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    c.execute_batch("ROLLBACK").unwrap();
+    assert!(ix.publish(&c, &plan).unwrap());
+    // the lost row would take the only rescore slot
+    let hits = search(&ix, &c, &vector(2), 1, 1);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
+    let c = host_db();
+    put(&c, 1_000, &vector(1_000));
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    for i in 0..12 {
+        put(&c, i, &vector(i as u64));
+        assert!(ix.seal(&c).unwrap());
+    }
+    let marks: i64 = c
+        .query_row("SELECT count(*) FROM x_tv_del", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(marks, 0, "no older segment holds any of these ids");
+    // an update still hides the old copy in every segment that has it
+    put(&c, 3, &vector(9_003));
+    assert!(ix.seal(&c).unwrap());
+    let q = vector(3);
+    assert_ne!(search(&ix, &c, &q, 1, 200)[0].id, 3);
+    assert_eq!(search(&ix, &c, &vector(9_003), 1, 200)[0].id, 3);
 }

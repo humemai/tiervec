@@ -19,11 +19,11 @@
 //! # Host-column mode (issue #577, store-once)
 //!
 //! [`SqliteIndex::create_over`] makes an index over a table of the host that holds the vectors (a BLOB of little-endian fp32 in a column,
-//! the id is the `rowid`). Nothing here copies a vector: there is no `<name>_tv_vec`, and a segment holds its graph links and SQ8 codes only
+//! the id is its `INTEGER PRIMARY KEY`). Nothing here copies a vector: there is no `<name>_tv_vec`, and a segment holds its graph links and SQ8 codes only
 //! (a segment with external vectors, `docs/SEGMENT-FORMAT.md`). A search walks on the codes and rescores its candidates from the host
 //! column through a [`crate::VectorSource`] that reads the host rows in the search's own snapshot, so the host column is the only fp32 copy.
 //!
-//! The manifest holds a watermark: the segments hold rows with `rowid <= watermark`. The tail is the host rows above it, and the host rows
+//! The manifest holds a watermark: the segments hold rows with an id at most the watermark. The tail is the host rows above it, and the host rows
 //! that were changed since (they are in `<name>_tv_del` with `seg = 0`), searched exactly from the host. Triggers on the host table (made by
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
 //! is random at each write), and an insert below the watermark. Nothing else is written per row. A seal publishes a segment and a higher
@@ -176,6 +176,15 @@ impl SealPlan {
     }
 }
 
+/// The host table of an index over a host column, as names that are safe to put in a statement: the table is qualified with its schema
+/// (`main`, so a TEMP table of the same name cannot answer a read), the vector column, and the primary key column that is the id.
+struct Host {
+    /// the table, `"main"."h"`
+    table: String,
+    col: String,
+    id: String,
+}
+
 /// what `prepare_seal` reads of a snapshot
 struct Tail {
     version: i64,
@@ -206,7 +215,7 @@ pub struct SqliteIndex {
     kernel: Kernel,
     order: SumOrder,
     /// host-column mode: the quoted names of the host table and of its vector column
-    host: Option<(String, String)>,
+    host: Option<Host>,
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
 }
 
@@ -240,7 +249,7 @@ impl SqliteIndex {
         dim: usize,
         metric: Metric,
         cfg: Config,
-        host: Option<(String, String)>,
+        host: Option<Host>,
     ) -> Result<SqliteIndex> {
         let [t_manifest, t_seg, t_del, t_vec] = table_names(name)?;
         let order = SumOrder::jvm_default();
@@ -276,7 +285,7 @@ impl SqliteIndex {
         atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
-                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, watermark INTEGER NOT NULL);
+                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL);
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL, image BLOB NOT NULL);
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
@@ -289,7 +298,7 @@ impl SqliteIndex {
             ))?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, 0)",
+                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0)",
                     ix.t_manifest
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
@@ -300,7 +309,8 @@ impl SqliteIndex {
     }
 
     /// Makes an index over a column of the host (issue #577, store-once): `table.column` holds each vector as a BLOB of little-endian fp32,
-    /// the id of a row is its `rowid`. The index keeps no vector of its own: a segment holds graph links and SQ8 codes, and a search
+    /// the id of a row is its `INTEGER PRIMARY KEY` (a table of the `main` schema; no other UNIQUE constraint, because `INSERT OR REPLACE` removes a
+    /// row that conflicts on one without running the delete trigger when recursive triggers are off). The index keeps no vector of its own: a segment holds graph links and SQ8 codes, and a search
     /// rescores from the host column. It needs `graph.sq8` (the walk runs on the codes) and not `graph.fp16`. The host table gets three
     /// triggers that note its updates and deletes (see the module comment), so rows may be written to it with plain SQL, and
     /// [`SqliteIndex::add`] and [`SqliteIndex::delete`] are refused. Rows already in the table are the tail.
@@ -325,17 +335,15 @@ impl SqliteIndex {
         let [t_manifest, ..] = table_names(name)?;
         atomically(conn, || {
             let ix = SqliteIndex::create(conn, name, dim, metric, cfg)?;
-            let ix = SqliteIndex {
-                host: Some((quoted_table.clone(), quoted_column.clone())),
-                ..ix
-            };
+            let ix = SqliteIndex { host: None, ..ix };
             // the vector table of own-vector mode is not used here
             conn.execute_batch(&format!("DROP TABLE {}", ix.t_vec))?;
             // the schema is read, not guessed from a statement: a double-quoted name that does not exist is a string on a SQLite that
             // allows that, and passes a prepare
-            let (mut has_column, mut keys, mut alias) = (false, 0, false);
+            let (mut has_column, mut keys, mut alias, mut key) = (false, 0, false, String::new());
             {
-                let mut st = conn.prepare("SELECT name, type, pk FROM pragma_table_info(?1)")?;
+                let mut st =
+                    conn.prepare("SELECT name, type, pk FROM pragma_table_info(?1, 'main')")?;
                 let mut it = st.query([table])?;
                 while let Some(r) = it.next()? {
                     let (n, ty, pk): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
@@ -343,34 +351,55 @@ impl SqliteIndex {
                     if pk > 0 {
                         keys += 1;
                         alias = ty.eq_ignore_ascii_case("INTEGER");
+                        key = n;
                     }
                 }
             }
             if !has_column {
                 return Err(Error::Argument(format!(
-                    "the host table `{table}` does not exist or has no column `{column}`"
+                    "the host table `main.{table}` does not exist or has no column `{column}`"
                 ))
                 .into());
             }
-            // a row id that is not an `INTEGER PRIMARY KEY` is renumbered by VACUUM, and the index would silently lose its rows
+            // a row id that is not an `INTEGER PRIMARY KEY` is renumbered by VACUUM, and the index would silently lose its rows; the key
+            // column is used by name, since a column of the table may be called `rowid`
             if keys != 1 || !alias {
                 return Err(Error::Argument(format!(
                     "the host table `{table}` needs an INTEGER PRIMARY KEY (the row id must be stable): declare `id INTEGER PRIMARY KEY`"
                 ))
                 .into());
             }
-            conn.prepare(&format!("SELECT rowid FROM {quoted_table} LIMIT 0"))?;
+            let other_unique: i64 = conn.query_row(
+                "SELECT count(*) FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin <> 'pk'",
+                [table],
+                |r| r.get(0),
+            )?;
+            if other_unique > 0 {
+                return Err(Error::Argument(format!(
+                    "the host table `{table}` has a UNIQUE constraint besides its primary key: INSERT OR REPLACE could remove a row through it without the delete trigger; drop the constraint or index the table through a view-free copy"
+                ))
+                .into());
+            }
+            let quoted_key = table_names_one(&key)?;
+            let ix = SqliteIndex {
+                host: Some(Host {
+                    table: format!("\"main\".{quoted_table}"),
+                    col: quoted_column.clone(),
+                    id: quoted_key.clone(),
+                }),
+                ..ix
+            };
             conn.execute(
                 &format!(
-                    "UPDATE {t_manifest} SET host_table = ?1, host_col = ?2, watermark = ?3 WHERE k = 1"
+                    "UPDATE {t_manifest} SET host_table = ?1, host_col = ?2, host_id = ?3, watermark = ?4 WHERE k = 1"
                 ),
                 // no segment yet: every host row is above the watermark, whatever its id
-                params![table, column, i64::MIN],
+                params![table, column, key, i64::MIN],
             )?;
             // a row with the lowest possible id is not above the initial watermark: it gets a mark, which puts it in the tail
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (seg, id, ver) SELECT 0, rowid, random() FROM {quoted_table} WHERE rowid = ?1",
+                    "INSERT INTO {} (seg, id, ver) SELECT 0, {quoted_key}, random() FROM \"main\".{quoted_table} WHERE {quoted_key} = ?1",
                     ix.t_del
                 ),
                 [i64::MIN],
@@ -383,15 +412,15 @@ impl SqliteIndex {
                 )
             };
             conn.execute_batch(&format!(
-                "CREATE TRIGGER \"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
-                   WHEN new.rowid <= (SELECT watermark FROM {t_manifest}) BEGIN {ins} END;
-                 CREATE TRIGGER \"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.rowid IS NOT new.rowid OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} END;
-                 CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} END;",
-                ins = mark("new.rowid"),
-                old = mark("old.rowid"),
-                new = mark("new.rowid"),
-                del = mark("old.rowid"),
+                "CREATE TRIGGER \"main\".\"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
+                   WHEN new.{quoted_key} <= (SELECT watermark FROM {t_manifest}) BEGIN {ins} END;
+                 CREATE TRIGGER \"main\".\"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} END;
+                 CREATE TRIGGER \"main\".\"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} END;",
+                ins = mark(&format!("new.{quoted_key}")),
+                old = mark(&format!("old.{quoted_key}")),
+                new = mark(&format!("new.{quoted_key}")),
+                del = mark(&format!("old.{quoted_key}")),
             ))?;
             Ok(ix)
         })
@@ -402,10 +431,26 @@ impl SqliteIndex {
     pub fn open(conn: &Connection, name: &str, cfg: Config) -> Result<SqliteIndex> {
         cfg.validate()?;
         let [t_manifest, ..] = table_names(name)?;
+        // an index made before the host-column mode has a manifest without these columns: no migration, a clear error instead
+        let columns: HashSet<String> = {
+            let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1, 'main')")?;
+            st.query_map([format!("{name}_tv_manifest")], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        if !columns.is_empty()
+            && !["host_table", "host_col", "host_id", "watermark"]
+                .iter()
+                .all(|c| columns.contains(*c))
+        {
+            return Err(Error::Mismatch(format!(
+                "the index `{name}` was made by an older layout of the tables: drop it with SqliteIndex::drop_index and create it again (it is derived data and rebuilds from the rows)"
+            ))
+            .into());
+        }
         let row = conn
             .query_row(
                 &format!(
-                    "SELECT fingerprint, dim, metric, host_table, host_col FROM {t_manifest} WHERE k = 1"
+                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id FROM {t_manifest} WHERE k = 1"
                 ),
                 [],
                 |r| {
@@ -415,11 +460,12 @@ impl SqliteIndex {
                         r.get::<_, i64>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((stored, dim, code, host_table, host_col)) = row else {
+        let Some((stored, dim, code, host_table, host_col, host_id)) = row else {
             return Err(Error::Argument(format!("the index `{name}` has no manifest row")).into());
         };
         let metric = metric_of(code)?;
@@ -433,8 +479,12 @@ impl SqliteIndex {
             ))
             .into());
         }
-        let host = match (host_table, host_col) {
-            (Some(t), Some(c)) => Some((table_names_one(&t)?, table_names_one(&c)?)),
+        let host = match (host_table, host_col, host_id) {
+            (Some(t), Some(c), Some(k)) => Some(Host {
+                table: format!("\"main\".{}", table_names_one(&t)?),
+                col: table_names_one(&c)?,
+                id: table_names_one(&k)?,
+            }),
             _ => None,
         };
         SqliteIndex::handle(name, dim, metric, cfg, host)
@@ -444,8 +494,29 @@ impl SqliteIndex {
     pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
         let tables = table_names(name)?;
         atomically(conn, || {
+            // only the triggers that this index made: its manifest names the host table (an own-vector index has none), and a trigger of
+            // the same name that sits on another table is the host's
+            let host_table: Option<String> = conn
+                .query_row(
+                    &format!("SELECT host_table FROM {} WHERE k = 1", tables[0]),
+                    [],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
             for suffix in ["ins", "upd", "del"] {
-                conn.execute_batch(&format!("DROP TRIGGER IF EXISTS \"{name}_tv_{suffix}\""))?;
+                let trigger = format!("{name}_tv_{suffix}");
+                let ours: i64 = match &host_table {
+                    Some(t) => conn.query_row(
+                        "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 AND tbl_name = ?2",
+                        [&trigger, t],
+                        |r| r.get(0),
+                    )?,
+                    None => 0,
+                };
+                if ours > 0 {
+                    conn.execute_batch(&format!("DROP TRIGGER IF EXISTS \"main\".\"{trigger}\""))?;
+                }
             }
             for t in tables.iter().rev() {
                 conn.execute_batch(&format!("DROP TABLE IF EXISTS {t}"))?;
@@ -465,7 +536,11 @@ impl SqliteIndex {
     /// the live vectors, the rows of the open transaction included
     pub fn len(&self, conn: &Connection) -> Result<usize> {
         let sql = match &self.host {
-            Some((t, c)) => format!("SELECT count(*) FROM {t} WHERE {c} IS NOT NULL"),
+            Some(Host {
+                table: t, col: c, ..
+            }) => {
+                format!("SELECT count(*) FROM {t} WHERE {c} IS NOT NULL")
+            }
             None => format!("SELECT count(*) FROM {}", self.t_vec),
         };
         let n: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
@@ -491,12 +566,17 @@ impl SqliteIndex {
     /// `<name>_tv_del` with `seg = 0` (changed since the segments were built), that have a vector.
     fn tail_part(&self) -> (String, String, String) {
         match &self.host {
-            Some((t, c)) => (
-                "rowid".to_string(),
+            Some(Host {
+                table: t,
+                col: c,
+                id: k,
+                ..
+            }) => (
+                k.clone(),
                 c.clone(),
                 format!(
-                    "FROM {t} WHERE {c} IS NOT NULL AND (rowid > (SELECT watermark FROM {m} WHERE k = 1)
-                       OR rowid IN (SELECT id FROM {d} WHERE seg = 0))",
+                    "FROM {t} WHERE {c} IS NOT NULL AND ({k} > (SELECT watermark FROM {m} WHERE k = 1)
+                       OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
                     m = self.t_manifest,
                     d = self.t_del
                 ),
@@ -574,7 +654,7 @@ impl SqliteIndex {
     /// the vectors of an index over a host column are written to the host table, not through the index
     fn own_vectors(&self, call: &str) -> Result<()> {
         match &self.host {
-            Some((t, _)) => Err(Error::Argument(format!(
+            Some(Host { table: t, .. }) => Err(Error::Argument(format!(
                 "`{call}` is not available: this index reads the vectors of the host table {t}, write to the table"
             ))
             .into()),
@@ -605,6 +685,16 @@ impl SqliteIndex {
     /// its own connection while others write. `None` when the tail is empty. In host-column mode the rows are read from the host table and
     /// the segment keeps their codes and links only.
     pub fn prepare_seal(&self, conn: &Connection) -> Result<Option<SealPlan>> {
+        self.prepare_seal_observed(conn, &|| {})
+    }
+
+    /// `prepare_seal`, calling `during_build` from inside the graph build, for a test that checks what the build holds (no read lock).
+    #[doc(hidden)]
+    pub fn prepare_seal_observed(
+        &self,
+        conn: &Connection,
+        during_build: &(dyn Fn() + Sync),
+    ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
         let read = atomically(conn, || self.read_tail(conn))?;
@@ -628,7 +718,10 @@ impl SqliteIndex {
             false,
             self.cfg.build_threads as usize,
             &mut Pace::new(),
-            &|_, _| Ok(()),
+            &|_, _| {
+                during_build();
+                Ok(())
+            },
         )?;
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
@@ -668,9 +761,14 @@ impl SqliteIndex {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let sql = match &self.host {
-            Some((t, c)) => format!(
-                "SELECT h.rowid, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.rowid
-                 WHERE h.{c} IS NOT NULL AND (h.rowid > ?1 OR d.id IS NOT NULL) ORDER BY h.rowid",
+            Some(Host {
+                table: t,
+                col: c,
+                id: k,
+                ..
+            }) => format!(
+                "SELECT h.{k}, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.{k}
+                 WHERE h.{c} IS NOT NULL AND (h.{k} > ?1 OR d.id IS NOT NULL) ORDER BY h.{k}",
                 d = self.t_del
             ),
             None => format!(
@@ -722,11 +820,19 @@ impl SqliteIndex {
             if self.manifest_version(conn)? != plan.version {
                 return Ok(false);
             }
+            let mut gone = Vec::new();
             if self.host.is_some() {
-                if !self.hosted_rows_planned(conn, plan)? {
+                // a rolled back publish can bring a version back with another watermark, so the version alone does not say the tail is the one
+                // that the plan read
+                let watermark: i64 = conn.query_row(
+                    &format!("SELECT watermark FROM {} WHERE k = 1", self.t_manifest),
+                    [],
+                    |r| r.get(0),
+                )?;
+                if watermark != plan.watermark || !self.hosted_rows_planned(conn, plan)? {
                     return Ok(false);
                 }
-                self.refresh_changed(conn, plan)?;
+                gone = self.refresh_changed(conn, plan)?;
             }
             let seg: i64 = conn.query_row(
                 &format!(
@@ -738,6 +844,10 @@ impl SqliteIndex {
             )?;
             if self.host.is_some() {
                 self.absorb_marks(conn, plan)?;
+            }
+            // a planned row that the host no longer has (an insert that was rolled back) is not in the segment's answer
+            for &id in &gone {
+                self.hide(conn, seg, id)?;
             }
             conn.execute(
                 &format!(
@@ -770,12 +880,18 @@ impl SqliteIndex {
     /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
     /// that was inserted into that range after the plan read the table would be lost to the tail, so the publish is refused (prepare again).
     fn hosted_rows_planned(&self, conn: &Connection, plan: &SealPlan) -> Result<bool> {
-        let Some((t, c)) = &self.host else {
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
             return Ok(true);
         };
         let planned: HashSet<i64> = plan.rows.iter().map(|r| r.0).collect();
         let mut st = conn.prepare(&format!(
-            "SELECT rowid FROM {t} WHERE {c} IS NOT NULL AND rowid > ?1 AND rowid <= ?2"
+            "SELECT {k} FROM {t} WHERE {c} IS NOT NULL AND {k} > ?1 AND {k} <= ?2"
         ))?;
         let mut it = st.query([plan.watermark, plan.new_watermark])?;
         while let Some(r) = it.next()? {
@@ -789,18 +905,27 @@ impl SqliteIndex {
     /// Host-column mode, at a publish: a row that the plan read and that now holds other bytes (a write that a rollback undid and another
     /// write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does not absorb it and the
     /// tail keeps it. The check reads the planned rows of the host once more, inside the publish; a row that is gone has its mark already.
-    fn refresh_changed(&self, conn: &Connection, plan: &SealPlan) -> Result<()> {
-        let Some((t, c)) = &self.host else {
-            return Ok(());
+    fn refresh_changed(&self, conn: &Connection, plan: &SealPlan) -> Result<Vec<i64>> {
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok(Vec::new());
         };
-        let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE rowid = ?1"))?;
+        let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE {k} = ?1"))?;
+        let mut gone = Vec::new();
         for (&(id, _), &hash) in plan.rows.iter().zip(&plan.hashes) {
             let now: Option<Option<Vec<u8>>> = read.query_row([id], |r| r.get(0)).optional()?;
-            if now.flatten().is_some_and(|b| hash_of(&b) != hash) {
-                self.mark(conn, id)?;
+            match now.flatten() {
+                Some(b) if hash_of(&b) != hash => self.mark(conn, id)?,
+                Some(_) => {}
+                None => gone.push(id),
             }
         }
-        Ok(())
+        Ok(gone)
     }
 
     /// a fresh `seg = 0` mark of a host row: the row is searched from the host and hidden in every segment
@@ -827,17 +952,16 @@ impl SqliteIndex {
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
-        let old_segments: Vec<i64> = {
-            let mut st = conn.prepare(&format!("SELECT id FROM {}", self.t_seg))?;
-            st.query_map([], |r| r.get(0))?
-                .collect::<std::result::Result<_, _>>()?
-        };
+        let old_segments = self.segments(conn)?;
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
             let unheld = !planned.contains_key(&id) && id > plan.watermark;
             if absorbed && id <= plan.watermark {
-                for &s in &old_segments {
-                    self.hide(conn, s, id)?;
+                // only a segment that holds a copy needs the mark
+                for (s, segment) in &old_segments {
+                    if segment.row_of(id).is_some() {
+                        self.hide(conn, *s, id)?;
+                    }
                 }
             }
             if absorbed || unheld {
@@ -945,9 +1069,9 @@ impl SqliteIndex {
         if scratch.poll_now(params.context) {
             return Err(cancelled(Vec::new(), params).into());
         }
-        let host_rows = self.host.as_ref().map(|(t, c)| HostRows {
+        let host_rows = self.host.as_ref().map(|h| HostRows {
             conn,
-            sql: format!("SELECT {c} FROM {t} WHERE rowid = ?1"),
+            sql: format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
             error: RefCell::new(None),
         });
         let params = match &host_rows {

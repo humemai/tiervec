@@ -161,6 +161,8 @@ pub struct SealPlan {
     version: i64,
     /// `(id, ver)` of each row of the image, in row order (host-column mode: `ver` is that of the row's mark in `<name>_tv_del`, 0 for none)
     rows: Vec<(i64, i64)>,
+    /// host-column mode: a hash of the vector bytes of each row, as the plan read them (a publish compares, see `refresh_changed`)
+    hashes: Vec<u64>,
     /// host-column mode: the watermark that the plan read, and the one that it publishes
     watermark: i64,
     new_watermark: i64,
@@ -172,6 +174,23 @@ impl SealPlan {
     pub fn rows(&self) -> usize {
         self.rows.len()
     }
+}
+
+/// what `prepare_seal` reads of a snapshot
+struct Tail {
+    version: i64,
+    watermark: i64,
+    rows: Vec<(i64, i64)>,
+    hashes: Vec<u64>,
+    stored: Vec<Vec<f32>>,
+}
+
+/// a hash of the bytes of a vector, to tell later whether a row still holds what a plan read (within one process)
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }
 
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
@@ -312,10 +331,35 @@ impl SqliteIndex {
             };
             // the vector table of own-vector mode is not used here
             conn.execute_batch(&format!("DROP TABLE {}", ix.t_vec))?;
-            // a table or a column that does not exist fails here, before anything is recorded
-            conn.prepare(&format!(
-                "SELECT rowid, {quoted_column} FROM {quoted_table} LIMIT 0"
-            ))?;
+            // the schema is read, not guessed from a statement: a double-quoted name that does not exist is a string on a SQLite that
+            // allows that, and passes a prepare
+            let (mut has_column, mut keys, mut alias) = (false, 0, false);
+            {
+                let mut st = conn.prepare("SELECT name, type, pk FROM pragma_table_info(?1)")?;
+                let mut it = st.query([table])?;
+                while let Some(r) = it.next()? {
+                    let (n, ty, pk): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                    has_column |= n.eq_ignore_ascii_case(column);
+                    if pk > 0 {
+                        keys += 1;
+                        alias = ty.eq_ignore_ascii_case("INTEGER");
+                    }
+                }
+            }
+            if !has_column {
+                return Err(Error::Argument(format!(
+                    "the host table `{table}` does not exist or has no column `{column}`"
+                ))
+                .into());
+            }
+            // a row id that is not an `INTEGER PRIMARY KEY` is renumbered by VACUUM, and the index would silently lose its rows
+            if keys != 1 || !alias {
+                return Err(Error::Argument(format!(
+                    "the host table `{table}` needs an INTEGER PRIMARY KEY (the row id must be stable): declare `id INTEGER PRIMARY KEY`"
+                ))
+                .into());
+            }
+            conn.prepare(&format!("SELECT rowid FROM {quoted_table} LIMIT 0"))?;
             conn.execute(
                 &format!(
                     "UPDATE {t_manifest} SET host_table = ?1, host_col = ?2, watermark = ?3 WHERE k = 1"
@@ -323,9 +367,18 @@ impl SqliteIndex {
                 // no segment yet: every host row is above the watermark, whatever its id
                 params![table, column, i64::MIN],
             )?;
+            // a row with the lowest possible id is not above the initial watermark: it gets a mark, which puts it in the tail
+            conn.execute(
+                &format!(
+                    "INSERT INTO {} (seg, id, ver) SELECT 0, rowid, random() FROM {quoted_table} WHERE rowid = ?1",
+                    ix.t_del
+                ),
+                [i64::MIN],
+            )?;
+            // an upsert: under every conflict policy of the host statement the version changes, so a plan that read the old one cannot absorb it
             let mark = |id: &str| {
                 format!(
-                    "INSERT OR REPLACE INTO {} (seg, id, ver) VALUES (0, {id}, random());",
+                    "INSERT INTO {} (seg, id, ver) VALUES (0, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;",
                     ix.t_del
                 )
             };
@@ -552,47 +605,19 @@ impl SqliteIndex {
     /// its own connection while others write. `None` when the tail is empty. In host-column mode the rows are read from the host table and
     /// the segment keeps their codes and links only.
     pub fn prepare_seal(&self, conn: &Connection) -> Result<Option<SealPlan>> {
-        atomically(conn, || self.prepare_seal_in(conn))
-    }
-
-    fn prepare_seal_in(&self, conn: &Connection) -> Result<Option<SealPlan>> {
-        let (version, watermark): (i64, i64) = conn.query_row(
-            &format!(
-                "SELECT version, watermark FROM {} WHERE k = 1",
-                self.t_manifest
-            ),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let sql = match &self.host {
-            Some((t, c)) => format!(
-                "SELECT h.rowid, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.rowid
-                 WHERE h.{c} IS NOT NULL AND (h.rowid > ?1 OR d.id IS NOT NULL) ORDER BY h.rowid",
-                d = self.t_del
-            ),
-            None => format!(
-                "SELECT id, ver, v FROM {} WHERE seg = 0 ORDER BY id",
-                self.t_vec
-            ),
-        };
-        let mut rows = Vec::new();
-        let mut stored: Vec<Vec<f32>> = Vec::new();
-        {
-            let mut st = conn.prepare(&sql)?;
-            let mut it = if self.host.is_some() {
-                st.query([watermark])?
-            } else {
-                st.query([])?
-            };
-            while let Some(r) = it.next()? {
-                rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
-                let v = vector_of(&r.get::<_, Vec<u8>>(2)?, self.dim)?;
-                stored.push(stored_form(&self.kernel, self.metric, &v));
-            }
-        }
-        if rows.is_empty() {
+        // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
+        // mode); the publish check refuses a plan that a later write made stale
+        let read = atomically(conn, || self.read_tail(conn))?;
+        let Some(Tail {
+            version,
+            watermark,
+            rows,
+            hashes,
+            stored,
+        }) = read
+        else {
             return Ok(None);
-        }
+        };
         let graph = self.cfg.graph;
         let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
         builder.add_many(
@@ -625,9 +650,61 @@ impl SqliteIndex {
             source: self.t_vec.clone(),
             version,
             rows,
+            hashes,
             watermark,
             new_watermark,
             image,
+        }))
+    }
+
+    /// the manifest and the tail rows as of the connection's snapshot, as owned values; `None` when the tail is empty
+    fn read_tail(&self, conn: &Connection) -> Result<Option<Tail>> {
+        let (version, watermark): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT version, watermark FROM {} WHERE k = 1",
+                self.t_manifest
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let sql = match &self.host {
+            Some((t, c)) => format!(
+                "SELECT h.rowid, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.rowid
+                 WHERE h.{c} IS NOT NULL AND (h.rowid > ?1 OR d.id IS NOT NULL) ORDER BY h.rowid",
+                d = self.t_del
+            ),
+            None => format!(
+                "SELECT id, ver, v FROM {} WHERE seg = 0 ORDER BY id",
+                self.t_vec
+            ),
+        };
+        let mut rows = Vec::new();
+        let mut hashes = Vec::new();
+        let mut stored: Vec<Vec<f32>> = Vec::new();
+        {
+            let mut st = conn.prepare(&sql)?;
+            let mut it = if self.host.is_some() {
+                st.query([watermark])?
+            } else {
+                st.query([])?
+            };
+            while let Some(r) = it.next()? {
+                rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
+                let bytes = r.get::<_, Vec<u8>>(2)?;
+                hashes.push(hash_of(&bytes));
+                let v = vector_of(&bytes, self.dim)?;
+                stored.push(stored_form(&self.kernel, self.metric, &v));
+            }
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Tail {
+            version,
+            watermark,
+            rows,
+            hashes,
+            stored,
         }))
     }
 
@@ -645,8 +722,11 @@ impl SqliteIndex {
             if self.manifest_version(conn)? != plan.version {
                 return Ok(false);
             }
-            if self.host.is_some() && !self.hosted_rows_planned(conn, plan)? {
-                return Ok(false);
+            if self.host.is_some() {
+                if !self.hosted_rows_planned(conn, plan)? {
+                    return Ok(false);
+                }
+                self.refresh_changed(conn, plan)?;
             }
             let seg: i64 = conn.query_row(
                 &format!(
@@ -704,6 +784,35 @@ impl SqliteIndex {
             }
         }
         Ok(true)
+    }
+
+    /// Host-column mode, at a publish: a row that the plan read and that now holds other bytes (a write that a rollback undid and another
+    /// write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does not absorb it and the
+    /// tail keeps it. The check reads the planned rows of the host once more, inside the publish; a row that is gone has its mark already.
+    fn refresh_changed(&self, conn: &Connection, plan: &SealPlan) -> Result<()> {
+        let Some((t, c)) = &self.host else {
+            return Ok(());
+        };
+        let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE rowid = ?1"))?;
+        for (&(id, _), &hash) in plan.rows.iter().zip(&plan.hashes) {
+            let now: Option<Option<Vec<u8>>> = read.query_row([id], |r| r.get(0)).optional()?;
+            if now.flatten().is_some_and(|b| hash_of(&b) != hash) {
+                self.mark(conn, id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// a fresh `seg = 0` mark of a host row: the row is searched from the host and hidden in every segment
+    fn mark(&self, conn: &Connection, id: i64) -> Result<()> {
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (seg, id, ver) VALUES (0, ?1, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
+                self.t_del
+            ),
+            [id],
+        )?;
+        Ok(())
     }
 
     /// Host-column mode, at a publish: the marks of `<name>_tv_del` with `seg = 0` whose row the plan read as it still is (same `ver`) are

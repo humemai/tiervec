@@ -359,3 +359,147 @@ fn a_reopened_database_and_a_dropped_index() {
         .unwrap();
     assert_eq!(none, 0, "a refused create leaves nothing behind");
 }
+
+#[test]
+fn a_missing_column_or_an_unstable_row_id_is_refused_and_leaves_nothing() {
+    let c = host_db();
+    // a SQLite that reads a double-quoted name that does not exist as a string would let a prepare of the column pass
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, true)
+        .unwrap();
+    let e = SqliteIndex::create_over(&c, "x", "h", "missing", DIM, Metric::L2, config());
+    assert!(e.is_err(), "a column that does not exist");
+    // a table without an INTEGER PRIMARY KEY: VACUUM may renumber its rowids
+    c.execute_batch("CREATE TABLE loose (v BLOB)").unwrap();
+    let e = SqliteIndex::create_over(&c, "y", "loose", "v", DIM, Metric::L2, config());
+    assert!(
+        format!("{}", e.err().unwrap()).contains("INTEGER PRIMARY KEY"),
+        "the error names the fix"
+    );
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x_tv%' OR name LIKE 'y_tv%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_row_with_the_lowest_id_is_in_the_initial_tail() {
+    let c = host_db();
+    put(&c, i64::MIN, &vector(1));
+    put(&c, 5, &vector(2));
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert_eq!(ix.tail_rows(&c).unwrap(), 2);
+    assert_eq!(search(&ix, &c, &vector(1), 1, 50)[0].id, i64::MIN);
+    assert!(ix.seal(&c).unwrap());
+    assert_eq!(ix.tail_rows(&c).unwrap(), 0);
+    assert_eq!(search(&ix, &c, &vector(1), 1, 50)[0].id, i64::MIN);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn an_update_with_any_conflict_policy_changes_the_mark_version() {
+    let c = host_db();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    let first = vector(70_000);
+    c.execute("UPDATE h SET v = ?1 WHERE id = 7", [blob(&first)])
+        .unwrap();
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    for policy in ["IGNORE", "ABORT", "REPLACE"] {
+        let q = vector(70_001);
+        c.execute(
+            &format!("UPDATE OR {policy} h SET v = ?1 WHERE id = 7"),
+            [blob(&q)],
+        )
+        .unwrap();
+        assert_eq!(search(&ix, &c, &q, 1, 200)[0].id, 7, "{policy}");
+        c.execute("UPDATE h SET v = ?1 WHERE id = 7", [blob(&first)])
+            .unwrap();
+    }
+    let q = vector(70_002);
+    c.execute("UPDATE OR IGNORE h SET v = ?1 WHERE id = 7", [blob(&q)])
+        .unwrap();
+    // the plan read the first version of the mark; the update moved it, so the segment does not absorb the row
+    assert!(ix.publish(&c, &plan).unwrap());
+    assert_eq!(ix.tail_rows(&c).unwrap(), 1);
+    assert_eq!(search(&ix, &c, &q, 1, 200)[0].score, 0.0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_plan_does_not_absorb_a_row_that_a_rollback_replaced() {
+    let c = host_db();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("BEGIN").unwrap();
+    put(&c, 100, &vector(80_000));
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    c.execute_batch("ROLLBACK").unwrap();
+    let b = vector(80_001);
+    put(&c, 100, &b);
+    assert!(ix.publish(&c, &plan).unwrap());
+    // the row holds other bytes than the plan read: it stays in the exact tail
+    assert_eq!(ix.tail_rows(&c).unwrap(), 1);
+    let top = search(&ix, &c, &b, 1, 200)[0];
+    assert_eq!((top.id, top.score), (100, 0.0));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_preparation_holds_no_read_lock_while_it_builds() {
+    let dir = std::env::temp_dir().join(format!("tiervec-577-lock-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&dir);
+    let open = || {
+        let c = Connection::open(&dir).unwrap();
+        c.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        c.busy_timeout(std::time::Duration::ZERO).unwrap();
+        c
+    };
+    let c = open();
+    c.execute_batch(
+        "CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB); CREATE TABLE side (a INTEGER)",
+    )
+    .unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    for i in 0..4000 {
+        put(&c, i, &vector(i as u64));
+    }
+    c.execute_batch("COMMIT").unwrap();
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (busy, tries) = std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let w = open();
+            let (mut busy, mut tries) = (0, 0);
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                tries += 1;
+                if w.execute("INSERT INTO side VALUES (1)", []).is_err() {
+                    busy += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (busy, tries)
+        });
+        let plan = ix.prepare_seal(&c).unwrap().unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(plan.rows(), 4000);
+        writer.join().unwrap()
+    });
+    let _ = std::fs::remove_file(&dir);
+    assert!(tries > 5, "the writer ran {tries} times");
+    // a write may meet the short read of the tail; with the lock held through the build almost all of them would
+    assert!(
+        busy * 2 < tries,
+        "{busy} of {tries} writes found the database locked during the build"
+    );
+}

@@ -276,7 +276,7 @@ impl GraphBuilder {
             b.ids.push(id);
             map.insert(id, r as u32);
             let v = seg.row_vector(r);
-            b.vectors.extend_from_slice(v);
+            b.vectors.extend_from_slice(&v);
             if p.sq8 {
                 match &seg.sq8 {
                     Some(q) => {
@@ -288,7 +288,7 @@ impl GraphBuilder {
                     None => {
                         let at = b.codes.len();
                         b.codes.resize(at + dim, 0);
-                        let (base, delta, norm) = quantize(v, &mut b.codes[at..]);
+                        let (base, delta, norm) = quantize(&v, &mut b.codes[at..]);
                         b.qbase.push(base);
                         b.qdelta.push(delta);
                         b.qnorm.push(norm);

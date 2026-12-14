@@ -267,18 +267,39 @@ impl TieredIndex {
         };
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)
+        // a row of the fp16 copy is widened here, where the build reads it, and held for the build only
+        let live =
+            |at: usize, row: usize| insert != Some(at) && seen[at][row >> 6] >> (row & 63) & 1 == 0;
+        let mut widened: Vec<Vec<f32>> = Vec::new();
+        for (at, part) in picked.iter().enumerate() {
+            if part.segment.info().fp16 {
+                widened.extend(
+                    (0..part.rows())
+                        .filter(|&row| live(at, row))
+                        .map(|row| part.segment.row_vector(row).into_owned()),
+                );
+            }
+        }
+        let mut widened = widened.iter();
         let mut rows: Vec<RowRef<'_>> = Vec::with_capacity(visible);
-        for (at, (part, bits)) in picked.iter().zip(&seen).enumerate() {
+        for (at, part) in picked.iter().enumerate() {
             if insert == Some(at) {
                 continue; // its graph is copied, not read row by row
             }
             let seg = &part.segment;
             for row in 0..part.rows() {
-                if bits[row >> 6] >> (row & 63) & 1 != 0 {
+                if !live(at, row) {
                     continue; // hidden copy: dropped here
                 }
                 let ver = seg.versions.as_ref().map_or(0, |v| v[row]) as u64;
-                rows.push((seg.ids[row], ver, seg.row_vector(row)));
+                let v: &[f32] = if seg.info().fp16 {
+                    widened.next().expect("one widened row per live row")
+                } else {
+                    seg.vectors.as_f32().map_or(&[][..], |s| {
+                        &s[row * seg.info().dim..(row + 1) * seg.info().dim]
+                    })
+                };
+                rows.push((seg.ids[row], ver, v));
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs

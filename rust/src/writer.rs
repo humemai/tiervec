@@ -27,6 +27,14 @@ pub(crate) const MAX_FILE_OVERHEAD: u64 =
     HEADER_BLOCK + 12 * ALIGN + META_LEN + 12 * ENTRY_LEN + LOCATOR_LEN;
 const REQUIRED: u16 = 1;
 
+/// the full-precision vectors that a file is written from
+#[derive(Clone, Copy)]
+pub(crate) enum StoredVectors<'a> {
+    F32(&'a [f32]),
+    /// the half words of the fp16 copy, written as they are
+    Half(&'a [u16]),
+}
+
 /// What a file holds: borrowed arrays, so that a built graph and a loaded segment write through the same code.
 pub(crate) struct Parts<'a> {
     pub(crate) dim: usize,
@@ -35,7 +43,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) ids: &'a [i64],
     pub(crate) vers: Option<&'a [i64]>,
     pub(crate) by_id: &'a [u32],
-    pub(crate) vectors: &'a [f32],
+    pub(crate) vectors: StoredVectors<'a>,
     pub(crate) level: &'a [u8],
     pub(crate) off0: &'a [u32],
     pub(crate) edges0: &'a [u32],
@@ -138,12 +146,14 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     }
     img.section(BYID, REQUIRED, 4, n64, |o| le(o, p.by_id, u32::to_le_bytes));
     if p.params.fp16 {
-        img.section(VEC16, REQUIRED, 2, n64 * dim64, |o| {
-            le(o, p.vectors, half_to_le)
+        img.section(VEC16, REQUIRED, 2, n64 * dim64, |o| match p.vectors {
+            StoredVectors::F32(v) => le(o, v, half_to_le),
+            StoredVectors::Half(h) => le(o, h, u16::to_le_bytes),
         });
     } else {
-        img.section(VEC, REQUIRED, 4, n64 * dim64, |o| {
-            le(o, p.vectors, f32::to_le_bytes)
+        img.section(VEC, REQUIRED, 4, n64 * dim64, |o| match p.vectors {
+            StoredVectors::F32(v) => le(o, v, f32::to_le_bytes),
+            StoredVectors::Half(h) => le(o, h, |w| crate::segment::f16_to_f32(w).to_le_bytes()),
         });
     }
     img.section(LEVEL, REQUIRED, 1, n64, |o| o.extend_from_slice(p.level));
@@ -247,7 +257,7 @@ pub(crate) fn built_image(
         ids: &built.ids,
         vers: Some(vers),
         by_id: &by_id,
-        vectors: &built.vectors,
+        vectors: StoredVectors::F32(&built.vectors),
         level: &built.level,
         off0: &built.off0,
         edges0: &built.edges0,
@@ -277,7 +287,7 @@ impl Segment {
         };
         for row in 0..n {
             let (b, d, nn) = crate::build::quantize(
-                self.row_vector(row),
+                &self.row_vector(row),
                 &mut q.codes[row * dim..(row + 1) * dim],
             );
             q.base.push(b);
@@ -306,7 +316,7 @@ impl Segment {
             ids: &self.ids,
             vers: self.versions.as_deref(),
             by_id: &self.by_id,
-            vectors: self.vectors.as_slice(),
+            vectors: self.stored_vectors(),
             level: &self.level,
             off0: &self.off0,
             edges0: &self.edges0,
@@ -446,7 +456,7 @@ mod tests {
             let mut b =
                 GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();
             for r in 0..i.n {
-                b.push_row(seg.ids[r], seg.row_vector(r).to_vec()); // the golden vector is in graph form already
+                b.push_row(seg.ids[r], seg.row_vector(r).into_owned()); // the golden vector is in graph form already
             }
             let vers = seg.versions.clone().unwrap();
             let built =

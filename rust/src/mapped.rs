@@ -19,6 +19,9 @@ use crate::error::Error;
 pub(crate) enum Vectors {
     Heap(Vec<f32>),
     Mapped(Map),
+    /// the fp16 copy (`VEC16`): the half words as they lie in the file, on the heap, never mapped (`SealedVectors.Half` of Java). A row is
+    /// widened when a distance reads it
+    Half(Vec<u16>),
 }
 
 pub(crate) struct Map {
@@ -30,10 +33,12 @@ pub(crate) struct Map {
 }
 
 impl Vectors {
-    pub(crate) fn as_slice(&self) -> &[f32] {
+    /// the fp32 elements, or none for the fp16 copy
+    pub(crate) fn as_f32(&self) -> Option<&[f32]> {
         match self {
-            Vectors::Heap(v) => v,
-            Vectors::Mapped(m) => m.as_slice(),
+            Vectors::Heap(v) => Some(v),
+            Vectors::Mapped(m) => Some(m.as_slice()),
+            Vectors::Half(_) => None,
         }
     }
 
@@ -46,6 +51,7 @@ impl Vectors {
         match self {
             Vectors::Heap(v) => v.len() * 4,
             Vectors::Mapped(_) => 0,
+            Vectors::Half(v) => v.len() * 2,
         }
     }
 }

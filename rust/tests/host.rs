@@ -321,3 +321,44 @@ fn a_compact_open_can_be_checkpointed_into_another_directory() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// whether AUTO opens `dir` compact at `budget`, with the fp16 copy on or off in the configuration
+fn opens_compact(dir: &std::path::Path, budget: u64, fp16: bool) -> bool {
+    let mut cfg = config(VectorStorage::Auto);
+    cfg.graph.fp16 = fp16;
+    let t = TieredIndex::open_in_with(dir, cfg, SumOrder::Scalar, Host::new(budget)).unwrap();
+    let compact = t.is_compact();
+    t.close();
+    compact
+}
+
+/// the least budget at which AUTO opens `dir` on the heap
+fn heap_boundary(dir: &std::path::Path, fp16: bool) -> u64 {
+    let (mut low, mut high) = (1_000_000u64, 20_000_000u64);
+    assert!(opens_compact(dir, low, fp16) && !opens_compact(dir, high, fp16));
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if opens_compact(dir, mid, fp16) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    high
+}
+
+/// the reopen layout prices a segment by the precision of its file: an fp32 directory opened with the fp16 output on still loads at 4 bytes
+/// an element, so the fp16 setting moves the threshold only by what it changes in the builds (the estimate of a seal, `7/4` of it, in
+/// half of the room), not by the 2 bytes an element of the 3,000 stored rows (CodeRabbit on #574)
+#[test]
+fn open_prices_a_segment_by_its_stored_precision_not_the_output_setting() {
+    let dir = directory("open-stored-precision", 3000, false);
+    let (fp32, fp16) = (heap_boundary(&dir, false), heap_boundary(&dir, true));
+    let rows = 3010u64;
+    let build_only = 2 * (rows * 2 * DIM as u64 * 7 / 4);
+    assert!(
+        fp32 - fp16 <= build_only + 600, // 600: the 10 tail rows are priced by the setting
+        "fp32 {fp32}, fp16 output {fp16}: the stored rows were priced at 2 bytes an element"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

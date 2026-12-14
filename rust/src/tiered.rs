@@ -131,14 +131,12 @@ type RowRef<'a> = (i64, u64, &'a [f32]);
 fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
     rows.iter().map(|r| (r.0, r.1, r.2.as_slice())).collect()
 }
-/// the fp32 rows that a merge holds for its build when segments keep the fp16 copy: `4 * dim` a row (the rows are counted from the tier, so a
-/// merge of fewer fp16 segments is charged at most this)
-fn merge_widened_bytes(w: &Writer, rows: usize, dim: u64, cfg: &Config, kind: Build) -> u64 {
-    let fp16 = cfg.graph.fp16 || w.segs.iter().any(|p| p.segment.info().fp16);
-    if fp16 && matches!(kind, Build::Merge { .. }) {
-        rows as u64 * 4 * dim
-    } else {
-        0
+/// the fp32 rows that a merge holds for its build: `4 * dim` for each of `widened`, the visible rows of the selected fp16 segments
+/// (an fp32 segment is read where it lies, so the output setting and unselected segments are not charged)
+fn merge_widened_bytes(dim: u64, kind: Build) -> u64 {
+    match kind {
+        Build::Merge { widened, .. } => widened as u64 * 4 * dim,
+        Build::Seal => 0,
     }
 }
 /// the kind of a build, for the budget
@@ -149,6 +147,8 @@ enum Build {
     Merge {
         force: bool,
         whole: bool,
+        /// the visible rows of the selected fp16 segments, which the build widens to fp32 (the base of an INSERT merge is copied, not widened)
+        widened: usize,
     },
 }
 /// a segment that a build made, and the file that it wrote for it (a tier with a directory and mapped vectors)
@@ -464,8 +464,28 @@ impl TieredIndex {
             mut parts,
         } = index::read_generation(dir, order, &|m| {
             if automatic {
-                let rows: u64 = m.tail_rows + m.entries.iter().map(|e| e.n).sum::<u64>();
-                compact.set(layout::wants_compact(cfg, dim_of(m), rows, budget, false));
+                // each segment is priced by the precision of its file (`VEC` or `VEC16`); a file that cannot be read is priced by the
+                // configuration, and the load that follows reports it
+                let mut rows = [m.tail_rows, 0, 0];
+                for e in &m.entries {
+                    let stored = crate::segment::SegmentInfo::inspect(
+                        dir.join(manifest::segment_name(e.segment_id)),
+                    )
+                    .map(|i| i.fp16);
+                    let at = match stored {
+                        Ok(false) => 1,
+                        Ok(true) => 2,
+                        Err(_) => 0,
+                    };
+                    rows[at] += e.n;
+                }
+                compact.set(layout::wants_compact_stored(
+                    cfg,
+                    dim_of(m),
+                    rows,
+                    budget,
+                    false,
+                ));
                 compact.get()
             } else {
                 cfg.vector_storage == VectorStorage::Mapped
@@ -771,7 +791,7 @@ impl TieredIndex {
             self.estimate_in(rows, cfg, how)
         };
         // a merge widens each live row of an fp16 segment into an fp32 row that its build reads (`merge`), beside the builder's own copy
-        let widened = merge_widened_bytes(w, rows, self.dim as u64, cfg, kind);
+        let widened = merge_widened_bytes(self.dim as u64, kind);
         let extra = extra + widened;
         let (budget, room) = (self.memory_budget(), self.memory_room());
         if room == u64::MAX {
@@ -783,7 +803,7 @@ impl TieredIndex {
             room,
         };
         if Self::automatic(cfg) {
-            let Build::Merge { force, whole } = kind else {
+            let Build::Merge { force, whole, .. } = kind else {
                 return Ok(extra); // a seal frees memory: it is never refused
             };
             // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused. The widened rows are
@@ -1430,10 +1450,6 @@ mod tests {
     #[cfg_attr(miri, ignore = "builds graphs")]
     fn a_merge_permit_covers_the_rows_widened_from_the_fp16_copy() {
         let dim = 8usize;
-        let merge = Build::Merge {
-            force: false,
-            whole: false,
-        };
         for fp16 in [false, true] {
             let mut c = cfg();
             c.graph.fp16 = fp16;
@@ -1446,8 +1462,19 @@ mod tests {
             assert!(t.seal_now().unwrap());
             let w = lock(&t.write);
             let want = if fp16 { 200 * 4 * dim as u64 } else { 0 };
-            assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, merge), want);
-            assert_eq!(merge_widened_bytes(&w, 200, dim as u64, &c, Build::Seal), 0);
+            let fp16_rows = w
+                .segs
+                .iter()
+                .filter(|p| p.segment.info().fp16)
+                .map(|p| p.rows())
+                .sum();
+            let merge = Build::Merge {
+                force: false,
+                whole: false,
+                widened: fp16_rows,
+            };
+            assert_eq!(merge_widened_bytes(dim as u64, merge), want);
+            assert_eq!(merge_widened_bytes(dim as u64, Build::Seal), 0);
         }
     }
 
@@ -1469,11 +1496,12 @@ mod tests {
         let force = Build::Merge {
             force: true,
             whole: false,
+            widened: 200,
         };
         let w = lock(&t.write);
         let how = t.layout_of(&w);
         let smallest = t.smallest_bytes(&w, 200, false);
-        let widened = merge_widened_bytes(&w, 200, dim as u64, &c, force);
+        let widened = merge_widened_bytes(dim as u64, force);
         assert_eq!(widened, 200 * 4 * dim as u64);
         t.set_memory_budget(smallest + widened / 2);
         let err = t
@@ -1485,6 +1513,49 @@ mod tests {
         );
         t.set_memory_budget(smallest + widened);
         assert!(t.check_budget(&w, 200, &c, how, "a merge", force).is_ok());
+    }
+
+    /// a forced merge that selects only fp32 segments is not charged for a clean fp16 segment that it leaves alone, so at a fixed HEAP budget
+    /// that holds its build it runs (CodeRabbit on #574, issue #580)
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_forced_merge_is_charged_the_widening_of_selected_fp16_segments_only() {
+        let dim = 8usize;
+        let mut c = cfg();
+        c.graph.fp16 = true;
+        c.vector_storage = crate::config::VectorStorage::Heap;
+        c.max_segment_rows = 100;
+        c.build_threads = 1;
+        let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+        let fill = |from: i64, n: i64| {
+            for id in from..from + n {
+                t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
+            }
+        };
+        fill(0, 100);
+        assert!(t.seal_now().unwrap()); // a full fp16 segment: a forced merge leaves it alone
+        lock(&t.write).cfg.graph.fp16 = false;
+        for from in [100, 130] {
+            fill(from, 30);
+            assert!(t.seal_now().unwrap());
+        }
+        assert_eq!(t.segment_count(), 3);
+        let budget = {
+            let w = lock(&t.write);
+            assert_eq!(
+                w.segs
+                    .iter()
+                    .map(|p| p.segment.info().fp16)
+                    .collect::<Vec<_>>(),
+                [true, false, false]
+            );
+            let how = t.layout_of(&w);
+            let pinned = t.pinned(&w.cfg, how);
+            TieredIndex::held_by(&w) + t.estimate_in(60, &pinned, how)
+        };
+        t.set_memory_budget(budget);
+        assert!(t.merge_now().unwrap());
+        assert_eq!(t.segment_count(), 2);
     }
 
     /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one

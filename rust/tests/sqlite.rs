@@ -531,3 +531,32 @@ fn a_context_that_expires_while_every_segment_is_hidden_is_not_an_empty_success(
         ))
     ));
 }
+
+#[test]
+fn a_context_that_expires_before_the_second_image_load_stops_the_search_there() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    for id in 1..=2 {
+        ix.add(&c, id, &vector(id as u64)).unwrap();
+        assert!(ix.seal(&c).unwrap());
+    }
+    // the older segment (id 1) cannot be decoded: a search that loads it fails with a segment error, not with a cancellation
+    assert_eq!(
+        c.execute("UPDATE \"v_tv_seg\" SET image = x'00' WHERE id = 1", [])
+            .unwrap(),
+        1
+    );
+    // a cold cache: a new handle. The start asks once, the load of the newest segment twice, the load of the older one a third time
+    let cold = SqliteIndex::open(&c, "v", Config::defaults()).unwrap();
+    let (calls, stop) = stops_from(3);
+    let p = SearchParams::new(1, 200)
+        .freshness(tiervec::Freshness::SealedOnly)
+        .context(&stop);
+    assert!(matches!(
+        cold.search(&c, &vector(2), &p, &mut Scratch::new()),
+        Err(tiervec::SqliteError::Tiervec(
+            tiervec::Error::SearchCancelled { .. }
+        ))
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+}

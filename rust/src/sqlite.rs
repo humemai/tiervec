@@ -156,6 +156,9 @@ impl SealPlan {
     }
 }
 
+/// the segments of a snapshot with their ids, newest first
+type Loaded = Vec<(i64, Arc<Segment>)>;
+
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
 /// are cached by id and `uid` (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
 pub struct SqliteIndex {
@@ -494,8 +497,13 @@ impl SqliteIndex {
         }
     }
 
-    /// the segments of the table as of the connection's snapshot, newest first, loaded once each
-    fn segments(&self, conn: &Connection) -> Result<Vec<(i64, Arc<Segment>)>> {
+    /// the segments of the table as of the connection's snapshot, newest first, loaded once each. `stop` is asked before each image read
+    /// (a cached segment is not read); `None` when it said true.
+    fn segments(
+        &self,
+        conn: &Connection,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Loaded>> {
         let ids: Vec<(i64, i64)> = {
             let mut st = conn.prepare(&format!(
                 "SELECT id, uid FROM {} ORDER BY id DESC",
@@ -511,6 +519,9 @@ impl SqliteIndex {
             let segment = match cache.get(&id) {
                 Some((_, s)) => Arc::clone(s),
                 None => {
+                    if stop() {
+                        return Ok(None);
+                    }
                     let image: Vec<u8> = conn.query_row(
                         &format!("SELECT image FROM {} WHERE id = ?1", self.t_seg),
                         [id],
@@ -527,7 +538,7 @@ impl SqliteIndex {
             };
             out.push((id, segment));
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// the rows of a segment that a delete or an update hid, as a bit set
@@ -596,7 +607,10 @@ impl SqliteIndex {
                     }
                 }
             }
-            let segments = self.segments(conn)?;
+            let ctx = params.context;
+            let Some(segments) = self.segments(conn, &mut || scratch.poll_now(ctx))? else {
+                return Err(cancelled(std::mem::take(&mut lists), params).into());
+            };
             let mut hidden = Vec::with_capacity(segments.len());
             for (id, segment) in &segments {
                 if scratch.poll_now(params.context) {

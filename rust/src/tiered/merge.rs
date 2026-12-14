@@ -538,6 +538,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
     fn a_cosine_merge_keeps_the_stored_half_words_bit_for_bit() {
         for mode in [MergeMode::Insert, MergeMode::Rebuild] {
             let mut c = Config::defaults();

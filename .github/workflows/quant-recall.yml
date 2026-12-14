@@ -6,10 +6,18 @@
 #   rows), dbpedia768 and dbpedia1536 (10,000 and 100,000 rows). One job per data set, about 10 to 25 minutes.
 # study sq8 (#72): one sealed GraphIndex of 100,000 rows, fp32 and with SQ8 codes, each in its own JVM: recall@10 at ef 20 to 400 and the heap after the build,
 #   on sift128, dbpedia768 and dbpedia1536. One job per data set and seed (both arms in a job); the time depends on the dimension, see the run page.
+# study f16 (#563): the full-precision copy held as fp16 or bf16 instead of fp32, for the rerank of the SQ8 codes on the graph, on dbpedia768 and dbpedia1536
+#   at 100,000 rows; recall against the fp32 copy, and the bytes per vector measured as files and as heap. One job per data set and seed, about 10 to 20 minutes.
+# study q4 (#564): 4-bit codes (RaBitQ style, per-vector correction factors) against SQ8, with and without the fp32 rerank, on the same sets and rows, and
+#   through rounds of updates and merges (kinds same and shift, codes with the centroid of the start and refit at each merge). One job per data set and
+#   seed, about 30 to 60 minutes. Both studies are the program QuantScreen.java (docs/SCREEN-IDEAS.md, "The quantization screens"), which has the bars; a
+#   job's summary table is on its run page, and its files (result.txt, curve.tsv, matched.tsv, memory.tsv, summary.md) are the artifact.
 #
 # By hand only (workflow_dispatch), every job at once (the organization has 60 job slots):
 #   gh workflow run quant-recall.yml -f study=binary
 #   gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3
+#   gh workflow run quant-recall.yml -f study=f16 -f seeds=1,2,3
+#   gh workflow run quant-recall.yml -f study=q4 -f seeds=1,2,3
 # The data is downloaded and prepared in the job, as in screen.yml (the DBpedia shards are pinned to one revision of the data set).
 name: Quantization recall
 
@@ -17,15 +25,17 @@ on:
   workflow_dispatch:
     inputs:
       study:
-        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72)"
+        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72). f16: fp16 full copy (#563). q4: 4-bit codes through updates and merges (#564)"
         required: true
         default: binary
         type: choice
         options:
           - binary
           - sq8
+          - f16
+          - q4
       seeds:
-        description: "study sq8 only: seeds of the graph build, separated by commas, each 1 to 9"
+        description: "studies sq8, f16 and q4: seeds of the graph build, separated by commas, each 1 to 9"
         required: false
         default: "1,2,3"
         type: string
@@ -54,6 +64,9 @@ jobs:
               {"data":"sift128","rows":"10000,100000,1000000","seed":"1"},
               {"data":"dbpedia768","rows":"10000,100000","seed":"1"},
               {"data":"dbpedia1536","rows":"10000,100000","seed":"1"}]}'
+          elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
+            # the screens of the quantization read unit vectors for the cosine: the DBpedia sets only
+            matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
           else
             matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("sift128", "dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
           fi
@@ -66,7 +79,7 @@ jobs:
     name: ${{ inputs.study }}, ${{ matrix.data }}, seed ${{ matrix.seed }} (JDK 25)
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -124,7 +137,10 @@ jobs:
             *) dim=0 ;;
           esac
           run=(java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantRecall --data target/quant/data --dim "$dim" --name "$DATA" --rows "$ROWS")
-          if [ "$STUDY" = binary ]; then
+          if [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
+            java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantScreen \
+              --study "$STUDY" --data target/quant/data --dim "$dim" --rows "$ROWS" --seed "$SEED" --out target/quant/out/screen
+          elif [ "$STUDY" = binary ]; then
             "${run[@]}" --study binary --out target/quant/out/binary
           else
             # one JVM per arm, so that the heap of one arm is not in the other
@@ -132,6 +148,9 @@ jobs:
               "${run[@]}" --study sq8 --arm "$arm" --seed "$SEED" --out "target/quant/out/$arm"
             done
           fi
+      - name: Summary of the screen
+        if: ${{ always() && (inputs.study == 'f16' || inputs.study == 'q4') }}
+        run: cat target/quant/out/screen/summary.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload the result files
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,7 +163,7 @@ jobs:
   summary:
     name: the tables
     needs: [plan, run]
-    if: ${{ always() && needs.plan.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && (inputs.study == 'binary' || inputs.study == 'sq8') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

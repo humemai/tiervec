@@ -16,7 +16,10 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 ratios = {}
-for f in sys.argv[2:]:
+args = sys.argv[2:]
+if args and args[0] == "--ratios":
+    args = args[1:]
+for f in args:
     for line in Path(f).read_text().splitlines():
         r = json.loads(line)
         ratios[r["name"]] = r["median"]

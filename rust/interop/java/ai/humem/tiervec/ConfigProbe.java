@@ -215,7 +215,7 @@ public final class ConfigProbe {
     static TieredIndex.Config make(int tailLimit, int maxSegments, int mergeFan, int hardTailFactor, int buildThreads, double ratio, Quant q,
                                    int draws) {
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        GraphIndex.Params g = new GraphIndex.Params(16, 200, 200, 1.0f, false, 42L, draws);
+        GraphIndex.Params g = new GraphIndex.Params(16, 200, 200, 1.0f, false, 42L, draws, false);
         return new TieredIndex.Config(tailLimit, d.tailAgeMs(), d.smallLimit(), maxSegments, mergeFan, d.deadFraction(), d.mergeRatePerSec(),
                 hardTailFactor, q, g, buildThreads, d.splitBeam(), ratio, d.mergeMode(), d.vectorStorage(), d.maxSegmentRows(), d.compactEfSearch());
     }

@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** The fp16 copy of the full-precision vectors for the SQ8 rerank (#568): the format, the rerank, the recall, old files, and a tier. */
 class Fp16CopyTest {
@@ -209,6 +211,54 @@ class Fp16CopyTest {
                     for (int j = 0; j < got.length; j++) assertEquals(before[i][j].id(), got[j].id());
                 }
             }
+        }
+    }
+
+    private static Map<Long, float[]> storedRows(Path dir) throws IOException {
+        Map<Long, float[]> rows = new HashMap<>();
+        try (Stream<Path> s = Files.list(dir)) {
+            for (Path p : (Iterable<Path>) s::iterator) {
+                if (!p.getFileName().toString().endsWith(".tvs")) continue;
+                SealedGraph g = SegmentReader.read(p, true);
+                for (int r = 0; r < g.rowCount(); r++) rows.put(g.idAt(r), g.rawVector(r));
+            }
+        }
+        return rows;
+    }
+
+    @ParameterizedTest
+    @EnumSource(TieredIndex.MergeMode.class)
+    void aCosineMergeKeepsTheStoredHalfWordsBitForBit(TieredIndex.MergeMode mode) throws IOException {
+        final int n = 3000,
+            dim = 32;
+        float[][] data = vectors(n, dim, 21);
+        // a row whose unit form moves by one half-float step when it is normalized a second time (found by a check of the arithmetic, #570)
+        data[0] = new float[dim];
+        data[0][0] = -3f;
+        data[0][1] = -3f;
+        data[0][2] = -1f;
+        TieredIndex.Config cfg = new TieredIndex.Config(1 << 20, 0L, 10, 8, 4, 0.3, 0, 4, Quant.NONE, fp16(true), 1).withMergeMode(mode);
+        try (TieredIndex t = new TieredIndex(dim, Metric.COSINE, cfg)) {
+            for (int i = 0; i < n / 2; i++) t.add(idOf(i), data[i]);
+            t.sealNow();
+            for (int i = n / 2; i < n; i++) t.add(idOf(i), data[i]);
+            t.sealNow();
+            assertTrue(t.awaitIdle(60_000));
+            assertEquals(2, t.segmentCount());
+            t.checkpoint(tmp.resolve("before"));
+            t.mergeNow();
+            assertTrue(t.awaitIdle(60_000));
+            assertEquals(1, t.segmentCount());
+            t.checkpoint(tmp.resolve("after"));
+        }
+        Map<Long, float[]> before = storedRows(tmp.resolve("before")),
+            after = storedRows(tmp.resolve("after"));
+        assertEquals(n, before.size());
+        assertEquals(before.keySet(), after.keySet());
+        for (Map.Entry<Long, float[]> e : before.entrySet()) {
+            float[] a = e.getValue(),
+                b = after.get(e.getKey());
+            for (int j = 0; j < dim; j++) assertEquals(Float.floatToFloat16(a[j]), Float.floatToFloat16(b[j]), "id " + e.getKey() + " element " + j);
         }
     }
 }

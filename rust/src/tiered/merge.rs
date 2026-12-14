@@ -306,7 +306,7 @@ impl TieredIndex {
                     cfg.build_threads as usize,
                 )?]
             }
-            None => self.build_segments(&rows, &cfg, how, rate)?,
+            None => self.build_segments(&rows, &cfg, how, rate, true)?,
         };
         // under the write lock: the swap
         let mut w = lock(&self.write);
@@ -523,5 +523,52 @@ mod tests {
             live,
             "no hidden row is left in the merged segment"
         );
+    }
+
+    /// every stored row of the tier by id: the bits of its elements (the fp16 copy widens exactly, so equal floats are equal half words)
+    fn stored_bits(t: &TieredIndex) -> std::collections::BTreeMap<i64, Vec<u32>> {
+        let mut rows = std::collections::BTreeMap::new();
+        for seg in t.view().unwrap().segments() {
+            for row in 0..seg.info().n {
+                let bits = seg.row_vector(row).iter().map(|x| x.to_bits()).collect();
+                rows.insert(seg.ids[row], bits);
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn a_cosine_merge_keeps_the_stored_half_words_bit_for_bit() {
+        for mode in [MergeMode::Insert, MergeMode::Rebuild] {
+            let mut c = Config::defaults();
+            c.build_threads = 1;
+            c.merge_mode = mode;
+            c.graph.fp16 = true;
+            let t = TieredIndex::create_with(8, Metric::Cosine, c, SumOrder::Scalar).unwrap();
+            let vec = |id: i64| -> Vec<f32> {
+                if id == 0 {
+                    // a row whose unit form moves by one half-float step when it is normalized a second time (found by a check of the arithmetic, #570)
+                    return vec![-3.0, -3.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                }
+                (0..8)
+                    .map(|j| ((id * 7919 + j * 104_729) % 2003) as f32 / 1000.0 - 1.0)
+                    .collect()
+            };
+            for id in 0..1500 {
+                t.add(id, &vec(id)).unwrap();
+            }
+            t.seal_now().unwrap();
+            for id in 1500..3000 {
+                t.add(id, &vec(id)).unwrap();
+            }
+            t.seal_now().unwrap();
+            assert_eq!(t.segment_count(), 2);
+            let before = stored_bits(&t);
+            assert!(t.merge_now().unwrap());
+            assert_eq!(t.segment_count(), 1);
+            let after = stored_bits(&t);
+            assert_eq!(before.len(), 3000);
+            assert_eq!(before, after, "{mode:?}: a merge changed a stored vector");
+        }
     }
 }

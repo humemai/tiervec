@@ -21,19 +21,25 @@ const MIN_TAIL: usize = 64;
 pub(crate) struct Layout {
     pub(crate) sq8: bool,
     pub(crate) mapped: bool,
+    /// the sealed vectors are the fp16 copy: 2 * dim bytes a row on the heap, never mapped (`Layout.fp16`)
+    pub(crate) fp16: bool,
 }
 
 impl Layout {
     /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap
-    pub(crate) const COMPACT: Layout = Layout {
-        sq8: true,
-        mapped: true,
-    };
+    pub(crate) fn compact(fp16: bool) -> Layout {
+        Layout {
+            sq8: true,
+            mapped: true,
+            fp16,
+        }
+    }
 
     pub(crate) fn on_heap(cfg: &Config) -> Layout {
         Layout {
             sq8: cfg.graph.sq8,
             mapped: false,
+            fp16: cfg.graph.fp16,
         }
     }
 
@@ -41,9 +47,20 @@ impl Layout {
         4 * dim + if self.sq8 { dim + 12 } else { 0 }
     }
 
+    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`): the fp16 copy, or the fp32 vector unless it is mapped
+    fn sealed_vector_bytes(&self, dim: u64) -> u64 {
+        if self.fp16 {
+            2 * dim
+        } else if self.mapped {
+            0
+        } else {
+            4 * dim
+        }
+    }
+
     /// the peak of a build per row (`Layout.buildBytesPerRow`)
     fn build_bytes_per_row(&self, dim: u64, m: u64) -> u64 {
-        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - if self.mapped { 4 * dim } else { 0 }
+        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - 4 * dim + self.sealed_vector_bytes(dim)
     }
 
     /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build. It counts rows only: the visited-stamp array of every
@@ -57,7 +74,7 @@ impl Layout {
 
     /// the heap that a row of a sealed segment holds (`Layout.rowBytes`)
     pub(crate) fn row_bytes(&self, dim: u64, m: u64) -> u64 {
-        (if self.mapped { 0 } else { 4 * dim }) + if self.sq8 { dim + 12 } else { 0 } + 12 * m + 100
+        self.sealed_vector_bytes(dim) + if self.sq8 { dim + 12 } else { 0 } + 12 * m + 100
     }
 
     /// what a tier of `rows` rows needs to stay in this layout: the rows, and room for one more build of at most `part` rows with the free
@@ -104,6 +121,7 @@ impl TieredIndex {
             return Layout {
                 sq8: cfg.graph.sq8,
                 mapped: cfg.vector_storage == VectorStorage::Mapped && w.spills(),
+                fp16: cfg.graph.fp16,
             };
         }
         if !w.spills() {
@@ -117,7 +135,7 @@ impl TieredIndex {
             self.memory_room(),
             mapped_now,
         ) {
-            Layout::COMPACT
+            Layout::compact(cfg.graph.fp16)
         } else {
             Layout::on_heap(cfg)
         }
@@ -149,7 +167,7 @@ impl TieredIndex {
         whole: bool,
     ) -> u64 {
         let small = if w.spills() {
-            Layout::COMPACT
+            Layout::compact(w.cfg.graph.fp16)
         } else {
             Layout::on_heap(&w.cfg)
         };
@@ -376,6 +394,7 @@ mod tests {
                     let how = Layout {
                         sq8: f[3] == "true",
                         mapped: f[4] == "true",
+                        fp16: false,
                     };
                     let (budget, held): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
                     let want: usize = f[7].parse().unwrap();
@@ -427,5 +446,30 @@ mod tests {
         for c in crate::host::capabilities() {
             assert!(names.iter().any(|n| n == c.java_name()), "{c:?}");
         }
+    }
+
+    #[test]
+    fn the_fp16_copy_is_in_the_estimate_and_the_retained_row() {
+        let (dim, m) = (768u64, 16u64);
+        let at = |sq8, mapped, fp16| Layout { sq8, mapped, fp16 };
+        let (heap, mapped) = (at(false, false, false), at(false, true, false));
+        let (heap16, mapped16) = (at(false, false, true), at(false, true, true));
+        let fp32_row = 2 * (4 * dim + 12 * m) + 200;
+        assert_eq!(heap.build_bytes_per_row(dim, m), fp32_row);
+        assert_eq!(mapped.build_bytes_per_row(dim, m), fp32_row - 4 * dim);
+        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
+        assert_eq!(
+            mapped16.build_bytes_per_row(dim, m),
+            mapped.build_bytes_per_row(dim, m) + 2 * dim
+        );
+        assert_eq!(mapped.build_bytes(100_000, dim, m), 368_766_208);
+        assert_eq!(
+            mapped16.build_bytes(100_000, dim, m),
+            368_766_208 + 100_000 * 2 * dim
+        );
+        assert_eq!(heap.row_bytes(dim, m), 4 * dim + 12 * m + 100);
+        assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
+        assert_eq!(heap16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
+        assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
     }
 }

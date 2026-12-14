@@ -132,4 +132,28 @@ class BuildEstimateTest {
         assertEquals(4 * 4 * 5, lines, "four kinds, four shapes, five sizes");
         System.out.printf("highest live peak / estimate %.4f in %s%n", highest, where);
     }
+
+    /** the fp16 copy (#568) is a heap copy of 2 * dim bytes a row in a sealed segment, mapped or not; the fp32 mapped segment keeps no vector */
+    @Test
+    void theFp16CopyIsInTheEstimateAndTheRetainedRow() {
+        final int dim = 768,
+            m = 16;
+        Layout heap = new Layout(false, false, false),
+            mapped = new Layout(false, true, false),
+            heap16 = new Layout(false, false, true),
+            mapped16 = new Layout(false, true, true),
+            sq16 = new Layout(true, true, true);
+        long fp32Row = 2L * (4L * dim + 12L * m) + 200L;
+        assertEquals(fp32Row, heap.buildBytesPerRow(dim, m));
+        assertEquals(fp32Row - 4L * dim, mapped.buildBytesPerRow(dim, m), "a mapped fp32 sealed copy holds no vector");
+        assertEquals(fp32Row - 2L * dim, heap16.buildBytesPerRow(dim, m), "the sealed copy holds fp16 in place of fp32");
+        assertEquals(mapped.buildBytesPerRow(dim, m) + 2L * dim, mapped16.buildBytesPerRow(dim, m), "mapped with fp16 still holds the copy on the heap");
+        assertEquals(368_766_208L, mapped.buildBytes(100_000, dim, m));
+        assertEquals(368_766_208L + 100_000L * 2L * dim, mapped16.buildBytes(100_000, dim, m));
+        assertEquals(4L * dim + 12L * m + 100L, heap.rowBytes(dim, m));
+        assertEquals(12L * m + 100L, mapped.rowBytes(dim, m));
+        assertEquals(2L * dim + 12L * m + 100L, heap16.rowBytes(dim, m));
+        assertEquals(2L * dim + 12L * m + 100L, mapped16.rowBytes(dim, m));
+        assertEquals(2L * dim + dim + 12L + 12L * m + 100L, sq16.rowBytes(dim, m));
+    }
 }

@@ -446,6 +446,18 @@ public final class GraphIndex implements VecIndex {
 
     @Override
     public void add(long id, float[] v) {
+        put(id, v, true);
+    }
+
+    /**
+     * Adds a row that a sealed graph holds already: under cosine it has unit length, so it is not normalized again. Normalizing a stored row
+     * can move its last bit, and a merge must not change a stored vector (the fp16 copy rounds the row, #568).
+     */
+    void addStored(long id, float[] v) {
+        put(id, v, false);
+    }
+
+    private void put(long id, float[] v, boolean normalize) {
         if (v.length != dim) throw new IllegalArgumentException("dim " + v.length + " != " + dim);
         Scratch s = enter();
         try {
@@ -454,7 +466,7 @@ public final class GraphIndex implements VecIndex {
             int off = o & MASK;
             VH_INT.setRelease(c.state, off, INIT);
             VH_INT.setRelease(c.indeg, off, 0);
-            writeNode(c, off, id, v);
+            writeNode(c, off, id, v, normalize);
             if (c.outside != null) c.outside[off] = -1;
             int level = levelFor();
             int[][] ls = new int[level + 1][];
@@ -469,10 +481,10 @@ public final class GraphIndex implements VecIndex {
         }
     }
 
-    private void writeNode(Chunk c, int off, long id, float[] v) {
+    private void writeNode(Chunk c, int off, long id, float[] v, boolean normalize) {
         int vo = off * dim;
         System.arraycopy(v, 0, c.vec, vo, dim);
-        if (mode == COS) {
+        if (mode == COS && normalize) {
             double n = 0;
             for (int i = 0; i < dim; i++) n += (double) v[i] * v[i];
             if (n > 0) {
@@ -1500,7 +1512,7 @@ public final class GraphIndex implements VecIndex {
                 c.qnorm[off] = sg.qnorm[r];
             } else if (g.p.sq8()) {
                 float[] tmp = sg.rawVector(r);
-                g.writeNode(c, off, sg.ids[r], tmp);
+                g.writeNode(c, off, sg.ids[r], tmp, false);
             }
             int lv = sg.level[r];
             int[][] ls = new int[lv + 1][];

@@ -1897,7 +1897,15 @@ public final class TieredIndex implements VecIndex {
         return permitBytes(rows, layout());
     }
 
-    private long permitBytes(long rows, Layout how) {
+    /**
+     * whether a merge beside a running merge fits the budget: what is held, the running merge in the layout it started in, and this build; no
+     * budget fits
+     */
+    boolean besideMergeFits(long held, long budget, long parentRows, Layout parentHow, long inputRows, Layout how) {
+        return budget == Long.MAX_VALUE || held + permitBytes(parentRows, parentHow) + permitBytes(inputRows, how) <= budget;
+    }
+
+    long permitBytes(long rows, Layout how) {
         if (!how.mapped() || rows <= 0) return estimate(rows, how);
         long part = Math.min(rows, segmentRowCap(how, 0L));
         return estimate(part, how) + (rows - part) * how.rowBytes(dim, cfg.graph().M());
@@ -3083,7 +3091,7 @@ public final class TieredIndex implements VecIndex {
         try {
             int total = 0;
             for (Segment s : picked) total += s.g.n;
-            final SealBeside beside = force || nested ? null : new SealBeside(total, picked); // a call of mergeNow builds and does nothing else
+            final SealBeside beside = force || nested ? null : new SealBeside(total, how, picked); // a call of mergeNow builds and does nothing else
             long[] ids = new long[total];
             long[] vers = new long[total];
             Segment[] srcSeg = new Segment[total];
@@ -3247,8 +3255,11 @@ public final class TieredIndex implements VecIndex {
 
         private final List<Segment> inputs; // the inputs of the running merge, which a merge beside it never takes
 
-        SealBeside(long mergeRows, List<Segment> inputs) {
+        private final Layout parentHow; // the layout that the running merge was started in, which prices it for as long as it runs
+
+        SealBeside(long mergeRows, Layout parentHow, List<Segment> inputs) {
             this.mergeRows = mergeRows;
+            this.parentHow = parentHow;
             this.inputs = inputs;
         }
 
@@ -3271,14 +3282,13 @@ public final class TieredIndex implements VecIndex {
                 int k = Math.min(small.size(), Math.max(2, Math.min(cfg.mergeFan(), small.size())));
                 List<Segment> take = new ArrayList<>(small.subList(0, k));
                 while (take.size() > 2 && liveOf(take) > room) take.remove(take.size() - 1);
-                long rows = liveOf(take);
+                long rows = liveOf(take); // the rows that count against the allowance
                 if (take.size() < 2 || rows > room || rows > allowance) return;
                 if (!ready(HostEnv.BuildKind.MERGE)) return;
-                if (hosted) {
-                    long budget = env.memoryBudgetBytes();
-                    if (budget != Long.MAX_VALUE && bytesHeld() + permitBytes(mergeRows) + permitBytes(rows, how) > budget) return; // deferred, as a merge is
-                }
-                HostEnv.Permit granted = permit(HostEnv.BuildKind.MERGE, rows, how);
+                long physical = 0; // the rows that the build holds arrays for, hidden ones included, as doMerge prices them
+                for (Segment s : take) physical += s.n;
+                if (hosted && !besideMergeFits(bytesHeld(), env.memoryBudgetBytes(), mergeRows, parentHow, physical, how)) return; // deferred, as a merge is
+                HostEnv.Permit granted = permit(HostEnv.BuildKind.MERGE, physical, how);
                 if (granted == null) return;
                 allowance -= rows;
                 try (granted) {
@@ -3345,7 +3355,7 @@ public final class TieredIndex implements VecIndex {
             if (budget == Long.MAX_VALUE) return true;
             View v = view;
             Tail next = v.frozen != null ? v.frozen : v.active;
-            return bytesHeld() + permitBytes(mergeRows) + estimatedBuildBytes(next.size()) <= budget;
+            return bytesHeld() + permitBytes(mergeRows, parentHow) + estimatedBuildBytes(next.size()) <= budget;
         }
 
         /** waits for a seal that runs beside the merge and lets no other start */

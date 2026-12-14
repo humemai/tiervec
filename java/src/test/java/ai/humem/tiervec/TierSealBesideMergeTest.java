@@ -485,10 +485,14 @@ class TierSealBesideMergeTest {
             assertEquals(0, t.stats().merges());
             assertEquals(2 + 11, t.segmentCount());
             host.noMerge = false;
-            Thread.sleep(500); // past the back-off of the refusals
-            addWithoutWaiting(t, id, (id += HALF + 20));
-            gate.step();
-            long merges = t.stats().merges();
+            long merges = 0;
+            for (int attempt = 0; attempt < 40 && merges == 0; attempt++) {
+                // the back-off of the refusals grows with them: try until a turn merges
+                Thread.sleep(250);
+                addWithoutWaiting(t, id, (id += HALF + 20));
+                gate.step();
+                merges = t.stats().merges();
+            }
             assertTrue(merges >= 1, "the turn merged");
             assertEquals(
                 1,
@@ -503,6 +507,42 @@ class TierSealBesideMergeTest {
             for (Gate g : gates) g.openForGood();
             host.one.shutdownNow();
         }
+    }
+
+    /** #560, review: the running merge is priced in the layout it started in, and the inputs by their physical rows */
+    @Test
+    void theBudgetCheckOfAMergeBesideUsesTheLayoutOfTheParentAndPhysicalRows() {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Layout heap = new Layout(false, false),
+            compact = new Layout(true, true);
+        long parentRows = 100_000,
+            input = 4 * 100;
+        assertTrue(t.permitBytes(parentRows, heap) > t.permitBytes(parentRows, compact), "the layouts are priced apart");
+        long budget = t.permitBytes(parentRows, compact) + t.permitBytes(input, heap);
+        assertTrue(t.besideMergeFits(0, budget, parentRows, compact, input, heap), "priced as it was started");
+        assertFalse(t.besideMergeFits(0, budget, parentRows, heap, input, heap), "priced by the layout of now it would not fit");
+        assertFalse(t.besideMergeFits(0, budget, parentRows, compact, input + 1000, heap), "more physical rows, more bytes");
+        assertTrue(t.besideMergeFits(7, Long.MAX_VALUE, parentRows, heap, input, heap), "no budget fits");
+    }
+
+    /** #560, review: side segments whose rows are all deleted are merged without a failure */
+    @Test
+    void sideSegmentsWhoseRowsAreAllDeletedAreMergedAway() throws Exception {
+        TieredIndex t = tier(cfg(1, 1), HostEnv.standalone());
+        Gate gate = heldLargeMerge(t);
+        long id = BASE + TAIL;
+        for (int round = 0; round < 3; round++) {
+            long from = id;
+            addWithoutWaiting(t, id, (id += HALF));
+            for (long x = from; x < id; x++) delete(t, x);
+            gate.step();
+        }
+        assertEquals(0, t.stats().failures());
+        assertEquals(2, t.activity(), "the merge is still what runs");
+        gate.openForGood();
+        assertTrue(t.awaitIdle(60_000));
+        assertEquals(0, t.stats().failures());
+        checkModel(t, "after the merges");
     }
 
     /** #560, review: a merge beside is deferred when the memory budget does not hold what is held and both builds */

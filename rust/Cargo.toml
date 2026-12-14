@@ -24,6 +24,14 @@ resolver = "3"
 [dependencies]
 memmap2 = "0.9.12"
 sha2 = "0.11.3"
+# the SQLite adapter (src/sqlite.rs, issue #499): the host's own connection, so the feature links the SQLite that the host links; the
+# feature `sqlite-bundled` compiles one, for the tests and for a host that has none
+rusqlite = { version = "0.44.0", optional = true }
+
+[features]
+default = []
+sqlite = ["dep:rusqlite"]
+sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 
 # loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
 [lints.rust]

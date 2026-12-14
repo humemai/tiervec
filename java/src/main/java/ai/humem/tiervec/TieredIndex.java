@@ -1981,9 +1981,19 @@ public final class TieredIndex implements VecIndex {
         if (compact && spillDir == null) return null;
         Segment next = null;
         for (Segment s : v.segs) {
-            if ((compact ? !s.mapped() : s.mapped()) && (next == null || s.n < next.n)) next = s;
+            if (inOtherLayout(s, compact) && (next == null || s.n < next.n)) next = s;
         }
         return next;
+    }
+
+    /**
+     * whether a conversion to the compact layout ({@code compact}) or back would change {@code s}. A compact conversion makes the vectors mapped
+     * from the file; the fp16 copy is never mapped, so there it makes the codes (the file is written either way, #568): a segment with fp16 is
+     * compact when it has codes, and goes back to the heap form only when the configuration has none.
+     */
+    private boolean inOtherLayout(Segment s, boolean compact) {
+        if (!cfg.graph().fp16()) return compact ? !s.mapped() : s.mapped();
+        return compact ? s.g.codes == null : s.g.codes != null && !cfg.graph().sq8();
     }
 
     private boolean relayoutReady() {
@@ -2002,7 +2012,7 @@ public final class TieredIndex implements VecIndex {
     private boolean relayout() {
         Segment s = relayoutNext();
         if (s == null) return false;
-        boolean compact = !s.mapped();
+        boolean compact = cfg.graph().fp16() ? s.g.codes == null : !s.mapped();
         // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap
         long bytes = (long) s.n * (compact ? dim + 12L : onHeap().graphVectorBytes(dim));
         HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.MERGE, bytes);
@@ -3881,7 +3891,7 @@ public final class TieredIndex implements VecIndex {
                 if (how.mapped()) {
                     for (int j = 0; j < segs.size(); j++) {
                         Segment heap = segs.get(j);
-                        if (!automatic() || heap.mapped()) continue;
+                        if (!automatic() || !inOtherLayout(heap, true)) continue;
                         Segment next;
                         try {
                             next = compacted(heap);

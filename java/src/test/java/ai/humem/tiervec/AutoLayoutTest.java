@@ -153,6 +153,27 @@ class AutoLayoutTest {
         }
     }
 
+    /** a compact conversion of an fp16 segment makes its codes and keeps the heap copy: it is done once, and the next pass has nothing to change (#568) */
+    @Test
+    void anFp16SegmentIsConvertedToCompactOnceAndNotAgain() throws IOException {
+        Host host = new Host();
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex t = tier(c, host);
+        t.checkpoint(dir);
+        add(t, 0, ROWS);
+        t.sealNow();
+        assertLayout(t, 3, 0, 0);
+        host.budget = 2 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
+        host.kinds.clear();
+        t.maintain();
+        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
+        assertLayout(t, 3, 0, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "the converted segments are in the compact layout: nothing is changed again");
+    }
+
     @Test
     void theDefaultLeavesTheChoiceToTheLibrary() {
         assertEquals(TieredIndex.VectorStorage.AUTO, TieredIndex.Config.defaults().vectorStorage());

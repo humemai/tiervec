@@ -84,6 +84,20 @@ impl Layout {
     }
 }
 
+/// Whether a change to the compact layout (`compact`) or back would change `seg` (`inOtherLayout` of Java). A compact conversion maps the fp32
+/// vectors from the file; the fp16 copy is never mapped, so for it the conversion makes the codes (the file is written either way): a segment
+/// with fp16 is compact when it has codes, and goes back to the heap form only when the configuration has none.
+pub(super) fn in_other_layout(cfg: &Config, seg: &Segment, compact: bool) -> bool {
+    if !cfg.graph.fp16 {
+        return seg.is_mapped() != compact;
+    }
+    if compact {
+        seg.sq8.is_none()
+    } else {
+        seg.sq8.is_some() && !cfg.graph.sq8
+    }
+}
+
 /// `wantsCompact`: whether a tier of `rows` rows takes the compact layout in `room` bytes. `compact_now` is a tier that has a compact segment
 /// already: it goes back to fp32 only when the rows fit in three quarters of the half.
 pub(crate) fn wants_compact(
@@ -206,7 +220,7 @@ impl TieredIndex {
             let next = w
                 .segs
                 .iter()
-                .filter(|p| p.segment.is_mapped() != compact)
+                .filter(|p| in_other_layout(&w.cfg, &p.segment, compact))
                 .min_by_key(|p| p.rows())
                 .cloned();
             let Some(part) = next else {
@@ -218,7 +232,15 @@ impl TieredIndex {
             // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
             // besides the new codes (or the vectors) that the conversion makes
             let image = part.segment.info().file_length;
+            // the fp16 copy is never mapped: the compact segment that `spill_image` loads holds its rows widened to fp32 on the heap, which Java
+            // does not (it keeps the fp16 arrays that it has), so only this build adds them
+            let widened = if compact && w.cfg.graph.fp16 {
+                n * 4 * self.dim as u64
+            } else {
+                0
+            };
             let bytes = image
+                + widened
                 + n * if compact {
                     self.dim as u64 + 12
                 } else {

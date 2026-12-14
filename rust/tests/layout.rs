@@ -149,6 +149,35 @@ fn a_segment_changes_its_layout_without_a_graph_build_and_keeps_its_hidden_rows(
 }
 
 #[test]
+fn an_fp16_segment_is_converted_to_compact_once_and_not_again() {
+    // the fp16 copy is never mapped: the conversion makes the codes, and a converted segment is in the compact layout (#568)
+    let dir = temp("relayout-fp16");
+    let mut c = config(VectorStorage::Auto);
+    c.graph.fp16 = true;
+    let t = TieredIndex::create_with(DIM, Metric::L2, c, SumOrder::Scalar).unwrap();
+    t.checkpoint(&dir).unwrap();
+    for r in 0..3 {
+        for id in 0..800 {
+            t.add(r * 10_000 + id, &vector(1, r * 10_000 + id)).unwrap();
+        }
+        t.seal_now().unwrap();
+    }
+    assert!(!t.relayout_now().unwrap(), "no budget, no change");
+    t.set_memory_budget(3_000_000);
+    let mut changed = 0;
+    while t.relayout_now().unwrap() {
+        changed += 1;
+        assert!(changed <= 3, "the same segment is changed again and again");
+    }
+    assert_eq!(changed, 3);
+    assert!(
+        !t.relayout_now().unwrap(),
+        "the converted segments are compact"
+    );
+    assert_eq!(top(&t, 3)[0], 3);
+}
+
+#[test]
 fn a_merge_falls_back_to_compact_before_it_is_refused() {
     let (t, dir) = tier("fallback", VectorStorage::Auto, 3, 600);
     // the smallest layout of 1,800 rows needs about 1.3 MB: 100 KB is refused, 1.5 MB builds compact

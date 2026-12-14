@@ -598,7 +598,9 @@ impl TieredIndex {
             return false;
         }
         let compact = self.layout_of(w).mapped;
-        w.segs.iter().any(|p| p.segment.is_mapped() != compact)
+        w.segs
+            .iter()
+            .any(|p| super::layout::in_other_layout(&w.cfg, &p.segment, compact))
     }
 
     /// whether any background step is due and not waiting for a retry (`due`)

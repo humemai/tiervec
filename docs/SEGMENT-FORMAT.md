@@ -137,7 +137,7 @@ A segment keeps its full-precision vectors in one of two forms, chosen when the 
 - The SQ8 codes and their parameters are made from the fp32 vectors that the build was given, before they are rounded. A file records them as they are, and a reader does not make them again.
 - The footer flag bit 1 and the section agree. A file with both `VEC` and `VEC16`, with neither, or with the flag set and no `VEC16` (or the section and no flag) is `CorruptException`.
 - A file with `VEC16` has minor version 1. A file with `VEC` is written with minor 0 as before, byte for byte. A reader that does not know section 13 refuses the file, because the section is marked required (`UnsupportedException`).
-- Mapped vectors are for `VEC` only. A `VEC16` section is read into heap arrays whatever `vectorStorage` says: arrays of fp16 values in Java, and in Rust the values widened to fp32 on load ([RUST-PARITY.md](RUST-PARITY.md)), so the Rust build halves the file and not the heap.
+- Mapped vectors are for `VEC` only. A `VEC16` section is read into heap arrays whatever `vectorStorage` says: arrays of fp16 values in both builds (2 * dim bytes a row on the heap, a row widened when a distance reads it).
 - Old segments: a file without `VEC16` is read as it always was, and an index opened with `graph.fp16=true` keeps such a segment as it is. A merge or a rebuild writes the form that the configuration of that moment asks for, as it does for `graph.sq8`.
 
 ## Integrity rules

@@ -47,11 +47,12 @@ impl Layout {
         4 * dim + if self.sq8 { dim + 12 } else { 0 }
     }
 
-    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`). This build reads the fp16 copy onto the heap and
-    /// widens it to fp32 (`Segment::load`), and never maps it, so with fp16 it is 4 * dim, as the fp32 vector on the heap; Java keeps 2 * dim.
-    /// Otherwise the fp32 vector unless it is mapped.
-    fn sealed_vector_bytes(&self, dim: u64) -> u64 {
-        if self.mapped && !self.fp16 {
+    /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`): the fp16 copy keeps its half words on the heap
+    /// (2 * dim, never mapped, as `SealedVectors.Half`); otherwise the fp32 vector unless it is mapped
+    pub(crate) fn sealed_vector_bytes(&self, dim: u64) -> u64 {
+        if self.fp16 {
+            2 * dim
+        } else if self.mapped {
             0
         } else {
             4 * dim
@@ -236,15 +237,7 @@ impl TieredIndex {
             // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
             // besides the new codes (or the vectors) that the conversion makes
             let image = part.segment.info().file_length;
-            // the fp16 copy is never mapped: the compact segment that `spill_image` loads holds its rows widened to fp32 on the heap, which Java
-            // does not (it keeps the fp16 arrays that it has), so only this build adds them
-            let widened = if compact && part.segment.info().fp16 {
-                n * 4 * self.dim as u64
-            } else {
-                0
-            };
             let bytes = image
-                + widened
                 + n * if compact {
                     self.dim as u64 + 12
                 } else {
@@ -475,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fp16_copy_is_widened_on_the_heap_in_this_build() {
+    fn the_fp16_copy_keeps_its_half_words_on_the_heap() {
         let (dim, m) = (768u64, 16u64);
         let at = |sq8, mapped, fp16| Layout { sq8, mapped, fp16 };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
@@ -483,17 +476,17 @@ mod tests {
         let fp32_row = 2 * (4 * dim + 12 * m) + 200;
         assert_eq!(heap.build_bytes_per_row(dim, m), fp32_row);
         assert_eq!(mapped.build_bytes_per_row(dim, m), fp32_row - 4 * dim);
-        // the sealed segment holds the widened fp32 rows, mapped or not: the copy is never mapped
-        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row);
-        assert_eq!(mapped16.build_bytes_per_row(dim, m), fp32_row);
+        // the sealed segment holds 2 * dim bytes a row (as `Layout.sealedVectorBytes` of Java), mapped or not: the copy is never mapped
+        assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
+        assert_eq!(mapped16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
         assert_eq!(mapped.build_bytes(100_000, dim, m), 368_766_208);
         assert_eq!(
             mapped16.build_bytes(100_000, dim, m),
-            368_766_208 + 100_000 * 4 * dim
+            368_766_208 + 100_000 * 2 * dim
         );
         assert_eq!(heap.row_bytes(dim, m), 4 * dim + 12 * m + 100);
         assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
-        assert_eq!(heap16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
-        assert_eq!(mapped16.row_bytes(dim, m), 4 * dim + 12 * m + 100);
+        assert_eq!(heap16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
+        assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
     }
 }

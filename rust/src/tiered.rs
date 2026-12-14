@@ -112,7 +112,7 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
     Ok(())
 }
 
-mod layout;
+pub(crate) mod layout;
 mod maintain;
 mod merge;
 mod persist;

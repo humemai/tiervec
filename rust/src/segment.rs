@@ -135,11 +135,6 @@ pub(crate) fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// reads the bits of an fp16 element and widens them
-fn half_from_le(b: [u8; 2]) -> f32 {
-    f16_to_f32(u16::from_le_bytes(b))
-}
-
 /// The similarity of an index. A score is higher for a better match under every metric.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
@@ -641,18 +636,22 @@ impl Segment {
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
-        // the fp16 copy (`VEC16`) is read onto the heap whatever `mapped` says, and widened to fp32: a row is a slice of `f32` (so this build
-        // halves the file and not the heap, docs/SEGMENT-FORMAT.md)
+        // the fp16 copy (`VEC16`) is read onto the heap whatever `mapped` says, and stays as half words (2 * dim bytes a row, as `SealedVectors.Half`
+        // of Java); a row is widened when a distance reads it
         let vec_section = section(VEC).copied();
         let vec_offset = vec_section.map_or(0, |s| s.offset);
         let mapped = mapped && vec_section.is_some();
+        let mut half: Vec<u16> = Vec::new();
         let vectors = match (&vec_section, section(VEC16)) {
             (Some(s), _) if mapped => {
                 check_section(f, path, s)?;
                 Vec::new()
             }
             (Some(s), _) => read_array(f, path, s, f32::from_le_bytes)?,
-            (None, Some(s)) => read_array(f, path, s, half_from_le)?,
+            (None, Some(s)) => {
+                half = read_array(f, path, s, u16::from_le_bytes)?;
+                Vec::new()
+            }
             (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
@@ -710,10 +709,15 @@ impl Segment {
                 n * dim,
                 info.file_length,
             )?)
+        } else if info.fp16 {
+            Vectors::Half(half)
         } else {
             Vectors::Heap(vectors)
         };
-        debug_assert!(mapped || vectors.as_slice().len() == n * dim);
+        debug_assert!(match &vectors {
+            Vectors::Half(h) => h.len() == n * dim,
+            v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
+        });
         Ok(Segment {
             info,
             kernel: Kernel::of(order),
@@ -735,8 +739,43 @@ impl Segment {
         &self.info
     }
 
-    pub(crate) fn row_vector(&self, row: usize) -> &[f32] {
-        &self.vectors.as_slice()[row * self.info.dim..(row + 1) * self.info.dim]
+    /// the fp32 row, in `buf` when it is widened from the fp16 copy (a widened element is exact, so a distance is the one of the widened path)
+    pub(crate) fn row_into<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
+        let dim = self.info.dim;
+        let at = row * dim..(row + 1) * dim;
+        match &self.vectors {
+            Vectors::Half(h) => {
+                buf.clear();
+                buf.extend(h[at].iter().map(|&w| f16_to_f32(w)));
+                buf
+            }
+            v => &v.as_f32().unwrap_or_default()[at],
+        }
+    }
+
+    /// the fp32 row, borrowed, or widened into an owned one for the fp16 copy
+    pub(crate) fn row_vector(&self, row: usize) -> std::borrow::Cow<'_, [f32]> {
+        let mut buf = Vec::new();
+        match &self.vectors {
+            Vectors::Half(_) => {
+                self.row_into(row, &mut buf);
+                std::borrow::Cow::Owned(buf)
+            }
+            v => {
+                let dim = self.info.dim;
+                std::borrow::Cow::Borrowed(
+                    &v.as_f32().unwrap_or_default()[row * dim..(row + 1) * dim],
+                )
+            }
+        }
+    }
+
+    /// the whole array, as a writer takes it
+    pub(crate) fn stored_vectors(&self) -> crate::writer::StoredVectors<'_> {
+        match &self.vectors {
+            Vectors::Half(h) => crate::writer::StoredVectors::Half(h),
+            v => crate::writer::StoredVectors::F32(v.as_f32().unwrap_or_default()),
+        }
     }
 
     /// the row of an id
@@ -775,7 +814,7 @@ impl Segment {
 
 #[cfg(test)]
 mod tests {
-    use super::{f16_to_f32, f32_to_f16};
+    use super::{Metric, Segment, SumOrder, VEC16, f16_to_f32, f32_to_f16};
 
     /// every fp16 value widens exactly and rounds back to its own bits (a NaN stays a NaN)
     #[test]
@@ -812,5 +851,118 @@ mod tests {
         for (x, bits) in cases {
             assert_eq!(f32_to_f16(x), bits, "{x}");
         }
+    }
+    use crate::config::Config;
+    use crate::mapped::Vectors;
+    use crate::tiered::TieredIndex;
+
+    const DIM: usize = 16;
+    const ROWS: i64 = 300;
+
+    fn vector(id: i64) -> Vec<f32> {
+        let mut state = (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..DIM)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((state >> 40) as i32 - (1 << 23)) as f32 / (1 << 24) as f32
+            })
+            .collect()
+    }
+
+    /// the file of a tier of one sealed fp16 segment
+    fn fp16_file(name: &str) -> std::path::PathBuf {
+        let mut cfg = Config::defaults();
+        cfg.graph.m = 8;
+        cfg.graph.ef_construction = 48;
+        cfg.graph.sq8 = true;
+        cfg.graph.fp16 = true;
+        cfg.build_threads = 1;
+        let tier = TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap();
+        for id in 0..ROWS {
+            tier.add(id, &vector(id)).unwrap();
+        }
+        assert!(tier.seal_now().unwrap());
+        let path = std::env::temp_dir().join(format!("tiervec-572-{}-{name}", std::process::id()));
+        tier.view().unwrap().segments()[0].write(&path).unwrap();
+        path
+    }
+
+    /// the fp16 copy stays as the half words of the file: the bytes are the ones that were written, a write of the loaded segment gives the
+    /// same file bit for bit, and the heap is 2 * dim bytes a row (the estimate of `Layout.sealed_vector_bytes`)
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_fp16_copy_stays_resident_as_half_words() {
+        let path = fp16_file("resident.tvs");
+        let seg = Segment::load_with(&path, SumOrder::Scalar).unwrap();
+        let Vectors::Half(words) = &seg.vectors else {
+            panic!("the fp16 copy is not held as half words");
+        };
+        let (n, dim) = (seg.info().n, seg.info().dim);
+        assert_eq!(words.len(), n * dim);
+        assert_eq!(seg.vectors.heap_bytes(), 2 * n * dim);
+        let layout = crate::tiered::layout::Layout::compact(true);
+        assert_eq!(
+            seg.vectors.heap_bytes() as u64,
+            n as u64 * layout.sealed_vector_bytes(dim as u64)
+        );
+        // the words are the section of the file, unchanged
+        let file = std::fs::read(&path).unwrap();
+        let s = seg.info().section(VEC16).unwrap();
+        let section = &file[s.offset as usize..(s.offset + s.length) as usize];
+        let on_disk: Vec<u16> = section
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        assert_eq!(&on_disk, words);
+        // a row widens exactly
+        for row in [0, 17, n - 1] {
+            let wide = seg.row_vector(row);
+            for (x, w) in wide.iter().zip(&words[row * dim..(row + 1) * dim]) {
+                assert_eq!(x.to_bits(), f16_to_f32(*w).to_bits());
+            }
+        }
+        // a write of the loaded segment is the same file
+        let again = path.with_extension("again");
+        seg.write(&again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), file);
+        let _ = std::fs::remove_file(&again);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// a search on the resident half words answers as one on the same values widened to fp32 on load, the path of before (#572): the same
+    /// ids and the same scores to the last bit, as the Java tests compare the two copies
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_search_on_half_words_equals_the_widened_path() {
+        let path = fp16_file("widened.tvs");
+        let half = Segment::load_with(&path, SumOrder::Scalar).unwrap();
+        let mut wide = Segment::load_with(&path, SumOrder::Scalar).unwrap();
+        let Vectors::Half(words) = &half.vectors else {
+            panic!("the fp16 copy is not held as half words");
+        };
+        wide.vectors = Vectors::Heap(words.iter().map(|&w| f16_to_f32(w)).collect());
+        let mut checked = 0;
+        for qid in 1000..1040 {
+            let q = vector(qid);
+            let params = crate::SearchParams::new(10, 100);
+            let a = half
+                .search(&q, &params, &mut crate::Scratch::new())
+                .unwrap();
+            let b = wide
+                .search(&q, &params, &mut crate::Scratch::new())
+                .unwrap();
+            assert_eq!(a.len(), 10);
+            assert_eq!(a.len(), b.len());
+            for (x, y) in a.iter().zip(&b) {
+                assert_eq!((x.id, x.score.to_bits()), (y.id, y.score.to_bits()));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 400);
+        let _ = std::fs::remove_file(&path);
     }
 }

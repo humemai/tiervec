@@ -319,6 +319,8 @@ struct Search<'a> {
     context: Option<&'a dyn SearchContext>,
     /// the fp32 distances of this search, handed to the scratch when the search ends
     fp32: std::cell::Cell<u64>,
+    /// the row widened from the fp16 copy, reused by every distance of this search
+    buf: std::cell::RefCell<Vec<f32>>,
 }
 
 impl Search<'_> {
@@ -336,7 +338,8 @@ impl Search<'_> {
     fn exact(&self, query: &[f32], row: usize) -> f32 {
         self.fp32.set(self.fp32.get() + 1);
         let k = &self.seg.kernel;
-        let v = self.seg.row_vector(row);
+        let mut buf = self.buf.borrow_mut();
+        let v = self.seg.row_into(row, &mut buf);
         match self.seg.info.metric {
             Metric::L2 => (k.l2)(query, v),
             Metric::Cosine => 1.0 - (k.dot)(query, v),
@@ -643,6 +646,7 @@ fn prepare<'a>(
         q8: seg.sq8.is_some() && seg.info.sq8,
         context,
         fp32: std::cell::Cell::new(0),
+        buf: std::cell::RefCell::new(Vec::new()),
     }
 }
 

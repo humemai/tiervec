@@ -641,8 +641,13 @@ public final class QuantScreen {
 
     /** the cost of an arm over a control at matched recall; a control that does not reach the target is beaten if the arm reaches it */
     private void ratio(String arm, String what, double target, double[] mine, double[] other, int column, double bound) {
-        boolean holds = mine != null && (other == null || mine[column] <= bound * other[column]);
-        String value = mine == null ? "not reached" : other == null ? "control does not reach it" : f(mine[column] / other[column], 4);
+        ratio(arm, what, target, mine, other, column, bound, false);
+    }
+
+    /** {@code jointMiss}: when neither the arm nor the control reaches the target, the bar holds (S34: the curves are the same, the target is not the arm's to reach) */
+    private void ratio(String arm, String what, double target, double[] mine, double[] other, int column, double bound, boolean jointMiss) {
+        boolean holds = mine != null ? other == null || mine[column] <= bound * other[column] : jointMiss && other == null;
+        String value = mine == null ? (jointMiss && other == null ? "neither reaches it" : "not reached") : other == null ? "control does not reach it" : f(mine[column] / other[column], 4);
         bar(arm, what, f(target, 2), value, "at most " + bound, holds);
     }
 
@@ -665,7 +670,7 @@ public final class QuantScreen {
                 "at an ef of the grid when sq8 does",
                 mine != null || theirs == null
             );
-            ratio("sq8-f16", "2 code distances over sq8", target, mine, theirs, 1, 1.05);
+            ratio("sq8-f16", "2 code distances over sq8", target, mine, theirs, 1, 1.05, true);
         }
         bar("sq8-f16", "3 largest recall difference to sq8 over the grid", "-", f(worst, 5), "at most 0.002", worst <= 0.002);
         double share = (arms.get(v).codeBytes() + arms.get(v).fullBytes()) / (arms.get(control).codeBytes() + arms.get(control).fullBytes());
@@ -971,14 +976,18 @@ public final class QuantScreen {
                 first[byCluster[i]] = true;
                 held += size[byCluster[i]];
             }
-            // the rows of the first clusters, then the rows of the others, each in the order of the data
+            int[] inside = IntStream.range(0, rows).filter(r -> first[cluster[r]]).toArray(),
+                outside = IntStream.range(0, rows).filter(r -> !first[cluster[r]]).toArray();
+            line("CHURN kind=shift rowsInFirstClusters=" + inside.length + " rowsOutside=" + outside.length);
+            if (outside.length == 0 || inside.length < live) {
+                fail("the shift cannot be exercised: " + inside.length + " rows in the selected clusters (need " + live + "), " + outside.length + " outside");
+                return;
+            }
+            // the live set is the first rows of the selected clusters; the pool is the rows outside them first, then the unused rows of the selected clusters
             order = IntStream.concat(
-                IntStream.range(0, rows).filter(r -> first[cluster[r]]),
-                IntStream.range(0, rows).filter(r -> !first[cluster[r]])
+                IntStream.concat(Arrays.stream(inside, 0, live), Arrays.stream(outside)),
+                Arrays.stream(inside, live, inside.length)
             ).toArray();
-            // the first rows must be 'live' rows of the first clusters: when they are fewer, the live set takes others too
-            line("CHURN kind=shift rowsInFirstClusters=" + held);
-            if (held < live) line("CHURN note=the first clusters hold fewer rows than the live set; the rest of it is of the other clusters");
         }
         int[] src = Arrays.copyOf(order, live);
         int next = live; // the next row of the order that is not live yet
@@ -987,7 +996,22 @@ public final class QuantScreen {
         for (int round = 0; round <= ROUNDS; round++) {
             if (round > 0) {
                 int updates = (int) (UPDATE_SHARE * live);
-                for (int u = 0; u < updates && next < rows; u++) src[random.nextInt(live)] = order[next++];
+                if (next + updates > rows) {
+                    fail("the pool is too small for round " + round);
+                    return;
+                }
+                // exactly `updates` distinct ids in a round (a partial shuffle), an id may be drawn again in a later round
+                int[] ids = IntStream.range(0, live).toArray();
+                for (int u = 0; u < updates; u++) {
+                    int j = u + random.nextInt(live - u),
+                        t = ids[u];
+                    ids[u] = ids[j];
+                    ids[j] = t;
+                    src[ids[u]] = order[next++];
+                }
+                long distinct = Arrays.stream(ids, 0, updates).distinct().count();
+                line("UPDATES kind=" + kind + " round=" + round + " updates=" + updates + " distinctIds=" + distinct);
+                if (distinct != updates) fail("a round updated " + distinct + " distinct ids, not " + updates);
             }
             SealedGraph g = build(src, live);
             long[][] truth = truthOf(g);

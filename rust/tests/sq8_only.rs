@@ -162,6 +162,53 @@ fn the_file_has_no_vector_and_reads_back() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn crc32c_of(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82F6_3B78 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+#[test]
+fn a_major_two_file_without_the_flag_is_unsupported_whatever_sections_it_holds() {
+    let dir = scratch_dir("major-flag");
+    let t = tier(true, 0..ROWS);
+    assert!(t.seal_now().unwrap());
+    let view = t.view().unwrap();
+    let path = dir.join("only.tvs");
+    view.segments()[0].write(&path).unwrap();
+    // the codes-only flag cleared in a CRC-valid footer: major 2, SQ8 flag, no VEC and no VEC16. The layout check alone would call it damage, which
+    // a reader falls back from; the major says it is a format this reader does not know, which stops it
+    let mut bytes = fs::read(&path).unwrap();
+    let n = bytes.len();
+    let footer_off =
+        u64::from_le_bytes(bytes[n - 32 + 8..n - 32 + 16].try_into().unwrap()) as usize;
+    let footer_len =
+        u32::from_le_bytes(bytes[n - 32 + 16..n - 32 + 20].try_into().unwrap()) as usize;
+    let flags = u32::from_le_bytes(bytes[footer_off + 48..footer_off + 52].try_into().unwrap());
+    assert_eq!(flags, 1 | 8);
+    bytes[footer_off + 48..footer_off + 52].copy_from_slice(&1u32.to_le_bytes());
+    let crc = crc32c_of(&bytes[footer_off..footer_off + footer_len]);
+    bytes[n - 32 + 20..n - 32 + 24].copy_from_slice(&crc.to_le_bytes());
+    let bad = dir.join("major2-no-flag.tvs");
+    fs::write(&bad, &bytes).unwrap();
+    assert!(
+        matches!(
+            SegmentInfo::inspect(&bad),
+            Err(tiervec::Error::Unsupported(_))
+        ),
+        "{:?}",
+        SegmentInfo::inspect(&bad).err()
+    );
+    // the untouched file is still accepted
+    assert!(SegmentInfo::inspect(&path).unwrap().sq8_only);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_score_is_a_code_score_and_the_recall_is_close() {
     let t = tier(true, 0..ROWS);

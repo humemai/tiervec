@@ -447,6 +447,19 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     // segment keeps only its codes (flag bit 3)
     let external = le_u32(&f, 48) & 4 != 0;
     let sq8_only = le_u32(&f, 48) & 8 != 0;
+    // checked before the layout of the vectors: a file of the wrong major for its flags is a newer or foreign format (Unsupported, no fallback),
+    // whatever sections it holds
+    if major == MAJOR_CODES_ONLY && !sq8_only {
+        return Err(Error::Unsupported(format!(
+            "segment format major version {major} is the codes-only format, and the footer does not say codes only"
+        )));
+    }
+    if major < MAJOR_CODES_ONLY && sq8_only {
+        return Err(Error::corrupt(
+            "FOOTER",
+            format!("the codes-only flag is set in a file of major version {major}"),
+        ));
+    }
     if let Some(&missing) = REQUIRED
         .iter()
         .find(|&&id| !has(id) && !(id == VEC && (has(VEC16) || external || sq8_only)))
@@ -473,18 +486,6 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         return Err(Error::corrupt(
             "SQ8_CODES",
             "a segment with external vectors must carry SQ8 codes",
-        ));
-    }
-    // major 2 is the codes-only format and nothing else: the flag and the major say the same thing
-    if major == MAJOR_CODES_ONLY && !sq8_only {
-        return Err(Error::Unsupported(format!(
-            "segment format major version {major} is the codes-only format, and the footer does not say codes only"
-        )));
-    }
-    if major < MAJOR_CODES_ONLY && sq8_only {
-        return Err(Error::corrupt(
-            "FOOTER",
-            format!("the codes-only flag is set in a file of major version {major}"),
         ));
     }
     if sq8_only {

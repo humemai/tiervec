@@ -187,6 +187,26 @@ class Sq8OnlyTest {
     }
 
     @Test
+    void aMajor2FileWithoutTheFlagIsUnsupportedWhateverSectionsItHolds() throws IOException {
+        float[][] data = vectors(300, 12, 2);
+        Path f = tmp.resolve("only-2.tvs");
+        SegmentWriter.write(graph(data, Metric.L2, only()), versOf(300), f);
+        byte[] bytes = Files.readAllBytes(f);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        long footerOff = b.getLong(bytes.length - 32 + 8);
+        int flagsAt = (int) footerOff + SegmentFormat.F_FLAGS;
+        // the codes-only flag cleared in a CRC-valid footer: major 2, no VEC and no VEC16; a format this reader does not know, never damage
+        b.putInt(flagsAt, 1);
+        java.util.zip.CRC32C crc = new java.util.zip.CRC32C();
+        crc.update(bytes, (int) footerOff, b.getInt(bytes.length - 32 + 16));
+        b.putInt(bytes.length - 32 + 20, (int) crc.getValue());
+        Path bad = tmp.resolve("major2-no-flag.tvs");
+        Files.write(bad, bytes);
+        assertThrows(SegmentFormat.UnsupportedException.class, () -> SegmentReader.inspect(bad));
+        assertEquals(SegmentFormat.MAJOR_CODES_ONLY, SegmentReader.inspect(f).major());
+    }
+
+    @Test
     void theExternalVectorsFlagBesideCodesOnlyIsDamage() throws IOException {
         float[][] data = vectors(300, 12, 2);
         Path f = tmp.resolve("only.tvs");

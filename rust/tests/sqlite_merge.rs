@@ -686,3 +686,42 @@ fn a_handle_of_a_dropped_index_does_not_write_into_the_one_made_again() {
     assert_eq!(n, 0);
     assert!(fresh.seal(&c).unwrap());
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn open_reads_the_definition_and_the_instance_from_one_snapshot() {
+    let path = std::env::temp_dir().join(format!("tiervec-open-{}.db", std::process::id()));
+    let files = |p: &std::path::Path| {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut f = p.to_path_buf().into_os_string();
+            f.push(suffix);
+            let _ = std::fs::remove_file(f);
+        }
+    };
+    files(&path);
+    {
+        let a = Connection::open(&path).unwrap();
+        a.pragma_update(None, "journal_mode", "WAL").unwrap();
+        SqliteIndex::create(&a, "x", DIM, Metric::L2, config()).unwrap();
+        let b = Connection::open(&path).unwrap();
+        // another connection drops the index and makes it again, with another dimension, after the definition was read
+        let handle = SqliteIndex::open_observed(&a, "x", config(), &|| {
+            SqliteIndex::drop_index(&b, "x").unwrap();
+            let fresh = SqliteIndex::create(&b, "x", 8, Metric::L2, config()).unwrap();
+            for id in 0..10 {
+                fresh.add(&b, id, &vector(id as u64)[..8]).unwrap();
+            }
+        })
+        .unwrap();
+        // the handle is the old index (its dimension and its instance), so it must not write into the new one
+        assert_eq!(handle.dim(), DIM);
+        a.execute_batch("PRAGMA wal_checkpoint(PASSIVE)").unwrap();
+        assert!(handle.add(&a, 99, &vector(99)).is_err());
+        assert!(handle.seal(&a).is_err());
+        let n: i64 = b
+            .query_row("SELECT count(*) FROM x_tv_vec", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 10);
+    }
+    files(&path);
+}

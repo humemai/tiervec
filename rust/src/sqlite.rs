@@ -322,7 +322,7 @@ impl SqliteIndex {
         FlatIndex::new(dim, metric)?;
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
         let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
-        atomically(conn, || {
+        ix.instance = atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
@@ -345,9 +345,10 @@ impl SqliteIndex {
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
             )?;
-            Ok(())
+            // the instance is read where it was written, in the creating transaction: a drop and create by another connection after the
+            // release cannot give this handle the instance of an index that it did not make
+            ix.instance_in(conn)
         })?;
-        ix.instance = ix.instance_in(conn)?;
         Ok(ix)
     }
 
@@ -486,6 +487,27 @@ impl SqliteIndex {
     /// Opens an index that exists. `cfg` must describe the same graph as the one that made it (`Error::Mismatch` otherwise), as `open` of the
     /// directory layout does.
     pub fn open(conn: &Connection, name: &str, cfg: Config) -> Result<SqliteIndex> {
+        SqliteIndex::open_observed(conn, name, cfg, &|| {})
+    }
+
+    /// `open`, calling `between` after the definition is read, for a test that changes the index there: the definition and the instance
+    /// come from one snapshot, so the handle has the dimension and the instance of the same index.
+    #[doc(hidden)]
+    pub fn open_observed(
+        conn: &Connection,
+        name: &str,
+        cfg: Config,
+        between: &dyn Fn(),
+    ) -> Result<SqliteIndex> {
+        atomically(conn, || SqliteIndex::open_in(conn, name, cfg, between))
+    }
+
+    fn open_in(
+        conn: &Connection,
+        name: &str,
+        cfg: Config,
+        between: &dyn Fn(),
+    ) -> Result<SqliteIndex> {
         cfg.validate()?;
         let [t_manifest, ..] = table_names(name)?;
         // an index made before the host-column mode has a manifest without these columns: no migration, a clear error instead
@@ -507,7 +529,7 @@ impl SqliteIndex {
         let row = conn
             .query_row(
                 &format!(
-                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id FROM {t_manifest} WHERE k = 1"
+                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id, instance FROM {t_manifest} WHERE k = 1"
                 ),
                 [],
                 |r| {
@@ -518,11 +540,13 @@ impl SqliteIndex {
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
+                        r.get::<_, i64>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((stored, dim, code, host_table, host_col, host_id)) = row else {
+        between();
+        let Some((stored, dim, code, host_table, host_col, host_id, instance)) = row else {
             return Err(Error::Argument(format!("the index `{name}` has no manifest row")).into());
         };
         let metric = metric_of(code)?;
@@ -545,7 +569,7 @@ impl SqliteIndex {
             _ => None,
         };
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, host)?;
-        ix.instance = ix.instance_in(conn)?;
+        ix.instance = instance;
         Ok(ix)
     }
 

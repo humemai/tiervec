@@ -48,7 +48,7 @@ public final class HostProbe {
                         TieredIndex.Config cfg = TieredIndex.Config.defaults().withGraph(GraphIndex.Params.defaults().withM(m).withSq8(sq8)).withMaxSegmentRows(maxRows);
                         for (long rows : new long[]{1_000L, 100_000L, 1_000_000L, 10_000_000L}) for (long room : budgets) for (boolean now : new boolean[]{false, true}) {
                             sb.append("compact\t").append(dim).append('\t').append(m).append('\t').append(sq8).append('\t').append(maxRows).append('\t')
-                                    .append(rows).append('\t').append(room).append('\t').append(now).append('\t').append(TieredIndex.wantsCompact(cfg, dim, rows, room, now)).append('\n');
+                                    .append(rows).append('\t').append(room).append('\t').append(now).append('\t').append(TieredIndex.wantsCompact(cfg, dim, rows, 0L, room, now)).append('\n');
                         }
                     }
                 }

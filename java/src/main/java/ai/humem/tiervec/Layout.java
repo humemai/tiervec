@@ -9,8 +9,9 @@ package ai.humem.tiervec;
  */
 record Layout(boolean sq8, boolean mapped, boolean fp16) {
     /** the layout that a tier under {@code AUTO} takes when its rows do not fit in fp32 on the heap */
-    static Layout compact(boolean fp16) {
-        return new Layout(true, true, fp16);
+    static Layout compact(GraphIndex.Params graph) {
+        // an fp16 copy is never mapped and codes beside it add heap, so its compact layout is the heap layout: no change that grows the heap
+        return graph.fp16() ? new Layout(graph.sq8(), true, true) : new Layout(true, true, false);
     }
 
     /** the bytes of a vector in a graph under construction: fp32, and with SQ8 the codes and their three numbers */

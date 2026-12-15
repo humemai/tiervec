@@ -149,8 +149,8 @@ fn a_segment_changes_its_layout_without_a_graph_build_and_keeps_its_hidden_rows(
 }
 
 #[test]
-fn an_fp16_segment_is_converted_to_compact_once_and_not_again() {
-    // the fp16 copy is never mapped: the conversion makes the codes, and a converted segment is in the compact layout (#568)
+fn an_fp16_segment_is_never_converted_to_compact() {
+    // the fp16 copy is never mapped and codes beside it only grow the heap, so AUTO changes nothing however little room there is (#573)
     let dir = temp("relayout-fp16");
     let mut c = config(VectorStorage::Auto);
     c.graph.fp16 = true;
@@ -162,18 +162,8 @@ fn an_fp16_segment_is_converted_to_compact_once_and_not_again() {
         }
         t.seal_now().unwrap();
     }
-    assert!(!t.relayout_now().unwrap(), "no budget, no change");
     t.set_memory_budget(3_000_000);
-    let mut changed = 0;
-    while t.relayout_now().unwrap() {
-        changed += 1;
-        assert!(changed <= 3, "the same segment is changed again and again");
-    }
-    assert_eq!(changed, 3);
-    assert!(
-        !t.relayout_now().unwrap(),
-        "the converted segments are compact"
-    );
+    assert!(!t.relayout_now().unwrap(), "nothing to relieve");
     assert_eq!(top(&t, 3)[0], 3);
 }
 

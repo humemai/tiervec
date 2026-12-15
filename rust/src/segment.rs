@@ -948,7 +948,7 @@ mod tests {
         let (n, dim) = (seg.info().n, seg.info().dim);
         assert_eq!(words.len(), n * dim);
         assert_eq!(seg.vectors.heap_bytes(), 2 * n * dim);
-        let layout = crate::tiered::layout::Layout::compact(true);
+        let layout = crate::tiered::layout::Layout::compact(true, true);
         assert_eq!(
             seg.vectors.heap_bytes() as u64,
             n as u64 * layout.sealed_vector_bytes(dim as u64)

@@ -303,6 +303,46 @@ fn a_compact_open_makes_the_codes_that_the_file_lacks_and_a_heap_open_drops_them
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// the codes of a file that the tier does not ask for are dropped in place (#593): the segment reopens, checkpoints into its own directory
+/// (the manifest reuses the file that still holds them) and into another one, and answers the same each time
+#[test]
+fn a_segment_whose_codes_were_dropped_at_open_reopens_and_checkpoints() {
+    let dir = directory("open-drop-codes", 3000, true); // the files hold codes
+    let other = temp("open-drop-codes-target");
+    let ids = [17, 10_900, 20_003];
+    let t = TieredIndex::open_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(
+        t.segments_sq8(),
+        [false, false],
+        "the heap layout asks for none"
+    );
+    let want: Vec<Vec<i64>> = ids.iter().map(|&i| top(&t, i)).collect();
+    assert_eq!(want[0][0], 17);
+    t.checkpoint(&dir).unwrap();
+    t.checkpoint(&other).unwrap();
+    t.close();
+    for d in [&dir, &other] {
+        let again =
+            TieredIndex::open_with(d, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+        assert_eq!(again.segments_sq8(), [false, false]);
+        assert_eq!(again.len(), 3010);
+        let got: Vec<Vec<i64>> = ids.iter().map(|&i| top(&again, i)).collect();
+        assert_eq!(got, want);
+        again.close();
+    }
+    // a third round: the directory that was checkpointed over itself opens, adds, checkpoints and opens once more
+    let t = TieredIndex::open_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    fill(&t, 30_000, 5);
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    let last = TieredIndex::open_with(&dir, config(VectorStorage::Auto), SumOrder::Scalar).unwrap();
+    assert_eq!(last.len(), 3015);
+    assert_eq!(top(&last, 17), want[0]);
+    last.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
 #[test]
 fn a_compact_open_can_be_checkpointed_into_another_directory() {
     // the segments got their codes at open: the manifest of the new directory names the files that are written there, not the old lengths

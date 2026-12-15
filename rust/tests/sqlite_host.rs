@@ -1143,6 +1143,74 @@ fn a_mark_written_under_a_masking_authorizer_does_not_hide_the_row() {
     assert!(!ids.contains(&3), "{ids:?}");
 }
 
+/// a trigger name that the host already uses is refused by `create_over` with nothing created, and `drop_index` leaves a trigger of the host
+/// alone when it has the name of one of the index's triggers but is not the index's (#610)
+#[test]
+fn the_trigger_names_of_an_index_belong_to_it() {
+    let tables = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\' AND type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    for suffix in ["ins", "upd", "del", "nul"] {
+        let c = host_db();
+        c.execute_batch(&format!(
+            "CREATE TABLE other (a); CREATE TRIGGER x_tv_{suffix} AFTER INSERT ON other BEGIN SELECT 1; END;"
+        ))
+        .unwrap();
+        let e = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains(&format!("x_tv_{suffix}")) && e.contains("another name"),
+            "{suffix}: {e}"
+        );
+        assert_eq!(tables(&c), 0, "{suffix}: a table was left behind");
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{suffix}: only the host's trigger remains");
+    }
+    // a normal create and drop remove all four triggers and the tables
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    let triggers = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(triggers(&c), 4);
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((triggers(&c), tables(&c)), (0, 0));
+    // the host replaces one of the index's triggers by its own of the same name (on the same table): the drop leaves it
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch(
+        "DROP TRIGGER x_tv_upd; CREATE TRIGGER x_tv_upd AFTER UPDATE ON h BEGIN SELECT 1; END;",
+    )
+    .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let left: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(left, ["x_tv_upd"]);
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

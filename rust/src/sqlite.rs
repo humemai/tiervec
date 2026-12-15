@@ -26,7 +26,7 @@
 //! The manifest holds a watermark: the segments hold rows with an id at most the watermark. The tail is the host rows above it, and the host rows
 //! that were changed since (they are in `<name>_tv_del` with `seg = 0`), searched exactly from the host. Triggers on the host table (made by
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
-//! is random at each write), and an insert below the watermark. Nothing else is written per row. A seal publishes a segment and a higher
+//! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops only a trigger on the manifest's host table whose body writes this index's `<name>_tv_del`. Nothing else is written per row. A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
 //!
 //! # Columns that a connection must read
@@ -334,6 +334,19 @@ fn table_names(name: &str) -> Result<[String; 4]> {
     Ok(["manifest", "seg", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
 }
 
+const TRIGGER_SUFFIXES: [&str; 4] = ["ins", "upd", "del", "nul"];
+
+/// The table and the SQL of the trigger `name` in the main schema, if there is one (names compare without case, as SQLite does).
+fn trigger_row(conn: &Connection, name: &str) -> Result<Option<(String, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT tbl_name, sql FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 COLLATE NOCASE",
+            [name],
+            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())),
+        )
+        .optional()?)
+}
+
 fn local(qualified: &str) -> &str {
     qualified.trim_start_matches("\"main\".")
 }
@@ -478,6 +491,16 @@ impl SqliteIndex {
         let (quoted_table, quoted_column) = (quoted_table?, quoted_column?);
         let [t_manifest, ..] = table_names(name)?;
         atomically(conn, || {
+            // a trigger name is global to the schema: a taken one is the host's, and neither created over nor dropped later
+            for suffix in TRIGGER_SUFFIXES {
+                let trigger = format!("{name}_tv_{suffix}");
+                if let Some((on, _)) = trigger_row(conn, &trigger)? {
+                    return Err(Error::Argument(format!(
+                        "the trigger `{trigger}` already exists on `{on}` and this index would need that name for its own trigger on `{table}`: drop that trigger or give the index another name"
+                    ))
+                    .into());
+                }
+            }
             let ix = SqliteIndex::create(conn, name, dim, metric, cfg)?;
             let ix = SqliteIndex { host: None, ..ix };
             // the vector table of own-vector mode is not used here
@@ -718,17 +741,18 @@ impl SqliteIndex {
                 )
                 .ok()
                 .flatten();
-            for suffix in ["ins", "upd", "del", "nul"] {
+            for suffix in TRIGGER_SUFFIXES {
                 let trigger = format!("{name}_tv_{suffix}");
-                let ours: i64 = match &host_table {
-                    Some(t) => conn.query_row(
-                        "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 COLLATE NOCASE AND tbl_name = ?2 COLLATE NOCASE",
-                        [&trigger, t],
-                        |r| r.get(0),
-                    )?,
-                    None => 0,
+                // ours: on the host table of the manifest, and its body writes this index's `<name>_tv_del` table (a trigger of the host
+                // that took the name after ours was dropped does not)
+                let ours = match (&host_table, trigger_row(conn, &trigger)?) {
+                    (Some(t), Some((on, sql))) => {
+                        on.eq_ignore_ascii_case(t)
+                            && sql.contains(&format!("INTO \"{name}_tv_del\""))
+                    }
+                    _ => false,
                 };
-                if ours > 0 {
+                if ours {
                     conn.execute_batch(&format!("DROP TRIGGER IF EXISTS \"main\".\"{trigger}\""))?;
                 }
             }
@@ -1411,7 +1435,7 @@ impl SqliteIndex {
                 );
                 let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
                 let unmarked = exists(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {k} NOT IN (SELECT id FROM {d} WHERE seg = -1))",
+                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND NOT EXISTS (SELECT 1 FROM {d} WHERE seg = -1 AND id = {t}.{k}))",
                     d = self.t_del
                 ))?;
                 if unmarked

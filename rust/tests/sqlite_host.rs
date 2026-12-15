@@ -1211,6 +1211,63 @@ fn the_trigger_names_of_an_index_belong_to_it() {
     assert_eq!(left, ["x_tv_upd"]);
 }
 
+/// `drop_index` takes a trigger as the index's own only when its SQL is the text that `create_over` wrote (#610, review of #620)
+#[test]
+fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let names = |c: &Connection| -> Vec<String> {
+        c.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    // a trigger of the host that has the index's name and quotes the mark table in a literal is not the index's
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch(
+        "DROP TRIGGER x_tv_nul; CREATE TRIGGER x_tv_nul AFTER INSERT ON h BEGIN SELECT 'INTO \"x_tv_del\"'; END;",
+    )
+    .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!(names(&c), ["x_tv_nul"]);
+    // another spelling of the index name finds and drops its triggers and tables
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    SqliteIndex::drop_index(&c, "X").unwrap();
+    assert!(names(&c).is_empty(), "{:?}", names(&c));
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    // a masked `sqlite_master.sql` is an error that names the cause, and nothing is dropped
+    let mut c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    let before = names(&c);
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "sqlite_master",
+            column_name: "sql",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("sqlite_master.sql") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!(names(&c), before);
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

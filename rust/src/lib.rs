@@ -68,6 +68,7 @@ mod mapped;
 mod pending;
 mod quantkernel;
 mod rabitq;
+mod prefetch;
 mod segment;
 mod source;
 #[cfg(feature = "sqlite")]

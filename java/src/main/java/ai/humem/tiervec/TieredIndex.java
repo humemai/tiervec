@@ -4286,7 +4286,7 @@ public final class TieredIndex implements VecIndex {
                 long hw = persistedHighWater(v);
                 Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
                 publishing = true;
-                done = Manifest.publish(dir, m, hidden, tail, hook);
+                done = Manifest.publish(dir, m, hidden, tail, hook, cur != null && persistedFlushed); // the generation replaced is this tier's own, flushed and the newest
                 published = true;
             } finally {
                 for (long id : written) PendingSegments.release(key, id); // named now, or left for the next cleanup

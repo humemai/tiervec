@@ -137,20 +137,50 @@ class UnchangedCheckpointTest {
         void run() throws IOException;
     }
 
+    /** the flush of a directory does nothing on Windows (and is not counted), where a changed checkpoint flushes one file less often than elsewhere */
+    private static final int DIR = SegmentFormat.WINDOWS ? 0 : 1;
+
     @Test
     void aChangedCheckpointFlushesTwiceAndAnUnchangedOneNotAtAll() throws IOException {
-        // #331 gate 7: a generation is one file, so a checkpoint that changes the tail flushes that file and then the directory, and nothing else
+        // #331 gate 7: a generation is one file, so a checkpoint that changes the tail flushes that file and then the directory, and nothing else,
+        // when the generation it replaces is this tier's own and flushed
         Path dir = tmp.resolve("index");
         TieredIndex t = build();
         t.checkpoint(dir); // generation 1: the segments and the first generation of the directory
         assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 1");
         t.add(300, DATA[300]);
-        assertEquals(2, flushes(() -> t.checkpoint(dir)), "a changed tail: the generation file and the directory");
+        assertEquals(1 + DIR, flushes(() -> t.checkpoint(dir)), "a changed tail: the generation file and the directory");
         assertEquals(2, Manifest.readLatest(dir).generation());
         t.delete(7);
-        assertEquals(2, flushes(() -> t.checkpoint(dir)), "a changed tombstone section: the generation file and the directory");
+        assertEquals(1 + DIR, flushes(() -> t.checkpoint(dir)), "a changed tombstone section: the generation file and the directory");
         assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 3");
         assertEquals(3, Manifest.readLatest(dir).generation());
+    }
+
+    @Test
+    void theDirectoryIsFlushedBeforeTheRenameWhenNoDurableGenerationIsKnown() throws IOException {
+        // CodeRabbit on #612: a generation that a failed publish renamed, or one that an open read, is not known to be durable, so a power cut that keeps
+        // the next rename and loses its segment names could leave nothing. The directory is flushed before the rename: three flushes, not two.
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir);
+        t.add(300, DATA[300]);
+        // a publish that fails after its rename: its directory flush failed
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("the flush of the directory failed");
+            })
+        );
+        long retry = flushes(() -> t.checkpoint(dir));
+        // the segments are written again (a flush each), then the directory before the rename, the generation file, and the directory after it
+        assertEquals(t.segmentSizes().length + 1 + 2 * DIR, retry, "the retry flushes the directory before the rename");
+        t.close();
+        // a generation that an open read: nothing says it was flushed
+        TieredIndex u = track(TieredIndex.open(dir, TierReopenTest.cfg()));
+        u.add(301, DATA[301]);
+        assertEquals(1 + 2 * DIR, flushes(() -> u.checkpoint(dir)), "the first checkpoint after an open: the directory is flushed before the rename too");
+        u.add(302, DATA[302]);
+        assertEquals(1 + DIR, flushes(() -> u.checkpoint(dir)), "the next one follows the tier's own flushed generation");
     }
 
     @Test

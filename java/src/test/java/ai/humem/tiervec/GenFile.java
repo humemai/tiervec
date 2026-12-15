@@ -23,12 +23,12 @@ final class GenFile {
 
     /** the first byte of the tombstone section */
     static int tombStart(Manifest m) {
-        return Manifest.tombOffset(m);
+        return 124 + 48 * m.entries().size() + 4; // the body this code writes (fixed fields, entries) and its CRC
     }
 
     /** the first byte of the tail section (the end of the tombstone section) */
     static int tailStart(Manifest m) {
-        return Manifest.tailOffset(m);
+        return tombStart(m) + (int) m.tombLength();
     }
 
     static byte[] tomb(Path dir, Manifest m) throws IOException {

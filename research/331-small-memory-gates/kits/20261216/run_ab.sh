@@ -38,7 +38,10 @@ esac
 WORK="$GATE_WORK/$OUT"
 if [ -e "$WORK" ]; then mv "$WORK" "$WORK.prev-$(date -u +%Y%m%dT%H%M%SZ)"; fi
 mkdir -p "$WORK"
-DROP="sync; uv run --no-project python -I $HERE/dropcache.py $WORK/run"
+# sh -c runs this: quote both paths so a space in either stays one argument
+DROP="sync; uv run --no-project python -I $(printf %q "$HERE/dropcache.py") $(printf %q "$WORK/run")"
+# results of an earlier run of this claim must not pass for this one
+rm -f "$OUT/result.txt" "$OUT/gates.tsv" "$OUT/gc.log" "$OUT/safepoint.log" "$OUT/run.log"
 rc=0
 if [ "$OUT" = smoke ]; then
   "$JAVA" -Xmx2g --add-modules jdk.incubator.vector -cp classes ai.humem.tiervec.SmallMemoryGate gate --smoke --dim 128 --dir "$WORK/run" \

@@ -125,8 +125,8 @@ public record Manifest(
     /**
      * Makes {@code m} the live generation. The segment files it names must already exist, written and flushed (SegmentWriter does that).
      * The generation is one file: the manifest, then the tombstone section, then the tail section. Order: write the whole file under a
-     * temporary name, flush it, rename it to its final name, flush the directory: two flushes (three for the first generation of a directory, which
-     * flushes the directory before the rename so that the names of its segment files are durable). The hook is called after each step. Nothing is
+     * temporary name, flush it, rename it to its final name, flush the directory: two flushes when the caller knows the generation it replaces to be
+     * durable, three otherwise (the directory is flushed before the rename, see {@link #publish(Path, Manifest, long[][], TailFile.Rows, FaultHook, boolean)}). The hook is called after each step. Nothing is
      * cleaned up here: {@link #gc} removes what the new manifest no longer names, once the caller has switched to the new generation.
      *
      * @return the manifest as written (with the tombstone and tail fields filled in)
@@ -142,8 +142,20 @@ public record Manifest(
      * the tail file, in the order of their versions; no tail file is written when there are none.
      */
     static Manifest publish(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
+        return publish(dir, m, hidden, tail, hook, false);
+    }
+
+    /**
+     * {@link #publish(Path, Manifest, long[][], TailFile.Rows, FaultHook)} for a caller that may know that the generation this one replaces is
+     * durable: {@code fallbackDurable} is true when the caller wrote or flushed that generation itself, it is still the newest in {@code dir}, and
+     * its file and the directory were flushed. Then the flush of the directory before the rename is skipped: if a power cut loses the names of the
+     * new segment files while the rename survives, the readers skip this generation and the one before, which is durable, serves. With no such
+     * generation (the first of a directory, a retry after a failed publish, the first checkpoint after an {@code open}) the directory is flushed
+     * before the rename, so that the names of the segment files are durable when the new generation becomes visible.
+     */
+    static Manifest publish(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook, boolean fallbackDurable) throws IOException {
         try {
-            Manifest out = write(dir, m, hidden, tail, hook);
+            Manifest out = write(dir, m, hidden, tail, hook, fallbackDurable);
             FAILED.remove(key(dir)); // every file of the new generation was written anew and flushed, segments that it reuses aside
             return out;
         } catch (IOException e) {
@@ -161,7 +173,7 @@ public record Manifest(
     }
 
     /** the steps of {@link #publish} */
-    private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
+    private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook, boolean fallbackDurable) throws IOException {
         Objects.requireNonNull(hook, "hook");
         final Path fin = dir.resolve(manifestName(m.generation()));
         if (Files.exists(fin)) throw new FileAlreadyExistsException(fin.toString());
@@ -179,10 +191,9 @@ public record Manifest(
         final TailFile.Written written = tailBytes == null ? new TailFile.Written(0L, 0) : tailBytes.written();
         Manifest out = withSections(m, tomb, tail.size(), written);
         final byte[] whole = wholeFile(out, tomb, tailBytes == null ? null : tailBytes.bytes());
-        // The segment files were created before this call and their names are not flushed. A generation that has an older one beside it may lose one
-        // of those names in a power cut: the readers skip it and the older one serves. The first generation of a directory has nothing to fall back
-        // to, so the names are flushed before it can be renamed into place.
-        if (generations(dir).isEmpty()) SegmentFormat.fsyncDir(dir);
+        // The segment files were created before this call and their names are not flushed. With a durable generation beside it, a power cut that loses
+        // one of those names makes the readers skip this generation and serve the older one. Without one the names are flushed before the rename.
+        if (!fallbackDurable || FAILED.contains(key(dir))) SegmentFormat.fsyncDir(dir);
         final Path tmp = dir.resolve(manifestName(m.generation()) + ".tmp");
         try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
             writeFully(ch, whole);
@@ -352,8 +363,8 @@ public record Manifest(
                 throw new CorruptException("segment file " + sp.getFileName() + " does not match its manifest entry", "MANIFEST");
             }
         }
-        parseTombstones(raw, tombOffset(m), m);
-        if (m.tailRows() > 0) TailFile.check(raw, tailOffset(m), m);
+        parseTombstones(raw, tombOffset(raw), m);
+        if (m.tailRows() > 0) TailFile.check(raw, tailOffset(raw, m), m);
         return m;
     }
 
@@ -723,14 +734,17 @@ public record Manifest(
         return rest != 0 && bits.length > 0 && bits[bits.length - 1] >>> rest != 0L;
     }
 
-    /** where the tombstone section starts in the generation file of {@code m}: after the body and its CRC */
-    static int tombOffset(Manifest m) {
-        return FIXED_BODY + ENTRY_BYTES * m.entries().size() + 4;
+    /**
+     * where the tombstone section starts in a generation file: after the body, whose length the frame holds at offset 12 (a later minor may
+     * append fields to the body), and its CRC
+     */
+    static int tombOffset(byte[] raw) {
+        return ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(12) + 4;
     }
 
-    /** where the tail section starts in the generation file of {@code m}: after the tombstone section */
-    static int tailOffset(Manifest m) {
-        return tombOffset(m) + Math.toIntExact(m.tombLength());
+    /** where the tail section starts in a generation file: after the tombstone section */
+    static int tailOffset(byte[] raw, Manifest m) {
+        return tombOffset(raw) + Math.toIntExact(m.tombLength());
     }
 
     private static byte[] readGeneration(Path dir, Manifest m) throws IOException {
@@ -749,12 +763,14 @@ public record Manifest(
      * it is read.
      */
     static long[][] readTombstones(Path dir, Manifest m) throws IOException {
-        return parseTombstones(readGeneration(dir, m), tombOffset(m), m);
+        byte[] raw = readGeneration(dir, m);
+        return parseTombstones(raw, tombOffset(raw), m);
     }
 
     /** the rows of the tail section of {@code m}, which has at least one row, after the checks of {@link TailFile#read} */
     static TailFile.Rows readTail(Path dir, Manifest m) throws IOException {
-        return TailFile.read(readGeneration(dir, m), tailOffset(m), m);
+        byte[] raw = readGeneration(dir, m);
+        return TailFile.read(raw, tailOffset(raw, m), m);
     }
 
     /** the checksum that a manifest records of a tombstone section: it covers every byte before the section's own CRC32C, so another content gives another value (#173) */

@@ -1102,6 +1102,47 @@ fn a_null_vector_row_does_not_make_a_codes_only_search_read_the_host_column() {
     assert_eq!(hits.unwrap()[0].id, 2);
 }
 
+/// a `seg = -1` mark that was written from a masked read (an authorizer answered `Ignore` to the host vector column, so it read as NULL) does
+/// not hide a row that holds a vector: the backfill of `create_over` and the insert trigger both run under the caller's authorizer (#603, review)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_mark_written_under_a_masking_authorizer_does_not_hide_the_row() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mask = |c: &mut Connection, on: bool| {
+        if on {
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "h",
+                    column_name: "v",
+                } => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        } else {
+            c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+        }
+    };
+    // the backfill: a row with a vector exists when the index is made on a masked connection
+    let mut c = host_db();
+    put(&c, 1, &vector(1));
+    mask(&mut c, true);
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    // the insert trigger: a row is written on a masked connection
+    put(&c, 2, &vector(2));
+    mask(&mut c, false);
+    assert_eq!(search(&ix, &c, &vector(1), 1, 100)[0].id, 1);
+    assert_eq!(search(&ix, &c, &vector(2), 1, 100)[0].id, 2);
+    // a genuinely NULL row is still left out of the probe
+    c.execute("INSERT INTO h (id, v) VALUES (3, NULL)", [])
+        .unwrap();
+    let ids: Vec<i64> = search(&ix, &c, &vector(2), 5, 100)
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    assert!(!ids.contains(&3), "{ids:?}");
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

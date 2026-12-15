@@ -13,7 +13,7 @@
 //! |---|---|
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), its row count, and the image |
-//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector is NULL, so that the tail probe can leave it out without reading the column) |
+//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
 //!
 //! # Host-column mode (issue #577, store-once)
@@ -1393,19 +1393,47 @@ impl SqliteIndex {
     ) -> Result<Snapshot> {
         let mut tail = Vec::new();
         // the tail first, as the view of a tier does
-        // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column)
+        // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column), unless a
+        // `seg = -1` mark exists. The mark is a hint, not a fact: the backfill and the insert trigger run under the caller's authorizer, and a
+        // masked read is NULL, so a row that holds a vector may be marked. The marked rows that the probe left out are therefore confirmed
+        // against the column, and one that holds a vector is a tail row. A connection that denies the column cannot load a tail anyway: its marks stand.
         let tail_possible = match &self.host {
-            Some(Host { table: t, id: k, .. }) if self.cfg.graph.sq8_only => conn.query_row(
-                &format!(
-                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE ({k} > (SELECT watermark FROM {m} WHERE k = 1)
-                       OR {k} IN (SELECT id FROM {d} WHERE seg = 0))
-                       AND {k} NOT IN (SELECT id FROM {d} WHERE seg = -1))",
+            Some(Host {
+                table: t,
+                id: k,
+                col: c,
+            }) if self.cfg.graph.sq8_only => {
+                let fresh_rows = format!(
+                    "({k} > (SELECT watermark FROM {m} WHERE k = 1) OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
                     m = self.t_manifest,
                     d = self.t_del
-                ),
-                [],
-                |r| r.get::<_, bool>(0),
-            )?,
+                );
+                let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+                let unmarked = exists(format!(
+                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {k} NOT IN (SELECT id FROM {d} WHERE seg = -1))",
+                    d = self.t_del
+                ))?;
+                if unmarked
+                    || !exists(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = -1)",
+                        self.t_del
+                    ))?
+                {
+                    unmarked
+                } else {
+                    match exists(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {c} IS NOT NULL)"
+                    )) {
+                        Ok(b) => b,
+                        Err(rusqlite::Error::SqliteFailure(e, _))
+                            if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+                        {
+                            false
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
             _ => true,
         };
         if params.freshness == Freshness::Fresh && tail_possible {

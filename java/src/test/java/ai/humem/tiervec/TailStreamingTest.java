@@ -146,4 +146,26 @@ class TailStreamingTest {
         Files.write(capped.resolve(Manifest.manifestName(1)), frame.array());
         assertThrows(CorruptException.class, () -> Manifest.readLatest(capped));
     }
+
+    @Test
+    void aBodyAboveTheCapFailsTheCheckpointAndTheOldGenerationStillOpens() throws IOException {
+        Path dir = tmp.resolve("cap");
+        Manifest one = publish(dir, rows(3, 5));
+        final int count = (int) ((Manifest.MAX_BODY - 124) / 48) + 1; // the smallest number of segments whose body is above the cap
+        List<Manifest.Entry> entries = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) entries.add(new Manifest.Entry(i + 1, 1, 1, 0, 1, 1));
+        Manifest two = Manifest.of(2, fp, entries);
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Manifest.publish(dir, two, FaultHook.NONE));
+        assertTrue(e.getMessage().contains("nothing was published"), e.getMessage());
+        assertEquals(one, Manifest.readLatest(dir));
+        try (var files = Files.list(dir)) {
+            assertEquals(
+                List.of(Manifest.manifestName(1)),
+                files
+                    .map(f -> f.getFileName().toString())
+                    .sorted()
+                    .toList()
+            );
+        }
+    }
 }

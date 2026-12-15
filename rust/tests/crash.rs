@@ -313,7 +313,8 @@ fn an_uncut_checkpoint_gives_the_new_generation_and_a_second_one_writes_nothing(
     assert_eq!(r.tier.persisted_generation(), Some(3));
 }
 
-/// #331 (gate 7): a changed checkpoint flushes twice, the generation file and the directory, and one that finds nothing to record flushes nothing.
+/// #331 (gate 7): a changed checkpoint flushes twice, the generation file and the directory (the first generation of a directory flushes the directory once
+/// more, before the rename), and one that finds nothing to record flushes nothing.
 /// Segments that the generation reuses are not flushed again, so a change of the tail alone asks the disk for these two only.
 #[test]
 fn a_changed_checkpoint_flushes_twice_and_an_unchanged_one_not_at_all() {

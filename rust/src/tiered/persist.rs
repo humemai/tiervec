@@ -448,6 +448,11 @@ fn publish(
     at(Step::ManifestTmpWritten)?;
     fs.sync_file(&tmp).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpSynced)?;
+    if !manifest::has_manifest(dir) {
+        // the first generation of a directory has nothing to fall back to: the names of its segment files, made before the manifest and not
+        // flushed yet, must be durable before the rename can be
+        fs.sync_dir(dir).map_err(io_error(dir))?;
+    }
     fs.rename(&tmp, &fin).map_err(io_error(&fin))?;
     at(Step::ManifestRenamed)?;
     fs.sync_dir(dir).map_err(io_error(dir))?;

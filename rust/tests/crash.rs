@@ -746,22 +746,33 @@ struct Node {
 
 type Names = BTreeMap<String, usize>;
 
-/// the effect of an event on the names and the files; false when it cannot apply (a rename whose source is gone)
-fn apply(names: &mut Names, files: &mut Vec<Node>, e: &Event) -> bool {
+/// The effect of an event on the files and the names; false when it cannot apply (a rename whose source is gone). `latest` is the file that each
+/// name was last created for, whether or not its name survives the cut: a write into a file, and the flush of it, belong to the file and not to
+/// its name. `named` says whether the name changes of this event (a create, a rename, a remove) happen in the state being built.
+fn apply(
+    names: &mut Names,
+    latest: &mut Names,
+    files: &mut Vec<Node>,
+    e: &Event,
+    named: bool,
+) -> bool {
     match e {
         Event::Write { name, bytes } => {
             files.push(Node {
                 bytes: bytes.clone(),
                 synced: false,
             });
-            names.insert(name.clone(), files.len() - 1);
+            latest.insert(name.clone(), files.len() - 1);
+            if named {
+                names.insert(name.clone(), files.len() - 1);
+            }
             true
         }
         Event::WriteAt {
             name,
             offset,
             bytes,
-        } => match names.get(name) {
+        } => match latest.get(name) {
             Some(&f) => {
                 let data = &mut files[f].bytes;
                 let end = *offset as usize + bytes.len();
@@ -774,20 +785,26 @@ fn apply(names: &mut Names, files: &mut Vec<Node>, e: &Event) -> bool {
             None => false,
         },
         Event::Sync { name } => {
-            if let Some(&f) = names.get(name) {
+            if let Some(&f) = latest.get(name) {
                 files[f].synced = true;
             }
             true
         }
-        Event::Rename { from, to } => match names.remove(from) {
-            Some(f) => {
-                names.insert(to.clone(), f);
-                true
+        Event::Rename { from, to } => {
+            if !named {
+                return false;
             }
-            None => false,
-        },
+            match names.remove(from) {
+                Some(f) => {
+                    names.insert(to.clone(), f);
+                    latest.insert(to.clone(), f);
+                    true
+                }
+                None => false,
+            }
+        }
         Event::SyncDir => true,
-        Event::Remove { name } => names.remove(name).is_some(),
+        Event::Remove { name } => named && names.remove(name).is_some(),
     }
 }
 
@@ -824,6 +841,12 @@ fn crash_states(
         }
         (names, files)
     };
+    let is_name_change = |e: &Event| {
+        matches!(
+            e,
+            Event::Write { .. } | Event::Rename { .. } | Event::Remove { .. }
+        )
+    };
     // durable names: replay up to the last SyncDir at or before `upto`, the rest is pending
     let last_sync = events[..upto]
         .iter()
@@ -833,11 +856,16 @@ fn crash_states(
         None => (0, &events[..upto]),
     };
     let (mut names, mut files) = load();
+    let mut latest = names.clone();
     for e in &events[..durable_end] {
-        apply(&mut names, &mut files, e);
+        apply(&mut names, &mut latest, &mut files, e, true);
     }
     // the data of the files that were written: a Sync event anywhere in `..upto` made its file durable
-    let n = pending.len();
+    // the subsets are of the name changes only: the bytes that a file got before a flush of it survive with its name, whatever the other names do
+    let changes: Vec<usize> = (0..pending.len())
+        .filter(|&k| is_name_change(&pending[k]))
+        .collect();
+    let n = changes.len();
     let masks: Vec<u32> = if full || n <= 4 {
         (0..1u32 << n.min(10)).collect()
     } else {
@@ -846,11 +874,13 @@ fn crash_states(
         m
     };
     for mask in masks {
-        let (mut names, mut files) = (names.clone(), files.clone());
+        let (mut names, mut latest, mut files) = (names.clone(), latest.clone(), files.clone());
         for (k, e) in pending.iter().enumerate() {
-            if mask >> k & 1 == 1 || matches!(e, Event::Sync { .. }) {
-                apply(&mut names, &mut files, e);
-            }
+            let named = changes
+                .iter()
+                .position(|&c| c == k)
+                .is_none_or(|bit| mask >> bit & 1 == 1);
+            apply(&mut names, &mut latest, &mut files, e, named);
         }
         // a sync that happened after the name event but before the crash flushes the file, whichever name it has now
         for keep in [Keep::None, Keep::Half, Keep::All] {

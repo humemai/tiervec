@@ -307,6 +307,8 @@ fn publish_generation(
             return Err(e);
         }
     }
+    // before any segment file or generation file is written: a body that a reader refuses is never published
+    manifest::check_body_cap(w.segs.len()).map_err(io_error(dir))?;
     let (high_gen, high_seg) = manifest::highest_on_disk(dir)?;
     let generation = high_gen.max(cur.map_or(0, |c| c.generation)) + 1;
     let mut next_seg = (high_seg + 1).max(cur.map_or(1, |c| c.next_seg));
@@ -406,6 +408,7 @@ fn publish(
     hook: &dyn Fn(Step) -> io::Result<()>,
 ) -> Result<Manifest, Error> {
     let at = |step: Step| hook(step).map_err(io_error(dir));
+    manifest::check_body_cap(m.entries.len()).map_err(io_error(dir))?;
     let g = m.generation;
     let fin = dir.join(manifest::manifest_name(g));
     if fin.exists() {
@@ -522,7 +525,7 @@ mod stream_tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::fs::{StdFs, write_all_at};
+    use crate::fs::StdFs;
 
     const DIM: usize = 5;
     /// the buffer is one setting of the process: the tests that change it take turns
@@ -569,6 +572,7 @@ mod stream_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
     fn the_file_is_the_same_for_every_buffer_and_reads_back_across_the_boundaries() {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         let tail = rows(333, 7);
@@ -605,6 +609,7 @@ mod stream_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
     fn a_damaged_byte_is_found_whatever_the_buffer() {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         manifest::set_buffer_size(13);
@@ -622,7 +627,9 @@ mod stream_tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
     fn a_tail_above_2_to_31_bytes_is_accepted_and_only_the_body_is_capped() {
+        use crate::fs::write_all_at;
         let dir = scratch("big");
         let m = publish_rows(&dir, &rows(4, 1));
         let path = dir.join(manifest::manifest_name(1));
@@ -666,5 +673,54 @@ mod stream_tests {
             Err(Error::Corrupt { .. }) => {}
             other => panic!("expected a corrupt generation, got {:?}", other.map(|_| ())),
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn a_manifest_above_the_body_cap_is_refused_before_anything_is_written() {
+        let dir = scratch("cap");
+        let old = publish_rows(&dir, &rows(4, 1));
+        let before: Vec<String> = names(&dir);
+        let mut m = Manifest::for_tests();
+        m.dim = DIM as u32;
+        m.generation = 2;
+        // the cap is checked first: the entries name no segment file
+        m.entries = (0..1_400_000)
+            .map(|i| Entry {
+                segment_id: i,
+                n: 0,
+                file_length: 0,
+                header_crc: 0,
+                ver_min: 0,
+                ver_max: 0,
+            })
+            .collect();
+        match super::publish(&StdFs, &dir, m, &[], &TailRows::default(), false, &|_| {
+            Ok(())
+        }) {
+            Err(Error::Io { source, .. }) => {
+                assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
+                assert!(
+                    source.to_string().contains("above the 67108864 bytes"),
+                    "{source}"
+                );
+            }
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(names(&dir), before, "nothing was created");
+        let (open, _) = manifest::read_latest(&dir).unwrap();
+        assert_eq!(open.generation, old.generation);
+        // one entry fewer than the cap allows is not refused by the check
+        assert!(manifest::check_body_cap(1_398_098).is_ok());
+        assert!(manifest::check_body_cap(1_398_099).is_err());
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
     }
 }

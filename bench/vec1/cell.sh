@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One step of the tiervec against vec1 head-to-head (humemai/tiervec#502). Called by the kit's run_ab.sh, or by hand:
 #   cell.sh truth <ds> <size>               exact top-10 of the first NQ queries (once per data set and size), checked against the published truth
-#   cell.sh arm <ds> <size> <rep> <arm>     one arm in one process: load, build, restart, sweep; appends JSON lines to $H2H_OUT/<ds>-<size>.jsonl
+#   cell.sh arm <ds> <size> <rep> <arm>     one arm in one process: load, build, restart, sweep; writes JSON lines to its own file $H2H_OUT/<ds>-<size>-<arm>-r<rep>.jsonl
 # ds: caselaw (1536 dimensions, L2, published truth) or wiki (768 dimensions, cosine: vec1 has no inner product; truth by brute force here).
 # size: 100k, 1m, or smoke (20,000 rows, 50 queries). arm: vec1-opq, vec1-ivf, tv-over, tv-codes (see src/main.rs).
 # Environment: H2H_BIN (the built binary), H2H_DATA (the vectors folder), H2H_WORK (scratch for databases and truth files), H2H_OUT (result folder),
@@ -32,12 +32,20 @@ case "$MODE" in
     REP="${4:?rep}"; ARM="${5:?arm}"
     [ -s "$TRUTH" ] || { echo "no truth file $TRUTH: run the truth step first" >&2; exit 2; }
     WORKDIR="$H2H_WORK/cells/$DS-$SIZE-$ARM-r$REP"
-    # a cell writes to its own temp file and the lines reach the shared result file only when the cell succeeds, so a failed or retried cell leaves nothing behind
-    PART="$H2H_OUT/.$DS-$SIZE-$ARM-r$REP.part"
-    rm -f -- "$PART"; trap 'rm -f -- "$PART"' EXIT
+    # a cell writes to a temp file of its own attempt and links it to its result file only when the cell succeeds; the link is atomic and never
+    # replaces an earlier result, so a failed or concurrent attempt leaves no partial file and a rerun must first move the old result aside
+    FINAL="$H2H_OUT/$DS-$SIZE-$ARM-r$REP.jsonl"
+    [ -e "$FINAL" ] && { echo "$FINAL exists: move it aside to measure this cell again" >&2; exit 2; }
+    PART=$(mktemp -- "$H2H_OUT/.$DS-$SIZE-$ARM-r$REP.XXXXXX.part")
+    trap 'rm -f -- "$PART"' EXIT
     "$H2H_BIN" run --arm "$ARM" --label "$DS-$SIZE" --data "$BASE" --queries "$QUERIES" --truth "$TRUTH" --n "$N" --nq "$NQ" --metric "$METRIC" \
       --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART"
-    cat -- "$PART" >> "$H2H_OUT/$DS-$SIZE.jsonl"
+    chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" -- "$PART"  # mktemp makes 0600; the result gets the mode the umask gives a new file
+    if ! ln -- "$PART" "$FINAL"; then
+      if [ -e "$FINAL" ]; then echo "$FINAL appeared during the run (another attempt of this cell): this result is not published" >&2
+      else trap - EXIT; echo "could not link $PART to $FINAL (the result folder must allow hard links); the result is kept in $PART" >&2; fi
+      exit 2
+    fi
     rm -rf -- "${WORKDIR:?}" ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac

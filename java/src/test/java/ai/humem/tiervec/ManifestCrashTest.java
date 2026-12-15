@@ -65,7 +65,6 @@ class ManifestCrashTest {
     private static Set<String> expected(Manifest m) {
         Set<String> s = new TreeSet<>();
         s.add(Manifest.manifestName(m.generation()));
-        s.add(Manifest.tombName(m.tombGeneration()));
         for (Manifest.Entry e : m.entries()) s.add(Manifest.segName(e.segId()));
         return s;
     }

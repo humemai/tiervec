@@ -164,8 +164,8 @@ import java.util.function.Supplier;
  * the view). {@link #rebuildFrom} and {@link #sealNow} and {@link #mergeNow} take the work lock.
  *
  * <p>Persistence (first cut). A tier can be written to a directory with {@link #checkpoint} and read back with {@link #open}: segment files,
- * a tombstone file (the rows that a delete or a replace has hidden), a tail file (the rows that no segment holds yet) and a manifest per
- * generation, see docs/SEGMENT-FORMAT.md. Only a checkpoint publishes: a write between two checkpoints is in memory only, and a segment file
+ * one generation file per checkpoint (the manifest, then a tombstone section with the rows that a delete or a replace has hidden, then a tail
+ * section with the rows that no segment holds yet), see docs/SEGMENT-FORMAT.md. Only a checkpoint publishes: a write between two checkpoints is in memory only, and a segment file
  * that a {@code MAPPED} tier writes at a build is named by no manifest until the next checkpoint. The records stay the
  * truth; when {@code open} cannot read the directory, the host rebuilds from its records as above.
  *
@@ -4023,15 +4023,15 @@ public final class TieredIndex implements VecIndex {
     /**
      * Records the tier in a directory as a generation: one file per segment (a segment that the last checkpoint or open of this tier put in
      * this directory is not written again, as long as the newest manifest there is byte for byte the one that call read or wrote; after another
-     * tier of this process has published there, every segment is written again under a new id), a tombstone file that marks the rows that a delete or a replace has hidden, a tail file with the
-     * rows that no segment holds yet (none when the tail is empty), and a manifest, in the publish order of {@link Manifest#publish}. A file that
+     * tier of this process has published there, every segment is written again under a new id), and one generation file that holds the manifest, a tombstone section that marks the rows that a delete or a replace has hidden, and a tail section with the
+     * rows that no segment holds yet (none when the tail is empty), in the publish order of {@link Manifest#publish}: two flushes. A file that
      * a build of a {@code MAPPED} tier wrote into this directory ({@link VectorStorage}) is named as it is, written again when it is gone, and
      * refused with a {@link SegmentFormat.CorruptException} when it is not what was written. A process
      * kill at any point leaves the previous generation or this one, never a mixture. Files that the new generation no longer names are deleted
      * afterwards. Hidden rows stay in their segment files until a merge rewrites the segment.
      *
      * <p>When the tier has nothing to record, no new generation is written: {@code dir} is the directory of the last checkpoint or open of this
-     * tier, no change has been made since that the generation there lacks, and its newest manifest, its tombstone file and its tail file are
+     * tier, no change has been made since that the generation there lacks, and its newest generation file (manifest, tombstone section and tail section) is
      * read back and hold exactly what this call would write. The call then flushes that generation and its directory if this tier has not done
      * so (the case after an {@link #open}), deletes the files that the generation does not name, and returns. When anything differs, or a file
      * cannot be read, a new generation is written; so it is after a publish or a flush in that directory has failed in this process, until
@@ -4052,8 +4052,8 @@ public final class TieredIndex implements VecIndex {
 
     /**
      * Makes the tier durable in its own directory, the one of its last {@link #checkpoint} or {@link #open} (or the one that an {@code open}
-     * that fell back to a rebuild was given): it is {@code checkpoint(thatDirectory)}, so it writes a generation (the manifest, the segment
-     * files, the tombstone file, the tail file) when anything changed since, flushes what this tier has not flushed, and returns when the
+     * that fell back to a rebuild was given): it is {@code checkpoint(thatDirectory)}, so it writes a generation (the generation file, the segment
+     * files) when anything changed since, flushes what this tier has not flushed, and returns when the
      * generation is durable. A call that finds nothing to record writes nothing, so a second call in a row is harmless. A tier that has never
      * had a directory is memory only: the call does nothing. The same rule as for {@code checkpoint} holds: a host calls it only for
      * transactions that its own log has made durable.
@@ -4841,7 +4841,7 @@ public final class TieredIndex implements VecIndex {
         List<Segment> segs = new ArrayList<>();
         long[][] hidden = Manifest.readTombstones(dir, m);
         // the rows of the tail, with their checksum compared before any of them is used
-        TailFile.Rows tail = m.tailRows() == 0 ? TailFile.Rows.NONE : TailFile.read(dir.resolve(Manifest.tailName(m.generation())), m);
+        TailFile.Rows tail = m.tailRows() == 0 ? TailFile.Rows.NONE : Manifest.readTail(dir, m);
         Map<Long, Long> hiddenBelow = new HashMap<>(); // per id with a marked row: the smallest version above every marked copy
         long total = 0;
         long hiddenTotal = 0;

@@ -271,6 +271,15 @@ public final class SegmentFormat {
         Files.createDirectories(dir);
     }
 
+    /** how many times a file or a directory was flushed in this process; every flush in the library goes through {@link #force}, so a test can count them */
+    static final java.util.concurrent.atomic.AtomicLong FLUSHES = new java.util.concurrent.atomic.AtomicLong();
+
+    /** flushes a file or a directory to disk and counts it */
+    static void force(java.nio.channels.FileChannel ch) throws IOException {
+        ch.force(true);
+        FLUSHES.incrementAndGet();
+    }
+
     /**
      * flush a directory's entries to disk (new names, renames). Linux and macOS open a directory for reading and force it. On Windows
      * {@code FileChannel.open} on a directory throws {@code AccessDeniedException} and no other way exists in the JDK, so this does nothing
@@ -280,7 +289,7 @@ public final class SegmentFormat {
     static void fsyncDir(Path dir) throws IOException {
         if (WINDOWS) return;
         try (FileChannel ch = FileChannel.open(dir, StandardOpenOption.READ)) {
-            ch.force(true);
+            force(ch);
         }
     }
 }

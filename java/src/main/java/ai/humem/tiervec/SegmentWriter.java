@@ -149,7 +149,7 @@ public final class SegmentWriter {
             loc.put(LOCATOR_MAGIC).putLong(footerOff).putInt(footer.length).putInt(footerCrc).putLong(fileLength);
             s.raw(loc.array(), 0, LOCATOR_LEN);
             if (s.pos != fileLength) throw new IllegalStateException("file length " + s.pos + " != " + fileLength);
-            ch.force(true);
+            SegmentFormat.force(ch);
             return new SegmentInfo(major, minor, dim, g.metric, n, fileLength, headerCrc, verMin, verMax, p, g.entryRow, g.maxLevel, s.sections);
         } catch (IOException | RuntimeException e) {
             try {

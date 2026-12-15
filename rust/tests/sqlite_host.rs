@@ -1338,6 +1338,47 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
 }
 
+/// a masked `pragma_table_info.name` must not make a current manifest read as the layout before host columns: `drop_index` refuses before any
+/// DDL, so no host trigger is left writing a dropped table (#624)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn drop_index_refuses_a_masked_table_info() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    let count = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = count(&c);
+    assert_eq!(before, 7);
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "pragma_table_info",
+            column_name: "name",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("column names of the manifest cannot be read")
+            && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!(count(&c), before);
+    // the host still writes, and the index drops once the metadata is readable
+    c.execute_batch("INSERT INTO h (id) VALUES (1000)").unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!(count(&c), 0);
+}
+
 /// an index made before the host columns (its manifest has none) is dropped as an own-vector index (#620)
 #[test]
 fn drop_index_drops_an_index_of_the_layout_before_host_columns() {

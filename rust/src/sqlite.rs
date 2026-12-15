@@ -776,12 +776,28 @@ impl SqliteIndex {
                     [format!("{made_as}_tv_vec")],
                     |r| r.get(0),
                 )?;
+                let conflict = |what: &str| -> Result<()> {
+                    Err(Error::Argument(format!(
+                        "the index `{made_as}` is not in the state its manifest describes ({what}; or an SQLite authorizer masks the manifest fields): nothing was dropped; drop the stray table or trigger by hand, or run `drop_index` on a connection that may read `{made_as}_tv_manifest`, then drop the index again"
+                    ))
+                    .into())
+                };
+                // the column names tell the layout before host columns (none of the three) from the current one; a masked name reads as NULL
+                // (or the rows are gone), and a current manifest would read as the old layout, so the names must all be readable
+                let names: Vec<Option<String>> = conn
+                    .prepare("SELECT name FROM pragma_table_info(?1, 'main')")?
+                    .query_map([format!("{made_as}_tv_manifest")], |r| r.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                if names.is_empty() || names.iter().any(Option::is_none) {
+                    conflict("the column names of the manifest cannot be read")?;
+                }
                 // a manifest of the layout before host columns has no such columns: it is an own-vector index
-                let has_host_columns: bool = conn.query_row(
-                    "SELECT count(*) = 3 FROM pragma_table_info(?1, 'main') WHERE name IN ('host_table', 'host_col', 'host_id')",
-                    [format!("{made_as}_tv_manifest")],
-                    |r| r.get(0),
-                )?;
+                let has_host_columns = names
+                    .iter()
+                    .flatten()
+                    .filter(|n| ["host_table", "host_col", "host_id"].contains(&n.as_str()))
+                    .count()
+                    == 3;
                 let (t, c, k): (Option<String>, Option<String>, Option<String>) =
                     if has_host_columns {
                         conn.query_row(
@@ -795,12 +811,6 @@ impl SqliteIndex {
                     } else {
                         (None, None, None)
                     };
-                let conflict = |what: &str| -> Result<()> {
-                    Err(Error::Argument(format!(
-                        "the index `{made_as}` is not in the state its manifest describes ({what}; or an SQLite authorizer masks the manifest fields): nothing was dropped; drop the stray table or trigger by hand, or run `drop_index` on a connection that may read `{made_as}_tv_manifest`, then drop the index again"
-                    ))
-                    .into())
-                };
                 let host = match (t, c, k) {
                     (Some(t), Some(c), Some(k)) => {
                         if has_vec {

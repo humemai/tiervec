@@ -29,9 +29,7 @@ on:
         type: string
         default: "bug,area:ci"
 
-permissions:
-  contents: read
-
+# no top-level permissions: the caller's job grants only `issues: write`, and a request above the grant is a startup failure
 jobs:
   issue:
     name: issue of ${{ inputs.workflow }}

@@ -397,6 +397,12 @@ impl SqliteIndex {
         })
     }
 
+    /// a segment of this index has external vectors: the host column holds them and a search rescores from it. Not in the codes-only mode,
+    /// where a segment holds codes and nothing else
+    fn external(&self) -> bool {
+        self.host.is_some() && !self.cfg.graph.sq8_only
+    }
+
     /// Makes the tables of a new index, in one savepoint, and refuses a name that has an index already.
     pub fn create(
         conn: &Connection,
@@ -406,13 +412,6 @@ impl SqliteIndex {
         cfg: Config,
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
-        if cfg.graph.sq8_only {
-            // the index keeps its own copy of every vector here, which is what the mode leaves out; the host that stores the vectors is `create_over`'s
-            return Err(Error::Argument(
-                "graph.sq8Only is not offered by an index that keeps its own vectors".into(),
-            )
-            .into());
-        }
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
@@ -454,6 +453,10 @@ impl SqliteIndex {
     /// rescores from the host column. It needs `graph.sq8` (the walk runs on the codes) and not `graph.fp16`. The host table gets three
     /// triggers that note its updates and deletes (see the module comment), so rows may be written to it with plain SQL, and
     /// [`SqliteIndex::add`] and [`SqliteIndex::delete`] are refused. Rows already in the table are the tail.
+    ///
+    /// With `graph.sq8Only` (#562, #597) a segment keeps its codes and no vector reference at all, and a search scores a sealed row on its
+    /// codes alone: it reads the host column only for the tail (the rows above the watermark and the changed ones), and not at all when
+    /// the tail is empty. Seals and merges still read the host column to build codes.
     pub fn create_over(
         conn: &Connection,
         name: &str,
@@ -463,9 +466,9 @@ impl SqliteIndex {
         metric: Metric,
         cfg: Config,
     ) -> Result<SqliteIndex> {
-        if !cfg.graph.sq8 || cfg.graph.fp16 || cfg.graph.sq8_only {
+        if !cfg.graph.sq8 || cfg.graph.fp16 {
             return Err(Error::Argument(
-                "an index over a host column walks on SQ8 codes: set graph.sq8 and neither graph.fp16 nor graph.sq8Only"
+                "an index over a host column walks on SQ8 codes: set graph.sq8 and not graph.fp16"
                     .into(),
             )
             .into());
@@ -944,7 +947,7 @@ impl SqliteIndex {
             self.metric,
             graph,
             &vers,
-            self.host.is_some(),
+            self.external(),
         );
         let new_watermark = rows
             .iter()
@@ -1256,10 +1259,12 @@ impl SqliteIndex {
                         std::path::Path::new(&format!("<segment {id} of the database>")),
                         self.order,
                     )?);
-                    if s.info().external != self.host.is_some() {
+                    if s.info().external != self.external()
+                        || s.info().sq8_only != self.cfg.graph.sq8_only
+                    {
                         return Err(Error::corrupt(
                             "VEC",
-                            format!("segment {id} does not match the mode of the index (own vectors or the host column)"),
+                            format!("segment {id} does not match the mode of the index (own vectors, the host column or codes only)"),
                         )
                         .into());
                     }
@@ -1316,18 +1321,23 @@ impl SqliteIndex {
         if scratch.poll_now(params.context) {
             return Err(cancelled(Vec::new(), params).into());
         }
-        let host_rows = self.host.as_ref().map(|h| HostRows {
-            conn,
-            sql: format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
-            error: RefCell::new(None),
-        });
+        // the codes-only mode scores every sealed row on its codes: no rescore, no host read for the segments
+        let host_rows = self
+            .host
+            .as_ref()
+            .filter(|_| self.external())
+            .map(|h| HostRows {
+                conn,
+                sql: format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
+                error: RefCell::new(None),
+            });
         let params = match &host_rows {
             Some(rows) => params.vectors(rows),
             None => *params,
         };
         // the reads of the tail, the segments and the tombstones share one snapshot: a commit of another connection between them could hide a
         // segment row whose replacement the tail read missed
-        let lists = if self.host.is_some() {
+        let lists = if self.external() {
             // the rescore reads the host rows, so the whole search stays in the snapshot
             atomically(conn, || {
                 let snap = self.read_snapshot(conn, &params, scratch)?;
@@ -1359,7 +1369,21 @@ impl SqliteIndex {
     ) -> Result<Snapshot> {
         let mut tail = Vec::new();
         // the tail first, as the view of a tier does
-        if params.freshness == Freshness::Fresh {
+        // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column)
+        let tail_possible = match &self.host {
+            Some(Host { table: t, id: k, .. }) if self.cfg.graph.sq8_only => conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {k} > (SELECT watermark FROM {m} WHERE k = 1)
+                       OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
+                    m = self.t_manifest,
+                    d = self.t_del
+                ),
+                [],
+                |r| r.get::<_, bool>(0),
+            )?,
+            _ => true,
+        };
+        if params.freshness == Freshness::Fresh && tail_possible {
             let (id, v, from) = self.tail_part();
             let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
             let mut it = st.query([])?;
@@ -1620,7 +1644,7 @@ impl SqliteIndex {
                 self.metric,
                 graph,
                 &vers,
-                self.host.is_some(),
+                self.external(),
             );
             outputs.push(MergeOut {
                 rows: part.iter().map(|r| (r.0, r.1)).collect(),

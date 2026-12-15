@@ -1,7 +1,7 @@
 """The S33 table of issue #562 (SQ8 codes without the fp32 rerank, `sq8-only`, against the rescored `sq8` walk), read from the artifacts of
 `quant-recall.yml -f study=sq8-only`: per set and seed the first `ef` of the grid at which `sq8-only` reaches recall@10 of 0.95 and of 0.99 on all
 queries, its code distances per query against those of `sq8` at the same recall (bar 2: at most 1.5), and the largest error of a returned score
-against its exact fp32 score over the grid. Every figure is read from `matched.tsv`, `onebit.tsv` and the `BAR` lines of `result.txt`.
+against its exact fp32 score over the grid. Every figure is read from `matched.tsv`, `onebit.tsv` and the `BAR` lines of `result.txt`; the bar counts come from the `holds` of the `BAR` lines, the ratio columns are for reading only.
 
     uv run --no-project --python 3.12 python results/562/report_s33.py ARTIFACT_DIR [--ratios FILE ...]
 
@@ -24,7 +24,7 @@ for f in args:
         r = json.loads(line)
         ratios[r["name"]] = r["median"]
 
-rows, bars = [], {}
+rows, bars, holds = [], {}, {}
 for d in sorted(root.glob("quant-sq8-only-*-seed-*")):
     m = re.fullmatch(r"quant-sq8-only-(.+)-seed-(\d+)", d.name)
     name, seed = m.group(1), int(m.group(2))
@@ -43,6 +43,7 @@ for d in sorted(root.glob("quant-sq8-only-*-seed-*")):
         if line.startswith("BAR arm=sq8-only"):
             kv = dict(p.split("=", 1) for p in line.split()[1:])
             bars.setdefault((name, seed), []).append(kv["holds"] == "true")
+            holds[(name, seed, int(kv["bar"]), float(kv["target"]))] = kv["holds"] == "true"
     for target in (0.95, 0.99):
         a, b = matched[("sq8-only", target)], matched[("sq8", target)]
         reached = a["firstEf"] != "-"
@@ -95,8 +96,9 @@ for name in sorted({r[0] for r in rows}, key=lambda n: -ratios.get(n, 0)):
                     (only if r["variant"] == "sq8-only" else base if r["variant"] == "sq8" else []).append(
                         float(r["recall"])
                     )
-    reach = sum(r[3] != "-" for r in mine)
-    within = sum(r[7] is not None and r[7] <= 1.5 for r in mine)
+    # bars 1 and 2 are counted from the recorded verdicts (unrounded), not from the rounded columns of matched.tsv
+    reach = sum(holds[(name, r[1], 1, r[2])] for r in mine)
+    within = sum(holds[(name, r[1], 2, r[2])] for r in mine)
     r95 = [r[7] for r in mine if r[2] == 0.95 and r[7] is not None]
     r99 = [r[7] for r in mine if r[2] == 0.99 and r[7] is not None]
     worst = [r[8] for r in mine]

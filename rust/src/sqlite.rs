@@ -766,16 +766,16 @@ impl SqliteIndex {
                 .and_then(|n| n.strip_suffix("_tv_manifest"))
                 .unwrap_or(name)
                 .to_string();
-            // a host-column index has no `_tv_vec` table (`create_over` drops it): its manifest must then name the host table, column and key,
-            // and a field that reads NULL is an authorizer's mask, not an own-vector index
-            let host_mode = stored.is_some()
-                && conn.query_row(
-                    "SELECT count(*) = 0 FROM main.sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
-                    [format!("{made_as}_tv_vec")],
-                    |r| r.get::<_, bool>(0),
-                )?;
+            // the mode comes from the manifest (it names the host table of a host-column index, and holds NULL for an own-vector one); the
+            // layout must agree with it, and a NULL field that an authorizer masks would look like an own-vector index, so the layout is
+            // checked either way: an own-vector index has a `_tv_vec` table and no trigger of ours
             let mut ours = Vec::new();
-            if host_mode {
+            if stored.is_some() {
+                let has_vec: bool = conn.query_row(
+                    "SELECT count(*) > 0 FROM main.sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+                    [format!("{made_as}_tv_vec")],
+                    |r| r.get(0),
+                )?;
                 let (t, c, k): (Option<String>, Option<String>, Option<String>) = conn.query_row(
                     &format!(
                         "SELECT host_table, host_col, host_id FROM {} WHERE k = 1",
@@ -784,28 +784,59 @@ impl SqliteIndex {
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
-                let (Some(t), Some(c), Some(k)) = (t, c, k) else {
-                    return Err(Error::Argument(format!(
-                        "the host table, column or key of the index `{made_as}` cannot be read from `{made_as}_tv_manifest` on this connection (an SQLite authorizer masks it), so its triggers cannot be recognized: nothing was dropped; allow reads of `{made_as}_tv_manifest` on this connection, or run `drop_index` on a connection that may read it"
+                let conflict = |what: &str| -> Result<()> {
+                    Err(Error::Argument(format!(
+                        "the index `{made_as}` is not in the state its manifest describes ({what}; or an SQLite authorizer masks the manifest fields): nothing was dropped; drop the stray table or trigger by hand, or run `drop_index` on a connection that may read `{made_as}_tv_manifest`, then drop the index again"
                     ))
-                    .into());
+                    .into())
                 };
-                for suffix in TRIGGER_SUFFIXES {
-                    let trigger = format!("{made_as}_tv_{suffix}");
-                    let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
-                    match trigger_row(conn, &trigger)? {
-                        None => {}
-                        Some((_, Some(sql))) if sql == want => ours.push(trigger),
-                        Some((on, sql)) => {
-                            let why = if sql.is_some() {
-                                "is not the text this index created (a renamed table or column, or another trigger)"
-                            } else {
-                                "has SQL that this connection cannot read (an authorizer masks `sqlite_master.sql`)"
-                            };
-                            return Err(Error::Argument(format!(
+                let host = match (t, c, k) {
+                    (Some(t), Some(c), Some(k)) => {
+                        if has_vec {
+                            conflict("a host-column index with a `_tv_vec` table")?;
+                        }
+                        Some((t, c, k))
+                    }
+                    (None, None, None) => {
+                        if !has_vec {
+                            conflict("an own-vector index with no `_tv_vec` table")?;
+                        }
+                        // triggers of ours cannot belong to an own-vector index
+                        for suffix in TRIGGER_SUFFIXES {
+                            let trigger = format!("{made_as}_tv_{suffix}");
+                            if let Some((_, Some(sql))) = trigger_row(conn, &trigger)?
+                                && sql.contains(&format!("INTO \"{made_as}_tv_del\""))
+                            {
+                                conflict(&format!(
+                                    "an own-vector index with the trigger `{trigger}` that writes its `_tv_del` table"
+                                ))?;
+                            }
+                        }
+                        None
+                    }
+                    _ => {
+                        conflict("some of the host table, column and key are missing")?;
+                        None
+                    }
+                };
+                if let Some((t, c, k)) = host {
+                    for suffix in TRIGGER_SUFFIXES {
+                        let trigger = format!("{made_as}_tv_{suffix}");
+                        let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
+                        match trigger_row(conn, &trigger)? {
+                            None => {}
+                            Some((_, Some(sql))) if sql == want => ours.push(trigger),
+                            Some((on, sql)) => {
+                                let why = if sql.is_some() {
+                                    "is not the text this index created (a renamed table or column, or another trigger)"
+                                } else {
+                                    "has SQL that this connection cannot read (an authorizer masks `sqlite_master.sql`)"
+                                };
+                                return Err(Error::Argument(format!(
                                 "trigger `{trigger}` on `{on}` {why}: nothing was dropped; drop that trigger by hand, then drop the index again"
                             ))
                             .into());
+                            }
                         }
                     }
                 }

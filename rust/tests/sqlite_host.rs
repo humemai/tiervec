@@ -1207,6 +1207,7 @@ fn the_trigger_names_of_an_index_belong_to_it() {
 }
 
 /// `drop_index` takes a trigger as the index's own only when its SQL is the text that `create_over` wrote (#610, review of #620)
+#[cfg(feature = "sqlite-bundled")]
 #[test]
 fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -1274,6 +1275,7 @@ fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
 }
 
 /// a renamed column rewrites the triggers: `drop_index` refuses, and drops once they are dropped by hand; a masked manifest field refuses (#620)
+#[cfg(feature = "sqlite-bundled")]
 #[test]
 fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -1321,6 +1323,19 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         "{e}"
     );
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    // a stray table of the name of the vector table does not turn a host-column index into an own-vector one
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch("CREATE TABLE x_tv_vec (a)").unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(
+        e.contains("`_tv_vec`") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
+    c.execute_batch("DROP TABLE x_tv_vec").unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
 }
 
 /// an index opens only with the codes-only setting that it was made with

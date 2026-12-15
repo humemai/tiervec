@@ -1947,10 +1947,29 @@ public final class TieredIndex implements VecIndex {
      * that the release gates hold at the published sizes is the compact layout's, and a tier that fills the room with fp32 has no heap left for its
      * searches and its page cache (issue #321: 7,414,023 rows at 1,536 dimensions fill 97 per cent of 48 GiB in fp32 and held 47.7 GB against 21.5)
      */
-    static boolean wantsCompact(Config cfg, int dim, long rows, long room, boolean compactNow) {
+    static boolean wantsCompact(Config cfg, int dim, long rows, long otherPrecisionRows, long room, boolean compactNow) {
         int part = cfg.maxSegmentRows() == 0 ? LEAST_AUTOMATIC_ROWS : Math.min(cfg.maxSegmentRows(), LEAST_AUTOMATIC_ROWS);
+        int m = cfg.graph().M();
+        Layout heap = onHeap(cfg);
+        // compact must retain less vector heap than the heap layout, else it only costs a rewrite (an fp16 copy is never mapped, so SQ8 codes beside it
+        // grow the heap); under fp16 the rows that record fp32 can still be mapped
+        GraphIndex.Params g = cfg.graph();
+        boolean relieves = Layout.compact(g).rowBytes(dim, m) < heap.rowBytes(dim, m);
+        if (!relieves && g.fp16() && otherPrecisionRows > 0) {
+            relieves = Layout.compact(g.withFp16(false)).rowBytes(dim, m) < new Layout(g.sq8(), false, false).rowBytes(dim, m);
+        }
+        if (!relieves) return false;
+        // a resident segment is priced at the precision that it records: fp32 rows under fp16 take 4 bytes an element, fp16 rows under fp32 take 2
+        long wider = (cfg.graph().fp16() ? 1L : -1L) * otherPrecisionRows * 2L * dim;
         long half = room / 2;
-        return onHeap(cfg).tierBytes(rows, part, dim, cfg.graph().M()) > (compactNow ? (half / 4) * 3 : half);
+        return heap.tierBytes(rows, part, dim, m) + wider > (compactNow ? (half / 4) * 3 : half);
+    }
+
+    /** the rows of the segments whose recorded precision is not the configured one: fp32 under fp16, or fp16 under fp32 */
+    private long otherPrecisionRows(Segment[] segs) {
+        long rows = 0;
+        for (Segment s : segs) if (s.g.params.fp16() != cfg.graph().fp16()) rows += s.n;
+        return rows;
     }
 
     private static long rowsOf(View v) {
@@ -1970,7 +1989,7 @@ public final class TieredIndex implements VecIndex {
         if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null, cfg.graph().fp16());
         if (spillDir == null) return onHeap(); // nothing can be mapped without a directory
         View v = view;
-        return wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs)) ? Layout.compact(cfg.graph().fp16()) : onHeap();
+        return wantsCompact(cfg, dim, rowsOf(v), otherPrecisionRows(v.segs), memoryRoom(), anyCompact(v.segs)) ? Layout.compact(cfg.graph()) : onHeap();
     }
 
     /** AUTO: the segment that is not in the layout of the tier and is changed next, the smallest of them, or null */
@@ -1978,7 +1997,7 @@ public final class TieredIndex implements VecIndex {
         if (!automatic()) return null;
         View v = view;
         if (v.segs.length == 0) return null;
-        boolean compact = wantsCompact(cfg, dim, rowsOf(v), memoryRoom(), anyCompact(v.segs));
+        boolean compact = wantsCompact(cfg, dim, rowsOf(v), otherPrecisionRows(v.segs), memoryRoom(), anyCompact(v.segs));
         if (compact && spillDir == null) return null;
         Segment next = null;
         for (Segment s : v.segs) {
@@ -1995,7 +2014,7 @@ public final class TieredIndex implements VecIndex {
      */
     private boolean inOtherLayout(Segment s, boolean compact) {
         if (!s.g.params.fp16()) return compact ? !s.mapped() : s.mapped();
-        return compact ? s.g.codes == null : s.g.codes != null && !cfg.graph().sq8();
+        return !compact && s.g.codes != null && !cfg.graph().sq8(); // the codes beside an fp16 copy only grow the heap, so none are added
     }
 
     private boolean relayoutReady() {
@@ -2014,7 +2033,7 @@ public final class TieredIndex implements VecIndex {
     private boolean relayout() {
         Segment s = relayoutNext();
         if (s == null) return false;
-        boolean compact = s.g.params.fp16() ? s.g.codes == null : !s.mapped();
+        boolean compact = !s.g.params.fp16() && !s.mapped();
         // the new codes of a compact segment, or the vectors (and codes) of one that comes back to the heap
         long bytes = (long) s.n * (compact ? dim + 12L : onHeap().graphVectorBytes(dim));
         HostEnv.Permit granted = env.acquireBuild(HostEnv.BuildKind.MERGE, bytes);
@@ -2075,7 +2094,7 @@ public final class TieredIndex implements VecIndex {
      * most {@code part} rows beside them; {@code tailRows} are in the tail, which holds each vector once
      */
     private long smallestBytes(long segmentRows, long tailRows, long part) {
-        Layout small = spillDir != null ? Layout.compact(cfg.graph().fp16()) : onHeap();
+        Layout small = spillDir != null ? Layout.compact(cfg.graph()) : onHeap();
         return segmentRows * small.rowBytes(dim, cfg.graph().M()) + tailRows * tailRowBytes() + estimate(Math.min(part, segmentRowCap(small, 0L)), small);
     }
 
@@ -3850,7 +3869,7 @@ public final class TieredIndex implements VecIndex {
     /** the layout of a part of a rebuild after which {@code rows} rows are built: AUTO counts them beside the state that is held until the swap */
     private Layout rebuildLayout(long rows) {
         if (!automatic()) return layout();
-        return wantsCompact(cfg, dim, rows, Math.max(0L, memoryRoom() - bytesHeld()), false) ? Layout.compact(cfg.graph().fp16()) : onHeap();
+        return wantsCompact(cfg, dim, rows, 0L, Math.max(0L, memoryRoom() - bytesHeld()), false) ? Layout.compact(cfg.graph()) : onHeap();
     }
 
     /**
@@ -4806,7 +4825,17 @@ public final class TieredIndex implements VecIndex {
         boolean automatic = cfg.vectorStorage() == VectorStorage.AUTO;
         long rows = tail.size();
         for (Manifest.Entry e : m.entries()) rows += e.n();
-        boolean compact = automatic && wantsCompact(cfg, dim, rows, roomBeside(env, HeapShare.total()), false);
+        long other = 0; // rows of segments that record a precision other than the configured one: priced at their own
+        if (automatic) {
+            for (Manifest.Entry e : m.entries()) {
+                if (
+                    SegmentReader.inspect(dir.resolve(Manifest.segName(e.segId())))
+                        .params()
+                        .fp16() != cfg.graph().fp16()
+                ) other += e.n();
+            }
+        }
+        boolean compact = automatic && wantsCompact(cfg, dim, rows, other, roomBeside(env, HeapShare.total()), false);
         VectorStorage storage = !automatic ? cfg.vectorStorage() : compact ? VectorStorage.MAPPED : VectorStorage.HEAP;
         for (Manifest.Entry e : m.entries()) {
             SegmentReader.Loaded l = SegmentReader.readFull(dir.resolve(Manifest.segName(e.segId())), true, storage);
@@ -4816,7 +4845,7 @@ public final class TieredIndex implements VecIndex {
                 throw new SegmentFormat.CorruptException("segment " + e.segId() + " changed since the manifest was read", "MANIFEST");
             }
             SealedGraph g = l.graph();
-            if (automatic) g = g.as(g.vectors, compact || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
+            if (automatic) g = g.as(g.vectors, (compact && !g.params.fp16()) || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
             Segment s = new Segment(g, l.vers());
             s.fileId = e.segId();
             long[] bits = hidden[segs.size()];

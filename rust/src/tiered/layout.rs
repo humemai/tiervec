@@ -26,10 +26,11 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap
-    pub(crate) fn compact(fp16: bool) -> Layout {
+    /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap. The fp16 copy is never mapped and codes beside it
+    /// add heap, so for it this is the heap layout (`sq8` as configured): a change to it never grows the heap
+    pub(crate) fn compact(sq8: bool, fp16: bool) -> Layout {
         Layout {
-            sq8: true,
+            sq8: sq8 || !fp16,
             mapped: true,
             fp16,
         }
@@ -99,22 +100,20 @@ pub(super) fn relayout_bytes(
 }
 
 /// Whether a change to the compact layout (`compact`) or back would change `seg` (`inOtherLayout` of Java). A compact conversion maps the fp32
-/// vectors from the file; the fp16 copy is never mapped, so for it the conversion makes the codes (the file is written either way): a segment
-/// with fp16 is compact when it has codes, and goes back to the heap form only when the configuration has none.
+/// vectors from the file; the fp16 copy is never mapped and codes beside it grow the heap, so it is never converted to compact (#573): a segment
+/// with fp16 goes back to the heap form (drops its codes) only when the configuration has none.
 pub(super) fn in_other_layout(cfg: &Config, seg: &Segment, compact: bool) -> bool {
     // the precision that the segment records decides, not the configuration: a segment of fp32 from before is mapped when it is compact
     if !seg.info().fp16 {
         return seg.is_mapped() != compact;
     }
-    if compact {
-        seg.sq8.is_none()
-    } else {
-        seg.sq8.is_some() && !cfg.graph.sq8
-    }
+    // the codes beside an fp16 copy only grow the heap, so none are added; a segment that has them goes back when the configuration has none
+    !compact && seg.sq8.is_some() && !cfg.graph.sq8
 }
 
 /// `wantsCompact`: whether a tier of `rows` rows takes the compact layout in `room` bytes. `compact_now` is a tier that has a compact segment
 /// already: it goes back to fp32 only when the rows fit in three quarters of the half.
+#[cfg(test)]
 pub(crate) fn wants_compact(
     cfg: &Config,
     dim: usize,
@@ -143,6 +142,15 @@ pub(crate) fn wants_compact_stored(
     let (dim, m) = (dim as u64, u64::from(cfg.graph.m));
     let on = Layout::on_heap(cfg);
     let at = |fp16| Layout { fp16, ..on };
+    // compact must retain less vector heap than the heap layout, else it only costs a rewrite; under fp16 the rows that record fp32 can still be mapped
+    let g = &cfg.graph;
+    let mut relieves = Layout::compact(g.sq8, g.fp16).row_bytes(dim, m) < on.row_bytes(dim, m);
+    if !relieves && g.fp16 && rows[1] > 0 {
+        relieves = Layout::compact(g.sq8, false).row_bytes(dim, m) < at(false).row_bytes(dim, m);
+    }
+    if !relieves {
+        return false;
+    }
     let total: u64 = rows.iter().sum();
     // the rows, and room for one more build of at most `part` rows with the free heap that G1 wants above it, 7/4 of the estimate
     // (`Layout.tierBytes`)
@@ -159,10 +167,18 @@ impl TieredIndex {
         cfg.vector_storage == VectorStorage::Auto
     }
 
-    /// under the write lock: the rows of the tier, tails included (`rowsOf`)
-    fn rows_of(w: &Writer) -> u64 {
-        let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
-        (tails + w.segs.iter().map(|p| p.rows()).sum::<usize>()) as u64
+    /// under the write lock: the rows of the tier, tails included (`rowsOf`), as `[tail rows, segment rows stored as fp32, segment rows stored
+    /// as the fp16 copy]`: a segment is priced by the precision of its file (#573)
+    fn rows_of(w: &Writer) -> [u64; 3] {
+        let mut rows = [
+            (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64,
+            0,
+            0,
+        ];
+        for p in w.segs.iter() {
+            rows[1 + usize::from(p.segment.info().fp16)] += p.rows() as u64;
+        }
+        rows
     }
 
     /// under the write lock: the layout of a build that starts now (`layout()`). Without a directory nothing can be mapped.
@@ -182,14 +198,14 @@ impl TieredIndex {
             .segs
             .iter()
             .any(|p| in_other_layout(cfg, &p.segment, false));
-        if wants_compact(
+        if wants_compact_stored(
             cfg,
             self.dim,
             Self::rows_of(w),
             self.memory_room(),
             mapped_now,
         ) {
-            Layout::compact(cfg.graph.fp16)
+            Layout::compact(cfg.graph.sq8, cfg.graph.fp16)
         } else {
             Layout::on_heap(cfg)
         }
@@ -199,7 +215,7 @@ impl TieredIndex {
     pub fn is_compact(&self) -> bool {
         let w = lock(&self.write);
         let how = self.layout_of(&w);
-        how.sq8 && how.mapped
+        how.mapped // the compact layout of an fp16 tier has no codes of its own, so the mapping is what tells
     }
 
     /// `smallestBytes`: the heap that the rows need in the smallest layout there is (compact, or fp32 on the heap without a directory), and one
@@ -221,7 +237,7 @@ impl TieredIndex {
         whole: bool,
     ) -> u64 {
         let small = if w.spills() {
-            Layout::compact(w.cfg.graph.fp16)
+            Layout::compact(w.cfg.graph.sq8, w.cfg.graph.fp16)
         } else {
             Layout::on_heap(&w.cfg)
         };
@@ -430,6 +446,53 @@ mod tests {
         c
     }
 
+    /// the compact layout never retains more vector heap than the heap layout, and fp32 rows under fp16 are priced at 4 bytes an element (#573)
+    #[test]
+    fn compact_never_grows_the_heap_and_rows_are_priced_by_their_file() {
+        for (sq8, fp16) in [(false, false), (false, true), (true, false), (true, true)] {
+            for dim in [16u64, 128, 768, 1536] {
+                let heap = Layout {
+                    sq8,
+                    mapped: false,
+                    fp16,
+                };
+                assert!(
+                    Layout::compact(sq8, fp16).row_bytes(dim, 16) <= heap.row_bytes(dim, 16),
+                    "sq8={sq8} fp16={fp16} dim={dim}"
+                );
+            }
+        }
+        let mut half = cfg_of(16, false, 0);
+        half.graph.fp16 = true;
+        let (dim, rows) = (768usize, 1_000_000u64);
+        // an fp16 tier has nothing to relieve whatever the room; fp32 still goes compact
+        assert!(!wants_compact(&half, dim, 10 * rows, 1 << 30, false));
+        assert!(wants_compact(
+            &cfg_of(16, false, 0),
+            dim,
+            10 * rows,
+            1 << 30,
+            false
+        ));
+        // fp32 rows under fp16 are priced wider: a room on the line at 2 bytes is over it with them
+        let need = Layout::on_heap(&half).row_bytes(dim as u64, 16) * rows
+            + Layout::on_heap(&half).build_bytes(100_000, dim as u64, 16) / 4 * 7;
+        assert!(!wants_compact_stored(
+            &half,
+            dim,
+            [rows, 0, 0],
+            2 * need,
+            false
+        ));
+        assert!(wants_compact_stored(
+            &half,
+            dim,
+            [0, rows, 0],
+            2 * need,
+            false
+        ));
+    }
+
     /// `HostProbe.java` (rust/interop) writes the automatic segment limit, the layout choice, the tail limit of a hosted tier, the contract version
     /// and the capabilities of the Java build; this crate must give the same numbers. Run by CI with `TIERVEC_HOST_PROBE` set to the file.
     #[test]
@@ -529,7 +592,7 @@ mod tests {
     #[test]
     fn a_compact_relayout_of_the_fp16_copy_is_charged_its_new_half_array() {
         let (image, n, dim) = (1_000_000u64, 500u64, 768u64);
-        let heap = Layout::compact(false);
+        let heap = Layout::compact(false, false);
         // fp32: mapped on reload, no new array; fp16: never mapped, so 2 * dim a row more
         let fp32 = relayout_bytes(image, n, dim, true, false, heap);
         let fp16 = relayout_bytes(image, n, dim, true, true, heap);

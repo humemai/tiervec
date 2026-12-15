@@ -153,9 +153,9 @@ class AutoLayoutTest {
         }
     }
 
-    /** a compact conversion of an fp16 segment makes its codes and keeps the heap copy: it is done once, and the next pass has nothing to change (#568) */
+    /** AUTO never converts an fp16 segment to compact: the codes beside its heap copy would only grow the heap, and the copy is never mapped (#573) */
     @Test
-    void anFp16SegmentIsConvertedToCompactOnceAndNotAgain() throws IOException {
+    void anFp16SegmentIsNeverConvertedToCompact() throws IOException {
         Host host = new Host();
         TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
         TieredIndex t = tier(c, host);
@@ -166,17 +166,9 @@ class AutoLayoutTest {
         host.budget = 2 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
         host.kinds.clear();
         t.maintain();
-        assertEquals(List.of(HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE, HostEnv.BuildKind.MERGE), host.kinds, "one permit per segment");
-        assertLayout(t, 3, 0, 3);
-        host.kinds.clear();
         t.maintain();
-        t.maintain();
-        assertEquals(List.of(), host.kinds, "the converted segments are in the compact layout: nothing is changed again");
-        // a budget in the band of the hysteresis (the rows would fit, but not in three quarters of the half): a compact tier stays compact
-        host.budget = (long) (2 * 1.1 * new Layout(false, false, true).tierBytes(ROWS, CAP, DIM, M));
-        t.maintain();
-        assertEquals(List.of(), host.kinds, "a tier that is compact stays so inside the band");
-        assertLayout(t, 3, 0, 3);
+        assertEquals(List.of(), host.kinds, "no conversion: it would retain more vector heap than the segments hold now");
+        assertLayout(t, 3, 0, 0);
     }
 
     /** the rule comes from the precision that a segment records: an fp32 segment with codes from before is converted to mapped under an fp16 configuration (#568) */
@@ -201,6 +193,34 @@ class AutoLayoutTest {
         t.maintain();
         t.maintain();
         assertEquals(List.of(), host.kinds, "the mapped fp32 segments are compact: nothing is changed again");
+    }
+
+    /** a mixed directory under graph.fp16=true without SQ8 restores into compact with codes on its fp32 segments only, and a relayout has nothing to change (#573) */
+    @Test
+    void aMixedDirectoryRestoresCompactWithoutCodesOnTheFp16Segments() throws IOException {
+        TieredIndex before = tier(auto(), new Host());
+        before.checkpoint(dir);
+        add(before, 0, ROWS);
+        before.sealNow();
+        before.checkpoint(dir);
+        before.close();
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex mid = track(TieredIndex.open(dir, c, new Host()));
+        add(mid, ROWS, 2 * ROWS);
+        mid.sealNow();
+        mid.checkpoint(dir);
+        mid.close();
+        Host host = new Host();
+        host.budget = 1_000_000;
+        TieredIndex t = track(TieredIndex.open(dir, c, host));
+        int segments = t.segmentCount();
+        assertEquals(6, segments, "three fp32 segments and three fp16 ones");
+        assertLayout(t, segments, 3, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "restore and relayout agree: nothing is changed");
+        assertLayout(t, segments, 3, 3);
     }
 
     @Test

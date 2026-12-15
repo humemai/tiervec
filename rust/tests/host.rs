@@ -362,3 +362,24 @@ fn open_prices_a_segment_by_its_stored_precision_not_the_output_setting() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// a mixed fp32/fp16 directory under `graph.fp16` without SQ8 that AUTO opens compact keeps no codes on its fp16 segments, and a relayout
+/// has nothing to change, as in Java (#573)
+#[test]
+fn a_mixed_directory_opens_compact_without_codes_on_the_fp16_segments() {
+    let dir = directory("open-mixed", 3000, false); // two fp32 segments and a tail
+    let mut cfg = config(VectorStorage::Auto);
+    cfg.max_segments = 8;
+    cfg.graph.fp16 = true;
+    let t = TieredIndex::open_with(&dir, cfg.clone(), SumOrder::Scalar).unwrap();
+    fill(&t, 30_000, 1500);
+    t.seal_now().unwrap();
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    let t = TieredIndex::open_in_with(&dir, cfg, SumOrder::Scalar, Host::new(1_000_000)).unwrap();
+    assert_eq!(t.segments_mapped(), [true, true, false]);
+    assert_eq!(t.segments_sq8(), [true, true, false]);
+    assert!(!t.relayout_now().unwrap(), "open and relayout agree");
+    t.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

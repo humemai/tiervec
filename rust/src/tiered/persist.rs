@@ -31,7 +31,7 @@ pub(super) struct Persist {
     /// whether the tier may write segment files into the directory: false for a cold tier whose directory holds a newer format, which it
     /// owns (the lock) and does not write into
     spills: bool,
-    /// whether the manifest, the tombstone file, the tail file and the directory of `manifest` are known to be flushed: true after our own
+    /// whether the generation file (manifest, tombstones and tail rows) and the directory of `manifest` are known to be flushed: true after our own
     /// publish, false for a generation that `open` read (its writer may have been killed before its last flush)
     flushed: bool,
 }
@@ -164,8 +164,9 @@ fn create_dirs_durably(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
 
 impl TieredIndex {
     /// Writes the tier to a directory as a generation (`TieredIndex.checkpoint`): one file per segment (a segment that the last checkpoint or
-    /// `open` of this tier put in the directory is named again, not written again), a tombstone file with the rows that deletes and replaces
-    /// hid, the tail file, and the manifest, in the order of `docs/SEGMENT-FORMAT.md` ("Publish"). A process killed at any point leaves the
+    /// `open` of this tier put in the directory is named again, not written again), and one generation file that holds the manifest, the
+    /// tombstones (the rows that deletes and replaces hid) and the tail rows, written under a temporary name, flushed, renamed and followed by a
+    /// flush of the directory: two flushes for a generation that reuses its segments (`docs/SEGMENT-FORMAT.md`, "Publish"). A process killed at any point leaves the
     /// generation before this call or the new one, and the next `open` removes the files that the new one does not name.
     ///
     /// The directory is made when it is missing, with its parents. The tier takes the lock of the directory (`Error::Locked`, nothing
@@ -223,14 +224,15 @@ impl TieredIndex {
                         }
                     }
                 }
-                // the tier keeps what it knew: the old directory, or this one as it was
+                // the tier keeps what it knew: the old directory, or this one as it was. A failed publish or flush may have renamed or lost
+                // anything, so nothing is known to be flushed any more: the next publish flushes the directory before its rename
                 w.persist = if same {
                     Some(Persist {
                         dir: real,
                         lock: claim,
                         manifest: cur,
                         spills,
-                        flushed,
+                        flushed: false,
                     })
                 } else {
                     other
@@ -305,6 +307,8 @@ fn publish_generation(
             return Err(e);
         }
     }
+    // before any segment file or generation file is written: a body that a reader refuses is never published
+    manifest::check_body_cap(w.segs.len()).map_err(io_error(dir))?;
     let (high_gen, high_seg) = manifest::highest_on_disk(dir)?;
     let generation = high_gen.max(cur.map_or(0, |c| c.generation)) + 1;
     let mut next_seg = (high_seg + 1).max(cur.map_or(1, |c| c.next_seg));
@@ -356,7 +360,6 @@ fn publish_generation(
     }
     let g = &w.cfg.graph;
     let m = Manifest {
-        major: 2,
         generation,
         epoch: w.epoch,
         hwm,
@@ -377,7 +380,12 @@ fn publish_generation(
         entries,
         raw: Vec::new(),
     };
-    match publish(fs, dir, m, &hidden, &tail, hook) {
+    // the flush of the directory before the rename can be left out only when the generation that this one replaces is known to be durable: this
+    // tier published or flushed it, it is still the newest, and nothing has failed since. Otherwise (the first generation of a directory, a
+    // retry after a failed publish, the first checkpoint after an open) the names of the new segment files could be lost while the rename
+    // survives, with no generation to fall back to
+    let predecessor_durable = cur.is_some() && flushed;
+    match publish(fs, dir, m, &hidden, &tail, predecessor_durable, hook) {
         Ok(done) => {
             manifest::clear_failed(dir); // every file of the new generation was written anew and flushed, segments that it reuses aside
             Ok(Outcome::Published(done, ids))
@@ -396,9 +404,11 @@ fn publish(
     m: Manifest,
     hidden: &[Vec<u64>],
     tail: &TailRows,
+    predecessor_durable: bool,
     hook: &dyn Fn(Step) -> io::Result<()>,
 ) -> Result<Manifest, Error> {
     let at = |step: Step| hook(step).map_err(io_error(dir));
+    manifest::check_body_cap(m.entries.len()).map_err(io_error(dir))?;
     let g = m.generation;
     let fin = dir.join(manifest::manifest_name(g));
     if fin.exists() {
@@ -423,21 +433,19 @@ fn publish(
         }
     }
     let tomb = manifest::encode_tombstones(g, &m.entries, hidden);
-    let tomb_path = dir.join(manifest::tomb_name(g));
-    fs.write_file(&tomb_path, &tomb, false)
-        .map_err(io_error(&tomb_path))?;
-    fs.sync_file(&tomb_path).map_err(io_error(&tomb_path))?;
+    // the generation file is written in parts, never as one array: it is made empty, the tail section goes in through a buffer at its place after
+    // the head and the tombstones (its length and CRC are only known when it has been written), then the head, then the tombstones (#612)
+    let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
+    fs.write_file(&tmp, &[], false).map_err(io_error(&tmp))?;
+    let tail_at = m.head_len() + tomb.len() as u64;
     let (tail_length, tail_crc) = if tail.len() == 0 {
         (0, 0)
     } else {
-        let (bytes, crc) = manifest::encode_tail(g, m.dim as usize, tail);
-        let path = dir.join(manifest::tail_name(g));
-        fs.write_file(&path, &bytes, false)
-            .map_err(io_error(&path))?;
-        fs.sync_file(&path).map_err(io_error(&path))?;
-        (bytes.len() as u64, crc)
+        manifest::stream_tail(g, m.dim as usize, tail, &mut |off, bytes| {
+            fs.write_at(&tmp, tail_at + off, bytes)
+        })
+        .map_err(io_error(&tmp))?
     };
-    at(Step::TailWritten)?;
     let mut done = Manifest {
         tomb_generation: g,
         tomb_length: tomb.len() as u64,
@@ -447,14 +455,18 @@ fn publish(
         tail_crc,
         ..m
     };
-    fs.sync_dir(dir).map_err(io_error(dir))?;
-    at(Step::DirSyncedAfterSegments)?;
+    // one file for the whole generation: one flush of it and one of the directory, which is all that a publish asks of the disk besides
+    // the segments (#331)
     let body = done.encode();
-    let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
-    fs.write_file(&tmp, &body, false).map_err(io_error(&tmp))?;
+    fs.write_at(&tmp, 0, &body).map_err(io_error(&tmp))?;
+    fs.write_at(&tmp, body.len() as u64, &tomb)
+        .map_err(io_error(&tmp))?;
     at(Step::ManifestTmpWritten)?;
     fs.sync_file(&tmp).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpSynced)?;
+    if !predecessor_durable {
+        fs.sync_dir(dir).map_err(io_error(dir))?;
+    }
     fs.rename(&tmp, &fin).map_err(io_error(&fin))?;
     at(Step::ManifestRenamed)?;
     fs.sync_dir(dir).map_err(io_error(dir))?;
@@ -482,12 +494,12 @@ fn records(m: &Manifest, w: &Writer, shape: (usize, Metric), hwm: i64) -> bool {
 }
 
 /// Whether the newest generation of the directory is `m`, its manifest is byte for byte what this version writes for it, every file it names
-/// is there as it describes it, its tombstone file holds exactly the bytes for `hidden` and its tail file exactly the rows of `tail`: writing
-/// them again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
+/// is there as it describes it, and the tombstones and the tail rows inside it are exactly `hidden` and `tail`: writing
+/// it again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
 /// flush has failed (`Manifest.holds`). Nothing is written.
 fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool {
     let g = m.generation;
-    if m.tomb_generation != g || m.tail_rows != tail.len() as u64 || manifest::has_failed(dir) {
+    if m.tail_rows != tail.len() as u64 || manifest::has_failed(dir) {
         return false;
     }
     let same = || -> Result<bool, Error> {
@@ -495,24 +507,220 @@ fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool
             return Ok(false); // another tier has published here, or a publish was cut off
         }
         let path = dir.join(manifest::manifest_name(g));
-        if std::fs::read(&path).map_err(io_error(&path))? != m.encode() {
+        if !manifest::file_is(dir, m, hidden, tail).map_err(io_error(&path))? {
             return Ok(false);
         }
         manifest::load(dir, g)?;
-        let path = dir.join(manifest::tomb_name(g));
-        let want = manifest::encode_tombstones(g, &m.entries, hidden);
-        if std::fs::read(&path).map_err(io_error(&path))? != want {
-            return Ok(false);
-        }
-        if tail.len() == 0 {
-            return Ok(true);
-        }
-        let rows = manifest::read_tail(dir, m)?;
-        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        Ok(rows.held
-            && rows.ids == tail.ids
-            && rows.vers == tail.vers
-            && bits(&rows.vecs) == bits(&tail.vecs))
+        Ok(true)
     };
     same().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod stream_tests {
+    //! The tail section of a generation file is never held as one array (#612, review round 2). The buffer is made tiny, so that every kind of value
+    //! crosses a buffer boundary, and the file must be the same bytes whatever the buffer. A tail section above 2^31 bytes is accepted by length
+    //! arithmetic (a sparse file) and only the body is capped.
+
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::fs::StdFs;
+
+    const DIM: usize = 5;
+    /// the buffer is one setting of the process: the tests that change it take turns
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp/unit-stream")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// rows with random ids and random float bits, NaN payloads included
+    fn rows(n: usize, seed: u64) -> TailRows {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        TailRows {
+            ids: (0..n).map(|_| next() as i64).collect(),
+            vers: (1..=n as i64).collect(),
+            vecs: (0..n * DIM)
+                .map(|_| f32::from_bits(next() as u32))
+                .collect(),
+            held: true,
+        }
+    }
+
+    fn publish_rows(dir: &Path, tail: &TailRows) -> Manifest {
+        let mut m = Manifest::for_tests();
+        m.dim = DIM as u32;
+        m.version_counter = tail.len() as i64;
+        super::publish(&StdFs, dir, m, &[], tail, false, &|_| Ok(())).unwrap()
+    }
+
+    fn same(a: &TailRows, b: &TailRows) -> bool {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        a.ids == b.ids && a.vers == b.vers && bits(&a.vecs) == bits(&b.vecs)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn the_file_is_the_same_for_every_buffer_and_reads_back_across_the_boundaries() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let tail = rows(333, 7);
+        let mut reference: Option<Vec<u8>> = None;
+        for buf in [1 << 20, 8, 9, 12, 13, 40, 41, 64, 1000] {
+            manifest::set_buffer_size(buf);
+            let dir = scratch(&format!("buf{buf}"));
+            let m = publish_rows(&dir, &tail);
+            let file = std::fs::read(dir.join(manifest::manifest_name(1))).unwrap();
+            assert_eq!(
+                reference.get_or_insert_with(|| file.clone()),
+                &file,
+                "buffer {buf}"
+            );
+            assert_eq!(m.tail_length, manifest::tail_length(DIM, tail.len()));
+            for read_buf in [8, 11, 4096, 1 << 20] {
+                manifest::set_buffer_size(read_buf);
+                let back = manifest::read_tail(&dir, &m).unwrap();
+                assert!(
+                    same(&tail, &back),
+                    "written with {buf}, read with {read_buf}"
+                );
+                let (latest, _) = manifest::read_latest(&dir).unwrap();
+                assert_eq!(
+                    (latest.tail_rows, latest.tail_crc),
+                    (m.tail_rows, m.tail_crc)
+                );
+            }
+            manifest::set_buffer_size(buf);
+            assert!(holds(&dir, &m, &[], &tail), "holds with buffer {buf}");
+            assert!(!holds(&dir, &m, &[], &rows(333, 8)), "other rows");
+        }
+        manifest::set_buffer_size(1 << 20);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn a_damaged_byte_is_found_whatever_the_buffer() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        manifest::set_buffer_size(13);
+        let dir = scratch("damaged");
+        let m = publish_rows(&dir, &rows(50, 3));
+        let path = dir.join(manifest::manifest_name(1));
+        let mut file = std::fs::read(&path).unwrap();
+        let at = (m.raw.len() as u64 + m.tomb_length) as usize + 40 + 21;
+        file[at] ^= 0x10;
+        std::fs::write(&path, file).unwrap();
+        let outcome = manifest::read_tail(&dir, &m);
+        manifest::set_buffer_size(1 << 20);
+        assert!(matches!(outcome, Err(Error::Corrupt { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn a_tail_above_2_to_31_bytes_is_accepted_and_only_the_body_is_capped() {
+        use crate::fs::write_all_at;
+        let dir = scratch("big");
+        let m = publish_rows(&dir, &rows(4, 1));
+        let path = dir.join(manifest::manifest_name(1));
+        let small = std::fs::read(&path).unwrap();
+        let n: u64 = 60_000_000; // 60 M rows of dimension 5: 1.44 G bytes of vectors and 960 M bytes of ids and versions
+        let len = manifest::tail_length(DIM, n as usize);
+        assert!(len > 1 << 31, "the section is above 2^31 bytes: {len}");
+        let big = Manifest {
+            tail_rows: n,
+            tail_length: len,
+            tail_crc: 0,
+            ..m.clone()
+        };
+        let head = big.encode();
+        let tomb = &small[m.raw.len()..m.raw.len() + m.tomb_length as usize];
+        std::fs::remove_file(&path).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        write_all_at(&file, &head, 0).unwrap();
+        write_all_at(&file, tomb, head.len() as u64).unwrap();
+        write_all_at(
+            &file,
+            &manifest::tail_header_bytes(1, n, DIM),
+            (head.len() + tomb.len()) as u64,
+        )
+        .unwrap();
+        file.set_len((head.len() + tomb.len()) as u64 + len)
+            .unwrap();
+        // the header and the lengths only: no row is read
+        let (loaded, _) = manifest::read_latest(&dir).unwrap();
+        assert_eq!((loaded.tail_rows, loaded.tail_length), (n, len));
+        // a body above the cap is refused before anything of it is read
+        let capped = scratch("capped");
+        let file = std::fs::File::create(capped.join(manifest::manifest_name(1))).unwrap();
+        let mut frame = b"TVMAN001".to_vec();
+        frame.extend_from_slice(&3u16.to_le_bytes());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&(65u32 << 20).to_le_bytes());
+        write_all_at(&file, &frame, 0).unwrap();
+        file.set_len(70 << 20).unwrap();
+        match manifest::read_latest(&capped) {
+            Err(Error::Corrupt { .. }) => {}
+            other => panic!("expected a corrupt generation, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn a_manifest_above_the_body_cap_is_refused_before_anything_is_written() {
+        let dir = scratch("cap");
+        let old = publish_rows(&dir, &rows(4, 1));
+        let before: Vec<String> = names(&dir);
+        let mut m = Manifest::for_tests();
+        m.dim = DIM as u32;
+        m.generation = 2;
+        // the cap is checked first: the entries name no segment file
+        m.entries = (0..1_400_000)
+            .map(|i| Entry {
+                segment_id: i,
+                n: 0,
+                file_length: 0,
+                header_crc: 0,
+                ver_min: 0,
+                ver_max: 0,
+            })
+            .collect();
+        match super::publish(&StdFs, &dir, m, &[], &TailRows::default(), false, &|_| {
+            Ok(())
+        }) {
+            Err(Error::Io { source, .. }) => {
+                assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
+                assert!(
+                    source.to_string().contains("above the 67108864 bytes"),
+                    "{source}"
+                );
+            }
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(names(&dir), before, "nothing was created");
+        let (open, _) = manifest::read_latest(&dir).unwrap();
+        assert_eq!(open.generation, old.generation);
+        // one entry fewer than the cap allows is not refused by the check
+        assert!(manifest::check_body_cap(1_398_098).is_ok());
+        assert!(manifest::check_body_cap(1_398_099).is_err());
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
 }

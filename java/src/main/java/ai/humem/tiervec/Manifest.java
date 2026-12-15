@@ -63,13 +63,13 @@ public record Manifest(
     /** a value that was not set (the epoch and the high-water id of a tier that never had an epoch) */
     public static final long NONE = Long.MIN_VALUE;
     /**
-     * The version of the manifest that this code writes. A reader refuses a larger major and opens a larger minor, like the segment format.
-     * This code also reads major 1, which has no tail fields. A reader of major 1 refuses major 2, so it never serves segments without their
-     * tail.
+     * The version of the generation file that this code writes and reads. A reader refuses any other major (older layouts are not read) and
+     * opens a larger minor, like the segment format. Major 3 is the layout with the tombstones and the tail inside the generation file; majors
+     * 1 and 2 kept them in files of their own and are refused.
      */
-    public static final int FORMAT_MAJOR = 2,
+    public static final int FORMAT_MAJOR = 3,
         FORMAT_MINOR = 0;
-    /** the version of the tombstone file, which has its own number */
+    /** the version of the tombstone section, which has its own number */
     static final int TOMB_MAJOR = 1,
         TOMB_MINOR = 0;
 
@@ -78,13 +78,13 @@ public record Manifest(
     private static final Pattern MANIFEST_NAME = Pattern.compile("manifest-(\\d{20})\\.tvm");
     private static final Pattern GEN_FILE = Pattern.compile("(manifest|tomb|tail)-(\\d{20})\\.(tvm|tvd|tvt)(\\.tmp)?");
     private static final Pattern SEG_FILE = Pattern.compile("seg-(\\d{6,19})\\.tvs(\\.tmp)?");
-    /** bytes of the body before the entries, in major 1 and in major 2 (which adds the tail fields) */
-    private static final int FIXED_BODY_1 = 100,
-        FIXED_BODY_2 = 124;
+    /** bytes of the body before the entries */
+    private static final int FIXED_BODY = 124;
     /** magic, major, minor and body length: the part of a manifest that is the same in every version */
     private static final int FRAME = 16;
     private static final int ENTRY_BYTES = 48;
-    private static final long MAX_MANIFEST = 64L << 20;
+    /** the most that a reader holds of the manifest body, and so the most that a writer publishes: a generation that cannot be read is data loss */
+    static final long MAX_BODY = 64L << 20;
     /**
      * The directories, by real path, in which a publish or a flush of this process threw an {@code IOException} and no publish has succeeded
      * since. A system may drop what a failed flush could not write and report success for the next one, so {@link #holds} accepts no generation
@@ -121,22 +121,14 @@ public record Manifest(
         return String.format(Locale.ROOT, "seg-%06d.tvs", segId);
     }
 
-    public static String tombName(long generation) {
-        return String.format(Locale.ROOT, "tomb-%020d.tvd", generation);
-    }
-
-    public static String tailName(long generation) {
-        return String.format(Locale.ROOT, "tail-%020d.tvt", generation);
-    }
-
     // ---- publish ----
 
     /**
      * Makes {@code m} the live generation. The segment files it names must already exist, written and flushed (SegmentWriter does that).
-     * Order: write and flush the tombstone file, then the tail file when there are tail rows, flush the directory (the new names are durable),
-     * write the manifest under a temporary name, flush it, rename it to its final name, flush the directory. The hook is called after each
-     * step. Nothing is cleaned up here: {@link #gc} removes what the new manifest no longer names, once the caller has switched to the new
-     * generation.
+     * The generation is one file: the manifest, then the tombstone section, then the tail section. Order: write the whole file under a
+     * temporary name, flush it, rename it to its final name, flush the directory: two flushes when the caller knows the generation it replaces to be
+     * durable, three otherwise (the directory is flushed before the rename, see {@link #publish(Path, Manifest, long[][], TailFile.Rows, FaultHook, boolean)}). The hook is called after each step. Nothing is
+     * cleaned up here: {@link #gc} removes what the new manifest no longer names, once the caller has switched to the new generation.
      *
      * @return the manifest as written (with the tombstone and tail fields filled in)
      */
@@ -151,8 +143,20 @@ public record Manifest(
      * the tail file, in the order of their versions; no tail file is written when there are none.
      */
     static Manifest publish(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
+        return publish(dir, m, hidden, tail, hook, false);
+    }
+
+    /**
+     * {@link #publish(Path, Manifest, long[][], TailFile.Rows, FaultHook)} for a caller that may know that the generation this one replaces is
+     * durable: {@code fallbackDurable} is true when the caller wrote or flushed that generation itself, it is still the newest in {@code dir}, and
+     * its file and the directory were flushed. Then the flush of the directory before the rename is skipped: if a power cut loses the names of the
+     * new segment files while the rename survives, the readers skip this generation and the one before, which is durable, serves. With no such
+     * generation (the first of a directory, a retry after a failed publish, the first checkpoint after an {@code open}) the directory is flushed
+     * before the rename, so that the names of the segment files are durable when the new generation becomes visible.
+     */
+    static Manifest publish(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook, boolean fallbackDurable) throws IOException {
         try {
-            Manifest out = write(dir, m, hidden, tail, hook);
+            Manifest out = write(dir, m, hidden, tail, hook, fallbackDurable);
             FAILED.remove(key(dir)); // every file of the new generation was written anew and flushed, segments that it reuses aside
             return out;
         } catch (IOException e) {
@@ -170,8 +174,20 @@ public record Manifest(
     }
 
     /** the steps of {@link #publish} */
-    private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook) throws IOException {
+    private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook, boolean fallbackDurable) throws IOException {
         Objects.requireNonNull(hook, "hook");
+        final long body = FIXED_BODY + ENTRY_BYTES * (long) m.entries().size();
+        if (body > MAX_BODY) throw new IllegalArgumentException(
+            "the manifest of generation " +
+                m.generation() +
+                " would be " +
+                body +
+                " bytes for " +
+                m.entries().size() +
+                " segments, above the limit of " +
+                MAX_BODY +
+                "; nothing was published"
+        );
         final Path fin = dir.resolve(manifestName(m.generation()));
         if (Files.exists(fin)) throw new FileAlreadyExistsException(fin.toString());
         hook.at(FaultHook.Step.SEGMENTS_WRITTEN);
@@ -184,44 +200,25 @@ public record Manifest(
             );
         }
         byte[] tomb = encodeTombstones(m.generation(), m.entries(), hidden);
-        try (
-            FileChannel ch = FileChannel.open(
-                dir.resolve(tombName(m.generation())),
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE
-            )
-        ) {
-            writeFully(ch, tomb);
-            ch.force(true);
-        }
-        TailFile.Written written =
-            tail.size() == 0 ? new TailFile.Written(0L, 0) : TailFile.write(dir.resolve(tailName(m.generation())), m.generation(), m.fingerprint().dim(), tail);
-        hook.at(FaultHook.Step.TAIL_WRITTEN);
-        Manifest out = new Manifest(
-            m.generation(),
-            m.epoch(),
-            m.hwm(),
-            m.versionCounter(),
-            m.nextSegId(),
-            m.fingerprint(),
-            m.entries(),
-            m.generation(),
-            tomb.length,
-            tombChecksum(tomb, FORMAT_MAJOR),
-            tail.size(),
-            written.length(),
-            written.crc(),
-            FORMAT_MAJOR
-        );
-        SegmentFormat.fsyncDir(dir);
-        hook.at(FaultHook.Step.DIR_SYNCED_AFTER_SEGMENTS);
-        byte[] body = out.encode(FORMAT_MAJOR, FORMAT_MINOR);
+        // The segment files were created before this call and their names are not flushed. With a durable generation beside it, a power cut that loses
+        // one of those names makes the readers skip this generation and serve the older one. Without one the names are flushed before the rename.
+        if (!fallbackDurable || FAILED.contains(key(dir))) SegmentFormat.fsyncDir(dir);
         final Path tmp = dir.resolve(manifestName(m.generation()) + ".tmp");
+        Manifest out;
         try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-            writeFully(ch, body);
+            // The tail section is streamed through a buffer, at the place where it will lie, and the manifest that records its length and CRC32C is
+            // written at the start of the file once they are known: the generation is never held as one array.
+            final long headLen = FIXED_BODY + ENTRY_BYTES * (long) m.entries().size() + 4;
+            final long tailAt = headLen + tomb.length;
+            final TailFile.Written written =
+                tail.size() == 0 ? new TailFile.Written(0L, 0) : TailFile.emit(m.generation(), m.fingerprint().dim(), tail, TailFile.at(ch, tailAt));
+            out = withSections(m, tomb, tail.size(), written);
+            final byte[] head = out.encode(FORMAT_MAJOR, FORMAT_MINOR);
+            if (head.length != headLen) throw new IllegalStateException("manifest is " + head.length + " bytes, expected " + headLen);
+            writeFully(ch, head, 0);
+            writeFully(ch, tomb, headLen);
             hook.at(FaultHook.Step.MANIFEST_TMP_WRITTEN);
-            ch.force(true);
+            SegmentFormat.force(ch);
         }
         hook.at(FaultHook.Step.MANIFEST_TMP_SYNCED);
         Files.move(tmp, fin, StandardCopyOption.ATOMIC_MOVE);
@@ -231,9 +228,29 @@ public record Manifest(
         return out;
     }
 
-    private static void writeFully(FileChannel ch, byte[] b) throws IOException {
+    /** {@code m} with the fields that describe the tombstone section and the tail section of this generation */
+    private static Manifest withSections(Manifest m, byte[] tomb, long tailRows, TailFile.Written tail) {
+        return new Manifest(
+            m.generation(),
+            m.epoch(),
+            m.hwm(),
+            m.versionCounter(),
+            m.nextSegId(),
+            m.fingerprint(),
+            m.entries(),
+            m.generation(),
+            tomb.length,
+            tombChecksum(tomb),
+            tailRows,
+            tail.length(),
+            tail.crc(),
+            FORMAT_MAJOR
+        );
+    }
+
+    private static void writeFully(FileChannel ch, byte[] b, long pos) throws IOException {
         ByteBuffer bb = ByteBuffer.wrap(b);
-        while (bb.hasRemaining()) ch.write(bb);
+        while (bb.hasRemaining()) pos += ch.write(bb, pos);
     }
 
     // ---- read ----
@@ -271,31 +288,57 @@ public record Manifest(
     }
 
     /**
-     * True when the manifest file of the highest generation in {@code dir}, valid or not, holds exactly {@code bytes}; false when it does not,
-     * when there is none, when it cannot be read, and for null. A temporary manifest does not count.
+     * True when the manifest file of the highest generation in {@code dir}, valid or not, starts with exactly {@code bytes} (the manifest
+     * part of a generation file, which its tombstone and tail sections follow); false when it does not, when there is none, when it cannot be
+     * read, and for null. A temporary manifest does not count.
      */
     static boolean isNewest(Path dir, byte[] bytes) {
         if (bytes == null) return false;
         try {
             List<Long> gens = generations(dir);
             if (gens.isEmpty()) return false;
-            Path p = dir.resolve(manifestName(gens.get(0)));
-            return Files.size(p) == bytes.length && Arrays.equals(Files.readAllBytes(p), bytes);
+            return startsWith(dir.resolve(manifestName(gens.get(0))), bytes);
         } catch (IOException e) {
             return false;
         }
     }
 
-    /** the bytes of the manifest file of {@code m} in {@code dir}, or null when it cannot be read or does not decode to {@code m} */
+    private static boolean startsWith(Path p, byte[] prefix) throws IOException {
+        try (FileChannel ch = FileChannel.open(p, StandardOpenOption.READ)) {
+            if (ch.size() < prefix.length) return false;
+            ByteBuffer b = ByteBuffer.allocate(prefix.length);
+            while (b.hasRemaining()) if (ch.read(b, b.position()) < 0) return false;
+            return Arrays.equals(b.array(), prefix);
+        }
+    }
+
+    /** the bytes of the manifest part of the generation file of {@code m} in {@code dir}, or null when it cannot be read or does not decode to {@code m} */
     static byte[] bytesOf(Path dir, Manifest m) {
-        try {
-            Path p = dir.resolve(manifestName(m.generation()));
-            if (Files.size(p) > MAX_MANIFEST) return null;
-            byte[] raw = Files.readAllBytes(p);
-            return decode(raw).equals(m) ? raw : null;
+        try (FileChannel ch = FileChannel.open(dir.resolve(manifestName(m.generation())), StandardOpenOption.READ)) {
+            byte[] head = readHead(ch);
+            if (!decode(head, ch.size()).equals(m)) return null;
+            return head; // as it is in the file, a newer minor included
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /**
+     * The manifest part of the generation file {@code ch} (the body and its CRC), read by the body length that the frame holds. Only this part
+     * is read into memory: the body is capped at {@link #MAX_BODY}, and the sections that follow are read by position.
+     */
+    private static byte[] readHead(FileChannel ch) throws IOException {
+        ByteBuffer first = ByteBuffer.allocate(16);
+        while (first.hasRemaining()) {
+            if (ch.read(first, first.position()) < 0) throw new CorruptException("manifest too short (" + ch.size() + " bytes)", "MANIFEST");
+        }
+        final long bodyLen = Integer.toUnsignedLong(first.order(ByteOrder.LITTLE_ENDIAN).getInt(12));
+        if (bodyLen < FRAME || bodyLen > MAX_BODY) throw new CorruptException("bad manifest length", "MANIFEST");
+        ByteBuffer all = ByteBuffer.allocate((int) bodyLen + 4);
+        while (all.hasRemaining()) {
+            if (ch.read(all, all.position()) < 0) throw new CorruptException("bad manifest length", "MANIFEST");
+        }
+        return all.array();
     }
 
     private static List<Long> generations(Path dir) throws IOException {
@@ -317,8 +360,17 @@ public record Manifest(
 
     private static Manifest load(Path dir, long gen) throws IOException {
         final Path p = dir.resolve(manifestName(gen));
-        if (Files.size(p) > MAX_MANIFEST) throw new CorruptException("manifest file is implausibly large", "MANIFEST");
-        Manifest m = decode(Files.readAllBytes(p));
+        final Manifest m;
+        final long size;
+        try (FileChannel ch = FileChannel.open(p, StandardOpenOption.READ)) {
+            size = ch.size();
+            final byte[] head = readHead(ch);
+            m = decode(head, size);
+            if (m.generation() == gen) {
+                parseTombstones(readSection(ch, head.length, m.tombLength(), "TOMBSTONES"), m);
+                if (m.tailRows() > 0) TailFile.check(ch, head.length + m.tombLength(), m);
+            }
+        }
         if (m.generation() != gen) throw new CorruptException(
             "generation " + m.generation() + " inside " + p.getFileName() + " does not match its name",
             "MANIFEST"
@@ -344,48 +396,64 @@ public record Manifest(
                 throw new CorruptException("segment file " + sp.getFileName() + " does not match its manifest entry", "MANIFEST");
             }
         }
-        readTombstones(dir, m);
-        if (m.tailRows() > 0) TailFile.check(dir.resolve(tailName(m.generation())), m);
         return m;
     }
 
     // ---- nothing to publish ----
 
     /**
-     * True when the newest generation of {@code dir} is {@code m}, its manifest is byte for byte what this code writes for {@code m} (so not an
-     * older major or another minor), every file it names is present as it describes them, its tombstone file holds exactly the bytes for
-     * {@code hidden} and its tail file exactly the rows of {@code tail}: publishing them again would record nothing new. False for anything
-     * else, a file that cannot be read included, and a directory in which a publish or a flush has failed ({@link #FAILED}); the caller then
-     * publishes. Segment files are checked as {@link #readLatest} checks them, which reads no section, like a publish that reuses them. Nothing
-     * is written.
+     * True when the newest generation of {@code dir} is {@code m} and its file is byte for byte what this code writes for {@code m}, {@code hidden}
+     * and {@code tail} (so not an older major or another minor, and the tombstone and tail sections hold exactly those rows): publishing them
+     * again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
+     * flush has failed ({@link #FAILED}); the caller then publishes. Segment files are checked as {@link #load} checks them, which reads no
+     * section, like a publish that reuses them. Nothing is written.
      */
     static boolean holds(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail) {
         final long g = m.generation();
         if (m.tombGeneration() != g || m.tailRows() != tail.size() || FAILED.contains(key(dir))) return false;
         try {
             if (highestOnDisk(dir)[0] != g) return false; // another tier of this process has published here, or a publish was cut off
-            if (!Arrays.equals(Files.readAllBytes(dir.resolve(manifestName(g))), m.encode(FORMAT_MAJOR, FORMAT_MINOR))) return false;
+            byte[] tomb = encodeTombstones(g, m.entries(), hidden);
+            byte[] head = m.encode(FORMAT_MAJOR, FORMAT_MINOR);
+            Path file = dir.resolve(manifestName(g));
+            try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+                final long tailLen = tail.size() == 0 ? 0 : TailFile.length(m.fingerprint().dim(), tail.size());
+                if (ch.size() != head.length + tomb.length + tailLen) return false;
+                if (!sameAt(ch, 0, head) || !sameAt(ch, head.length, tomb)) return false;
+                if (tail.size() > 0) {
+                    // the rows are encoded again and compared with the file as they come, through a buffer
+                    final long[] pos = { head.length + (long) tomb.length };
+                    final boolean[] same = { true };
+                    TailFile.Written w = TailFile.emit(g, m.fingerprint().dim(), tail, (b, off, len) -> {
+                        if (same[0] && !sameAt(ch, pos[0], Arrays.copyOfRange(b, off, off + len))) same[0] = false;
+                        pos[0] += len;
+                    });
+                    if (!same[0] || w.length() != m.tailLength() || w.crc() != m.tailCrc()) return false;
+                }
+            }
             load(dir, g);
-            if (!Arrays.equals(Files.readAllBytes(dir.resolve(tombName(g))), encodeTombstones(g, m.entries(), hidden))) return false;
-            return tail.size() == 0 || tail.sameAs(TailFile.read(dir.resolve(tailName(g)), m));
+            return true;
         } catch (IOException e) {
             return false;
         }
     }
 
+    /** true when the bytes of {@code ch} from {@code pos} are {@code want} */
+    private static boolean sameAt(FileChannel ch, long pos, byte[] want) throws IOException {
+        ByteBuffer b = ByteBuffer.allocate(want.length);
+        while (b.hasRemaining()) if (ch.read(b, pos + b.position()) < 0) return false;
+        return Arrays.equals(b.array(), want);
+    }
+
     /**
-     * Flushes the manifest, the tombstone file and the tail file of {@code m}, then the directory (not on Windows, like {@link #publish}). For a
+     * Flushes the generation file of {@code m}, then the directory (not on Windows, like {@link #publish}). For a
      * generation that this process did not publish itself: a process that was killed after the rename may not have flushed it. The segment
      * files are not flushed again, as a publish that reuses them does not.
      */
     static void flush(Path dir, Manifest m) throws IOException {
-        List<String> names = new ArrayList<>(List.of(manifestName(m.generation()), tombName(m.tombGeneration())));
-        if (m.tailRows() > 0) names.add(tailName(m.generation()));
         try {
-            for (String name : names) {
-                try (FileChannel ch = FileChannel.open(dir.resolve(name), StandardOpenOption.WRITE)) {
-                    ch.force(true);
-                }
+            try (FileChannel ch = FileChannel.open(dir.resolve(manifestName(m.generation())), StandardOpenOption.WRITE)) {
+                SegmentFormat.force(ch);
             }
         } catch (IOException e) {
             FAILED.add(key(dir));
@@ -431,8 +499,6 @@ public record Manifest(
     static int gc(Path dir, Manifest live, boolean published) throws IOException {
         Set<String> keep = new HashSet<>();
         keep.add(manifestName(live.generation()));
-        keep.add(tombName(live.tombGeneration()));
-        if (live.tailRows() > 0) keep.add(tailName(live.generation()));
         for (Entry e : live.entries()) keep.add(segName(e.segId()));
         int deleted = 0;
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
@@ -528,7 +594,7 @@ public record Manifest(
                 throw new CorruptException("segment file " + segName(e.segId()) + " does not match its manifest entry", "MANIFEST");
             }
         }
-        if (m.tailRows() > 0) TailFile.read(dir.resolve(tailName(m.generation())), m);
+        if (m.tailRows() > 0) readTail(dir, m);
     }
 
     /** whether a segment file name is that of a segment which waits for a checkpoint; asked after the name was listed, so a new one is seen */
@@ -564,10 +630,9 @@ public record Manifest(
 
     // ---- bytes of the manifest ----
 
-    /** the bytes of this manifest in the layout of {@code major}: major 1 has no tail fields, so it cannot name a tail */
+    /** the bytes of the manifest part of a generation file (the body and its CRC), which the tombstone and tail sections follow */
     byte[] encode(int major, int minor) {
-        if (major == 1 && tailRows != 0) throw new IllegalStateException("a manifest of major 1 cannot name a tail");
-        final int body = (major == 1 ? FIXED_BODY_1 : FIXED_BODY_2) + ENTRY_BYTES * entries.size();
+        final int body = FIXED_BODY + ENTRY_BYTES * entries.size();
         ByteBuffer b = ByteBuffer.allocate(body + 4).order(ByteOrder.LITTLE_ENDIAN);
         b.put(MAGIC)
             .putShort((short) major)
@@ -580,7 +645,7 @@ public record Manifest(
         b.put((byte) SegmentFormat.LAYOUT_CSR).put((byte) ((fingerprint.sq8() ? 1 : 0) | (fingerprint.sq8Only() ? 2 : 0)));
         b.putInt(fingerprint.M()).putInt(fingerprint.efConstruction());
         b.putLong(tombGeneration).putLong(tombLength).putInt(tombCrc).putInt(0);
-        if (major != 1) b.putLong(tailRows).putLong(tailLength).putInt(tailCrc).putInt(0);
+        b.putLong(tailRows).putLong(tailLength).putInt(tailCrc).putInt(0);
         b.putInt(entries.size());
         for (Entry e : entries) {
             b.putLong(e.segId()).putLong(e.n()).putLong(e.fileLength()).putInt(e.headerCrc()).putInt(0).putLong(e.verMin()).putLong(e.verMax());
@@ -591,6 +656,11 @@ public record Manifest(
     }
 
     static Manifest decode(byte[] raw) throws IOException {
+        return decode(raw, raw.length);
+    }
+
+    /** decodes the manifest part {@code raw} of a generation file of {@code fileLength} bytes: the sections after it are not in {@code raw}, but their lengths must add up */
+    static Manifest decode(byte[] raw, long fileSize) throws IOException {
         if (raw.length < FRAME + 4) throw new CorruptException("manifest too short (" + raw.length + " bytes)", "MANIFEST");
         ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < MAGIC.length; i++) {
@@ -600,14 +670,14 @@ public record Manifest(
         // length and the CRC are checked before the version is believed: a damaged version field is damage, and only an intact file can say that
         // it is in a newer format (#123)
         final long bodyLen = Integer.toUnsignedLong(b.getInt(12));
-        if (bodyLen < FRAME || bodyLen + 4 != raw.length) throw new CorruptException("bad manifest length", "MANIFEST");
+        if (bodyLen < FRAME || bodyLen + 4 > raw.length) throw new CorruptException("bad manifest length", "MANIFEST");
         final int bl = (int) bodyLen;
         if (SegmentFormat.crc32c(raw, 0, bl) != b.getInt(bl)) throw new CorruptException("CRC32C mismatch", "MANIFEST");
         final int major = b.getShort(8) & 0xFFFF;
-        if (major < 1 || major > FORMAT_MAJOR) throw new UnsupportedException(
-            "manifest format major version " + major + " is not supported (this reader supports " + FORMAT_MAJOR + ")"
+        if (major != FORMAT_MAJOR) throw new UnsupportedException(
+            "manifest format major version " + major + " is not supported (this reader supports only " + FORMAT_MAJOR + ")"
         );
-        final int fixed = major == 1 ? FIXED_BODY_1 : FIXED_BODY_2;
+        final int fixed = FIXED_BODY;
         if (bodyLen < fixed) throw new CorruptException("bad manifest length", "MANIFEST");
         b.limit(bl);
         b.position(16);
@@ -631,19 +701,16 @@ public record Manifest(
             long tombLen = b.getLong();
             int tombCrc = b.getInt();
             b.getInt(); // reserved
-            long tailRows = 0;
-            long tailLen = 0;
-            int tailCrc = 0;
-            if (major != 1) {
-                tailRows = b.getLong();
-                tailLen = b.getLong();
-                tailCrc = b.getInt();
-                b.getInt(); // reserved
-            }
+            long tailRows = b.getLong();
+            long tailLen = b.getLong();
+            int tailCrc = b.getInt();
+            b.getInt(); // reserved
             long count = Integer.toUnsignedLong(b.getInt());
             if (count > (bodyLen - fixed) / ENTRY_BYTES) throw new CorruptException("entry count " + count + " does not fit the manifest", "MANIFEST");
             if (dim < 1 || gen < 0 || nextSeg < 0 || tombGen < 0 || tombLen < 0) throw new CorruptException("bad manifest field", "MANIFEST");
             if (tailRows < 0 || tailLen < 0 || (tailRows == 0) != (tailLen == 0)) throw new CorruptException("bad tail fields in the manifest", "MANIFEST");
+            if (tombGen != gen) throw new CorruptException("the tombstone section of generation " + gen + " names generation " + tombGen, "MANIFEST");
+            if (tombLen > Integer.MAX_VALUE - 8 || bodyLen + 4 + tombLen + tailLen != fileSize) throw new CorruptException("bad manifest length", "MANIFEST");
             Metric metric = SegmentFormat.metricOf(metricCode);
             if (idWidth != SegmentFormat.ID_WIDTH) throw new UnsupportedException("id width " + idWidth + " is not supported");
             if (layout != SegmentFormat.LAYOUT_CSR) throw new UnsupportedException("layer 0 layout " + layout + " is not supported");
@@ -723,35 +790,60 @@ public record Manifest(
         return rest != 0 && bits.length > 0 && bits[bits.length - 1] >>> rest != 0L;
     }
 
+    /** the {@code len} bytes at {@code pos} of the generation file {@code ch}, for a section that the manifest describes (cut off: corrupt) */
+    private static byte[] readSection(FileChannel ch, long pos, long len, String what) throws IOException {
+        if (len > Integer.MAX_VALUE - 8 || pos + len > ch.size()) throw new CorruptException(
+            "the " + what.toLowerCase(Locale.ROOT) + " section is cut off",
+            what
+        );
+        ByteBuffer b = ByteBuffer.allocate((int) len);
+        while (b.hasRemaining()) {
+            if (ch.read(b, pos + b.position()) < 0) throw new CorruptException("the " + what.toLowerCase(Locale.ROOT) + " section is cut off", what);
+        }
+        return b.array();
+    }
+
     /**
-     * The hidden rows of every segment of {@code m}, read from its tombstone file in {@code dir}: one bitmap per entry, in entry order, in the
-     * layout that {@link #publish} takes. The file is compared with the length and CRC that the manifest holds before it is read.
+     * The hidden rows of every segment of {@code m}, read from the tombstone section of its generation file in {@code dir}: one bitmap per entry,
+     * in entry order, in the layout that {@link #publish} takes. The section is compared with the length and CRC that the manifest holds before
+     * it is read.
      */
     static long[][] readTombstones(Path dir, Manifest m) throws IOException {
-        final Path tp = dir.resolve(tombName(m.tombGeneration()));
-        byte[] tomb;
+        try (FileChannel ch = open(dir, m)) {
+            return parseTombstones(readSection(ch, readHead(ch).length, m.tombLength(), "TOMBSTONES"), m);
+        }
+    }
+
+    /** the rows of the tail section of {@code m}, which has at least one row, after the checks of {@link TailFile#read} */
+    static TailFile.Rows readTail(Path dir, Manifest m) throws IOException {
+        try (FileChannel ch = open(dir, m)) {
+            return TailFile.read(ch, readHead(ch).length + m.tombLength(), m);
+        }
+    }
+
+    private static FileChannel open(Path dir, Manifest m) throws IOException {
+        final Path p = dir.resolve(manifestName(m.generation()));
         try {
-            tomb = Files.readAllBytes(tp);
+            return FileChannel.open(p, StandardOpenOption.READ);
         } catch (NoSuchFileException x) {
-            throw new CorruptException("tombstone file " + tp.getFileName() + " is missing", "MANIFEST");
+            throw new CorruptException("manifest file " + p.getFileName() + " is missing", "MANIFEST");
         }
-        if (tomb.length != m.tombLength() || tomb.length < 4 || tombChecksum(tomb, m.major()) != m.tombCrc()) {
-            throw new CorruptException("tombstone file " + tp.getFileName() + " does not match the manifest", "TOMBSTONES");
-        }
-        return parseTombstones(tomb, m);
     }
 
-    /**
-     * What a manifest of {@code major} records as the checksum of a tombstone file. Since major 2 it covers every byte before the file's own
-     * CRC32C, so another content gives another value. Major 1 covered the whole file, and a CRC32C over bytes followed by their own CRC32C
-     * is a constant (#173): that check finds damage inside the file and does not tell one consistent file from another.
-     */
-    static int tombChecksum(byte[] tomb, int major) {
-        return SegmentFormat.crc32c(tomb, 0, major == 1 ? tomb.length : tomb.length - 4);
+    /** the checksum that a manifest records of a tombstone section: it covers every byte before the section's own CRC32C, so another content gives another value (#173) */
+    static int tombChecksum(byte[] tomb) {
+        return SegmentFormat.crc32c(tomb, 0, tomb.length - 4);
     }
 
-    private static long[][] parseTombstones(byte[] raw, Manifest m) throws IOException {
-        if (raw.length < 28) throw new CorruptException("tombstone file too short", "TOMBSTONES");
+    /** the hidden rows of a tombstone section, after its length and CRC32C have been compared with the manifest's */
+    private static long[][] parseTombstones(byte[] raw0, Manifest m) throws IOException {
+        if (m.tombLength() < 4 || raw0.length != m.tombLength()) throw new CorruptException("tombstone section is cut off", "TOMBSTONES");
+        if (tombChecksum(raw0) != m.tombCrc()) throw new CorruptException("tombstone section does not match the manifest", "TOMBSTONES");
+        return parseBitmaps(raw0, m);
+    }
+
+    private static long[][] parseBitmaps(byte[] raw, Manifest m) throws IOException {
+        if (raw.length < 28) throw new CorruptException("tombstone section too short", "TOMBSTONES");
         ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < TOMB_MAGIC.length; i++) {
             if (b.get(i) != TOMB_MAGIC[i]) throw new CorruptException("bad tombstone magic", "TOMBSTONES");
@@ -760,7 +852,7 @@ public record Manifest(
         final int end = raw.length - 4;
         if (SegmentFormat.crc32c(raw, 0, end) != b.getInt(end)) throw new CorruptException("CRC32C mismatch", "TOMBSTONES");
         if (b.getLong(12) != m.tombGeneration() || Integer.toUnsignedLong(b.getInt(20)) != m.entries().size()) {
-            throw new CorruptException("tombstone file does not belong to this manifest", "TOMBSTONES");
+            throw new CorruptException("tombstone section does not belong to this manifest", "TOMBSTONES");
         }
         final long[][] hidden = new long[m.entries().size()][];
         long pos = 24;
@@ -779,7 +871,7 @@ public record Manifest(
             );
             hidden[i++] = bits;
         }
-        if (pos != end) throw new CorruptException("tombstone file has trailing bytes", "TOMBSTONES");
+        if (pos != end) throw new CorruptException("tombstone section has trailing bytes", "TOMBSTONES");
         return hidden;
     }
 }

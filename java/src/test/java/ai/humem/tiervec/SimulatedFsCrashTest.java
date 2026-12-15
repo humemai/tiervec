@@ -250,8 +250,6 @@ class SimulatedFsCrashTest {
     private static Set<String> expected(Manifest m) {
         Set<String> s = new TreeSet<>();
         s.add(Manifest.manifestName(m.generation()));
-        s.add(Manifest.tombName(m.tombGeneration()));
-        if (m.tailRows() > 0) s.add(Manifest.tailName(m.generation()));
         for (Manifest.Entry e : m.entries()) s.add(Manifest.segName(e.segId()));
         return s;
     }
@@ -440,11 +438,11 @@ class SimulatedFsCrashTest {
         assertTrue(tally.broken.isEmpty(), report(tally));
         assertEquals(Set.of(0L, 1L, 2L, 3L), tally.served, "every state of the run was reached");
 
-        // the flush of every tail file is needed, as the flushes of the other files are; only a directory flush before a later rename is not
+        // the flush of every generation file is needed, tail section included, as the flushes of the other files are; no directory flush is left that is not needed
         List<String> needed = new ArrayList<>(),
             notNeeded = new ArrayList<>();
         removeEachFlush(rec, needed, notNeeded);
-        for (long g = 1; g <= 3; g++) assertTrue(needed.contains("flush of " + Manifest.tailName(g)), "needed: " + needed);
+        for (long g = 1; g <= 3; g++) assertTrue(needed.contains("flush of " + Manifest.manifestName(g) + ".tmp"), "needed: " + needed);
         assertTrue(notNeeded.stream().allMatch(n -> n.startsWith("directory flush before the rename of generation ")), "not needed: " + notNeeded);
     }
 
@@ -454,10 +452,10 @@ class SimulatedFsCrashTest {
             notNeeded = new ArrayList<>();
         removeEachFlush(published, needed, notNeeded);
         // Every flush of a file, of the new directory's name (checkpoint's), and of the directory after each rename (step 7) is needed, and so is
-        // the directory flush before the first rename (step 3): without it a first manifest can name files that are not there. In a later publish
-        // step 3 alone can go: an N+1 that lost a name is skipped, and generation N is whole until the flush of step 7 has returned.
-        assertEquals(List.of("directory flush before the rename of generation 2", "directory flush before the rename of generation 3"), notNeeded);
-        assertEquals(14, needed.size(), "needed: " + needed);
+        // the directory flush before the first rename: without it a first manifest can name files that are not there. A later publish
+        // has no such flush: an N+1 that lost a name is skipped, and generation N is whole until its final directory flush has returned.
+        assertEquals(List.of(), notNeeded);
+        assertEquals(11, needed.size(), "needed: " + needed);
     }
 
     @Test

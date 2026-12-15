@@ -48,7 +48,7 @@ class TierTailCorruptionTest {
     @TempDir
     static Path single;
 
-    /** a crash after the rename of generation 2: both generations, each with its tail file */
+    /** a crash after the rename of generation 2: both generations, each with its tail section */
     @TempDir
     static Path twoGen;
 
@@ -87,7 +87,8 @@ class TierTailCorruptionTest {
         }
         assertEquals(TAIL, Manifest.readLatest(single).tailRows());
         assertEquals(2, Manifest.readLatest(twoGen).generation());
-        assertTrue(Files.exists(twoGen.resolve(Manifest.tailName(1))) && Files.exists(twoGen.resolve(Manifest.tailName(2))));
+        assertTrue(Files.exists(twoGen.resolve(Manifest.manifestName(1))) && Files.exists(twoGen.resolve(Manifest.manifestName(2))));
+        assertTrue(Manifest.readLatest(twoGen).tailRows() > 0 && Manifest.readLatest(single).tailRows() > 0);
     }
 
     private static Hit[][] results(TieredIndex t) {
@@ -158,98 +159,23 @@ class TierTailCorruptionTest {
         assertEquals(snapshot(single).keySet(), snapshot(dir).keySet(), what + ": the files of generation 1 and no other");
     }
 
-    private static byte[] flip(byte[] raw, int at, int bit) {
-        byte[] b = raw.clone();
-        b[at] ^= (byte) (1 << bit);
-        return b;
+    /** the generation file of the newest generation in {@code d} and where its tail section starts */
+    private static Path genFile(Path d) throws IOException {
+        return GenFile.path(d, Manifest.readLatest(d));
     }
 
-    @Test
-    void aTailFileOfAnyOtherLengthIsRefused() throws IOException {
-        fresh(single);
-        Path file = dir.resolve(Manifest.tailName(1));
-        byte[] raw = Files.readAllBytes(file);
-        assertEquals(HL + TAIL * (16 + 4 * DIM), raw.length);
-        for (int cut = 0; cut < raw.length; cut++) {
-            Files.write(file, Arrays.copyOf(raw, cut));
-            assertRefused("TAIL", "cut at " + cut);
-        }
-        for (int longer : new int[] { 1, 16 + 4 * DIM }) {
-            Files.write(file, Arrays.copyOf(raw, raw.length + longer));
-            assertRefused("TAIL", longer + " bytes appended");
-        }
-        Files.delete(file);
-        assertRefused("MANIFEST", "no tail file");
-        Files.write(file, raw);
-        assertServesGenerationOne("the file put back");
+    private static int tailStart(Path d) throws IOException {
+        return GenFile.tailStart(Manifest.readLatest(d));
     }
 
-    @Test
-    void aFlippedBitInAnyByteOfTheTailFileIsRefused() throws IOException {
-        fresh(single);
-        Path file = dir.resolve(Manifest.tailName(1));
-        byte[] raw = Files.readAllBytes(file);
-        for (int at = 0; at < raw.length; at++) {
-            // every bit of the header, and one bit of every byte of the rows
-            for (int bit = 0; bit < 8; bit++) {
-                if (at >= HL && bit != at % 8) continue;
-                Files.write(file, flip(raw, at, bit));
-                assertRefused("TAIL", "bit " + bit + " of byte " + at);
-            }
-        }
-        // the open that holds the records builds from them
-        List<TieredIndex.IdVector> records = new ArrayList<>();
-        for (int i = 0; i < 20; i++) records.add(new TieredIndex.IdVector(i, DATA[i]));
-        for (int at : new int[] { TailFile.H_DIM, raw.length - 1 }) {
-            Files.write(file, flip(raw, at, 0));
-            Map<String, byte[]> before = snapshot(dir);
-            try (TieredIndex r = TieredIndex.open(dir, DIM, Metric.L2, cfg(), () -> records)) {
-                assertInstanceOf(CorruptException.class, r.openFallbackCause());
-                assertEquals(records.size(), r.size());
-            }
-            assertUnchanged(before, dir, "the fallback, byte " + at);
-        }
-    }
-
-    @Test
-    void damageThatReadLatestSeesLeavesTheGenerationBeforeWithItsWholeTail() throws IOException {
-        final int length = (int) Files.size(twoGen.resolve(Manifest.tailName(2)));
-        for (int cut : new int[] { -1, 0, 1, HL - 1, HL, length / 2, length - 1 }) {
-            fresh(twoGen);
-            Path file = dir.resolve(Manifest.tailName(2));
-            if (cut < 0) Files.delete(file);
-            else Files.write(file, Arrays.copyOf(Files.readAllBytes(file), cut));
-            assertServesGenerationOne(cut < 0 ? "no tail file" : "cut at " + cut);
-        }
-        for (int at = 0; at < HL; at++) {
-            fresh(twoGen);
-            Path file = dir.resolve(Manifest.tailName(2));
-            Files.write(file, flip(Files.readAllBytes(file), at, at % 8));
-            assertServesGenerationOne("a bit of header byte " + at);
-        }
-    }
-
-    @Test
-    void aFlippedRowBitInTheNewestGenerationIsRefusedNotHiddenByTheOlderOne() throws IOException {
-        final int length = (int) Files.size(twoGen.resolve(Manifest.tailName(2)));
-        for (int at : new int[] { HL, HL + 8 * 9, length / 2, length - 1 }) {
-            fresh(twoGen);
-            Path file = dir.resolve(Manifest.tailName(2));
-            Files.write(file, flip(Files.readAllBytes(file), at, 3));
-            assertRefused("TAIL", "byte " + at + " of the newest tail");
-        }
-    }
-
-    // ---- forged files: every checksum is right ----
-
-    private static ByteBuffer le(byte[] b) {
-        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
-    }
-
-    /** a manifest that names {@code tail} as the tail file of {@code m}, with {@code rows} rows, the epoch and the high-water id given */
-    private static byte[] manifestFor(Manifest m, long epoch, long hwm, long rows, byte[] tail) {
+    /**
+     * writes the generation file of {@code m} again with {@code tail} as its tail section and a manifest that names it with {@code rows} rows, the
+     * epoch and the high-water id given; the tombstone section stays
+     */
+    private static void put(Path d, Manifest m, long epoch, long hwm, long rows, byte[] tail) throws IOException {
         int hl = le(tail).getInt(TailFile.H_LEN);
-        return new Manifest(
+        byte[] tomb = GenFile.tomb(d, m);
+        byte[] head = new Manifest(
             m.generation(),
             epoch,
             hwm,
@@ -265,19 +191,114 @@ class TierTailCorruptionTest {
             SegmentFormat.crc32c(tail, hl, tail.length - hl),
             m.major()
         ).encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR);
+        byte[] whole = new byte[head.length + tomb.length + tail.length];
+        System.arraycopy(head, 0, whole, 0, head.length);
+        System.arraycopy(tomb, 0, whole, head.length, tomb.length);
+        System.arraycopy(tail, 0, whole, head.length + tomb.length, tail.length);
+        Files.write(GenFile.path(d, m), whole);
     }
 
-    /** changes the tail file of the directory, then makes the checksum of its header and the manifest agree with the result */
+    private static byte[] flip(byte[] raw, int at, int bit) {
+        byte[] b = raw.clone();
+        b[at] ^= (byte) (1 << bit);
+        return b;
+    }
+
+    @Test
+    void aGenerationFileOfAnyOtherLengthIsRefused() throws IOException {
+        fresh(single);
+        Path file = genFile(dir);
+        final int at = tailStart(dir);
+        byte[] whole = Files.readAllBytes(file);
+        byte[] raw = Arrays.copyOfRange(whole, at, whole.length);
+        assertEquals(HL + TAIL * (16 + 4 * DIM), raw.length);
+        // the length of the file is the sum of what the manifest says of its sections: a file of another length is not a generation
+        for (int cut = 0; cut < raw.length; cut++) {
+            Files.write(file, Arrays.copyOf(whole, at + cut));
+            assertRefused("MANIFEST", "cut inside the tail section at " + cut);
+        }
+        for (int longer : new int[] { 1, 16 + 4 * DIM }) {
+            Files.write(file, Arrays.copyOf(whole, whole.length + longer));
+            assertRefused("MANIFEST", longer + " bytes appended");
+        }
+        Files.write(file, whole);
+        assertServesGenerationOne("the file put back");
+    }
+
+    @Test
+    void aFlippedBitInAnyByteOfTheTailSectionIsRefused() throws IOException {
+        fresh(single);
+        Path file = genFile(dir);
+        final int start = tailStart(dir);
+        byte[] whole = Files.readAllBytes(file);
+        final int len = whole.length - start;
+        for (int at = 0; at < len; at++) {
+            // every bit of the header, and one bit of every byte of the rows
+            for (int bit = 0; bit < 8; bit++) {
+                if (at >= HL && bit != at % 8) continue;
+                Files.write(file, flip(whole, start + at, bit));
+                assertRefused("TAIL", "bit " + bit + " of tail byte " + at);
+            }
+        }
+        // the open that holds the records builds from them
+        List<TieredIndex.IdVector> records = new ArrayList<>();
+        for (int i = 0; i < 20; i++) records.add(new TieredIndex.IdVector(i, DATA[i]));
+        for (int at : new int[] { TailFile.H_DIM, len - 1 }) {
+            Files.write(file, flip(whole, start + at, 0));
+            Map<String, byte[]> before = snapshot(dir);
+            try (TieredIndex r = TieredIndex.open(dir, DIM, Metric.L2, cfg(), () -> records)) {
+                assertInstanceOf(CorruptException.class, r.openFallbackCause());
+                assertEquals(records.size(), r.size());
+            }
+            assertUnchanged(before, dir, "the fallback, byte " + at);
+        }
+    }
+
+    @Test
+    void damageThatReadLatestSeesLeavesTheGenerationBeforeWithItsWholeTail() throws IOException {
+        final int start = tailStart(twoGen);
+        final int length = (int) Files.size(genFile(twoGen)) - start;
+        for (int cut : new int[] { 0, 1, HL - 1, HL, length / 2, length - 1 }) {
+            fresh(twoGen);
+            Path file = genFile(dir);
+            Files.write(file, Arrays.copyOf(Files.readAllBytes(file), start + cut));
+            assertServesGenerationOne("cut at " + cut);
+        }
+        for (int at = 0; at < HL; at++) {
+            fresh(twoGen);
+            Path file = genFile(dir);
+            Files.write(file, flip(Files.readAllBytes(file), start + at, at % 8));
+            assertServesGenerationOne("a bit of header byte " + at);
+        }
+    }
+
+    @Test
+    void aFlippedRowBitInTheNewestGenerationIsRefusedNotHiddenByTheOlderOne() throws IOException {
+        final int start = tailStart(twoGen);
+        final int length = (int) Files.size(genFile(twoGen)) - start;
+        for (int at : new int[] { HL, HL + 8 * 9, length / 2, length - 1 }) {
+            fresh(twoGen);
+            Path file = genFile(dir);
+            Files.write(file, flip(Files.readAllBytes(file), start + at, 3));
+            assertRefused("TAIL", "byte " + at + " of the newest tail");
+        }
+    }
+
+    // ---- forged files: every checksum is right ----
+
+    private static ByteBuffer le(byte[] b) {
+        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    /** changes the tail section of the directory, then makes the checksum of its header and the manifest agree with the result */
     private void forge(Consumer<ByteBuffer> change) throws IOException {
         Manifest m = Manifest.readLatest(dir);
-        Path file = dir.resolve(Manifest.tailName(m.generation()));
-        byte[] raw = Files.readAllBytes(file);
+        byte[] raw = GenFile.tail(dir, m);
         ByteBuffer b = le(raw);
         change.accept(b);
         int hl = b.getInt(TailFile.H_LEN);
         b.putInt(hl - 4, SegmentFormat.crc32c(raw, 0, hl - 4));
-        Files.write(file, raw);
-        Files.write(dir.resolve(Manifest.manifestName(m.generation())), manifestFor(m, m.epoch(), m.hwm(), m.tailRows(), raw));
+        put(dir, m, m.epoch(), m.hwm(), m.tailRows(), raw);
     }
 
     private static int idAt(int row) {
@@ -316,21 +337,20 @@ class TierTailCorruptionTest {
 
         // the manifest and the header agree on one row less than the file holds
         fresh(single);
-        Path file = dir.resolve(Manifest.tailName(1));
-        byte[] raw = Files.readAllBytes(file);
+        byte[] raw = GenFile.tail(dir, m);
         le(raw)
             .putLong(TailFile.H_ROWS, TAIL - 1)
             .putInt(HL - 4, 0);
         le(raw).putInt(HL - 4, SegmentFormat.crc32c(raw, 0, HL - 4));
-        Files.write(file, raw);
-        Files.write(dir.resolve(Manifest.manifestName(1)), manifestFor(m, m.epoch(), m.hwm(), TAIL - 1, raw));
+        put(dir, m, m.epoch(), m.hwm(), TAIL - 1, raw);
         assertRefused("TAIL", "a row count that does not fill the file");
 
         // inside an epoch no id of the tail is above the high-water id of the manifest
         fresh(single);
-        Files.write(dir.resolve(Manifest.manifestName(1)), manifestFor(m, 5, 88, TAIL, Files.readAllBytes(file)));
+        byte[] original = GenFile.tail(dir, m);
+        put(dir, m, 5, 88, TAIL, original);
         assertRefused("TAIL", "an id above the high-water id");
-        Files.write(dir.resolve(Manifest.manifestName(1)), manifestFor(m, 5, 89, TAIL, Files.readAllBytes(file)));
+        put(dir, m, 5, 89, TAIL, original);
         TieredIndex.open(dir, cfg()).close();
 
         // a manifest that names a tail file and no rows
@@ -338,7 +358,8 @@ class TierTailCorruptionTest {
         Path manifest = dir.resolve(Manifest.manifestName(1));
         byte[] bytes = Files.readAllBytes(manifest);
         le(bytes).putLong(96, 0);
-        le(bytes).putInt(bytes.length - 4, SegmentFormat.crc32c(bytes, 0, bytes.length - 4));
+        final int bodyLen = le(bytes).getInt(12);
+        le(bytes).putInt(bodyLen, SegmentFormat.crc32c(bytes, 0, bodyLen));
         Files.write(manifest, bytes);
         assertRefused("MANIFEST", "no rows and a length");
     }
@@ -362,8 +383,7 @@ class TierTailCorruptionTest {
     void aTailOfALargerMinorWithALongerHeaderOpens() throws IOException {
         fresh(single);
         Manifest m = Manifest.readLatest(dir);
-        Path file = dir.resolve(Manifest.tailName(1));
-        byte[] raw = Files.readAllBytes(file);
+        byte[] raw = GenFile.tail(dir, m);
         final int longer = HL + 8;
         byte[] grown = new byte[raw.length + 8];
         System.arraycopy(raw, 0, grown, 0, HL - 4);
@@ -373,8 +393,7 @@ class TierTailCorruptionTest {
             .putInt(TailFile.H_LEN, longer)
             .putInt(HL - 4, 0x5EED5EED);
         le(grown).putInt(longer - 4, SegmentFormat.crc32c(grown, 0, longer - 4));
-        Files.write(file, grown);
-        Files.write(dir.resolve(Manifest.manifestName(1)), manifestFor(m, m.epoch(), m.hwm(), TAIL, grown));
+        put(dir, m, m.epoch(), m.hwm(), TAIL, grown);
         assertServesGenerationOne("a larger minor");
     }
 }

@@ -301,7 +301,7 @@ fn damaged_copies_are_refused(good: &Path, work: &Path, order: SumOrder) {
             .expect(prefix)
             .clone()
     };
-    let (segment, tombstones, manifest) = (one("seg-"), one("tomb-"), one("manifest-"));
+    let (segment, manifest) = (one("seg-"), one("manifest-"));
     let info = SegmentInfo::inspect(good.join(&segment)).expect("a good segment");
 
     let flip = |file: &str, at: u64, section: &str| {
@@ -324,7 +324,10 @@ fn damaged_copies_are_refused(good: &Path, work: &Path, order: SumOrder) {
     flip(&segment, 24, "HEADER");
     flip(&segment, info.file_length - 40, "FOOTER");
     flip(&segment, info.file_length - 32, "LOCATOR");
-    flip(&tombstones, 30, "TOMBSTONES");
+    // the tombstones follow the manifest part inside the generation file
+    let generation = fs::read(good.join(&manifest)).expect("read");
+    let tombstones = u64::from(u32::from_le_bytes(generation[12..16].try_into().unwrap())) + 4;
+    flip(&manifest, tombstones + 30, "TOMBSTONES");
     flip(&manifest, 40, "MANIFEST");
 
     copy(good, work);

@@ -247,7 +247,7 @@ class EpochReplayTest {
         assertEquals(Manifest.NONE, u.epoch());
         assertEquals(50, u.size());
         // a larger minor version still opens
-        Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9));
+        GenFile.rewriteHead(dir, m, m.encode(Manifest.FORMAT_MAJOR, 9));
         TieredIndex w = track(TieredIndex.open(dir, FakeHost.cfg()));
         assertEquals(50, w.size());
 

@@ -392,8 +392,6 @@ final class TierStress {
             Manifest m = Manifest.readLatest(dir);
             Set<String> want = new TreeSet<>();
             want.add(Manifest.manifestName(m.generation()));
-            want.add(Manifest.tombName(m.tombGeneration()));
-            if (m.tailRows() > 0) want.add(Manifest.tailName(m.generation()));
             for (Manifest.Entry e : m.entries()) want.add(Manifest.segName(e.segId()));
             try (Stream<Path> s = Files.list(dir)) {
                 // a mapped tier may have sealed or merged since the open: a segment file that it holds for the next checkpoint (or has just

@@ -126,13 +126,70 @@ class UnchangedCheckpointTest {
         void to(Path dir, Manifest m) throws IOException;
     }
 
+    /** how many flushes (of a file or of a directory) {@code body} makes */
+    private static long flushes(IOAction body) throws IOException {
+        long before = SegmentFormat.FLUSHES.get();
+        body.run();
+        return SegmentFormat.FLUSHES.get() - before;
+    }
+
+    private interface IOAction {
+        void run() throws IOException;
+    }
+
+    /** the flush of a directory does nothing on Windows (and is not counted), where a changed checkpoint flushes one file less often than elsewhere */
+    private static final int DIR = SegmentFormat.WINDOWS ? 0 : 1;
+
+    @Test
+    void aChangedCheckpointFlushesTwiceAndAnUnchangedOneNotAtAll() throws IOException {
+        // #331 gate 7: a generation is one file, so a checkpoint that changes the tail flushes that file and then the directory, and nothing else,
+        // when the generation it replaces is this tier's own and flushed
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir); // generation 1: the segments and the first generation of the directory
+        assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 1");
+        t.add(300, DATA[300]);
+        assertEquals(1 + DIR, flushes(() -> t.checkpoint(dir)), "a changed tail: the generation file and the directory");
+        assertEquals(2, Manifest.readLatest(dir).generation());
+        t.delete(7);
+        assertEquals(1 + DIR, flushes(() -> t.checkpoint(dir)), "a changed tombstone section: the generation file and the directory");
+        assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 3");
+        assertEquals(3, Manifest.readLatest(dir).generation());
+    }
+
+    @Test
+    void theDirectoryIsFlushedBeforeTheRenameWhenNoDurableGenerationIsKnown() throws IOException {
+        // CodeRabbit on #612: a generation that a failed publish renamed, or one that an open read, is not known to be durable, so a power cut that keeps
+        // the next rename and loses its segment names could leave nothing. The directory is flushed before the rename: three flushes, not two.
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir);
+        t.add(300, DATA[300]);
+        // a publish that fails after its rename: its directory flush failed
+        assertThrows(IOException.class, () ->
+            t.checkpoint(dir, step -> {
+                if (step == FaultHook.Step.MANIFEST_RENAMED) throw new IOException("the flush of the directory failed");
+            })
+        );
+        long retry = flushes(() -> t.checkpoint(dir));
+        // the segments are written again (a flush each), then the directory before the rename, the generation file, and the directory after it
+        assertEquals(t.segmentSizes().length + 1 + 2 * DIR, retry, "the retry flushes the directory before the rename");
+        t.close();
+        // a generation that an open read: nothing says it was flushed
+        TieredIndex u = track(TieredIndex.open(dir, TierReopenTest.cfg()));
+        u.add(301, DATA[301]);
+        assertEquals(1 + 2 * DIR, flushes(() -> u.checkpoint(dir)), "the first checkpoint after an open: the directory is flushed before the rename too");
+        u.add(302, DATA[302]);
+        assertEquals(1 + DIR, flushes(() -> u.checkpoint(dir)), "the next one follows the tier's own flushed generation");
+    }
+
     @Test
     void aDirectoryThatDiffersIsWrittenAgain() throws IOException {
         Map<String, Damage> cases = new TreeMap<>();
-        cases.put("a damaged tail", (dir, m) -> flipLastByte(dir.resolve(Manifest.tailName(m.generation()))));
-        cases.put("a damaged tombstone file", (dir, m) -> flipLastByte(dir.resolve(Manifest.tombName(m.generation()))));
+        cases.put("a damaged tail", (dir, m) -> flipLastByte(GenFile.path(dir, m)));
+        cases.put("a damaged tombstone section", (dir, m) -> GenFile.flip(dir, m, GenFile.tombStart(m) + 26));
         cases.put("a damaged manifest", (dir, m) -> flipLastByte(dir.resolve(Manifest.manifestName(m.generation()))));
-        cases.put("a missing tail", (dir, m) -> Files.delete(dir.resolve(Manifest.tailName(m.generation()))));
+        cases.put("a missing tail", (dir, m) -> GenFile.truncate(dir, m, GenFile.tailStart(m)));
         cases.put("a manifest of a newer minor", (dir, m) ->
             Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9))
         );
@@ -177,7 +234,7 @@ class UnchangedCheckpointTest {
         assertEquals(2, Manifest.readLatest(dir).generation(), "the tier last wrote elsewhere");
 
         // files of older numbers that no manifest names: the checkpoint that publishes nothing removes them, as a publish does
-        Path tomb = Files.write(dir.resolve(Manifest.tombName(1)), new byte[] { 1 });
+        Path tomb = Files.write(dir.resolve("tomb-00000000000000000001.tvd"), new byte[] { 1 });
         Path part = Files.write(dir.resolve(Manifest.segName(999) + ".tmp"), new byte[] { 1 });
         t.checkpoint(dir);
         assertEquals(2, Manifest.readLatest(dir).generation());

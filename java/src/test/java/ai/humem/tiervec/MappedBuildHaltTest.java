@@ -45,7 +45,7 @@ class MappedBuildHaltTest {
         "REBUILD, MAPPED, 3",
         "REBUILD, SWAPPED, 1",
         "REBUILD, DONE, 1",
-        "SEAL, TAIL_WRITTEN, 1",
+        "SEAL, MANIFEST_TMP_WRITTEN, 1",
         "MERGE, MANIFEST_TMP_SYNCED, 1",
         "MERGE, MANIFEST_RENAMED, 1",
         "REBUILD, DIR_SYNCED_AFTER_RENAME, 1"

@@ -297,8 +297,7 @@ class TierTombstoneTest {
         assertTrue(t.awaitIdle(60_000));
         t.checkpoint(dir);
         Manifest gen = Manifest.readLatest(dir);
-        Path file = dir.resolve(Manifest.tombName(gen.tombGeneration()));
-        byte[] raw = Files.readAllBytes(file);
+        byte[] raw = GenFile.tomb(dir, gen);
         ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         int pos = 24;
         long[] words = new long[gen.entries().size()];
@@ -313,24 +312,7 @@ class TierTombstoneTest {
         b.putLong(at[0], 0L);
         b.putLong(at[words.length - 1], 1L); // now the newer copy is marked and the older one is not
         b.putInt(raw.length - 4, SegmentFormat.crc32c(raw, 0, raw.length - 4));
-        Files.write(file, raw);
-        Manifest forged = new Manifest(
-            gen.generation(),
-            gen.epoch(),
-            gen.hwm(),
-            gen.versionCounter(),
-            gen.nextSegId(),
-            gen.fingerprint(),
-            gen.entries(),
-            gen.tombGeneration(),
-            raw.length,
-            Manifest.tombChecksum(raw, gen.major()),
-            gen.tailRows(),
-            gen.tailLength(),
-            gen.tailCrc(),
-            gen.major()
-        );
-        Files.write(dir.resolve(Manifest.manifestName(gen.generation())), forged.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
+        GenFile.replace(dir, gen, raw, GenFile.tail(dir, gen));
 
         CorruptStateException refused = assertThrows(CorruptStateException.class, () -> TieredIndex.open(dir, keep()));
         CorruptException e = assertInstanceOf(CorruptException.class, refused.getCause());

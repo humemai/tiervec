@@ -28,6 +28,12 @@ use tiervec::{
 
 const DIM: usize = 6;
 
+/// `TIERVEC_CRASH_STORAGE=mapped`: a seal writes and flushes its segment file before the checkpoint starts, so the checkpoint records the
+/// generation file, its flush, the rename, the directory flush and the removal of the old manifest, and not the segment's operations as well
+fn mapped_storage() -> bool {
+    std::env::var("TIERVEC_CRASH_STORAGE").is_ok_and(|v| v == "mapped")
+}
+
 fn vector(seed: i64, id: i64) -> Vec<f32> {
     fn mix(z: u64) -> u64 {
         let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -178,7 +184,7 @@ fn check(t: &TieredIndex, model: &Model, ever: &Ever) -> Result<(), String> {
     Ok(())
 }
 
-/// the names that a generation leaves in a directory after an open: its manifest, its tombstone file, its tail file, its segments
+/// the names that a generation leaves in a directory after an open: its generation file (manifest, tombstones and tail rows in one), its segments
 fn files_of(dir: &Path) -> BTreeSet<String> {
     fs::read_dir(dir)
         .unwrap()
@@ -192,8 +198,8 @@ fn single_generation(dir: &Path) -> Result<(), String> {
     let kinds = |p: &str| names.iter().filter(|n| n.starts_with(p)).count();
     if names.iter().any(|n| n.ends_with(".tmp"))
         || kinds("manifest-") != 1
-        || kinds("tomb-") != 1
-        || kinds("tail-") > 1
+        || kinds("tomb-") != 0
+        || kinds("tail-") != 0
     {
         return Err(format!(
             "the files of more than one generation are left: {names:?}"
@@ -313,6 +319,189 @@ fn an_uncut_checkpoint_gives_the_new_generation_and_a_second_one_writes_nothing(
     assert_eq!(r.tier.persisted_generation(), Some(3));
 }
 
+/// the flushes that a recorder saw, in order
+fn flushes(rec: &Recorder) -> Vec<String> {
+    rec.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sync { name } => Some(format!("file {name}")),
+            Event::SyncDir => Some("directory".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn recorder() -> Recorder {
+    Recorder {
+        events: Mutex::new(Vec::new()),
+    }
+}
+
+/// [`Recorder`] whose first `sync_dir` after a rename fails (the flush of the directory after the rename): the flush did not happen as far as
+/// the model of the disk goes
+struct FailsDirSync {
+    rec: Recorder,
+    failed: AtomicUsize,
+}
+
+impl FailsDirSync {
+    fn new() -> FailsDirSync {
+        FailsDirSync {
+            rec: recorder(),
+            failed: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Fs for FailsDirSync {
+    fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
+        self.rec.write_file(path, bytes, fresh)
+    }
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.rec.write_at(path, offset, bytes)
+    }
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        self.rec.sync_file(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rec.rename(from, to)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        let renamed = self
+            .rec
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Rename { .. }));
+        if renamed && self.failed.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(broken())
+        } else {
+            self.rec.sync_dir(dir)
+        }
+    }
+    fn remove(&self, path: &Path) -> io::Result<bool> {
+        self.rec.remove(path)
+    }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.rec.create_dir(path)
+    }
+}
+
+/// #331 (gate 7): the flushes of a checkpoint. After the tier's own successful publish a changed checkpoint flushes twice (the generation file
+/// and the directory after the rename) and one that finds nothing to record flushes nothing. The directory is flushed once more before the
+/// rename when the tier does not know that the generation it replaces is durable: the first generation of a directory, the first checkpoint after
+/// an open, and a retry after a failed publish. Segments that the generation reuses are not flushed again.
+#[test]
+fn a_changed_checkpoint_flushes_twice_and_an_unchanged_one_not_at_all() {
+    let tmp = |g: u32| format!("file manifest-{g:020}.tvm.tmp");
+    let dir = work("flush-count");
+    let r = first_generation(&dir);
+    // after its own publish: 2
+    r.tier.add(500, &vector(1, 500)).unwrap();
+    let rec = recorder();
+    r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    assert_eq!(flushes(&rec), vec![tmp(2), "directory".to_string()]);
+    // nothing changed: 0
+    let rec = recorder();
+    r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    assert_eq!(flushes(&rec), Vec::<String>::new());
+    // the first checkpoint after an open: 3
+    r.tier.close();
+    let t = TieredIndex::open_with(&dir, config(), SumOrder::Scalar).unwrap();
+    t.add(501, &vector(1, 501)).unwrap();
+    let rec = recorder();
+    t.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(t.persisted_generation(), Some(3));
+    assert_eq!(
+        flushes(&rec),
+        vec![tmp(3), "directory".to_string(), "directory".to_string()]
+    );
+    // and the next one is 2 again
+    t.add(502, &vector(1, 502)).unwrap();
+    let rec = recorder();
+    t.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(flushes(&rec), vec![tmp(4), "directory".to_string()]);
+    // a failure of the flush after the rename: the retry flushes the directory before its rename (3)
+    t.add(503, &vector(1, 503)).unwrap();
+    let failing = FailsDirSync::new();
+    assert!(t.checkpoint_with(&dir, &failing, &|_| Ok(())).is_err());
+    let rec = recorder();
+    t.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    let seen = flushes(&rec);
+    assert_eq!(
+        seen[seen.len() - 3..],
+        [tmp(6), "directory".to_string(), "directory".to_string()]
+    );
+    // the first generation of a directory: 3
+    let first = work("flush-count-first");
+    let mut r = Rig::new();
+    for id in 0..10 {
+        r.add(id, 5);
+    }
+    let rec = recorder();
+    r.tier.checkpoint_with(&first, &rec, &|_| Ok(())).unwrap();
+    // a directory that did not exist is made durable first (one more flush of a directory), then the three of the generation
+    let seen = flushes(&rec);
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert_eq!(
+        seen[1..],
+        [tmp(1), "directory".to_string(), "directory".to_string()]
+    );
+}
+
+/// A first checkpoint whose flush of the directory after the rename fails, then the retry (a generation of its own, above the renamed one): a
+/// power cut anywhere in the two leaves no directory, or a generation that opens. Without the flush before the rename of the retry, the retry's
+/// rename could survive while the first generation's rename and the names of the retry's segment files are lost.
+#[test]
+fn a_failed_first_checkpoint_and_its_retry_leave_nothing_or_a_generation() {
+    let dir = work("first-retry");
+    let mut r = Rig::new();
+    for id in 0..40 {
+        r.add(id, 21);
+    }
+    r.tier.seal_now().unwrap();
+    for id in 40..50 {
+        r.add(id, 21);
+    }
+    r.delete(5);
+    let m = Rig {
+        tier: Rig::new().tier,
+        model: r.model.clone(),
+        ever: Ever(r.ever.0.clone()),
+    };
+    let base = work("first-retry-base");
+    let target = dir.join("index");
+    let fs = FailsDirSync::new();
+    assert!(r.tier.checkpoint_with(&target, &fs, &|_| Ok(())).is_err());
+    r.tier.checkpoint_with(&target, &fs, &|_| Ok(())).unwrap();
+    let events = fs.rec.events.into_inner().unwrap();
+    let out = work("first-retry-state");
+    let mut generations = 0;
+    for upto in 0..=events.len() {
+        crash_states(
+            &base,
+            &events,
+            upto,
+            true, // every subset of the unflushed name changes: the loss that the flush before the rename guards against is one of them
+            &out,
+            &mut |d, what| match TieredIndex::open_with(d, config(), SumOrder::Scalar) {
+                Err(Error::NoManifest(_)) => {}
+                Err(e) => panic!("{what}: {e}"),
+                Ok(t) => {
+                    generations += 1;
+                    check(&t, &m.model, &m.ever).unwrap_or_else(|e| panic!("{what}: {e}"));
+                }
+            },
+        );
+    }
+    assert!(generations > 0);
+}
+
 // ------------------------------------------------------------------------------------------------------------- errors from the file system
 
 /// The file system fails at its n-th operation (counting from 0). A write is torn first: half of its bytes reach the file.
@@ -347,6 +536,13 @@ impl Fs for Failing {
             return Err(broken());
         }
         StdFs.write_file(path, bytes, fresh)
+    }
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        if self.tick() {
+            StdFs.write_at(path, offset, &bytes[..bytes.len() / 2])?;
+            return Err(broken());
+        }
+        StdFs.write_at(path, offset, bytes)
     }
     fn sync_file(&self, path: &Path) -> io::Result<()> {
         if self.tick() {
@@ -407,7 +603,10 @@ fn an_error_at_any_file_operation_leaves_a_generation_and_the_retry_works() {
             .unwrap();
         counting.ops()
     };
-    assert!(total >= 12, "{total} operations");
+    assert!(
+        total >= if mapped_storage() { 5 } else { 7 },
+        "{total} operations"
+    );
     for at in 0..total {
         let dir = work(&format!("fault-{at}"));
         let mut r = first_generation(&dir);
@@ -449,11 +648,26 @@ fn an_error_at_any_file_operation_leaves_a_generation_and_the_retry_works() {
 /// One change that [`Recorder`] saw.
 #[derive(Clone, Debug)]
 enum Event {
-    Write { name: String, bytes: Vec<u8> },
-    Sync { name: String },
-    Rename { from: String, to: String },
+    Write {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    WriteAt {
+        name: String,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    Sync {
+        name: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
     SyncDir,
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 /// [`StdFs`] that remembers every operation, for the model of a power cut.
@@ -472,6 +686,15 @@ fn name_of(p: &Path) -> String {
 }
 
 impl Fs for Recorder {
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        StdFs.write_at(path, offset, bytes)?;
+        self.push(Event::WriteAt {
+            name: name_of(path),
+            offset,
+            bytes: bytes.to_vec(),
+        });
+        Ok(())
+    }
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
         StdFs.write_file(path, bytes, fresh)?;
         self.push(Event::Write {
@@ -523,32 +746,65 @@ struct Node {
 
 type Names = BTreeMap<String, usize>;
 
-/// the effect of an event on the names and the files; false when it cannot apply (a rename whose source is gone)
-fn apply(names: &mut Names, files: &mut Vec<Node>, e: &Event) -> bool {
+/// The effect of an event on the files and the names; false when it cannot apply (a rename whose source is gone). `latest` is the file that each
+/// name was last created for, whether or not its name survives the cut: a write into a file, and the flush of it, belong to the file and not to
+/// its name. `named` says whether the name changes of this event (a create, a rename, a remove) happen in the state being built.
+fn apply(
+    names: &mut Names,
+    latest: &mut Names,
+    files: &mut Vec<Node>,
+    e: &Event,
+    named: bool,
+) -> bool {
     match e {
         Event::Write { name, bytes } => {
             files.push(Node {
                 bytes: bytes.clone(),
                 synced: false,
             });
-            names.insert(name.clone(), files.len() - 1);
-            true
-        }
-        Event::Sync { name } => {
-            if let Some(&f) = names.get(name) {
-                files[f].synced = true;
+            latest.insert(name.clone(), files.len() - 1);
+            if named {
+                names.insert(name.clone(), files.len() - 1);
             }
             true
         }
-        Event::Rename { from, to } => match names.remove(from) {
-            Some(f) => {
-                names.insert(to.clone(), f);
+        Event::WriteAt {
+            name,
+            offset,
+            bytes,
+        } => match latest.get(name) {
+            Some(&f) => {
+                let data = &mut files[f].bytes;
+                let end = *offset as usize + bytes.len();
+                if data.len() < end {
+                    data.resize(end, 0);
+                }
+                data[*offset as usize..end].copy_from_slice(bytes);
                 true
             }
             None => false,
         },
+        Event::Sync { name } => {
+            if let Some(&f) = latest.get(name) {
+                files[f].synced = true;
+            }
+            true
+        }
+        Event::Rename { from, to } => {
+            if !named {
+                return false;
+            }
+            match names.remove(from) {
+                Some(f) => {
+                    names.insert(to.clone(), f);
+                    latest.insert(to.clone(), f);
+                    true
+                }
+                None => false,
+            }
+        }
         Event::SyncDir => true,
-        Event::Remove { name } => names.remove(name).is_some(),
+        Event::Remove { name } => named && names.remove(name).is_some(),
     }
 }
 
@@ -585,6 +841,12 @@ fn crash_states(
         }
         (names, files)
     };
+    let is_name_change = |e: &Event| {
+        matches!(
+            e,
+            Event::Write { .. } | Event::Rename { .. } | Event::Remove { .. }
+        )
+    };
     // durable names: replay up to the last SyncDir at or before `upto`, the rest is pending
     let last_sync = events[..upto]
         .iter()
@@ -594,11 +856,16 @@ fn crash_states(
         None => (0, &events[..upto]),
     };
     let (mut names, mut files) = load();
+    let mut latest = names.clone();
     for e in &events[..durable_end] {
-        apply(&mut names, &mut files, e);
+        apply(&mut names, &mut latest, &mut files, e, true);
     }
     // the data of the files that were written: a Sync event anywhere in `..upto` made its file durable
-    let n = pending.len();
+    // the subsets are of the name changes only: the bytes that a file got before a flush of it survive with its name, whatever the other names do
+    let changes: Vec<usize> = (0..pending.len())
+        .filter(|&k| is_name_change(&pending[k]))
+        .collect();
+    let n = changes.len();
     let masks: Vec<u32> = if full || n <= 4 {
         (0..1u32 << n.min(10)).collect()
     } else {
@@ -607,11 +874,13 @@ fn crash_states(
         m
     };
     for mask in masks {
-        let (mut names, mut files) = (names.clone(), files.clone());
+        let (mut names, mut latest, mut files) = (names.clone(), latest.clone(), files.clone());
         for (k, e) in pending.iter().enumerate() {
-            if mask >> k & 1 == 1 || matches!(e, Event::Sync { .. }) {
-                apply(&mut names, &mut files, e);
-            }
+            let named = changes
+                .iter()
+                .position(|&c| c == k)
+                .is_none_or(|bit| mask >> bit & 1 == 1);
+            apply(&mut names, &mut latest, &mut files, e, named);
         }
         // a sync that happened after the name event but before the crash flushes the file, whichever name it has now
         for keep in [Keep::None, Keep::Half, Keep::All] {
@@ -662,7 +931,11 @@ fn power_cut_run(full: bool) {
     };
     r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
     let events = rec.events.into_inner().unwrap();
-    assert!(events.len() >= 12, "{} events", events.len());
+    assert!(
+        events.len() >= if mapped_storage() { 5 } else { 7 },
+        "{} events",
+        events.len()
+    );
     let out = work("power-state");
     let mut states = 0;
     for upto in 0..=events.len() {
@@ -676,7 +949,10 @@ fn power_cut_run(full: bool) {
         "power cut: {} events, {states} directories, every one opens as a generation",
         events.len()
     );
-    assert!(states > 100);
+    assert!(
+        states > if mapped_storage() { 30 } else { 100 },
+        "{states} directories"
+    );
 }
 
 #[test]

@@ -195,8 +195,6 @@ class TierTailTest {
     private static Set<String> expected(Manifest m) {
         Set<String> s = new TreeSet<>();
         s.add(Manifest.manifestName(m.generation()));
-        s.add(Manifest.tombName(m.tombGeneration()));
-        if (m.tailRows() > 0) s.add(Manifest.tailName(m.generation()));
         for (Manifest.Entry e : m.entries()) s.add(Manifest.segName(e.segId()));
         return s;
     }
@@ -220,7 +218,7 @@ class TierTailTest {
         assertEquals(tail, m.tailRows());
         assertEquals(LAST, m.hwm(), "the high-water id covers the tail");
         assertEquals(TailFile.HEADER_LEN + tail * (16L + 4L * DIM), m.tailLength());
-        assertEquals(m.tailLength(), Files.size(dir.resolve(Manifest.tailName(m.generation()))));
+        assertEquals(m.tailLength(), GenFile.tail(dir, m).length);
         assertEquals(expected(m), names(dir));
     }
 
@@ -248,7 +246,7 @@ class TierTailTest {
         u.checkpoint(dir);
         Manifest first = Manifest.readLatest(dir);
         assertEquals(1, first.generation());
-        Files.write(dir.resolve(Manifest.manifestName(1)), first.encode(Manifest.FORMAT_MAJOR, 9));
+        GenFile.rewriteHead(dir, first, first.encode(Manifest.FORMAT_MAJOR, 9));
         u.close();
         u = track(TieredIndex.open(dir, cfg()));
         u.checkpoint(dir);
@@ -416,7 +414,7 @@ class TierTailTest {
         t.add(20, DATA[2]);
         t.add(30, DATA[3]); // replaced: it arrives again, last
         t.checkpoint(dir);
-        ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(dir.resolve(Manifest.tailName(1)))).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer b = ByteBuffer.wrap(GenFile.tail(dir, Manifest.readLatest(dir))).order(ByteOrder.LITTLE_ENDIAN);
         int p = TailFile.HEADER_LEN;
         assertEquals(10, b.getLong(p));
         assertEquals(20, b.getLong(p + 8));
@@ -430,21 +428,20 @@ class TierTailTest {
     }
 
     @Test
-    void aManifestOfMajor1OpensAndTheNextCheckpointWritesMajor2() throws IOException {
-        // a directory written before the tail was persisted: no tail, rows hidden by a delete and by a replace
-        Host h = new Host();
-        TieredIndex t = scenario(h);
-        t.sealNow();
-        assertTrue(t.awaitIdle(60_000));
-        Hit[][] before = answers(t);
+    void aGenerationFileOfAnOlderMajorIsRefusedAndNotRead() throws IOException {
+        // the tombstones and the tail used to be files of their own (major 2); there is no reader for that layout
+        TieredIndex t = track(new TieredIndex(DIM, Metric.L2, cfg()));
+        t.add(1, DATA[0]);
         t.checkpoint(dir);
         t.close();
         Manifest m = Manifest.readLatest(dir);
-        assertEquals(0, m.tailRows());
         Path file = dir.resolve(Manifest.manifestName(m.generation()));
-        // major 1 has no tail fields, and its checksum of the tombstone file covers the whole file
-        byte[] tomb = Files.readAllBytes(dir.resolve(Manifest.tombName(m.tombGeneration())));
-        Manifest first = new Manifest(
+        byte[] raw = Files.readAllBytes(file);
+        assertEquals(3, raw[8]);
+        raw[8] = 2; // the major is inside the body, which the CRC covers: the file is damaged, and an intact major 2 file is made below
+        Files.write(file, raw);
+        assertThrows(IOException.class, () -> Manifest.readLatest(dir));
+        Manifest two = new Manifest(
             m.generation(),
             m.epoch(),
             m.hwm(),
@@ -454,26 +451,13 @@ class TierTailTest {
             m.entries(),
             m.tombGeneration(),
             m.tombLength(),
-            SegmentFormat.crc32c(tomb, 0, tomb.length),
-            0L,
-            0L,
-            0,
-            1
+            m.tombCrc(),
+            m.tailRows(),
+            m.tailLength(),
+            m.tailCrc(),
+            2
         );
-        Files.write(file, first.encode(1, 0));
-        assertEquals(m.encode(2, 0).length - 24, (int) Files.size(file), "major 1 has no tail fields");
-        assertEquals(first, Manifest.readLatest(dir));
-
-        TieredIndex u = track(TieredIndex.open(dir, cfg()));
-        assertNull(u.openFallbackCause());
-        assertSameBits(before, u, "a manifest of major 1");
-        assertHolds(u, h.records, "a manifest of major 1");
-        h.commit(u, new long[] { 98 }, 73);
-        u.checkpoint(dir);
-        Manifest next = Manifest.readLatest(dir);
-        byte[] raw = Files.readAllBytes(dir.resolve(Manifest.manifestName(next.generation())));
-        assertEquals(2, raw[8]);
-        assertEquals(1, next.tailRows());
-        assertHolds(track(TieredIndex.open(dir, cfg())), h.records, "after the next checkpoint");
+        Files.write(file, two.encode(2, 0));
+        assertThrows(SegmentFormat.UnsupportedException.class, () -> Manifest.readLatest(dir));
     }
 }

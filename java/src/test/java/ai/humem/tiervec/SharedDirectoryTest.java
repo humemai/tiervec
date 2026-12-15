@@ -169,7 +169,7 @@ class SharedDirectoryTest {
         });
         boolean[] waited = new boolean[1];
         a.checkpoint(dir, step -> {
-            if (step != FaultHook.Step.TAIL_WRITTEN || other.getState() != Thread.State.NEW) return;
+            if (step != FaultHook.Step.MANIFEST_TMP_WRITTEN || other.getState() != Thread.State.NEW) return;
             other.start();
             try {
                 other.join(500);

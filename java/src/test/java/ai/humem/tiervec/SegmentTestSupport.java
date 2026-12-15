@@ -102,6 +102,6 @@ final class SegmentTestSupport {
     /** rewrites the newest manifest of {@code dir} with a newer minor: the next checkpoint finds a difference and publishes (#226) */
     static void asNewerMinor(java.nio.file.Path dir) throws java.io.IOException {
         Manifest m = Manifest.readLatest(dir);
-        java.nio.file.Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9));
+        GenFile.rewriteHead(dir, m, m.encode(Manifest.FORMAT_MAJOR, 9));
     }
 }

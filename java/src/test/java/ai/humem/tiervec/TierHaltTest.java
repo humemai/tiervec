@@ -58,7 +58,7 @@ class TierHaltTest {
     static Stream<Arguments> points() {
         List<Arguments> l = new ArrayList<>();
         // the checkpoint that is cut: the first one is cut before and after its rename (no generation, then generation 1), the later ones between two generations
-        final int[] checkpointOf = { 1, 3, 2, 3, 2, 1, 3 };
+        final int[] checkpointOf = { 1, 3, 2, 1, 3 };
         assertEquals(FaultHook.Step.values().length, checkpointOf.length, "one checkpoint number for every step");
         for (FaultHook.Step s : FaultHook.Step.values()) l.add(Arguments.of(s, checkpointOf[s.ordinal()], 1000L + s.ordinal()));
         return l.stream();
@@ -100,8 +100,6 @@ class TierHaltTest {
     private static Set<String> expectedNames(Manifest m) {
         Set<String> s = new TreeSet<>();
         s.add(Manifest.manifestName(m.generation()));
-        s.add(Manifest.tombName(m.tombGeneration()));
-        if (m.tailRows() > 0) s.add(Manifest.tailName(m.generation()));
         for (Manifest.Entry e : m.entries()) s.add(Manifest.segName(e.segId()));
         return s;
     }

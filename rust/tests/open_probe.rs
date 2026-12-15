@@ -525,7 +525,7 @@ fn opens(o: &mut Out, base: &Path) {
     tier(o, "O11.repaired", &t, Some(&h.snapshot()), 40);
     calls(o, "O11.repaired", &h);
     t.close();
-    // the tail file lost, and a segment file lost
+    // the tail rows lost (the generation file cut short), and a segment file lost
     let d = dir(base, "o-lost");
     h = Host::new(7);
     h.put(1, 30, 0);
@@ -535,7 +535,11 @@ fn opens(o: &mut Out, base: &Path) {
     t.checkpoint(&d).unwrap();
     t.close();
     h.forget();
-    std::fs::remove_file(file(&d, "tail-")).unwrap();
+    // the tail rows are the end of the generation file: one byte cut off its end
+    let generation = file(&d, "manifest-");
+    let mut bytes = std::fs::read(&generation).unwrap();
+    bytes.pop();
+    std::fs::write(&generation, bytes).unwrap();
     t = open(&d, &h);
     tier(o, "O12.lostTail", &t, Some(&h.snapshot()), 40);
     calls(o, "O12.lostTail", &h);

@@ -65,7 +65,6 @@ class ManifestCrashTest {
     private static Set<String> expected(Manifest m) {
         Set<String> s = new TreeSet<>();
         s.add(Manifest.manifestName(m.generation()));
-        s.add(Manifest.tombName(m.tombGeneration()));
         for (Manifest.Entry e : m.entries()) s.add(Manifest.segName(e.segId()));
         return s;
     }
@@ -123,7 +122,7 @@ class ManifestCrashTest {
     }
 
     @ParameterizedTest(name = "retry after a crash after {0}")
-    @EnumSource(value = FaultHook.Step.class, names = { "SEGMENTS_WRITTEN", "DIR_SYNCED_AFTER_SEGMENTS", "MANIFEST_TMP_WRITTEN", "MANIFEST_TMP_SYNCED" })
+    @EnumSource(value = FaultHook.Step.class, names = { "SEGMENTS_WRITTEN", "MANIFEST_TMP_WRITTEN", "MANIFEST_TMP_SYNCED" })
     void publishCanBeRetriedAfterACrashBeforeTheRename(FaultHook.Step crashAt) throws IOException {
         Manifest m1 = generationOne();
         Manifest in2 = generationTwoInput(m1);
@@ -146,7 +145,7 @@ class ManifestCrashTest {
         // the process dies here: the in-memory switch and the cleanup never ran
         assertEquals(2, Manifest.readLatest(dir).generation());
         assertTrue(names().contains(Manifest.manifestName(1)));
-        assertEquals(2, Manifest.gc(dir, m2), "the old manifest and the old tombstone file");
+        assertEquals(1, Manifest.gc(dir, m2), "the old generation file");
         assertEquals(expected(m2), names());
         assertServes(m2);
     }
@@ -199,8 +198,9 @@ class ManifestCrashTest {
             case 3: // intact manifest, a segment it names was cut short
                 Files.write(dir.resolve(Manifest.segName(2)), Arrays.copyOf(Files.readAllBytes(dir.resolve(Manifest.segName(2))), 9000));
                 break;
-            default: // intact manifest, its tombstone file is gone
-                Files.delete(dir.resolve(Manifest.tombName(2)));
+            default: // a generation file that lost its last byte: the sections no longer fit the manifest
+                Path g2 = dir.resolve(Manifest.manifestName(2));
+                Files.write(g2, Arrays.copyOf(Files.readAllBytes(g2), (int) Files.size(g2) - 1));
                 break;
         }
         Manifest got = Manifest.readLatest(dir);
@@ -229,7 +229,7 @@ class ManifestCrashTest {
         Manifest m1 = generationOne();
         Manifest m2 = Manifest.publish(dir, generationTwoInput(m1), FaultHook.NONE);
         // a larger minor opens
-        Files.write(dir.resolve(Manifest.manifestName(2)), m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR + 4));
+        GenFile.rewriteHead(dir, m2, m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR + 4));
         assertEquals(m2, Manifest.readLatest(dir));
         // a larger major is refused even though generation 1 is intact: serving it would silently be stale
         Manifest m3 = new Manifest(

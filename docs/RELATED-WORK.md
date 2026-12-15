@@ -136,7 +136,7 @@ Two conclusions follow, both *(inference)*. A conversational memory per user is 
 
 **Sources say.** FreshDiskANN rebuilds its in-memory index and delete list after a crash by replaying a redo log since the last snapshot. Cosmos DB stores its index in the database's own index trees, and TigerVector reuses the database's write-ahead log and commit protocol.
 
-**tiervec today.** The host's rows and log are the truth. Segments, tombstones, the tail, and a manifest are checkpointed and verified at `open`, and the host replays newer rows through an id epoch and a high-water id ([ID-EPOCH-AND-REPLAY.md](ID-EPOCH-AND-REPLAY.md)). `checkpoint` writes the tail as it is, without building a segment ([#158](https://github.com/humemai/tiervec/issues/158), [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#tail-file)).
+**tiervec today.** The host's rows and log are the truth. Segments, tombstones, the tail, and a manifest are checkpointed and verified at `open`, and the host replays newer rows through an id epoch and a high-water id ([ID-EPOCH-AND-REPLAY.md](ID-EPOCH-AND-REPLAY.md)). `checkpoint` writes the tail as it is, without building a segment ([#158](https://github.com/humemai/tiervec/issues/158), [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#tail-section)).
 
 **Verdict.** The host contract **matches** the practice of an index that follows the database's log, and a snapshot of the unsealed rows with a replay from the snapshot on is what FreshDiskANN describes. The whole tail is written at every checkpoint, and restart time is unmeasured.
 

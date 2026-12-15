@@ -12,8 +12,11 @@ use std::path::Path;
 /// The writes of a publish. Each call is one operation of the file system; none of them flushes anything but the one that is named for it.
 pub trait Fs: Send + Sync {
     /// Writes `bytes` to a file that is not flushed. With `fresh` the name must be free (`CREATE_NEW`, as `SegmentWriter` writes a segment);
-    /// without it a file of that name is truncated and written again (the tombstone file, the tail file and the temporary manifest).
+    /// without it a file of that name is truncated and written again (the temporary generation file).
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()>;
+    /// Writes `bytes` into a file that exists, at `offset`, which may be past its end (a hole reads as zeros until it is written). Not flushed. The
+    /// generation file is written in parts (the tail rows through a buffer, then the head and the tombstones), never as one array.
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()>;
     /// Flushes the contents and the length of a file to disk (`FileChannel.force(true)`).
     fn sync_file(&self, path: &Path) -> io::Result<()>;
     /// Renames a file, replacing nothing that matters: a manifest is never overwritten (`ATOMIC_MOVE`).
@@ -24,6 +27,49 @@ pub trait Fs: Send + Sync {
     fn remove(&self, path: &Path) -> io::Result<bool>;
     /// Makes one directory, whose parent exists. An existing directory is not an error.
     fn create_dir(&self, path: &Path) -> io::Result<()>;
+}
+
+/// reads exactly `buf.len()` bytes at `offset`, whatever the platform
+#[cfg(unix)]
+pub(crate) fn read_exact_at(file: &fs::File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// reads exactly `buf.len()` bytes at `offset`, whatever the platform
+#[cfg(windows)]
+pub(crate) fn read_exact_at(
+    file: &fs::File,
+    mut buf: &mut [u8],
+    mut offset: u64,
+) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buf = &mut buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+/// writes all of `buf` at `offset`, whatever the platform
+#[cfg(unix)]
+pub(crate) fn write_all_at(file: &fs::File, buf: &[u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, buf, offset)
+}
+
+/// writes all of `buf` at `offset`, whatever the platform
+#[cfg(windows)]
+pub(crate) fn write_all_at(file: &fs::File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
 }
 
 /// [`Fs`] on the file system of the operating system.
@@ -49,6 +95,10 @@ impl Fs for StdFs {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        write_all_at(&OpenOptions::new().write(true).open(path)?, bytes, offset)
     }
 
     fn sync_file(&self, path: &Path) -> io::Result<()> {
@@ -91,26 +141,20 @@ impl Fs for StdFs {
 pub enum Step {
     /// steps 1 and 2: the segment files that the generation names are written and flushed
     SegmentsWritten,
-    /// step 3a: the tombstone file, then the tail file, are written and flushed
-    TailWritten,
-    /// step 3b: the directory is flushed
-    DirSyncedAfterSegments,
-    /// step 4: the manifest is written under a temporary name
+    /// step 3: the generation file (manifest, tombstones and tail rows) is written under a temporary name
     ManifestTmpWritten,
-    /// step 5: the temporary manifest is flushed
+    /// step 4: the temporary file is flushed
     ManifestTmpSynced,
-    /// step 6: the manifest is renamed to its name: from here on the generation is the live one
+    /// step 5: the file is renamed to its name: from here on the generation is the live one
     ManifestRenamed,
-    /// step 7: the directory is flushed again
+    /// step 6: the directory is flushed
     DirSyncedAfterRename,
 }
 
 impl Step {
     /// every step, in the order of a publish
-    pub const ALL: [Step; 7] = [
+    pub const ALL: [Step; 5] = [
         Step::SegmentsWritten,
-        Step::TailWritten,
-        Step::DirSyncedAfterSegments,
         Step::ManifestTmpWritten,
         Step::ManifestTmpSynced,
         Step::ManifestRenamed,

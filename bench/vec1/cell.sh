@@ -32,12 +32,16 @@ case "$MODE" in
     REP="${4:?rep}"; ARM="${5:?arm}"
     [ -s "$TRUTH" ] || { echo "no truth file $TRUTH: run the truth step first" >&2; exit 2; }
     WORKDIR="$H2H_WORK/cells/$DS-$SIZE-$ARM-r$REP"
-    # a cell writes to a temp file and renames it to its own result file only when the cell succeeds (an atomic rename on one folder), so a failed or retried cell leaves no partial file and no line is ever appended to a shared file
-    PART="$H2H_OUT/.$DS-$SIZE-$ARM-r$REP.part"
-    rm -f -- "$PART"; trap 'rm -f -- "$PART"' EXIT
+    # a cell writes to a temp file of its own attempt and links it to its result file only when the cell succeeds; the link is atomic and never
+    # replaces an earlier result, so a failed or concurrent attempt leaves no partial file and a rerun must first move the old result aside
+    FINAL="$H2H_OUT/$DS-$SIZE-$ARM-r$REP.jsonl"
+    [ -e "$FINAL" ] && { echo "$FINAL exists: move it aside to measure this cell again" >&2; exit 2; }
+    PART=$(mktemp -- "$H2H_OUT/.$DS-$SIZE-$ARM-r$REP.XXXXXX.part")
+    trap 'rm -f -- "$PART"' EXIT
     "$H2H_BIN" run --arm "$ARM" --label "$DS-$SIZE" --data "$BASE" --queries "$QUERIES" --truth "$TRUTH" --n "$N" --nq "$NQ" --metric "$METRIC" \
       --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART"
-    mv -f -- "$PART" "$H2H_OUT/$DS-$SIZE-$ARM-r$REP.jsonl"
+    chmod 644 -- "$PART"
+    ln -- "$PART" "$FINAL" || { echo "$FINAL appeared during the run (another attempt of this cell): this result is not published" >&2; exit 2; }
     rm -rf -- "${WORKDIR:?}" ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac

@@ -61,3 +61,15 @@ jobs:
           name: poll-cost-jdk${{ matrix.java }}
           path: target/bench/poll-cost-jdk${{ matrix.java }}.txt
           retention-days: 90
+
+  # a failed run on main opens one issue "slow CI: poll-cost failed", a green run closes it (#616)
+  slow-issue:
+    name: issue of a failed run
+    needs: [poll-cost]
+    if: ${{ always() && github.event_name == 'push' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/slow-ci-issue.yml
+    with:
+      workflow: poll-cost
+      results: ${{ toJSON(needs.*.result) }}

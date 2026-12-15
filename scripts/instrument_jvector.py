@@ -54,7 +54,7 @@ COUNTED = {
     + "codes(1);",
 }
 # methods that newer JVector has (main after 4.1.0-rc.1): the scores of one query against many vectors, and the score of two codes. A method of
-# this table may be absent; one that is there is counted.
+# this table may be absent; one that is there is counted. 4.1.0-rc.2 adds the scores of vectors at native addresses (the `long` overloads).
 OPTIONAL = {
     "public static void dotProduct(VectorFloat<?> q, VectorFloat<?>[] targets, int count, float[] results) {": C
     + "full(count);",
@@ -64,6 +64,46 @@ OPTIONAL = {
     + "full(count);",
     "public static float pqCodePairSimilarity(boolean dot, VectorFloat<?> codebooks, int clusterCount,": C
     + "codes(1);",
+    "public static float dotProduct(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
+    + "full(1);",
+    "public static float dotProduct(VectorFloat<?> a, int aoffset, long b, ByteOrder bOrder, int length) {": C
+    + "sub(length);",
+    "public static float cosine(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
+    + "full(1);",
+    "public static float squareL2Distance(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
+    + "full(1);",
+    "public static float squareL2Distance(VectorFloat<?> a, int aoffset, long b, ByteOrder bOrder, int length) {": C
+    + "sub(length);",
+    "public static float dotProduct(long a, long b, ByteOrder order, int length) {": C
+    + "sub(length);",
+    "public static float cosine(long a, long b, ByteOrder order, int length) {": C
+    + "sub(length);",
+    "public static float squareL2Distance(long a, long b, ByteOrder order, int length) {": C
+    + "sub(length);",
+    "public static void dotProduct(VectorFloat<?> q, long[] targets, ByteOrder targetOrder, int count, float[] results) {": C
+    + "full(count);",
+    "public static void cosine(VectorFloat<?> q, long[] targets, ByteOrder targetOrder, int count, float[] results) {": C
+    + "full(count);",
+    "public static void squareL2Distance(VectorFloat<?> q, long[] targets, ByteOrder targetOrder, int count, float[] results) {": C
+    + "full(count);",
+    "public static float pqDecodedCosineSimilarity(ByteSequence<?> encoded, int encodedOffset, int encodedLength, int clusterCount, VectorFloat<?> partialSums, VectorFloat<?> aMagnitude, float bMagnitude, int[] scratch) {": C
+    + "codes(1);",
+    "public static float assembleAndSum(VectorFloat<?> data, int dataBase, ByteSequence<?> dataOffsets, int dataOffsetsOffset, int dataOffsetsLength, int[] scratch) {": C
+    + "codes(1);",
+    "public static float pqDecodeAndCompare(VectorFloat<?> codebooks, int clusterCount, int width, int subspaces,": C
+    + "codes(1);",
+    "public static float pqScratchDot(Object scratch, int offset1, int offset2, int length) {": C
+    + "codes(1);",
+    "public static float pqScratchSquareDistance(Object scratch, int offset1, int offset2, int length) {": C
+    + "codes(1);",
+    "public static int int8DotProduct(byte[] a, int aOffset, byte[] b, int bOffset, int length) {": C
+    + "codes(1);",
+    "public static void int8DotProducts(byte[] query, int queryOffset, byte[] rows, int stride, int count, int length, int[] out) {": C
+    + "codes(count);",
+    "public static void calculatePartialSumsTransposed(VectorFloat<?> transposed, int[] subspaceSizes, int[] subspaceOffsets,": C
+    + "sub((long) java.util.Arrays.stream(subspaceSizes).sum() * clusterCount);",
+    "public static float closestCentroidsTransposed(VectorFloat<?> transposed, int[] subspaceSizes, int[] subspaceOffsets,": C
+    + "sub((long) java.util.Arrays.stream(subspaceSizes).sum() * clusterCount);",
 }
 
 # public static methods that compute no score of two vectors (arithmetic on one vector, the NVQ helpers that do not score, checks)
@@ -92,6 +132,20 @@ NOT_SCORES = {
     "nvqLoss",
     "tryNvqGrowthRate",
     "nvqUniformLoss",
+    # 4.1.0-rc.2: the k-means training helpers (as tryUpdateKMeansDistances), scratch handling and the decode of a PQ code, none of which scores
+    "tryClosestCentroids",
+    "tryClosestCentroidsAnisotropic",
+    "tryUpdateMinima",
+    "gatherScratch",
+    "gatherScratchLength",
+    "pqCodePairStride",
+    "pqCodePairUsesTable",
+    "pqDecodeSupported",
+    "pqDecodeScratch",
+    "pqDecode",
+    "pqScratchClear",
+    # a capability flag (JVector 4.1.0-rc.2): whether the provider scores vectors at native addresses
+    "supportsInPlaceScoring",
 }
 
 

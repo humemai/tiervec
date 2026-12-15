@@ -105,6 +105,7 @@ After the Now items.
 - [#329](https://github.com/humemai/tiervec/issues/329): Release gates: one program that prints every gate of the release plan, at 768 and 1,536 dimensions (milestone: 0.2.0 release gates)
 - [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (milestone: 0.2.0 release gates)
 - [#338](https://github.com/humemai/tiervec/issues/338): One data manifest for the gates: seeded random subset, nested sizes, exact answers, shared with MMDBBench (milestone: 0.2.0 release gates)
+- [#607](https://github.com/humemai/tiervec/issues/607): Implementation review against best-in-class vector indexes: eight ideas (prefetch first, then decoupled rerank), listed for screening as S36 to S43 in [SCREEN-IDEAS.md](SCREEN-IDEAS.md)
 
 ## Later
 

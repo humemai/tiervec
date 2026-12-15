@@ -771,6 +771,7 @@ fn a_host_trigger_that_ignores_the_segment_insert_does_not_lose_the_rows() {
 }
 
 #[test]
+#[cfg(feature = "sqlite-bundled")]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_refusal_whose_rollback_fails_is_an_error_not_a_clean_false() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
@@ -808,4 +809,46 @@ fn a_refusal_whose_rollback_fails_is_an_error_not_a_clean_false() {
     // the caller does what the error says
     w.conn.execute_batch("ROLLBACK").unwrap();
     assert_eq!(w.segments(), before);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_host_trigger_that_ignores_a_mark_does_not_bring_a_deleted_vector_back() {
+    const BLOCK: &str =
+        "CREATE TRIGGER skip BEFORE INSERT ON x_tv_del BEGIN SELECT RAISE(IGNORE); END";
+    for mode in MODES {
+        // a merge: A is in the plan, is deleted after it, and the new segment would hold it with no mark
+        let mut w = World::new(mode, config());
+        w.batch(0, 100);
+        w.batch(100, 100);
+        w.batch(200, 100);
+        let plan = w.ix.prepare_merge(&w.conn, false).unwrap().unwrap();
+        let a = 250;
+        w.remove(a);
+        let before = w.segments();
+        w.conn.execute_batch(BLOCK).unwrap();
+        assert!(w.ix.publish_merge(&w.conn, &plan).is_err(), "{mode:?}");
+        assert_eq!(w.segments(), before, "{mode:?}: nothing changed");
+        w.conn.execute_batch("DROP TRIGGER skip").unwrap();
+        assert!(
+            w.hits(&vector(a as u64), 3).iter().all(|h| h.id != a),
+            "{mode:?}"
+        );
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{mode:?}");
+        assert!(
+            w.hits(&vector(a as u64), 3).iter().all(|h| h.id != a),
+            "{mode:?}"
+        );
+    }
+    // a delete of a sealed vector (own vectors): the mark is ignored, so the delete is refused and the vector stays
+    let mut w = World::new(Mode::Own, config());
+    w.batch(0, 50);
+    w.conn.execute_batch(BLOCK).unwrap();
+    assert!(w.ix.delete(&w.conn, 7).is_err());
+    let n: i64 = w
+        .conn
+        .query_row("SELECT count(*) FROM x_tv_vec", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 50);
+    assert_eq!(w.hits(&vector(7), 1)[0].id, 7);
 }

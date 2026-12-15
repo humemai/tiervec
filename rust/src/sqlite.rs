@@ -798,6 +798,23 @@ impl SqliteIndex {
             ),
             [seg, id],
         )?;
+        // a host trigger can turn the insert into a no-op (`RAISE(IGNORE)`): the mark is read back, and a copy that stays visible is an
+        // error, so the savepoint of the call rolls back
+        let present: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = ?1 AND id = ?2)",
+                self.t_del
+            ),
+            [seg, id],
+            |r| r.get(0),
+        )?;
+        if !present {
+            return Err(Error::Argument(format!(
+                "the mark that hides id {id} in segment {seg} was not stored (a trigger of the host on `{}` ignored it): the change is refused",
+                self.t_del
+            ))
+            .into());
+        }
         Ok(())
     }
 

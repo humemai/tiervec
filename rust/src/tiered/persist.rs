@@ -724,3 +724,74 @@ mod stream_tests {
         v
     }
 }
+
+#[cfg(test)]
+mod cap_tests {
+    //! A checkpoint that the body cap refuses writes no segment file, and the generation before it still opens (#618).
+
+    use crate::manifest::BODY_CAP_FOR_TESTS;
+    use crate::{Config, Metric, SumOrder, TieredIndex};
+
+    const DIM: usize = 4;
+
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "files: Miri's isolation refuses the file system")]
+    fn a_refused_checkpoint_writes_no_segment_file() {
+        let root = std::env::temp_dir().join(format!("tiervec-cap618-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (other, fresh) = (root.join("other"), root.join("fresh"));
+        let mut cfg = Config::defaults();
+        cfg.build_threads = 1;
+        cfg.small_limit = 0;
+        let t = TieredIndex::create_with(DIM, Metric::L2, cfg.clone(), SumOrder::Scalar).unwrap();
+        for id in 0..30 {
+            t.add(id, &[id as f32, 1.0, 0.0, 0.0]).unwrap();
+        }
+        t.seal_now().unwrap();
+        t.checkpoint(&other).unwrap();
+        let before = files(&other);
+        assert!(before.iter().any(|n| n.starts_with("seg-")), "{before:?}");
+        for id in 30..60 {
+            t.add(id, &[id as f32, 1.0, 0.0, 0.0]).unwrap();
+        }
+        t.seal_now().unwrap(); // a new segment: the refused checkpoint would write its file
+        BODY_CAP_FOR_TESTS.with(|c| c.set(Some(0)));
+        let refused = [
+            t.checkpoint(&other),
+            t.checkpoint(&other),
+            t.checkpoint(&fresh),
+        ];
+        BODY_CAP_FOR_TESTS.with(|c| c.set(None));
+        for r in refused {
+            assert!(r.is_err(), "the cap refuses every checkpoint");
+        }
+        assert_eq!(
+            files(&other),
+            before,
+            "no file of a refused checkpoint is left"
+        );
+        let fresh_files = files(&fresh);
+        assert!(
+            fresh_files
+                .iter()
+                .all(|n| !n.starts_with("seg-") && !n.starts_with("manifest-")),
+            "{fresh_files:?}"
+        );
+        t.close();
+        let back = TieredIndex::open_with(&other, cfg, SumOrder::Scalar).unwrap();
+        assert_eq!(back.len(), 30);
+        back.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

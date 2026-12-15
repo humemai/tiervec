@@ -109,6 +109,31 @@ class HostCallsTest {
         assertEquals(31, track(TieredIndex.open(other, FakeHost.cfg())).size());
     }
 
+    // ---- body cap (#618) ----
+
+    @Test
+    void aCheckpointAboveTheBodyCapWritesNoSegmentFileAndTheOldGenerationOpens() throws IOException {
+        FakeHost host = new FakeHost(DIM, 7, 1);
+        host.commit(30);
+        TieredIndex t = cold(host, root.resolve("a"));
+        Path other = root.resolve("b");
+        t.checkpoint(other);
+        Set<String> before = libraryFiles(other);
+        Path fresh = root.resolve("c");
+        t.add(2000, new float[DIM]);
+        Manifest.bodyCapForWrite = 0; // every manifest is above it
+        try {
+            assertThrows(IllegalArgumentException.class, () -> t.checkpoint(other));
+            assertThrows(IllegalArgumentException.class, () -> t.checkpoint(other)); // a retry leaves nothing either
+            assertThrows(IllegalArgumentException.class, () -> t.checkpoint(fresh));
+        } finally {
+            Manifest.bodyCapForWrite = Manifest.MAX_BODY;
+        }
+        assertEquals(before, libraryFiles(other), "no file of the refused checkpoints is left");
+        assertTrue(!Files.exists(fresh) || libraryFiles(fresh).isEmpty(), "no file in a directory that never had a generation");
+        assertEquals(30, track(TieredIndex.open(other, FakeHost.cfg())).size());
+    }
+
     // ---- clear ----
 
     @Test

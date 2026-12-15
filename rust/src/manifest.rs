@@ -36,15 +36,25 @@ pub(crate) fn buffer_size() -> usize {
 /// never be published (a generation that the next open rejects loses the tier). Checked before anything is created or renamed.
 pub(crate) fn check_body_cap(entries: usize) -> io::Result<()> {
     let body = FIXED_BODY as u64 + ENTRY_BYTES as u64 * entries as u64;
-    if body > MAX_BODY as u64 {
+    #[cfg(test)]
+    let cap = BODY_CAP_FOR_TESTS.with(|c| c.get()).unwrap_or(MAX_BODY);
+    #[cfg(not(test))]
+    let cap = MAX_BODY;
+    if body > cap as u64 {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             format!(
-                "the manifest of {entries} segments would have a body of {body} bytes, above the {MAX_BODY} bytes that a reader accepts: nothing was published"
+                "the manifest of {entries} segments would have a body of {body} bytes, above the {cap} bytes that a reader accepts: nothing was published"
             ),
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// a lower cap for the calling thread, so that a test refuses a checkpoint without building `MAX_BODY / 48` segments (#618)
+    pub(crate) static BODY_CAP_FOR_TESTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// sets the buffer of the tail rows (tests make it tiny, so that every value crosses a buffer boundary)

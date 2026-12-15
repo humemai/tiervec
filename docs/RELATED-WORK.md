@@ -162,7 +162,7 @@ Only what the linked sources state. A dash means that nothing was checked.
 ## Where tiervec is not best today
 
 - Filtered search has no filter-aware walk and untested thresholds.
-- The walk scores one neighbor at a time, with no prefetch or batching, which every leading implementation read in the [#607 review](https://github.com/humemai/tiervec/issues/607) does.
+- The walk scores one neighbor at a time, with no prefetch or batching, while every leading implementation read in the [#607 review](https://github.com/humemai/tiervec/issues/607) prefetches or batches the neighbor rows.
 - Memory per vector is bound by fp32, and was higher than JVector's in the one posted comparison.
 - Restart time is measured only per small tier ([the study](BENCHMARKS.md#many-small-collections)).
 - The default merge rewrites whole graphs, and the default merge policy searches several segments.

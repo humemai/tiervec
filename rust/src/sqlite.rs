@@ -50,6 +50,7 @@ use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
+use crate::tiered::merge::{Shape, pick};
 use crate::view::stored_form;
 use crate::writer::built_image_with;
 
@@ -58,6 +59,9 @@ use crate::writer::built_image_with;
 pub enum SqliteError {
     Tiervec(Error),
     Sqlite(rusqlite::Error),
+    /// A call failed or was refused and the savepoint that it opened could not be rolled back (a host authorizer denied it, for
+    /// instance). The host's transaction then holds the partial changes of the call: roll the transaction back, do not commit it.
+    Cleanup(String),
 }
 
 impl fmt::Display for SqliteError {
@@ -65,6 +69,7 @@ impl fmt::Display for SqliteError {
         match self {
             SqliteError::Tiervec(e) => write!(f, "{e}"),
             SqliteError::Sqlite(e) => write!(f, "sqlite: {e}"),
+            SqliteError::Cleanup(m) => write!(f, "{m}"),
         }
     }
 }
@@ -74,6 +79,7 @@ impl std::error::Error for SqliteError {
         match self {
             SqliteError::Tiervec(e) => Some(e),
             SqliteError::Sqlite(e) => Some(e),
+            SqliteError::Cleanup(_) => None,
         }
     }
 }
@@ -133,16 +139,32 @@ struct Abandon<'a> {
     armed: bool,
 }
 
+impl Abandon<'_> {
+    /// Ends the savepoint (or the transaction) by rolling it back, and says so when that fails: the changes of the call are then still in
+    /// the host's transaction. `why` is what made the call give up, if it was an error.
+    fn rollback(&mut self, why: Option<&SqliteError>) -> Result<()> {
+        self.armed = false;
+        let done = if self.owns_transaction {
+            self.conn.execute_batch("ROLLBACK")
+        } else {
+            self.conn
+                .execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
+        };
+        done.map_err(|e| {
+            let first = why.map(|w| format!(" (the call failed first: {w})")).unwrap_or_default();
+            SqliteError::Cleanup(format!(
+                "the changes of a tiervec call could not be rolled back ({e}){first}: the transaction holds partial changes of the index, so roll it back and do not commit it"
+            ))
+        })
+    }
+}
+
 impl Drop for Abandon<'_> {
     fn drop(&mut self) {
+        // only a callback that unwound gets here (every other path rolls back with `rollback`, which reports a failure): the error of a
+        // cleanup that fails during a panic has nowhere to go
         if self.armed {
-            // a failure of the cleanup itself leaves the rest to the host; the first error is the one to report
-            let _ = if self.owns_transaction {
-                self.conn.execute_batch("ROLLBACK")
-            } else {
-                self.conn
-                    .execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
-            };
+            let _ = self.rollback(None);
         }
     }
 }
@@ -157,12 +179,52 @@ fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<
         owns_transaction,
         armed: true,
     };
-    let value = body()?;
-    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: the guard
-    // then abandons it
-    conn.execute_batch("RELEASE tv_atomic")?;
+    let value = match body() {
+        Ok(v) => v,
+        Err(e) => {
+            guard.rollback(Some(&e))?;
+            return Err(e);
+        }
+    };
+    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: it is
+    // rolled back then
+    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
+        let e = SqliteError::from(e);
+        guard.rollback(Some(&e))?;
+        return Err(e);
+    }
     guard.armed = false;
     Ok(value)
+}
+
+/// `atomically` for a body that may refuse: when it returns false, its writes are rolled back, not released. A rollback that fails is an
+/// error, never `Ok(false)`, which means that nothing changed.
+fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    let owns_transaction = conn.is_autocommit();
+    conn.execute_batch("SAVEPOINT tv_atomic")?;
+    let mut guard = Abandon {
+        conn,
+        owns_transaction,
+        armed: true,
+    };
+    match body() {
+        Ok(true) => {}
+        Ok(false) => {
+            guard.rollback(None)?;
+            return Ok(false);
+        }
+        Err(e) => {
+            guard.rollback(Some(&e))?;
+            return Err(e);
+        }
+    }
+    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
+        let e = SqliteError::from(e);
+        guard.rollback(Some(&e))?;
+        return Err(e);
+    }
+    guard.armed = false;
+    Ok(true)
 }
 
 /// What `prepare_seal` built: the tail as of the snapshot it read, as one segment image. Hand it to [`SqliteIndex::publish`].
@@ -233,6 +295,8 @@ pub struct SqliteIndex {
     order: SumOrder,
     /// host-column mode: the quoted names of the host table and of its vector column
     host: Option<Host>,
+    /// the `instance` of the manifest when this handle was made: a merge refuses a database whose index was dropped and made again since
+    instance: i64,
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
 }
 
@@ -282,6 +346,7 @@ impl SqliteIndex {
             kernel: Kernel::of(order),
             order,
             host,
+            instance: 0,
             cache: Mutex::new(HashMap::new()),
         })
     }
@@ -298,9 +363,9 @@ impl SqliteIndex {
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
-        let ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
+        let mut ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
         let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
-        atomically(conn, || {
+        ix.instance = atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
@@ -323,7 +388,9 @@ impl SqliteIndex {
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
             )?;
-            Ok(())
+            // the instance is read where it was written, in the creating transaction: a drop and create by another connection after the
+            // release cannot give this handle the instance of an index that it did not make
+            ix.instance_in(conn)
         })?;
         Ok(ix)
     }
@@ -463,6 +530,27 @@ impl SqliteIndex {
     /// Opens an index that exists. `cfg` must describe the same graph as the one that made it (`Error::Mismatch` otherwise), as `open` of the
     /// directory layout does.
     pub fn open(conn: &Connection, name: &str, cfg: Config) -> Result<SqliteIndex> {
+        SqliteIndex::open_observed(conn, name, cfg, &|| {})
+    }
+
+    /// `open`, calling `between` after the definition is read, for a test that changes the index there: the definition and the instance
+    /// come from one snapshot, so the handle has the dimension and the instance of the same index.
+    #[doc(hidden)]
+    pub fn open_observed(
+        conn: &Connection,
+        name: &str,
+        cfg: Config,
+        between: &dyn Fn(),
+    ) -> Result<SqliteIndex> {
+        atomically(conn, || SqliteIndex::open_in(conn, name, cfg, between))
+    }
+
+    fn open_in(
+        conn: &Connection,
+        name: &str,
+        cfg: Config,
+        between: &dyn Fn(),
+    ) -> Result<SqliteIndex> {
         cfg.validate()?;
         let [t_manifest, ..] = table_names(name)?;
         // an index made before the host-column mode has a manifest without these columns: no migration, a clear error instead
@@ -484,7 +572,7 @@ impl SqliteIndex {
         let row = conn
             .query_row(
                 &format!(
-                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id FROM {t_manifest} WHERE k = 1"
+                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id, instance FROM {t_manifest} WHERE k = 1"
                 ),
                 [],
                 |r| {
@@ -495,11 +583,13 @@ impl SqliteIndex {
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
+                        r.get::<_, i64>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((stored, dim, code, host_table, host_col, host_id)) = row else {
+        between();
+        let Some((stored, dim, code, host_table, host_col, host_id, instance)) = row else {
             return Err(Error::Argument(format!("the index `{name}` has no manifest row")).into());
         };
         let metric = metric_of(code)?;
@@ -521,7 +611,9 @@ impl SqliteIndex {
             }),
             _ => None,
         };
-        SqliteIndex::handle(name, dim, metric, cfg, host)
+        let mut ix = SqliteIndex::handle(name, dim, metric, cfg, host)?;
+        ix.instance = instance;
+        Ok(ix)
     }
 
     /// Drops the tables of an index, in one savepoint.
@@ -640,6 +732,7 @@ impl SqliteIndex {
             return Err(Error::Argument("a vector holds a NaN or an infinity".into()).into());
         }
         atomically(conn, || {
+            self.check_instance(conn)?;
             let old: Option<i64> = conn
                 .query_row(
                     &format!("SELECT seg FROM {} WHERE id = ?1", self.t_vec),
@@ -666,6 +759,7 @@ impl SqliteIndex {
     pub fn delete(&self, conn: &Connection, id: i64) -> Result<bool> {
         self.own_vectors("delete")?;
         atomically(conn, || {
+            self.check_instance(conn)?;
             let old: Option<i64> = conn
                 .query_row(
                     &format!("DELETE FROM {} WHERE id = ?1 RETURNING seg", self.t_vec),
@@ -704,6 +798,23 @@ impl SqliteIndex {
             ),
             [seg, id],
         )?;
+        // a host trigger can turn the insert into a no-op (`RAISE(IGNORE)`): the mark is read back, and a copy that stays visible is an
+        // error, so the savepoint of the call rolls back
+        let present: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = ?1 AND id = ?2)",
+                self.t_del
+            ),
+            [seg, id],
+            |r| r.get(0),
+        )?;
+        if !present {
+            return Err(Error::Argument(format!(
+                "the mark that hides id {id} in segment {seg} was not stored (a trigger of the host on `{}` ignored it): the change is refused",
+                self.t_del
+            ))
+            .into());
+        }
         Ok(())
     }
 
@@ -735,7 +846,10 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
-        let read = atomically(conn, || self.read_tail(conn))?;
+        let read = atomically(conn, || {
+            self.check_instance(conn)?;
+            self.read_tail(conn)
+        })?;
         let Some(Tail {
             version,
             instance,
@@ -857,7 +971,14 @@ impl SqliteIndex {
             ))
             .into());
         }
-        atomically(conn, || {
+        if plan.instance != self.instance {
+            return Err(Error::Argument(
+                "this plan was built by a handle of another instance of the index".into(),
+            )
+            .into());
+        }
+        atomically_unless(conn, || {
+            self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
             if self.manifest_version(conn)? != (plan.version, plan.instance) {
                 return Ok(false);
@@ -891,19 +1012,23 @@ impl SqliteIndex {
             for &id in &gone {
                 self.hide(conn, seg, id)?;
             }
-            conn.execute(
+            // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
+            let inserted = conn.execute(
                 &format!(
                     "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
                     self.t_seg
                 ),
                 params![seg, plan.rows.len() as i64, plan.image],
             )?;
+            if inserted != 1 {
+                return Ok(false);
+            }
             if self.host.is_some() {
-                conn.execute(
+                let moved = conn.execute(
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
                     [plan.new_watermark],
                 )?;
-                return Ok(true);
+                return Ok(moved == 1);
             }
             let mut take = conn.prepare(&format!(
                 "UPDATE {} SET seg = ?1 WHERE id = ?2 AND ver = ?3 AND seg = 0",
@@ -1286,5 +1411,426 @@ impl VectorSource for HostRows<'_> {
                 false
             }
         }
+    }
+}
+
+/// One segment that a merge makes: its rows and its image.
+struct MergeOut {
+    /// `(id, ver)` of each row of the image, in row order (host-column mode: `ver` 0)
+    rows: Vec<(i64, i64)>,
+    image: Vec<u8>,
+}
+
+/// What `prepare_merge` built: the live rows of the segments that the rules picked, as one segment image, or several when the rows do not
+/// fit in one segment (`max_segment_rows`). Hand it to [`SqliteIndex::publish_merge`].
+pub struct MergePlan {
+    /// the vector table of the index that built it: a plan is published to that index only
+    source: String,
+    instance: i64,
+    /// `(id, uid)` of each input segment: the plan is stale when one is gone or was replaced
+    inputs: Vec<(i64, i64)>,
+    /// the rows of each input that a mark hid when the plan read it (the live rows are the others)
+    seen: Vec<Vec<u64>>,
+    /// the new segments, in id order; none when every row of the inputs was hidden: the merge only drops them
+    outputs: Vec<MergeOut>,
+}
+
+impl MergePlan {
+    /// the rows that the merged segments hold
+    pub fn rows(&self) -> usize {
+        self.outputs.iter().map(|o| o.rows.len()).sum()
+    }
+
+    /// the segments that it replaces
+    pub fn inputs(&self) -> usize {
+        self.inputs.len()
+    }
+
+    /// the segments that it makes
+    pub fn outputs(&self) -> usize {
+        self.outputs.len()
+    }
+}
+
+/// what `prepare_merge` reads of one snapshot
+struct MergeRead {
+    /// the segments that the pick took, with their `uid` and hidden rows
+    inputs: Vec<(i64, i64)>,
+    seen: Vec<Vec<u64>>,
+    /// `(id, ver, vector)` of the live rows of the inputs, by id
+    rows: Vec<(i64, i64, Vec<f32>)>,
+}
+
+/// What [`SqliteIndex::maintain`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Maintained {
+    /// segments sealed from the tail
+    pub sealed: usize,
+    /// merges published
+    pub merged: usize,
+}
+
+impl SqliteIndex {
+    /// the `instance` of the manifest on this connection
+    fn instance_in(&self, conn: &Connection) -> Result<i64> {
+        Ok(conn.query_row(
+            &format!("SELECT instance FROM {} WHERE k = 1", self.t_manifest),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// refuses a database whose index is not the one that this handle was made for (dropped and made again, perhaps with another dimension)
+    fn check_instance(&self, conn: &Connection) -> Result<()> {
+        if self.instance_in(conn)? != self.instance {
+            return Err(Error::Argument(
+                "this handle belongs to an index that was dropped and made again: open the index again".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    /// the most rows that one segment may hold: `max_segment_rows`, or what the format can address when it is 0 (automatic)
+    fn row_cap(&self) -> usize {
+        match self.cfg.max_segment_rows {
+            0 => {
+                let links =
+                    2 * self.cfg.graph.m as usize + usize::from(self.cfg.graph.outside_draws > 0);
+                ((i32::MAX as usize - 8) / self.dim.max(links)).max(1)
+            }
+            r => r as usize,
+        }
+    }
+
+    /// Picks the segments to merge by the rules of the file tier (`max_segments`, `merge_fan`, `dead_fraction`, `merge_trigger_ratio`;
+    /// `force`: every segment that has hidden rows or room, when that drops a row or leaves fewer segments) and builds their live rows into
+    /// new segments of at most `max_segment_rows` rows each (one, unless the rows do not fit in one). Writes nothing and holds no lock while
+    /// it builds. `None` when no merge is due.
+    ///
+    /// The plan is built from committed state: the connection must not be inside a transaction (the rows of an open write could be rolled
+    /// back after the plan dropped a copy for them). Own-vector mode reads the live vectors from `<name>_tv_vec`; host-column mode reads
+    /// them from the host column, one point read per row. A handle whose index was dropped and made again is refused.
+    pub fn prepare_merge(&self, conn: &Connection, force: bool) -> Result<Option<MergePlan>> {
+        if !conn.is_autocommit() {
+            return Err(Error::Argument(
+                "a merge is built from committed state: call prepare_merge outside a transaction"
+                    .into(),
+            )
+            .into());
+        }
+        let Some(read) = atomically(conn, || {
+            self.check_instance(conn)?;
+            self.read_merge(conn, force)
+        })?
+        else {
+            return Ok(None);
+        };
+        let MergeRead { inputs, seen, rows } = read;
+        let cap = self.row_cap();
+        let graph = self.cfg.graph;
+        let mut outputs = Vec::new();
+        // balanced pieces: the fewest segments that the cap allows, of nearly equal size, in the order of the ids
+        let pieces = rows.len().div_ceil(cap);
+        for piece in 0..pieces {
+            let (from, to) = (
+                rows.len() * piece / pieces,
+                rows.len() * (piece + 1) / pieces,
+            );
+            let part = &rows[from..to];
+            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+            let stored: Vec<Vec<f32>> = part
+                .iter()
+                .map(|r| stored_form(&self.kernel, self.metric, &r.2))
+                .collect();
+            // the rows go in by id, as in a seal, with the stored form passed as a raw row (`false`), so a merge of the rows of a seal
+            // gives the graph of that seal
+            builder.add_many(
+                part.len(),
+                &|i| (part[i].0, stored[i].as_slice()),
+                false,
+                self.cfg.build_threads as usize,
+                &mut Pace::new(),
+                &|_, _| Ok(()),
+            )?;
+            let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
+            let image = built_image_with(
+                builder.finish(),
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                self.host.is_some(),
+            );
+            outputs.push(MergeOut {
+                rows: part.iter().map(|r| (r.0, r.1)).collect(),
+                image,
+            });
+        }
+        Ok(Some(MergePlan {
+            source: self.t_vec.clone(),
+            instance: self.instance,
+            inputs,
+            seen,
+            outputs,
+        }))
+    }
+
+    fn read_merge(&self, conn: &Connection, force: bool) -> Result<Option<MergeRead>> {
+        let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+        let mut hidden = Vec::with_capacity(segments.len());
+        for (id, segment) in &segments {
+            hidden.push(self.hidden_bits(conn, *id, segment)?);
+        }
+        let shapes: Vec<Shape> = segments
+            .iter()
+            .zip(&hidden)
+            .map(|((_, s), (_, dead))| Shape {
+                n: s.info().n,
+                dead: *dead,
+            })
+            .collect();
+        // the whole selection of the file tier is taken: its rows are cut into segments of at most the cap afterwards
+        let Some(mut idx) = pick(&shapes, force, self.row_cap(), &self.cfg) else {
+            return Ok(None);
+        };
+        if idx.is_empty() {
+            return Ok(None);
+        }
+        idx.sort_unstable();
+        let uids: HashMap<i64, i64> = {
+            let mut st = conn.prepare(&format!("SELECT id, uid FROM {}", self.t_seg))?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        let mut inputs = Vec::new();
+        let mut seen = Vec::new();
+        let mut rows: Vec<(i64, i64, Vec<f32>)> = Vec::new();
+        for &i in &idx {
+            let seg = segments[i].0;
+            inputs.push((seg, uids[&seg]));
+            seen.push(hidden[i].0.clone());
+        }
+        match &self.host {
+            None => {
+                let mut st = conn.prepare(&format!(
+                    "SELECT id, ver, v FROM {} WHERE seg = ?1",
+                    self.t_vec
+                ))?;
+                for &(seg, _) in &inputs {
+                    let mut it = st.query([seg])?;
+                    while let Some(r) = it.next()? {
+                        rows.push((
+                            r.get(0)?,
+                            r.get(1)?,
+                            vector_of(&r.get::<_, Vec<u8>>(2)?, self.dim)?,
+                        ));
+                    }
+                }
+            }
+            Some(h) => {
+                let mut read = conn.prepare(&format!(
+                    "SELECT {} FROM {} WHERE {} = ?1",
+                    h.col, h.table, h.id
+                ))?;
+                for (&i, bits) in idx.iter().zip(&seen) {
+                    let segment = &segments[i].1;
+                    for (row, &id) in segment.ids.iter().enumerate() {
+                        if bits[row >> 6] >> (row & 63) & 1 == 1 {
+                            continue;
+                        }
+                        // a row that the host changed or deleted has a mark and was skipped above (a write to NULL is such a change: its trigger
+                        // marks it). A row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
+                        // dropped: the plan is refused, because the publish would delete the only segment that holds it
+                        let bytes: Option<Option<Vec<u8>>> =
+                            read.query_row([id], |r| r.get(0)).optional()?;
+                        match bytes.flatten().filter(|b| b.len() == self.dim * 4) {
+                            Some(b) => rows.push((id, 0, vector_of(&b, self.dim)?)),
+                            None => {
+                                return Err(Error::Argument(format!(
+                                    "the host row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
+                                    self.dim
+                                ))
+                                .into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rows.sort_by_key(|r| r.0);
+        Ok(Some(MergeRead { inputs, seen, rows }))
+    }
+
+    /// Publishes a merge in one savepoint: the new segments replace the inputs, whose rows of `<name>_tv_del` go with them. False, with
+    /// nothing changed, when the plan is stale: an input is gone or was replaced, the index was dropped and made again (the handle and the plan
+    /// must both belong to the instance in the database), or a copy that the plan left out is no longer hidden (a rollback); prepare again.
+    /// A seal or a merge that published since the plan read does not make it stale: a row that was hidden in an input after the plan read it
+    /// is hidden in the new segments too.
+    pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
+        if plan.source != self.t_vec {
+            return Err(Error::Argument(format!(
+                "a plan of the index with the vector table {} cannot be published to the one with {}",
+                plan.source, self.t_vec
+            ))
+            .into());
+        }
+        if plan.instance != self.instance {
+            return Err(Error::Argument(
+                "this plan was built by a handle of another instance of the index".into(),
+            )
+            .into());
+        }
+        atomically_unless(conn, || {
+            self.check_instance(conn)?;
+            for &(id, uid) in &plan.inputs {
+                let found: i64 = conn.query_row(
+                    &format!(
+                        "SELECT count(*) FROM {} WHERE id = ?1 AND uid = ?2",
+                        self.t_seg
+                    ),
+                    [id, uid],
+                    |r| r.get(0),
+                )?;
+                if found == 0 {
+                    return Ok(false);
+                }
+            }
+            // what the inputs hide now: a copy that the plan left out must still be hidden; a copy that the plan took and a write has hidden
+            // since is hidden in the new segments as well
+            let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+            let mut newly: Vec<i64> = Vec::new();
+            for (&(seg, _), before) in plan.inputs.iter().zip(&plan.seen) {
+                let Some((_, segment)) = segments.iter().find(|(s, _)| *s == seg) else {
+                    return Ok(false);
+                };
+                let (now, _) = self.hidden_bits(conn, seg, segment)?;
+                for (w, (&b, &n)) in before.iter().zip(&now).enumerate() {
+                    if b & !n != 0 {
+                        return Ok(false);
+                    }
+                    let mut fresh = n & !b;
+                    while fresh != 0 {
+                        let bit = fresh.trailing_zeros() as usize;
+                        newly.push(segment.ids[w * 64 + bit]);
+                        fresh &= fresh - 1;
+                    }
+                }
+            }
+            let made = plan.outputs.len() as i64;
+            let first_seg: i64 = conn.query_row(
+                &format!(
+                    "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1 WHERE k = 1 RETURNING next_seg - ?1",
+                    self.t_manifest
+                ),
+                [made.max(1)],
+                |r| r.get(0),
+            )?;
+            let list = plan
+                .inputs
+                .iter()
+                .map(|i| i.0.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let removed = conn.execute(
+                &format!("DELETE FROM {} WHERE id IN ({list})", self.t_seg),
+                [],
+            )?;
+            if removed != plan.inputs.len() {
+                return Ok(false);
+            }
+            conn.execute(
+                &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
+                [],
+            )?;
+            let mut planned: HashMap<i64, i64> = HashMap::new();
+            for (k, out) in plan.outputs.iter().enumerate() {
+                let new_seg = first_seg + k as i64;
+                let inserted = conn.execute(
+                    &format!(
+                        "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
+                        self.t_seg
+                    ),
+                    params![new_seg, out.rows.len() as i64, out.image],
+                )?;
+                // a host trigger that ignores the insert would leave the rows in no segment once the inputs are gone
+                if inserted != 1 {
+                    return Ok(false);
+                }
+                for &(id, ver) in &out.rows {
+                    planned.insert(id, new_seg);
+                    if self.host.is_none() {
+                        let mut take = conn.prepare_cached(&format!(
+                            "UPDATE {} SET seg = ?1 WHERE id = ?2 AND ver = ?3 AND seg IN ({list})",
+                            self.t_vec
+                        ))?;
+                        // a vector that was written or deleted since the plan read it is not the one of the segment: its copy there is hidden
+                        if take.execute(params![new_seg, id, ver])? == 0 {
+                            self.hide(conn, new_seg, id)?;
+                        }
+                    }
+                }
+            }
+            if self.host.is_none() {
+                let orphans: i64 = conn.query_row(
+                    &format!("SELECT count(*) FROM {} WHERE seg IN ({list})", self.t_vec),
+                    [],
+                    |r| r.get(0),
+                )?;
+                if orphans > 0 {
+                    // a live vector that the plan did not read still points at an input: refuse, and the savepoint is rolled back
+                    return Ok(false);
+                }
+            }
+            for id in newly {
+                if let Some(&new_seg) = planned.get(&id) {
+                    self.hide(conn, new_seg, id)?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// One merge, if one is due by the rules of the settings (`prepare_merge` and `publish_merge`, on this connection). False when none was
+    /// due or the plan was stale. Call it outside a transaction.
+    pub fn merge(&self, conn: &Connection) -> Result<bool> {
+        match self.prepare_merge(conn, false)? {
+            Some(plan) => self.publish_merge(conn, &plan),
+            None => Ok(false),
+        }
+    }
+
+    /// One merge that takes every segment with hidden rows or room, when that drops a row or leaves fewer segments (`merge_now` of the
+    /// file tier).
+    pub fn merge_now(&self, conn: &Connection) -> Result<bool> {
+        match self.prepare_merge(conn, true)? {
+            Some(plan) => self.publish_merge(conn, &plan),
+            None => Ok(false),
+        }
+    }
+
+    /// The work that a host does when it is idle (HumemDB: the call that follows a commit): seals the tail when it holds `tail_limit`
+    /// rows, then merges while the rules say one is due. Call it outside a transaction (it is refused inside one, before it changes
+    /// anything; `seal` alone may run inside one); it holds the write lock only for each publish. A stale plan (another connection published
+    /// first) ends the step; the next call plans again.
+    pub fn maintain(&self, conn: &Connection) -> Result<Maintained> {
+        if !conn.is_autocommit() {
+            return Err(Error::Argument(
+                "maintain builds from committed state: call it outside a transaction".into(),
+            )
+            .into());
+        }
+        let mut done = Maintained::default();
+        if self.tail_rows(conn)? >= self.cfg.tail_limit as usize && self.seal(conn)? {
+            done.sealed += 1;
+        }
+        // every merge removes at least one segment or a hidden row, so the loop ends; the bound keeps a host that churns from looping here
+        for _ in 0..=self.segment_count(conn)? {
+            if !self.merge(conn)? {
+                break;
+            }
+            done.merged += 1;
+        }
+        Ok(done)
     }
 }

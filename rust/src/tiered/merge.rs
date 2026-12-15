@@ -10,20 +10,20 @@ use super::*;
 use crate::config::MergeMode;
 
 /// the rows and hidden rows of one segment, as the pick sees them
-struct Shape {
-    n: usize,
-    dead: usize,
+pub(crate) struct Shape {
+    pub(crate) n: usize,
+    pub(crate) dead: usize,
 }
 
 impl Shape {
-    fn live(&self) -> usize {
+    pub(crate) fn live(&self) -> usize {
         self.n - self.dead
     }
 }
 
 /// The indexes of the segments that one merge takes, or `None` when none is due (`pickMerge` of Java without the fold of the segments that a
 /// seal beside a merge made: the Rust build has no such seal).
-fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
+pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
     let ns = segs.len();
     if ns == 0 {
         return None;

@@ -114,7 +114,7 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 
 pub(crate) mod layout;
 mod maintain;
-mod merge;
+pub(crate) mod merge;
 mod persist;
 mod rebuild;
 #[cfg(not(any(loom, shuttle)))]

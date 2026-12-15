@@ -83,7 +83,7 @@ public record Manifest(
     /** magic, major, minor and body length: the part of a manifest that is the same in every version */
     private static final int FRAME = 16;
     private static final int ENTRY_BYTES = 48;
-    private static final long MAX_MANIFEST = 1L << 31;
+    private static final long MAX_BODY = 64L << 20;
     /**
      * The directories, by real path, in which a publish or a flush of this process threw an {@code IOException} and no publish has succeeded
      * since. A system may drop what a failed flush could not write and report success for the next one, so {@link #holds} accepts no generation
@@ -187,16 +187,23 @@ public record Manifest(
             );
         }
         byte[] tomb = encodeTombstones(m.generation(), m.entries(), hidden);
-        final TailFile.Encoded tailBytes = tail.size() == 0 ? null : TailFile.encode(m.generation(), m.fingerprint().dim(), tail);
-        final TailFile.Written written = tailBytes == null ? new TailFile.Written(0L, 0) : tailBytes.written();
-        Manifest out = withSections(m, tomb, tail.size(), written);
-        final byte[] whole = wholeFile(out, tomb, tailBytes == null ? null : tailBytes.bytes());
         // The segment files were created before this call and their names are not flushed. With a durable generation beside it, a power cut that loses
         // one of those names makes the readers skip this generation and serve the older one. Without one the names are flushed before the rename.
         if (!fallbackDurable || FAILED.contains(key(dir))) SegmentFormat.fsyncDir(dir);
         final Path tmp = dir.resolve(manifestName(m.generation()) + ".tmp");
+        Manifest out;
         try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-            writeFully(ch, whole);
+            // The tail section is streamed through a buffer, at the place where it will lie, and the manifest that records its length and CRC32C is
+            // written at the start of the file once they are known: the generation is never held as one array.
+            final long headLen = FIXED_BODY + ENTRY_BYTES * (long) m.entries().size() + 4;
+            final long tailAt = headLen + tomb.length;
+            final TailFile.Written written =
+                tail.size() == 0 ? new TailFile.Written(0L, 0) : TailFile.emit(m.generation(), m.fingerprint().dim(), tail, TailFile.at(ch, tailAt));
+            out = withSections(m, tomb, tail.size(), written);
+            final byte[] head = out.encode(FORMAT_MAJOR, FORMAT_MINOR);
+            if (head.length != headLen) throw new IllegalStateException("manifest is " + head.length + " bytes, expected " + headLen);
+            writeFully(ch, head, 0);
+            writeFully(ch, tomb, headLen);
             hook.at(FaultHook.Step.MANIFEST_TMP_WRITTEN);
             SegmentFormat.force(ch);
         }
@@ -228,19 +235,9 @@ public record Manifest(
         );
     }
 
-    /** the generation file: the manifest (body and its CRC), the tombstone section, the tail section when there is one */
-    private static byte[] wholeFile(Manifest out, byte[] tomb, byte[] tail) {
-        byte[] head = out.encode(FORMAT_MAJOR, FORMAT_MINOR);
-        byte[] whole = new byte[head.length + tomb.length + (tail == null ? 0 : tail.length)];
-        System.arraycopy(head, 0, whole, 0, head.length);
-        System.arraycopy(tomb, 0, whole, head.length, tomb.length);
-        if (tail != null) System.arraycopy(tail, 0, whole, head.length + tomb.length, tail.length);
-        return whole;
-    }
-
-    private static void writeFully(FileChannel ch, byte[] b) throws IOException {
+    private static void writeFully(FileChannel ch, byte[] b, long pos) throws IOException {
         ByteBuffer bb = ByteBuffer.wrap(b);
-        while (bb.hasRemaining()) ch.write(bb);
+        while (bb.hasRemaining()) pos += ch.write(bb, pos);
     }
 
     // ---- read ----
@@ -304,16 +301,31 @@ public record Manifest(
 
     /** the bytes of the manifest part of the generation file of {@code m} in {@code dir}, or null when it cannot be read or does not decode to {@code m} */
     static byte[] bytesOf(Path dir, Manifest m) {
-        try {
-            Path p = dir.resolve(manifestName(m.generation()));
-            if (Files.size(p) > MAX_MANIFEST) return null;
-            byte[] raw = Files.readAllBytes(p);
-            if (!decode(raw).equals(m)) return null;
-            final int manifestPart = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(12) + 4; // as it is in the file, a newer minor included
-            return Arrays.copyOf(raw, manifestPart);
+        try (FileChannel ch = FileChannel.open(dir.resolve(manifestName(m.generation())), StandardOpenOption.READ)) {
+            byte[] head = readHead(ch);
+            if (!decode(head, ch.size()).equals(m)) return null;
+            return head; // as it is in the file, a newer minor included
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /**
+     * The manifest part of the generation file {@code ch} (the body and its CRC), read by the body length that the frame holds. Only this part
+     * is read into memory: the body is capped at {@link #MAX_BODY}, and the sections that follow are read by position.
+     */
+    private static byte[] readHead(FileChannel ch) throws IOException {
+        ByteBuffer first = ByteBuffer.allocate(16);
+        while (first.hasRemaining()) {
+            if (ch.read(first, first.position()) < 0) throw new CorruptException("manifest too short (" + ch.size() + " bytes)", "MANIFEST");
+        }
+        final long bodyLen = Integer.toUnsignedLong(first.order(ByteOrder.LITTLE_ENDIAN).getInt(12));
+        if (bodyLen < FRAME || bodyLen > MAX_BODY) throw new CorruptException("bad manifest length", "MANIFEST");
+        ByteBuffer all = ByteBuffer.allocate((int) bodyLen + 4);
+        while (all.hasRemaining()) {
+            if (ch.read(all, all.position()) < 0) throw new CorruptException("bad manifest length", "MANIFEST");
+        }
+        return all.array();
     }
 
     private static List<Long> generations(Path dir) throws IOException {
@@ -335,9 +347,17 @@ public record Manifest(
 
     private static Manifest load(Path dir, long gen) throws IOException {
         final Path p = dir.resolve(manifestName(gen));
-        if (Files.size(p) > MAX_MANIFEST) throw new CorruptException("manifest file is implausibly large", "MANIFEST");
-        final byte[] raw = Files.readAllBytes(p);
-        Manifest m = decode(raw);
+        final Manifest m;
+        final long size;
+        try (FileChannel ch = FileChannel.open(p, StandardOpenOption.READ)) {
+            size = ch.size();
+            final byte[] head = readHead(ch);
+            m = decode(head, size);
+            if (m.generation() == gen) {
+                parseTombstones(readSection(ch, head.length, m.tombLength(), "TOMBSTONES"), m);
+                if (m.tailRows() > 0) TailFile.check(ch, head.length + m.tombLength(), m);
+            }
+        }
         if (m.generation() != gen) throw new CorruptException(
             "generation " + m.generation() + " inside " + p.getFileName() + " does not match its name",
             "MANIFEST"
@@ -363,8 +383,6 @@ public record Manifest(
                 throw new CorruptException("segment file " + sp.getFileName() + " does not match its manifest entry", "MANIFEST");
             }
         }
-        parseTombstones(raw, tombOffset(raw), m);
-        if (m.tailRows() > 0) TailFile.check(raw, tailOffset(raw, m), m);
         return m;
     }
 
@@ -383,15 +401,35 @@ public record Manifest(
         try {
             if (highestOnDisk(dir)[0] != g) return false; // another tier of this process has published here, or a publish was cut off
             byte[] tomb = encodeTombstones(g, m.entries(), hidden);
-            TailFile.Encoded tb = tail.size() == 0 ? null : TailFile.encode(g, m.fingerprint().dim(), tail);
-            byte[] want = wholeFile(m, tomb, tb == null ? null : tb.bytes());
+            byte[] head = m.encode(FORMAT_MAJOR, FORMAT_MINOR);
             Path file = dir.resolve(manifestName(g));
-            if (Files.size(file) != want.length || !Arrays.equals(Files.readAllBytes(file), want)) return false;
+            try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+                final long tailLen = tail.size() == 0 ? 0 : TailFile.length(m.fingerprint().dim(), tail.size());
+                if (ch.size() != head.length + tomb.length + tailLen) return false;
+                if (!sameAt(ch, 0, head) || !sameAt(ch, head.length, tomb)) return false;
+                if (tail.size() > 0) {
+                    // the rows are encoded again and compared with the file as they come, through a buffer
+                    final long[] pos = { head.length + (long) tomb.length };
+                    final boolean[] same = { true };
+                    TailFile.Written w = TailFile.emit(g, m.fingerprint().dim(), tail, (b, off, len) -> {
+                        if (same[0] && !sameAt(ch, pos[0], Arrays.copyOfRange(b, off, off + len))) same[0] = false;
+                        pos[0] += len;
+                    });
+                    if (!same[0] || w.length() != m.tailLength() || w.crc() != m.tailCrc()) return false;
+                }
+            }
             load(dir, g);
             return true;
         } catch (IOException e) {
             return false;
         }
+    }
+
+    /** true when the bytes of {@code ch} from {@code pos} are {@code want} */
+    private static boolean sameAt(FileChannel ch, long pos, byte[] want) throws IOException {
+        ByteBuffer b = ByteBuffer.allocate(want.length);
+        while (b.hasRemaining()) if (ch.read(b, pos + b.position()) < 0) return false;
+        return Arrays.equals(b.array(), want);
     }
 
     /**
@@ -605,6 +643,11 @@ public record Manifest(
     }
 
     static Manifest decode(byte[] raw) throws IOException {
+        return decode(raw, raw.length);
+    }
+
+    /** decodes the manifest part {@code raw} of a generation file of {@code fileLength} bytes: the sections after it are not in {@code raw}, but their lengths must add up */
+    static Manifest decode(byte[] raw, long fileSize) throws IOException {
         if (raw.length < FRAME + 4) throw new CorruptException("manifest too short (" + raw.length + " bytes)", "MANIFEST");
         ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < MAGIC.length; i++) {
@@ -654,7 +697,7 @@ public record Manifest(
             if (dim < 1 || gen < 0 || nextSeg < 0 || tombGen < 0 || tombLen < 0) throw new CorruptException("bad manifest field", "MANIFEST");
             if (tailRows < 0 || tailLen < 0 || (tailRows == 0) != (tailLen == 0)) throw new CorruptException("bad tail fields in the manifest", "MANIFEST");
             if (tombGen != gen) throw new CorruptException("the tombstone section of generation " + gen + " names generation " + tombGen, "MANIFEST");
-            if (bodyLen + 4 + tombLen + tailLen != raw.length) throw new CorruptException("bad manifest length", "MANIFEST");
+            if (tombLen > Integer.MAX_VALUE - 8 || bodyLen + 4 + tombLen + tailLen != fileSize) throw new CorruptException("bad manifest length", "MANIFEST");
             Metric metric = SegmentFormat.metricOf(metricCode);
             if (idWidth != SegmentFormat.ID_WIDTH) throw new UnsupportedException("id width " + idWidth + " is not supported");
             if (layout != SegmentFormat.LAYOUT_CSR) throw new UnsupportedException("layer 0 layout " + layout + " is not supported");
@@ -734,27 +777,17 @@ public record Manifest(
         return rest != 0 && bits.length > 0 && bits[bits.length - 1] >>> rest != 0L;
     }
 
-    /**
-     * where the tombstone section starts in a generation file: after the body, whose length the frame holds at offset 12 (a later minor may
-     * append fields to the body), and its CRC
-     */
-    static int tombOffset(byte[] raw) {
-        return ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(12) + 4;
-    }
-
-    /** where the tail section starts in a generation file: after the tombstone section */
-    static int tailOffset(byte[] raw, Manifest m) {
-        return tombOffset(raw) + Math.toIntExact(m.tombLength());
-    }
-
-    private static byte[] readGeneration(Path dir, Manifest m) throws IOException {
-        final Path p = dir.resolve(manifestName(m.generation()));
-        try {
-            if (Files.size(p) > MAX_MANIFEST) throw new CorruptException("manifest file is implausibly large", "MANIFEST");
-            return Files.readAllBytes(p);
-        } catch (NoSuchFileException x) {
-            throw new CorruptException("manifest file " + p.getFileName() + " is missing", "MANIFEST");
+    /** the {@code len} bytes at {@code pos} of the generation file {@code ch}, for a section that the manifest describes (cut off: corrupt) */
+    private static byte[] readSection(FileChannel ch, long pos, long len, String what) throws IOException {
+        if (len > Integer.MAX_VALUE - 8 || pos + len > ch.size()) throw new CorruptException(
+            "the " + what.toLowerCase(Locale.ROOT) + " section is cut off",
+            what
+        );
+        ByteBuffer b = ByteBuffer.allocate((int) len);
+        while (b.hasRemaining()) {
+            if (ch.read(b, pos + b.position()) < 0) throw new CorruptException("the " + what.toLowerCase(Locale.ROOT) + " section is cut off", what);
         }
+        return b.array();
     }
 
     /**
@@ -763,14 +796,25 @@ public record Manifest(
      * it is read.
      */
     static long[][] readTombstones(Path dir, Manifest m) throws IOException {
-        byte[] raw = readGeneration(dir, m);
-        return parseTombstones(raw, tombOffset(raw), m);
+        try (FileChannel ch = open(dir, m)) {
+            return parseTombstones(readSection(ch, readHead(ch).length, m.tombLength(), "TOMBSTONES"), m);
+        }
     }
 
     /** the rows of the tail section of {@code m}, which has at least one row, after the checks of {@link TailFile#read} */
     static TailFile.Rows readTail(Path dir, Manifest m) throws IOException {
-        byte[] raw = readGeneration(dir, m);
-        return TailFile.read(raw, tailOffset(raw, m), m);
+        try (FileChannel ch = open(dir, m)) {
+            return TailFile.read(ch, readHead(ch).length + m.tombLength(), m);
+        }
+    }
+
+    private static FileChannel open(Path dir, Manifest m) throws IOException {
+        final Path p = dir.resolve(manifestName(m.generation()));
+        try {
+            return FileChannel.open(p, StandardOpenOption.READ);
+        } catch (NoSuchFileException x) {
+            throw new CorruptException("manifest file " + p.getFileName() + " is missing", "MANIFEST");
+        }
     }
 
     /** the checksum that a manifest records of a tombstone section: it covers every byte before the section's own CRC32C, so another content gives another value (#173) */
@@ -778,14 +822,14 @@ public record Manifest(
         return SegmentFormat.crc32c(tomb, 0, tomb.length - 4);
     }
 
-    private static long[][] parseTombstones(byte[] whole, int off, Manifest m) throws IOException {
-        if (m.tombLength() < 4 || off + m.tombLength() > whole.length) throw new CorruptException("tombstone section is cut off", "TOMBSTONES");
-        final byte[] raw = Arrays.copyOfRange(whole, off, off + (int) m.tombLength());
-        if (tombChecksum(raw) != m.tombCrc()) throw new CorruptException("tombstone section does not match the manifest", "TOMBSTONES");
-        return parseTombstones(raw, m);
+    /** the hidden rows of a tombstone section, after its length and CRC32C have been compared with the manifest's */
+    private static long[][] parseTombstones(byte[] raw0, Manifest m) throws IOException {
+        if (m.tombLength() < 4 || raw0.length != m.tombLength()) throw new CorruptException("tombstone section is cut off", "TOMBSTONES");
+        if (tombChecksum(raw0) != m.tombCrc()) throw new CorruptException("tombstone section does not match the manifest", "TOMBSTONES");
+        return parseBitmaps(raw0, m);
     }
 
-    private static long[][] parseTombstones(byte[] raw, Manifest m) throws IOException {
+    private static long[][] parseBitmaps(byte[] raw, Manifest m) throws IOException {
         if (raw.length < 28) throw new CorruptException("tombstone section too short", "TOMBSTONES");
         ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < TOMB_MAGIC.length; i++) {

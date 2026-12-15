@@ -492,6 +492,21 @@ impl TieredIndex {
             }
         })?;
         let compact = compact.get();
+        // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created
+        if let Some(p) = parts
+            .iter()
+            .find(|p| p.segment.info().sq8_only != cfg.graph.sq8_only)
+        {
+            return Err(Error::Mismatch(format!(
+                "a segment is {}, and graph.sq8Only is {} in this configuration; the mode is set when the index is created",
+                if p.segment.info().sq8_only {
+                    "codes-only"
+                } else {
+                    "not codes-only"
+                },
+                cfg.graph.sq8_only
+            )));
+        }
         if automatic {
             for p in &mut parts {
                 // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, an fp16 copy is never mapped and codes beside it grow the heap
@@ -525,21 +540,6 @@ impl TieredIndex {
                     });
                 }
             }
-        }
-        // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created
-        if let Some(p) = parts
-            .iter()
-            .find(|p| p.segment.info().sq8_only != cfg.graph.sq8_only)
-        {
-            return Err(Error::Mismatch(format!(
-                "a segment is {}, and graph.sq8Only is {} in this configuration; the mode is set when the index is created",
-                if p.segment.info().sq8_only {
-                    "codes-only"
-                } else {
-                    "not codes-only"
-                },
-                cfg.graph.sq8_only
-            )));
         }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
@@ -836,7 +836,7 @@ impl TieredIndex {
             needed,
             room,
         };
-        if Self::automatic(cfg) {
+        if Self::budgeted(cfg) {
             let Build::Merge { force, whole, .. } = kind else {
                 return Ok(extra); // a seal frees memory: it is never refused
             };

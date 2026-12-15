@@ -186,7 +186,7 @@ impl TieredIndex {
                 let how = self.layout_of(&w);
                 let pinned = self.pinned(&w.cfg, how);
                 let input = 4 * self.dim as u64 * n as u64; // the rows that the build reads, beside the old state that is held until the swap
-                if Self::automatic(&pinned) {
+                if Self::budgeted(&pinned) {
                     // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
                     let needed = Self::held_by(&w)
                         + input

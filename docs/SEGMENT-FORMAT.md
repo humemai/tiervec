@@ -154,7 +154,8 @@ A third state of the vectors ([#577](https://github.com/humemai/tiervec/issues/5
 
 A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/562), `graph.sq8Only`): the segment holds no full-precision vector, neither `VEC` nor `VEC16`, and nobody else does. The SQ8 codes are the only copy of a row, and every score of the segment is a code score. See [DESIGN.md](DESIGN.md#graph-index) for what a user gives up and the check to run first.
 
-- Footer flag bit 3 is set (with the SQ8 flag, bit 0, and not the fp16 flag, bit 1) and the file has `SQ8_CODES` and `SQ8_PARAMS`, and neither `VEC` nor `VEC16`. The file has minor version 3 (minor 2 is the external vectors of the Rust build). Flag bit 3 without the SQ8 flag or the codes, with the fp16 flag, with external vectors (bit 2), or with `VEC` or `VEC16`, is `CorruptException`. A reader that does not know the flag finds no `VEC` and refuses the file as damaged, so the file is not read as something it is not.
+- Footer flag bit 3 is set (with the SQ8 flag, bit 0, and not the fp16 flag, bit 1) and the file has `SQ8_CODES` and `SQ8_PARAMS`, and neither `VEC` nor `VEC16`. The file has **major version 2**, minor 0, and no other file does: major 2 without the flag is `UnsupportedException`, and the flag in a file of major 1 is `CorruptException`. Flag bit 3 without the SQ8 flag or the codes, with the fp16 flag, with external vectors (bit 2), or with `VEC` or `VEC16`, is `CorruptException`.
+- Why a new major and not a minor: a reader that does not know the mode reads a file of minor 3 with an unknown flag and no `VEC` as damage, and the directory logic then falls back to an older generation, which cleanup of that older checkpoint can promote over the newer one, or a rebuild from the host can replace. A reader refuses a larger major as unsupported and stops (`Manifest.readLatest`, `read_latest`; a checkpoint refuses to overwrite files of a newer format), so a release before this mode stops on a directory that holds a codes-only segment and changes nothing in it. Downgrading is not promised, but a downgrade must not lose a checkpoint.
 - A row is decoded as `base + delta * code` in fp32 arithmetic (one multiply, one add, the code as a signed byte), with the `base` and `delta` of its `SQ8_PARAMS` entry. Both builds decode to the same bits, so the same segment answers with the same score bits in both. A merge reads the rows decoded and quantizes them again (the minimum and the step of a decoded row are those of the original), and a cosine row is stored as it is, not normalized again.
 - The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
 - The mode is not recorded in the manifest. The fingerprint text of the configuration carries `;graph.sq8Only=true`, and `open` refuses a directory in which a segment is codes-only and the configuration is not, or the other way round, because the fp32 vectors cannot be made back from the codes.
@@ -184,7 +185,7 @@ The manifest, the tombstone file, and the tail file carry their own `major.minor
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, or 1.3 codes only | 1.0, 1.1 and 1.3 (Rust also 1.2, from the host's storage only) |
+| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, or 2.0 codes only | 1.0, 1.1 and 2.0 (Rust also 1.2, from the host's storage only) |
 | Tombstone file | 1 | 1 |
 | Tail file | 1 | 1 |
 | Manifest | 2 | 1 and 2 |

@@ -120,7 +120,10 @@ class Sq8OnlyTest {
         assertNull(w.section(SegmentFormat.S_VEC));
         assertNull(w.section(SegmentFormat.S_VEC16));
         assertNotNull(w.section(SegmentFormat.S_SQ8_CODES));
-        assertEquals(SegmentFormat.MINOR_CODES_ONLY, w.minor());
+        // a new major: a release that does not know the mode stops on the file (unsupported) and never serves an older checkpoint instead
+        assertEquals(SegmentFormat.MAJOR_CODES_ONLY, w.major());
+        assertEquals(0, w.minor());
+        assertEquals(SegmentFormat.MAJOR, SegmentReader.inspect(f32).major());
         assertTrue(w.params().sq8Only());
         assertTrue(Files.size(f) < Files.size(f32) - 3L * n * dim);
         for (TieredIndex.VectorStorage storage : TieredIndex.VectorStorage.values()) {
@@ -166,6 +169,39 @@ class Sq8OnlyTest {
         Files.write(bad, bytes);
         assertThrows(SegmentFormat.CorruptException.class, () -> SegmentReader.inspect(bad));
         assertEquals(si.n(), 300);
+    }
+
+    @Test
+    void theMajorAndTheFlagSayTheSameThing() throws IOException {
+        float[][] data = vectors(300, 12, 2);
+        long[] vers = versOf(300);
+        SealedGraph only = graph(data, Metric.L2, only()),
+            plain = graph(data, Metric.L2, params(true));
+        // codes only in a file of major 1: damage; a file of major 2 that is not codes only: a format this reader does not know
+        Path flagInMajor1 = tmp.resolve("flag-in-1.tvs"),
+            major2 = tmp.resolve("major-2.tvs");
+        SegmentWriter.write(only, vers, flagInMajor1, SegmentFormat.MAJOR, 0, java.util.List.of());
+        SegmentWriter.write(plain, vers, major2, SegmentFormat.MAJOR_CODES_ONLY, 0, java.util.List.of());
+        assertThrows(SegmentFormat.CorruptException.class, () -> SegmentReader.inspect(flagInMajor1));
+        assertThrows(SegmentFormat.UnsupportedException.class, () -> SegmentReader.inspect(major2));
+    }
+
+    @Test
+    void theExternalVectorsFlagBesideCodesOnlyIsDamage() throws IOException {
+        float[][] data = vectors(300, 12, 2);
+        Path f = tmp.resolve("only.tvs");
+        SegmentWriter.write(graph(data, Metric.L2, only()), versOf(300), f);
+        byte[] bytes = Files.readAllBytes(f);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        long footerOff = b.getLong(bytes.length - 32 + 8);
+        int flagsAt = (int) footerOff + SegmentFormat.F_FLAGS;
+        b.putInt(flagsAt, 1 | 4 | 8);
+        java.util.zip.CRC32C crc = new java.util.zip.CRC32C();
+        crc.update(bytes, (int) footerOff, b.getInt(bytes.length - 32 + 16));
+        b.putInt(bytes.length - 32 + 20, (int) crc.getValue());
+        Path bad = tmp.resolve("bad-external.tvs");
+        Files.write(bad, bytes);
+        assertThrows(SegmentFormat.CorruptException.class, () -> SegmentReader.inspect(bad));
     }
 
     @ParameterizedTest

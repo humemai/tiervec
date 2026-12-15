@@ -16,6 +16,9 @@ use crate::mapped::{Map, Vectors};
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
 pub(crate) const MAJOR: u16 = 1;
+/// the major version of a codes-only segment (footer flag bit 3, issue #562): a new major, so that a release that does not know the mode stops on
+/// the file as unsupported and never falls back to an older generation
+pub(crate) const MAJOR_CODES_ONLY: u16 = 2;
 pub(crate) const HEADER_BLOCK: u64 = 4096;
 pub(crate) const HEADER_LEN: u32 = 52;
 pub(crate) const LOCATOR_LEN: u64 = 32;
@@ -286,9 +289,9 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     if crc32c(&h[..hl - 4]) != header_crc {
         return Err(Error::corrupt("HEADER", "CRC32C mismatch"));
     }
-    if !(1..=MAJOR).contains(&major) {
+    if !(1..=MAJOR_CODES_ONLY).contains(&major) {
         return Err(Error::Unsupported(format!(
-            "segment format major version {major} is not supported (this reader supports {MAJOR})"
+            "segment format major version {major} is not supported (this reader supports {MAJOR_CODES_ONLY})"
         )));
     }
     if le_u32(&h, 16) != ENDIAN_PROBE {
@@ -470,6 +473,18 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         return Err(Error::corrupt(
             "SQ8_CODES",
             "a segment with external vectors must carry SQ8 codes",
+        ));
+    }
+    // major 2 is the codes-only format and nothing else: the flag and the major say the same thing
+    if major == MAJOR_CODES_ONLY && !sq8_only {
+        return Err(Error::Unsupported(format!(
+            "segment format major version {major} is the codes-only format, and the footer does not say codes only"
+        )));
+    }
+    if major < MAJOR_CODES_ONLY && sq8_only {
+        return Err(Error::corrupt(
+            "FOOTER",
+            format!("the codes-only flag is set in a file of major version {major}"),
         ));
     }
     if sq8_only {

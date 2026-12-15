@@ -174,6 +174,12 @@ impl TieredIndex {
         cfg.vector_storage == VectorStorage::Auto && !cfg.graph.sq8_only // codes-only rows have one layout
     }
 
+    /// whether a merge or a rebuild is checked against the memory room: every index under AUTO, the codes-only mode too. That mode has one layout and
+    /// so no choice to make, but it holds the same rows and the same fp32 input, and the budget refusal is not a choice of layout (`budgeted` of Java)
+    pub(crate) fn budgeted(cfg: &Config) -> bool {
+        cfg.vector_storage == VectorStorage::Auto
+    }
+
     /// under the write lock: the rows of the tier, tails included (`rowsOf`), as `[tail rows, segment rows stored as fp32, segment rows stored
     /// as the fp16 copy]`: a segment is priced by the precision of its file (#573)
     fn rows_of(w: &Writer) -> [u64; 3] {

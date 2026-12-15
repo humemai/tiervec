@@ -35,7 +35,7 @@ public final class SegmentWriter {
      * @return what the file's header, footer and locator say
      */
     public static SegmentInfo write(SealedGraph g, long[] vers, Path file) throws IOException {
-        return write(g, vers, file, MAJOR, g.params.sq8Only() ? MINOR_CODES_ONLY : g.params.fp16() ? MINOR_FP16 : MINOR, List.of());
+        return write(g, vers, file, g.params.sq8Only() ? MAJOR_CODES_ONLY : MAJOR, g.params.fp16() ? MINOR_FP16 : MINOR, List.of());
     }
 
     static SegmentInfo write(SealedGraph g, long[] vers, Path file, int major, int minor, List<Extra> extras) throws IOException {

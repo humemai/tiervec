@@ -15,8 +15,8 @@ use crate::error::Error;
 use crate::kernel::SumOrder;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
-    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, META_LEN, Metric, SQ8_CODES, SQ8_PARAMS, Segment,
-    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
+    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, Metric, SQ8_CODES,
+    SQ8_PARAMS, Segment, SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
 
 const ALIGN: u64 = 4096;
@@ -121,12 +121,17 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     let n = p.ids.len();
     let mut head = vec![0u8; HEADER_BLOCK as usize];
     head[..8].copy_from_slice(MAGIC);
-    head[8..10].copy_from_slice(&MAJOR.to_le_bytes());
-    // minor 0, 1 for the fp16 copy (`VEC16`), 2 for external vectors, 3 for codes only (no vector at all)
+    head[8..10].copy_from_slice(
+        &(if p.params.sq8_only {
+            MAJOR_CODES_ONLY
+        } else {
+            MAJOR
+        })
+        .to_le_bytes(),
+    );
+    // minor 0, 1 for the fp16 copy (`VEC16`), 2 for external vectors; codes only (no vector at all) is major 2, minor 0
     let minor = if p.external {
         2
-    } else if p.params.sq8_only {
-        3
     } else {
         u16::from(p.params.fp16)
     };

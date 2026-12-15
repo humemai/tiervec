@@ -143,8 +143,8 @@ public final class SegmentReader {
         final int hl = (int) headerLen;
         final int headerCrc = h.getInt(hl - 4);
         if (crc32c(h.array(), 0, hl - 4) != headerCrc) throw new CorruptException("CRC32C mismatch", "HEADER");
-        if (major < 1 || major > MAJOR) {
-            throw new UnsupportedException("segment format major version " + major + " is not supported (this reader supports " + MAJOR + ")");
+        if (major < 1 || major > MAJOR_CODES_ONLY) {
+            throw new UnsupportedException("segment format major version " + major + " is not supported (this reader supports " + MAJOR_CODES_ONLY + ")");
         }
         if (h.getInt(H_PROBE) != ENDIAN_PROBE) throw new UnsupportedException("the byte-order probe does not read back as little-endian");
         final long dimL = Integer.toUnsignedLong(h.getInt(H_DIM));
@@ -185,8 +185,8 @@ public final class SegmentReader {
         final int maxLevel = f.getInt(F_MAX_LEVEL);
         // flag bit 3: codes only, no full-precision vector (#562); it needs the SQ8 flag and no fp16 flag, checked here as damage and not as a bad argument
         final int footerFlags = f.getInt(F_FLAGS);
-        if ((footerFlags & 8) != 0 && ((footerFlags & 1) == 0 || (footerFlags & 2) != 0)) {
-            throw new CorruptException("the codes-only flag needs the SQ8 flag and excludes the fp16 flag", sectionName(S_SQ8_CODES));
+        if ((footerFlags & 8) != 0 && ((footerFlags & 1) == 0 || (footerFlags & 6) != 0)) {
+            throw new CorruptException("the codes-only flag needs the SQ8 flag and excludes the fp16 and the external vectors flags", sectionName(S_SQ8_CODES));
         }
         final GraphIndex.Params params = new GraphIndex.Params(
             f.getInt(F_M),
@@ -199,6 +199,14 @@ public final class SegmentReader {
             (f.getInt(F_FLAGS) & 2) != 0,
             (f.getInt(F_FLAGS) & 8) != 0
         ); // the outside slot is not recorded: its entry is an ordinary neighbor
+        // major 2 is the codes-only format and nothing else (#562): the flag and the major say the same thing
+        if (major == MAJOR_CODES_ONLY && !params.sq8Only()) {
+            throw new UnsupportedException("segment format major version " + major + " is the codes-only format, and the footer does not say codes only");
+        }
+        if (major < MAJOR_CODES_ONLY && params.sq8Only()) throw new CorruptException(
+            "the codes-only flag is set in a file of major version " + major,
+            "FOOTER"
+        );
         final long verMin = f.getLong(F_VER_MIN);
         final long verMax = f.getLong(F_VER_MAX);
         final long count = Integer.toUnsignedLong(f.getInt(F_COUNT));

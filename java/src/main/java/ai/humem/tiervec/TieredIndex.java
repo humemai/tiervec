@@ -1932,6 +1932,14 @@ public final class TieredIndex implements VecIndex {
         return cfg.vectorStorage() == VectorStorage.AUTO && !cfg.graph().sq8Only(); // codes-only rows have one layout (#562)
     }
 
+    /**
+     * whether a merge or a rebuild is checked against the memory room: every index under AUTO, the codes-only mode too. It has one layout and so no
+     * choice to make, but it holds the same rows and the same fp32 input, and the budget refusal is not a choice of layout (#562)
+     */
+    private boolean budgeted() {
+        return cfg.vectorStorage() == VectorStorage.AUTO;
+    }
+
     /** the first layout of AUTO: fp32 on the heap, with codes only when the configuration asks for them */
     private Layout onHeap() {
         return onHeap(cfg);
@@ -3069,7 +3077,7 @@ public final class TieredIndex implements VecIndex {
         if (due == null || due.isEmpty()) return false;
         long rows = 0;
         for (Segment s : due) rows += s.n;
-        if (automatic()) {
+        if (budgeted()) {
             View v = view;
             long tail = v.active.size() + (v.frozen == null ? 0 : v.frozen.size());
             long needed = smallestBytes(rowsOf(v) - tail, tail, rows),
@@ -3848,7 +3856,7 @@ public final class TieredIndex implements VecIndex {
         List<Segment> segs = List.of();
         if (n >= cfg.smallLimit() && n > 0) {
             Layout how = layout(); // without a directory: on the heap
-            if (automatic()) {
+            if (budgeted()) {
                 // the old state is held until the swap, beside the input and the new segments
                 long needed = bytesHeld() + 4L * dim * n + smallestBytes(n, 0, n),
                     room = memoryRoom();
@@ -3938,7 +3946,7 @@ public final class TieredIndex implements VecIndex {
                 }
                 long held = 0;
                 for (Segment s : segs) held += s.bytes();
-                if (automatic()) {
+                if (budgeted()) {
                     long needed = bytesHeld() + held + 4L * dim * n + smallestBytes(n, 0, n),
                         room = memoryRoom();
                     if (needed > room) throw tooSmall("a rebuild that has read " + rows + " rows", needed, room);

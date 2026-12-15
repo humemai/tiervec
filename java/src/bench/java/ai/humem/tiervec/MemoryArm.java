@@ -563,7 +563,10 @@ interface MemoryArm extends AutoCloseable {
             own.put("reopens", reopens);
             own.put("segmentRows", segmentRows);
             own.put("tailRows", (long) index.stats().tailSize());
-            own.put("mappedVectorBytes", config.vectorStorage() == TieredIndex.VectorStorage.MAPPED ? 4L * dim * segmentRows : 0L);
+            // what the segments map, from their layout: a codes-only segment (#562) has no vector to map whatever the storage says
+            long mappedRows = 0;
+            for (TieredIndex.SegmentLayout l : index.segmentLayouts()) if (l.mapped()) mappedRows += l.rows();
+            own.put("mappedVectorBytes", 4L * dim * mappedRows);
             try (Stream<Path> files = Files.list(dir)) {
                 own.put("segmentDirectoryBytes", files.mapToLong(f -> f.toFile().length()).sum());
             } catch (IOException e) {

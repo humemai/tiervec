@@ -406,6 +406,30 @@ class AutoLayoutTest {
         }
     }
 
+    /** the codes-only mode has one layout, but it holds the same rows and the same fp32 input: AUTO still refuses what does not fit (#562) */
+    @Test
+    void aBudgetThatIsTooSmallRefusesACodesOnlyRebuildAndMergeToo() throws Exception {
+        TieredIndex.Config only = config(TieredIndex.VectorStorage.AUTO, true, 1).withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, true, 7L, 0, false, true));
+        for (boolean directory : new boolean[] { false, true }) {
+            Host host = new Host();
+            TieredIndex t = tier(only, host);
+            if (directory) t.checkpoint(dir);
+            add(t, 0, 100);
+            host.budget = 100_000;
+            BuildRefusedException rebuild = assertThrows(BuildRefusedException.class, () -> t.rebuildFrom(records(0, ROWS)));
+            assertTrue(rebuild.getMessage().matches("(?s).*it needs about \\d+ bytes, and 100000 are available.*"), rebuild.getMessage());
+            assertHolds(t, 100, List.of());
+            t.sealNow();
+            add(t, 100, 200);
+            t.sealNow();
+            BuildRefusedException merge = assertThrows(BuildRefusedException.class, t::mergeNow);
+            assertTrue(merge.getMessage().contains("a merge of"), merge.getMessage());
+            host.budget = Long.MAX_VALUE;
+            t.mergeNow();
+            assertEquals(1, t.segmentCount());
+        }
+    }
+
     @Test
     void aSegmentWhoseFileCannotBeWrittenStaysOnTheHeapAndIsChangedLater() throws Exception {
         Host host = new Host();

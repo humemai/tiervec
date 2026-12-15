@@ -8,7 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use tiervec::{
-    Config, Error, Metric, Scratch, SearchParams, Segment, SegmentInfo, SumOrder, TieredIndex,
+    Config, Error, IdVector, Metric, Scratch, SearchParams, Segment, SegmentInfo, SumOrder,
+    TieredIndex, VectorStorage,
 };
 
 const DIM: usize = 16;
@@ -140,7 +141,8 @@ fn the_file_has_no_vector_and_reads_back() {
     let written = seg.write(&path).unwrap();
     let info = SegmentInfo::inspect(&path).unwrap();
     assert!(info.sq8_only && written.sq8_only);
-    assert_eq!(info.minor, 3);
+    // a new major: a release that does not know the mode stops on the file (unsupported) and never serves an older checkpoint instead
+    assert_eq!((info.major, info.minor), (2, 0));
     assert!(info.section(VEC).is_none() && info.section(VEC16).is_none());
     assert!(info.section(SQ8_CODES).is_some());
     let loaded = Segment::load_with(&path, SumOrder::Scalar).unwrap();
@@ -217,9 +219,9 @@ fn a_tier_keeps_only_codes_through_a_merge_a_checkpoint_and_an_open() {
     for storage in ["HEAP", "MAPPED", "AUTO"] {
         let mut cfg = c.clone();
         cfg.vector_storage = match storage {
-            "HEAP" => tiervec::VectorStorage::Heap,
-            "MAPPED" => tiervec::VectorStorage::Mapped,
-            _ => tiervec::VectorStorage::Auto,
+            "HEAP" => VectorStorage::Heap,
+            "MAPPED" => VectorStorage::Mapped,
+            _ => VectorStorage::Auto,
         };
         let t = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).unwrap();
         assert_eq!(t.len(), ROWS as usize, "{storage}");
@@ -241,6 +243,56 @@ fn a_directory_with_vectors_does_not_open_as_codes_only() {
     t.checkpoint(&dir).unwrap();
     t.close();
     let err = TieredIndex::open_with(&dir, config(true), SumOrder::Scalar).err();
+    assert!(matches!(err, Some(Error::Mismatch(_))), "{err:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// the codes-only mode has one layout, but it holds the same rows and the same fp32 input: AUTO still refuses what does not fit (#562)
+#[test]
+fn a_budget_that_is_too_small_refuses_a_codes_only_rebuild_and_merge_too() {
+    let mut c = config(true);
+    c.vector_storage = VectorStorage::Auto;
+    c.small_limit = 0;
+    let t = TieredIndex::create_with(DIM, Metric::L2, c, SumOrder::Scalar).unwrap();
+    for round in 0..3i64 {
+        for id in 0..60 {
+            t.add(round * 100 + id, &vector(2, round * 100 + id))
+                .unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+    }
+    assert_eq!(t.segment_count(), 3);
+    t.set_memory_budget(t.bytes_held() + 1000); // room for nothing
+    assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
+    assert_eq!(t.segment_count(), 3);
+    let rows: Vec<IdVector> = (0..2000)
+        .map(|id| IdVector {
+            id,
+            v: vector(3, id),
+        })
+        .collect();
+    assert!(matches!(
+        t.rebuild_from(rows),
+        Err(Error::BuildRefused { .. })
+    ));
+    assert_eq!(t.len(), 180);
+    t.set_memory_budget(u64::MAX);
+    assert!(t.merge_now().unwrap());
+    assert_eq!(t.segment_count(), 1);
+}
+
+/// a codes-only directory opened with another configuration is a mismatch under AUTO too, not damage after the codes were adapted
+#[test]
+fn an_auto_open_with_the_other_mode_is_a_mismatch() {
+    let dir = scratch_dir("auto-open");
+    let t = tier(true, 0..ROWS);
+    assert!(t.seal_now().unwrap());
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    let mut cfg = config(false);
+    cfg.graph.sq8 = false;
+    cfg.vector_storage = VectorStorage::Auto;
+    let err = TieredIndex::open_with(&dir, cfg, SumOrder::Scalar).err();
     assert!(matches!(err, Some(Error::Mismatch(_))), "{err:?}");
     let _ = fs::remove_dir_all(&dir);
 }

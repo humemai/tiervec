@@ -26,7 +26,7 @@
 //! The manifest holds a watermark: the segments hold rows with an id at most the watermark. The tail is the host rows above it, and the host rows
 //! that were changed since (they are in `<name>_tv_del` with `seg = 0`), searched exactly from the host. Triggers on the host table (made by
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
-//! is random at each write), and an insert below the watermark. Nothing else is written per row. A seal publishes a segment and a higher
+//! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops a trigger of one of those names only when its stored SQL equals the text that `create_over` generates for the manifest's host table, column and key, and refuses (dropping nothing) when a trigger of such a name is anything else. Nothing else is written per row. A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
 //!
 //! # Columns that a connection must read
@@ -334,6 +334,65 @@ fn table_names(name: &str) -> Result<[String; 4]> {
     Ok(["manifest", "seg", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
 }
 
+/// The `CREATE TRIGGER` text of one trigger of an index over a host column, as SQLite stores it in `sqlite_master.sql` (no schema in front
+/// of the name). `create_over` runs it (with `"main".` in front of the name) and `drop_index` compares the stored text with it: a trigger
+/// is the index's own when the two are equal.
+fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -> Result<String> {
+    let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
+    let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
+    let [t_manifest, _, t_del, _] = table_names(name)?;
+    let (m_local, d_local) = (local(&t_manifest), local(&t_del));
+    let unnote = |id: &str| format!("DELETE FROM {d_local} WHERE seg = -1 AND id = {id};");
+    let note = |id: &str| {
+        format!(
+            "INSERT OR IGNORE INTO {d_local} (seg, id) SELECT -1, {id} WHERE new.{quoted_column} IS NULL;"
+        )
+    };
+    // an upsert: under every conflict policy of the host statement the version changes, so a plan that read the old one cannot absorb it
+    let mark = |id: &str| {
+        format!(
+            "INSERT INTO {d_local} (seg, id, ver) VALUES (0, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;"
+        )
+    };
+    let (new_id, old_id) = (format!("new.{quoted_key}"), format!("old.{quoted_key}"));
+    let (unnote_old, unnote_new, note_new) = (unnote(&old_id), unnote(&new_id), note(&new_id));
+    let sql = match suffix {
+        "ins" => format!(
+            "CREATE TRIGGER \"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
+                   WHEN new.{quoted_key} <= (SELECT watermark FROM {m_local}) BEGIN {} END;",
+            mark(&new_id)
+        ),
+        "upd" => format!(
+            "CREATE TRIGGER \"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new} END;",
+            mark(&old_id),
+            mark(&new_id)
+        ),
+        "del" => format!(
+            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old} END;",
+            mark(&old_id)
+        ),
+        _ => format!(
+            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new} END;"
+        ),
+    };
+    // SQLite stores the statement without its closing `;`
+    Ok(sql.trim_end_matches(';').to_string())
+}
+
+const TRIGGER_SUFFIXES: [&str; 4] = ["ins", "upd", "del", "nul"];
+
+/// The table and the SQL of the trigger `name` in the main schema, if there is one (names compare without case, as SQLite does).
+fn trigger_row(conn: &Connection, name: &str) -> Result<Option<(String, Option<String>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT tbl_name, sql FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 COLLATE NOCASE",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 fn local(qualified: &str) -> &str {
     qualified.trim_start_matches("\"main\".")
 }
@@ -478,6 +537,16 @@ impl SqliteIndex {
         let (quoted_table, quoted_column) = (quoted_table?, quoted_column?);
         let [t_manifest, ..] = table_names(name)?;
         atomically(conn, || {
+            // a trigger name is global to the schema: a taken one is the host's, and neither created over nor dropped later
+            for suffix in TRIGGER_SUFFIXES {
+                let trigger = format!("{name}_tv_{suffix}");
+                if let Some((on, _)) = trigger_row(conn, &trigger)? {
+                    return Err(Error::Argument(format!(
+                        "the trigger `{trigger}` already exists on `{on}` and this index would need that name for its own trigger on `{table}`: drop that trigger or give the index another name"
+                    ))
+                    .into());
+                }
+            }
             let ix = SqliteIndex::create(conn, name, dim, metric, cfg)?;
             let ix = SqliteIndex { host: None, ..ix };
             // the vector table of own-vector mode is not used here
@@ -569,41 +638,15 @@ impl SqliteIndex {
                 ),
                 [],
             )?;
-            let unnote = |id: &str| {
-                format!(
-                    "DELETE FROM {} WHERE seg = -1 AND id = {id};",
-                    local(&ix.t_del)
-                )
-            };
-            let note = |id: &str| {
-                format!(
-                    "INSERT OR IGNORE INTO {} (seg, id) SELECT -1, {id} WHERE new.{quoted_column} IS NULL;",
-                    local(&ix.t_del)
-                )
-            };
-            // an upsert: under every conflict policy of the host statement the version changes, so a plan that read the old one cannot absorb it
-            let mark = |id: &str| {
-                format!(
-                    "INSERT INTO {} (seg, id, ver) VALUES (0, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;",
-                    local(&ix.t_del)
-                )
-            };
-            conn.execute_batch(&format!(
-                "CREATE TRIGGER \"main\".\"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
-                   WHEN new.{quoted_key} <= (SELECT watermark FROM {m_local}) BEGIN {ins} END;
-                 CREATE TRIGGER \"main\".\"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} {unnote_old} {unnote_new} {note_new} END;
-                 CREATE TRIGGER \"main\".\"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} {unnote_old} END;
-                 CREATE TRIGGER \"main\".\"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new} END;",
-                m_local = local(&t_manifest),
-                ins = mark(&format!("new.{quoted_key}")),
-                old = mark(&format!("old.{quoted_key}")),
-                new = mark(&format!("new.{quoted_key}")),
-                del = mark(&format!("old.{quoted_key}")),
-                unnote_old = unnote(&format!("old.{quoted_key}")),
-                unnote_new = unnote(&format!("new.{quoted_key}")),
-                note_new = note(&format!("new.{quoted_key}")),
-            ))?;
+            for suffix in TRIGGER_SUFFIXES {
+                let sql = trigger_sql(name, suffix, table, column, &key)?;
+                // the stored text drops the schema: the same text is what `drop_index` compares with
+                conn.execute_batch(&sql.replacen(
+                    "CREATE TRIGGER ",
+                    "CREATE TRIGGER \"main\".",
+                    1,
+                ))?;
+            }
             Ok(ix)
         })
     }
@@ -708,28 +751,123 @@ impl SqliteIndex {
     pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
         let tables = table_names(name)?;
         atomically(conn, || {
-            // only the triggers that this index made: its manifest names the host table (an own-vector index has none), and a trigger of
-            // the same name that sits on another table is the host's
-            let host_table: Option<String> = conn
+            // only the triggers that this index made: the manifest names the host table, column and key (an own-vector index has none), and a
+            // trigger is ours when its stored SQL equals the text that `create_over` generates for them. SQLite compares names without
+            // case, so the index is found under any spelling and its name is read back as it was made.
+            let stored: Option<String> = conn
                 .query_row(
-                    &format!("SELECT host_table FROM {} WHERE k = 1", tables[0]),
-                    [],
+                    "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+                    [format!("{name}_tv_manifest")],
                     |r| r.get(0),
                 )
-                .ok()
-                .flatten();
-            for suffix in ["ins", "upd", "del", "nul"] {
-                let trigger = format!("{name}_tv_{suffix}");
-                let ours: i64 = match &host_table {
-                    Some(t) => conn.query_row(
-                        "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 COLLATE NOCASE AND tbl_name = ?2 COLLATE NOCASE",
-                        [&trigger, t],
-                        |r| r.get(0),
-                    )?,
-                    None => 0,
+                .optional()?;
+            let made_as = stored
+                .as_deref()
+                .and_then(|n| n.strip_suffix("_tv_manifest"))
+                .unwrap_or(name)
+                .to_string();
+            // the mode comes from the manifest (it names the host table of a host-column index, and holds NULL for an own-vector one); the
+            // layout must agree with it, and a NULL field that an authorizer masks would look like an own-vector index, so the layout is
+            // checked either way: an own-vector index has a `_tv_vec` table and no trigger of ours
+            let mut ours = Vec::new();
+            if stored.is_some() {
+                let has_vec: bool = conn.query_row(
+                    "SELECT count(*) > 0 FROM main.sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+                    [format!("{made_as}_tv_vec")],
+                    |r| r.get(0),
+                )?;
+                // a manifest of the layout before host columns has no such columns: it is an own-vector index
+                let has_host_columns: bool = conn.query_row(
+                    "SELECT count(*) = 3 FROM pragma_table_info(?1, 'main') WHERE name IN ('host_table', 'host_col', 'host_id')",
+                    [format!("{made_as}_tv_manifest")],
+                    |r| r.get(0),
+                )?;
+                let (t, c, k): (Option<String>, Option<String>, Option<String>) =
+                    if has_host_columns {
+                        conn.query_row(
+                            &format!(
+                                "SELECT host_table, host_col, host_id FROM {} WHERE k = 1",
+                                tables[0]
+                            ),
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )?
+                    } else {
+                        (None, None, None)
+                    };
+                let conflict = |what: &str| -> Result<()> {
+                    Err(Error::Argument(format!(
+                        "the index `{made_as}` is not in the state its manifest describes ({what}; or an SQLite authorizer masks the manifest fields): nothing was dropped; drop the stray table or trigger by hand, or run `drop_index` on a connection that may read `{made_as}_tv_manifest`, then drop the index again"
+                    ))
+                    .into())
                 };
-                if ours > 0 {
-                    conn.execute_batch(&format!("DROP TRIGGER IF EXISTS \"main\".\"{trigger}\""))?;
+                let host = match (t, c, k) {
+                    (Some(t), Some(c), Some(k)) => {
+                        if has_vec {
+                            conflict("a host-column index with a `_tv_vec` table")?;
+                        }
+                        Some((t, c, k))
+                    }
+                    (None, None, None) => {
+                        if !has_vec {
+                            conflict("an own-vector index with no `_tv_vec` table")?;
+                        }
+                        // triggers of ours cannot belong to an own-vector index
+                        for suffix in TRIGGER_SUFFIXES {
+                            let trigger = format!("{made_as}_tv_{suffix}");
+                            match trigger_row(conn, &trigger)? {
+                                Some((_, Some(sql)))
+                                    if sql.contains(&format!("INTO \"{made_as}_tv_del\"")) =>
+                                {
+                                    conflict(&format!(
+                                        "an own-vector index with the trigger `{trigger}` that writes its `_tv_del` table"
+                                    ))?;
+                                }
+                                Some((_, None)) => conflict(&format!(
+                                    "an own-vector index with the trigger `{trigger}` whose SQL cannot be read"
+                                ))?,
+                                _ => {}
+                            }
+                        }
+                        None
+                    }
+                    _ => {
+                        conflict("some of the host table, column and key are missing")?;
+                        None
+                    }
+                };
+                if let Some((t, c, k)) = host {
+                    for suffix in TRIGGER_SUFFIXES {
+                        let trigger = format!("{made_as}_tv_{suffix}");
+                        let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
+                        match trigger_row(conn, &trigger)? {
+                            None => {}
+                            Some((_, Some(sql))) if sql == want => ours.push(trigger),
+                            Some((on, sql)) => {
+                                let why = if sql.is_some() {
+                                    "is not the text this index created (a renamed table or column, or another trigger)"
+                                } else {
+                                    "has SQL that this connection cannot read (an authorizer masks `sqlite_master.sql`)"
+                                };
+                                return Err(Error::Argument(format!(
+                                "trigger `{trigger}` on `{on}` {why}: nothing was dropped; drop that trigger by hand, then drop the index again"
+                            ))
+                            .into());
+                            }
+                        }
+                    }
+                }
+            }
+            for trigger in &ours {
+                conn.execute_batch(&format!("DROP TRIGGER IF EXISTS \"main\".\"{trigger}\""))?;
+            }
+            // never report a drop while one of our triggers is left to write into a table that is gone
+            for trigger in &ours {
+                if trigger_row(conn, trigger)?.is_some() {
+                    return Err(Error::Argument(format!(
+                        "the trigger `{trigger}` of the index is still there after its drop: nothing was dropped; drop it by hand and call `drop_index` again"
+                    ))
+                    .into());
                 }
             }
             for t in tables.iter().rev() {
@@ -1411,7 +1549,7 @@ impl SqliteIndex {
                 );
                 let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
                 let unmarked = exists(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {k} NOT IN (SELECT id FROM {d} WHERE seg = -1))",
+                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND NOT EXISTS (SELECT 1 FROM {d} WHERE seg = -1 AND id = {t}.{k}))",
                     d = self.t_del
                 ))?;
                 if unmarked

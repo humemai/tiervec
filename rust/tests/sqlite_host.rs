@@ -1143,6 +1143,248 @@ fn a_mark_written_under_a_masking_authorizer_does_not_hide_the_row() {
     assert!(!ids.contains(&3), "{ids:?}");
 }
 
+/// a trigger name that the host already uses is refused by `create_over` with nothing created, and `drop_index` leaves a trigger of the host
+/// alone when it has the name of one of the index's triggers but is not the index's (#610)
+#[test]
+fn the_trigger_names_of_an_index_belong_to_it() {
+    let tables = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\' AND type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    for suffix in ["ins", "upd", "del", "nul"] {
+        let c = host_db();
+        c.execute_batch(&format!(
+            "CREATE TABLE other (a); CREATE TRIGGER x_tv_{suffix} AFTER INSERT ON other BEGIN SELECT 1; END;"
+        ))
+        .unwrap();
+        let e = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains(&format!("x_tv_{suffix}")) && e.contains("another name"),
+            "{suffix}: {e}"
+        );
+        assert_eq!(tables(&c), 0, "{suffix}: a table was left behind");
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{suffix}: only the host's trigger remains");
+    }
+    // a normal create and drop remove all four triggers and the tables
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    let triggers = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(triggers(&c), 4);
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((triggers(&c), tables(&c)), (0, 0));
+    // the host replaces one of the index's triggers by its own of the same name (on the same table): the drop leaves it
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch(
+        "DROP TRIGGER x_tv_upd; CREATE TRIGGER x_tv_upd AFTER UPDATE ON h BEGIN SELECT 1; END;",
+    )
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(e.contains("x_tv_upd") && e.contains("by hand"), "{e}");
+    assert_eq!(triggers(&c), 4, "nothing was dropped");
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
+}
+
+/// `drop_index` takes a trigger as the index's own only when its SQL is the text that `create_over` wrote (#610, review of #620)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let names = |c: &Connection| -> Vec<String> {
+        c.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    // a trigger of the host that has the index's name and quotes the mark table in a literal is not the index's
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch(
+        "DROP TRIGGER x_tv_nul; CREATE TRIGGER x_tv_nul AFTER INSERT ON h BEGIN SELECT 'INTO \"x_tv_del\"'; END;",
+    )
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(e.contains("x_tv_nul") && e.contains("by hand"), "{e}");
+    assert_eq!(names(&c).len(), 4, "nothing was dropped");
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
+    // dropped by hand, the index drops
+    c.execute_batch("DROP TRIGGER x_tv_nul").unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER x_tv_nul AFTER INSERT ON h BEGIN SELECT 1; END; DROP TRIGGER x_tv_nul",
+    )
+    .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert!(names(&c).is_empty());
+    // another spelling of the index name finds and drops its triggers and tables
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    SqliteIndex::drop_index(&c, "X").unwrap();
+    assert!(names(&c).is_empty(), "{:?}", names(&c));
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    // a masked `sqlite_master.sql` is an error that names the cause, and nothing is dropped
+    let mut c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    let before = names(&c);
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "sqlite_master",
+            column_name: "sql",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("sqlite_master.sql") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!(names(&c), before);
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
+}
+
+/// a renamed column rewrites the triggers: `drop_index` refuses, and drops once they are dropped by hand; a masked manifest field refuses (#620)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch("ALTER TABLE h RENAME COLUMN v TO w")
+        .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(
+        e.contains("trigger `x_tv_upd` on `h` is not the text this index created")
+            && e.contains("drop that trigger by hand, then drop the index again"),
+        "{e}"
+    );
+    let n = |c: &Connection, ty: &str| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = ?1 AND name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [ty],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    c.execute_batch(
+        "DROP TRIGGER x_tv_ins; DROP TRIGGER x_tv_upd; DROP TRIGGER x_tv_del; DROP TRIGGER x_tv_nul",
+    )
+    .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
+    // a masked `host_col` of the manifest
+    let mut c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "x_tv_manifest",
+            column_name: "host_col",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("x_tv_manifest") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    // a stray table of the name of the vector table does not turn a host-column index into an own-vector one
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch("CREATE TABLE x_tv_vec (a)").unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(
+        e.contains("`_tv_vec`") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
+    c.execute_batch("DROP TABLE x_tv_vec").unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
+}
+
+/// an index made before the host columns (its manifest has none) is dropped as an own-vector index (#620)
+#[test]
+fn drop_index_drops_an_index_of_the_layout_before_host_columns() {
+    let c = host_db();
+    SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    for col in ["host_table", "host_col", "host_id", "watermark"] {
+        c.execute_batch(&format!("ALTER TABLE x_tv_manifest DROP COLUMN {col}"))
+            .unwrap();
+    }
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// an own-vector index whose trigger of one of our names has SQL that cannot be read is refused, not taken for the host's (#620)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn drop_index_refuses_an_own_vector_trigger_with_masked_sql() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut c = host_db();
+    SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    c.execute_batch("CREATE TRIGGER x_tv_ins AFTER INSERT ON h BEGIN SELECT 1; END")
+        .unwrap();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "sqlite_master",
+            column_name: "sql",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("x_tv_ins") && e.contains("cannot be read") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    SqliteIndex::open(&c, "x", config()).unwrap();
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

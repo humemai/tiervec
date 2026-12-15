@@ -126,13 +126,40 @@ class UnchangedCheckpointTest {
         void to(Path dir, Manifest m) throws IOException;
     }
 
+    /** how many flushes (of a file or of a directory) {@code body} makes */
+    private static long flushes(IOAction body) throws IOException {
+        long before = SegmentFormat.FLUSHES.get();
+        body.run();
+        return SegmentFormat.FLUSHES.get() - before;
+    }
+
+    private interface IOAction {
+        void run() throws IOException;
+    }
+
+    @Test
+    void aChangedCheckpointFlushesTwiceAndAnUnchangedOneNotAtAll() throws IOException {
+        // #331 gate 7: a generation is one file, so a checkpoint that changes the tail flushes that file and then the directory, and nothing else
+        Path dir = tmp.resolve("index");
+        TieredIndex t = build();
+        t.checkpoint(dir); // generation 1: the segments and the first generation of the directory
+        assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 1");
+        t.add(300, DATA[300]);
+        assertEquals(2, flushes(() -> t.checkpoint(dir)), "a changed tail: the generation file and the directory");
+        assertEquals(2, Manifest.readLatest(dir).generation());
+        t.delete(7);
+        assertEquals(2, flushes(() -> t.checkpoint(dir)), "a changed tombstone section: the generation file and the directory");
+        assertEquals(0, flushes(() -> t.checkpoint(dir)), "nothing changed since generation 3");
+        assertEquals(3, Manifest.readLatest(dir).generation());
+    }
+
     @Test
     void aDirectoryThatDiffersIsWrittenAgain() throws IOException {
         Map<String, Damage> cases = new TreeMap<>();
-        cases.put("a damaged tail", (dir, m) -> flipLastByte(dir.resolve(Manifest.tailName(m.generation()))));
-        cases.put("a damaged tombstone file", (dir, m) -> flipLastByte(dir.resolve(Manifest.tombName(m.generation()))));
+        cases.put("a damaged tail", (dir, m) -> flipLastByte(GenFile.path(dir, m)));
+        cases.put("a damaged tombstone section", (dir, m) -> GenFile.flip(dir, m, GenFile.tombStart(m) + 26));
         cases.put("a damaged manifest", (dir, m) -> flipLastByte(dir.resolve(Manifest.manifestName(m.generation()))));
-        cases.put("a missing tail", (dir, m) -> Files.delete(dir.resolve(Manifest.tailName(m.generation()))));
+        cases.put("a missing tail", (dir, m) -> GenFile.truncate(dir, m, GenFile.tailStart(m)));
         cases.put("a manifest of a newer minor", (dir, m) ->
             Files.write(dir.resolve(Manifest.manifestName(m.generation())), m.encode(Manifest.FORMAT_MAJOR, 9))
         );
@@ -177,7 +204,7 @@ class UnchangedCheckpointTest {
         assertEquals(2, Manifest.readLatest(dir).generation(), "the tier last wrote elsewhere");
 
         // files of older numbers that no manifest names: the checkpoint that publishes nothing removes them, as a publish does
-        Path tomb = Files.write(dir.resolve(Manifest.tombName(1)), new byte[] { 1 });
+        Path tomb = Files.write(dir.resolve("tomb-00000000000000000001.tvd"), new byte[] { 1 });
         Path part = Files.write(dir.resolve(Manifest.segName(999) + ".tmp"), new byte[] { 1 });
         t.checkpoint(dir);
         assertEquals(2, Manifest.readLatest(dir).generation());

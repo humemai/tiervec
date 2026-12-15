@@ -84,7 +84,13 @@ final class TailFile {
         final long total = HEADER_LEN + n * rowBytes(dim);
         if (total > Integer.MAX_VALUE - 8) throw new IllegalArgumentException("the tail is too large for one generation file: " + n + " rows");
         ByteBuffer b = ByteBuffer.allocate((int) total).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(MAGIC).putShort((short) MAJOR).putShort((short) MINOR).putInt(HEADER_LEN).putLong(generation).putLong(n).putInt(dim);
+        b.put(MAGIC)
+            .putShort((short) MAJOR)
+            .putShort((short) MINOR)
+            .putInt(HEADER_LEN)
+            .putLong(generation)
+            .putLong(n)
+            .putInt(dim);
         b.putInt(SegmentFormat.crc32c(b.array(), 0, HEADER_LEN - 4));
         for (long id : rows.ids()) b.putLong(id);
         for (long ver : rows.vers()) b.putLong(ver);
@@ -116,7 +122,9 @@ final class TailFile {
     static Rows read(byte[] raw, int off, Manifest m) throws IOException {
         final int dim = m.fingerprint().dim();
         final int headerLen = header(raw, off, m);
-        ByteBuffer b = ByteBuffer.wrap(raw, off, (int) m.tailLength()).slice().order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer b = ByteBuffer.wrap(raw, off, (int) m.tailLength())
+            .slice()
+            .order(ByteOrder.LITTLE_ENDIAN);
         final int minor = b.getShort(H_MINOR) & 0xFFFF;
         final int n = Math.toIntExact(m.tailRows());
         final CRC32C crc = new CRC32C();
@@ -150,7 +158,9 @@ final class TailFile {
         final long size = m.tailLength();
         if (off < 0 || off + size > raw.length) throw new CorruptException("the tail section is cut off: the manifest says " + size + " bytes", "TAIL");
         if (size < HEADER_LEN) throw new CorruptException("tail section is too short", "TAIL");
-        ByteBuffer h = ByteBuffer.wrap(raw, off, (int) Math.min(size, MAX_HEADER)).slice().order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer h = ByteBuffer.wrap(raw, off, (int) Math.min(size, MAX_HEADER))
+            .slice()
+            .order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < MAGIC.length; i++) {
             if (h.get(i) != MAGIC[i]) throw new CorruptException("bad tail magic", "TAIL");
         }
@@ -166,10 +176,7 @@ final class TailFile {
         final long rows = h.getLong(H_ROWS);
         final long dim = Integer.toUnsignedLong(h.getInt(H_DIM));
         if (gen != m.generation() || rows != m.tailRows() || dim != m.fingerprint().dim()) {
-            throw new CorruptException(
-                "tail section does not belong to this manifest: generation " + gen + ", " + rows + " rows of dimension " + dim,
-                "TAIL"
-            );
+            throw new CorruptException("tail section does not belong to this manifest: generation " + gen + ", " + rows + " rows of dimension " + dim, "TAIL");
         }
         // the rows fill the section after the header exactly; written as a division so that no row count can overflow
         final long body = size - hl;

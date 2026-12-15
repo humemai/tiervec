@@ -125,7 +125,8 @@ public record Manifest(
     /**
      * Makes {@code m} the live generation. The segment files it names must already exist, written and flushed (SegmentWriter does that).
      * The generation is one file: the manifest, then the tombstone section, then the tail section. Order: write the whole file under a
-     * temporary name, flush it, rename it to its final name, flush the directory: two flushes. The hook is called after each step. Nothing is
+     * temporary name, flush it, rename it to its final name, flush the directory: two flushes (three for the first generation of a directory, which
+     * flushes the directory before the rename so that the names of its segment files are durable). The hook is called after each step. Nothing is
      * cleaned up here: {@link #gc} removes what the new manifest no longer names, once the caller has switched to the new generation.
      *
      * @return the manifest as written (with the tombstone and tail fields filled in)
@@ -178,6 +179,10 @@ public record Manifest(
         final TailFile.Written written = tailBytes == null ? new TailFile.Written(0L, 0) : tailBytes.written();
         Manifest out = withSections(m, tomb, tail.size(), written);
         final byte[] whole = wholeFile(out, tomb, tailBytes == null ? null : tailBytes.bytes());
+        // The segment files were created before this call and their names are not flushed. A generation that has an older one beside it may lose one
+        // of those names in a power cut: the readers skip it and the older one serves. The first generation of a directory has nothing to fall back
+        // to, so the names are flushed before it can be renamed into place.
+        if (generations(dir).isEmpty()) SegmentFormat.fsyncDir(dir);
         final Path tmp = dir.resolve(manifestName(m.generation()) + ".tmp");
         try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
             writeFully(ch, whole);
@@ -293,7 +298,8 @@ public record Manifest(
             if (Files.size(p) > MAX_MANIFEST) return null;
             byte[] raw = Files.readAllBytes(p);
             if (!decode(raw).equals(m)) return null;
-            return m.encode(FORMAT_MAJOR, FORMAT_MINOR);
+            final int manifestPart = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(12) + 4; // as it is in the file, a newer minor included
+            return Arrays.copyOf(raw, manifestPart);
         } catch (IOException e) {
             return null;
         }

@@ -222,7 +222,7 @@ class HostCallsTest {
         TieredIndex t = cold(host, dir);
         t.add(4000, new float[DIM]);
         t.flush();
-        for (String prefix : List.of("seg-", "tomb-", "tail-", "manifest-")) {
+        for (String prefix : List.of("seg-", "manifest-")) {
             Path file = names(dir)
                 .stream()
                 .filter(x -> x.startsWith(prefix))

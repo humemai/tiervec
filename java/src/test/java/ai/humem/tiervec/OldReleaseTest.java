@@ -139,37 +139,24 @@ class OldReleaseTest {
 
     @ParameterizedTest
     @EnumSource(TieredIndex.VectorStorage.class)
-    void aDirectoryThatTheReleaseWroteOpensAndTakesATail(TieredIndex.VectorStorage storage) throws Throwable {
-        // Windows: the second storage option gets its own directory from JUnit, so a mapped file of one run is not in the way of another
+    void aDirectoryThatTheReleaseWroteIsRefusedAndChangesNothing(TieredIndex.VectorStorage storage) throws Throwable {
+        // the generation file of manifest major 3 holds the tombstones and the tail inside it (#331); there is no reader for the layout of major 1 and 2
         Object writer = newTier();
         add(writer, 0, 300);
         sealAndCheckpoint(writer, dir);
         add(writer, 300, 600);
         sealAndCheckpoint(writer, dir);
-        List<String> want = digest(writer);
         close(writer);
-        Manifest old = Manifest.readLatest(dir);
-        assertEquals(2, old.generation());
-        assertEquals(0, old.tailRows());
         assertEquals(1, Files.readAllBytes(dir.resolve(Manifest.manifestName(2)))[8], "the release writes major 1");
+        Map<String, byte[]> before = snapshot(dir);
 
         TieredIndex.Config config = TieredIndex.Config.defaults().withVectorStorage(storage);
-        List<String> served;
-        try (TieredIndex t = TieredIndex.open(dir, config)) {
-            assertNull(t.openFallbackCause());
-            assertEquals(600, t.size());
-            assertEquals(0, t.pendingTail());
-            TierHaltTest.assertSameAnswers(want, TierHaltTest.digest(t, QUERIES), "the release's directory");
-            for (int i = 600; i < 620; i++) t.add(i, DATA[i]);
-            t.delete(7);
-            served = TierHaltTest.digest(t, QUERIES);
-            t.checkpoint(dir);
+        assertThrows(SegmentFormat.UnsupportedException.class, () -> TieredIndex.open(dir, config).close());
+        assertUnchanged(before, dir, "after the refused open");
+        try (TieredIndex t = new TieredIndex(DIM, Metric.L2, config)) {
+            assertThrows(SegmentFormat.UnsupportedException.class, () -> t.checkpoint(dir), "a checkpoint does not replace what it cannot read");
         }
-        try (TieredIndex u = TieredIndex.open(dir, config)) {
-            assertEquals(619, u.size());
-            assertEquals(20, u.pendingTail());
-            assertEquals(served, TierHaltTest.digest(u, QUERIES));
-        }
+        assertUnchanged(before, dir, "after the refused checkpoint");
     }
 
     @Test

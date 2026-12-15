@@ -40,6 +40,16 @@ final class GenFile {
         return Arrays.copyOfRange(raw, tailStart(m), raw.length);
     }
 
+    /** the generation file of {@code m} with its manifest part replaced by {@code head} and its tombstone and tail sections kept */
+    static void rewriteHead(Path dir, Manifest m, byte[] head) throws IOException {
+        byte[] raw = bytes(dir, m);
+        int rest = raw.length - tombStart(m);
+        byte[] whole = new byte[head.length + rest];
+        System.arraycopy(head, 0, whole, 0, head.length);
+        System.arraycopy(raw, tombStart(m), whole, head.length, rest);
+        Files.write(path(dir, m), whole);
+    }
+
     /** changes one byte of the file at {@code at} and writes it back, with no field of the manifest changed */
     static void flip(Path dir, Manifest m, int at) throws IOException {
         byte[] raw = bytes(dir, m);

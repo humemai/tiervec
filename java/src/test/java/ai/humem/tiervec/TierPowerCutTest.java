@@ -83,7 +83,10 @@ class TierPowerCutTest {
         assertTrue(images.get(FaultHook.Step.SEGMENTS_WRITTEN).containsKey(Manifest.segName(3)));
         assertTrue(images.get(FaultHook.Step.MANIFEST_TMP_WRITTEN).containsKey(Manifest.manifestName(2) + ".tmp"));
         assertTrue(images.get(FaultHook.Step.MANIFEST_RENAMED).containsKey(Manifest.manifestName(2)));
-        assertTrue(images.get(FaultHook.Step.TAIL_WRITTEN).containsKey(Manifest.tailName(2)));
+        assertEquals(
+            Manifest.readLatest(live).tombLength() + Manifest.readLatest(live).tailLength(),
+            Files.size(live.resolve(Manifest.manifestName(2))) - GenFile.tombStart(Manifest.readLatest(live))
+        );
         assertEquals(TAIL, Manifest.readLatest(live).tailRows());
     }
 
@@ -174,11 +177,20 @@ class TierPowerCutTest {
         };
     }
 
-    static Stream<Cut> cuts() {
+    /** a copy of {@code b} with the bytes from {@code from} to {@code to} zero: the length reached the disk and those bytes did not */
+    private static byte[] zeroFrom(byte[] b, int from, int to) {
+        byte[] c = b.clone();
+        Arrays.fill(c, from, to, (byte) 0);
+        return c;
+    }
+
+    static Stream<Cut> cuts() throws IOException {
         final String m2 = Manifest.manifestName(2),
             tmp = m2 + ".tmp",
-            seg3 = Manifest.segName(3),
-            tomb2 = Manifest.tombName(2);
+            seg3 = Manifest.segName(3);
+        final Manifest g2 = Manifest.readLatest(live);
+        final int tombAt = GenFile.tombStart(g2),
+            tailAt = GenFile.tailStart(g2);
         final FaultHook.Step renamed = FaultHook.Step.MANIFEST_RENAMED;
         List<Cut> l = new ArrayList<>();
         // a process kill after each step: the files are as they are
@@ -187,7 +199,6 @@ class TierPowerCutTest {
         }
         // the names are not flushed before the directory flush of step 3: the new segment may be gone
         l.add(new Cut("power cut after SEGMENTS_WRITTEN, the new segment's name is lost", FaultHook.Step.SEGMENTS_WRITTEN, lose(seg3), 1));
-        l.add(new Cut("power cut after TAIL_WRITTEN, the new tail file's name is lost", FaultHook.Step.TAIL_WRITTEN, lose(Manifest.tailName(2)), 1));
         // the bytes of the temporary manifest are not flushed before step 5, and its name is not flushed at all before the rename
         l.add(new Cut("power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is lost", FaultHook.Step.MANIFEST_TMP_WRITTEN, lose(tmp), 1));
         l.add(new Cut("power cut after MANIFEST_TMP_WRITTEN, the temporary manifest is empty", FaultHook.Step.MANIFEST_TMP_WRITTEN, change(tmp, EMPTY), 1));
@@ -206,13 +217,12 @@ class TierPowerCutTest {
             l.add(new Cut("broken order" + at + "the manifest is zeros", s, change(m2, ZEROS), 1));
             l.add(new Cut("broken order" + at + "the new segment is empty", s, change(seg3, EMPTY), 1));
             l.add(new Cut("broken order" + at + "half of the new segment is left", s, change(seg3, HALF), 1));
-            l.add(new Cut("broken order" + at + "the tombstone file is lost", s, lose(tomb2), 1));
-            l.add(new Cut("broken order" + at + "half of the tombstone file is left", s, change(tomb2, HALF), 1));
-            final String tail2 = Manifest.tailName(2);
-            l.add(new Cut("broken order" + at + "the tail file is lost", s, lose(tail2), 1));
-            l.add(new Cut("broken order" + at + "the tail file is empty", s, change(tail2, EMPTY), 1));
-            l.add(new Cut("broken order" + at + "half of the tail file is left", s, change(tail2, HALF), 1));
-            l.add(new Cut("broken order" + at + "the tail file is zeros", s, change(tail2, ZEROS), 1));
+            l.add(new Cut("broken order" + at + "the tombstone section is zeros", s, change(m2, x -> zeroFrom(x, tombAt, tailAt)), 1));
+            l.add(new Cut("broken order" + at + "the file ends where the tombstone section starts", s, change(m2, x -> Arrays.copyOf(x, tombAt)), 1));
+            l.add(new Cut("broken order" + at + "the file ends inside the tombstone section", s, change(m2, x -> Arrays.copyOf(x, (tombAt + tailAt) / 2)), 1));
+            l.add(new Cut("broken order" + at + "the tail section is lost", s, change(m2, x -> Arrays.copyOf(x, tailAt)), 1));
+            l.add(new Cut("broken order" + at + "half of the tail section is left", s, change(m2, x -> Arrays.copyOf(x, (tailAt + x.length) / 2)), 1));
+            l.add(new Cut("broken order" + at + "the tail section is zeros", s, change(m2, x -> zeroFrom(x, tailAt, x.length)), 1));
         }
         return l.stream();
     }

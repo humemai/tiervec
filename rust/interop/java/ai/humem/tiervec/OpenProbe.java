@@ -383,7 +383,7 @@ public final class OpenProbe {
         tier("O11.repaired", t, h.records, 40);
         calls("O11.repaired", h);
         t.close();
-        // the tail file lost, and a segment file lost
+        // the tail section cut off (one byte short: the generation file no longer has the length its body says), and a segment file lost
         d = dir("o-lost");
         h = new Host(7).put(1, 30);
         persist(d, h);
@@ -392,7 +392,9 @@ public final class OpenProbe {
         t.checkpoint(d);
         t.close();
         h.forget();
-        Files.delete(file(d, "tail-"));
+        Path gen = file(d, "manifest-");
+        byte[] genBytes = Files.readAllBytes(gen);
+        Files.write(gen, java.util.Arrays.copyOf(genBytes, genBytes.length - 1));
         t = open(d, h);
         tier("O12.lostTail", t, h.records, 40);
         calls("O12.lostTail", h);

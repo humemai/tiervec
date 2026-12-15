@@ -4,6 +4,10 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
 
 ## Unreleased
 
+### Changed
+
+- A generation is one file ([#331](https://github.com/humemai/tiervec/issues/331), gate 7 of the small-memory gates): `manifest-<generation>.tvm` now holds the manifest, the tombstone section and the tail section (manifest major 3), written under a temporary name, flushed once, renamed, and followed by one directory flush. A changed checkpoint flushed five times (about 29 ms at every row count on the benchmark host, against a bar of 20 ms for a changed unload); it now flushes twice, and a checkpoint with nothing to record still flushes nothing (`UnchangedCheckpointTest`, the flush counter of the Java build; `a_changed_checkpoint_flushes_twice_and_an_unchanged_one_not_at_all` in Rust). The first generation of a directory also flushes the directory before the rename, so the names of its segment files are durable. Hard cut: there is no reader for major 1 or 2 (separate `tomb-` and `tail-` files); a directory of those is refused with `UnsupportedException`, and the cleanup deletes the old files. `FaultHook.Step` loses `TAIL_WRITTEN` and `DIR_SYNCED_AFTER_SEGMENTS`. Java and Rust change together.
+
 ### Fixed
 
 - AUTO layout ([#573](https://github.com/humemai/tiervec/issues/573), from the review of #570): the choice never picks a layout that retains more vector heap. The compact layout of an fp16 tier is its heap layout (the copy is never mapped, and codes beside it add heap), so an fp16 segment is no longer converted to compact; compact is chosen only where it holds less heap per row. A resident segment is priced at the precision of its file in a running tier, as it already was at open in Rust ([#580](https://github.com/humemai/tiervec/issues/580)): fp32 segments under `graph.fp16=true` count 4 bytes an element in both builds.

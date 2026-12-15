@@ -391,18 +391,20 @@ class TierCorruptionTest {
     }
 
     @Test
-    void everyBitAndEveryCutOfTheTombstoneFileIsRefused() throws IOException {
+    void everyBitAndEveryCutOfTheTombstoneSectionIsRefused() throws IOException {
         copy(single, dir);
-        Path tf = dir.resolve(Manifest.tombName(1));
-        final int len = (int) Files.size(tf);
+        Manifest m1 = Manifest.readLatest(dir);
+        Path tf = GenFile.path(dir, m1);
+        final int from = GenFile.tombStart(m1),
+            to = GenFile.tailStart(m1);
         byte[] raw = Files.readAllBytes(tf);
         try (FileChannel ch = FileChannel.open(tf, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
-            for (int pos = 0; pos < len; pos++) {
+            for (int pos = from; pos < to; pos++) {
                 for (int bit = 0; bit < 8; bit++) {
                     byte old = flipInPlace(ch, pos, bit);
-                    String what = "bit " + bit + " of tombstone byte " + pos;
+                    String what = "bit " + bit + " of tombstone byte " + (pos - from);
                     IOException e = latestRefused(dir, what);
-                    // the manifest holds the length and the CRC of the file it names, so this is found before the file is parsed
+                    // the manifest holds the length and the CRC of the section it names, so this is found before the section is parsed
                     CorruptException cause = assertInstanceOf(CorruptException.class, e.getCause(), what);
                     assertEquals("TOMBSTONES", cause.section(), what);
                     ch.write(ByteBuffer.wrap(new byte[] { old }), pos);
@@ -411,10 +413,10 @@ class TierCorruptionTest {
         }
         Files.write(tf, raw);
         try (FileChannel ch = FileChannel.open(tf, StandardOpenOption.WRITE)) {
-            for (int cut = len - 1; cut >= 0; cut--) {
+            for (int cut = raw.length - 1; cut >= from; cut--) {
                 ch.truncate(cut);
-                CorruptException cause = assertInstanceOf(CorruptException.class, latestRefused(dir, "tombstone cut at " + cut).getCause(), "cut at " + cut);
-                assertEquals("TOMBSTONES", cause.section(), "tombstone cut at " + cut);
+                // a cut file no longer has the length that the manifest says: the manifest itself is refused
+                assertInstanceOf(CorruptException.class, latestRefused(dir, "generation file cut at " + cut).getCause(), "cut at " + cut);
             }
         }
         Files.write(tf, raw);
@@ -424,28 +426,11 @@ class TierCorruptionTest {
     /** rewrites the tombstone file by {@code change} (the CRC inside it is recomputed) and the manifest to name the new bytes, so that only the change can be found */
     private void forgeTombstones(Consumer<byte[]> change) throws IOException {
         Manifest m = Manifest.readLatest(dir);
-        Path tf = dir.resolve(Manifest.tombName(m.tombGeneration()));
-        byte[] t = Files.readAllBytes(tf);
+        byte[] t = GenFile.tomb(dir, m);
+        byte[] tail = GenFile.tail(dir, m);
         change.accept(t);
         SegmentForge.le(t).putInt(t.length - 4, SegmentFormat.crc32c(t, 0, t.length - 4));
-        Files.write(tf, t);
-        Manifest m2 = new Manifest(
-            m.generation(),
-            m.epoch(),
-            m.hwm(),
-            m.versionCounter(),
-            m.nextSegId(),
-            m.fingerprint(),
-            m.entries(),
-            m.tombGeneration(),
-            t.length,
-            Manifest.tombChecksum(t, m.major()),
-            m.tailRows(),
-            m.tailLength(),
-            m.tailCrc(),
-            m.major()
-        );
-        Files.write(dir.resolve(Manifest.manifestName(m.generation())), m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
+        GenFile.replace(dir, m, t, tail);
     }
 
     @Test
@@ -497,22 +482,24 @@ class TierCorruptionTest {
         Manifest theirs = Manifest.readLatest(other);
         assertEquals(mine.generation(), theirs.generation());
         assertEquals(mine.entries(), theirs.entries());
-        Path file = dir.resolve(Manifest.tombName(mine.tombGeneration()));
-        byte[] own = Files.readAllBytes(file);
-        byte[] swapped = Files.readAllBytes(other.resolve(Manifest.tombName(theirs.tombGeneration())));
+        Path file = GenFile.path(dir, mine);
+        byte[] ownFile = Files.readAllBytes(file);
+        byte[] own = GenFile.tomb(dir, mine);
+        byte[] swapped = GenFile.tomb(other, theirs);
         assertEquals(own.length, swapped.length);
-        assertTrue(!Arrays.equals(own, swapped), "the two files mark different rows");
-        // what the checksum of major 1 covered cannot tell them apart; what major 2 covers can
-        assertEquals(Manifest.tombChecksum(own, 1), Manifest.tombChecksum(swapped, 1));
-        assertTrue(Manifest.tombChecksum(own, 2) != Manifest.tombChecksum(swapped, 2));
+        assertTrue(!Arrays.equals(own, swapped), "the two sections mark different rows");
+        // the checksum covers every byte before the section's own CRC, so the two consistent sections have different checksums
+        assertTrue(Manifest.tombChecksum(own) != Manifest.tombChecksum(swapped));
 
-        Files.write(file, swapped);
+        byte[] withSwapped = ownFile.clone();
+        System.arraycopy(swapped, 0, withSwapped, GenFile.tombStart(mine), swapped.length);
+        Files.write(file, withSwapped);
         Map<String, byte[]> before = snapshot(dir);
         CorruptException e = assertInstanceOf(CorruptException.class, latestRefused(dir, "a swapped tombstone file").getCause());
         assertEquals("TOMBSTONES", e.section());
         assertInstanceOf(CorruptException.class, openRefused(dir, "a swapped tombstone file"));
         assertUnchanged(before, dir, "a swapped tombstone file");
-        Files.write(file, own);
+        Files.write(file, ownFile);
         try (TieredIndex u = TieredIndex.open(dir, cfg())) {
             assertEquals(2 * ROWS - 1, u.size());
         }
@@ -559,7 +546,7 @@ class TierCorruptionTest {
             m.tailCrc(),
             m.major()
         );
-        Files.write(dir.resolve(Manifest.manifestName(m.generation())), m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
+        GenFile.rewriteHead(dir, m, m2.encode(Manifest.FORMAT_MAJOR, Manifest.FORMAT_MINOR));
     }
 
     @Test
@@ -723,9 +710,10 @@ class TierCorruptionTest {
         }
     }
 
-    /** the manifest bytes with the CRC at the end recomputed */
+    /** the manifest bytes with the CRC after the body recomputed (the tombstone and tail sections, if any, follow the CRC) */
     private static byte[] withManifestCrc(byte[] m) {
-        SegmentForge.le(m).putInt(m.length - 4, SegmentFormat.crc32c(m, 0, m.length - 4));
+        final int body = SegmentForge.le(m).getInt(12);
+        SegmentForge.le(m).putInt(body, SegmentFormat.crc32c(m, 0, body));
         return m;
     }
 
@@ -796,8 +784,8 @@ class TierCorruptionTest {
             .putInt(12, 16);
         Files.write(dir.resolve(Manifest.manifestName(2)), withManifestCrc(m));
         assertInstanceOf(UnsupportedException.class, latestRefused(dir, "short newer major"));
-        // the same bytes as a major that this version reads are damage: its fields do not fit
-        for (short known = 1; known <= Manifest.FORMAT_MAJOR; known++) {
+        // the same bytes as the major that this version reads are damage: its fields do not fit (older majors are not read at all)
+        for (short known = Manifest.FORMAT_MAJOR; known <= Manifest.FORMAT_MAJOR; known++) {
             SegmentForge.le(m).putShort(8, known);
             Files.write(dir.resolve(Manifest.manifestName(2)), withManifestCrc(m));
             assertEquals(1, Manifest.readLatest(dir).generation(), "major " + known);

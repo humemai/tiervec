@@ -47,12 +47,21 @@ fn arg(args: &[String], name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-/// the first `n` rows of a file of fp32 rows with an 8 byte header (u32 rows, u32 dim)
-fn read_rows(path: &str, n: usize, dim: usize) -> Result<Vec<Vec<f32>>, String> {
+/// calls `f(row number, row)` for the first `n` rows of a file of fp32 rows with an 8 byte header (u32 rows, u32 dim), one row in memory at a time
+fn each_row(
+    path: &str,
+    n: usize,
+    dim: usize,
+    mut f: impl FnMut(usize, &[f32]) -> Result<(), String>,
+) -> Result<(), String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut file = std::io::BufReader::with_capacity(
+        1 << 20,
+        std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?,
+    );
     let mut h = [0u8; 8];
-    f.read_exact(&mut h).map_err(|e| format!("{path}: {e}"))?;
+    file.read_exact(&mut h)
+        .map_err(|e| format!("{path}: {e}"))?;
     let (total, d) = (
         u32::from_le_bytes(h[..4].try_into().unwrap()) as usize,
         u32::from_le_bytes(h[4..].try_into().unwrap()) as usize,
@@ -60,19 +69,19 @@ fn read_rows(path: &str, n: usize, dim: usize) -> Result<Vec<Vec<f32>>, String> 
     if d != dim || total < n {
         return Err(format!("{path}: has {total} x {d}, wanted {n} x {dim}"));
     }
-    let mut out = Vec::with_capacity(n);
     let mut buf = vec![0u8; dim * 4];
-    for _ in 0..n {
-        f.read_exact(&mut buf).map_err(|e| format!("{path}: {e}"))?;
-        out.push(
-            buf.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes(*c))
-                .collect(),
-        );
+    for i in 0..n {
+        file.read_exact(&mut buf)
+            .map_err(|e| format!("{path}: {e}"))?;
+        let v: Vec<f32> = buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        f(i, &v)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn build(
@@ -94,9 +103,7 @@ fn build(
     let e = |e: tiervec::Error| format!("{e:?}");
     let t = TieredIndex::create(dim, Metric::Cosine, cfg).map_err(e)?;
     if let Some(path) = data {
-        for (id, v) in read_rows(path, rows, dim)?.iter().enumerate() {
-            t.add(id as i64, v).map_err(e)?;
-        }
+        each_row(path, rows, dim, |id, v| t.add(id as i64, v).map_err(e))?;
     } else {
         let mut rng = Rng(seed);
         for id in 0..rows as i64 {
@@ -146,7 +153,12 @@ fn run() -> Result<(), String> {
         let mut rng = Rng(seed.wrapping_add(1));
         (0..queries).map(|_| rng.unit(dim)).collect()
     } else {
-        read_rows(&qfile, queries, dim)?
+        let mut v = Vec::with_capacity(queries);
+        each_row(&qfile, queries, dim, |_, q| {
+            v.push(q.to_vec());
+            Ok(())
+        })?;
+        v
     };
     let params = tiervec::SearchParams::new(10, ef).compact_ef(ef);
     let (mut on, mut off) = (Scratch::new(), Scratch::new());

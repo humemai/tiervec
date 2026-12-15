@@ -178,7 +178,7 @@ fn check(t: &TieredIndex, model: &Model, ever: &Ever) -> Result<(), String> {
     Ok(())
 }
 
-/// the names that a generation leaves in a directory after an open: its manifest, its tombstone file, its tail file, its segments
+/// the names that a generation leaves in a directory after an open: its generation file (manifest, tombstones and tail rows in one), its segments
 fn files_of(dir: &Path) -> BTreeSet<String> {
     fs::read_dir(dir)
         .unwrap()
@@ -192,8 +192,8 @@ fn single_generation(dir: &Path) -> Result<(), String> {
     let kinds = |p: &str| names.iter().filter(|n| n.starts_with(p)).count();
     if names.iter().any(|n| n.ends_with(".tmp"))
         || kinds("manifest-") != 1
-        || kinds("tomb-") != 1
-        || kinds("tail-") > 1
+        || kinds("tomb-") != 0
+        || kinds("tail-") != 0
     {
         return Err(format!(
             "the files of more than one generation are left: {names:?}"
@@ -313,6 +313,45 @@ fn an_uncut_checkpoint_gives_the_new_generation_and_a_second_one_writes_nothing(
     assert_eq!(r.tier.persisted_generation(), Some(3));
 }
 
+/// #331 (gate 7): a changed checkpoint flushes twice, the generation file and the directory, and one that finds nothing to record flushes nothing.
+/// Segments that the generation reuses are not flushed again, so a change of the tail alone asks the disk for these two only.
+#[test]
+fn a_changed_checkpoint_flushes_twice_and_an_unchanged_one_not_at_all() {
+    let flushes = |rec: &Recorder| -> Vec<String> {
+        rec.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Sync { name } => Some(format!("file {name}")),
+                Event::SyncDir => Some("directory".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let dir = work("flush-count");
+    let r = first_generation(&dir);
+    r.tier.add(500, &vector(1, 500)).unwrap();
+    let rec = Recorder {
+        events: Mutex::new(Vec::new()),
+    };
+    r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    assert_eq!(
+        flushes(&rec),
+        vec![
+            "file manifest-00000000000000000002.tvm.tmp".to_string(),
+            "directory".to_string()
+        ]
+    );
+    let rec = Recorder {
+        events: Mutex::new(Vec::new()),
+    };
+    r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
+    assert_eq!(r.tier.persisted_generation(), Some(2));
+    assert_eq!(flushes(&rec), Vec::<String>::new());
+}
+
 // ------------------------------------------------------------------------------------------------------------- errors from the file system
 
 /// The file system fails at its n-th operation (counting from 0). A write is torn first: half of its bytes reach the file.
@@ -407,7 +446,7 @@ fn an_error_at_any_file_operation_leaves_a_generation_and_the_retry_works() {
             .unwrap();
         counting.ops()
     };
-    assert!(total >= 12, "{total} operations");
+    assert!(total >= 7, "{total} operations");
     for at in 0..total {
         let dir = work(&format!("fault-{at}"));
         let mut r = first_generation(&dir);
@@ -662,7 +701,7 @@ fn power_cut_run(full: bool) {
     };
     r.tier.checkpoint_with(&dir, &rec, &|_| Ok(())).unwrap();
     let events = rec.events.into_inner().unwrap();
-    assert!(events.len() >= 12, "{} events", events.len());
+    assert!(events.len() >= 7, "{} events", events.len());
     let out = work("power-state");
     let mut states = 0;
     for upto in 0..=events.len() {

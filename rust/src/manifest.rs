@@ -1,4 +1,5 @@
-//! The manifest and the tombstone file of an index directory, read as the Java `Manifest` reads them.
+//! The generation file of an index directory, read as the Java `Manifest` reads it: one file `manifest-<generation>.tvm` that holds the
+//! manifest, then the tombstones, then the tail rows (format major 3; there is no reader for the older layout with a file for each).
 
 use std::collections::HashSet;
 use std::fs;
@@ -14,12 +15,12 @@ use crate::segment::{Metric, SegmentInfo, le_u32, le_u64};
 
 const MAGIC: &[u8; 8] = b"TVMAN001";
 const TOMB_MAGIC: &[u8; 8] = b"TVTOMB01";
-const MAJOR: u16 = 2;
+const MAJOR: u16 = 3;
 const TOMB_MAJOR: u16 = 1;
-const FIXED_BODY_1: usize = 100;
-const FIXED_BODY_2: usize = 124;
+const FIXED_BODY: usize = 124;
 const ENTRY_BYTES: usize = 48;
-const MAX_MANIFEST: u64 = 64 << 20;
+/// a generation file holds the tail rows too, so the bound is a sanity check on the length and not a small number
+const MAX_MANIFEST: u64 = 1 << 36;
 
 #[derive(Clone)]
 pub(crate) struct Entry {
@@ -36,7 +37,6 @@ pub(crate) const NONE: i64 = i64::MIN;
 
 #[derive(Clone)]
 pub(crate) struct Manifest {
-    pub(crate) major: u16,
     pub(crate) generation: i64,
     pub(crate) epoch: i64,
     pub(crate) hwm: i64,
@@ -56,7 +56,8 @@ pub(crate) struct Manifest {
     pub(crate) tail_length: u64,
     pub(crate) tail_crc: u32,
     pub(crate) entries: Vec<Entry>,
-    /// the bytes of the file that this was decoded from; empty for a manifest that was built here
+    /// the bytes of the manifest part of the file that this was decoded from (not the tombstones and the tail after it); empty for a manifest that
+    /// was built here
     pub(crate) raw: Vec<u8>,
 }
 
@@ -99,25 +100,22 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
     if &raw[..8] != MAGIC {
         return Err(bad("bad manifest magic"));
     }
-    // the length and the CRC are checked before the version is believed, as in a segment header
+    // the body length and the CRC are checked before the version is believed, as in a segment header; the length of the whole file is
+    // checked once the body has said how long the tombstones and the tail inside it are
     let body = le_u32(raw, 12) as usize;
-    if body < 16 || body.checked_add(4) != Some(raw.len()) {
+    if body < 16 || body.checked_add(4).is_none_or(|end| end > raw.len()) {
         return Err(bad("bad manifest length"));
     }
     if crc32c(&raw[..body]) != le_u32(raw, body) {
         return Err(bad("CRC32C mismatch"));
     }
     let major = u16::from_le_bytes([raw[8], raw[9]]);
-    if !(1..=MAJOR).contains(&major) {
+    if major != MAJOR {
         return Err(Error::Unsupported(format!(
-            "manifest format major version {major} is not supported (this reader supports {MAJOR})"
+            "manifest format major version {major} is not supported (this reader supports only {MAJOR})"
         )));
     }
-    let fixed = if major == 1 {
-        FIXED_BODY_1
-    } else {
-        FIXED_BODY_2
-    };
+    let fixed = FIXED_BODY;
     if body < fixed {
         return Err(bad("bad manifest length"));
     }
@@ -142,15 +140,24 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
     let tomb_length = f.count()?;
     let tomb_crc = f.u32()?;
     f.u32()?;
-    let (mut tail_rows, mut tail_length, mut tail_crc) = (0, 0, 0);
-    if major != 1 {
-        tail_rows = f.count()?;
-        tail_length = f.count()?;
-        tail_crc = f.u32()?;
-        f.u32()?;
-        if (tail_rows == 0) != (tail_length == 0) {
-            return Err(bad("bad tail fields in the manifest"));
-        }
+    let tail_rows = f.count()?;
+    let tail_length = f.count()?;
+    let tail_crc = f.u32()?;
+    f.u32()?;
+    if (tail_rows == 0) != (tail_length == 0) {
+        return Err(bad("bad tail fields in the manifest"));
+    }
+    if tomb_generation != generation {
+        return Err(bad(
+            "the tombstones inside the file are those of another generation",
+        ));
+    }
+    if (body as u64 + 4)
+        .checked_add(tomb_length)
+        .and_then(|n| n.checked_add(tail_length))
+        != Some(raw.len() as u64)
+    {
+        return Err(bad("bad manifest length"));
     }
     let count = f.u32()? as usize;
     if count > (body - fixed) / ENTRY_BYTES {
@@ -192,7 +199,6 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
         });
     }
     Ok(Manifest {
-        major,
         generation,
         epoch,
         hwm,
@@ -211,7 +217,7 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
         tail_length,
         tail_crc,
         entries,
-        raw: raw.to_vec(),
+        raw: raw[..body + 4].to_vec(),
     })
 }
 
@@ -251,7 +257,8 @@ pub(crate) fn load(dir: &Path, generation: i64) -> Result<(Manifest, Vec<Vec<u64
             "manifest file is implausibly large",
         ));
     }
-    let m = decode(&fs::read(&path).map_err(Error::io(&path))?)?;
+    let file = fs::read(&path).map_err(Error::io(&path))?;
+    let m = decode(&file)?;
     if m.generation != generation {
         return Err(Error::corrupt(
             "MANIFEST",
@@ -286,31 +293,19 @@ pub(crate) fn load(dir: &Path, generation: i64) -> Result<(Manifest, Vec<Vec<u64
             ));
         }
     }
-    let hidden = read_tombstones(dir, &m)?;
+    let hidden = parse_tombstones(&file[m.raw.len()..][..m.tomb_length as usize], &m)?;
     Ok((m, hidden))
 }
 
-/// One bitmap per manifest entry, in entry order: bit `r & 63` of word `r >> 6` is set when row `r` is hidden.
-pub(crate) fn read_tombstones(dir: &Path, m: &Manifest) -> Result<Vec<Vec<u64>>, Error> {
-    let path = dir.join(format!("tomb-{:020}.tvd", m.tomb_generation));
-    let raw = match fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(Error::corrupt(
-                "MANIFEST",
-                format!("tombstone file {} is missing", path.display()),
-            ));
-        }
-        other => other.map_err(Error::io(&path))?,
-    };
+/// One bitmap per manifest entry, in entry order: bit `r & 63` of word `r >> 6` is set when row `r` is hidden. `raw` is the tombstone bytes
+/// inside the generation file.
+fn parse_tombstones(raw: &[u8], m: &Manifest) -> Result<Vec<Vec<u64>>, Error> {
     let bad = |message: &str| Error::corrupt("TOMBSTONES", message);
-    // major 1 of the manifest took the checksum over the whole file, major 2 over the file without its own checksum
-    let covered = if m.major == 1 {
-        raw.len()
-    } else {
-        raw.len().saturating_sub(4)
-    };
-    if raw.len() as u64 != m.tomb_length || raw.len() < 4 || crc32c(&raw[..covered]) != m.tomb_crc {
-        return Err(bad("the tombstone file does not match the manifest"));
+    if raw.len() as u64 != m.tomb_length
+        || raw.len() < 4
+        || crc32c(&raw[..raw.len() - 4]) != m.tomb_crc
+    {
+        return Err(bad("the tombstones do not match the manifest"));
     }
     if raw.len() < 28 || &raw[..8] != TOMB_MAGIC {
         return Err(bad("bad tombstone file"));
@@ -321,11 +316,10 @@ pub(crate) fn read_tombstones(dir: &Path, m: &Manifest) -> Result<Vec<Vec<u64>>,
         ));
     }
     let end = raw.len() - 4;
-    if crc32c(&raw[..end]) != le_u32(&raw, end) {
+    if crc32c(&raw[..end]) != le_u32(raw, end) {
         return Err(bad("CRC32C mismatch"));
     }
-    if le_u64(&raw, 12) != m.tomb_generation as u64 || le_u32(&raw, 20) as usize != m.entries.len()
-    {
+    if le_u64(raw, 12) != m.tomb_generation as u64 || le_u32(raw, 20) as usize != m.entries.len() {
         return Err(bad("the tombstone file does not belong to this manifest"));
     }
     let mut at = 24usize;
@@ -336,11 +330,11 @@ pub(crate) fn read_tombstones(dir: &Path, m: &Manifest) -> Result<Vec<Vec<u64>>,
             .checked_mul(8)
             .and_then(|b| b.checked_add(at + 16))
             .is_some_and(|stop| stop <= end);
-        if !fits || le_u64(&raw, at) != e.segment_id as u64 || le_u64(&raw, at + 8) != e.n {
+        if !fits || le_u64(raw, at) != e.segment_id as u64 || le_u64(raw, at + 8) != e.n {
             return Err(bad("the bitmap of a segment is missing or does not match"));
         }
         at += 16;
-        let bits: Vec<u64> = (0..words).map(|w| le_u64(&raw, at + 8 * w)).collect();
+        let bits: Vec<u64> = (0..words).map(|w| le_u64(raw, at + 8 * w)).collect();
         at += 8 * words;
         if e.n % 64 != 0 && bits.last().is_some_and(|&last| last >> (e.n % 64) != 0) {
             return Err(bad("a bitmap marks a row that its segment does not have"));
@@ -359,15 +353,8 @@ pub(crate) fn manifest_name(generation: i64) -> String {
     format!("manifest-{generation:020}.tvm")
 }
 
-pub(crate) fn tomb_name(generation: i64) -> String {
-    format!("tomb-{generation:020}.tvd")
-}
-
-pub(crate) fn tail_name(generation: i64) -> String {
-    format!("tail-{generation:020}.tvt")
-}
-
-/// `(manifest|tomb|tail)-<20 digits>.(tvm|tvd|tvt)` with an optional `.tmp`; the number, when it fits an `i64` (`Manifest.GEN_FILE`)
+/// `(manifest|tomb|tail)-<20 digits>.(tvm|tvd|tvt)` with an optional `.tmp` (the tomb and tail names are those of the old layout, which is
+/// still deleted when found); the number, when it fits an `i64` (`Manifest.GEN_FILE`)
 fn generation_file(name: &str) -> Option<Option<i64>> {
     let name = name.strip_suffix(".tmp").unwrap_or(name);
     let rest = ["manifest-", "tomb-", "tail-"]
@@ -419,7 +406,8 @@ pub(crate) fn has_manifest(dir: &Path) -> bool {
     })
 }
 
-/// whether the newest manifest file of the directory, valid or not, holds exactly these bytes (`Manifest.isNewest`)
+/// whether the newest generation file of the directory, valid or not, starts with exactly these bytes, the manifest part (`Manifest.isNewest`);
+/// the tombstones and the tail rows after them are compared by `holds`
 pub(crate) fn is_newest(dir: &Path, bytes: &[u8]) -> bool {
     let newest = (|| {
         let mut best: Option<i64> = None;
@@ -436,7 +424,9 @@ pub(crate) fn is_newest(dir: &Path, bytes: &[u8]) -> bool {
         }
         best
     })();
-    newest.is_some_and(|g| fs::read(dir.join(manifest_name(g))).is_ok_and(|raw| raw == bytes))
+    newest.is_some_and(|g| {
+        fs::read(dir.join(manifest_name(g))).is_ok_and(|raw| raw.starts_with(bytes))
+    })
 }
 
 // ---- directories where a publish or a flush has failed ----
@@ -473,7 +463,6 @@ impl Manifest {
     #[cfg(test)]
     pub(crate) fn for_tests() -> Manifest {
         Manifest {
-            major: 2,
             generation: 1,
             epoch: NONE,
             hwm: NONE,
@@ -496,9 +485,10 @@ impl Manifest {
         }
     }
 
-    /// The bytes of this manifest as this version writes them: major 2, minor 0 (`Manifest.encode`).
+    /// The bytes of the manifest part of a generation file as this version writes them: major 3, minor 0 (`Manifest.encode`). The tombstones
+    /// and the tail rows follow them in the file.
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let body = FIXED_BODY_2 + ENTRY_BYTES * self.entries.len();
+        let body = FIXED_BODY + ENTRY_BYTES * self.entries.len();
         let mut b = Vec::with_capacity(body + 4);
         b.extend_from_slice(MAGIC);
         b.extend_from_slice(&MAJOR.to_le_bytes());
@@ -545,7 +535,7 @@ impl Manifest {
     }
 }
 
-/// The tombstone file of a generation: one bitmap per entry, `hidden[i]` in `(n + 63) / 64` words (`Manifest.encodeTombstones`).
+/// The tombstones of a generation, inside its file: one bitmap per entry, `hidden[i]` in `(n + 63) / 64` words (`Manifest.encodeTombstones`).
 pub(crate) fn encode_tombstones(
     generation: i64,
     entries: &[Entry],
@@ -576,12 +566,12 @@ pub(crate) fn encode_tombstones(
     b
 }
 
-/// what a manifest of major 2 holds as the checksum of a tombstone file: every byte before its own CRC32C
+/// what the manifest holds as the checksum of the tombstones: every byte before its own CRC32C
 pub(crate) fn tomb_checksum(tomb: &[u8]) -> u32 {
     crc32c(&tomb[..tomb.len() - 4])
 }
 
-// ---- the tail file ----
+// ---- the tail rows ----
 
 const TAIL_MAGIC: &[u8; 8] = b"TVTAIL01";
 const TAIL_MAJOR: u16 = 1;
@@ -590,7 +580,7 @@ const TAIL_HELD_FROM_MINOR: u16 = 1;
 const TAIL_HEADER: usize = 40;
 const TAIL_MAX_HEADER: usize = 4096;
 
-/// The rows of a tail file, in the order of their versions. `vecs` holds `dim` floats per row.
+/// The rows of the tail, in the order of their versions. `vecs` holds `dim` floats per row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TailRows {
     pub(crate) ids: Vec<i64>,
@@ -606,7 +596,7 @@ impl TailRows {
     }
 }
 
-/// The bytes of a tail file, and the CRC32C of every byte after its header, which the manifest holds (`TailFile.write`).
+/// The bytes of the tail rows inside a generation file, and the CRC32C of every byte after its header, which the manifest holds (`TailFile.write`).
 pub(crate) fn encode_tail(generation: i64, dim: usize, rows: &TailRows) -> (Vec<u8>, u32) {
     let n = rows.len();
     assert!(n > 0 && rows.vecs.len() == n * dim, "a tail file has rows");
@@ -633,39 +623,39 @@ pub(crate) fn encode_tail(generation: i64, dim: usize, rows: &TailRows) -> (Vec<
     (b, crc)
 }
 
-/// The rows of the tail file that `m` names, after the checks of its header and its length; their CRC32C is compared with the manifest's
-/// before anything is returned, and the versions must increase strictly from at least 1 to at most the version counter (`TailFile.read`).
+/// The rows of the tail that the generation file `m` names, after the checks of its header and its length; their CRC32C is compared with the
+/// manifest's before anything is returned, and the versions must increase strictly from at least 1 to at most the version counter
+/// (`TailFile.read`).
 pub(crate) fn read_tail(dir: &Path, m: &Manifest) -> Result<TailRows, Error> {
-    let name = tail_name(m.generation);
+    let name = manifest_name(m.generation);
     let path = dir.join(&name);
-    let raw = match fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(Error::corrupt(
-                "MANIFEST",
-                format!("tail file {name} is missing"),
-            ));
-        }
-        other => other.map_err(Error::io(&path))?,
+    let file = fs::read(&path).map_err(Error::io(&path))?;
+    let from = m.raw.len() as u64 + m.tomb_length;
+    let Some(raw) = usize::try_from(from).ok().and_then(|from| file.get(from..)) else {
+        return Err(Error::corrupt(
+            "MANIFEST",
+            format!("{name} is shorter than its manifest says"),
+        ));
     };
     let bad = |message: String| Error::corrupt("TAIL", message);
     if raw.len() as u64 != m.tail_length {
         return Err(bad(format!(
-            "tail file {name} has {} bytes, the manifest says {}",
+            "the tail of {name} has {} bytes, the manifest says {}",
             raw.len(),
             m.tail_length
         )));
     }
     if raw.len() < TAIL_HEADER {
-        return Err(bad(format!("tail file {name} is too short")));
+        return Err(bad(format!("the tail of {name} is too short")));
     }
     if &raw[..8] != TAIL_MAGIC {
         return Err(bad(format!("bad tail magic in {name}")));
     }
-    let header = le_u32(&raw, 12) as usize;
+    let header = le_u32(raw, 12) as usize;
     if header < TAIL_HEADER || header > TAIL_MAX_HEADER.min(raw.len()) {
         return Err(bad(format!("bad tail header length {header}")));
     }
-    if crc32c(&raw[..header - 4]) != le_u32(&raw, header - 4) {
+    if crc32c(&raw[..header - 4]) != le_u32(raw, header - 4) {
         return Err(bad("CRC32C mismatch in the tail header".to_string()));
     }
     let major = u16::from_le_bytes([raw[8], raw[9]]);
@@ -675,14 +665,10 @@ pub(crate) fn read_tail(dir: &Path, m: &Manifest) -> Result<TailRows, Error> {
             "tail format major version {major} is not supported (this reader supports {TAIL_MAJOR})"
         )));
     }
-    let (generation, rows, dim) = (
-        le_u64(&raw, 16),
-        le_u64(&raw, 24),
-        u64::from(le_u32(&raw, 32)),
-    );
+    let (generation, rows, dim) = (le_u64(raw, 16), le_u64(raw, 24), u64::from(le_u32(raw, 32)));
     if generation != m.generation as u64 || rows != m.tail_rows || dim != u64::from(m.dim) {
         return Err(bad(format!(
-            "tail file {name} does not belong to this manifest: generation {generation}, {rows} rows of dimension {dim}"
+            "the tail of {name} does not belong to this manifest: generation {generation}, {rows} rows of dimension {dim}"
         )));
     }
     let per_row = 16 + 4 * dim;
@@ -693,7 +679,7 @@ pub(crate) fn read_tail(dir: &Path, m: &Manifest) -> Result<TailRows, Error> {
         || body / per_row != rows
     {
         return Err(bad(format!(
-            "tail file {name} has {body} bytes of rows, which are not {rows} rows"
+            "the tail of {name} has {body} bytes of rows, which are not {rows} rows"
         )));
     }
     if crc32c(&raw[header..]) != m.tail_crc {
@@ -701,11 +687,11 @@ pub(crate) fn read_tail(dir: &Path, m: &Manifest) -> Result<TailRows, Error> {
     }
     let (n, dim) = (rows as usize, dim as usize);
     let at = |i: usize| header + 8 * i;
-    let ids: Vec<i64> = (0..n).map(|i| le_u64(&raw, at(i)) as i64).collect();
-    let vers: Vec<i64> = (0..n).map(|i| le_u64(&raw, at(n + i)) as i64).collect();
+    let ids: Vec<i64> = (0..n).map(|i| le_u64(raw, at(i)) as i64).collect();
+    let vers: Vec<i64> = (0..n).map(|i| le_u64(raw, at(n + i)) as i64).collect();
     let base = header + 16 * n;
     let vecs: Vec<f32> = (0..n * dim)
-        .map(|i| f32::from_bits(le_u32(&raw, base + 4 * i)))
+        .map(|i| f32::from_bits(le_u32(raw, base + 4 * i)))
         .collect();
     let mut last = 0;
     for &v in &vers {
@@ -738,25 +724,19 @@ pub(crate) fn flush_dir(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
     })
 }
 
-/// Flushes the manifest, the tombstone file and the tail file of `m`, then the directory: for a generation that this process did not publish
-/// itself, whose writer may have been killed after the rename (`Manifest.flush`). The segment files are not flushed again.
+/// Flushes the generation file of `m`, then the directory: for a generation that this process did not publish itself, whose writer may have
+/// been killed after the rename (`Manifest.flush`). The segment files are not flushed again.
 pub(crate) fn flush(fs: &dyn Fs, dir: &Path, m: &Manifest) -> Result<(), Error> {
-    let mut names = vec![manifest_name(m.generation), tomb_name(m.tomb_generation)];
-    if m.tail_rows > 0 {
-        names.push(tail_name(m.generation));
-    }
-    for name in names {
-        let path = dir.join(name);
-        fs.sync_file(&path).map_err(|e| {
-            mark_failed(dir);
-            Error::Io { path, source: e }
-        })?;
-    }
+    let path = dir.join(manifest_name(m.generation));
+    fs.sync_file(&path).map_err(|e| {
+        mark_failed(dir);
+        Error::Io { path, source: e }
+    })?;
     flush_dir(fs, dir)
 }
 
-/// Deletes every file of this format in the directory that `live` does not name: older and newer manifests, retired segment files, old
-/// tombstone and tail files and temporary files. Files of other names stay. Before the first delete the directory is flushed, unless the
+/// Deletes every file of this format in the directory that `live` does not name: older and newer manifests, retired segment files, files of
+/// the old layout (tombstones and tail) and temporary files. Files of other names stay. Before the first delete the directory is flushed, unless the
 /// caller has just published `live` (`published`): that publish flushed it after its rename (`Manifest.gc`, #226). Returns how many files
 /// were deleted.
 pub(crate) fn gc(
@@ -767,10 +747,6 @@ pub(crate) fn gc(
 ) -> Result<usize, Error> {
     let mut keep: HashSet<String> = HashSet::new();
     keep.insert(manifest_name(live.generation));
-    keep.insert(tomb_name(live.tomb_generation));
-    if live.tail_rows > 0 {
-        keep.insert(tail_name(live.generation));
-    }
     for e in &live.entries {
         keep.insert(segment_name(e.segment_id));
     }

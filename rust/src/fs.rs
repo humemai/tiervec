@@ -12,7 +12,7 @@ use std::path::Path;
 /// The writes of a publish. Each call is one operation of the file system; none of them flushes anything but the one that is named for it.
 pub trait Fs: Send + Sync {
     /// Writes `bytes` to a file that is not flushed. With `fresh` the name must be free (`CREATE_NEW`, as `SegmentWriter` writes a segment);
-    /// without it a file of that name is truncated and written again (the tombstone file, the tail file and the temporary manifest).
+    /// without it a file of that name is truncated and written again (the temporary generation file).
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()>;
     /// Flushes the contents and the length of a file to disk (`FileChannel.force(true)`).
     fn sync_file(&self, path: &Path) -> io::Result<()>;
@@ -91,26 +91,20 @@ impl Fs for StdFs {
 pub enum Step {
     /// steps 1 and 2: the segment files that the generation names are written and flushed
     SegmentsWritten,
-    /// step 3a: the tombstone file, then the tail file, are written and flushed
-    TailWritten,
-    /// step 3b: the directory is flushed
-    DirSyncedAfterSegments,
-    /// step 4: the manifest is written under a temporary name
+    /// step 3: the generation file (manifest, tombstones and tail rows) is written under a temporary name
     ManifestTmpWritten,
-    /// step 5: the temporary manifest is flushed
+    /// step 4: the temporary file is flushed
     ManifestTmpSynced,
-    /// step 6: the manifest is renamed to its name: from here on the generation is the live one
+    /// step 5: the file is renamed to its name: from here on the generation is the live one
     ManifestRenamed,
-    /// step 7: the directory is flushed again
+    /// step 6: the directory is flushed
     DirSyncedAfterRename,
 }
 
 impl Step {
     /// every step, in the order of a publish
-    pub const ALL: [Step; 7] = [
+    pub const ALL: [Step; 5] = [
         Step::SegmentsWritten,
-        Step::TailWritten,
-        Step::DirSyncedAfterSegments,
         Step::ManifestTmpWritten,
         Step::ManifestTmpSynced,
         Step::ManifestRenamed,

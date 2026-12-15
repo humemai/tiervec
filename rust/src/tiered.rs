@@ -76,7 +76,7 @@ struct Start {
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
-/// marked in the tombstone file, and inside an epoch no id is above the high-water id. A tail that says otherwise was not written by a tier and
+/// marked in the tombstones, and inside an epoch no id is above the high-water id. A tail that says otherwise was not written by a tier and
 /// is refused (`checkTail` of Java).
 fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error> {
     let mut seen = HashSet::with_capacity(tail.len());
@@ -381,7 +381,7 @@ impl TieredIndex {
 
     /// Opens the newest valid generation of a directory (`TieredIndex.open`): it takes the lock of the directory first and keeps it until the
     /// tier is closed or dropped, so a second `open` or `checkpoint` of the directory, in this process or another, fails with
-    /// [`Error::Locked`] and changes nothing. It reads every segment with every section checksummed, the tombstone file and the tail file,
+    /// [`Error::Locked`] and changes nothing. It reads every segment with every section checksummed, the tombstones and the tail rows of the generation file,
     /// deletes the files that the manifest does not name (the leftovers of a crashed publish), and goes on from the version counter, the
     /// hidden rows and the rows of the tail of the generation. A damaged generation is skipped for the next older one only when its manifest
     /// is damaged; a damaged segment or tail is [`Error::Corrupt`], a newer format [`Error::Unsupported`], another index definition

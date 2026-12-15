@@ -40,8 +40,12 @@ case "$MODE" in
     trap 'rm -f -- "$PART"' EXIT
     "$H2H_BIN" run --arm "$ARM" --label "$DS-$SIZE" --data "$BASE" --queries "$QUERIES" --truth "$TRUTH" --n "$N" --nq "$NQ" --metric "$METRIC" \
       --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART"
-    chmod 644 -- "$PART"
-    ln -- "$PART" "$FINAL" || { echo "$FINAL appeared during the run (another attempt of this cell): this result is not published" >&2; exit 2; }
+    chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" -- "$PART"  # mktemp makes 0600; the result gets the mode the umask gives a new file
+    if ! ln -- "$PART" "$FINAL"; then
+      if [ -e "$FINAL" ]; then echo "$FINAL appeared during the run (another attempt of this cell): this result is not published" >&2
+      else trap - EXIT; echo "could not link $PART to $FINAL (the result folder must allow hard links); the result is kept in $PART" >&2; fi
+      exit 2
+    fi
     rm -rf -- "${WORKDIR:?}" ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac

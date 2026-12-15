@@ -599,8 +599,14 @@ fn run(a: &Args) -> Res<()> {
             .split(',')
             .map(|x| {
                 let v: f64 = x.parse().unwrap_or_else(|_| die("--settings: numbers"));
-                if !v.is_finite() || v < 1.0 {
-                    die("--settings: finite numbers of at least 1");
+                // vec1 reads a nprobe below 1 as a fraction of the buckets; tiervec's beam needs at least 1
+                let lo = if is_vec1 { f64::MIN_POSITIVE } else { 1.0 };
+                if !v.is_finite() || v < lo {
+                    die(if is_vec1 {
+                        "--settings: finite numbers above 0 for vec1"
+                    } else {
+                        "--settings: finite numbers of at least 1 for tiervec"
+                    });
                 }
                 // keep the value inside a 32-bit int: vec1 casts nprobe to int (the vendored vec1.c stays unpatched)
                 v.min(1_000_000.0)

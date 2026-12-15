@@ -1,6 +1,6 @@
 """Tables of the tiervec against vec1 head-to-head (humemai/tiervec#502), generated from the result files of cell.sh.
 usage: uv run python -I analyze.py RESULTS_DIR [--label LABEL]
-RESULTS_DIR holds the *.jsonl of the cells (one JSON object per line, kinds load, build, size, restart, query, peak). Every number printed is computed
+RESULTS_DIR holds the *.jsonl of the cells (cell.sh writes one file per cell, <ds>-<size>-<arm>-r<rep>.jsonl; one JSON object per line, kinds load, build, size, restart, query, peak). Every number printed is computed
 here from those lines: nothing is typed. Matched recall: for each arm and run, the query setting with the smallest median latency among those whose
 recall at 10 reaches the target (0.95, 0.99); the table gives the median over runs, the spread (max-min over median) of that latency, and says
 `not reached` when a run's sweep never reaches the target. A spread over 5% in the first three runs asks for runs 4 and 5 (issue #502)."""

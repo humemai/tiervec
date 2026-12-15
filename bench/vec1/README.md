@@ -8,7 +8,7 @@ One process is one cell (an arm on a data set and size, load to sweep), so the p
 
 | arm | what it is |
 |---|---|
-| `vec1-opq` | `CREATE VIRTUAL TABLE v USING vec1(vector)`, trained with `{nbucket: round(sqrt(N)), codesize: 64 (1536 dimensions) or 48 (768), quantizer: "opq"}` on `100 * nbucket` rows (in practice every `stride`th row, `stride = max(1, N / (100 * nbucket))`, so 33,333 rows at N = 100,000 and all 20,000 at smoke), `rebuild`, queried as `SELECT rowid FROM v(:q, '{K:100, nprobe:P}') ORDER BY vec1_l2_distance(:q, vector) LIMIT 10` (the rerank of the vec1 manual) |
+| `vec1-opq` | `CREATE VIRTUAL TABLE v USING vec1(vector)`, trained with `{nbucket: round(sqrt(N)), codesize: 64 (1536 dimensions) or 48 (768), quantizer: "opq"}` on `100 * nbucket` rows (in practice every `stride`th row, `stride = max(1, N / (100 * nbucket))`, so 33,333 rows at N = 100,000 and all 20,000 at smoke), `rebuild`, queried as `SELECT rowid FROM v(:q, '{K:100, nprobe:P}') ORDER BY vec1_l2_distance(:q, vector) LIMIT 10` (the rerank of the vec1 manual; `vec1_cos_distance` replaces `vec1_l2_distance` on wiki, whose metric is cosine, and `vec1_l2_distance` stays on Caselaw) |
 | `vec1-ivf` | the same, with `codesize: 0, quantizer: "none"`: IVF over full vectors, exact distances, no rerank (`K:10`) |
 | `tv-over` | a plain table `base(id INTEGER PRIMARY KEY, v BLOB)` and `SqliteIndex::create_over` (`graph.sq8`): the segment holds links and SQ8 codes, a search walks on the codes and rescores from the host column |
 | `tv-codes` | the same with `graph.sq8Only`: codes only, no rescore |

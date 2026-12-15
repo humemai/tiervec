@@ -7,8 +7,8 @@
 # itself, and the toolchain of the job above.
 # The jobs "loom", "shuttle" and "miri" check the write path (issue #426, docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): loom runs the publish core
 # under every interleaving of a few threads, shuttle runs whole schedules of writers, readers and a reconfigurer at random, and Miri runs the
-# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in three parallel shards of the tests
-# (tail and config; tiered::maintain; the rest of tiered), so that every shard stays under the 10 minutes of a pull-request check (issue #614).
+# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in four parallel shards of the tests
+# (tail, config and tiered::maintain; tiered::tests; tiered::merge; the rest of tiered), so that every shard stays under the 10 minutes of a pull-request check (issue #614).
 # The model test (rust/tests/model.rs) runs in "test".
 # Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
 name: Rust
@@ -486,15 +486,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: tail, config
-            filters: "tail:: config::"
-            key: tail-config
-          - shard: tiered maintain
-            filters: "tiered::maintain::"
-            key: tiered-maintain
-          # every other test of tiered:: (tests, merge, rebuild, layout, and what is added later); --skip keeps the union equal to the old one-job filter
+          - shard: tail, config, maintain
+            filters: "tail:: config:: tiered::maintain::"
+            key: tail-config-maintain
+          - shard: tiered tests
+            filters: "tiered::tests::"
+            key: tiered-tests
+          - shard: tiered merge
+            filters: "tiered::merge::"
+            key: tiered-merge
+          # every other test of tiered:: (rebuild, layout, and what is added later); --skip keeps the union equal to the old one-job filter
           - shard: tiered rest
-            filters: "tiered:: --skip tiered::maintain::"
+            filters: "tiered:: --skip tiered::maintain:: --skip tiered::tests:: --skip tiered::merge::"
             key: tiered-rest
     runs-on: ubuntu-latest
     timeout-minutes: 20

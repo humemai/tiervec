@@ -1338,6 +1338,53 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
 }
 
+/// an index made before the host columns (its manifest has none) is dropped as an own-vector index (#620)
+#[test]
+fn drop_index_drops_an_index_of_the_layout_before_host_columns() {
+    let c = host_db();
+    SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    for col in ["host_table", "host_col", "host_id", "watermark"] {
+        c.execute_batch(&format!("ALTER TABLE x_tv_manifest DROP COLUMN {col}"))
+            .unwrap();
+    }
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// an own-vector index whose trigger of one of our names has SQL that cannot be read is refused, not taken for the host's (#620)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn drop_index_refuses_an_own_vector_trigger_with_masked_sql() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut c = host_db();
+    SqliteIndex::create(&c, "x", DIM, Metric::L2, config()).unwrap();
+    c.execute_batch("CREATE TRIGGER x_tv_ins AFTER INSERT ON h BEGIN SELECT 1; END")
+        .unwrap();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "sqlite_master",
+            column_name: "sql",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("x_tv_ins") && e.contains("cannot be read") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    SqliteIndex::open(&c, "x", config()).unwrap();
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

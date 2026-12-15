@@ -776,14 +776,25 @@ impl SqliteIndex {
                     [format!("{made_as}_tv_vec")],
                     |r| r.get(0),
                 )?;
-                let (t, c, k): (Option<String>, Option<String>, Option<String>) = conn.query_row(
-                    &format!(
-                        "SELECT host_table, host_col, host_id FROM {} WHERE k = 1",
-                        tables[0]
-                    ),
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                // a manifest of the layout before host columns has no such columns: it is an own-vector index
+                let has_host_columns: bool = conn.query_row(
+                    "SELECT count(*) = 3 FROM pragma_table_info(?1, 'main') WHERE name IN ('host_table', 'host_col', 'host_id')",
+                    [format!("{made_as}_tv_manifest")],
+                    |r| r.get(0),
                 )?;
+                let (t, c, k): (Option<String>, Option<String>, Option<String>) =
+                    if has_host_columns {
+                        conn.query_row(
+                            &format!(
+                                "SELECT host_table, host_col, host_id FROM {} WHERE k = 1",
+                                tables[0]
+                            ),
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )?
+                    } else {
+                        (None, None, None)
+                    };
                 let conflict = |what: &str| -> Result<()> {
                     Err(Error::Argument(format!(
                         "the index `{made_as}` is not in the state its manifest describes ({what}; or an SQLite authorizer masks the manifest fields): nothing was dropped; drop the stray table or trigger by hand, or run `drop_index` on a connection that may read `{made_as}_tv_manifest`, then drop the index again"
@@ -804,12 +815,18 @@ impl SqliteIndex {
                         // triggers of ours cannot belong to an own-vector index
                         for suffix in TRIGGER_SUFFIXES {
                             let trigger = format!("{made_as}_tv_{suffix}");
-                            if let Some((_, Some(sql))) = trigger_row(conn, &trigger)?
-                                && sql.contains(&format!("INTO \"{made_as}_tv_del\""))
-                            {
-                                conflict(&format!(
-                                    "an own-vector index with the trigger `{trigger}` that writes its `_tv_del` table"
-                                ))?;
+                            match trigger_row(conn, &trigger)? {
+                                Some((_, Some(sql)))
+                                    if sql.contains(&format!("INTO \"{made_as}_tv_del\"")) =>
+                                {
+                                    conflict(&format!(
+                                        "an own-vector index with the trigger `{trigger}` that writes its `_tv_del` table"
+                                    ))?;
+                                }
+                                Some((_, None)) => conflict(&format!(
+                                    "an own-vector index with the trigger `{trigger}` whose SQL cannot be read"
+                                ))?,
+                                _ => {}
                             }
                         }
                         None

@@ -917,7 +917,7 @@ impl SqliteIndex {
             )
             .into());
         }
-        atomically(conn, || {
+        atomically_unless(conn, || {
             self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
             if self.manifest_version(conn)? != (plan.version, plan.instance) {
@@ -952,19 +952,23 @@ impl SqliteIndex {
             for &id in &gone {
                 self.hide(conn, seg, id)?;
             }
-            conn.execute(
+            // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
+            let inserted = conn.execute(
                 &format!(
                     "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
                     self.t_seg
                 ),
                 params![seg, plan.rows.len() as i64, plan.image],
             )?;
+            if inserted != 1 {
+                return Ok(false);
+            }
             if self.host.is_some() {
-                conn.execute(
+                let moved = conn.execute(
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
                     [plan.new_watermark],
                 )?;
-                return Ok(true);
+                return Ok(moved == 1);
             }
             let mut take = conn.prepare(&format!(
                 "UPDATE {} SET seg = ?1 WHERE id = ?2 AND ver = ?3 AND seg = 0",
@@ -1659,20 +1663,31 @@ impl SqliteIndex {
                 .map(|i| i.0.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            conn.execute_batch(&format!(
-                "DELETE FROM {} WHERE id IN ({list}); DELETE FROM {} WHERE seg IN ({list});",
-                self.t_seg, self.t_del
-            ))?;
+            let removed = conn.execute(
+                &format!("DELETE FROM {} WHERE id IN ({list})", self.t_seg),
+                [],
+            )?;
+            if removed != plan.inputs.len() {
+                return Ok(false);
+            }
+            conn.execute(
+                &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
+                [],
+            )?;
             let mut planned: HashMap<i64, i64> = HashMap::new();
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;
-                conn.execute(
+                let inserted = conn.execute(
                     &format!(
                         "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
                         self.t_seg
                     ),
                     params![new_seg, out.rows.len() as i64, out.image],
                 )?;
+                // a host trigger that ignores the insert would leave the rows in no segment once the inputs are gone
+                if inserted != 1 {
+                    return Ok(false);
+                }
                 for &(id, ver) in &out.rows {
                     planned.insert(id, new_seg);
                     if self.host.is_none() {

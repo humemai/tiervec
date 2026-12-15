@@ -585,6 +585,14 @@ fn a_refused_publish_leaves_nothing_of_its_swap() {
             .collect()
     };
     let vecs = vec_segs(&w);
+    let manifest = |w: &World| -> (i64, i64) {
+        w.conn
+            .query_row("SELECT version, next_seg FROM x_tv_manifest", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+    let manifest_before = manifest(&w);
     let plan = w.ix.prepare_merge(&w.conn, false).unwrap().unwrap();
     // a host that denies the reassignment of the vectors: the publish finds live vectors on its inputs and refuses
     w.conn
@@ -600,13 +608,11 @@ fn a_refused_publish_leaves_nothing_of_its_swap() {
         .query_row("SELECT count(*) FROM x_tv_del", [], |r| r.get(0))
         .unwrap();
     assert_eq!(marks, 0);
-    let version: i64 = w
-        .conn
-        .query_row("SELECT version, next_seg FROM x_tv_manifest", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let _ = version;
+    assert_eq!(
+        manifest(&w),
+        manifest_before,
+        "version and next_seg are as before"
+    );
     w.conn.execute_batch("DROP TRIGGER block").unwrap();
     assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
 }
@@ -724,4 +730,42 @@ fn open_reads_the_definition_and_the_instance_from_one_snapshot() {
         assert_eq!(n, 10);
     }
     files(&path);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_host_trigger_that_ignores_the_segment_insert_does_not_lose_the_rows() {
+    for mode in MODES {
+        let mut w = World::new(mode, config());
+        w.batch(0, 100);
+        w.batch(100, 100);
+        w.batch(200, 100);
+        let before = w.segments();
+        let manifest = |w: &World| -> (i64, i64) {
+            w.conn
+                .query_row("SELECT version, next_seg FROM x_tv_manifest", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap()
+        };
+        let m = manifest(&w);
+        let plan = w.ix.prepare_merge(&w.conn, false).unwrap().unwrap();
+        w.conn
+            .execute_batch(
+                "CREATE TRIGGER skip BEFORE INSERT ON x_tv_seg BEGIN SELECT RAISE(IGNORE); END",
+            )
+            .unwrap();
+        assert!(!w.ix.publish_merge(&w.conn, &plan).unwrap(), "{mode:?}");
+        assert_eq!(w.segments(), before, "{mode:?}: the inputs are still there");
+        assert_eq!(manifest(&w), m, "{mode:?}");
+        assert!(w.recall() >= 0.99, "{mode:?}");
+        // a seal whose segment insert is ignored is refused too, and keeps the tail
+        w.put(5000, vector(5000));
+        assert!(!w.ix.seal(&w.conn).unwrap(), "{mode:?}");
+        assert_eq!(w.segments(), before, "{mode:?}");
+        assert_eq!(manifest(&w), m, "{mode:?}");
+        assert_eq!(w.hits(&vector(5000), 1)[0].id, 5000, "{mode:?}");
+        w.conn.execute_batch("DROP TRIGGER skip").unwrap();
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{mode:?}");
+    }
 }

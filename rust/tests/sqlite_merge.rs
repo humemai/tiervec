@@ -889,3 +889,153 @@ fn a_live_row_whose_vector_cannot_be_read_refuses_the_merge_and_is_not_lost() {
     assert!(w.ix.merge_now(&w.conn).unwrap());
     assert!(w.hits(&vector(150), 3).iter().all(|h| h.id != 150));
 }
+
+/// an authorizer on the connection that answers `how` to a read of `table.column` and allows the rest
+#[cfg(feature = "sqlite-bundled")]
+fn mask(
+    conn: &mut Connection,
+    table: &'static str,
+    column: &'static str,
+    how: rusqlite::hooks::Authorization,
+) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } if table_name == table && column_name == column => how,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+}
+
+#[cfg(feature = "sqlite-bundled")]
+fn unmask(conn: &mut Connection) {
+    use rusqlite::hooks::{AuthContext, Authorization};
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+}
+
+fn del_marks_of_host_rows(w: &World) -> i64 {
+    w.conn
+        .query_row("SELECT count(*) FROM x_tv_del WHERE seg = 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_merge_drops_the_marks_of_deleted_host_rows_and_keeps_the_ones_a_row_needs() {
+    let mut w = World::new(Mode::Host, config());
+    w.batch(0, 100);
+    w.batch(100, 100);
+    w.batch(200, 100);
+    // the history of deletes, and an update: the updated row stays in the host, so its mark is still needed (the tail reads it)
+    for id in [5, 6, 7, 150, 151, 280] {
+        w.remove(id);
+    }
+    w.put(250, vector(9_250));
+    assert_eq!(del_marks_of_host_rows(&w), 7);
+    while w.ix.merge_now(&w.conn).unwrap() {}
+    assert_eq!(w.segments().len(), 1);
+    assert_eq!(
+        del_marks_of_host_rows(&w),
+        1,
+        "only the mark of the updated row is left"
+    );
+    // a delete after the merge is a mark again, and the next merge reclaims it
+    w.remove(10);
+    assert_eq!(del_marks_of_host_rows(&w), 2);
+    assert!(w.ix.merge_now(&w.conn).unwrap());
+    assert_eq!(del_marks_of_host_rows(&w), 1);
+    // the answers are those of the live set
+    assert!(w.recall() >= 0.99);
+    assert!(w.hits(&vector(5), 5).iter().all(|h| h.id != 5));
+    assert_eq!(w.hits(&vector(9_250), 1)[0].id, 250);
+}
+
+#[test]
+#[cfg(feature = "sqlite-bundled")]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_masked_segment_column_of_the_vector_table_refuses_the_merge_and_keeps_the_vectors() {
+    use rusqlite::hooks::Authorization;
+    for how in [Authorization::Ignore, Authorization::Deny] {
+        let mut w = World::new(Mode::Own, config());
+        w.batch(0, 100);
+        w.batch(100, 100);
+        w.batch(200, 100);
+        let before = w.segments();
+        // at the plan: no live vector would be seen, and the inputs would be dropped
+        mask(&mut w.conn, "x_tv_vec", "seg", how);
+        let e = w.ix.prepare_merge(&w.conn, true).err().unwrap();
+        assert!(e.to_string().contains("x_tv_vec.seg"), "{how:?}: {e}");
+        assert!(e.to_string().contains("authorizer"), "{how:?}: {e}");
+        // at the publish: a plan that was built on a connection that could read the column
+        unmask(&mut w.conn);
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        mask(&mut w.conn, "x_tv_vec", "seg", how);
+        let e = w.ix.publish_merge(&w.conn, &plan).unwrap_err();
+        assert!(e.to_string().contains("x_tv_vec.seg"), "{how:?}: {e}");
+        unmask(&mut w.conn);
+        assert_eq!(w.segments(), before, "{how:?}: nothing was merged");
+        assert_eq!(w.hits(&vector(150), 1)[0].id, 150);
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{how:?}");
+        assert!(w.recall() >= 0.99, "{how:?}");
+    }
+}
+
+#[test]
+#[cfg(feature = "sqlite-bundled")]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_masked_segment_column_of_the_tombstones_refuses_the_publish() {
+    use rusqlite::hooks::Authorization;
+    for mode in MODES {
+        for how in [Authorization::Ignore, Authorization::Deny] {
+            let mut w = World::new(mode, config());
+            w.batch(0, 100);
+            w.batch(100, 100);
+            w.batch(200, 100);
+            w.remove(7);
+            let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+            // a host update between the plan and the publish: its mark would read as absent, and the stale copy would stay visible
+            w.put(150, vector(9_150));
+            let before = w.segments();
+            mask(&mut w.conn, "x_tv_del", "seg", how);
+            let e = w.ix.publish_merge(&w.conn, &plan).unwrap_err();
+            assert!(
+                e.to_string().contains("x_tv_del.seg"),
+                "{mode:?} {how:?}: {e}"
+            );
+            let e = w.ix.prepare_merge(&w.conn, true).err().unwrap();
+            assert!(
+                e.to_string().contains("x_tv_del.seg"),
+                "{mode:?} {how:?}: {e}"
+            );
+            unmask(&mut w.conn);
+            assert_eq!(w.segments(), before, "{mode:?} {how:?}");
+            assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+            assert_eq!(w.hits(&vector(9_150), 1)[0].id, 150);
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "sqlite-bundled")]
+fn a_masked_instance_column_refuses_open_and_names_the_column() {
+    use rusqlite::hooks::Authorization;
+    for mode in MODES {
+        for how in [Authorization::Ignore, Authorization::Deny] {
+            let mut w = World::new(mode, config());
+            mask(&mut w.conn, "x_tv_manifest", "instance", how);
+            let e = SqliteIndex::open(&w.conn, "x", config()).err().unwrap();
+            let text = e.to_string();
+            assert!(
+                text.contains("x_tv_manifest.instance") && text.contains("authorizer"),
+                "{mode:?} {how:?}: {text}"
+            );
+            unmask(&mut w.conn);
+            SqliteIndex::open(&w.conn, "x", config()).unwrap();
+        }
+    }
+}

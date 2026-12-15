@@ -29,6 +29,18 @@
 //! is random at each write), and an insert below the watermark. Nothing else is written per row. A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
 //!
+//! # Columns that a connection must read
+//!
+//! The adapter trusts what its connection reads. An SQLite authorizer that makes a column read as NULL (`Authorization::Ignore`) or fails the
+//! statement (`Deny`) would look to the code like missing data, so the calls check the columns whose loss does damage and refuse with an error that
+//! names the column:
+//!
+//! | call | columns that must be readable |
+//! |---|---|
+//! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`, `image`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
+//! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg` (both checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
+//!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest
 //! `version` is no longer the one that the plan read.
@@ -325,6 +337,38 @@ fn local(qualified: &str) -> &str {
     qualified.trim_start_matches("\"main\".")
 }
 
+/// Checks that a column of tiervec's own tables reads as what it holds, on this connection. An SQLite authorizer that answers `Ignore` to
+/// a column read makes the column read as NULL, and one that answers `Deny` fails the statement. The columns checked here are `NOT NULL`
+/// integers, so the type of the first row says it: a masked column reads as `null`. A table with no row has nothing to hide. The error
+/// names the column and the fix.
+fn require_readable(conn: &Connection, table: &str, column: &str, needed_for: &str) -> Result<()> {
+    let masked = match conn
+        .query_row(
+            &format!("SELECT typeof(\"{column}\") FROM {table} LIMIT 1"),
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    {
+        Ok(Some(t)) => t == "null",
+        Ok(None) => false,
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+        {
+            true
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if masked {
+        let table = local(table).trim_matches('"');
+        return Err(Error::Argument(format!(
+            "the column `{table}.{column}` is hidden from this connection (an SQLite authorizer masks or denies its read), and {needed_for}: allow reads of `{table}.{column}` on this connection, or run the call on a connection that may read it"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 impl SqliteIndex {
     fn handle(
         name: &str,
@@ -576,6 +620,13 @@ impl SqliteIndex {
             ))
             .into());
         }
+        // the instance is what a later merge compares: a masked read would fail with a type error that does not say why
+        require_readable(
+            conn,
+            &t_manifest,
+            "instance",
+            "an index that cannot read its instance cannot be opened (a search-only connection needs it as well)",
+        )?;
         let row = conn
             .query_row(
                 &format!(
@@ -1583,7 +1634,29 @@ impl SqliteIndex {
         }))
     }
 
+    /// what a merge must be able to read of tiervec's own tables, checked at the plan and again at the publish: the segment column of the
+    /// tombstones (a masked one reads as no mark, so a hidden row would come back) and, in own-vector mode, the segment column of the
+    /// vector table (a masked one reads as no live vector, so the inputs would be deleted with the only copy of their vectors)
+    fn require_merge_columns(&self, conn: &Connection) -> Result<()> {
+        require_readable(
+            conn,
+            &self.t_del,
+            "seg",
+            "a merge that cannot read the marks of a segment would bring back rows that were hidden",
+        )?;
+        if self.host.is_none() {
+            require_readable(
+                conn,
+                &self.t_vec,
+                "seg",
+                "a merge that cannot read which segment holds a vector would delete its inputs with the only copy of those vectors",
+            )?;
+        }
+        Ok(())
+    }
+
     fn read_merge(&self, conn: &Connection, force: bool) -> Result<Option<MergeRead>> {
+        self.require_merge_columns(conn)?;
         let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
         let mut hidden = Vec::with_capacity(segments.len());
         for (id, segment) in &segments {
@@ -1673,7 +1746,19 @@ impl SqliteIndex {
     /// nothing changed, when the plan is stale: an input is gone or was replaced, the index was dropped and made again (the handle and the plan
     /// must both belong to the instance in the database), or a copy that the plan left out is no longer hidden (a rollback); prepare again.
     /// A seal or a merge that published since the plan read does not make it stale: a row that was hidden in an input after the plan read it
-    /// is hidden in the new segments too.
+    /// is hidden in the new segments too. In host-column mode the swap also drops the `seg = 0` marks of host rows that are gone and that no
+    /// surviving segment holds, so the marks do not grow with the history of deletes.
+    ///
+    /// Transaction: unlike `prepare_merge`, which needs a connection outside a transaction, `publish_merge` may run inside the host's own
+    /// transaction (`BEGIN`, the host's writes, `publish_merge`, `COMMIT`): the swap is one savepoint of it, so it commits or rolls back with
+    /// the host's work. The plan is still built outside one.
+    ///
+    /// Results: `Ok(true)` published; `Ok(false)` the plan is stale (an input is consumed or replaced, or a copy it left out is no longer
+    /// hidden), nothing changed, and a retry plans again from the current state; `Err` the plan cannot belong to this index: it was built by
+    /// another index or by a handle of another instance (the index was dropped and made again), or the handle itself is of a dropped instance,
+    /// and no retry of the same plan helps: open the index again and call `prepare_merge`. A caller that retries only on `Ok(false)` must treat
+    /// the `Err` as such a mismatch. It also fails, naming the column, when an SQLite authorizer hides a column that the merge depends on
+    /// (see `# Columns that a connection must read`).
     pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
         if plan.source != self.t_vec {
             return Err(Error::Argument(format!(
@@ -1690,6 +1775,7 @@ impl SqliteIndex {
         }
         atomically_unless(conn, || {
             self.check_instance(conn)?;
+            self.require_merge_columns(conn)?;
             for &(id, uid) in &plan.inputs {
                 let found: i64 = conn.query_row(
                     &format!(
@@ -1794,8 +1880,54 @@ impl SqliteIndex {
                     self.hide(conn, new_seg, id)?;
                 }
             }
+            if self.host.is_some() {
+                self.reclaim_marks(conn, &segments, &plan.inputs, &planned)?;
+            }
             Ok(true)
         })
+    }
+
+    /// Host-column mode, at the end of a merge swap: drops the `seg = 0` marks that nothing needs any more. A mark hides an id in every
+    /// segment, and is needed while a segment still holds a copy of the id or the host row is still there (the tail reads it). Once the host
+    /// row is gone and the merge removed the last segment copy, the mark only costs: `hidden_bits` reads every mark for every segment, so
+    /// the search work would grow with the history of deletes. `segments` are the segments as read before the swap, `inputs` those that the
+    /// swap removed, `planned` the ids of the new segments (a copy there keeps its mark until a later merge).
+    fn reclaim_marks(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        inputs: &[(i64, i64)],
+        planned: &HashMap<i64, i64>,
+    ) -> Result<()> {
+        let Some(Host {
+            table: t, id: k, ..
+        }) = &self.host
+        else {
+            return Ok(());
+        };
+        // the existence of the row is tested, not its vector: a vector column that an authorizer masks must not make every mark look free
+        let candidates: Vec<i64> = {
+            let mut st = conn.prepare(&format!(
+                "SELECT m.id FROM {d} AS m WHERE m.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} WHERE {k} = m.id)",
+                d = self.t_del
+            ))?;
+            st.query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        let mut drop = conn.prepare(&format!(
+            "DELETE FROM {} WHERE seg = 0 AND id = ?1",
+            self.t_del
+        ))?;
+        for id in candidates {
+            let kept = planned.contains_key(&id)
+                || segments.iter().any(|(s, segment)| {
+                    !inputs.iter().any(|i| i.0 == *s) && segment.row_of(id).is_some()
+                });
+            if !kept {
+                drop.execute([id])?;
+            }
+        }
+        Ok(())
     }
 
     /// One merge, if one is due by the rules of the settings (`prepare_merge` and `publish_merge`, on this connection). False when none was

@@ -4,7 +4,7 @@ usage: dropcache.py PATH [PATH ...]
 
 PATH is a database file (the file and its -wal and -shm are evicted) or a checkpoint directory made by `MemRss build` (it holds the marker
 file memrss-arm.txt; every regular file under it is evicted). Any other directory is refused, so the script never touches files that the
-benchmark did not make. A symbolic link is refused, never followed, and an error while walking a directory stops the script (exit 1).
+benchmark did not make. A symbolic link (the database file or its -wal or -shm) is refused, never followed, and an error while walking a directory stops the script (exit 1).
 
 Run it after the build process has ended and before every `measure` process: the files are then read from the disk, the cgroup's file
 share is that process's own, and the first query pays for its pages. Dirty pages are written first (fsync), because DONTNEED skips them.
@@ -63,7 +63,11 @@ def own_files(p: str) -> list[str]:
     if os.path.islink(p):
         raise OSError(f"{p} is a symbolic link: refused")
     if os.path.isfile(p):
-        return [p] + [p + e for e in ("-wal", "-shm") if os.path.lexists(p + e)]
+        sidecars = [p + e for e in ("-wal", "-shm") if os.path.lexists(p + e)]
+        for s in sidecars:
+            if os.path.islink(s):
+                raise OSError(f"{s} is a symbolic link: refused")
+        return [p] + sidecars
     if os.path.isdir(p):
         if not os.path.isfile(os.path.join(p, MARKER)):
             raise OSError(f"{p} is a directory without {MARKER}: not a MemRss checkpoint, refused")

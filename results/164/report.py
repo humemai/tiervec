@@ -8,7 +8,8 @@ process per repeat). Every figure is the median over the repeats of its arm. The
 
 A log with no STAGE record is always refused. The `cold` column comes from `evict-rN.log` (the output of dropcache.py, next to measure-rN.log).
 
---check  exit 1 unless every log has a warm stage with an RSS above 0, a default recall above 0.5 and a verified-cold page cache
+--check  exit 1 unless every log has a warm stage with an RSS above 0, a default recall above 0.5, a verified-cold page cache and, for a Java
+         repeat, the launch flags of the method (-XX:+UseSerialGC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20)
 --reps N exit 1 unless every arm has exactly N repeats (3 for a run that is to be posted)
 """
 
@@ -90,6 +91,24 @@ def check_logs(arms: dict[str, list[dict]]) -> list[str]:
             recall = r["stages"].get("after-recall", {}).get("recall_default", 0)
             if not warm or warm.get("smaps_rollup_Rss", 0) <= 0 or recall <= 0.5:
                 bad.append(r["log"])
+    return bad
+
+
+# the Java launch flags of the method (README, step 3): the resting heap is the live heap, not collector slack
+JVM_FLAGS = ("-XX:+UseSerialGC", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20")
+
+
+def missing_jvm_flags(arms: dict[str, list[dict]]) -> list[str]:
+    """`log: flag, ...` for each Java repeat whose recorded JVM arguments lack a launch flag (a Rust repeat records `none ...` and has no JVM)"""
+    bad = []
+    for reps in arms.values():
+        for r in reps:
+            args = str(r["stages"].get("warm", {}).get("jvm_args", ""))
+            if args.startswith("none"):
+                continue
+            lack = [f for f in JVM_FLAGS if f not in args.split()]
+            if lack:
+                bad.append(f"{r['log']}: {', '.join(lack)}")
     return bad
 
 
@@ -239,6 +258,9 @@ def main(argv: list[str]) -> int:
             bad = check_logs(arms)
             if bad:
                 raise Refused("no warm RSS or a recall at or below 0.5 in: " + ", ".join(bad))
+            lack = missing_jvm_flags(arms)
+            if lack:
+                raise Refused("JVM launch flags missing (see the README): " + "; ".join(lack))
             warm = [r["log"] for rs in arms.values() for r in rs if r["cold"] != "yes"]
             if warm:
                 raise Refused("page cache not verified evicted (evict-rN.log missing or NO) for: " + ", ".join(warm))

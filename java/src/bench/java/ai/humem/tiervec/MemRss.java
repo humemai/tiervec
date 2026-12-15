@@ -126,7 +126,16 @@ public final class MemRss {
             t.awaitIdle(600_000);
             t.checkpoint(dir);
             System.out.println(
-                "MEMRSS-BUILD arm=" + arm + " dim=" + in.dim + " rows=" + rows + " live=" + t.stats().live() + " segments=" + Arrays.toString(t.segmentSizes()).replace(" ", "")
+                "MEMRSS-BUILD arm=" +
+                    arm +
+                    " dim=" +
+                    in.dim +
+                    " rows=" +
+                    rows +
+                    " live=" +
+                    t.stats().live() +
+                    " segments=" +
+                    Arrays.toString(t.segmentSizes()).replace(" ", "")
             );
         } finally {
             pool.shutdownNow();
@@ -134,12 +143,16 @@ public final class MemRss {
     }
 
     private static void measure(Map<String, String> o) throws Exception {
-        int rows = Integer.parseInt(req(o, "rows")), nq = Integer.parseInt(o.get("queries-n")), k = Integer.parseInt(o.get("k"));
-        String arm = req(o, "arm"), label = o.getOrDefault("label", arm);
+        int rows = Integer.parseInt(req(o, "rows")),
+            nq = Integer.parseInt(o.get("queries-n")),
+            k = Integer.parseInt(o.get("k"));
+        String arm = req(o, "arm"),
+            label = o.getOrDefault("label", arm);
         Path dir = Path.of(req(o, "dir"));
         int[] efs = Arrays.stream(o.get("efs").split(",")).mapToInt(Integer::parseInt).toArray();
         InputVectors qv = InputVectors.open(req(o, "queries"));
-        float[][] measured = new float[nq][], warm = new float[nq][];
+        float[][] measured = new float[nq][],
+            warm = new float[nq][];
         for (int i = 0; i < nq; i++) {
             measured[i] = qv.get(i, new float[qv.dim]);
             warm[i] = qv.get(nq + i, new float[qv.dim]);
@@ -192,7 +205,10 @@ public final class MemRss {
         Map<String, Object> m = new LinkedHashMap<>();
         StringBuilder sb = new StringBuilder();
         for (TieredIndex.SegmentLayout s : t.segmentLayouts())
-            sb.append(s.rows()).append(s.mapped() ? "m" : "h").append(s.sq8() ? "q" : "f").append(',');
+            sb.append(s.rows())
+                .append(s.mapped() ? "m" : "h")
+                .append(s.sq8() ? "q" : "f")
+                .append(',');
         m.put("segments", sb.toString());
         m.put("live", t.stats().live());
         m.put("bytesHeld", t.bytesHeld());
@@ -233,7 +249,9 @@ public final class MemRss {
     /** resident and proportional bytes of the mappings of files under {@code dir}, from /proc/self/smaps */
     static Map<String, Object> segmentFiles(Path dir) throws IOException {
         String prefix = dir.toAbsolutePath().normalize().toString();
-        long rss = 0, pss = 0, size = 0;
+        long rss = 0,
+            pss = 0,
+            size = 0;
         boolean in = false;
         for (String line : Files.readAllLines(Path.of("/proc/self/smaps"))) {
             char c = line.isEmpty() ? ' ' : line.charAt(0);
@@ -281,8 +299,7 @@ public final class MemRss {
     }
 
     static long memTotalKb() throws IOException {
-        for (String line : Files.readAllLines(Path.of("/proc/meminfo")))
-            if (line.startsWith("MemTotal:")) return Long.parseLong(line.replaceAll("[^0-9]", ""));
+        for (String line : Files.readAllLines(Path.of("/proc/meminfo"))) if (line.startsWith("MemTotal:")) return Long.parseLong(line.replaceAll("[^0-9]", ""));
         return -1;
     }
 

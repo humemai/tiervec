@@ -224,14 +224,15 @@ impl TieredIndex {
                         }
                     }
                 }
-                // the tier keeps what it knew: the old directory, or this one as it was
+                // the tier keeps what it knew: the old directory, or this one as it was. A failed publish or flush may have renamed or lost
+                // anything, so nothing is known to be flushed any more: the next publish flushes the directory before its rename
                 w.persist = if same {
                     Some(Persist {
                         dir: real,
                         lock: claim,
                         manifest: cur,
                         spills,
-                        flushed,
+                        flushed: false,
                     })
                 } else {
                     other
@@ -377,7 +378,12 @@ fn publish_generation(
         entries,
         raw: Vec::new(),
     };
-    match publish(fs, dir, m, &hidden, &tail, hook) {
+    // the flush of the directory before the rename can be left out only when the generation that this one replaces is known to be durable: this
+    // tier published or flushed it, it is still the newest, and nothing has failed since. Otherwise (the first generation of a directory, a
+    // retry after a failed publish, the first checkpoint after an open) the names of the new segment files could be lost while the rename
+    // survives, with no generation to fall back to
+    let predecessor_durable = cur.is_some() && flushed;
+    match publish(fs, dir, m, &hidden, &tail, predecessor_durable, hook) {
         Ok(done) => {
             manifest::clear_failed(dir); // every file of the new generation was written anew and flushed, segments that it reuses aside
             Ok(Outcome::Published(done, ids))
@@ -396,6 +402,7 @@ fn publish(
     m: Manifest,
     hidden: &[Vec<u64>],
     tail: &TailRows,
+    predecessor_durable: bool,
     hook: &dyn Fn(Step) -> io::Result<()>,
 ) -> Result<Manifest, Error> {
     let at = |step: Step| hook(step).map_err(io_error(dir));
@@ -448,9 +455,7 @@ fn publish(
     at(Step::ManifestTmpWritten)?;
     fs.sync_file(&tmp).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpSynced)?;
-    if !manifest::has_manifest(dir) {
-        // the first generation of a directory has nothing to fall back to: the names of its segment files, made before the manifest and not
-        // flushed yet, must be durable before the rename can be
+    if !predecessor_durable {
         fs.sync_dir(dir).map_err(io_error(dir))?;
     }
     fs.rename(&tmp, &fin).map_err(io_error(&fin))?;

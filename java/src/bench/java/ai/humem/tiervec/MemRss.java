@@ -248,7 +248,8 @@ public final class MemRss {
 
     /** resident and proportional bytes of the mappings of files under {@code dir}, from /proc/self/smaps */
     static Map<String, Object> segmentFiles(Path dir) throws IOException {
-        String prefix = dir.toAbsolutePath().normalize().toString();
+        // /proc/self/smaps names the real path, so a symlinked --dir would match no mapping
+        String prefix = dir.toRealPath().toString();
         long rss = 0,
             pss = 0,
             size = 0;

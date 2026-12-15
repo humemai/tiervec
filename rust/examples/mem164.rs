@@ -15,9 +15,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, params};
 use tiervec::{Config, Metric, Scratch, SearchParams, SqliteIndex};
+
+/// rows that the host-column rescore has fetched (`SELECT "v" FROM "main"."h" WHERE "id" = ?1`, one row per candidate), counted by the SQLite trace
+/// callback on the connection; the library fetches no other row from `h` during a search
+static HOST_ROWS: AtomicU64 = AtomicU64::new(0);
 
 fn main() -> ExitCode {
     match run() {
@@ -124,6 +130,9 @@ fn build(o: &HashMap<String, String>) -> Result<(), String> {
         .get("threads")
         .map_or(Ok(4), |s| s.parse())
         .map_err(|_| "threads")?;
+    if seg == 0 {
+        return Err("--seg-rows must be above 0".into());
+    }
     let mut data = Fbin::open(req(o, "data")?)?;
     if rows > data.rows {
         return Err(format!("the data holds {} rows", data.rows));
@@ -290,6 +299,26 @@ fn stage(name: &str, head: &[(String, String)], db: &str, extra: &[(String, Stri
     println!("STAGE {{{}}}", body.join(","));
 }
 
+/// (rchar, syscr, read_bytes) of this process
+fn proc_io() -> (u64, u64, u64) {
+    let (mut c, mut s, mut b) = (0, 0, 0);
+    for l in fs::read_to_string("/proc/self/io")
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some((k, v)) = l.split_once(": ") {
+            let v: u64 = v.trim().parse().unwrap_or(0);
+            match k {
+                "rchar" => c = v,
+                "syscr" => s = v,
+                "read_bytes" => b = v,
+                _ => {}
+            }
+        }
+    }
+    (c, s, b)
+}
+
 fn measure(o: &HashMap<String, String>) -> Result<(), String> {
     let (arm, db) = (req(o, "arm")?, req(o, "db")?);
     let rows: usize = req(o, "rows")?.parse().map_err(|_| "rows")?;
@@ -323,15 +352,26 @@ fn measure(o: &HashMap<String, String>) -> Result<(), String> {
     let width = u32::from_le_bytes(h[4..].try_into().unwrap()) as usize;
     let mut raw = vec![0u8; nq * width * 4];
     t.read_exact(&mut raw).map_err(|e| e.to_string())?;
-    let truth: Vec<HashSet<i64>> = (0..nq)
-        .map(|q| {
-            (0..k)
-                .map(|j| {
-                    u32::from_le_bytes(raw[(q * width + j) * 4..][..4].try_into().unwrap()) as i64
-                })
-                .collect()
-        })
-        .collect();
+    if k > width {
+        return Err(format!(
+            "the truth holds {width} ids per query, below k={k}"
+        ));
+    }
+    let mut truth: Vec<HashSet<i64>> = Vec::with_capacity(nq);
+    for q in 0..nq {
+        let mut want = HashSet::new();
+        for j in 0..k {
+            let id = u32::from_le_bytes(raw[(q * width + j) * 4..][..4].try_into().unwrap()) as i64;
+            // the answers of a larger prefix name rows that this index does not hold: that is not a miss, it is the wrong truth file
+            if id as usize >= rows {
+                return Err(format!(
+                    "truth of query {q} names id {id}, outside the {rows} indexed rows: use the truth of this prefix"
+                ));
+            }
+            want.insert(id);
+        }
+        truth.push(want);
+    }
     let cfg = config(arm, 1)?;
     let mut head: Vec<(String, String)> = vec![
         ("label".into(), jstr(&label)),
@@ -352,7 +392,18 @@ fn measure(o: &HashMap<String, String>) -> Result<(), String> {
         ("java".into(), jstr("none")),
     ];
     stage("baseline", &head, db, &[]);
-    let conn = Connection::open(db).map_err(|e| e.to_string())?;
+    let mut conn = Connection::open(db).map_err(|e| e.to_string())?;
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_ROW,
+        Some(|e: TraceEvent<'_>| {
+            if let TraceEvent::Row(st) = e
+                && st.sql().contains(r#""h" WHERE "id" = ?1"#)
+            {
+                HOST_ROWS.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+    )
+    .map_err(|e| e.to_string())?;
     let page: i64 = conn
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -402,9 +453,20 @@ fn measure(o: &HashMap<String, String>) -> Result<(), String> {
         }
         Ok(sum / measured.len() as f64)
     };
+    // the default pass: /proc/self/io and the host-row counter are read at the two ends of the loop and nowhere inside it, so that the
+    // delta holds the search (SQLite's snapshot reads and the rescore) and none of the stage reporting; the rescore is counted apart
+    let (io0, h0) = (proc_io(), HOST_ROWS.load(Ordering::Relaxed));
     let r = run(&|| default_params())?;
+    let (io1, h1) = (proc_io(), HOST_ROWS.load(Ordering::Relaxed));
     rec.push(("recall_default".into(), format!("{r:.6}")));
-    // the bytes that the default pass read, for the pages per query (the stage line after it carries the counters)
+    for (k, a, b) in [
+        ("rchar", io0.0, io1.0),
+        ("syscr", io0.1, io1.1),
+        ("read_bytes", io0.2, io1.2),
+    ] {
+        rec.push((format!("loop_io_{k}"), (b - a).to_string()));
+    }
+    rec.push(("loop_host_rows".into(), (h1 - h0).to_string()));
     stage("default-pass", &head, db, &rec);
     for ef in efs {
         let r = run(&|| SearchParams::new(k, ef))?;

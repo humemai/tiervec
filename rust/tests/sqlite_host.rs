@@ -898,15 +898,162 @@ fn a_rolled_back_replace_with_the_same_bytes_leaves_one_live_copy() {
     assert_eq!(ids, vec![1, 2]);
 }
 
-/// the codes-only mode (`graph.sq8Only`, #562) is not offered where the index rescores from the host column or keeps its own vectors
-#[test]
-fn the_codes_only_mode_is_refused_by_both_kinds_of_index() {
-    let c = Connection::open_in_memory().unwrap();
-    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB NOT NULL)")
-        .unwrap();
+fn only_config() -> Config {
     let mut cfg = config();
-    cfg.graph.sq8 = true;
     cfg.graph.sq8_only = true;
-    assert!(SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, cfg.clone()).is_err());
-    assert!(SqliteIndex::create(&c, "y", DIM, Metric::L2, cfg).is_err());
+    cfg
+}
+
+/// the same rows in an index of the given mode (`own`: the index keeps the vectors, else they stay in the host column), sealed in `batches`
+fn filled(
+    cfg: Config,
+    own: bool,
+    rows: &[(i64, Vec<f32>)],
+    batches: usize,
+) -> (Connection, SqliteIndex) {
+    let c = host_db();
+    let ix = if own {
+        SqliteIndex::create(&c, "x", DIM, Metric::L2, cfg).unwrap()
+    } else {
+        SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, cfg).unwrap()
+    };
+    for part in rows.chunks(rows.len().div_ceil(batches)) {
+        for (id, v) in part {
+            if own {
+                ix.add(&c, *id, v).unwrap();
+            } else {
+                put(&c, *id, v);
+            }
+        }
+        assert!(ix.seal(&c).unwrap());
+    }
+    (c, ix)
+}
+
+fn recall_of(ix: &SqliteIndex, c: &Connection, rows: &[(i64, Vec<f32>)]) -> f64 {
+    let (mut found, mut all) = (0usize, 0usize);
+    for q in 0..40u64 {
+        let q = vector(70_000 + q);
+        let truth = exact(rows, &q, Metric::L2, 10);
+        let got = search(ix, c, &q, 10, 200);
+        found += got.iter().filter(|h| truth.contains(&h.id)).count();
+        all += truth.len();
+    }
+    found as f64 / all as f64
+}
+
+/// the codes-only mode (`graph.sq8Only`, #562, #597) is accepted by both kinds of index and searches from the codes: its recall is that of
+/// the fp32 path on the same rows, to within what the codes cost, and a merge keeps it
+#[test]
+fn the_codes_only_mode_searches_from_codes_in_both_kinds_of_index() {
+    let rows: Vec<(i64, Vec<f32>)> = (0..900).map(|i| (i, vector(i as u64))).collect();
+    for own in [true, false] {
+        let (c0, base) = filled(config(), own, &rows, 3);
+        let base_recall = recall_of(&base, &c0, &rows);
+        let (c, ix) = filled(only_config(), own, &rows, 3);
+        let r = recall_of(&ix, &c, &rows);
+        assert!(base_recall >= 0.99, "own={own}: fp32 path {base_recall}");
+        assert!(
+            r >= 0.9,
+            "own={own}: codes only {r} (fp32 path {base_recall})"
+        );
+        // a delete and an update of sealed rows are honoured, a merge keeps the answers
+        if own {
+            assert!(ix.delete(&c, 5).unwrap());
+            ix.add(&c, 6, &vector(9_006)).unwrap();
+        } else {
+            c.execute("DELETE FROM h WHERE id = 5", []).unwrap();
+            put(&c, 6, &vector(9_006));
+        }
+        assert!(
+            search(&ix, &c, &vector(5), 5, 200)
+                .iter()
+                .all(|h| h.id != 5)
+        );
+        assert_eq!(search(&ix, &c, &vector(9_006), 1, 200)[0].id, 6);
+        while ix.merge_now(&c).unwrap() {}
+        assert_eq!(ix.segment_count(&c).unwrap(), 1);
+        assert!(
+            search(&ix, &c, &vector(5), 5, 200)
+                .iter()
+                .all(|h| h.id != 5)
+        );
+        assert_eq!(search(&ix, &c, &vector(9_006), 1, 200)[0].id, 6);
+    }
+}
+
+/// a search of a codes-only index over a host column never reads the host column when the tail is empty, and reads it for the tail only
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_codes_only_search_does_not_read_the_host_column() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rows: Vec<(i64, Vec<f32>)> = (0..600).map(|i| (i, vector(i as u64))).collect();
+    for only in [true, false] {
+        let (mut c, ix) = filled(if only { only_config() } else { config() }, false, &rows, 2);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        c.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read {
+                table_name: "h",
+                column_name: "v",
+            } = ctx.action
+            {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+        let hits = search(&ix, &c, &vector(300), 5, 100);
+        assert!(!hits.is_empty());
+        let n = reads.load(Ordering::SeqCst);
+        // the fp32 path rescores from the host column; codes only does not touch it
+        assert_eq!(n == 0, only, "only={only}: {n} reads of the host column");
+        if only {
+            // a row of the tail is read, exactly, and the sealed rows still need nothing from the host
+            put(&c, 5_000, &vector(5_000));
+            reads.store(0, Ordering::SeqCst);
+            assert_eq!(search(&ix, &c, &vector(5_000), 1, 100)[0].id, 5_000);
+            assert!(reads.load(Ordering::SeqCst) > 0);
+            // and a denied host column does not stop a search that has no tail
+            assert!(ix.seal(&c).unwrap());
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "h",
+                    column_name: "v",
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+            assert_eq!(search(&ix, &c, &vector(300), 1, 100)[0].id, 300);
+        }
+    }
+}
+
+/// an index opens only with the codes-only setting that it was made with
+#[test]
+fn the_codes_only_setting_is_fixed_when_the_index_is_made() {
+    let rows: Vec<(i64, Vec<f32>)> = (0..60).map(|i| (i, vector(i as u64))).collect();
+    for own in [true, false] {
+        let (c, _) = filled(only_config(), own, &rows, 1);
+        let e = SqliteIndex::open(&c, "x", config()).err().unwrap();
+        assert!(
+            matches!(
+                e,
+                tiervec::SqliteError::Tiervec(tiervec::Error::Mismatch(_))
+            ),
+            "own={own}: {e}"
+        );
+        SqliteIndex::open(&c, "x", only_config()).unwrap();
+        let (c, _) = filled(config(), own, &rows, 1);
+        let e = SqliteIndex::open(&c, "x", only_config()).err().unwrap();
+        assert!(
+            matches!(
+                e,
+                tiervec::SqliteError::Tiervec(tiervec::Error::Mismatch(_))
+            ),
+            "own={own}: {e}"
+        );
+    }
 }

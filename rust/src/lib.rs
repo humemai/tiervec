@@ -96,7 +96,7 @@ pub use lock::{DirectoryLock, LOCK_FILE};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
 #[cfg(feature = "sqlite")]
-pub use sqlite::{SealPlan, SqliteError, SqliteIndex};
+pub use sqlite::{Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex};
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;
 pub use tiered::{

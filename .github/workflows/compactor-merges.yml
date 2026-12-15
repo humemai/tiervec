@@ -144,8 +144,7 @@ jobs:
           free -m
       - name: The libraries of the profile bench, and the source of JVector's VectorUtil
         run: |
-          # Maven Central answers a burst of twelve jobs with 429 for longer than the resolver's own retries (the job "pr777 jv-compact churn 20" of
-          # run 49538857272 lost junit-bom after 5 minutes of them): ask again after a pause
+          # Maven Central answers a burst of twelve jobs with 429 for longer than the resolver's own retries (one job lost junit-bom after 5 minutes of them): ask again after a pause
           mvn_retry() {
             for n in 1 2 3 4; do
               mvn "$@" && return 0
@@ -232,7 +231,7 @@ jobs:
   slow-issue:
     name: issue of a failed run
     needs: [pool, merges]
-    if: ${{ always() && github.event_name == 'push' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write
     uses: ./.github/workflows/slow-ci-issue.yml

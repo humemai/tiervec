@@ -4,7 +4,7 @@
 #
 #   slow-issue:
 #     needs: [job-a, job-b]
-#     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') }}
+#     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 #     permissions:
 #       issues: write
 #     uses: ./.github/workflows/slow-ci-issue.yml
@@ -30,6 +30,11 @@ on:
         default: "bug,area:ci"
 
 # no top-level permissions: the caller's job grants only `issues: write`, and a request above the grant is a startup failure
+# one reporter per workflow at a time: two red runs would both find no issue and open two
+concurrency:
+  group: slow-ci-issue-${{ inputs.workflow }}
+  cancel-in-progress: false
+
 jobs:
   issue:
     name: issue of ${{ inputs.workflow }}
@@ -61,8 +66,10 @@ jobs:
             echo "no job ran: nothing to report"
             exit 0
           fi
-          number="$(gh api --method GET "repos/$REPO/issues" -f state=open -F per_page=100 \
-            --jq "map(select(.pull_request == null and .title == \"$title\")) | .[0].number // empty")"
+          # every page (one number per line), the first match
+          numbers="$(gh api --paginate --method GET "repos/$REPO/issues" -f state=open -F per_page=100 \
+            --jq ".[] | select(.pull_request == null and .title == \"$title\") | .number")"
+          number="${numbers%%$'\n'*}"
           if [ "$state" = red ]; then
             printf 'The run failed: %s\n\nEvent: `%s`, commit `%s`. Close this issue when the cause is fixed; a later red run comments here, a green run closes it.\n' "$RUN_URL" "$EVENT" "${SHA:0:7}" > "$body"
             if [ -n "$number" ]; then

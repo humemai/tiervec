@@ -64,22 +64,16 @@ OPTIONAL = {
     + "full(count);",
     "public static float pqCodePairSimilarity(boolean dot, VectorFloat<?> codebooks, int clusterCount,": C
     + "codes(1);",
-    "public static float dotProduct(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
-    + "full(1);",
+    "public static float dotProduct(VectorFloat<?> a, long b, ByteOrder bOrder) {": C + "full(1);",
     "public static float dotProduct(VectorFloat<?> a, int aoffset, long b, ByteOrder bOrder, int length) {": C
     + "sub(length);",
-    "public static float cosine(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
-    + "full(1);",
-    "public static float squareL2Distance(VectorFloat<?> a, long b, ByteOrder bOrder) {": C
-    + "full(1);",
+    "public static float cosine(VectorFloat<?> a, long b, ByteOrder bOrder) {": C + "full(1);",
+    "public static float squareL2Distance(VectorFloat<?> a, long b, ByteOrder bOrder) {": C + "full(1);",
     "public static float squareL2Distance(VectorFloat<?> a, int aoffset, long b, ByteOrder bOrder, int length) {": C
     + "sub(length);",
-    "public static float dotProduct(long a, long b, ByteOrder order, int length) {": C
-    + "sub(length);",
-    "public static float cosine(long a, long b, ByteOrder order, int length) {": C
-    + "sub(length);",
-    "public static float squareL2Distance(long a, long b, ByteOrder order, int length) {": C
-    + "sub(length);",
+    "public static float dotProduct(long a, long b, ByteOrder order, int length) {": C + "sub(length);",
+    "public static float cosine(long a, long b, ByteOrder order, int length) {": C + "sub(length);",
+    "public static float squareL2Distance(long a, long b, ByteOrder order, int length) {": C + "sub(length);",
     "public static void dotProduct(VectorFloat<?> q, long[] targets, ByteOrder targetOrder, int count, float[] results) {": C
     + "full(count);",
     "public static void cosine(VectorFloat<?> q, long[] targets, ByteOrder targetOrder, int count, float[] results) {": C
@@ -92,12 +86,10 @@ OPTIONAL = {
     + "codes(1);",
     "public static float pqDecodeAndCompare(VectorFloat<?> codebooks, int clusterCount, int width, int subspaces,": C
     + "codes(1);",
-    "public static float pqScratchDot(Object scratch, int offset1, int offset2, int length) {": C
-    + "codes(1);",
+    "public static float pqScratchDot(Object scratch, int offset1, int offset2, int length) {": C + "codes(1);",
     "public static float pqScratchSquareDistance(Object scratch, int offset1, int offset2, int length) {": C
     + "codes(1);",
-    "public static int int8DotProduct(byte[] a, int aOffset, byte[] b, int bOffset, int length) {": C
-    + "codes(1);",
+    "public static int int8DotProduct(byte[] a, int aOffset, byte[] b, int bOffset, int length) {": C + "codes(1);",
     "public static void int8DotProducts(byte[] query, int queryOffset, byte[] rows, int stride, int count, int length, int[] out) {": C
     + "codes(count);",
     "public static void calculatePartialSumsTransposed(VectorFloat<?> transposed, int[] subspaceSizes, int[] subspaceOffsets,": C

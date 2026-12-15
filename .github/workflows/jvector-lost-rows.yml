@@ -193,7 +193,7 @@ jobs:
   slow-issue:
     name: issue of a failed run
     needs: [repro, lucene, source]
-    if: ${{ always() && github.event_name == 'push' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write
     uses: ./.github/workflows/slow-ci-issue.yml

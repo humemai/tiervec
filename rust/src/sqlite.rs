@@ -39,7 +39,7 @@
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
 //! | `search` | `<name>_tv_seg` (`id`, `uid`, `image`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
-//! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg` (both checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
+//! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest
@@ -342,6 +342,8 @@ fn local(qualified: &str) -> &str {
 /// integers, so the type of the first row says it: a masked column reads as `null`. A table with no row has nothing to hide. The error
 /// names the column and the fix.
 fn require_readable(conn: &Connection, table: &str, column: &str, needed_for: &str) -> Result<()> {
+    // a quoted name (the host's key column is held quoted) is shown and probed as the plain name
+    let column = column.trim_matches('"');
     let masked = match conn
         .query_row(
             &format!("SELECT typeof(\"{column}\") FROM {table} LIMIT 1"),
@@ -1644,13 +1646,20 @@ impl SqliteIndex {
             "seg",
             "a merge that cannot read the marks of a segment would bring back rows that were hidden",
         )?;
-        if self.host.is_none() {
-            require_readable(
+        match &self.host {
+            None => require_readable(
                 conn,
                 &self.t_vec,
                 "seg",
                 "a merge that cannot read which segment holds a vector would delete its inputs with the only copy of those vectors",
-            )?;
+            )?,
+            // the swap drops the marks of host rows that are gone: a masked key makes every row look gone, and its mark would be dropped
+            Some(h) => require_readable(
+                conn,
+                &h.table,
+                &h.id,
+                "a merge that cannot read the key of the host rows would drop the marks of rows that still exist",
+            )?,
         }
         Ok(())
     }
@@ -1905,10 +1914,12 @@ impl SqliteIndex {
         else {
             return Ok(());
         };
-        // the existence of the row is tested, not its vector: a vector column that an authorizer masks must not make every mark look free
+        // the existence of the row is tested, not its vector: a vector column that an authorizer masks must not make every mark look free.
+        // Both tables have an alias that no table name can take (an alias hides the table name in its scope), so a host table named like
+        // the outer table cannot capture the correlated reference
         let candidates: Vec<i64> = {
             let mut st = conn.prepare(&format!(
-                "SELECT m.id FROM {d} AS m WHERE m.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} WHERE {k} = m.id)",
+                "SELECT tv_mark.id FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_mark.id)",
                 d = self.t_del
             ))?;
             st.query_map([], |r| r.get(0))?

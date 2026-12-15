@@ -1039,3 +1039,92 @@ fn a_masked_instance_column_refuses_open_and_names_the_column() {
         }
     }
 }
+
+/// a host table whose name or key column equals an alias of the reclaim query: the marks of deleted rows go, the mark of a live row stays
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn the_mark_reclaim_is_not_confused_by_the_names_of_the_host_table() {
+    for (table, key) in [
+        ("m", "id"),
+        ("m", "pk"),
+        ("tv_mark", "id"),
+        ("tv_host", "m"),
+    ] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE {table} ({key} INTEGER PRIMARY KEY, v BLOB)"
+        ))
+        .unwrap();
+        let ix =
+            SqliteIndex::create_over(&conn, "x", table, "v", DIM, Metric::L2, config()).unwrap();
+        for from in [0i64, 100, 200] {
+            for id in from..from + 100 {
+                conn.execute(
+                    &format!("INSERT INTO {table} ({key}, v) VALUES (?1, ?2)"),
+                    rusqlite::params![id, blob(&vector(id as u64))],
+                )
+                .unwrap();
+            }
+            assert!(ix.seal(&conn).unwrap());
+        }
+        for id in [5, 6, 150] {
+            conn.execute(&format!("DELETE FROM {table} WHERE {key} = ?1"), [id])
+                .unwrap();
+        }
+        conn.execute(
+            &format!("UPDATE {table} SET v = ?1 WHERE {key} = 250"),
+            [blob(&vector(9_250))],
+        )
+        .unwrap();
+        let marks = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM x_tv_del WHERE seg = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(marks(&conn), 4, "{table}.{key}");
+        while ix.merge_now(&conn).unwrap() {}
+        assert_eq!(
+            marks(&conn),
+            1,
+            "{table}.{key}: the updated row keeps its mark"
+        );
+        let found = ix
+            .search(
+                &conn,
+                &vector(9_250),
+                &SearchParams::new(1, 400),
+                &mut Scratch::new(),
+            )
+            .unwrap();
+        assert_eq!(found[0].id, 250, "{table}.{key}");
+    }
+}
+
+#[test]
+#[cfg(feature = "sqlite-bundled")]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_masked_host_key_refuses_the_merge_and_keeps_the_marks() {
+    use rusqlite::hooks::Authorization;
+    for how in [Authorization::Ignore, Authorization::Deny] {
+        let mut w = World::new(Mode::Host, config());
+        w.batch(0, 100);
+        w.batch(100, 100);
+        w.batch(200, 100);
+        w.remove(7);
+        w.put(250, vector(9_250));
+        let marks = del_marks_of_host_rows(&w);
+        let before = w.segments();
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        mask(&mut w.conn, "h", "id", how);
+        let e = w.ix.publish_merge(&w.conn, &plan).unwrap_err();
+        assert!(e.to_string().contains("h.id"), "{how:?}: {e}");
+        let e = w.ix.prepare_merge(&w.conn, true).err().unwrap();
+        assert!(e.to_string().contains("h.id"), "{how:?}: {e}");
+        unmask(&mut w.conn);
+        assert_eq!(del_marks_of_host_rows(&w), marks, "{how:?}: marks kept");
+        assert_eq!(w.segments(), before, "{how:?}");
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{how:?}");
+        assert_eq!(w.hits(&vector(9_250), 1)[0].id, 250);
+    }
+}

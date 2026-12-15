@@ -1031,6 +1031,118 @@ fn a_codes_only_search_does_not_read_the_host_column() {
     }
 }
 
+/// a host row with a NULL vector is not in the tail, so a codes-only search with no real tail row never names the host column (#603)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_null_vector_row_does_not_make_a_codes_only_search_read_the_host_column() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let rows: Vec<(i64, Vec<f32>)> = (0..600).map(|i| (i, vector(i as u64))).collect();
+    let (mut c, ix) = filled(only_config(), false, &rows, 2);
+    let deny = |c: &mut Connection, on: bool| {
+        if on {
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "h",
+                    column_name: "v",
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        } else {
+            c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+        }
+    };
+    // a search with the host column denied: it finds the sealed row, or it fails
+    let sealed = |c: &mut Connection, what: &str| {
+        deny(c, true);
+        let found = ix.search(
+            c,
+            &vector(300),
+            &SearchParams::new(1, 100),
+            &mut Scratch::new(),
+        );
+        deny(c, false);
+        let hits = found.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(hits[0].id, 300, "{what}");
+    };
+    sealed(&mut c, "sealed only");
+    // an unsealed row with no vector
+    c.execute("INSERT INTO h (id, v) VALUES (5000, NULL)", [])
+        .unwrap();
+    sealed(&mut c, "inserted NULL");
+    // a sealed row set to NULL (it has a `seg = 0` mark), and another one deleted
+    c.execute("UPDATE h SET v = NULL WHERE id = 7", []).unwrap();
+    c.execute("DELETE FROM h WHERE id = 8", []).unwrap();
+    sealed(&mut c, "sealed row set to NULL");
+    // a NULL row that gets a vector (by a replace, and by an update) is in the tail again, and the search finds it
+    put(&c, 5000, &vector(5000));
+    assert_eq!(search(&ix, &c, &vector(5000), 1, 100)[0].id, 5000);
+    c.execute("UPDATE h SET v = NULL WHERE id = 5000", [])
+        .unwrap();
+    sealed(&mut c, "set back to NULL");
+    c.execute("UPDATE h SET v = ?1 WHERE id = 7", [blob(&vector(7))])
+        .unwrap();
+    assert_eq!(search(&ix, &c, &vector(7), 1, 100)[0].id, 7);
+    // an index made over a table that already holds a NULL row
+    let c2 = host_db();
+    c2.execute("INSERT INTO h (id, v) VALUES (1, NULL)", [])
+        .unwrap();
+    let ix2 = SqliteIndex::create_over(&c2, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    put(&c2, 2, &vector(2));
+    assert!(ix2.seal(&c2).unwrap());
+    let mut c2 = c2;
+    deny(&mut c2, true);
+    let hits = ix2.search(
+        &c2,
+        &vector(2),
+        &SearchParams::new(1, 100),
+        &mut Scratch::new(),
+    );
+    assert_eq!(hits.unwrap()[0].id, 2);
+}
+
+/// a `seg = -1` mark that was written from a masked read (an authorizer answered `Ignore` to the host vector column, so it read as NULL) does
+/// not hide a row that holds a vector: the backfill of `create_over` and the insert trigger both run under the caller's authorizer (#603, review)
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_mark_written_under_a_masking_authorizer_does_not_hide_the_row() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mask = |c: &mut Connection, on: bool| {
+        if on {
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "h",
+                    column_name: "v",
+                } => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        } else {
+            c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+        }
+    };
+    // the backfill: a row with a vector exists when the index is made on a masked connection
+    let mut c = host_db();
+    put(&c, 1, &vector(1));
+    mask(&mut c, true);
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    // the insert trigger: a row is written on a masked connection
+    put(&c, 2, &vector(2));
+    mask(&mut c, false);
+    assert_eq!(search(&ix, &c, &vector(1), 1, 100)[0].id, 1);
+    assert_eq!(search(&ix, &c, &vector(2), 1, 100)[0].id, 2);
+    // a genuinely NULL row is still left out of the probe
+    c.execute("INSERT INTO h (id, v) VALUES (3, NULL)", [])
+        .unwrap();
+    let ids: Vec<i64> = search(&ix, &c, &vector(2), 5, 100)
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    assert!(!ids.contains(&3), "{ids:?}");
+}
+
 /// an index opens only with the codes-only setting that it was made with
 #[test]
 fn the_codes_only_setting_is_fixed_when_the_index_is_made() {

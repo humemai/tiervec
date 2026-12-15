@@ -13,7 +13,7 @@
 //! |---|---|
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), its row count, and the image |
-//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode) |
+//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
 //!
 //! # Host-column mode (issue #577, store-once)
@@ -39,6 +39,7 @@
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
 //! | `search` | `<name>_tv_seg` (`id`, `uid`, `image`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
+//! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
@@ -560,6 +561,26 @@ impl SqliteIndex {
                 ),
                 [i64::MIN],
             )?;
+            // the host rows with no vector are noted with `seg = -1`, so that the tail probe of a search can leave them out without naming the column
+            conn.execute(
+                &format!(
+                    "INSERT INTO {} (seg, id) SELECT -1, {quoted_key} FROM \"main\".{quoted_table} WHERE {quoted_column} IS NULL",
+                    ix.t_del
+                ),
+                [],
+            )?;
+            let unnote = |id: &str| {
+                format!(
+                    "DELETE FROM {} WHERE seg = -1 AND id = {id};",
+                    local(&ix.t_del)
+                )
+            };
+            let note = |id: &str| {
+                format!(
+                    "INSERT OR IGNORE INTO {} (seg, id) SELECT -1, {id} WHERE new.{quoted_column} IS NULL;",
+                    local(&ix.t_del)
+                )
+            };
             // an upsert: under every conflict policy of the host statement the version changes, so a plan that read the old one cannot absorb it
             let mark = |id: &str| {
                 format!(
@@ -571,13 +592,17 @@ impl SqliteIndex {
                 "CREATE TRIGGER \"main\".\"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
                    WHEN new.{quoted_key} <= (SELECT watermark FROM {m_local}) BEGIN {ins} END;
                  CREATE TRIGGER \"main\".\"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} END;
-                 CREATE TRIGGER \"main\".\"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} END;",
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} {unnote_old} {unnote_new} {note_new} END;
+                 CREATE TRIGGER \"main\".\"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} {unnote_old} END;
+                 CREATE TRIGGER \"main\".\"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new} END;",
                 m_local = local(&t_manifest),
                 ins = mark(&format!("new.{quoted_key}")),
                 old = mark(&format!("old.{quoted_key}")),
                 new = mark(&format!("new.{quoted_key}")),
                 del = mark(&format!("old.{quoted_key}")),
+                unnote_old = unnote(&format!("old.{quoted_key}")),
+                unnote_new = unnote(&format!("new.{quoted_key}")),
+                note_new = note(&format!("new.{quoted_key}")),
             ))?;
             Ok(ix)
         })
@@ -693,7 +718,7 @@ impl SqliteIndex {
                 )
                 .ok()
                 .flatten();
-            for suffix in ["ins", "upd", "del"] {
+            for suffix in ["ins", "upd", "del", "nul"] {
                 let trigger = format!("{name}_tv_{suffix}");
                 let ours: i64 = match &host_table {
                     Some(t) => conn.query_row(
@@ -1369,18 +1394,47 @@ impl SqliteIndex {
     ) -> Result<Snapshot> {
         let mut tail = Vec::new();
         // the tail first, as the view of a tier does
-        // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column)
+        // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column), unless a
+        // `seg = -1` mark exists. The mark is a hint, not a fact: the backfill and the insert trigger run under the caller's authorizer, and a
+        // masked read is NULL, so a row that holds a vector may be marked. The marked rows that the probe left out are therefore confirmed
+        // against the column, and one that holds a vector is a tail row. A connection that denies the column cannot load a tail anyway: its marks stand.
         let tail_possible = match &self.host {
-            Some(Host { table: t, id: k, .. }) if self.cfg.graph.sq8_only => conn.query_row(
-                &format!(
-                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {k} > (SELECT watermark FROM {m} WHERE k = 1)
-                       OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
+            Some(Host {
+                table: t,
+                id: k,
+                col: c,
+            }) if self.cfg.graph.sq8_only => {
+                let fresh_rows = format!(
+                    "({k} > (SELECT watermark FROM {m} WHERE k = 1) OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
                     m = self.t_manifest,
                     d = self.t_del
-                ),
-                [],
-                |r| r.get::<_, bool>(0),
-            )?,
+                );
+                let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+                let unmarked = exists(format!(
+                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {k} NOT IN (SELECT id FROM {d} WHERE seg = -1))",
+                    d = self.t_del
+                ))?;
+                if unmarked
+                    || !exists(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = -1)",
+                        self.t_del
+                    ))?
+                {
+                    unmarked
+                } else {
+                    match exists(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {c} IS NOT NULL)"
+                    )) {
+                        Ok(b) => b,
+                        Err(rusqlite::Error::SqliteFailure(e, _))
+                            if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+                        {
+                            false
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
             _ => true,
         };
         if params.freshness == Freshness::Fresh && tail_possible {

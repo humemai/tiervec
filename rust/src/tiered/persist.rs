@@ -367,6 +367,7 @@ fn publish_generation(
         graph_m: g.m,
         ef_construction: g.ef_construction,
         sq8: g.sq8,
+        sq8_only: g.sq8_only,
         tomb_generation: 0,
         tomb_length: 0,
         tomb_crc: 0,
@@ -475,7 +476,8 @@ fn records(m: &Manifest, w: &Writer, shape: (usize, Metric), hwm: i64) -> bool {
             .all(|(part, e)| part.file_id() == e.segment_id)
         && m.dim as usize == shape.0
         && m.metric == shape.1
-        && (m.graph_m, m.ef_construction, m.sq8) == (g.m, g.ef_construction, g.sq8)
+        && (m.graph_m, m.ef_construction, m.sq8, m.sq8_only)
+            == (g.m, g.ef_construction, g.sq8, g.sq8_only)
         && m.hwm == hwm
 }
 

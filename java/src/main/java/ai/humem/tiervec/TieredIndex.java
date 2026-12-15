@@ -4282,7 +4282,7 @@ public final class TieredIndex implements VecIndex {
                     nextSeg = Math.max(nextSeg, reuse.segId() + 1);
                 }
                 GraphIndex.Params gp = cfg.graph();
-                Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8());
+                Manifest.Fingerprint fp = new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8(), gp.sq8Only());
                 long hw = persistedHighWater(v);
                 Manifest m = new Manifest(gen, epoch, hw, counter, nextSeg, fp, entries, 0L, 0L, 0, 0L, 0L, 0, Manifest.FORMAT_MAJOR);
                 publishing = true;
@@ -4374,7 +4374,10 @@ public final class TieredIndex implements VecIndex {
             if (v.segs[i].fileId != m.entries().get(i).segId()) return false; // -1 for a segment that has no file yet
         }
         GraphIndex.Params gp = cfg.graph();
-        return m.fingerprint().equals(new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8())) && m.hwm() == persistedHighWater(v);
+        return (
+            m.fingerprint().equals(new Manifest.Fingerprint(dim, metric, gp.M(), gp.efConstruction(), gp.sq8(), gp.sq8Only())) &&
+            m.hwm() == persistedHighWater(v)
+        );
     }
 
     /** a tier takes the claim that an open made on its directory; when a checkpoint inside that open has given it one already, the spare is closed */
@@ -4823,6 +4826,16 @@ public final class TieredIndex implements VecIndex {
                     gp.M() +
                     " efConstruction " +
                     gp.efConstruction()
+            );
+        }
+        // the manifest records the mode, so a checkpoint with no sealed segment (only a tail) is refused too; the fp32 copy cannot be brought back from the codes
+        if (fp.sq8Only() != gp.sq8Only()) {
+            throw new SegmentFormat.MismatchException(
+                "the checkpoint was made with graph.sq8Only " +
+                    fp.sq8Only() +
+                    ", and this configuration has " +
+                    gp.sq8Only() +
+                    "; the mode is set when the index is created, so open it with the stored setting or rebuild the index"
             );
         }
         List<Segment> segs = new ArrayList<>();

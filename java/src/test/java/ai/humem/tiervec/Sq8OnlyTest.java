@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The SQ8-only mode (#562): no fp32 copy and no rerank, the codes are the only copy of a sealed row. */
 class Sq8OnlyTest {
@@ -353,6 +354,27 @@ class Sq8OnlyTest {
             assertTrue(t.awaitIdle(60_000));
             assertEquals(400, t.size());
             assertTrue(t.openFallbackCause() instanceof SegmentFormat.MismatchException);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aTailOnlyCheckpointRecordsTheMode(boolean only) throws IOException {
+        final int dim = 12;
+        float[][] data = vectors(200, dim, 6);
+        Path dir = tmp.resolve("tail-only-" + only);
+        TieredIndex.Config mine = TieredIndex.Config.defaults().withGraph(only ? only() : params(true)),
+            other = TieredIndex.Config.defaults().withGraph(only ? params(true) : only());
+        try (TieredIndex t = new TieredIndex(dim, Metric.L2, mine)) {
+            for (int i = 0; i < 200; i++) t.add(idOf(i), data[i]);
+            assertEquals(0, t.segmentLayouts().size(), "no sealed segment, only a tail");
+            t.checkpoint(dir);
+        }
+        // nothing but the manifest says the mode: refused under the other setting, opened under its own
+        SegmentFormat.MismatchException refused = assertThrows(SegmentFormat.MismatchException.class, () -> TieredIndex.open(dir, other));
+        assertTrue(refused.getMessage().contains("sq8Only"), refused.getMessage());
+        try (TieredIndex t = TieredIndex.open(dir, mine)) {
+            assertEquals(200, t.size());
         }
     }
 }

@@ -492,7 +492,14 @@ impl TieredIndex {
             }
         })?;
         let compact = compact.get();
-        // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created
+        // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created.
+        // The manifest records it, so a checkpoint with no sealed segment (only a tail) is refused too
+        if m.sq8_only != cfg.graph.sq8_only {
+            return Err(Error::Mismatch(format!(
+                "the checkpoint was made with graph.sq8Only {}, and this configuration has {}; the mode is set when the index is created, so open it with the stored setting or rebuild the index",
+                m.sq8_only, cfg.graph.sq8_only
+            )));
+        }
         if let Some(p) = parts
             .iter()
             .find(|p| p.segment.info().sq8_only != cfg.graph.sq8_only)

@@ -343,3 +343,25 @@ fn an_auto_open_with_the_other_mode_is_a_mismatch() {
     assert!(matches!(err, Some(Error::Mismatch(_))), "{err:?}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// a checkpoint with a tail and no sealed segment has nothing but the manifest to say the mode; reopening it under the other setting is refused,
+/// in both directions, and under its own setting it opens (#562)
+#[test]
+fn a_tail_only_checkpoint_records_the_mode() {
+    for only in [false, true] {
+        let dir = scratch_dir(&format!("tail-only-{only}"));
+        let t = tier(only, 0..ROWS);
+        assert_eq!(t.segment_count(), 0, "no sealed segment");
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        let err = TieredIndex::open_with(&dir, config(!only), SumOrder::Scalar).err();
+        assert!(
+            matches!(&err, Some(Error::Mismatch(m)) if m.contains("sq8Only")),
+            "{only}: {err:?}"
+        );
+        let t = TieredIndex::open_with(&dir, config(only), SumOrder::Scalar).unwrap();
+        assert_eq!(t.len(), ROWS as usize, "{only}");
+        t.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -93,7 +93,8 @@ public record Manifest(
     private static final Set<Path> FAILED = ConcurrentHashMap.newKeySet();
 
     /** the data-affecting configuration: segments built with other values are not this index's. efSearch is a search knob and is not part of it. */
-    public record Fingerprint(int dim, Metric metric, int M, int efConstruction, boolean sq8) {}
+    /** {@code sq8Only} is bit 1 of the SQ8 byte: a tail-only checkpoint has no segment to say that the index keeps only codes, so the manifest does */
+    public record Fingerprint(int dim, Metric metric, int M, int efConstruction, boolean sq8, boolean sq8Only) {}
 
     /** one live segment file {@code seg-<segId>.tvs} and what its header and footer said when it was written */
     public record Entry(long segId, long n, long fileLength, int headerCrc, long verMin, long verMax) {}
@@ -576,7 +577,7 @@ public record Manifest(
         b.putInt(fingerprint.dim())
             .put((byte) SegmentFormat.metricCode(fingerprint.metric()))
             .put((byte) SegmentFormat.ID_WIDTH);
-        b.put((byte) SegmentFormat.LAYOUT_CSR).put((byte) (fingerprint.sq8() ? 1 : 0));
+        b.put((byte) SegmentFormat.LAYOUT_CSR).put((byte) ((fingerprint.sq8() ? 1 : 0) | (fingerprint.sq8Only() ? 2 : 0)));
         b.putInt(fingerprint.M()).putInt(fingerprint.efConstruction());
         b.putLong(tombGeneration).putLong(tombLength).putInt(tombCrc).putInt(0);
         if (major != 1) b.putLong(tailRows).putLong(tailLength).putInt(tailCrc).putInt(0);
@@ -620,7 +621,10 @@ public record Manifest(
             int metricCode = b.get() & 0xFF;
             int idWidth = b.get() & 0xFF;
             int layout = b.get() & 0xFF;
-            boolean sq8 = (b.get() & 0xFF) != 0;
+            int sq8Byte = b.get() & 0xFF;
+            if (sq8Byte > 3 || ((sq8Byte & 2) != 0 && (sq8Byte & 1) == 0)) throw new CorruptException("bad SQ8 flags in the manifest", "MANIFEST");
+            boolean sq8 = (sq8Byte & 1) != 0;
+            boolean sq8Only = (sq8Byte & 2) != 0;
             int m = b.getInt();
             int efc = b.getInt();
             long tombGen = b.getLong();
@@ -662,7 +666,7 @@ public record Manifest(
                 hwm,
                 counter,
                 nextSeg,
-                new Fingerprint(dim, metric, m, efc, sq8),
+                new Fingerprint(dim, metric, m, efc, sq8, sq8Only),
                 entries,
                 tombGen,
                 tombLen,

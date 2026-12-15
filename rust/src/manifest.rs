@@ -21,7 +21,7 @@ const TOMB_MAJOR: u16 = 1;
 const FIXED_BODY: usize = 124;
 const ENTRY_BYTES: usize = 48;
 /// the body of a manifest is read whole, so it is capped; the tombstones and the tail rows after it are not read whole and have no such cap
-const MAX_BODY: usize = 64 << 20;
+pub(crate) const MAX_BODY: usize = 64 << 20;
 /// a tombstone section is read whole into one array
 const MAX_TOMBSTONES: u64 = (i32::MAX - 8) as u64;
 /// bytes of the buffer through which the tail rows are written and read: they are never one array (#612)
@@ -30,6 +30,21 @@ static BUFFER: AtomicUsize = AtomicUsize::new(1 << 20);
 /// the size of the buffer of the tail rows, 8 bytes at least
 pub(crate) fn buffer_size() -> usize {
     BUFFER.load(Ordering::Relaxed).max(8)
+}
+
+/// Refuses a manifest of `entries` segments whose body would be above [`MAX_BODY`]: a reader refuses such a body, so a generation like that must
+/// never be published (a generation that the next open rejects loses the tier). Checked before anything is created or renamed.
+pub(crate) fn check_body_cap(entries: usize) -> io::Result<()> {
+    let body = FIXED_BODY as u64 + ENTRY_BYTES as u64 * entries as u64;
+    if body > MAX_BODY as u64 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "the manifest of {entries} segments would have a body of {body} bytes, above the {MAX_BODY} bytes that a reader accepts: nothing was published"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// sets the buffer of the tail rows (tests make it tiny, so that every value crosses a buffer boundary)

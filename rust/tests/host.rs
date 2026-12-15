@@ -52,6 +52,8 @@ fn temp(name: &str) -> std::path::PathBuf {
 struct Host {
     asked: Mutex<Vec<(BuildKind, u64)>>,
     refuse: AtomicBool,
+    /// a permit of more bytes than this is refused
+    limit: AtomicU64,
     budget: AtomicU64,
     open_permits: Arc<AtomicU64>,
 }
@@ -61,6 +63,7 @@ impl Host {
         Arc::new(Host {
             asked: Mutex::new(Vec::new()),
             refuse: AtomicBool::new(false),
+            limit: AtomicU64::new(u64::MAX),
             budget: AtomicU64::new(budget),
             open_permits: Arc::new(AtomicU64::new(0)),
         })
@@ -77,7 +80,9 @@ impl HostEnv for Host {
             .lock()
             .unwrap()
             .push((kind, estimated_peak_bytes));
-        if self.refuse.load(Ordering::SeqCst) {
+        if self.refuse.load(Ordering::SeqCst)
+            || estimated_peak_bytes > self.limit.load(Ordering::SeqCst)
+        {
             return None;
         }
         self.open_permits.fetch_add(1, Ordering::SeqCst);
@@ -341,6 +346,43 @@ fn a_segment_whose_codes_were_dropped_at_open_reopens_and_checkpoints() {
     last.close();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+/// the permit of a relayout is sized from what the segment holds, not from the file that still holds the dropped codes (#593): a host that
+/// admits exactly the bytes of the shorter image admits the heap-to-compact relayout of a segment whose codes were dropped at open
+#[test]
+fn a_relayout_after_dropped_codes_is_sized_from_what_the_segment_holds() {
+    // the conversion regenerates the codes that the open dropped, so the permit is about the length of the file (the segment without its codes,
+    // then the codes again): a permit sized from the file plus the dropped codes asks for 1,500 rows of `DIM + 12` bytes (18,000 bytes) more
+    let slack = 4096;
+    let dir = directory("relayout-drop-limit", 3000, true);
+    let host = Host::new(u64::MAX);
+    let t = TieredIndex::open_in_with(
+        &dir,
+        config(VectorStorage::Auto),
+        SumOrder::Scalar,
+        host.clone(),
+    )
+    .unwrap();
+    assert_eq!(t.segments_sq8(), [false, false], "the codes were dropped");
+    host.budget.store(6_000_000, Ordering::SeqCst);
+    let longest = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tvs"))
+        .map(|e| e.metadata().unwrap().len())
+        .max()
+        .unwrap();
+    let limit = longest + slack;
+    host.limit.store(limit, Ordering::SeqCst);
+    let admitted = t.relayout_now().unwrap();
+    let asked = host.asked.lock().unwrap().clone();
+    assert!(
+        admitted,
+        "{limit} bytes admit it, the permit asked {asked:?}"
+    );
+    t.close();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

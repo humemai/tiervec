@@ -566,6 +566,8 @@ pub struct Segment {
     pub(crate) up_off: Vec<u32>,
     pub(crate) up_edges: Vec<u32>,
     pub(crate) sq8: Option<Sq8>,
+    /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
+    pub(crate) dropped_code_bytes: u64,
 }
 
 /// Row numbers or offsets as unsigned values, refused when one is not below `limit` (a negative number is above any limit).
@@ -580,6 +582,14 @@ fn below(values: Vec<u32>, limit: usize, name: &str) -> Result<Vec<u32>, Error> 
 }
 
 impl Segment {
+    /// The length of the image that this segment would serialize to, which the permit of a change of layout is sized from: the file length
+    /// less the codes that were dropped in place (the file keeps its length, which the manifest names).
+    pub(crate) fn held_image_len(&self) -> u64 {
+        self.info
+            .file_length
+            .saturating_sub(self.dropped_code_bytes)
+    }
+
     /// Loads a segment file with the summation order of a default JVM on this CPU.
     pub fn load(path: impl AsRef<Path>) -> Result<Segment, Error> {
         Segment::load_with(path, SumOrder::jvm_default())
@@ -770,6 +780,7 @@ impl Segment {
             up_off,
             up_edges,
             sq8,
+            dropped_code_bytes: 0,
         })
     }
 

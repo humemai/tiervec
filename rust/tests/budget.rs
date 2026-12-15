@@ -383,3 +383,52 @@ fn an_insert_merge_is_charged_for_the_hidden_rows_it_copies_and_a_rebuild_runs_w
     assert!(matches!(t.merge_now(), Err(Error::BuildRefused { .. })));
     assert_eq!(t.segment_count(), 2);
 }
+
+/// A directory of one segment that an fp16 tier wrote, with SQ8 codes beside its fp16 copy or without them (a file from before #592).
+fn fp16_directory(name: &str, sq8: bool) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("tiervec-budget-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = config(sq8);
+    cfg.graph.fp16 = true;
+    cfg.vector_storage = VectorStorage::Auto;
+    let t = tier(cfg);
+    t.checkpoint(&dir).unwrap();
+    for id in 0..3000 {
+        t.add(id, &vector(1, id)).unwrap();
+    }
+    t.seal_now().unwrap();
+    t.checkpoint(&dir).unwrap();
+    t.close();
+    dir
+}
+
+/// the bytes that one open of `dir` allocates, under a configuration with the fp16 copy and no codes
+fn open_allocations(dir: &std::path::Path) -> (u64, Vec<bool>) {
+    let mut cfg = config(false);
+    cfg.graph.fp16 = true;
+    cfg.vector_storage = VectorStorage::Auto;
+    let before = allocated();
+    let t = TieredIndex::open_with(dir, cfg, SumOrder::Scalar).unwrap();
+    let spent = allocated() - before;
+    let sq8 = t.segments_sq8();
+    t.close();
+    (spent, sq8)
+}
+
+/// #593: dropping the codes of an fp16 segment at open is done in place. A round trip through a serialized image (the segment, the image and
+/// the decoded replacement) allocates about the whole segment twice more than an open that has nothing to drop.
+#[test]
+fn dropping_the_codes_of_an_fp16_segment_at_open_makes_no_image() {
+    let with = fp16_directory("drop-with", true);
+    let without = fp16_directory("drop-without", false);
+    let (spent_with, sq8_with) = open_allocations(&with);
+    let (spent_without, sq8_without) = open_allocations(&without);
+    assert_eq!((sq8_with, sq8_without), (vec![false], vec![false]));
+    eprintln!("with codes {spent_with}, without {spent_without}");
+    assert!(
+        spent_with * 2 < spent_without * 3,
+        "the open that drops codes allocated {spent_with} bytes, the one that has none {spent_without}"
+    );
+    let _ = std::fs::remove_dir_all(&with);
+    let _ = std::fs::remove_dir_all(&without);
+}

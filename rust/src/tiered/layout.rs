@@ -288,7 +288,7 @@ impl TieredIndex {
             // the image of the segment is built beside the original, which stays live until the swap, so the estimate holds its whole length
             // besides the new codes (or the vectors) that the conversion makes
             let bytes = relayout_bytes(
-                part.segment.info().file_length,
+                part.segment.held_image_len(),
                 n,
                 self.dim as u64,
                 compact,

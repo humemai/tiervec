@@ -506,7 +506,18 @@ impl TieredIndex {
                     // in place: no image is built, so no second or third copy exists. `file_length` and `header_crc` stay those of the file that
                     // the manifest names and that a checkpoint reuses (a restored part keeps its file id, and the next open reads that file and
                     // drops the codes again); nothing compares them with the in-memory segment, and a relayout that writes a new file takes
-                    // them from the file it wrote. Only the section table forgets the two sections of the codes.
+                    // them from the file it wrote. Only the section table forgets the two sections of the codes, and `held_image_len` sizes a relayout permit
+                    // without them.
+                    p.segment.dropped_code_bytes = p
+                        .segment
+                        .info
+                        .sections
+                        .iter()
+                        .filter(|s| {
+                            s.id == crate::segment::SQ8_CODES || s.id == crate::segment::SQ8_PARAMS
+                        })
+                        .map(|s| s.length)
+                        .sum();
                     p.segment.sq8 = None;
                     p.segment.info.sq8 = false;
                     p.segment.info.sections.retain(|s| {

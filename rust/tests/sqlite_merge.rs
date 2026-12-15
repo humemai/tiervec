@@ -769,3 +769,43 @@ fn a_host_trigger_that_ignores_the_segment_insert_does_not_lose_the_rows() {
         assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{mode:?}");
     }
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_refusal_whose_rollback_fails_is_an_error_not_a_clean_false() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+    let mut w = World::new(Mode::Own, config());
+    w.batch(0, 100);
+    w.batch(100, 100);
+    w.batch(200, 100);
+    let before = w.segments();
+    let plan = w.ix.prepare_merge(&w.conn, false).unwrap().unwrap();
+    w.conn
+        .execute_batch(
+            "CREATE TRIGGER block BEFORE UPDATE ON x_tv_vec BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .unwrap();
+    // inside a host transaction, a host that denies `ROLLBACK TO`: the publish is refused (orphan check) and cannot undo its swap
+    w.conn.execute_batch("BEGIN").unwrap();
+    w.conn
+        .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Savepoint {
+                operation: TransactionOperation::Rollback,
+                ..
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+    let e = w.ix.publish_merge(&w.conn, &plan).unwrap_err();
+    assert!(matches!(e, tiervec::SqliteError::Cleanup(_)), "{e}");
+    assert!(
+        e.to_string().contains("roll it back and do not commit it"),
+        "{e}"
+    );
+    w.conn
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    // the caller does what the error says
+    w.conn.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(w.segments(), before);
+}

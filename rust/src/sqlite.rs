@@ -59,6 +59,9 @@ use crate::writer::built_image_with;
 pub enum SqliteError {
     Tiervec(Error),
     Sqlite(rusqlite::Error),
+    /// A call failed or was refused and the savepoint that it opened could not be rolled back (a host authorizer denied it, for
+    /// instance). The host's transaction then holds the partial changes of the call: roll the transaction back, do not commit it.
+    Cleanup(String),
 }
 
 impl fmt::Display for SqliteError {
@@ -66,6 +69,7 @@ impl fmt::Display for SqliteError {
         match self {
             SqliteError::Tiervec(e) => write!(f, "{e}"),
             SqliteError::Sqlite(e) => write!(f, "sqlite: {e}"),
+            SqliteError::Cleanup(m) => write!(f, "{m}"),
         }
     }
 }
@@ -75,6 +79,7 @@ impl std::error::Error for SqliteError {
         match self {
             SqliteError::Tiervec(e) => Some(e),
             SqliteError::Sqlite(e) => Some(e),
+            SqliteError::Cleanup(_) => None,
         }
     }
 }
@@ -134,16 +139,32 @@ struct Abandon<'a> {
     armed: bool,
 }
 
+impl Abandon<'_> {
+    /// Ends the savepoint (or the transaction) by rolling it back, and says so when that fails: the changes of the call are then still in
+    /// the host's transaction. `why` is what made the call give up, if it was an error.
+    fn rollback(&mut self, why: Option<&SqliteError>) -> Result<()> {
+        self.armed = false;
+        let done = if self.owns_transaction {
+            self.conn.execute_batch("ROLLBACK")
+        } else {
+            self.conn
+                .execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
+        };
+        done.map_err(|e| {
+            let first = why.map(|w| format!(" (the call failed first: {w})")).unwrap_or_default();
+            SqliteError::Cleanup(format!(
+                "the changes of a tiervec call could not be rolled back ({e}){first}: the transaction holds partial changes of the index, so roll it back and do not commit it"
+            ))
+        })
+    }
+}
+
 impl Drop for Abandon<'_> {
     fn drop(&mut self) {
+        // only a callback that unwound gets here (every other path rolls back with `rollback`, which reports a failure): the error of a
+        // cleanup that fails during a panic has nowhere to go
         if self.armed {
-            // a failure of the cleanup itself leaves the rest to the host; the first error is the one to report
-            let _ = if self.owns_transaction {
-                self.conn.execute_batch("ROLLBACK")
-            } else {
-                self.conn
-                    .execute_batch("ROLLBACK TO tv_atomic; RELEASE tv_atomic")
-            };
+            let _ = self.rollback(None);
         }
     }
 }
@@ -158,15 +179,26 @@ fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<
         owns_transaction,
         armed: true,
     };
-    let value = body()?;
-    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: the guard
-    // then abandons it
-    conn.execute_batch("RELEASE tv_atomic")?;
+    let value = match body() {
+        Ok(v) => v,
+        Err(e) => {
+            guard.rollback(Some(&e))?;
+            return Err(e);
+        }
+    };
+    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: it is
+    // rolled back then
+    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
+        let e = SqliteError::from(e);
+        guard.rollback(Some(&e))?;
+        return Err(e);
+    }
     guard.armed = false;
     Ok(value)
 }
 
-/// `atomically` for a body that may refuse: when it returns false, its writes are rolled back, not released.
+/// `atomically` for a body that may refuse: when it returns false, its writes are rolled back, not released. A rollback that fails is an
+/// error, never `Ok(false)`, which means that nothing changed.
 fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> Result<bool> {
     let owns_transaction = conn.is_autocommit();
     conn.execute_batch("SAVEPOINT tv_atomic")?;
@@ -175,11 +207,22 @@ fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> 
         owns_transaction,
         armed: true,
     };
-    if !body()? {
-        // the guard ends the savepoint (or the transaction it opened) by rolling it back
-        return Ok(false);
+    match body() {
+        Ok(true) => {}
+        Ok(false) => {
+            guard.rollback(None)?;
+            return Ok(false);
+        }
+        Err(e) => {
+            guard.rollback(Some(&e))?;
+            return Err(e);
+        }
     }
-    conn.execute_batch("RELEASE tv_atomic")?;
+    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
+        let e = SqliteError::from(e);
+        guard.rollback(Some(&e))?;
+        return Err(e);
+    }
     guard.armed = false;
     Ok(true)
 }

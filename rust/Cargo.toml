@@ -31,7 +31,8 @@ rusqlite = { version = "0.44.0", optional = true }
 [features]
 default = []
 sqlite = ["dep:rusqlite"]
-sqlite-bundled = ["sqlite", "rusqlite/bundled"]
+# `hooks`: the tests deny a statement with an authorizer, to check that a failed cleanup is reported
+sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 
 # loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
 [lints.rust]

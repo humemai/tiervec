@@ -664,6 +664,15 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
     // an update still hides the old copy in every segment that has it
     put(&c, 3, &vector(9_003));
     assert!(ix.seal(&c).unwrap());
+    // the older segment that held id 3 (the 5th, after the one of id 1000 and the ids 0, 1, 2) has its tombstone, and no other one has any
+    let tombstones: Vec<(i64, i64)> = c
+        .prepare("SELECT seg, id FROM x_tv_del ORDER BY seg, id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tombstones, vec![(5, 3)]);
     let q = vector(3);
     assert_ne!(search(&ix, &c, &q, 1, 200)[0].id, 3);
     assert_eq!(search(&ix, &c, &vector(9_003), 1, 200)[0].id, 3);
@@ -776,4 +785,115 @@ fn a_filter_that_panics_leaves_no_transaction_of_the_adapter_open() {
     drop(other);
     drop(c);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn temp_tables_named_like_the_index_tables_are_left_alone_and_not_read() {
+    let c = host_db();
+    for i in 0..100 {
+        put(&c, i, &vector(i as u64));
+    }
+    c.execute_batch(
+        "CREATE TEMP TABLE x_tv_vec (a); CREATE TEMP TABLE x_tv_del (seg INTEGER, id INTEGER, ver INTEGER);",
+    )
+    .unwrap();
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    let temp: i64 = c
+        .query_row(
+            "SELECT count(*) FROM temp.sqlite_master WHERE name IN ('x_tv_vec', 'x_tv_del')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(temp, 2, "create_over dropped a TEMP table of the caller");
+    assert!(ix.seal(&c).unwrap());
+    // the trigger writes the mark to main.x_tv_del: the read must see it, not the empty TEMP table of that name
+    put(&c, 7, &vector(9_007));
+    let top = search(&ix, &c, &vector(9_007), 1, 200)[0];
+    assert_eq!((top.id, top.score), (7, 0.0));
+    assert_ne!(search(&ix, &c, &vector(7), 1, 200)[0].id, 7);
+    assert!(ix.seal(&c).unwrap());
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let temp: i64 = c
+        .query_row(
+            "SELECT count(*) FROM temp.sqlite_master WHERE name IN ('x_tv_vec', 'x_tv_del')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(temp, 2, "drop_index dropped a TEMP table of the caller");
+    let main: i64 = c
+        .query_row(
+            "SELECT count(*) FROM main.sqlite_master WHERE name LIKE 'x_tv_%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(main, 0);
+}
+
+#[test]
+fn drop_index_finds_the_triggers_of_a_host_table_spelled_in_another_case() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE H (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    // a write to the host must not fail on a trigger that points at dropped tables
+    c.execute("INSERT INTO H VALUES (1, ?1)", [blob(&vector(1))])
+        .unwrap();
+    c.execute("UPDATE H SET v = ?1", [blob(&vector(2))])
+        .unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_plan_of_a_dropped_index_is_not_published_into_the_one_made_again() {
+    let c = host_db();
+    for i in 0..50 {
+        put(&c, i, &vector(i as u64));
+    }
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let again = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    // the same name, the same version 0 and the same watermark: only the instance tells them apart
+    assert!(!again.publish(&c, &plan).unwrap());
+    assert_eq!(again.segment_count(&c).unwrap(), 0);
+    assert_eq!(again.tail_rows(&c).unwrap(), 50);
+    // the plan of the index itself is still good, also through another handle of it
+    let opened = SqliteIndex::open(&c, "x", config()).unwrap();
+    let own = opened.prepare_seal(&c).unwrap().unwrap();
+    assert!(again.publish(&c, &own).unwrap());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_rolled_back_replace_with_the_same_bytes_leaves_one_live_copy() {
+    let c = host_db();
+    put(&c, 1, &[0.0; DIM]);
+    put(&c, 2, &[1.0; DIM]);
+    let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("BEGIN").unwrap();
+    put(&c, 1, &[0.0; DIM]);
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    c.execute_batch("ROLLBACK").unwrap();
+    assert!(ix.publish(&c, &plan).unwrap());
+    // two copies of row 1 would take both rescore slots and leave row 2 out
+    let mut ids: Vec<i64> = search(&ix, &c, &[0.0; DIM], 2, 2)
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![1, 2]);
 }

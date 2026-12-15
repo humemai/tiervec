@@ -3,7 +3,13 @@
 //!
 //! ```text
 //! cargo run --release --locked --example prefetch607 -- [--rows 100000] [--dim 768] [--mode sq8|fp32] [--queries 500] [--rounds 7] [--ef 100]
+//!     [--seed N] [--threads 3] [--data BASE.bin --queries-file QUERIES.bin]
 //! ```
+//!
+//! `--seed` seeds the random rows (the queries use seed + 1). `--data` reads the first `--rows` rows of a file of fp32 rows (8 byte header, then
+//! row-major little-endian; `--dim` must match the header) in place of the random rows, and `--queries-file` the first `--queries` queries of
+//! such a file. Besides the summary line, every round prints one `ROUND` line (microseconds per search of each arm), and `ROUNDS epoch_start`
+//! and `ROUNDS epoch_end` (Unix seconds) bound the timed part, so that a host's heat samples can be compared with it.
 //!
 //! Builds one sealed segment of `--rows` random unit vectors in memory (`--mode sq8` walks on SQ8 codes, `fp32` on the fp32 rows), then
 //! searches every query with the prefetch on and off, the order of the two arms alternating per round. The hits of the two arms must be
@@ -41,7 +47,42 @@ fn arg(args: &[String], name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn build(rows: usize, dim: usize, sq8: bool) -> Result<TieredIndex, String> {
+/// the first `n` rows of a file of fp32 rows with an 8 byte header (u32 rows, u32 dim)
+fn read_rows(path: &str, n: usize, dim: usize) -> Result<Vec<Vec<f32>>, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut h = [0u8; 8];
+    f.read_exact(&mut h).map_err(|e| format!("{path}: {e}"))?;
+    let (total, d) = (
+        u32::from_le_bytes(h[..4].try_into().unwrap()) as usize,
+        u32::from_le_bytes(h[4..].try_into().unwrap()) as usize,
+    );
+    if d != dim || total < n {
+        return Err(format!("{path}: has {total} x {d}, wanted {n} x {dim}"));
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut buf = vec![0u8; dim * 4];
+    for _ in 0..n {
+        f.read_exact(&mut buf).map_err(|e| format!("{path}: {e}"))?;
+        out.push(
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect(),
+        );
+    }
+    Ok(out)
+}
+
+fn build(
+    rows: usize,
+    dim: usize,
+    sq8: bool,
+    seed: u64,
+    threads: usize,
+    data: Option<&str>,
+) -> Result<TieredIndex, String> {
     let mut cfg = Config::defaults();
     cfg.tail_limit = u32::MAX / 2;
     cfg.tail_age_ms = 0;
@@ -49,12 +90,18 @@ fn build(rows: usize, dim: usize, sq8: bool) -> Result<TieredIndex, String> {
     cfg.graph.m = 16;
     cfg.graph.ef_construction = 64;
     cfg.graph.sq8 = sq8;
-    cfg.build_threads = 3;
+    cfg.build_threads = threads as u32;
     let e = |e: tiervec::Error| format!("{e:?}");
     let t = TieredIndex::create(dim, Metric::Cosine, cfg).map_err(e)?;
-    let mut rng = Rng(0x9e3779b97f4a7c15);
-    for id in 0..rows as i64 {
-        t.add(id, &rng.unit(dim)).map_err(e)?;
+    if let Some(path) = data {
+        for (id, v) in read_rows(path, rows, dim)?.iter().enumerate() {
+            t.add(id as i64, v).map_err(e)?;
+        }
+    } else {
+        let mut rng = Rng(seed);
+        for id in 0..rows as i64 {
+            t.add(id, &rng.unit(dim)).map_err(e)?;
+        }
     }
     t.seal_now().map_err(e)?;
     Ok(t)
@@ -69,15 +116,38 @@ fn run() -> Result<(), String> {
         .map_err(|_| "queries")?;
     let rounds: usize = arg(&args, "--rounds", "7").parse().map_err(|_| "rounds")?;
     let ef: usize = arg(&args, "--ef", "100").parse().map_err(|_| "ef")?;
-    let sq8 = arg(&args, "--mode", "sq8") == "sq8";
+    let mode = arg(&args, "--mode", "sq8");
+    if mode != "sq8" && mode != "fp32" {
+        return Err("--mode is sq8 or fp32".into());
+    }
+    let sq8 = mode == "sq8";
+    let seed: u64 = arg(&args, "--seed", "11400714819323198485")
+        .parse()
+        .map_err(|_| "seed")?;
+    let threads: usize = arg(&args, "--threads", "3")
+        .parse()
+        .map_err(|_| "threads")?;
+    let data = arg(&args, "--data", "");
+    let qfile = arg(&args, "--queries-file", "");
     let t = Instant::now();
-    let index = build(rows, dim, sq8)?;
+    let index = build(
+        rows,
+        dim,
+        sq8,
+        seed,
+        threads,
+        (!data.is_empty()).then_some(data.as_str()),
+    )?;
     eprintln!("built {rows} x {dim} in {:.0} s", t.elapsed().as_secs_f64());
     if index.segment_count() != 1 || index.pending_tail() != 0 {
         return Err("expected one sealed segment and an empty tail".into());
     }
-    let mut rng = Rng(12345);
-    let qs: Vec<Vec<f32>> = (0..queries).map(|_| rng.unit(dim)).collect();
+    let qs: Vec<Vec<f32>> = if qfile.is_empty() {
+        let mut rng = Rng(seed.wrapping_add(1));
+        (0..queries).map(|_| rng.unit(dim)).collect()
+    } else {
+        read_rows(&qfile, queries, dim)?
+    };
     let params = tiervec::SearchParams::new(10, ef).compact_ef(ef);
     let (mut on, mut off) = (Scratch::new(), Scratch::new());
     off.set_prefetch(false);
@@ -92,6 +162,12 @@ fn run() -> Result<(), String> {
     };
     search(&mut on)?; // warm the page cache and the caches
     let (mut t_on, mut t_off) = (Vec::new(), Vec::new());
+    let epoch = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+    };
+    println!("ROUNDS epoch_start {:.3}", epoch());
     for r in 0..rounds {
         let order = if r % 2 == 0 {
             [true, false]
@@ -115,7 +191,26 @@ fn run() -> Result<(), String> {
         if got[0] != got[1] {
             return Err("the hits differ between the arms".into());
         }
+        println!(
+            "ROUND {} rows {rows} dim {dim} mode {mode} off_us {:.2} on_us {:.2}",
+            r + 1,
+            t_off[r],
+            t_on[r]
+        );
     }
+    println!("ROUNDS epoch_end {:.3}", epoch());
+    let quart = |v: &[f64]| {
+        let mut w = v.to_vec();
+        w.sort_by(|a, b| a.total_cmp(b));
+        (w[w.len() / 4], w[w.len() / 2], w[(3 * w.len()) / 4])
+    };
+    let ratios: Vec<f64> = t_off.iter().zip(&t_on).map(|(a, b)| a / b).collect();
+    let (rq1, rmed, rq3) = quart(&ratios);
+    let (oq1, omed, oq3) = quart(&t_off);
+    let (nq1, nmed, nq3) = quart(&t_on);
+    println!(
+        "SUMMARY rows {rows} dim {dim} mode {mode} rounds {rounds} off_us q1 {oq1:.2} med {omed:.2} q3 {oq3:.2} on_us q1 {nq1:.2} med {nmed:.2} q3 {nq3:.2} ratio_off_over_on q1 {rq1:.3} med {rmed:.3} q3 {rq3:.3} hits_equal_every_round true"
+    );
     let med = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.total_cmp(b));
         v[v.len() / 2]
@@ -123,7 +218,7 @@ fn run() -> Result<(), String> {
     let (a, b) = (med(&mut t_off), med(&mut t_on));
     println!(
         "rows {rows} dim {dim} mode {} ef {ef} queries {queries} rounds {rounds}: median us per search, without {a:.1}, with {b:.1}, ratio {:.3}; hits equal in every round",
-        if sq8 { "sq8" } else { "fp32" },
+        mode,
         a / b
     );
     Ok(())

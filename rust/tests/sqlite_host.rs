@@ -1200,15 +1200,10 @@ fn the_trigger_names_of_an_index_belong_to_it() {
         "DROP TRIGGER x_tv_upd; CREATE TRIGGER x_tv_upd AFTER UPDATE ON h BEGIN SELECT 1; END;",
     )
     .unwrap();
-    SqliteIndex::drop_index(&c, "x").unwrap();
-    let left: Vec<String> = c
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    assert_eq!(left, ["x_tv_upd"]);
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(e.contains("x_tv_upd") && e.contains("by hand"), "{e}");
+    assert_eq!(triggers(&c), 4, "nothing was dropped");
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
 }
 
 /// `drop_index` takes a trigger as the index's own only when its SQL is the text that `create_over` wrote (#610, review of #620)
@@ -1230,8 +1225,18 @@ fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
         "DROP TRIGGER x_tv_nul; CREATE TRIGGER x_tv_nul AFTER INSERT ON h BEGIN SELECT 'INTO \"x_tv_del\"'; END;",
     )
     .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(e.contains("x_tv_nul") && e.contains("by hand"), "{e}");
+    assert_eq!(names(&c).len(), 4, "nothing was dropped");
+    SqliteIndex::open(&c, "x", only_config()).unwrap();
+    // dropped by hand, the index drops
+    c.execute_batch("DROP TRIGGER x_tv_nul").unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER x_tv_nul AFTER INSERT ON h BEGIN SELECT 1; END; DROP TRIGGER x_tv_nul",
+    )
+    .unwrap();
     SqliteIndex::drop_index(&c, "x").unwrap();
-    assert_eq!(names(&c), ["x_tv_nul"]);
+    assert!(names(&c).is_empty());
     // another spelling of the index name finds and drops its triggers and tables
     let c = host_db();
     SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
@@ -1266,6 +1271,56 @@ fn drop_index_recognizes_its_triggers_by_their_text_and_name_as_sqlite_does() {
     );
     assert_eq!(names(&c), before);
     SqliteIndex::open(&c, "x", only_config()).unwrap();
+}
+
+/// a renamed column rewrites the triggers: `drop_index` refuses, and drops once they are dropped by hand; a masked manifest field refuses (#620)
+#[test]
+fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.execute_batch("ALTER TABLE h RENAME COLUMN v TO w")
+        .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    assert!(
+        e.contains("trigger `x_tv_upd` on `h` is not the text this index created")
+            && e.contains("drop that trigger by hand, then drop the index again"),
+        "{e}"
+    );
+    let n = |c: &Connection, ty: &str| -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = ?1 AND name LIKE 'x\\_tv\\_%' ESCAPE '\\'",
+            [ty],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    c.execute_batch(
+        "DROP TRIGGER x_tv_ins; DROP TRIGGER x_tv_upd; DROP TRIGGER x_tv_del; DROP TRIGGER x_tv_nul",
+    )
+    .unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
+    // a masked `host_col` of the manifest
+    let mut c = host_db();
+    SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "x_tv_manifest",
+            column_name: "host_col",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let e = SqliteIndex::drop_index(&c, "x").err().unwrap().to_string();
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(
+        e.contains("x_tv_manifest") && e.contains("nothing was dropped"),
+        "{e}"
+    );
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
 }
 
 /// an index opens only with the codes-only setting that it was made with

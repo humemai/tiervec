@@ -26,7 +26,7 @@
 //! The manifest holds a watermark: the segments hold rows with an id at most the watermark. The tail is the host rows above it, and the host rows
 //! that were changed since (they are in `<name>_tv_del` with `seg = 0`), searched exactly from the host. Triggers on the host table (made by
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
-//! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops only a trigger whose stored SQL equals the text that `create_over` generates for the manifest's host table, column and key. Nothing else is written per row. A seal publishes a segment and a higher
+//! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops a trigger of one of those names only when its stored SQL equals the text that `create_over` generates for the manifest's host table, column and key, and refuses (dropping nothing) when a trigger of such a name is anything else. Nothing else is written per row. A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
 //!
 //! # Columns that a connection must read
@@ -766,34 +766,47 @@ impl SqliteIndex {
                 .and_then(|n| n.strip_suffix("_tv_manifest"))
                 .unwrap_or(name)
                 .to_string();
-            let host: Option<(String, String, String)> = conn
-                .query_row(
+            // a host-column index has no `_tv_vec` table (`create_over` drops it): its manifest must then name the host table, column and key,
+            // and a field that reads NULL is an authorizer's mask, not an own-vector index
+            let host_mode = stored.is_some()
+                && conn.query_row(
+                    "SELECT count(*) = 0 FROM main.sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+                    [format!("{made_as}_tv_vec")],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            let mut ours = Vec::new();
+            if host_mode {
+                let (t, c, k): (Option<String>, Option<String>, Option<String>) = conn.query_row(
                     &format!(
                         "SELECT host_table, host_col, host_id FROM {} WHERE k = 1",
                         tables[0]
                     ),
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .ok();
-            let mut ours = Vec::new();
-            if let Some((t, c, k)) = &host {
+                )?;
+                let (Some(t), Some(c), Some(k)) = (t, c, k) else {
+                    return Err(Error::Argument(format!(
+                        "the host table, column or key of the index `{made_as}` cannot be read from `{made_as}_tv_manifest` on this connection (an SQLite authorizer masks it), so its triggers cannot be recognized: nothing was dropped; allow reads of `{made_as}_tv_manifest` on this connection, or run `drop_index` on a connection that may read it"
+                    ))
+                    .into());
+                };
                 for suffix in TRIGGER_SUFFIXES {
                     let trigger = format!("{made_as}_tv_{suffix}");
-                    let want = trigger_sql(&made_as, suffix, t, c, k)?;
+                    let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
                     match trigger_row(conn, &trigger)? {
                         None => {}
-                        Some((_, None)) => {
+                        Some((_, Some(sql))) if sql == want => ours.push(trigger),
+                        Some((on, sql)) => {
+                            let why = if sql.is_some() {
+                                "is not the text this index created (a renamed table or column, or another trigger)"
+                            } else {
+                                "has SQL that this connection cannot read (an authorizer masks `sqlite_master.sql`)"
+                            };
                             return Err(Error::Argument(format!(
-                                "the SQL of the trigger `{trigger}` cannot be read on this connection (an SQLite authorizer masks `sqlite_master.sql`), so it cannot be told from a trigger of the host: nothing was dropped; allow reads of `sqlite_master.sql` on this connection, or run `drop_index` on a connection that may read it"
+                                "trigger `{trigger}` on `{on}` {why}: nothing was dropped; drop that trigger by hand, then drop the index again"
                             ))
                             .into());
                         }
-                        Some((_, Some(sql))) if sql == want => ours.push(trigger),
-                        Some((_, Some(sql))) if std::env::var("TVDBG").is_ok() => {
-                            panic!("{sql:?}\n{want:?}")
-                        }
-                        Some(_) => {}
                     }
                 }
             }

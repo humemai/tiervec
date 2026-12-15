@@ -852,3 +852,40 @@ fn a_host_trigger_that_ignores_a_mark_does_not_bring_a_deleted_vector_back() {
     assert_eq!(n, 50);
     assert_eq!(w.hits(&vector(7), 1)[0].id, 7);
 }
+
+#[test]
+#[cfg(feature = "sqlite-bundled")]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_live_row_whose_vector_cannot_be_read_refuses_the_merge_and_is_not_lost() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut w = World::new(Mode::Host, config());
+    w.batch(0, 100);
+    w.batch(100, 100);
+    w.batch(200, 100);
+    let before = w.segments();
+    // an authorizer of this connection that makes the vector column read as NULL
+    w.conn
+        .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "h",
+                column_name: "v",
+            } => Authorization::Ignore,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+    let e = w.ix.prepare_merge(&w.conn, true).err().unwrap();
+    assert!(e.to_string().contains("no readable vector"), "{e}");
+    assert!(w.ix.merge_now(&w.conn).is_err());
+    w.conn
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert_eq!(w.segments(), before, "nothing was merged");
+    assert_eq!(w.hits(&vector(150), 1)[0].id, 150);
+    assert!(w.recall() >= 0.99);
+    // a host update to NULL is a marked change: the merge goes on without that row
+    w.conn
+        .execute("UPDATE h SET v = NULL WHERE id = 150", [])
+        .unwrap();
+    assert!(w.ix.merge_now(&w.conn).unwrap());
+    assert!(w.hits(&vector(150), 3).iter().all(|h| h.id != 150));
+}

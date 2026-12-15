@@ -1639,11 +1639,20 @@ impl SqliteIndex {
                         if bits[row >> 6] >> (row & 63) & 1 == 1 {
                             continue;
                         }
-                        // a row that the host lost or that has no readable vector is hidden by its mark already; it stays out
+                        // a row that the host changed or deleted has a mark and was skipped above (a write to NULL is such a change: its trigger
+                        // marks it). A row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
+                        // dropped: the plan is refused, because the publish would delete the only segment that holds it
                         let bytes: Option<Option<Vec<u8>>> =
                             read.query_row([id], |r| r.get(0)).optional()?;
-                        if let Some(b) = bytes.flatten().filter(|b| b.len() == self.dim * 4) {
-                            rows.push((id, 0, vector_of(&b, self.dim)?));
+                        match bytes.flatten().filter(|b| b.len() == self.dim * 4) {
+                            Some(b) => rows.push((id, 0, vector_of(&b, self.dim)?)),
+                            None => {
+                                return Err(Error::Argument(format!(
+                                    "the host row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
+                                    self.dim
+                                ))
+                                .into());
+                            }
                         }
                     }
                 }

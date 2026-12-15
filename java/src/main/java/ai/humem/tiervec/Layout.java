@@ -6,22 +6,35 @@ package ai.humem.tiervec;
  * {@link TieredIndex.VectorStorage#AUTO} a tier holds its segments in one of two layouts: fp32 on the heap, or compact (SQ8 codes on the heap
  * and fp32 mapped); with {@code graph.sq8} the first one has codes too. Every figure here is arithmetic over the rows, the dimension, and
  * {@code M}; none is a measurement. With {@code fp16} (#568) the sealed vectors are an fp16 copy on the heap, 2 * dim bytes a row (the Rust build widens it to fp32 on load and holds 4 * dim), and are never mapped.
+ * With {@code codesOnly} ({@code graph.sq8Only}, #562) a sealed row holds its codes and no vector at all, on the heap: no layout is smaller, so a
+ * tier of this mode has one layout under any {@code vectorStorage}.
  */
-record Layout(boolean sq8, boolean mapped, boolean fp16) {
+record Layout(boolean sq8, boolean mapped, boolean fp16, boolean codesOnly) {
+    /** a layout with its vectors: the fp32 copy, mapped or on the heap, or the fp16 copy */
+    Layout(boolean sq8, boolean mapped, boolean fp16) {
+        this(sq8, mapped, fp16, false);
+    }
+
+    /** the layout of a tier that is configured with {@code graph}, on the heap */
+    static Layout onHeap(GraphIndex.Params graph) {
+        return new Layout(graph.sq8(), false, graph.fp16(), graph.sq8Only());
+    }
+
     /** the layout that a tier under {@code AUTO} takes when its rows do not fit in fp32 on the heap */
     static Layout compact(GraphIndex.Params graph) {
+        if (graph.sq8Only()) return onHeap(graph); // the codes are all there is; nothing is smaller
         // an fp16 copy is never mapped and codes beside it add heap, so its compact layout is the heap layout: no change that grows the heap
         return graph.fp16() ? new Layout(graph.sq8(), true, true) : new Layout(true, true, false);
     }
 
     /** the bytes of a vector in a graph under construction: fp32, and with SQ8 the codes and their three numbers */
     long graphVectorBytes(int dim) {
-        return 4L * dim + (sq8 ? dim + 12L : 0L);
+        return 4L * dim + (sq8 ? dim + 12L : 0L); // the builder holds the fp32 vector in every mode (#562 too)
     }
 
     /** the bytes of the full-precision vector of a sealed row on the heap: the fp16 copy, or the fp32 vector unless it is mapped from its file */
     long sealedVectorBytes(int dim) {
-        return fp16 ? 2L * dim : mapped ? 0L : 4L * dim;
+        return codesOnly ? 0L : fp16 ? 2L * dim : mapped ? 0L : 4L * dim;
     }
 
     /**

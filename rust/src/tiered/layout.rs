@@ -23,6 +23,9 @@ pub(crate) struct Layout {
     pub(crate) mapped: bool,
     /// the sealed vectors are the fp16 copy: 2 * dim bytes a row on the heap, never mapped (`Layout.fp16`)
     pub(crate) fp16: bool,
+    /// a sealed row holds its SQ8 codes and no vector at all, on the heap (`graph.sq8Only`, `Layout.codesOnly`): no layout is smaller, so a tier of
+    /// this mode has one layout under any `vectorStorage`
+    pub(crate) codes_only: bool,
 }
 
 impl Layout {
@@ -33,6 +36,7 @@ impl Layout {
             sq8: sq8 || !fp16,
             mapped: true,
             fp16,
+            codes_only: false,
         }
     }
 
@@ -41,6 +45,7 @@ impl Layout {
             sq8: cfg.graph.sq8,
             mapped: false,
             fp16: cfg.graph.fp16,
+            codes_only: cfg.graph.sq8_only,
         }
     }
 
@@ -51,7 +56,9 @@ impl Layout {
     /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`): the fp16 copy keeps its half words on the heap
     /// (2 * dim, never mapped, as `SealedVectors.Half`); otherwise the fp32 vector unless it is mapped
     pub(crate) fn sealed_vector_bytes(&self, dim: u64) -> u64 {
-        if self.fp16 {
+        if self.codes_only {
+            0
+        } else if self.fp16 {
             2 * dim
         } else if self.mapped {
             0
@@ -164,7 +171,7 @@ pub(crate) fn wants_compact_stored(
 impl TieredIndex {
     /// whether the settings leave the layout to the tier (`vectorStorage AUTO`)
     pub(crate) fn automatic(cfg: &Config) -> bool {
-        cfg.vector_storage == VectorStorage::Auto
+        cfg.vector_storage == VectorStorage::Auto && !cfg.graph.sq8_only // codes-only rows have one layout
     }
 
     /// under the write lock: the rows of the tier, tails included (`rowsOf`), as `[tail rows, segment rows stored as fp32, segment rows stored
@@ -187,8 +194,11 @@ impl TieredIndex {
         if !Self::automatic(cfg) {
             return Layout {
                 sq8: cfg.graph.sq8,
-                mapped: cfg.vector_storage == VectorStorage::Mapped && w.spills(),
+                mapped: cfg.vector_storage == VectorStorage::Mapped
+                    && w.spills()
+                    && !cfg.graph.sq8_only,
                 fp16: cfg.graph.fp16,
+                codes_only: cfg.graph.sq8_only,
             };
         }
         if !w.spills() {
@@ -455,6 +465,7 @@ mod tests {
                     sq8,
                     mapped: false,
                     fp16,
+                    codes_only: false,
                 };
                 assert!(
                     Layout::compact(sq8, fp16).row_bytes(dim, 16) <= heap.row_bytes(dim, 16),
@@ -513,6 +524,7 @@ mod tests {
                         sq8: f[3] == "true",
                         mapped: f[4] == "true",
                         fp16: false,
+                        codes_only: false,
                     };
                     let (budget, held): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
                     let want: usize = f[7].parse().unwrap();
@@ -569,7 +581,12 @@ mod tests {
     #[test]
     fn the_fp16_copy_keeps_its_half_words_on_the_heap() {
         let (dim, m) = (768u64, 16u64);
-        let at = |sq8, mapped, fp16| Layout { sq8, mapped, fp16 };
+        let at = |sq8, mapped, fp16| Layout {
+            sq8,
+            mapped,
+            fp16,
+            codes_only: false,
+        };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
         let (heap16, mapped16) = (at(false, false, true), at(false, true, true));
         let fp32_row = 2 * (4 * dim + 12 * m) + 200;

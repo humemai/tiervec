@@ -352,7 +352,7 @@ public final class MemoryPerRow {
             c.mergeRatePerSec(),
             c.hardTailFactor(),
             c.tailQuant(),
-            new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws(), p.fp16()),
+            new GraphIndex.Params(p.M(), p.efConstruction(), p.efSearch(), p.alpha(), sq8, p.seed(), p.outsideDraws(), p.fp16(), false),
             c.buildThreads(),
             c.splitBeam(),
             c.mergeTriggerRatio(),

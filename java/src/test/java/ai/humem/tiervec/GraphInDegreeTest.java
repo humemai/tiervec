@@ -26,7 +26,7 @@ class GraphInDegreeTest {
     void theInDegreeOfALiveRowCountsOnlyTheEdgesOfLiveRowsAfterConsolidate() {
         int n = 300;
         for (long seed = 0; seed < 10; seed++) {
-            GraphIndex g = new GraphIndex(DIM, Metric.L2, new GraphIndex.Params(4, 24, 50, 1.0f, false, seed, 0, false));
+            GraphIndex g = new GraphIndex(DIM, Metric.L2, new GraphIndex.Params(4, 24, 50, 1.0f, false, seed, 0, false, false));
             for (int id = 0; id < n; id++) g.add(id, vec(seed * 10_000 + id));
             for (int id = 0; id < n; id += 3) g.delete(id);
             g.hookBeforeOrphans = () -> check(g, n, "before the orphan repair");

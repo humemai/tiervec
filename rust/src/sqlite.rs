@@ -360,6 +360,13 @@ impl SqliteIndex {
         cfg: Config,
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
+        if cfg.graph.sq8_only {
+            // the index keeps its own copy of every vector here, which is what the mode leaves out; the host that stores the vectors is `create_over`'s
+            return Err(Error::Argument(
+                "graph.sq8Only is not offered by an index that keeps its own vectors".into(),
+            )
+            .into());
+        }
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
@@ -410,9 +417,9 @@ impl SqliteIndex {
         metric: Metric,
         cfg: Config,
     ) -> Result<SqliteIndex> {
-        if !cfg.graph.sq8 || cfg.graph.fp16 {
+        if !cfg.graph.sq8 || cfg.graph.fp16 || cfg.graph.sq8_only {
             return Err(Error::Argument(
-                "an index over a host column walks on SQ8 codes: set graph.sq8 and not graph.fp16"
+                "an index over a host column walks on SQ8 codes: set graph.sq8 and neither graph.fp16 nor graph.sq8Only"
                     .into(),
             )
             .into());

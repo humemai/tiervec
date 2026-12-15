@@ -24,6 +24,9 @@ pub(crate) enum Vectors {
     Half(Vec<u16>),
     /// no vectors in the segment: the host holds them (`VectorSource`, issue #577)
     External,
+    /// no vectors in the segment, none anywhere: a row is decoded from the SQ8 codes of the segment, `base + delta * code` (`SealedVectors.Codes` of Java,
+    /// footer flag bit 3, `GraphParams::sq8_only`). The codes are the segment's own and are counted with them
+    Codes,
 }
 
 pub(crate) struct Map {
@@ -40,7 +43,7 @@ impl Vectors {
         match self {
             Vectors::Heap(v) => Some(v),
             Vectors::Mapped(m) => Some(m.as_slice()),
-            Vectors::Half(_) | Vectors::External => None,
+            Vectors::Half(_) | Vectors::External | Vectors::Codes => None,
         }
     }
 
@@ -52,7 +55,7 @@ impl Vectors {
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Vectors::Heap(v) => v.len() * 4,
-            Vectors::Mapped(_) | Vectors::External => 0,
+            Vectors::Mapped(_) | Vectors::External | Vectors::Codes => 0,
             Vectors::Half(v) => v.len() * 2,
         }
     }

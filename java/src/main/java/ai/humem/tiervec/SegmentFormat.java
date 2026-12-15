@@ -29,6 +29,8 @@ public final class SegmentFormat {
         MINOR = 0;
     /** the minor version of a file with section VEC16 (the fp16 copy, #568); a file with VEC is written with {@link #MINOR} */
     public static final int MINOR_FP16 = 1;
+    /** the minor version of a file with no full-precision vector: only SQ8 codes, footer flag bit 3 (codes only, #562). Minor 2 is the external vectors of the Rust build */
+    public static final int MINOR_CODES_ONLY = 3;
     public static final int HEADER_BLOCK = 4096;
     public static final int ALIGN = 4096;
     /** bytes of the header block that carry fields (the header CRC is the last 4 of them) */

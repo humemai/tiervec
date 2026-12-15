@@ -1929,7 +1929,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private boolean automatic() {
-        return cfg.vectorStorage() == VectorStorage.AUTO;
+        return cfg.vectorStorage() == VectorStorage.AUTO && !cfg.graph().sq8Only(); // codes-only rows have one layout (#562)
     }
 
     /** the first layout of AUTO: fp32 on the heap, with codes only when the configuration asks for them */
@@ -1938,7 +1938,7 @@ public final class TieredIndex implements VecIndex {
     }
 
     private static Layout onHeap(Config cfg) {
-        return new Layout(cfg.graph().sq8(), false, cfg.graph().fp16());
+        return Layout.onHeap(cfg.graph());
     }
 
     /**
@@ -1986,7 +1986,7 @@ public final class TieredIndex implements VecIndex {
 
     /** the layout of a build that starts now */
     private Layout layout() {
-        if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null, cfg.graph().fp16());
+        if (!automatic()) return new Layout(cfg.graph().sq8(), spillDir != null, cfg.graph().fp16(), cfg.graph().sq8Only());
         if (spillDir == null) return onHeap(); // nothing can be mapped without a directory
         View v = view;
         return wantsCompact(cfg, dim, rowsOf(v), otherPrecisionRows(v.segs), memoryRoom(), anyCompact(v.segs)) ? Layout.compact(cfg.graph()) : onHeap();
@@ -3182,7 +3182,11 @@ public final class TieredIndex implements VecIndex {
                     if (insert) {
                         GraphIndex gi = GraphIndex.fromSealed(
                             largest.g.as(largest.g.vectors, how.sq8()),
-                            largest.g.params.withOutsideDraws(cfg.graph().outsideDraws()).withSq8(how.sq8()).withFp16(cfg.graph().fp16())
+                            largest.g.params
+                                .withOutsideDraws(cfg.graph().outsideDraws())
+                                .withSq8(how.sq8())
+                                .withFp16(cfg.graph().fp16())
+                                .withSq8Only(cfg.graph().sq8Only())
                         );
                         for (int r = 0; r < kept.length; r++) {
                             if (!kept[r]) gi.delete(largest.g.ids[r]); // before the inserts: another input may hold the newer vector of the id
@@ -4292,7 +4296,7 @@ public final class TieredIndex implements VecIndex {
                 // named
                 else discardFiles(List.of(s)); // written into a directory that the tier now leaves, or found missing
             }
-            if (cfg.vectorStorage() != VectorStorage.HEAP) spillDir = writableOrNull(dir);
+            if (cfg.vectorStorage() != VectorStorage.HEAP && !cfg.graph().sq8Only()) spillDir = writableOrNull(dir); // codes-only rows stay on the heap (#562)
             homeDir = dir;
             persistedDir = dir;
             persistedManifest = done;
@@ -4673,7 +4677,7 @@ public final class TieredIndex implements VecIndex {
      */
     private void writeInto(Path dir, DirectoryLock claim, Throwable cause) {
         homeDir = dir; // the tier is not shared yet
-        if (claim != null && cfg.vectorStorage() != VectorStorage.HEAP && !(cause instanceof SegmentFormat.UnsupportedException)) {
+        if (claim != null && cfg.vectorStorage() != VectorStorage.HEAP && !cfg.graph().sq8Only() && !(cause instanceof SegmentFormat.UnsupportedException)) {
             spillDir = writableOrNull(dir);
         }
     }
@@ -4822,7 +4826,7 @@ public final class TieredIndex implements VecIndex {
         long hiddenTotal = 0;
         long maxVer = 0;
         // AUTO: the layout that the rows of the directory need in the room that is free now
-        boolean automatic = cfg.vectorStorage() == VectorStorage.AUTO;
+        boolean automatic = cfg.vectorStorage() == VectorStorage.AUTO && !gp.sq8Only();
         long rows = tail.size();
         for (Manifest.Entry e : m.entries()) rows += e.n();
         long other = 0; // rows of segments that record a precision other than the configured one: priced at their own
@@ -4845,6 +4849,18 @@ public final class TieredIndex implements VecIndex {
                 throw new SegmentFormat.CorruptException("segment " + e.segId() + " changed since the manifest was read", "MANIFEST");
             }
             SealedGraph g = l.graph();
+            if (g.params.sq8Only() != gp.sq8Only()) {
+                // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created
+                throw new SegmentFormat.MismatchException(
+                    "segment " +
+                        e.segId() +
+                        " is " +
+                        (g.params.sq8Only() ? "codes-only" : "not codes-only") +
+                        ", and graph.sq8Only is " +
+                        gp.sq8Only() +
+                        " in this configuration; the mode is set when the index is created"
+                );
+            }
             if (automatic) g = g.as(g.vectors, (compact && !g.params.fp16()) || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
             Segment s = new Segment(g, l.vers());
             s.fileId = e.segId();
@@ -4885,7 +4901,7 @@ public final class TieredIndex implements VecIndex {
             t.homeDir = dir;
             t.persistedManifest = m;
             t.persistedBytes = Manifest.bytesOf(dir, m);
-            if (cfg.vectorStorage() != VectorStorage.HEAP) t.spillDir = writableOrNull(dir);
+            if (cfg.vectorStorage() != VectorStorage.HEAP && !cfg.graph().sq8Only()) t.spillDir = writableOrNull(dir);
         } finally {
             t.mu.unlock();
             t.work.unlock();

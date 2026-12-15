@@ -526,6 +526,21 @@ impl TieredIndex {
                 }
             }
         }
+        // the fp32 copy cannot be brought back from the codes, and a codes-only index is made on purpose: the mode is set when the index is created
+        if let Some(p) = parts
+            .iter()
+            .find(|p| p.segment.info().sq8_only != cfg.graph.sq8_only)
+        {
+            return Err(Error::Mismatch(format!(
+                "a segment is {}, and graph.sq8Only is {} in this configuration; the mode is set when the index is created",
+                if p.segment.info().sq8_only {
+                    "codes-only"
+                } else {
+                    "not codes-only"
+                },
+                cfg.graph.sq8_only
+            )));
+        }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction
@@ -728,8 +743,9 @@ impl TieredIndex {
     pub fn estimate_build_bytes(&self, rows: usize, cfg: &Config) -> u64 {
         let how = Layout {
             sq8: cfg.graph.sq8,
-            mapped: cfg.vector_storage == VectorStorage::Mapped,
+            mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             fp16: cfg.graph.fp16,
+            codes_only: cfg.graph.sq8_only,
         };
         self.estimate_in(rows, cfg, how)
     }

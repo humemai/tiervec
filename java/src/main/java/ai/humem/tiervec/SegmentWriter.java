@@ -35,7 +35,7 @@ public final class SegmentWriter {
      * @return what the file's header, footer and locator say
      */
     public static SegmentInfo write(SealedGraph g, long[] vers, Path file) throws IOException {
-        return write(g, vers, file, MAJOR, g.params.fp16() ? MINOR_FP16 : MINOR, List.of());
+        return write(g, vers, file, MAJOR, g.params.sq8Only() ? MINOR_CODES_ONLY : g.params.fp16() ? MINOR_FP16 : MINOR, List.of());
     }
 
     static SegmentInfo write(SealedGraph g, long[] vers, Path file, int major, int minor, List<Extra> extras) throws IOException {
@@ -78,11 +78,15 @@ public final class SegmentWriter {
             s.begin();
             s.ints(g.sortedRows, n);
             s.end(S_BYID, FLAG_REQUIRED, 4, n);
-            s.begin();
-            if (p.fp16()) {
+            if (p.sq8Only()) {
+                // codes only (#562): no full-precision vector in the file, the codes below are the only copy
+                if (!sq8) throw new IllegalStateException("codes-only graph without SQ8 codes");
+            } else if (p.fp16()) {
+                s.begin();
                 s.halves(g.vectors, n * dim);
                 s.end(S_VEC16, FLAG_REQUIRED, 2, (long) n * dim);
             } else {
+                s.begin();
                 s.vectors(g.vectors, n * dim);
                 s.end(S_VEC, FLAG_REQUIRED, 4, (long) n * dim);
             }
@@ -125,7 +129,7 @@ public final class SegmentWriter {
             ByteBuffer f = ByteBuffer.allocate(F_META_LEN + ENTRY_LEN * s.sections.size()).order(ByteOrder.LITTLE_ENDIAN);
             f.putInt(g.entryRow).putInt(g.maxLevel).putInt(p.M()).putInt(p.efConstruction()).putInt(p.efSearch()).putFloat(p.alpha());
             f.putLong(p.seed()).putLong(verMin).putLong(verMax);
-            f.putInt((p.sq8() ? 1 : 0) | (p.fp16() ? 2 : 0))
+            f.putInt((p.sq8() ? 1 : 0) | (p.fp16() ? 2 : 0) | (p.sq8Only() ? 8 : 0))
                 .putInt(s.sections.size())
                 .putInt(F_META_LEN)
                 .putInt(0);

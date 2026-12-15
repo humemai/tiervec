@@ -78,10 +78,11 @@ public final class ConfigProbe {
         line("stored bad value", msg(() -> TieredIndex.Config.fromStoredMap(map("tailLimit", "0"), w -> {})));
 
         // fingerprints
-        TieredIndex.Config odd = d.withGraph(new GraphIndex.Params(4, 5, 6, 0.5f, true, 9L, 3, true)).withTail(5, 1000);
+        TieredIndex.Config odd = d.withGraph(new GraphIndex.Params(4, 5, 6, 0.5f, true, 9L, 3, true, false)).withTail(5, 1000);
         TieredIndex.Config tiny = d.withGraph(GraphIndex.Params.defaults().withAlpha(1.5E-5f));
-        String[] names = {"defaults", "odd", "tiny"};
-        TieredIndex.Config[] configs = {d, odd, tiny};
+        TieredIndex.Config codes = d.withGraph(GraphIndex.Params.defaults().withSq8Only(true));
+        String[] names = {"defaults", "odd", "tiny", "codes"};
+        TieredIndex.Config[] configs = {d, odd, tiny, codes};
         for (int i = 0; i < configs.length; i++) {
             for (int dim : new int[] {1, 8, 768}) {
                 for (Metric m : Metric.values()) {
@@ -215,7 +216,7 @@ public final class ConfigProbe {
     static TieredIndex.Config make(int tailLimit, int maxSegments, int mergeFan, int hardTailFactor, int buildThreads, double ratio, Quant q,
                                    int draws) {
         TieredIndex.Config d = TieredIndex.Config.defaults();
-        GraphIndex.Params g = new GraphIndex.Params(16, 200, 200, 1.0f, false, 42L, draws, false);
+        GraphIndex.Params g = new GraphIndex.Params(16, 200, 200, 1.0f, false, 42L, draws, false, false);
         return new TieredIndex.Config(tailLimit, d.tailAgeMs(), d.smallLimit(), maxSegments, mergeFan, d.deadFraction(), d.mergeRatePerSec(),
                 hardTailFactor, q, g, buildThreads, d.splitBeam(), ratio, d.mergeMode(), d.vectorStorage(), d.maxSegmentRows(), d.compactEfSearch());
     }

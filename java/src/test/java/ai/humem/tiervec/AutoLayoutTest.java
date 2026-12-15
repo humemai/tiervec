@@ -89,7 +89,7 @@ class AutoLayoutTest {
             0,
             4,
             Quant.NONE,
-            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0, false),
+            new GraphIndex.Params(M, 80, 100, 1.0f, sq8, 7L, 0, false, false),
             1,
             false,
             0.0,
@@ -157,7 +157,7 @@ class AutoLayoutTest {
     @Test
     void anFp16SegmentIsNeverConvertedToCompact() throws IOException {
         Host host = new Host();
-        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true, false));
         TieredIndex t = tier(c, host);
         t.checkpoint(dir);
         add(t, 0, ROWS);
@@ -181,7 +181,7 @@ class AutoLayoutTest {
         before.checkpoint(dir);
         before.close();
         Host host = new Host();
-        TieredIndex.Config c = config(TieredIndex.VectorStorage.AUTO, true, 1000).withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, true, 7L, 0, true));
+        TieredIndex.Config c = config(TieredIndex.VectorStorage.AUTO, true, 1000).withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, true, 7L, 0, true, false));
         TieredIndex t = track(TieredIndex.open(dir, c, host));
         assertLayout(t, 3, 0, 3);
         host.budget = 2 * new Layout(true, false, true).tierBytes(ROWS, CAP, DIM, M) - 1;
@@ -204,7 +204,7 @@ class AutoLayoutTest {
         before.sealNow();
         before.checkpoint(dir);
         before.close();
-        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true, false));
         TieredIndex mid = track(TieredIndex.open(dir, c, new Host()));
         add(mid, ROWS, 2 * ROWS);
         mid.sealNow();

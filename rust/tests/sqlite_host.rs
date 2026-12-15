@@ -897,3 +897,16 @@ fn a_rolled_back_replace_with_the_same_bytes_leaves_one_live_copy() {
     ids.sort();
     assert_eq!(ids, vec![1, 2]);
 }
+
+/// the codes-only mode (`graph.sq8Only`, #562) is not offered where the index rescores from the host column or keeps its own vectors
+#[test]
+fn the_codes_only_mode_is_refused_by_both_kinds_of_index() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB NOT NULL)")
+        .unwrap();
+    let mut cfg = config();
+    cfg.graph.sq8 = true;
+    cfg.graph.sq8_only = true;
+    assert!(SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, cfg.clone()).is_err());
+    assert!(SqliteIndex::create(&c, "y", DIM, Metric::L2, cfg).is_err());
+}

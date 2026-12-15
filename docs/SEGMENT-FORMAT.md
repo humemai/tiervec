@@ -113,7 +113,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors") |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only") |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
 | 60 | 4 | reserved |
@@ -150,6 +150,15 @@ A third state of the vectors ([#577](https://github.com/humemai/tiervec/issues/5
 - What the host promises: the vector of an id changes only through a host write that also hides the segment's copy of the id (the adapter's triggers write the hide mark in the same transaction), so a rescore never mixes the codes of an old vector with the value of a new one.
 - Merge and rebuild of such a segment read the rows from the same source. The SQLite adapter has no merge yet, so no code reads a segment's rows for a merge today.
 
+### Codes only
+
+A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/562), `graph.sq8Only`): the segment holds no full-precision vector, neither `VEC` nor `VEC16`, and nobody else does. The SQ8 codes are the only copy of a row, and every score of the segment is a code score. See [DESIGN.md](DESIGN.md#graph-index) for what a user gives up and the check to run first.
+
+- Footer flag bit 3 is set (with the SQ8 flag, bit 0, and not the fp16 flag, bit 1) and the file has `SQ8_CODES` and `SQ8_PARAMS`, and neither `VEC` nor `VEC16`. The file has minor version 3 (minor 2 is the external vectors of the Rust build). Flag bit 3 without the SQ8 flag or the codes, with the fp16 flag, with external vectors (bit 2), or with `VEC` or `VEC16`, is `CorruptException`. A reader that does not know the flag finds no `VEC` and refuses the file as damaged, so the file is not read as something it is not.
+- A row is decoded as `base + delta * code` in fp32 arithmetic (one multiply, one add, the code as a signed byte), with the `base` and `delta` of its `SQ8_PARAMS` entry. Both builds decode to the same bits, so the same segment answers with the same score bits in both. A merge reads the rows decoded and quantizes them again (the minimum and the step of a decoded row are those of the original), and a cosine row is stored as it is, not normalized again.
+- The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
+- The mode is not recorded in the manifest. The fingerprint text of the configuration carries `;graph.sq8Only=true`, and `open` refuses a directory in which a segment is codes-only and the configuration is not, or the other way round, because the fp32 vectors cannot be made back from the codes.
+
 ## Integrity rules
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
@@ -175,7 +184,7 @@ The manifest, the tombstone file, and the tail file carry their own `major.minor
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1.0, 1.1 with `VEC16`, or 1.2 with external vectors | 1.0 and 1.1 (Rust also 1.2, from the host's storage only) |
+| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, or 1.3 codes only | 1.0, 1.1 and 1.3 (Rust also 1.2, from the host's storage only) |
 | Tombstone file | 1 | 1 |
 | Tail file | 1 | 1 |
 | Manifest | 2 | 1 and 2 |

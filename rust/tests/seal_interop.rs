@@ -104,21 +104,22 @@ fn shown(hits: &[Hit]) -> String {
 /// the tiers: both metrics that differ in the build (cosine normalizes), L2 and dot, with and without SQ8 codes, in dimensions that leave no
 /// rest, a rest of 1, and a rest of several lanes; each tier is sealed twice, so the files are two segments of one tier. The fp16 copy of
 /// the vectors (section `VEC16`, issue #568) is a third kind, with and without SQ8 codes: Rust writes it and Java reads it
-fn tiers() -> Vec<(String, Metric, bool, bool, usize)> {
+fn tiers() -> Vec<(String, Metric, bool, bool, bool, usize)> {
     let mut out = Vec::new();
     for (name, metric) in [
         ("l2", Metric::L2),
         ("dot", Metric::Dot),
         ("cosine", Metric::Cosine),
     ] {
-        for (kind, sq8, fp16) in [
-            ("fp32", false, false),
-            ("sq8", true, false),
-            ("sq8-fp16", true, true),
-            ("fp16", false, true),
+        for (kind, sq8, fp16, only) in [
+            ("fp32", false, false, false),
+            ("sq8", true, false, false),
+            ("sq8-fp16", true, true, false),
+            ("fp16", false, true, false),
+            ("sq8only", true, false, true),
         ] {
             for dim in [3usize, 37, 128] {
-                out.push((format!("{name}-{kind}-{dim}"), metric, sq8, fp16, dim));
+                out.push((format!("{name}-{kind}-{dim}"), metric, sq8, fp16, only, dim));
             }
         }
     }
@@ -132,13 +133,14 @@ fn write_segments() {
     fs::create_dir_all(&root).unwrap();
     let mut cases = String::new();
     let mut seed = 500;
-    for (name, metric, sq8, fp16, dim) in tiers() {
+    for (name, metric, sq8, fp16, only, dim) in tiers() {
         seed += 1;
         let mut cfg = Config::defaults();
         cfg.graph.m = 8;
         cfg.graph.ef_construction = 48;
         cfg.graph.sq8 = sq8;
         cfg.graph.fp16 = fp16;
+        cfg.graph.sq8_only = only;
         let tier = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
         // 700 rows: more than 256, where the Java build starts to use several threads; this build is one thread whatever the setting
         for part in 0..2i64 {

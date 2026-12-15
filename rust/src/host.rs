@@ -218,6 +218,8 @@ pub enum Capability {
     MappedVectors,
     /// `checkpoint` accepts a tail that is not empty and `open` brings it back: no seal is needed first
     PersistedTail,
+    /// an index can be created that keeps only the SQ8 codes of its sealed rows (`graph.sq8Only`, issue #562)
+    Sq8Only,
 }
 
 impl Capability {
@@ -233,6 +235,7 @@ impl Capability {
             Capability::SelectivePlan => "SELECTIVE_PLAN",
             Capability::MappedVectors => "MAPPED_VECTORS",
             Capability::PersistedTail => "PERSISTED_TAIL",
+            Capability::Sq8Only => "SQ8_ONLY",
         }
     }
 }
@@ -252,6 +255,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::SelectivePlan,
         Capability::MappedVectors,
         Capability::PersistedTail,
+        Capability::Sq8Only,
     ]
 }
 

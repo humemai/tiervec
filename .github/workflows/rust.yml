@@ -7,7 +7,9 @@
 # itself, and the toolchain of the job above.
 # The jobs "loom", "shuttle" and "miri" check the write path (issue #426, docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): loom runs the publish core
 # under every interleaving of a few threads, shuttle runs whole schedules of writers, readers and a reconfigurer at random, and Miri runs the
-# safe core (tail, view, config) and a threaded test for undefined behavior and data races. The model test (rust/tests/model.rs) runs in "test".
+# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in three parallel shards of the tests
+# (tail and config; tiered::maintain; the rest of tiered), so that every shard stays under the 10 minutes of a pull-request check (issue #614).
+# The model test (rust/tests/model.rs) runs in "test".
 # Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
 name: Rust
 
@@ -479,7 +481,21 @@ jobs:
   # threads. The kernels (SIMD) and the tests that read files are left out: Miri cannot run intrinsics of the CPU, and the files are read by the
   # tests above. Miri needs a nightly compiler; the date is pinned so that a new nightly cannot turn the job red by itself.
   miri:
-    name: miri
+    name: miri (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: tail, config
+            filters: "tail:: config::"
+            key: tail-config
+          - shard: tiered maintain
+            filters: "tiered::maintain::"
+            key: tiered-maintain
+          # every other test of tiered:: (tests, merge, rebuild, layout, and what is added later); --skip keeps the union equal to the old one-job filter
+          - shard: tiered rest
+            filters: "tiered:: --skip tiered::maintain::"
+            key: tiered-rest
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -493,7 +509,23 @@ jobs:
         run: |
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
           cargo +"$NIGHTLY" --version
+      # The Miri sysroot (std built for Miri, about a minute) and the crates of Cargo.lock; the build of the crate in target/miri is kept per shard.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/miri
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target/miri
+          key: miri-${{ env.NIGHTLY }}-${{ matrix.key }}-${{ hashFiles('rust/Cargo.lock', 'rust/src/**', 'rust/Cargo.toml') }}
+          restore-keys: |
+            miri-${{ env.NIGHTLY }}-${{ matrix.key }}-
+      - name: Miri sysroot
+        working-directory: rust
+        run: cargo +"$NIGHTLY" miri setup
       - name: Miri
         working-directory: rust
-        run: |
-          cargo +"$NIGHTLY" miri test --locked --lib -- tail:: config:: tiered::
+        env:
+          FILTERS: ${{ matrix.filters }}
+        # the filters are words for the test binary, split on purpose
+        run: cargo +"$NIGHTLY" miri test --locked --lib -- $FILTERS

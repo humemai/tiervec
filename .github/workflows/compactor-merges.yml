@@ -144,10 +144,19 @@ jobs:
           free -m
       - name: The libraries of the profile bench, and the source of JVector's VectorUtil
         run: |
-          mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/lib" -DincludeScope=runtime
+          # Maven Central answers a burst of twelve jobs with 429 for longer than the resolver's own retries (one job lost junit-bom after 5 minutes of them): ask again after a pause
+          mvn_retry() {
+            for n in 1 2 3 4; do
+              mvn "$@" && return 0
+              echo "mvn failed (attempt $n of 4)"
+              sleep $((n * 60))
+            done
+            return 1
+          }
+          mvn_retry -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/lib" -DincludeScope=runtime
           v=$(sed -n 's:.*<jvector.version>\(.*\)</jvector.version>.*:\1:p' java/pom.xml)
           test -n "$v"
-          mvn -B -ntp -f java/pom.xml dependency:copy -Dartifact="io.github.jbellis:jvector:$v:jar:sources" -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/srcjar"
+          mvn_retry -B -ntp -f java/pom.xml dependency:copy -Dartifact="io.github.jbellis:jvector:$v:jar:sources" -DoutputDirectory="$GITHUB_WORKSPACE/target/cm/srcjar"
           mkdir -p target/cm/vu
           unzip -p "target/cm/srcjar/jvector-$v-sources.jar" '*/io/github/jbellis/jvector/vector/VectorUtil.java' > target/cm/vu/VectorUtil.java
           echo "JVECTOR_LABEL=io.github.jbellis:jvector:$v" >> "$GITHUB_ENV"
@@ -217,3 +226,15 @@ jobs:
           name: cm-${{ env.DATA }}-${{ env.BASE }}-${{ matrix.jvector }}.${{ matrix.arm }}.c${{ matrix.churn }}
           path: target/cm/out/
           retention-days: 90
+
+  # a failed run on main opens one issue "slow CI: compactor-merges failed", a green run closes it (#616)
+  slow-issue:
+    name: issue of a failed run
+    needs: [pool, merges]
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/slow-ci-issue.yml
+    with:
+      workflow: compactor-merges
+      results: ${{ toJSON(needs.*.result) }}

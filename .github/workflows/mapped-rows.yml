@@ -79,3 +79,15 @@ jobs:
             target/bench/mapped-rows-jdk${{ matrix.java }}.txt
             target/bench/mapped-rows-jdk${{ matrix.java }}.md
           retention-days: 90
+
+  # a failed run on main opens one issue "slow CI: mapped-rows failed", a green run closes it (#616)
+  slow-issue:
+    name: issue of a failed run
+    needs: [mapped-rows]
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/slow-ci-issue.yml
+    with:
+      workflow: mapped-rows
+      results: ${{ toJSON(needs.*.result) }}

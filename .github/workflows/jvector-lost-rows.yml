@@ -188,3 +188,15 @@ jobs:
         with:
           name: src-${{ matrix.jvector }}-seed${{ matrix.seed }}-cleanup${{ matrix.cleanup }}
           path: research/250-jvector-lost-rows/src-*.txt
+
+  # a failed run on main opens one issue "slow CI: jvector-lost-rows failed", a green run closes it (#616)
+  slow-issue:
+    name: issue of a failed run
+    needs: [repro, lucene, source]
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/slow-ci-issue.yml
+    with:
+      workflow: jvector-lost-rows
+      results: ${{ toJSON(needs.*.result) }}

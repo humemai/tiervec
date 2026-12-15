@@ -4845,7 +4845,7 @@ public final class TieredIndex implements VecIndex {
                 throw new SegmentFormat.CorruptException("segment " + e.segId() + " changed since the manifest was read", "MANIFEST");
             }
             SealedGraph g = l.graph();
-            if (automatic) g = g.as(g.vectors, compact || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
+            if (automatic) g = g.as(g.vectors, (compact && !g.params.fp16()) || gp.sq8()); // codes are made when the file lacks them, and dropped when not wanted
             Segment s = new Segment(g, l.vers());
             s.fileId = e.segId();
             long[] bits = hidden[segs.size()];

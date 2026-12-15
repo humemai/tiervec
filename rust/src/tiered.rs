@@ -493,8 +493,9 @@ impl TieredIndex {
         })?;
         let compact = compact.get();
         if automatic {
-            let codes = compact || cfg.graph.sq8;
             for p in &mut parts {
+                // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, an fp16 copy is never mapped and codes beside it grow the heap
+                let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
                     p.segment.sq8 = Some(p.segment.quantized());
@@ -848,6 +849,15 @@ impl TieredIndex {
             .segs
             .iter()
             .map(|p| p.segment.is_mapped())
+            .collect()
+    }
+
+    /// per segment, oldest first, whether it holds SQ8 codes (a test hook, as `segments_mapped`)
+    pub fn segments_sq8(&self) -> Vec<bool> {
+        lock(&self.write)
+            .segs
+            .iter()
+            .map(|p| p.segment.sq8.is_some())
             .collect()
     }
 

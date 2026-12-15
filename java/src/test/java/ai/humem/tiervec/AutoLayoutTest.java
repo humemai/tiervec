@@ -195,6 +195,34 @@ class AutoLayoutTest {
         assertEquals(List.of(), host.kinds, "the mapped fp32 segments are compact: nothing is changed again");
     }
 
+    /** a mixed directory under graph.fp16=true without SQ8 restores into compact with codes on its fp32 segments only, and a relayout has nothing to change (#573) */
+    @Test
+    void aMixedDirectoryRestoresCompactWithoutCodesOnTheFp16Segments() throws IOException {
+        TieredIndex before = tier(auto(), new Host());
+        before.checkpoint(dir);
+        add(before, 0, ROWS);
+        before.sealNow();
+        before.checkpoint(dir);
+        before.close();
+        TieredIndex.Config c = auto().withGraph(new GraphIndex.Params(M, 80, 100, 1.0f, false, 7L, 0, true));
+        TieredIndex mid = track(TieredIndex.open(dir, c, new Host()));
+        add(mid, ROWS, 2 * ROWS);
+        mid.sealNow();
+        mid.checkpoint(dir);
+        mid.close();
+        Host host = new Host();
+        host.budget = 1_000_000;
+        TieredIndex t = track(TieredIndex.open(dir, c, host));
+        int segments = t.segmentCount();
+        assertEquals(6, segments, "three fp32 segments and three fp16 ones");
+        assertLayout(t, segments, 3, 3);
+        host.kinds.clear();
+        t.maintain();
+        t.maintain();
+        assertEquals(List.of(), host.kinds, "restore and relayout agree: nothing is changed");
+        assertLayout(t, segments, 3, 3);
+    }
+
     @Test
     void theDefaultLeavesTheChoiceToTheLibrary() {
         assertEquals(TieredIndex.VectorStorage.AUTO, TieredIndex.Config.defaults().vectorStorage());

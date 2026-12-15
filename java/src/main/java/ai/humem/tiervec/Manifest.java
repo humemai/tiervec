@@ -85,6 +85,28 @@ public record Manifest(
     private static final int ENTRY_BYTES = 48;
     /** the most that a reader holds of the manifest body, and so the most that a writer publishes: a generation that cannot be read is data loss */
     static final long MAX_BODY = 64L << 20;
+    /** the cap that {@link #checkBodyCap} applies; tests lower it to refuse a checkpoint without building {@code MAX_BODY / 48} segments */
+    static volatile long bodyCapForWrite = MAX_BODY;
+
+    /**
+     * Refuses a generation of {@code entries} segments whose manifest body would be above the cap that a reader accepts. A checkpoint calls it
+     * before it writes any segment file, so a refusal leaves nothing behind (#618).
+     */
+    static void checkBodyCap(long generation, int entries) {
+        final long body = FIXED_BODY + ENTRY_BYTES * (long) entries;
+        if (body > bodyCapForWrite) throw new IllegalArgumentException(
+            "the manifest of generation " +
+                generation +
+                " would be " +
+                body +
+                " bytes for " +
+                entries +
+                " segments, above the limit of " +
+                bodyCapForWrite +
+                "; nothing was published"
+        );
+    }
+
     /**
      * The directories, by real path, in which a publish or a flush of this process threw an {@code IOException} and no publish has succeeded
      * since. A system may drop what a failed flush could not write and report success for the next one, so {@link #holds} accepts no generation
@@ -176,18 +198,7 @@ public record Manifest(
     /** the steps of {@link #publish} */
     private static Manifest write(Path dir, Manifest m, long[][] hidden, TailFile.Rows tail, FaultHook hook, boolean fallbackDurable) throws IOException {
         Objects.requireNonNull(hook, "hook");
-        final long body = FIXED_BODY + ENTRY_BYTES * (long) m.entries().size();
-        if (body > MAX_BODY) throw new IllegalArgumentException(
-            "the manifest of generation " +
-                m.generation() +
-                " would be " +
-                body +
-                " bytes for " +
-                m.entries().size() +
-                " segments, above the limit of " +
-                MAX_BODY +
-                "; nothing was published"
-        );
+        checkBodyCap(m.generation(), m.entries().size());
         final Path fin = dir.resolve(manifestName(m.generation()));
         if (Files.exists(fin)) throw new FileAlreadyExistsException(fin.toString());
         hook.at(FaultHook.Step.SEGMENTS_WRITTEN);

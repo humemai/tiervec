@@ -4250,6 +4250,7 @@ public final class TieredIndex implements VecIndex {
             long[] hi = Manifest.highestOnDisk(dir);
             long gen = Math.max(hi[0], cur != null ? cur.generation() : 0L) + 1;
             long nextSeg = Math.max(hi[1] + 1, cur != null ? cur.nextSegId() : 1L);
+            Manifest.checkBodyCap(gen, v.segs.length); // before any segment file is written: a refusal leaves nothing behind (#618)
             Path key = PendingSegments.key(dir);
             List<Manifest.Entry> entries = new ArrayList<>();
             long[] fileIds = new long[v.segs.length];

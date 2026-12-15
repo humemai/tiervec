@@ -430,28 +430,34 @@ fn publish(
         }
     }
     let tomb = manifest::encode_tombstones(g, &m.entries, hidden);
-    let (tail_bytes, tail_crc) = if tail.len() == 0 {
-        (Vec::new(), 0)
+    // the generation file is written in parts, never as one array: it is made empty, the tail section goes in through a buffer at its place after
+    // the head and the tombstones (its length and CRC are only known when it has been written), then the head, then the tombstones (#612)
+    let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
+    fs.write_file(&tmp, &[], false).map_err(io_error(&tmp))?;
+    let tail_at = m.head_len() + tomb.len() as u64;
+    let (tail_length, tail_crc) = if tail.len() == 0 {
+        (0, 0)
     } else {
-        manifest::encode_tail(g, m.dim as usize, tail)
+        manifest::stream_tail(g, m.dim as usize, tail, &mut |off, bytes| {
+            fs.write_at(&tmp, tail_at + off, bytes)
+        })
+        .map_err(io_error(&tmp))?
     };
     let mut done = Manifest {
         tomb_generation: g,
         tomb_length: tomb.len() as u64,
         tomb_crc: manifest::tomb_checksum(&tomb),
         tail_rows: tail.len() as u64,
-        tail_length: tail_bytes.len() as u64,
+        tail_length,
         tail_crc,
         ..m
     };
     // one file for the whole generation: one flush of it and one of the directory, which is all that a publish asks of the disk besides
     // the segments (#331)
     let body = done.encode();
-    let mut file = body.clone();
-    file.extend_from_slice(&tomb);
-    file.extend_from_slice(&tail_bytes);
-    let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
-    fs.write_file(&tmp, &file, false).map_err(io_error(&tmp))?;
+    fs.write_at(&tmp, 0, &body).map_err(io_error(&tmp))?;
+    fs.write_at(&tmp, body.len() as u64, &tomb)
+        .map_err(io_error(&tmp))?;
     at(Step::ManifestTmpWritten)?;
     fs.sync_file(&tmp).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpSynced)?;
@@ -498,16 +504,167 @@ fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool
             return Ok(false); // another tier has published here, or a publish was cut off
         }
         let path = dir.join(manifest::manifest_name(g));
-        let mut want = m.encode();
-        want.extend_from_slice(&manifest::encode_tombstones(g, &m.entries, hidden));
-        if tail.len() > 0 {
-            want.extend_from_slice(&manifest::encode_tail(g, m.dim as usize, tail).0);
-        }
-        if std::fs::read(&path).map_err(io_error(&path))? != want {
+        if !manifest::file_is(dir, m, hidden, tail).map_err(io_error(&path))? {
             return Ok(false);
         }
         manifest::load(dir, g)?;
         Ok(true)
     };
     same().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod stream_tests {
+    //! The tail section of a generation file is never held as one array (#612, review round 2). The buffer is made tiny, so that every kind of value
+    //! crosses a buffer boundary, and the file must be the same bytes whatever the buffer. A tail section above 2^31 bytes is accepted by length
+    //! arithmetic (a sparse file) and only the body is capped.
+
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::fs::{StdFs, write_all_at};
+
+    const DIM: usize = 5;
+    /// the buffer is one setting of the process: the tests that change it take turns
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp/unit-stream")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// rows with random ids and random float bits, NaN payloads included
+    fn rows(n: usize, seed: u64) -> TailRows {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        TailRows {
+            ids: (0..n).map(|_| next() as i64).collect(),
+            vers: (1..=n as i64).collect(),
+            vecs: (0..n * DIM)
+                .map(|_| f32::from_bits(next() as u32))
+                .collect(),
+            held: true,
+        }
+    }
+
+    fn publish_rows(dir: &Path, tail: &TailRows) -> Manifest {
+        let mut m = Manifest::for_tests();
+        m.dim = DIM as u32;
+        m.version_counter = tail.len() as i64;
+        super::publish(&StdFs, dir, m, &[], tail, false, &|_| Ok(())).unwrap()
+    }
+
+    fn same(a: &TailRows, b: &TailRows) -> bool {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        a.ids == b.ids && a.vers == b.vers && bits(&a.vecs) == bits(&b.vecs)
+    }
+
+    #[test]
+    fn the_file_is_the_same_for_every_buffer_and_reads_back_across_the_boundaries() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let tail = rows(333, 7);
+        let mut reference: Option<Vec<u8>> = None;
+        for buf in [1 << 20, 8, 9, 12, 13, 40, 41, 64, 1000] {
+            manifest::set_buffer_size(buf);
+            let dir = scratch(&format!("buf{buf}"));
+            let m = publish_rows(&dir, &tail);
+            let file = std::fs::read(dir.join(manifest::manifest_name(1))).unwrap();
+            assert_eq!(
+                reference.get_or_insert_with(|| file.clone()),
+                &file,
+                "buffer {buf}"
+            );
+            assert_eq!(m.tail_length, manifest::tail_length(DIM, tail.len()));
+            for read_buf in [8, 11, 4096, 1 << 20] {
+                manifest::set_buffer_size(read_buf);
+                let back = manifest::read_tail(&dir, &m).unwrap();
+                assert!(
+                    same(&tail, &back),
+                    "written with {buf}, read with {read_buf}"
+                );
+                let (latest, _) = manifest::read_latest(&dir).unwrap();
+                assert_eq!(
+                    (latest.tail_rows, latest.tail_crc),
+                    (m.tail_rows, m.tail_crc)
+                );
+            }
+            manifest::set_buffer_size(buf);
+            assert!(holds(&dir, &m, &[], &tail), "holds with buffer {buf}");
+            assert!(!holds(&dir, &m, &[], &rows(333, 8)), "other rows");
+        }
+        manifest::set_buffer_size(1 << 20);
+    }
+
+    #[test]
+    fn a_damaged_byte_is_found_whatever_the_buffer() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        manifest::set_buffer_size(13);
+        let dir = scratch("damaged");
+        let m = publish_rows(&dir, &rows(50, 3));
+        let path = dir.join(manifest::manifest_name(1));
+        let mut file = std::fs::read(&path).unwrap();
+        let at = (m.raw.len() as u64 + m.tomb_length) as usize + 40 + 21;
+        file[at] ^= 0x10;
+        std::fs::write(&path, file).unwrap();
+        let outcome = manifest::read_tail(&dir, &m);
+        manifest::set_buffer_size(1 << 20);
+        assert!(matches!(outcome, Err(Error::Corrupt { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tail_above_2_to_31_bytes_is_accepted_and_only_the_body_is_capped() {
+        let dir = scratch("big");
+        let m = publish_rows(&dir, &rows(4, 1));
+        let path = dir.join(manifest::manifest_name(1));
+        let small = std::fs::read(&path).unwrap();
+        let n: u64 = 60_000_000; // 60 M rows of dimension 5: 1.44 G bytes of vectors and 960 M bytes of ids and versions
+        let len = manifest::tail_length(DIM, n as usize);
+        assert!(len > 1 << 31, "the section is above 2^31 bytes: {len}");
+        let big = Manifest {
+            tail_rows: n,
+            tail_length: len,
+            tail_crc: 0,
+            ..m.clone()
+        };
+        let head = big.encode();
+        let tomb = &small[m.raw.len()..m.raw.len() + m.tomb_length as usize];
+        std::fs::remove_file(&path).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        write_all_at(&file, &head, 0).unwrap();
+        write_all_at(&file, tomb, head.len() as u64).unwrap();
+        write_all_at(
+            &file,
+            &manifest::tail_header_bytes(1, n, DIM),
+            (head.len() + tomb.len()) as u64,
+        )
+        .unwrap();
+        file.set_len((head.len() + tomb.len()) as u64 + len)
+            .unwrap();
+        // the header and the lengths only: no row is read
+        let (loaded, _) = manifest::read_latest(&dir).unwrap();
+        assert_eq!((loaded.tail_rows, loaded.tail_length), (n, len));
+        // a body above the cap is refused before anything of it is read
+        let capped = scratch("capped");
+        let file = std::fs::File::create(capped.join(manifest::manifest_name(1))).unwrap();
+        let mut frame = b"TVMAN001".to_vec();
+        frame.extend_from_slice(&3u16.to_le_bytes());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&(65u32 << 20).to_le_bytes());
+        write_all_at(&file, &frame, 0).unwrap();
+        file.set_len(70 << 20).unwrap();
+        match manifest::read_latest(&capped) {
+            Err(Error::Corrupt { .. }) => {}
+            other => panic!("expected a corrupt generation, got {:?}", other.map(|_| ())),
+        }
+    }
 }

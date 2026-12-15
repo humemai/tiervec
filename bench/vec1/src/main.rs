@@ -155,12 +155,20 @@ fn truth(a: &Args) -> Res<()> {
     if base.d != queries.d || n > base.n {
         die("dimension mismatch");
     }
+    if threads == 0 {
+        die("--threads must be at least 1");
+    }
+    if k == 0 || k > n {
+        die("--k must satisfy 1 <= k <= --n");
+    }
     let d = base.d;
     let mut qs = floats(&queries.rows(0, nq));
     if metric == Metric::Cosine {
         for q in qs.chunks_exact_mut(d) {
             let norm = dot(q, q).sqrt();
-            q.iter_mut().for_each(|x| *x /= norm);
+            if norm > 0.0 {
+                q.iter_mut().for_each(|x| *x /= norm);
+            }
         }
     }
     const CHUNK: usize = 2048;
@@ -182,7 +190,11 @@ fn truth(a: &Args) -> Res<()> {
                         for (qi, q) in qs.chunks_exact(d).enumerate() {
                             for (ri, r) in rows.chunks_exact(d).enumerate() {
                                 let dist = match metric {
-                                    Metric::Cosine => 1.0 - dot(q, r) / dot(r, r).sqrt(),
+                                    Metric::Cosine => {
+                                        // vec1 convention: a zero vector is at distance 1 from everything
+                                        let rn = dot(r, r).sqrt();
+                                        if rn > 0.0 { 1.0 - dot(q, r) / rn } else { 1.0 }
+                                    }
                                     _ => l2(q, r),
                                 };
                                 let key = Key(dist, (start + ri + 1) as u32);
@@ -215,7 +227,10 @@ fn truth(a: &Args) -> Res<()> {
     for ids in &ours {
         ids.iter().for_each(|id| out.extend(id.to_le_bytes()));
     }
-    fs::write(a.req("out"), &out)?;
+    // written under a temp name and renamed once the comparison with the published truth has run, so a failed run leaves no truth file
+    let final_path = a.req("out");
+    let tmp_path = format!("{final_path}.part");
+    fs::write(&tmp_path, &out)?;
     println!("TRUTH n={n} nq={nq} k={k} metric={}", a.req("metric"));
     if let Some(p) = a.get("published") {
         let f = File::open(&p)?;
@@ -243,6 +258,7 @@ fn truth(a: &Args) -> Res<()> {
             sum as f64 / (nq * k) as f64
         );
     }
+    fs::rename(&tmp_path, &final_path)?;
     Ok(())
 }
 
@@ -265,6 +281,25 @@ fn reset_peak() {
 }
 fn file_size(p: &Path) -> u64 {
     fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+/// A string as a JSON string literal (quotes included).
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 struct Out {
@@ -401,8 +436,11 @@ fn run(a: &Args) -> Res<()> {
             .append(true)
             .open(a.req("out"))?,
         common: format!(
-            "\"label\":\"{label}\",\"arm\":\"{arm}\",\"n\":{n},\"dim\":{d},\"metric\":\"{metric_name}\",\"rep\":{rep},\"threads\":{threads},\"nq\":{nq},\"cache_kib\":{cache_kib},\"sqlite\":\"{}\",",
-            rusqlite::version()
+            "\"label\":{},\"arm\":{},\"n\":{n},\"dim\":{d},\"metric\":{},\"rep\":{rep},\"threads\":{threads},\"nq\":{nq},\"cache_kib\":{cache_kib},\"sqlite\":{},",
+            json_str(&label),
+            json_str(&arm),
+            json_str(&metric_name),
+            json_str(rusqlite::version())
         ),
     };
 
@@ -559,7 +597,14 @@ fn run(a: &Args) -> Res<()> {
     let settings: Vec<f64> = match a.get("settings") {
         Some(s) => s
             .split(',')
-            .map(|x| x.parse().unwrap_or_else(|_| die("--settings: numbers")))
+            .map(|x| {
+                let v: f64 = x.parse().unwrap_or_else(|_| die("--settings: numbers"));
+                if !v.is_finite() || v < 1.0 {
+                    die("--settings: finite numbers of at least 1");
+                }
+                // keep the value inside a 32-bit int: vec1 casts nprobe to int (the vendored vec1.c stays unpatched)
+                v.min(1_000_000.0)
+            })
             .collect(),
         None if is_vec1 => vec![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0],
         None => vec![10.0, 20.0, 40.0, 60.0, 100.0, 150.0, 250.0, 400.0],

@@ -8,6 +8,12 @@ fn main() {
     println!("cargo:rerun-if-changed=vec1/vec1.c");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rustc-check-cfg=cfg(vec1_avx2)");
+    // The harness runs on Linux only: the AVX2 object uses GCC-style flags (-mavx2, -mfma), which MSVC would ignore, and the cells read /proc.
+    assert_eq!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux"),
+        "bench/vec1 builds for Linux targets only (the AVX2 flags are GCC-style and the cells read /proc)"
+    );
     let pin = fs::read_to_string("vec1/PIN").expect("read vec1/PIN");
     let field = |key: &str| -> String {
         pin.lines()

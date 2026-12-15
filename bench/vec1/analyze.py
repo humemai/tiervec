@@ -43,12 +43,35 @@ def fmt(x, digits=1):
     return "n/a" if x is None else f"{x:,.{digits}f}"
 
 
+CONFIG = ("dim", "metric", "threads", "nq", "cache_kib", "sqlite")
+
+
+def check(rows):
+    """Refuse input that would mix runs: two records for one (label, n, arm, rep, kind, setting), or one (label, n) with different configurations."""
+    seen, config = {}, {}
+    for d in rows:
+        key = (d["label"], d["n"], d["arm"], d["rep"], d["kind"], d.get("param"), d.get("value"))
+        if key in seen:
+            sys.exit(
+                f"error: duplicate record {key}: a cell was run twice into one result folder; remove the failed attempt"
+            )
+        seen[key] = d
+        cfg = tuple(d[k] for k in CONFIG)
+        first = config.setdefault((d["label"], d["n"]), (cfg, d["arm"], d["rep"]))
+        if first[0] != cfg:
+            sys.exit(
+                f"error: {d['label']} n={d['n']} mixes configurations ({dict(zip(CONFIG, first[0]))} from {first[1]} rep {first[2]} "
+                f"against {dict(zip(CONFIG, cfg))} from {d['arm']} rep {d['rep']}): aggregate each configuration in its own folder"
+            )
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
     label = argv[argv.index("--label") + 1] if "--label" in argv else None
     rows = load(argv[1], label)
+    check(rows)
     cells = defaultdict(lambda: defaultdict(list))  # (label, n, arm) -> kind -> rows
     for d in rows:
         cells[(d["label"], d["n"], d["arm"])][d["kind"]].append(d)

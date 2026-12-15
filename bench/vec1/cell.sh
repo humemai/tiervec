@@ -32,8 +32,12 @@ case "$MODE" in
     REP="${4:?rep}"; ARM="${5:?arm}"
     [ -s "$TRUTH" ] || { echo "no truth file $TRUTH: run the truth step first" >&2; exit 2; }
     WORKDIR="$H2H_WORK/cells/$DS-$SIZE-$ARM-r$REP"
+    # a cell writes to its own temp file and the lines reach the shared result file only when the cell succeeds, so a failed or retried cell leaves nothing behind
+    PART="$H2H_OUT/.$DS-$SIZE-$ARM-r$REP.part"
+    rm -f -- "$PART"; trap 'rm -f -- "$PART"' EXIT
     "$H2H_BIN" run --arm "$ARM" --label "$DS-$SIZE" --data "$BASE" --queries "$QUERIES" --truth "$TRUTH" --n "$N" --nq "$NQ" --metric "$METRIC" \
-      --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$H2H_OUT/$DS-$SIZE.jsonl"
+      --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART"
+    cat -- "$PART" >> "$H2H_OUT/$DS-$SIZE.jsonl"
     rm -rf -- "${WORKDIR:?}" ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac

@@ -196,6 +196,7 @@ public final class SealedGraph implements VecIndex {
 
     /** the vectors in new heap arrays ({@link SealedVectors.OnHeap}, or {@link SealedVectors.Half} for a graph with the fp16 copy), row after row */
     SealedVectors heapCopy() {
+        if (params.sq8Only()) return vectors; // the codes are the only copy, and they stay on the heap: nothing to copy
         float[] row = new float[dim];
         if (params.fp16()) {
             SealedVectors.Half h = SealedVectors.Half.allocate(n, dim);

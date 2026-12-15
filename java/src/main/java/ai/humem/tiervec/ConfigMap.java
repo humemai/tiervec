@@ -45,6 +45,7 @@ final class ConfigMap {
         m.put("graph.seed", Long.toString(g.seed()));
         m.put("graph.outsideDraws", Integer.toString(g.outsideDraws()));
         m.put("graph.fp16", Boolean.toString(g.fp16()));
+        m.put("graph.sq8Only", Boolean.toString(g.sq8Only()));
         m.put("buildThreads", Integer.toString(c.buildThreads()));
         m.put(SPLIT_BEAM, Boolean.toString(c.splitBeam()));
         m.put("mergeTriggerRatio", Double.toString(c.mergeTriggerRatio()));
@@ -80,7 +81,8 @@ final class ConfigMap {
             flag(m, "graph.sq8"),
             whole(m, "graph.seed", Long.MIN_VALUE, Long.MAX_VALUE),
             (int) whole(m, "graph.outsideDraws", 0, GraphIndex.Params.MAX_OUTSIDE_DRAWS),
-            flag(m, "graph.fp16")
+            flag(m, "graph.fp16"),
+            flag(m, "graph.sq8Only")
         );
         Quant tailQuant = constant(m, "tailQuant", Quant.class);
         if (tailQuant == Quant.BINARY) throw bad(m, "tailQuant", "NONE or SQ8");
@@ -114,7 +116,7 @@ final class ConfigMap {
         if (key.equals(EF_SEARCH)) {
             GraphIndex.Params g = c.graph();
             int ef = (int) whole(one, key, 0, Integer.MAX_VALUE);
-            return c.withGraph(new GraphIndex.Params(g.M(), g.efConstruction(), ef, g.alpha(), g.sq8(), g.seed(), g.outsideDraws(), g.fp16()));
+            return c.withGraph(new GraphIndex.Params(g.M(), g.efConstruction(), ef, g.alpha(), g.sq8(), g.seed(), g.outsideDraws(), g.fp16(), g.sq8Only()));
         }
         throw new IllegalArgumentException("configuration key '" + key + "' cannot change in an open index");
     }
@@ -145,6 +147,7 @@ final class ConfigMap {
             g.sq8() +
             (g.outsideDraws() == 0 ? "" : ";graph.outsideDraws=" + g.outsideDraws()) +
             (g.fp16() ? ";graph.fp16=true" : "") +
+            (g.sq8Only() ? ";graph.sq8Only=true" : "") +
             ";layer0=csr";
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));

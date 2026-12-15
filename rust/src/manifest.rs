@@ -47,6 +47,8 @@ pub(crate) struct Manifest {
     pub(crate) graph_m: u32,
     pub(crate) ef_construction: u32,
     pub(crate) sq8: bool,
+    /// the index keeps only SQ8 codes (`graph.sq8Only`): bit 1 of the SQ8 byte, so that a tail-only checkpoint, which has no segment to say it, still does
+    pub(crate) sq8_only: bool,
     pub(crate) tomb_generation: i64,
     pub(crate) tomb_length: u64,
     pub(crate) tomb_crc: u32,
@@ -129,7 +131,11 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
     let metric_code = f.u8()?;
     let id_width = f.u8()?;
     let layout = f.u8()?;
-    let sq8 = f.u8()? != 0;
+    let sq8_byte = f.u8()?;
+    if sq8_byte > 3 || (sq8_byte & 2 != 0 && sq8_byte & 1 == 0) {
+        return Err(bad("bad SQ8 flags"));
+    }
+    let (sq8, sq8_only) = (sq8_byte & 1 != 0, sq8_byte & 2 != 0);
     let graph_m = f.u32()?;
     let ef_construction = f.u32()?;
     let tomb_generation = f.count()? as i64;
@@ -197,6 +203,7 @@ fn decode(raw: &[u8]) -> Result<Manifest, Error> {
         graph_m,
         ef_construction,
         sq8,
+        sq8_only,
         tomb_generation,
         tomb_length,
         tomb_crc,
@@ -477,6 +484,7 @@ impl Manifest {
             graph_m: 16,
             ef_construction: 100,
             sq8: false,
+            sq8_only: false,
             tomb_generation: 0,
             tomb_length: 0,
             tomb_crc: 0,
@@ -509,7 +517,7 @@ impl Manifest {
         b.push(crate::writer::metric_code(self.metric));
         b.push(8); // id width
         b.push(0); // layer 0 layout: CSR
-        b.push(u8::from(self.sq8));
+        b.push(u8::from(self.sq8) | (u8::from(self.sq8_only) << 1));
         b.extend_from_slice(&self.graph_m.to_le_bytes());
         b.extend_from_slice(&self.ef_construction.to_le_bytes());
         b.extend_from_slice(&self.tomb_generation.to_le_bytes());

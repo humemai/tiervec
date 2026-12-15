@@ -279,7 +279,7 @@ fn while_reading<'a>(
 #[test]
 fn the_tier_has_every_capability_of_the_contract() {
     assert!(capabilities().contains(&Capability::SnapshotRebuild));
-    assert_eq!(capabilities().len(), 9);
+    assert_eq!(capabilities().len(), 10);
 }
 
 #[test]

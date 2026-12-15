@@ -16,6 +16,9 @@ use crate::mapped::{Map, Vectors};
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
 pub(crate) const MAJOR: u16 = 1;
+/// the major version of a codes-only segment (footer flag bit 3, issue #562): a new major, so that a release that does not know the mode stops on
+/// the file as unsupported and never falls back to an older generation
+pub(crate) const MAJOR_CODES_ONLY: u16 = 2;
 pub(crate) const HEADER_BLOCK: u64 = 4096;
 pub(crate) const HEADER_LEN: u32 = 52;
 pub(crate) const LOCATOR_LEN: u64 = 32;
@@ -194,12 +197,20 @@ pub struct SegmentInfo {
     pub fp16: bool,
     /// the segment holds no full-precision vectors: its host does, and a search needs a `VectorSource` (docs/SEGMENT-FORMAT.md, "External vectors")
     pub external: bool,
+    /// the segment holds no full-precision vector at all, only its SQ8 codes, and every score of it is a code score (footer flag bit 3,
+    /// docs/SEGMENT-FORMAT.md, "Codes only")
+    pub sq8_only: bool,
     pub entry_row: usize,
     pub max_level: usize,
     pub sections: Vec<Section>,
 }
 
 impl SegmentInfo {
+    /// a merge reads this segment's rows widened or decoded into fp32 rows: the fp16 copy, or the codes of a codes-only segment
+    pub(crate) fn widens(&self) -> bool {
+        self.fp16 || self.sq8_only
+    }
+
     pub fn section(&self, id: u16) -> Option<&Section> {
         self.sections.iter().find(|s| s.id == id)
     }
@@ -278,9 +289,9 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     if crc32c(&h[..hl - 4]) != header_crc {
         return Err(Error::corrupt("HEADER", "CRC32C mismatch"));
     }
-    if !(1..=MAJOR).contains(&major) {
+    if !(1..=MAJOR_CODES_ONLY).contains(&major) {
         return Err(Error::Unsupported(format!(
-            "segment format major version {major} is not supported (this reader supports {MAJOR})"
+            "segment format major version {major} is not supported (this reader supports {MAJOR_CODES_ONLY})"
         )));
     }
     if le_u32(&h, 16) != ENDIAN_PROBE {
@@ -432,11 +443,26 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         sections.push(s);
     }
     let has = |id: u16| sections.iter().any(|s| s.id == id);
-    // the vectors are in exactly one form: `VEC`, or `VEC16` (the fp16 copy), or none when the host holds them (footer flag bit 2)
+    // the vectors are in exactly one form: `VEC`, or `VEC16` (the fp16 copy), or none when the host holds them (footer flag bit 2) or when the
+    // segment keeps only its codes (flag bit 3)
     let external = le_u32(&f, 48) & 4 != 0;
+    let sq8_only = le_u32(&f, 48) & 8 != 0;
+    // checked before the layout of the vectors: a file of the wrong major for its flags is a newer or foreign format (Unsupported, no fallback),
+    // whatever sections it holds
+    if major == MAJOR_CODES_ONLY && !sq8_only {
+        return Err(Error::Unsupported(format!(
+            "segment format major version {major} is the codes-only format, and the footer does not say codes only"
+        )));
+    }
+    if major < MAJOR_CODES_ONLY && sq8_only {
+        return Err(Error::corrupt(
+            "FOOTER",
+            format!("the codes-only flag is set in a file of major version {major}"),
+        ));
+    }
     if let Some(&missing) = REQUIRED
         .iter()
-        .find(|&&id| !has(id) && !(id == VEC && (has(VEC16) || external)))
+        .find(|&&id| !has(id) && !(id == VEC && (has(VEC16) || external || sq8_only)))
     {
         return Err(Error::corrupt(
             &section_name(missing),
@@ -462,6 +488,20 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             "a segment with external vectors must carry SQ8 codes",
         ));
     }
+    if sq8_only {
+        if has(VEC) || has(VEC16) || external {
+            return Err(Error::corrupt(
+                "VEC",
+                "a codes-only segment holds no vector and has no external vectors",
+            ));
+        }
+        if !(le_u32(&f, 48) & 1 != 0 && has(SQ8_CODES)) || fp16 {
+            return Err(Error::corrupt(
+                "SQ8_CODES",
+                "a codes-only segment must carry SQ8 codes and no fp16 flag",
+            ));
+        }
+    }
     if has(SQ8_CODES) != has(SQ8_PARAMS) {
         return Err(Error::corrupt(
             "SQ8_PARAMS",
@@ -486,6 +526,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         sq8: le_u32(&f, 48) & 1 != 0,
         fp16,
         external,
+        sq8_only,
         entry_row: entry_row.max(0) as usize,
         max_level: max_level.max(0) as usize,
         sections,
@@ -696,7 +737,7 @@ impl Segment {
                 half = read_array(f, path, s, u16::from_le_bytes)?;
                 Vec::new()
             }
-            (None, None) if info.external => Vec::new(),
+            (None, None) if info.external || info.sq8_only => Vec::new(),
             (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
@@ -756,6 +797,8 @@ impl Segment {
             )?)
         } else if info.external {
             Vectors::External
+        } else if info.sq8_only {
+            Vectors::Codes
         } else if info.fp16 {
             Vectors::Half(half)
         } else {
@@ -763,7 +806,7 @@ impl Segment {
         };
         debug_assert!(match &vectors {
             Vectors::Half(h) => h.len() == n * dim,
-            Vectors::External => true,
+            Vectors::External | Vectors::Codes => true,
             v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
         });
         Ok(Segment {
@@ -801,6 +844,14 @@ impl Segment {
             Vectors::External => {
                 unreachable!("a segment with external vectors reads its rows from a VectorSource")
             }
+            Vectors::Codes => {
+                // a row is `base + delta * code`, as `SealedVectors.Codes` of Java reads it
+                let q = self.sq8.as_ref().expect("a codes-only segment has codes");
+                let (b, d) = (q.base[row], q.delta[row]);
+                buf.clear();
+                buf.extend(q.codes[at].iter().map(|&c| b + d * f32::from(c)));
+                buf
+            }
             v => &v.as_f32().unwrap_or_default()[at],
         }
     }
@@ -809,7 +860,7 @@ impl Segment {
     pub(crate) fn row_vector(&self, row: usize) -> std::borrow::Cow<'_, [f32]> {
         let mut buf = Vec::new();
         match &self.vectors {
-            Vectors::Half(_) | Vectors::External => {
+            Vectors::Half(_) | Vectors::External | Vectors::Codes => {
                 self.row_into(row, &mut buf);
                 std::borrow::Cow::Owned(buf)
             }

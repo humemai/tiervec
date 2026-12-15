@@ -34,6 +34,8 @@ public final class RustInterop {
     private int queries;
     /** the segments that follow keep the fp16 copy of their vectors (#568) */
     private boolean fp16;
+    /** the segments that follow keep only the SQ8 codes of their vectors (#562) */
+    private boolean sq8Only;
 
     private RustInterop(Path root, PrintWriter out) {
         this.root = root;
@@ -75,6 +77,13 @@ public final class RustInterop {
             }
             run.tier("tier-fp16-nosq8", Metric.COSINE, false, 37, 2, seed++);
             run.fp16 = false;
+            run.sq8Only = true; // codes only: files without a vector section, read by the Rust build
+            for (Metric metric : Metric.values()) {
+                String kind = metric.name().toLowerCase(Locale.ROOT) + "-sq8only-";
+                run.tier("tier-" + kind + 37, metric, true, 37, 3, seed++);
+                run.graph("graph-" + kind + 37 + ".tvs", metric, true, 37, seed++);
+            }
+            run.sq8Only = false;
             run.emptyAndTail();
             if (out.checkError()) throw new IOException("could not write expected.tsv");
             System.out.println("RustInterop: " + run.queries + " searches recorded, " + Kern.lanes() + " float lanes (0: scalar twins)");
@@ -82,7 +91,8 @@ public final class RustInterop {
     }
 
     private GraphIndex.Params params(boolean sq8) {
-        return GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(sq8).withFp16(fp16);
+        GraphIndex.Params p = GraphIndex.Params.defaults().withM(8).withEfConstruction(48).withSq8(sq8).withFp16(fp16);
+        return sq8Only ? p.withSq8Only(true) : p;
     }
 
     private static float[][] centers(Random r, int dim) {

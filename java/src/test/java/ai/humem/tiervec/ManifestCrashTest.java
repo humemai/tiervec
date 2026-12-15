@@ -40,7 +40,7 @@ class ManifestCrashTest {
     @TempDir
     Path dir;
 
-    private final Manifest.Fingerprint fp = new Manifest.Fingerprint(8, Metric.L2, 16, 64, false);
+    private final Manifest.Fingerprint fp = new Manifest.Fingerprint(8, Metric.L2, 16, 64, false, false);
     private float[][] qs;
     private SealedGraph g1, g2;
 

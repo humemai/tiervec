@@ -62,7 +62,7 @@ class HostContractTest {
             -1,
             6,
             Quant.SQ8,
-            new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8, false),
+            new GraphIndex.Params(12, 77, 55, 1.2f, true, -9L, 8, false, true),
             17,
             false,
             0.125,
@@ -200,6 +200,8 @@ class HostContractTest {
             "graph.outsideDraws",
             "8",
             "graph.fp16",
+            "true",
+            "graph.sq8Only",
             "true"
         );
         // and does not change with any other key
@@ -209,7 +211,11 @@ class HostContractTest {
         }
         assertEquals(base.toMap().size() - dataKeys.size(), otherKeys.size());
         for (Map.Entry<String, String> e : dataKeys.entrySet()) {
-            assertNotEquals(fp, TieredIndex.Config.fromMap(Map.of(e.getKey(), e.getValue())).fingerprint(DIM, Metric.L2), e.getKey());
+            // graph.sq8Only needs graph.sq8: its fingerprint is compared with the one of the codes without it
+            boolean only = e.getKey().equals("graph.sq8Only");
+            Map<String, String> one = only ? Map.of("graph.sq8", "true", e.getKey(), e.getValue()) : Map.of(e.getKey(), e.getValue());
+            TieredIndex.Fingerprint against = only ? TieredIndex.Config.fromMap(Map.of("graph.sq8", "true")).fingerprint(DIM, Metric.L2) : fp;
+            assertNotEquals(against, TieredIndex.Config.fromMap(one).fingerprint(DIM, Metric.L2), e.getKey());
         }
         for (Map.Entry<String, String> e : otherKeys.entrySet()) {
             assertNotEquals(base.toMap().get(e.getKey()), e.getValue(), "the test value of " + e.getKey() + " is the default");
@@ -260,7 +266,8 @@ class HostContractTest {
             Capability.PERSISTENCE,
             Capability.SNAPSHOT_REBUILD,
             Capability.MAPPED_VECTORS,
-            Capability.PERSISTED_TAIL
+            Capability.PERSISTED_TAIL,
+            Capability.SQ8_ONLY
         )) {
             assertTrue(TieredIndex.capabilities().contains(c), c.name());
         }

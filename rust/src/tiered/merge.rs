@@ -225,7 +225,7 @@ impl TieredIndex {
                     .iter()
                     .zip(&seen)
                     .enumerate()
-                    .filter(|&(i, (p, _))| Some(i) != base && p.segment.info().fp16)
+                    .filter(|&(i, (p, _))| Some(i) != base && p.segment.info().widens())
                     .map(|(_, (p, bits))| {
                         p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
                     })
@@ -287,7 +287,7 @@ impl TieredIndex {
             |at: usize, row: usize| insert != Some(at) && seen[at][row >> 6] >> (row & 63) & 1 == 0;
         let mut widened: Vec<Vec<f32>> = Vec::new();
         for (at, part) in picked.iter().enumerate() {
-            if part.segment.info().fp16 {
+            if part.segment.info().widens() {
                 widened.extend(
                     (0..part.rows())
                         .filter(|&row| live(at, row))
@@ -307,7 +307,7 @@ impl TieredIndex {
                     continue; // hidden copy: dropped here
                 }
                 let ver = seg.versions.as_ref().map_or(0, |v| v[row]) as u64;
-                let v: &[f32] = if seg.info().fp16 {
+                let v: &[f32] = if seg.info().widens() {
                     widened.next().expect("one widened row per live row")
                 } else {
                     seg.vectors.as_f32().map_or(&[][..], |s| {
@@ -331,6 +331,7 @@ impl TieredIndex {
                     seed: info.seed,
                     outside_draws: cfg.graph.outside_draws,
                     fp16: cfg.graph.fp16,
+                    sq8_only: cfg.graph.sq8_only,
                 };
                 vec![self.build_inserted(
                     &picked[at],

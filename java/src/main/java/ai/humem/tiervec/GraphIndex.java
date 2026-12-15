@@ -44,7 +44,9 @@ public final class GraphIndex implements VecIndex {
 
     // fp16: a sealed graph keeps its full-precision vectors as an fp16 copy (segment file section VEC16, docs/SEGMENT-FORMAT.md, "The fp16 copy",
     // #568) instead of the fp32 copy; false, the default, keeps fp32
-    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws, boolean fp16) {
+    // sq8Only: a sealed graph keeps no full-precision vector at all, only its SQ8 codes, and every score of it is a code score (docs/SEGMENT-FORMAT.md,
+    // "Codes only", #562). It needs sq8 and excludes fp16. Set when the index is created: the fp32 copy cannot be brought back later
+    public record Params(int M, int efConstruction, int efSearch, float alpha, boolean sq8, long seed, int outsideDraws, boolean fp16, boolean sq8Only) {
         /** the most rows that {@code outsideDraws} may draw */
         public static final int MAX_OUTSIDE_DRAWS = 64;
 
@@ -52,31 +54,43 @@ public final class GraphIndex implements VecIndex {
             if (outsideDraws < 0 || outsideDraws > MAX_OUTSIDE_DRAWS) {
                 throw new IllegalArgumentException("outsideDraws is " + outsideDraws + ", it must be from 0 to " + MAX_OUTSIDE_DRAWS);
             }
+            if (sq8Only && !sq8) throw new IllegalArgumentException("graph.sq8Only keeps only the SQ8 codes: set graph.sq8 as well");
+            if (sq8Only && fp16) throw new IllegalArgumentException("graph.sq8Only keeps no vector copy, so it excludes graph.fp16");
         }
 
         public static Params defaults() {
-            return new Params(16, 200, 200, 1.0f, false, 42L, 0, false);
+            return new Params(16, 200, 200, 1.0f, false, 42L, 0, false, false);
         }
 
+        /** with SQ8 codes beside the vectors ({@code true}) or without; without them {@code sq8Only} is off too */
         public Params withSq8(boolean b) {
-            return new Params(M, efConstruction, efSearch, alpha, b, seed, outsideDraws, fp16);
+            return new Params(M, efConstruction, efSearch, alpha, b, seed, outsideDraws, fp16, sq8Only && b);
         }
 
-        /** with the fp16 copy of the full-precision vectors ({@code true}) or the fp32 copy */
+        /** with the fp16 copy of the full-precision vectors ({@code true}) or the fp32 copy; the fp16 copy excludes {@code sq8Only} */
         public Params withFp16(boolean b) {
-            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, b);
+            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, b, sq8Only && !b);
+        }
+
+        /**
+         * With only the SQ8 codes of each sealed row ({@code true}, which sets {@code sq8} and clears {@code fp16}) or with the vectors. No fp32
+         * copy and no rerank: the scores of sealed rows are code scores, 1.0 to 1.4 times the code distances of the rescored walk at the same
+         * recall in screen S33, and wrong for some models (docs/DESIGN.md, "Graph index").
+         */
+        public Params withSq8Only(boolean b) {
+            return new Params(M, efConstruction, efSearch, alpha, sq8 || b, seed, outsideDraws, fp16 && !b, b);
         }
 
         public Params withEfConstruction(int e) {
-            return new Params(M, e, efSearch, alpha, sq8, seed, outsideDraws, fp16);
+            return new Params(M, e, efSearch, alpha, sq8, seed, outsideDraws, fp16, sq8Only);
         }
 
         public Params withM(int m) {
-            return new Params(m, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, fp16);
+            return new Params(m, efConstruction, efSearch, alpha, sq8, seed, outsideDraws, fp16, sq8Only);
         }
 
         public Params withAlpha(float a) {
-            return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws, fp16);
+            return new Params(M, efConstruction, efSearch, a, sq8, seed, outsideDraws, fp16, sq8Only);
         }
 
         /**
@@ -88,7 +102,7 @@ public final class GraphIndex implements VecIndex {
          * @return the parameters with this setting
          */
         public Params withOutsideDraws(int n) {
-            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, n, fp16);
+            return new Params(M, efConstruction, efSearch, alpha, sq8, seed, n, fp16, sq8Only);
         }
     }
 
@@ -1371,7 +1385,8 @@ public final class GraphIndex implements VecIndex {
      * more changes.
      */
     SealedGraph sealView() {
-        return seal(!p.fp16()); // the fp16 copy is a new array of half the size: there is no view of it, and it is never mapped (#568)
+        // the fp16 copy is a new array of half the size: there is no view of it, and it is never mapped (#568); the codes-only mode has no vectors to view (#562)
+        return seal(!p.fp16() && !p.sq8Only());
     }
 
     private SealedGraph seal(boolean view) {
@@ -1390,7 +1405,8 @@ public final class GraphIndex implements VecIndex {
             else map[o] = -1;
         }
         final boolean half = !view && p.fp16();
-        SealedVectors.OnHeap vec = view || half ? null : SealedVectors.OnHeap.allocate(m, dim);
+        final boolean codesOnly = p.sq8Only(); // no copy of the vectors: the sealed graph decodes its rows from its codes (#562)
+        SealedVectors.OnHeap vec = view || half || codesOnly ? null : SealedVectors.OnHeap.allocate(m, dim);
         SealedVectors.Half vec16 = half ? SealedVectors.Half.allocate(m, dim) : null;
         int[] ords = view ? new int[m] : null;
         byte[] codes = p.sq8() ? new byte[m * dim] : null;
@@ -1415,7 +1431,7 @@ public final class GraphIndex implements VecIndex {
             int off = o & MASK;
             if (view) ords[r] = o;
             else if (half) vec16.set(r, c.vec, off * dim);
-            else vec.set(r, c.vec, off * dim);
+            else if (!codesOnly) vec.set(r, c.vec, off * dim);
             if (codes != null) {
                 System.arraycopy(c.codes, off * dim, codes, r * dim, dim);
                 qb[r] = c.qbase[off];
@@ -1462,7 +1478,7 @@ public final class GraphIndex implements VecIndex {
             for (int i = 0; i < blocks.length; i++) blocks[i] = chunk(i << CHUNK_SHIFT).vec;
             vectors = new SealedVectors.Blocks(blocks, ords, dim, CHUNK_SHIFT);
         } else {
-            vectors = half ? vec16 : vec;
+            vectors = codesOnly ? new SealedVectors.Codes(codes, qb, qd, m, dim) : half ? vec16 : vec;
         }
         return new SealedGraph(
             dim,

@@ -50,6 +50,9 @@ pub struct GraphParams {
     pub outside_draws: u32,
     /// keep the full-precision vectors as an fp16 copy (`GraphIndex.Params.fp16`, section `VEC16`, docs/SEGMENT-FORMAT.md, "The fp16 copy")
     pub fp16: bool,
+    /// keep no full-precision vector at all, only the SQ8 codes, and score every sealed row on them (`GraphIndex.Params.sq8Only`, docs/SEGMENT-FORMAT.md,
+    /// "Codes only"). It needs `sq8` and excludes `fp16`; set when the index is created, because the fp32 copy cannot be brought back later
+    pub sq8_only: bool,
 }
 
 impl GraphParams {
@@ -66,7 +69,19 @@ impl GraphParams {
             seed: 42,
             outside_draws: 0,
             fp16: false,
+            sq8_only: false,
         }
+    }
+
+    /// the combination that the mode allows: codes-only needs the SQ8 codes and has no fp16 copy (`GraphIndex.Params` refuses the rest)
+    pub fn check_sq8_only(&self) -> Result<(), String> {
+        if self.sq8_only && !self.sq8 {
+            return Err("graph.sq8Only keeps only the SQ8 codes: set graph.sq8 as well".into());
+        }
+        if self.sq8_only && self.fp16 {
+            return Err("graph.sq8Only keeps no vector copy, so it excludes graph.fp16".into());
+        }
+        Ok(())
     }
 }
 
@@ -150,6 +165,7 @@ impl Config {
                 GraphParams::MAX_OUTSIDE_DRAWS
             )));
         }
+        self.graph.check_sq8_only().map_err(Error::Argument)?;
         // every count is an `int` in Java: a value above `i32::MAX` has no Java form
         let int = i32::MAX as u32;
         let ok = self.tail_limit >= 1
@@ -213,6 +229,7 @@ impl Config {
         put("graph.seed", g.seed.to_string());
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("graph.fp16", g.fp16.to_string());
+        put("graph.sq8Only", g.sq8_only.to_string());
         put("buildThreads", self.build_threads.to_string());
         put(SPLIT_BEAM, self.split_beam.to_string());
         put("mergeTriggerRatio", java_double(self.merge_trigger_ratio));
@@ -247,7 +264,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -259,6 +276,11 @@ impl Config {
                 format!(";graph.outsideDraws={}", g.outside_draws)
             },
             if g.fp16 { ";graph.fp16=true" } else { "" },
+            if g.sq8_only {
+                ";graph.sq8Only=true"
+            } else {
+                ""
+            },
         );
         let sha256 = {
             use sha2::{Digest, Sha256};
@@ -370,6 +392,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
             GraphParams::MAX_OUTSIDE_DRAWS as i64,
         )? as u32,
         fp16: flag(&m, "graph.fp16")?,
+        sq8_only: flag(&m, "graph.sq8Only")?,
     };
     let tail_quant = match m["tailQuant"].as_str() {
         "NONE" => Quant::None,
@@ -637,7 +660,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 24, "the 17 components, the graph as 8 keys");
+        assert_eq!(m.len(), 25, "the 17 components, the graph as 9 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

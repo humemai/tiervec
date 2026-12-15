@@ -307,12 +307,21 @@ fn script() -> Lines {
         seed: 9,
         outside_draws: 3,
         fp16: true,
+        sq8_only: false,
     };
     odd.tail_limit = 5;
     odd.small_limit = 1000;
     let mut tiny = d.clone();
     tiny.graph.alpha = 1.5e-5;
-    for (name, cfg) in [("defaults", &d), ("odd", &odd), ("tiny", &tiny)] {
+    let mut codes = d.clone();
+    codes.graph.sq8 = true;
+    codes.graph.sq8_only = true;
+    for (name, cfg) in [
+        ("defaults", &d),
+        ("odd", &odd),
+        ("tiny", &tiny),
+        ("codes", &codes),
+    ] {
         for dim in [1, 8, 768] {
             for (m, mn) in [
                 (Metric::Cosine, "COSINE"),

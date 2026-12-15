@@ -143,8 +143,8 @@ public final class SegmentReader {
         final int hl = (int) headerLen;
         final int headerCrc = h.getInt(hl - 4);
         if (crc32c(h.array(), 0, hl - 4) != headerCrc) throw new CorruptException("CRC32C mismatch", "HEADER");
-        if (major < 1 || major > MAJOR) {
-            throw new UnsupportedException("segment format major version " + major + " is not supported (this reader supports " + MAJOR + ")");
+        if (major < 1 || major > MAJOR_CODES_ONLY) {
+            throw new UnsupportedException("segment format major version " + major + " is not supported (this reader supports " + MAJOR_CODES_ONLY + ")");
         }
         if (h.getInt(H_PROBE) != ENDIAN_PROBE) throw new UnsupportedException("the byte-order probe does not read back as little-endian");
         final long dimL = Integer.toUnsignedLong(h.getInt(H_DIM));
@@ -183,6 +183,11 @@ public final class SegmentReader {
         if (crc32c(f.array(), 0, fl) != footerCrc) throw new CorruptException("CRC32C mismatch", "FOOTER");
         final int entryRow = f.getInt(F_ENTRY_ROW);
         final int maxLevel = f.getInt(F_MAX_LEVEL);
+        // flag bit 3: codes only, no full-precision vector (#562); it needs the SQ8 flag and no fp16 flag, checked here as damage and not as a bad argument
+        final int footerFlags = f.getInt(F_FLAGS);
+        if ((footerFlags & 8) != 0 && ((footerFlags & 1) == 0 || (footerFlags & 6) != 0)) {
+            throw new CorruptException("the codes-only flag needs the SQ8 flag and excludes the fp16 and the external vectors flags", sectionName(S_SQ8_CODES));
+        }
         final GraphIndex.Params params = new GraphIndex.Params(
             f.getInt(F_M),
             f.getInt(F_EFC),
@@ -191,8 +196,17 @@ public final class SegmentReader {
             (f.getInt(F_FLAGS) & 1) != 0,
             f.getLong(F_SEED),
             0,
-            (f.getInt(F_FLAGS) & 2) != 0
+            (f.getInt(F_FLAGS) & 2) != 0,
+            (f.getInt(F_FLAGS) & 8) != 0
         ); // the outside slot is not recorded: its entry is an ordinary neighbor
+        // major 2 is the codes-only format and nothing else (#562): the flag and the major say the same thing
+        if (major == MAJOR_CODES_ONLY && !params.sq8Only()) {
+            throw new UnsupportedException("segment format major version " + major + " is the codes-only format, and the footer does not say codes only");
+        }
+        if (major < MAJOR_CODES_ONLY && params.sq8Only()) throw new CorruptException(
+            "the codes-only flag is set in a file of major version " + major,
+            "FOOTER"
+        );
         final long verMin = f.getLong(F_VER_MIN);
         final long verMax = f.getLong(F_VER_MAX);
         final long count = Integer.toUnsignedLong(f.getInt(F_COUNT));
@@ -247,7 +261,10 @@ public final class SegmentReader {
         // the full-precision vectors are in exactly one form: VEC (fp32) or VEC16 (the fp16 copy, #568), and the footer flag says which
         final boolean has32 = byId.containsKey(S_VEC),
             has16 = byId.containsKey(S_VEC16);
-        if (!has32 && !has16) throw new CorruptException("required section is missing", sectionName(S_VEC));
+        if (params.sq8Only()) {
+            if (has32 || has16) throw new CorruptException("a codes-only segment must hold no VEC and no VEC16", sectionName(S_VEC));
+            if (!byId.containsKey(S_SQ8_CODES)) throw new CorruptException("a codes-only segment must carry SQ8 codes", sectionName(S_SQ8_CODES));
+        } else if (!has32 && !has16) throw new CorruptException("required section is missing", sectionName(S_VEC));
         if (has32 && has16) throw new CorruptException("VEC and VEC16 must not both be present", sectionName(S_VEC16));
         if (params.fp16() != has16) throw new CorruptException("the fp16 copy flag and the VEC16 section disagree", sectionName(S_VEC16));
         if (byId.containsKey(S_SQ8_CODES) != byId.containsKey(S_SQ8_PARAMS)) {
@@ -286,9 +303,10 @@ public final class SegmentReader {
         int[] byId = src.ints(info.section(S_BYID));
         final SegmentInfo.Section vecSection = info.section(S_VEC);
         // the fp16 copy is read into the heap whatever the storage says: it is never mapped (#568)
-        final SealedVectors.Half vec16 = vecSection == null ? src.halves(info.section(S_VEC16), n, info.dim()) : null;
+        final boolean codesOnly = info.params().sq8Only();
+        final SealedVectors.Half vec16 = vecSection == null && !codesOnly ? src.halves(info.section(S_VEC16), n, info.dim()) : null;
         SealedVectors.OnHeap vec = null; // stays null for a mapped section, which is checksummed here and mapped at the end
-        if (vec16 == null) {
+        if (vec16 == null && !codesOnly) {
             if (storage == TieredIndex.VectorStorage.HEAP) vec = src.vectors(vecSection, n, info.dim());
             else src.checkOnly(vecSection);
         }
@@ -317,7 +335,7 @@ public final class SegmentReader {
             if (i > 0 && ids[r] <= ids[byId[i - 1]]) throw new CorruptException("rows are not in strictly increasing id order", "BYID");
         }
         // the mapping comes last: a file that fails a check above is never mapped
-        SealedVectors vectors = vec16 != null ? vec16 : vec;
+        SealedVectors vectors = codesOnly ? new SealedVectors.Codes(codes, qbase, qdelta, n, info.dim()) : vec16 != null ? vec16 : vec;
         if (vectors == null) vectors = SealedVectors.Mapped.map(ch, vecSection.offset(), n, info.dim(), maxPieceBytes);
         SealedGraph g = new SealedGraph(
             info.dim(),

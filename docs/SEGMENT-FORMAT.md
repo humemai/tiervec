@@ -113,7 +113,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors") |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only") |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
 | 60 | 4 | reserved |
@@ -150,6 +150,16 @@ A third state of the vectors ([#577](https://github.com/humemai/tiervec/issues/5
 - What the host promises: the vector of an id changes only through a host write that also hides the segment's copy of the id (the adapter's triggers write the hide mark in the same transaction), so a rescore never mixes the codes of an old vector with the value of a new one.
 - Merge and rebuild of such a segment read the rows from the same source. The SQLite adapter has no merge yet, so no code reads a segment's rows for a merge today.
 
+### Codes only
+
+A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/562), `graph.sq8Only`): the segment holds no full-precision vector, neither `VEC` nor `VEC16`, and nobody else does. The SQ8 codes are the only copy of a row, and every score of the segment is a code score. See [DESIGN.md](DESIGN.md#graph-index) for what a user gives up and the check to run first.
+
+- Footer flag bit 3 is set (with the SQ8 flag, bit 0, and not the fp16 flag, bit 1) and the file has `SQ8_CODES` and `SQ8_PARAMS`, and neither `VEC` nor `VEC16`. The file has **major version 2**, minor 0, and no other file does: major 2 without the flag is `UnsupportedException`, and the flag in a file of major 1 is `CorruptException`. Flag bit 3 without the SQ8 flag or the codes, with the fp16 flag, with external vectors (bit 2), or with `VEC` or `VEC16`, is `CorruptException`.
+- Why a new major and not a minor: a reader that does not know the mode reads a file of minor 3 with an unknown flag and no `VEC` as damage, and the directory logic then falls back to an older generation, which cleanup of that older checkpoint can promote over the newer one, or a rebuild from the host can replace. A reader refuses a larger major as unsupported and stops (`Manifest.readLatest`, `read_latest`; a checkpoint refuses to overwrite files of a newer format), so a release before this mode stops on a directory that holds a codes-only segment and changes nothing in it. Downgrading is not promised, but a downgrade must not lose a checkpoint.
+- A row is decoded as `base + delta * code` in fp32 arithmetic (one multiply, one add, the code as a signed byte), with the `base` and `delta` of its `SQ8_PARAMS` entry. Both builds decode to the same bits, so the same segment answers with the same score bits in both. A merge reads the rows decoded and quantizes them again (the minimum and the step of a decoded row are those of the original), and a cosine row is stored as it is, not normalized again.
+- The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
+- The manifest records the mode as bit 1 of its SQ8 byte (bit 0 is the SQ8 flag; bit 1 without bit 0 is damage), so a checkpoint that holds only a tail, with no sealed segment to say it, still carries it. The fingerprint text of the configuration carries `;graph.sq8Only=true`. `open` refuses a manifest whose mode differs from the configuration, and a directory in which a segment is codes-only and the configuration is not, or the other way round, with a `MismatchException` that names the stored mode: open with the stored setting, or rebuild. The fp32 vectors cannot be made back from the codes, and a seal under the wrong mode would drop the exact vectors of the tail.
+
 ## Integrity rules
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
@@ -175,7 +185,7 @@ The manifest, the tombstone file, and the tail file carry their own `major.minor
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1.0, 1.1 with `VEC16`, or 1.2 with external vectors | 1.0 and 1.1 (Rust also 1.2, from the host's storage only) |
+| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, or 2.0 codes only | 1.0, 1.1 and 2.0 (Rust also 1.2, from the host's storage only) |
 | Tombstone file | 1 | 1 |
 | Tail file | 1 | 1 |
 | Manifest | 2 | 1 and 2 |
@@ -184,7 +194,7 @@ Major 2 of the manifest adds the tail fields and changes what its checksum of th
 
 ## Manifest and tombstone file
 
-`manifest-<generation>.tvm` holds: magic `TVMAN001`, version, the body length, the generation, the epoch and the high-water id of the host (both "none" for a tier that never had an epoch; otherwise the host's epoch and the largest id that a segment or the tail holds), the version counter of the tier, the next free segment id, a fingerprint of the data-affecting configuration (dimension, metric, id width, `M`, `efConstruction`, whether SQ8 is on, the layer 0 layout), the generation, length and CRC of the tombstone file (since major 2 the CRC32C of the file without its last 4 bytes; in major 1 of the whole file), since major 2 the tail fields (row count u64, file length u64, CRC32C of the rows u32, reserved u32; all 0 for an empty tail), one entry per live segment (id, row count, file length, the header CRC, smallest and largest row version), and a CRC32C of everything before it. File names are built from the ids in the manifest, never read from it.
+`manifest-<generation>.tvm` holds: magic `TVMAN001`, version, the body length, the generation, the epoch and the high-water id of the host (both "none" for a tier that never had an epoch; otherwise the host's epoch and the largest id that a segment or the tail holds), the version counter of the tier, the next free segment id, a fingerprint of the data-affecting configuration (dimension, metric, id width, `M`, `efConstruction`, whether SQ8 is on and whether the index keeps only codes, the layer 0 layout), the generation, length and CRC of the tombstone file (since major 2 the CRC32C of the file without its last 4 bytes; in major 1 of the whole file), since major 2 the tail fields (row count u64, file length u64, CRC32C of the rows u32, reserved u32; all 0 for an empty tail), one entry per live segment (id, row count, file length, the header CRC, smallest and largest row version), and a CRC32C of everything before it. File names are built from the ids in the manifest, never read from it.
 
 `tomb-<generation>.tvd` holds: magic `TVTOMB01`, version, the generation, the number of segments, then for each segment its id, its row count and one bit per row (in 64-bit words, row `r` is bit `r & 63` of word `r >>> 6`), and a CRC32C.
 
@@ -299,7 +309,7 @@ The claim stays a process kill. The simulated file system is a model: it shows t
 `TieredIndex.open(dir, config)`:
 
 1. `Manifest.readLatest`: list the manifests, newest first. For each, check magic, version, CRC, that every named file exists with the recorded length and a valid header (for a segment also footer and locator), and that the tombstone file matches. The first that passes is current. A candidate that fails is skipped; a segment whose first eight bytes are not the magic fails like one with a bad header CRC. If none passes it throws `CorruptException`; an empty directory throws `NoSuchFileException`; a manifest in a newer format throws `UnsupportedException` at once.
-2. Compare the fingerprint with the configuration: the dimension and the metric, and `M` and `efConstruction` when the configuration holds another value than the library's default. A difference throws `MismatchException`. The SQ8 flag is not compared, because each segment file records its own codes ([#325](https://github.com/humemai/tiervec/issues/325)).
+2. Compare the fingerprint with the configuration: the dimension and the metric, and `M` and `efConstruction` when the configuration holds another value than the library's default. A difference throws `MismatchException`. The SQ8 flag is not compared, because each segment file records its own codes ([#325](https://github.com/humemai/tiervec/issues/325)); the codes-only mode is compared, because it cannot be changed after the index is created.
 3. Read the tail file and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vectorStorage` set to `MAPPED` the `VEC` section is checksummed and then mapped instead of copied ([Mapped vectors](#mapped-vectors)).
 4. Delete the files that the manifest does not name (orphans of a crashed publish, older generations).
 5. Restore the version counter and the epoch, mark the rows of the tombstone file as hidden, and start the tier with the segments and with the tail rows back in the tail.

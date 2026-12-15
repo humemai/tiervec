@@ -29,6 +29,12 @@ public final class SegmentFormat {
         MINOR = 0;
     /** the minor version of a file with section VEC16 (the fp16 copy, #568); a file with VEC is written with {@link #MINOR} */
     public static final int MINOR_FP16 = 1;
+    /**
+     * the major version of a file with no full-precision vector: only SQ8 codes, footer flag bit 3 (codes only, #562). A new major and not a new
+     * minor, so that a release that does not know the mode stops on the file as unsupported (readers refuse a larger major and never fall back to
+     * an older generation) instead of reading it as damage and serving an older checkpoint
+     */
+    public static final int MAJOR_CODES_ONLY = 2;
     public static final int HEADER_BLOCK = 4096;
     public static final int ALIGN = 4096;
     /** bytes of the header block that carry fields (the header CRC is the last 4 of them) */

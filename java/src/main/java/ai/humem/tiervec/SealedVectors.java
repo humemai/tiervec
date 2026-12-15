@@ -167,6 +167,85 @@ interface SealedVectors {
     }
 
     /**
+     * The codes-only mode ({@code Params.sq8Only}, #562): a segment keeps no full-precision vector. A row is decoded from the SQ8 codes of the
+     * segment, {@code base + delta * code}, so a distance of this class is the code distance of the walk, to the last bit of the float
+     * arithmetic of the decode. The arrays belong to the segment ({@link SealedGraph}) and are counted there, so this class holds no heap of
+     * its own. Never mapped, never written to a file.
+     */
+    final class Codes implements SealedVectors {
+
+        private final byte[] codes;
+        private final float[] base, delta;
+        private final int dim, length;
+
+        Codes(byte[] codes, float[] base, float[] delta, int rows, int dim) {
+            this.codes = codes;
+            this.base = base;
+            this.delta = delta;
+            this.dim = dim;
+            this.length = rows * dim;
+        }
+
+        private float[] load(int row, float[] scratch) {
+            copy(row, scratch, 0);
+            return scratch;
+        }
+
+        @Override
+        public float l2(float[] q, int row, float[] scratch) {
+            return Kern.l2(q, 0, load(row, scratch), 0, dim);
+        }
+
+        @Override
+        public float dot(float[] q, int row, float[] scratch) {
+            return Kern.dot(q, 0, load(row, scratch), 0, dim);
+        }
+
+        @Override
+        public float[] newScratch() {
+            return new float[dim];
+        }
+
+        @Override
+        public void copy(int row, float[] dst, int dstOff) {
+            final float b = base[row],
+                d = delta[row];
+            final int at = row * dim;
+            for (int j = 0; j < dim; j++) dst[dstOff + j] = b + d * codes[at + j];
+        }
+
+        @Override
+        public float[] row(int row) {
+            float[] r = new float[dim];
+            copy(row, r, 0);
+            return r;
+        }
+
+        @Override
+        public int length() {
+            return length;
+        }
+
+        @Override
+        public void put(FloatBuffer dst, int from, int count) {
+            final float[] r = new float[dim];
+            for (int at = from, end = from + count; at < end; ) {
+                final int row = at / dim,
+                    in = at % dim,
+                    k = Math.min(end - at, dim - in);
+                copy(row, r, 0);
+                dst.put(r, in, k);
+                at += k;
+            }
+        }
+
+        @Override
+        public long heapBytes() {
+            return 0L;
+        }
+    }
+
+    /**
      * The default: the rows in several heap arrays, each of {@link #rowsPerChunk} rows (a power of two), the last one shorter. What
      * {@link GraphIndex#seal} builds and what {@link SegmentReader} loads by default. A row never crosses an array.
      *

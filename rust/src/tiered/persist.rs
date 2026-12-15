@@ -31,7 +31,7 @@ pub(super) struct Persist {
     /// whether the tier may write segment files into the directory: false for a cold tier whose directory holds a newer format, which it
     /// owns (the lock) and does not write into
     spills: bool,
-    /// whether the manifest, the tombstone file, the tail file and the directory of `manifest` are known to be flushed: true after our own
+    /// whether the generation file (manifest, tombstones and tail rows) and the directory of `manifest` are known to be flushed: true after our own
     /// publish, false for a generation that `open` read (its writer may have been killed before its last flush)
     flushed: bool,
 }
@@ -164,8 +164,9 @@ fn create_dirs_durably(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
 
 impl TieredIndex {
     /// Writes the tier to a directory as a generation (`TieredIndex.checkpoint`): one file per segment (a segment that the last checkpoint or
-    /// `open` of this tier put in the directory is named again, not written again), a tombstone file with the rows that deletes and replaces
-    /// hid, the tail file, and the manifest, in the order of `docs/SEGMENT-FORMAT.md` ("Publish"). A process killed at any point leaves the
+    /// `open` of this tier put in the directory is named again, not written again), and one generation file that holds the manifest, the
+    /// tombstones (the rows that deletes and replaces hid) and the tail rows, written under a temporary name, flushed, renamed and followed by a
+    /// flush of the directory: two flushes for a generation that reuses its segments (`docs/SEGMENT-FORMAT.md`, "Publish"). A process killed at any point leaves the
     /// generation before this call or the new one, and the next `open` removes the files that the new one does not name.
     ///
     /// The directory is made when it is missing, with its parents. The tier takes the lock of the directory (`Error::Locked`, nothing
@@ -356,7 +357,6 @@ fn publish_generation(
     }
     let g = &w.cfg.graph;
     let m = Manifest {
-        major: 2,
         generation,
         epoch: w.epoch,
         hwm,
@@ -423,38 +423,36 @@ fn publish(
         }
     }
     let tomb = manifest::encode_tombstones(g, &m.entries, hidden);
-    let tomb_path = dir.join(manifest::tomb_name(g));
-    fs.write_file(&tomb_path, &tomb, false)
-        .map_err(io_error(&tomb_path))?;
-    fs.sync_file(&tomb_path).map_err(io_error(&tomb_path))?;
-    let (tail_length, tail_crc) = if tail.len() == 0 {
-        (0, 0)
+    let (tail_bytes, tail_crc) = if tail.len() == 0 {
+        (Vec::new(), 0)
     } else {
-        let (bytes, crc) = manifest::encode_tail(g, m.dim as usize, tail);
-        let path = dir.join(manifest::tail_name(g));
-        fs.write_file(&path, &bytes, false)
-            .map_err(io_error(&path))?;
-        fs.sync_file(&path).map_err(io_error(&path))?;
-        (bytes.len() as u64, crc)
+        manifest::encode_tail(g, m.dim as usize, tail)
     };
-    at(Step::TailWritten)?;
     let mut done = Manifest {
         tomb_generation: g,
         tomb_length: tomb.len() as u64,
         tomb_crc: manifest::tomb_checksum(&tomb),
         tail_rows: tail.len() as u64,
-        tail_length,
+        tail_length: tail_bytes.len() as u64,
         tail_crc,
         ..m
     };
-    fs.sync_dir(dir).map_err(io_error(dir))?;
-    at(Step::DirSyncedAfterSegments)?;
+    // one file for the whole generation: one flush of it and one of the directory, which is all that a publish asks of the disk besides
+    // the segments (#331)
     let body = done.encode();
+    let mut file = body.clone();
+    file.extend_from_slice(&tomb);
+    file.extend_from_slice(&tail_bytes);
     let tmp = dir.join(format!("{}.tmp", manifest::manifest_name(g)));
-    fs.write_file(&tmp, &body, false).map_err(io_error(&tmp))?;
+    fs.write_file(&tmp, &file, false).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpWritten)?;
     fs.sync_file(&tmp).map_err(io_error(&tmp))?;
     at(Step::ManifestTmpSynced)?;
+    if !manifest::has_manifest(dir) {
+        // the first generation of a directory has nothing to fall back to: the names of its segment files, made before the manifest and not
+        // flushed yet, must be durable before the rename can be
+        fs.sync_dir(dir).map_err(io_error(dir))?;
+    }
     fs.rename(&tmp, &fin).map_err(io_error(&fin))?;
     at(Step::ManifestRenamed)?;
     fs.sync_dir(dir).map_err(io_error(dir))?;
@@ -482,12 +480,12 @@ fn records(m: &Manifest, w: &Writer, shape: (usize, Metric), hwm: i64) -> bool {
 }
 
 /// Whether the newest generation of the directory is `m`, its manifest is byte for byte what this version writes for it, every file it names
-/// is there as it describes it, its tombstone file holds exactly the bytes for `hidden` and its tail file exactly the rows of `tail`: writing
-/// them again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
+/// is there as it describes it, and the tombstones and the tail rows inside it are exactly `hidden` and `tail`: writing
+/// it again would record nothing new. False for anything else, a file that cannot be read included, and a directory in which a publish or a
 /// flush has failed (`Manifest.holds`). Nothing is written.
 fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool {
     let g = m.generation;
-    if m.tomb_generation != g || m.tail_rows != tail.len() as u64 || manifest::has_failed(dir) {
+    if m.tail_rows != tail.len() as u64 || manifest::has_failed(dir) {
         return false;
     }
     let same = || -> Result<bool, Error> {
@@ -495,24 +493,16 @@ fn holds(dir: &Path, m: &Manifest, hidden: &[Vec<u64>], tail: &TailRows) -> bool
             return Ok(false); // another tier has published here, or a publish was cut off
         }
         let path = dir.join(manifest::manifest_name(g));
-        if std::fs::read(&path).map_err(io_error(&path))? != m.encode() {
-            return Ok(false);
+        let mut want = m.encode();
+        want.extend_from_slice(&manifest::encode_tombstones(g, &m.entries, hidden));
+        if tail.len() > 0 {
+            want.extend_from_slice(&manifest::encode_tail(g, m.dim as usize, tail).0);
         }
-        manifest::load(dir, g)?;
-        let path = dir.join(manifest::tomb_name(g));
-        let want = manifest::encode_tombstones(g, &m.entries, hidden);
         if std::fs::read(&path).map_err(io_error(&path))? != want {
             return Ok(false);
         }
-        if tail.len() == 0 {
-            return Ok(true);
-        }
-        let rows = manifest::read_tail(dir, m)?;
-        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        Ok(rows.held
-            && rows.ids == tail.ids
-            && rows.vers == tail.vers
-            && bits(&rows.vecs) == bits(&tail.vecs))
+        manifest::load(dir, g)?;
+        Ok(true)
     };
     same().unwrap_or(false)
 }

@@ -866,8 +866,8 @@ fn a_plan_of_a_dropped_index_is_not_published_into_the_one_made_again() {
     let plan = ix.prepare_seal(&c).unwrap().unwrap();
     SqliteIndex::drop_index(&c, "x").unwrap();
     let again = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
-    // the same name, the same version 0 and the same watermark: only the instance tells them apart
-    assert!(!again.publish(&c, &plan).unwrap());
+    // the same name, the same version 0 and the same watermark: only the instance tells them apart (the handle knows its own, so this is an error)
+    assert!(again.publish(&c, &plan).is_err());
     assert_eq!(again.segment_count(&c).unwrap(), 0);
     assert_eq!(again.tail_rows(&c).unwrap(), 50);
     // the plan of the index itself is still good, also through another handle of it

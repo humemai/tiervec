@@ -665,6 +665,7 @@ impl SqliteIndex {
             return Err(Error::Argument("a vector holds a NaN or an infinity".into()).into());
         }
         atomically(conn, || {
+            self.check_instance(conn)?;
             let old: Option<i64> = conn
                 .query_row(
                     &format!("SELECT seg FROM {} WHERE id = ?1", self.t_vec),
@@ -691,6 +692,7 @@ impl SqliteIndex {
     pub fn delete(&self, conn: &Connection, id: i64) -> Result<bool> {
         self.own_vectors("delete")?;
         atomically(conn, || {
+            self.check_instance(conn)?;
             let old: Option<i64> = conn
                 .query_row(
                     &format!("DELETE FROM {} WHERE id = ?1 RETURNING seg", self.t_vec),
@@ -760,7 +762,10 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
-        let read = atomically(conn, || self.read_tail(conn))?;
+        let read = atomically(conn, || {
+            self.check_instance(conn)?;
+            self.read_tail(conn)
+        })?;
         let Some(Tail {
             version,
             instance,
@@ -882,7 +887,14 @@ impl SqliteIndex {
             ))
             .into());
         }
+        if plan.instance != self.instance {
+            return Err(Error::Argument(
+                "this plan was built by a handle of another instance of the index".into(),
+            )
+            .into());
+        }
         atomically(conn, || {
+            self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
             if self.manifest_version(conn)? != (plan.version, plan.instance) {
                 return Ok(false);

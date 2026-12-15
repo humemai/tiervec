@@ -636,3 +636,53 @@ fn maintain_in_a_transaction_is_refused_before_it_seals() {
         assert_eq!(w.segments().len(), 1, "{mode:?}");
     }
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_handle_of_a_dropped_index_does_not_write_into_the_one_made_again() {
+    let c = Connection::open_in_memory().unwrap();
+    // own vectors: add, delete, seal and publish through the old handle
+    let old = SqliteIndex::create(&c, "y", DIM, Metric::L2, config()).unwrap();
+    SqliteIndex::drop_index(&c, "y").unwrap();
+    let fresh = SqliteIndex::create(&c, "y", DIM, Metric::L2, config()).unwrap();
+    for id in 0..20 {
+        fresh.add(&c, id, &vector(id as u64)).unwrap();
+    }
+    let plan = fresh.prepare_seal(&c).unwrap().unwrap();
+    let state = |c: &Connection| -> (i64, i64) {
+        let v: i64 = c
+            .query_row("SELECT count(*) FROM y_tv_vec", [], |r| r.get(0))
+            .unwrap();
+        let s: i64 = c
+            .query_row("SELECT count(*) FROM y_tv_seg", [], |r| r.get(0))
+            .unwrap();
+        (v, s)
+    };
+    let before = state(&c);
+    assert!(old.add(&c, 99, &vector(99)).is_err());
+    assert!(old.delete(&c, 3).is_err());
+    assert!(old.prepare_seal(&c).is_err());
+    assert!(old.seal(&c).is_err());
+    assert!(old.publish(&c, &plan).is_err());
+    assert_eq!(state(&c), before);
+    assert!(fresh.publish(&c, &plan).unwrap());
+    // host column: seal through an old handle of another dimension
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let old = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
+    SqliteIndex::drop_index(&c, "x").unwrap();
+    let fresh = SqliteIndex::create_over(&c, "x", "h", "v", 8, Metric::L2, config()).unwrap();
+    for id in 0..20 {
+        c.execute(
+            "INSERT INTO h (id, v) VALUES (?1, ?2)",
+            rusqlite::params![id, blob(&vector(id as u64)[..8])],
+        )
+        .unwrap();
+    }
+    assert!(old.seal(&c).is_err());
+    let n: i64 = c
+        .query_row("SELECT count(*) FROM x_tv_seg", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    assert!(fresh.seal(&c).unwrap());
+}

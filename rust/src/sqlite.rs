@@ -11,7 +11,7 @@
 //!
 //! | table | holds |
 //! |---|---|
-//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, and in host-column mode the host table and column and the `watermark` |
+//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), its row count, and the image |
 //! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
@@ -169,6 +169,8 @@ fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<
 pub struct SealPlan {
     /// the vector table of the index that built it: a plan is published to that index only
     source: String,
+    /// the instance id of the index that built it (a re-created index of the same name has another)
+    instance: i64,
     version: i64,
     /// `(id, ver)` of each row of the image, in row order (host-column mode: `ver` is that of the row's mark in `<name>_tv_del`, 0 for none)
     rows: Vec<(i64, i64)>,
@@ -199,6 +201,7 @@ struct Host {
 /// what `prepare_seal` reads of a snapshot
 struct Tail {
     version: i64,
+    instance: i64,
     watermark: i64,
     rows: Vec<(i64, i64)>,
     hashes: Vec<u64>,
@@ -247,14 +250,15 @@ fn table_names_one(name: &str) -> Result<String> {
     Ok(format!("\"{name}\""))
 }
 
+/// the tables of an index, qualified with `main` (the host's tables are `main` tables, and a TEMP table of the same name must neither be
+/// dropped by a create nor answer a read); a trigger body takes the names unqualified (`local`), which SQLite resolves in the trigger's schema
 fn table_names(name: &str) -> Result<[String; 4]> {
     table_names_one(name)?;
-    Ok([
-        format!("\"{name}_tv_manifest\""),
-        format!("\"{name}_tv_seg\""),
-        format!("\"{name}_tv_del\""),
-        format!("\"{name}_tv_vec\""),
-    ])
+    Ok(["manifest", "seg", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
+}
+
+fn local(qualified: &str) -> &str {
+    qualified.trim_start_matches("\"main\".")
 }
 
 impl SqliteIndex {
@@ -295,24 +299,26 @@ impl SqliteIndex {
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
         let ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
-        let vec_seg_index = format!("\"{name}_tv_vec_seg\"");
+        let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
         atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
-                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL);
+                    version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
+                    instance INTEGER NOT NULL);
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL, image BLOB NOT NULL);
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
-                 CREATE INDEX {vi} ON {v} (seg);",
+                 CREATE INDEX {vi} ON {vl} (seg);",
                 m = ix.t_manifest,
                 s = ix.t_seg,
                 d = ix.t_del,
                 v = ix.t_vec,
+                vl = local(&ix.t_vec),
                 vi = vec_seg_index,
             ))?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0)",
+                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random())",
                     ix.t_manifest
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
@@ -435,15 +441,16 @@ impl SqliteIndex {
             let mark = |id: &str| {
                 format!(
                     "INSERT INTO {} (seg, id, ver) VALUES (0, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;",
-                    ix.t_del
+                    local(&ix.t_del)
                 )
             };
             conn.execute_batch(&format!(
                 "CREATE TRIGGER \"main\".\"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
-                   WHEN new.{quoted_key} <= (SELECT watermark FROM {t_manifest}) BEGIN {ins} END;
+                   WHEN new.{quoted_key} <= (SELECT watermark FROM {m_local}) BEGIN {ins} END;
                  CREATE TRIGGER \"main\".\"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
                    WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {old} {new} END;
                  CREATE TRIGGER \"main\".\"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {del} END;",
+                m_local = local(&t_manifest),
                 ins = mark(&format!("new.{quoted_key}")),
                 old = mark(&format!("old.{quoted_key}")),
                 new = mark(&format!("new.{quoted_key}")),
@@ -465,7 +472,7 @@ impl SqliteIndex {
                 .collect::<std::result::Result<_, _>>()?
         };
         if !columns.is_empty()
-            && !["host_table", "host_col", "host_id", "watermark"]
+            && !["host_table", "host_col", "host_id", "watermark", "instance"]
                 .iter()
                 .all(|c| columns.contains(*c))
         {
@@ -535,7 +542,7 @@ impl SqliteIndex {
                 let trigger = format!("{name}_tv_{suffix}");
                 let ours: i64 = match &host_table {
                     Some(t) => conn.query_row(
-                        "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 AND tbl_name = ?2",
+                        "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name = ?1 COLLATE NOCASE AND tbl_name = ?2 COLLATE NOCASE",
                         [&trigger, t],
                         |r| r.get(0),
                     )?,
@@ -700,11 +707,15 @@ impl SqliteIndex {
         Ok(())
     }
 
-    fn manifest_version(&self, conn: &Connection) -> Result<i64> {
+    /// the `(version, instance)` of the manifest
+    fn manifest_version(&self, conn: &Connection) -> Result<(i64, i64)> {
         Ok(conn.query_row(
-            &format!("SELECT version FROM {} WHERE k = 1", self.t_manifest),
+            &format!(
+                "SELECT version, instance FROM {} WHERE k = 1",
+                self.t_manifest
+            ),
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
 
@@ -727,6 +738,7 @@ impl SqliteIndex {
         let read = atomically(conn, || self.read_tail(conn))?;
         let Some(Tail {
             version,
+            instance,
             watermark,
             rows,
             hashes,
@@ -768,6 +780,7 @@ impl SqliteIndex {
             .unwrap_or(watermark);
         Ok(Some(SealPlan {
             source: self.t_vec.clone(),
+            instance,
             version,
             rows,
             hashes,
@@ -779,13 +792,13 @@ impl SqliteIndex {
 
     /// the manifest and the tail rows as of the connection's snapshot, as owned values; `None` when the tail is empty
     fn read_tail(&self, conn: &Connection) -> Result<Option<Tail>> {
-        let (version, watermark): (i64, i64) = conn.query_row(
+        let (version, watermark, instance): (i64, i64, i64) = conn.query_row(
             &format!(
-                "SELECT version, watermark FROM {} WHERE k = 1",
+                "SELECT version, watermark, instance FROM {} WHERE k = 1",
                 self.t_manifest
             ),
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let sql = match &self.host {
             Some(Host {
@@ -826,6 +839,7 @@ impl SqliteIndex {
         }
         Ok(Some(Tail {
             version,
+            instance,
             watermark,
             rows,
             hashes,
@@ -844,7 +858,8 @@ impl SqliteIndex {
             .into());
         }
         atomically(conn, || {
-            if self.manifest_version(conn)? != plan.version {
+            // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
+            if self.manifest_version(conn)? != (plan.version, plan.instance) {
                 return Ok(false);
             }
             let mut gone = Vec::new();
@@ -973,17 +988,25 @@ impl SqliteIndex {
     /// watermark whose row is not in the plan belongs to a row that no segment holds, and goes.
     fn absorb_marks(&self, conn: &Connection, plan: &SealPlan) -> Result<()> {
         let planned: HashMap<i64, i64> = plan.rows.iter().copied().collect();
-        let marks: Vec<(i64, i64)> = {
+        let marks: HashMap<i64, i64> = {
             let mut st =
                 conn.prepare(&format!("SELECT id, ver FROM {} WHERE seg = 0", self.t_del))?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
-        let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
-        for (id, ver) in marks {
-            let absorbed = planned.get(&id) == Some(&ver);
-            let unheld = !planned.contains_key(&id) && id > plan.watermark;
-            if absorbed && id <= plan.watermark {
+        // The rows of the plan at or below the old watermark are the ones that an older segment may hold a copy of (the plan has them
+        // because of a mark). They move to the new segment unless their mark now has another `ver`: an absent mark is a write that a
+        // rollback undid, and the row holds what the plan read (`refresh_changed`), so the older copy is hidden all the same.
+        let moved: Vec<i64> = plan
+            .rows
+            .iter()
+            .filter(|&&(id, ver)| id <= plan.watermark && marks.get(&id).is_none_or(|&m| m == ver))
+            .map(|r| r.0)
+            .collect();
+        // the older images are read only when a row needs a mark on them: an append-only seal does not load them under the write lock
+        if !moved.is_empty() {
+            let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+            for id in moved {
                 // only a segment that holds a copy needs the mark
                 for (s, segment) in &old_segments {
                     if segment.row_of(id).is_some() {
@@ -991,6 +1014,10 @@ impl SqliteIndex {
                     }
                 }
             }
+        }
+        for (id, ver) in marks {
+            let absorbed = planned.get(&id) == Some(&ver);
+            let unheld = !planned.contains_key(&id) && id > plan.watermark;
             if absorbed || unheld {
                 conn.execute(
                     &format!("DELETE FROM {} WHERE seg = 0 AND id = ?1", self.t_del),

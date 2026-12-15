@@ -3,7 +3,7 @@
 //! one report reads both. Nothing here reads a clock. It is not part of the library.
 //!
 //! ```text
-//! cargo build --release --locked --features sqlite-bundled --example mem164
+//! cargo build --release --locked --features bench-trace --example mem164
 //! mem164 build   --db F --data BASE.bin --rows N --arm ARM [--seg-rows 100000] [--threads T]
 //! mem164 measure --db F --queries Q.bin --truth T --rows N --arm ARM [--queries-n 1000] [--efs 50,100,200,400] [--k 10] [--label L]
 //! ```
@@ -137,6 +137,9 @@ fn build(o: &HashMap<String, String>) -> Result<(), String> {
     if rows > data.rows {
         return Err(format!("the data holds {} rows", data.rows));
     }
+    // the configuration is checked before the old database is removed: a typo in --arm or a zero in --threads must leave it in place
+    let cfg = config(arm, threads)?;
+    cfg.validate().map_err(|e| e.to_string())?;
     for ext in ["", "-wal", "-shm", "-journal"] {
         let _ = fs::remove_file(format!("{db}{ext}"));
     }
@@ -145,7 +148,6 @@ fn build(o: &HashMap<String, String>) -> Result<(), String> {
         "PRAGMA synchronous=OFF; CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB NOT NULL);",
     )
     .map_err(|e| e.to_string())?;
-    let cfg = config(arm, threads)?;
     let ix = if arm == "own" {
         SqliteIndex::create(&conn, "x", data.dim, Metric::Dot, cfg)
     } else {
@@ -322,6 +324,10 @@ fn proc_io() -> (u64, u64, u64) {
 fn measure(o: &HashMap<String, String>) -> Result<(), String> {
     let (arm, db) = (req(o, "arm")?, req(o, "db")?);
     let rows: usize = req(o, "rows")?.parse().map_err(|_| "rows")?;
+    // a missing database would be created empty by the open below, and the error would name something else
+    if !std::path::Path::new(db).is_file() {
+        return Err(format!("the database {db} does not exist: run build first"));
+    }
     let nq: usize = o
         .get("queries-n")
         .map_or(Ok(1000), |s| s.parse())
@@ -417,6 +423,31 @@ fn measure(o: &HashMap<String, String>) -> Result<(), String> {
     head.push(("sqlite_cache_size".into(), cache.to_string()));
     head.push(("sqlite_mmap_size".into(), mmap.to_string()));
     let ix = SqliteIndex::open(&conn, "x", cfg).map_err(|e| e.to_string())?;
+    // the fingerprint of `store-once` and `own` is the same, so the stored host mode is read from the manifest: the arm that is reported must
+    // be the arm that is measured (the sq8Only flag is in the fingerprint, and `open` has refused a mismatch)
+    let host: Option<String> = conn
+        .query_row(
+            r#"SELECT host_table FROM "main"."x_tv_manifest" WHERE k = 1"#,
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if host.is_some() != (arm != "own") {
+        return Err(format!(
+            "--arm {arm} but the database was built {}: build and measure must name the same arm",
+            if host.is_some() {
+                "over a host column (store-once)"
+            } else {
+                "with its own vector copy (own)"
+            }
+        ));
+    }
+    let live = ix.len(&conn).map_err(|e| e.to_string())?;
+    if live != rows {
+        return Err(format!(
+            "--rows {rows} but the index holds {live} live rows: every per-vector figure would be wrong"
+        ));
+    }
     let info = vec![
         (
             "segments".into(),

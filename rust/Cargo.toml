@@ -31,9 +31,10 @@ rusqlite = { version = "0.44.0", optional = true }
 [features]
 default = []
 sqlite = ["dep:rusqlite"]
-# `hooks`: the tests deny a statement with an authorizer, to check that a failed cleanup is reported; `trace`: the example mem164 counts the
-# host rows that a search fetches
-sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks", "rusqlite/trace"]
+# `hooks`: the tests deny a statement with an authorizer, to check that a failed cleanup is reported
+sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
+# the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it
+bench-trace = ["sqlite-bundled", "rusqlite/trace"]
 
 # loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
 [lints.rust]
@@ -64,4 +65,4 @@ proptest = "1.12.0"
 # the resting-memory driver of issue #164 (examples/mem164.rs): it opens a SQLite database, so it needs the adapter
 [[example]]
 name = "mem164"
-required-features = ["sqlite-bundled"]
+required-features = ["bench-trace"]

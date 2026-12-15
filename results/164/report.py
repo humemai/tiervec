@@ -6,7 +6,9 @@ OUT_DIR holds one folder per arm, each with measure-r1.log, measure-r2.log, ... 
 process per repeat). Every figure is the median over the repeats of its arm. The repeats of an arm must have been run in one configuration
 (same arm, rows, dimension, k, queries, beam, memory limit, JVM arguments, SQLite page size): the tool refuses to mix them.
 
---check  exit 1 unless every log has a warm stage with an RSS above 0 and a default recall above 0.5
+A log with no STAGE record is always refused. The `cold` column comes from `evict-rN.log` (the output of dropcache.py, next to measure-rN.log).
+
+--check  exit 1 unless every log has a warm stage with an RSS above 0, a default recall above 0.5 and a verified-cold page cache
 --reps N exit 1 unless every arm has exactly N repeats (3 for a run that is to be posted)
 """
 
@@ -47,9 +49,29 @@ def read_logs(out: Path) -> dict[str, list[dict]]:
             if line.startswith("STAGE "):
                 d = json.loads(line[6:])
                 stages[d["stage"]] = d
-        if stages:
-            arms.setdefault(log.parent.name, []).append({"stages": stages, "log": str(log)})
+        evict = log.with_name("evict-r" + log.stem.rsplit("-r", 1)[1] + ".log")
+        arms.setdefault(log.parent.name, []).append(
+            {"stages": stages, "log": str(log), "cold": cold_state(evict)}
+        )
     return arms
+
+
+def cold_state(evict: Path) -> str:
+    """what dropcache.py printed before this repeat: `yes` (checked cold), `NO` (pages stayed resident), `unchecked` (no evict-rN.log)"""
+    if not evict.is_file():
+        return "unchecked"
+    for line in evict.read_text().splitlines():
+        if line.startswith("DROPCACHE "):
+            return "yes" if json.loads(line[10:]).get("evicted") is True else "NO"
+    return "unchecked"
+
+
+def refuse_empty(arms: dict[str, list[dict]]) -> None:
+    """a log with no STAGE record is a failed repeat: it must not vanish from the median"""
+    for reps in arms.values():
+        for r in reps:
+            if not r["stages"]:
+                raise Refused(f"no STAGE record in {r['log']} (a failed or empty repeat)")
 
 
 def refuse_mixed(arms: dict[str, list[dict]]) -> None:
@@ -89,19 +111,52 @@ def per_row(reps: list[dict], key: str, stage: str = "warm", minus_baseline: boo
     return med(v)
 
 
+def file_rss_per_row(reps: list[dict], stage: str = "warm") -> float:
+    """median over the repeats of (Rss minus Anonymous) per row: the difference is taken within each repeat, never between two medians"""
+    n = reps[0]["stages"]["warm"]["rows"]
+    v = []
+    for r in reps:
+        s = r["stages"][stage]
+        if "smaps_rollup_Rss" in s and "smaps_rollup_Anonymous" in s:
+            v.append((float(s["smaps_rollup_Rss"]) - float(s["smaps_rollup_Anonymous"])) / n)
+    return med(v)
+
+
+def recall_keys(arms: dict[str, list[dict]]) -> list[str]:
+    """recall columns: the keys of every repeat of an arm must agree; across arms the union is shown (a missing cell prints n/a)"""
+    union: set[str] = set()
+    for a, rs in arms.items():
+        sets = {tuple(sorted(k for k in r["stages"].get("after-recall", {}) if k.startswith("recall_"))) for r in rs}
+        if len(sets) > 1:
+            raise Refused(f"arm {a}: the repeats report different recall columns: {sorted(sets)}")
+        union |= set(next(iter(sets)))
+
+    def order(k: str) -> tuple[int, int]:
+        ef = k.removeprefix("recall_ef")
+        return (0, 0) if k == "recall_default" else (1, int(ef) if ef.isdigit() else 10**9)
+
+    return sorted(union, key=order)
+
+
+def recall_cell(rs: list[dict], k: str) -> str:
+    v = [r["stages"]["after-recall"][k] for r in rs if k in r["stages"].get("after-recall", {})]
+    return f"{med([float(x) for x in v]):.4f}" if v else "n/a"
+
+
 def tables(arms: dict[str, list[dict]]) -> list[str]:
     out = ["# Resting memory per vector (bytes), median over repeats; stage `warm` = after the warm search set", ""]
     out.append(
-        "| arm | reps | rows | RSS/row | RSS minus baseline/row | PSS/row | anon RSS/row | file RSS/row | segment-file RSS/row "
+        "| arm | reps | cold | rows | RSS/row | RSS minus baseline/row | PSS/row | anon RSS/row | file RSS/row | segment-file RSS/row "
         "| heap used after GC/row | bytesHeld/row | cgroup file/row | cgroup peak/row |"
     )
-    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for a, rs in arms.items():
         n = rs[0]["stages"]["warm"]["rows"]
         rss, anon = per_row(rs, "smaps_rollup_Rss"), per_row(rs, "smaps_rollup_Anonymous")
+        cold = ",".join(sorted({r["cold"] for r in rs}))
         out.append(
-            f"| {a} | {len(rs)} | {n} | {rss:.1f} | {per_row(rs, 'smaps_rollup_Rss', minus_baseline=True):.1f} "
-            f"| {per_row(rs, 'smaps_rollup_Pss'):.1f} | {anon:.1f} | {rss - anon:.1f} | {per_row(rs, 'segfiles_rss'):.1f} "
+            f"| {a} | {len(rs)} | {cold} | {n} | {rss:.1f} | {per_row(rs, 'smaps_rollup_Rss', minus_baseline=True):.1f} "
+            f"| {per_row(rs, 'smaps_rollup_Pss'):.1f} | {anon:.1f} | {file_rss_per_row(rs):.1f} | {per_row(rs, 'segfiles_rss'):.1f} "
             f"| {per_row(rs, 'heap_used'):.1f} | {per_row(rs, 'bytesHeld'):.1f} | {per_row(rs, 'cgroup_stat_file'):.1f} "
             f"| {per_row(rs, 'cgroup_memory_peak'):.1f} |"
         )
@@ -110,11 +165,12 @@ def tables(arms: dict[str, list[dict]]) -> list[str]:
     for a, rs in arms.items():
         rss, anon = per_row(rs, "smaps_rollup_Rss", "loaded"), per_row(rs, "smaps_rollup_Anonymous", "loaded")
         out.append(
-            f"| {a} | {rss:.1f} | {per_row(rs, 'smaps_rollup_Pss', 'loaded'):.1f} | {anon:.1f} | {rss - anon:.1f} |"
+            f"| {a} | {rss:.1f} | {per_row(rs, 'smaps_rollup_Pss', 'loaded'):.1f} | {anon:.1f} | {file_rss_per_row(rs, 'loaded'):.1f} |"
         )
     out += [
         "",
-        "File RSS is Rss minus Anonymous (mapped files and shared text). Per-row figures divide by the rows of the claim.",
+        "File RSS is Rss minus Anonymous (mapped files and shared text), taken within each repeat and then the median. Per-row figures divide by the rows of the claim. "
+        "`cold` is what `dropcache.py` verified before the repeat (`yes`), `NO` (pages stayed resident: the repeat read warm) or `unchecked` (no `evict-rN.log`).",
         "",
     ]
 
@@ -143,11 +199,11 @@ def tables(arms: dict[str, list[dict]]) -> list[str]:
             f"| {f('loop_host_rows'):.1f} | {f('loop_host_rows') * dim * 4:.0f} |"
         )
     out += ["", "# recall@10 against the published exact answers (median over repeats)", ""]
-    keys = [k for k in next(iter(arms.values()))[0]["stages"]["after-recall"] if k.startswith("recall_")]
+    keys = recall_keys(arms)
     out += ["| arm | " + " | ".join(keys) + " |", "|---|" + "---|" * len(keys)]
     for a, rs in arms.items():
         out.append(
-            f"| {a} | " + " | ".join(f"{med([r['stages']['after-recall'][k] for r in rs]):.4f}" for k in keys) + " |"
+            f"| {a} | " + " | ".join(recall_cell(rs, k) for k in keys) + " |"
         )
     out += ["", "# where it ran (first log of each arm)", ""]
     out += ["| arm | cgroup | memory.max | cpu.max | JVM args | segments |", "|---|---|---|---|---|---|"]
@@ -173,6 +229,7 @@ def main(argv: list[str]) -> int:
     try:
         if not arms:
             raise Refused("no measure log with a STAGE line under " + args[0])
+        refuse_empty(arms)
         refuse_mixed(arms)
         if reps_want is not None:
             for a, rs in arms.items():
@@ -182,6 +239,9 @@ def main(argv: list[str]) -> int:
             bad = check_logs(arms)
             if bad:
                 raise Refused("no warm RSS or a recall at or below 0.5 in: " + ", ".join(bad))
+            warm = [r["log"] for rs in arms.values() for r in rs if r["cold"] != "yes"]
+            if warm:
+                raise Refused("page cache not verified evicted (evict-rN.log missing or NO) for: " + ", ".join(warm))
     except Refused as e:
         print(f"report.py: refused: {e}", file=sys.stderr)
         return 1

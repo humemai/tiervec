@@ -39,6 +39,7 @@ public final class MemRss {
 
     private MemRss() {}
 
+    private static final String ARM_MARKER = "memrss-arm.txt";
     private static final Executor INLINE = Runnable::run;
     static final List<String> ARMS = List.of("sq8-mapped", "sq8-only", "fp32-heap", "fp32-mapped");
 
@@ -125,6 +126,9 @@ public final class MemRss {
             );
             t.awaitIdle(600_000);
             t.checkpoint(dir);
+            // the arm is not in the checkpoint (fp32-heap and fp32-mapped, sq8-mapped and sq8-only differ only in the build configuration):
+            // the measure process reads this marker and refuses another arm
+            Files.writeString(dir.resolve(ARM_MARKER), arm + "\n");
             System.out.println(
                 "MEMRSS-BUILD arm=" +
                     arm +
@@ -175,9 +179,17 @@ public final class MemRss {
         head.put("java", Runtime.version().toString());
         head.put("mem_total_kb", memTotalKb());
         stage("baseline", head, dir, null);
+        Path marker = dir.resolve(ARM_MARKER);
+        String built = Files.isRegularFile(marker) ? Files.readString(marker).strip() : "(no " + ARM_MARKER + ")";
+        if (!built.equals(arm)) throw new IllegalStateException("--arm " + arm + " but the checkpoint was built as " + built);
         try (TieredIndex t = TieredIndex.open(dir, cfg, env(INLINE))) {
             t.maintain();
             t.awaitIdle(60_000);
+            long live = t.stats().live();
+            if (live != rows) throw new IllegalStateException("--rows " + rows + " but the checkpoint holds " + live + " live rows");
+            boolean wantCodes = arm.startsWith("sq8");
+            for (TieredIndex.SegmentLayout s : t.segmentLayouts())
+                if (s.sq8() != wantCodes) throw new IllegalStateException("arm " + arm + " but a segment has sq8=" + s.sq8() + ": " + t.segmentLayouts());
             stage("loaded", head, dir, layout(t));
             for (float[] q : warm) t.search(q, k, null);
             stage("warm", head, dir, layout(t));

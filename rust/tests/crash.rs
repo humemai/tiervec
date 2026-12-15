@@ -359,6 +359,9 @@ impl Fs for FailsDirSync {
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
         self.rec.write_file(path, bytes, fresh)
     }
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.rec.write_at(path, offset, bytes)
+    }
     fn sync_file(&self, path: &Path) -> io::Result<()> {
         self.rec.sync_file(path)
     }
@@ -534,6 +537,13 @@ impl Fs for Failing {
         }
         StdFs.write_file(path, bytes, fresh)
     }
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        if self.tick() {
+            StdFs.write_at(path, offset, &bytes[..bytes.len() / 2])?;
+            return Err(broken());
+        }
+        StdFs.write_at(path, offset, bytes)
+    }
     fn sync_file(&self, path: &Path) -> io::Result<()> {
         if self.tick() {
             Err(broken())
@@ -638,11 +648,26 @@ fn an_error_at_any_file_operation_leaves_a_generation_and_the_retry_works() {
 /// One change that [`Recorder`] saw.
 #[derive(Clone, Debug)]
 enum Event {
-    Write { name: String, bytes: Vec<u8> },
-    Sync { name: String },
-    Rename { from: String, to: String },
+    Write {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    WriteAt {
+        name: String,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    Sync {
+        name: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
     SyncDir,
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 /// [`StdFs`] that remembers every operation, for the model of a power cut.
@@ -661,6 +686,15 @@ fn name_of(p: &Path) -> String {
 }
 
 impl Fs for Recorder {
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        StdFs.write_at(path, offset, bytes)?;
+        self.push(Event::WriteAt {
+            name: name_of(path),
+            offset,
+            bytes: bytes.to_vec(),
+        });
+        Ok(())
+    }
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()> {
         StdFs.write_file(path, bytes, fresh)?;
         self.push(Event::Write {
@@ -723,6 +757,22 @@ fn apply(names: &mut Names, files: &mut Vec<Node>, e: &Event) -> bool {
             names.insert(name.clone(), files.len() - 1);
             true
         }
+        Event::WriteAt {
+            name,
+            offset,
+            bytes,
+        } => match names.get(name) {
+            Some(&f) => {
+                let data = &mut files[f].bytes;
+                let end = *offset as usize + bytes.len();
+                if data.len() < end {
+                    data.resize(end, 0);
+                }
+                data[*offset as usize..end].copy_from_slice(bytes);
+                true
+            }
+            None => false,
+        },
         Event::Sync { name } => {
             if let Some(&f) = names.get(name) {
                 files[f].synced = true;

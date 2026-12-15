@@ -14,6 +14,9 @@ pub trait Fs: Send + Sync {
     /// Writes `bytes` to a file that is not flushed. With `fresh` the name must be free (`CREATE_NEW`, as `SegmentWriter` writes a segment);
     /// without it a file of that name is truncated and written again (the temporary generation file).
     fn write_file(&self, path: &Path, bytes: &[u8], fresh: bool) -> io::Result<()>;
+    /// Writes `bytes` into a file that exists, at `offset`, which may be past its end (a hole reads as zeros until it is written). Not flushed. The
+    /// generation file is written in parts (the tail rows through a buffer, then the head and the tombstones), never as one array.
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()>;
     /// Flushes the contents and the length of a file to disk (`FileChannel.force(true)`).
     fn sync_file(&self, path: &Path) -> io::Result<()>;
     /// Renames a file, replacing nothing that matters: a manifest is never overwritten (`ATOMIC_MOVE`).
@@ -24,6 +27,49 @@ pub trait Fs: Send + Sync {
     fn remove(&self, path: &Path) -> io::Result<bool>;
     /// Makes one directory, whose parent exists. An existing directory is not an error.
     fn create_dir(&self, path: &Path) -> io::Result<()>;
+}
+
+/// reads exactly `buf.len()` bytes at `offset`, whatever the platform
+#[cfg(unix)]
+pub(crate) fn read_exact_at(file: &fs::File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// reads exactly `buf.len()` bytes at `offset`, whatever the platform
+#[cfg(windows)]
+pub(crate) fn read_exact_at(
+    file: &fs::File,
+    mut buf: &mut [u8],
+    mut offset: u64,
+) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buf = &mut buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+/// writes all of `buf` at `offset`, whatever the platform
+#[cfg(unix)]
+pub(crate) fn write_all_at(file: &fs::File, buf: &[u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, buf, offset)
+}
+
+/// writes all of `buf` at `offset`, whatever the platform
+#[cfg(windows)]
+pub(crate) fn write_all_at(file: &fs::File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
 }
 
 /// [`Fs`] on the file system of the operating system.
@@ -49,6 +95,10 @@ impl Fs for StdFs {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        write_all_at(&OpenOptions::new().write(true).open(path)?, bytes, offset)
     }
 
     fn sync_file(&self, path: &Path) -> io::Result<()> {

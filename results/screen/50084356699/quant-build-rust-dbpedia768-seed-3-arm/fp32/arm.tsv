@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+fp32	100000	768	3	148.81	3072.0	752357376	1869729792	dbpedia768	aarch64	neon	aarch64 implementer 0x41 part 0xd49

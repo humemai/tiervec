@@ -1,0 +1,183 @@
+runs: 12
+
+What each folder holds (the job name is the matrix entry; dim is what the program wrote to arm.tsv)
+| Run | rows | dim | seed | data sha256 (vectors, first 12) |
+|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1 | 100000 | 1536 | 1 | 5e958402e14d |
+| quant-build-rust-dbpedia1536-seed-1-arm | 100000 | 1536 | 1 | 5e958402e14d |
+| quant-build-rust-dbpedia1536-seed-2 | 100000 | 1536 | 2 | 5e958402e14d |
+| quant-build-rust-dbpedia1536-seed-2-arm | 100000 | 1536 | 2 | 5e958402e14d |
+| quant-build-rust-dbpedia1536-seed-3 | 100000 | 1536 | 3 | 5e958402e14d |
+| quant-build-rust-dbpedia1536-seed-3-arm | 100000 | 1536 | 3 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-1 | 100000 | 768 | 1 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-1-arm | 100000 | 768 | 1 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-2 | 100000 | 768 | 2 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-2-arm | 100000 | 768 | 2 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-3 | 100000 | 768 | 3 | 5e958402e14d |
+| quant-build-rust-dbpedia768-seed-3-arm | 100000 | 768 | 3 | 5e958402e14d |
+
+The kernel that ran in each arm and the CPU (written by the program)
+| Run | Arch | CPU | fp32 kernel | fp16 kernel | sq8 kernel | sq8sym kernel |
+|---|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1 | x86_64 | AMD EPYC 9V45 96-Core Processor | avx2-fma | f16c | avx2-fma | avxvnni |
+| quant-build-rust-dbpedia1536-seed-1-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+| quant-build-rust-dbpedia1536-seed-2 | x86_64 | Intel(R) Xeon(R) 6975P-C | avx2-fma | f16c | avx2-fma | avxvnni |
+| quant-build-rust-dbpedia1536-seed-2-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+| quant-build-rust-dbpedia1536-seed-3 | x86_64 | AMD EPYC 7763 64-Core Processor | avx2-fma | f16c | avx2-fma | avx2 |
+| quant-build-rust-dbpedia1536-seed-3-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+| quant-build-rust-dbpedia768-seed-1 | x86_64 | AMD EPYC 9V45 96-Core Processor | avx2-fma | f16c | avx2-fma | avxvnni |
+| quant-build-rust-dbpedia768-seed-1-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+| quant-build-rust-dbpedia768-seed-2 | x86_64 | AMD EPYC 9V45 96-Core Processor | avx2-fma | f16c | avx2-fma | avxvnni |
+| quant-build-rust-dbpedia768-seed-2-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+| quant-build-rust-dbpedia768-seed-3 | x86_64 | Intel(R) Xeon(R) 6975P-C | avx2-fma | f16c | avx2-fma | avxvnni |
+| quant-build-rust-dbpedia768-seed-3-arm | aarch64 | aarch64 implementer 0x41 part 0xd49 | neon | portable | neon | neon-dotprod |
+
+## Architecture aarch64, kernels fp32 neon, fp16 portable, sq8 neon, sq8sym neon-dotprod: 6 runs
+
+Per run
+| Run | Arm | Bar 1 largest deficit | Bar 2 build time ratio | Bar 3 bytes ratio | Bars held |
+|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1-arm | fp16 | 0.0001 | 8.21 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-1-arm | sq8 | 0.0006 | 2.37 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-1-arm | sq8sym | 0.0006 | 0.45 | 0.253 | 1,2,3 |
+| quant-build-rust-dbpedia1536-seed-2-arm | fp16 | 0.0001 | 6.96 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-2-arm | sq8 | 0.0028 | 2.09 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-2-arm | sq8sym | 0.0028 | 0.41 | 0.253 | 1,2,3 |
+| quant-build-rust-dbpedia1536-seed-3-arm | fp16 | 0.0001 | 7.36 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-3-arm | sq8 | 0.0000 | 2.18 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-3-arm | sq8sym | 0.0000 | 0.42 | 0.253 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-1-arm | fp16 | 0.0001 | 6.24 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-1-arm | sq8 | 0.0000 | 1.95 | 0.254 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-1-arm | sq8sym | 0.0000 | 0.44 | 0.255 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-2-arm | fp16 | 0.0004 | 5.95 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-2-arm | sq8 | 0.0008 | 1.85 | 0.254 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-2-arm | sq8sym | 0.0008 | 0.41 | 0.255 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-3-arm | fp16 | 0.0009 | 6.96 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-3-arm | sq8 | 0.0011 | 2.08 | 0.254 | 1,3 |
+| quant-build-rust-dbpedia768-seed-3-arm | sq8sym | 0.0011 | 0.44 | 0.255 | 1,2,3 |
+
+Runs where each bar held
+| Arm | Bar 1 | Bar 2 | Bar 3 | Verdict |
+|---|---|---|---|---|
+| fp16 | 6 of 6 | 0 of 6 | 6 of 6 | miss |
+| sq8 | 6 of 6 | 2 of 6 | 6 of 6 | miss |
+| sq8sym | 6 of 6 | 6 of 6 | 6 of 6 | pass |
+
+Reported, not judged: first ef that reaches recall 0.95 and 0.99, build seconds, heap after the build, heap peak (bytes)
+| Run | Arm | ef at 0.95 | ef at 0.99 | build s | heap after build | heap peak |
+|---|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1-arm | fp32 | 60 | 140 | 244.44 | 1443254272 | 3657449472 |
+| quant-build-rust-dbpedia1536-seed-1-arm | fp16 | 60 | 140 | 2007.01 | 1444052992 | 3658493952 |
+| quant-build-rust-dbpedia1536-seed-1-arm | sq8 | 60 | 140 | 580.51 | 1442414592 | 3657302016 |
+| quant-build-rust-dbpedia1536-seed-1-arm | sq8sym | 60 | 140 | 109.14 | 1442582528 | 3658338304 |
+| quant-build-rust-dbpedia1536-seed-2-arm | fp32 | 60 | 200 | 291.36 | 1443860480 | 3657498624 |
+| quant-build-rust-dbpedia1536-seed-2-arm | fp16 | 60 | 200 | 2027.88 | 1442709504 | 3658424320 |
+| quant-build-rust-dbpedia1536-seed-2-arm | sq8 | 60 | 200 | 608.03 | 1441087488 | 3657449472 |
+| quant-build-rust-dbpedia1536-seed-2-arm | sq8sym | 60 | 200 | 119.63 | 1443684352 | 3658362880 |
+| quant-build-rust-dbpedia1536-seed-3-arm | fp32 | 60 | 200 | 275.90 | 1443573760 | 3657547776 |
+| quant-build-rust-dbpedia1536-seed-3-arm | fp16 | 60 | 200 | 2030.88 | 1442631680 | 3658010624 |
+| quant-build-rust-dbpedia1536-seed-3-arm | sq8 | 60 | 200 | 601.03 | 1439641600 | 3657318400 |
+| quant-build-rust-dbpedia1536-seed-3-arm | sq8sym | 60 | 200 | 116.61 | 1441607680 | 3657973760 |
+| quant-build-rust-dbpedia768-seed-1-arm | fp32 | 60 | 140 | 168.98 | 752230400 | 1869844480 |
+| quant-build-rust-dbpedia768-seed-1-arm | fp16 | 40 | 140 | 1054.71 | 750522368 | 1870290944 |
+| quant-build-rust-dbpedia768-seed-1-arm | sq8 | 40 | 140 | 329.04 | 752148480 | 1869770752 |
+| quant-build-rust-dbpedia768-seed-1-arm | sq8sym | 40 | 140 | 73.79 | 751763456 | 1870389248 |
+| quant-build-rust-dbpedia768-seed-2-arm | fp32 | 60 | 140 | 178.59 | 750825472 | 1869860864 |
+| quant-build-rust-dbpedia768-seed-2-arm | fp16 | 60 | 140 | 1061.77 | 752496640 | 1870303232 |
+| quant-build-rust-dbpedia768-seed-2-arm | sq8 | 60 | 140 | 330.50 | 752209920 | 1869451264 |
+| quant-build-rust-dbpedia768-seed-2-arm | sq8sym | 60 | 140 | 73.33 | 751652864 | 1870516224 |
+| quant-build-rust-dbpedia768-seed-3-arm | fp32 | 60 | 140 | 148.81 | 752357376 | 1869729792 |
+| quant-build-rust-dbpedia768-seed-3-arm | fp16 | 60 | 140 | 1035.14 | 752971776 | 1869737984 |
+| quant-build-rust-dbpedia768-seed-3-arm | sq8 | 60 | 140 | 309.82 | 751988736 | 1869385728 |
+| quant-build-rust-dbpedia768-seed-3-arm | sq8sym | 60 | 140 | 64.94 | 751861760 | 1870389248 |
+
+Means over the runs against fp32 (reported)
+fp16: build time 5.95 to 8.21 (mean 6.95); heap after build 0.998 to 1.002; heap peak 1.000 to 1.000
+sq8: build time 1.85 to 2.37 (mean 2.09); heap after build 0.997 to 1.002; heap peak 1.000 to 1.000
+sq8sym: build time 0.41 to 0.45 (mean 0.43); heap after build 0.999 to 1.001; heap peak 1.000 to 1.000
+
+## Architecture x86_64, kernels fp32 avx2-fma, fp16 f16c, sq8 avx2-fma, sq8sym avx2: 1 runs
+
+Per run
+| Run | Arm | Bar 1 largest deficit | Bar 2 build time ratio | Bar 3 bytes ratio | Bars held |
+|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-3 | fp16 | 0.0001 | 2.83 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-3 | sq8 | 0.0000 | 3.21 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-3 | sq8sym | 0.0000 | 0.50 | 0.253 | 1,2,3 |
+
+Runs where each bar held
+| Arm | Bar 1 | Bar 2 | Bar 3 | Verdict |
+|---|---|---|---|---|
+| fp16 | 1 of 1 | 0 of 1 | 1 of 1 | miss |
+| sq8 | 1 of 1 | 0 of 1 | 1 of 1 | miss |
+| sq8sym | 1 of 1 | 1 of 1 | 1 of 1 | pass |
+
+Reported, not judged: first ef that reaches recall 0.95 and 0.99, build seconds, heap after the build, heap peak (bytes)
+| Run | Arm | ef at 0.95 | ef at 0.99 | build s | heap after build | heap peak |
+|---|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-3 | fp32 | 60 | 200 | 198.80 | 1443246080 | 3658170368 |
+| quant-build-rust-dbpedia1536-seed-3 | fp16 | 60 | 200 | 562.75 | 1443860480 | 3658862592 |
+| quant-build-rust-dbpedia1536-seed-3 | sq8 | 60 | 200 | 637.59 | 1443831808 | 3658117120 |
+| quant-build-rust-dbpedia1536-seed-3 | sq8sym | 60 | 200 | 98.64 | 1443983360 | 3658887168 |
+
+Means over the runs against fp32 (reported)
+fp16: build time 2.83 to 2.83 (mean 2.83); heap after build 1.000 to 1.000; heap peak 1.000 to 1.000
+sq8: build time 3.21 to 3.21 (mean 3.21); heap after build 1.000 to 1.000; heap peak 1.000 to 1.000
+sq8sym: build time 0.50 to 0.50 (mean 0.50); heap after build 1.001 to 1.001; heap peak 1.000 to 1.000
+
+## Architecture x86_64, kernels fp32 avx2-fma, fp16 f16c, sq8 avx2-fma, sq8sym avxvnni: 5 runs
+
+Per run
+| Run | Arm | Bar 1 largest deficit | Bar 2 build time ratio | Bar 3 bytes ratio | Bars held |
+|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1 | fp16 | 0.0001 | 2.03 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-1 | sq8 | 0.0006 | 2.10 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-1 | sq8sym | 0.0006 | 0.49 | 0.253 | 1,2,3 |
+| quant-build-rust-dbpedia1536-seed-2 | fp16 | 0.0001 | 2.27 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-2 | sq8 | 0.0028 | 2.41 | 0.252 | 1,3 |
+| quant-build-rust-dbpedia1536-seed-2 | sq8sym | 0.0028 | 0.46 | 0.253 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-1 | fp16 | 0.0001 | 2.02 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-1 | sq8 | 0.0000 | 2.05 | 0.254 | 1,3 |
+| quant-build-rust-dbpedia768-seed-1 | sq8sym | 0.0000 | 0.50 | 0.255 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-2 | fp16 | 0.0004 | 2.04 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-2 | sq8 | 0.0008 | 2.06 | 0.254 | 1,3 |
+| quant-build-rust-dbpedia768-seed-2 | sq8sym | 0.0008 | 0.49 | 0.255 | 1,2,3 |
+| quant-build-rust-dbpedia768-seed-3 | fp16 | 0.0009 | 2.26 | 0.500 | 1,3 |
+| quant-build-rust-dbpedia768-seed-3 | sq8 | 0.0011 | 2.36 | 0.254 | 1,3 |
+| quant-build-rust-dbpedia768-seed-3 | sq8sym | 0.0011 | 0.48 | 0.255 | 1,2,3 |
+
+Runs where each bar held
+| Arm | Bar 1 | Bar 2 | Bar 3 | Verdict |
+|---|---|---|---|---|
+| fp16 | 5 of 5 | 0 of 5 | 5 of 5 | miss |
+| sq8 | 5 of 5 | 0 of 5 | 5 of 5 | miss |
+| sq8sym | 5 of 5 | 5 of 5 | 5 of 5 | pass |
+
+Reported, not judged: first ef that reaches recall 0.95 and 0.99, build seconds, heap after the build, heap peak (bytes)
+| Run | Arm | ef at 0.95 | ef at 0.99 | build s | heap after build | heap peak |
+|---|---|---|---|---|---|---|
+| quant-build-rust-dbpedia1536-seed-1 | fp32 | 60 | 140 | 177.32 | 1443266560 | 3658878976 |
+| quant-build-rust-dbpedia1536-seed-1 | fp16 | 60 | 140 | 360.37 | 1443840000 | 3658846208 |
+| quant-build-rust-dbpedia1536-seed-1 | sq8 | 60 | 140 | 372.01 | 1443119104 | 3658592256 |
+| quant-build-rust-dbpedia1536-seed-1 | sq8sym | 60 | 140 | 86.73 | 1442873344 | 3658899456 |
+| quant-build-rust-dbpedia1536-seed-2 | fp32 | 60 | 200 | 182.59 | 1444061184 | 3658899456 |
+| quant-build-rust-dbpedia1536-seed-2 | fp16 | 60 | 200 | 413.82 | 1443688448 | 3658883072 |
+| quant-build-rust-dbpedia1536-seed-2 | sq8 | 60 | 200 | 439.71 | 1443160064 | 3658313728 |
+| quant-build-rust-dbpedia1536-seed-2 | sq8sym | 60 | 200 | 83.99 | 1443926016 | 3659042816 |
+| quant-build-rust-dbpedia768-seed-1 | fp32 | 60 | 140 | 80.98 | 751575040 | 1870155776 |
+| quant-build-rust-dbpedia768-seed-1 | fp16 | 40 | 140 | 163.69 | 752979968 | 1870700544 |
+| quant-build-rust-dbpedia768-seed-1 | sq8 | 40 | 140 | 166.14 | 752611328 | 1870336000 |
+| quant-build-rust-dbpedia768-seed-1 | sq8sym | 40 | 140 | 40.76 | 752623616 | 1871241216 |
+| quant-build-rust-dbpedia768-seed-2 | fp32 | 60 | 140 | 79.90 | 752218112 | 1870274560 |
+| quant-build-rust-dbpedia768-seed-2 | fp16 | 60 | 140 | 162.78 | 752582656 | 1870610432 |
+| quant-build-rust-dbpedia768-seed-2 | sq8 | 60 | 140 | 164.33 | 752816128 | 1870184448 |
+| quant-build-rust-dbpedia768-seed-2 | sq8sym | 60 | 140 | 39.36 | 752140288 | 1871003648 |
+| quant-build-rust-dbpedia768-seed-3 | fp32 | 60 | 140 | 92.85 | 752414720 | 1870536704 |
+| quant-build-rust-dbpedia768-seed-3 | fp16 | 60 | 140 | 209.50 | 753115136 | 1870876672 |
+| quant-build-rust-dbpedia768-seed-3 | sq8 | 60 | 140 | 218.84 | 752816128 | 1870548992 |
+| quant-build-rust-dbpedia768-seed-3 | sq8sym | 60 | 140 | 44.75 | 753348608 | 1871155200 |
+
+Means over the runs against fp32 (reported)
+fp16: build time 2.02 to 2.27 (mean 2.12); heap after build 1.000 to 1.002; heap peak 1.000 to 1.000
+sq8: build time 2.05 to 2.41 (mean 2.19); heap after build 0.999 to 1.001; heap peak 1.000 to 1.000
+sq8sym: build time 0.46 to 0.50 (mean 0.49); heap after build 1.000 to 1.001; heap peak 1.000 to 1.001

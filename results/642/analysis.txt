@@ -1,0 +1,59 @@
+runs: 6
+
+What each folder holds (the job name is the matrix entry; dim is what the program wrote to arm.tsv)
+| Run | rows | dim | seed | data sha256 (vectors, first 12) |
+|---|---|---|---|---|
+| quant-build-dbpedia1536-seed-1 | 100000 | 1536 | 1 | 5e958402e14d |
+| quant-build-dbpedia1536-seed-2 | 100000 | 1536 | 2 | 5e958402e14d |
+| quant-build-dbpedia1536-seed-3 | 100000 | 1536 | 3 | 5e958402e14d |
+| quant-build-dbpedia768-seed-1 | 100000 | 1536 | 1 | 5e958402e14d |
+| quant-build-dbpedia768-seed-2 | 100000 | 1536 | 2 | 5e958402e14d |
+| quant-build-dbpedia768-seed-3 | 100000 | 1536 | 3 | 5e958402e14d |
+
+Per run
+| Run | Arm | Bar 1 largest deficit | Bar 2 build time ratio | Bar 3 bytes ratio | Bars held |
+|---|---|---|---|---|---|
+| quant-build-dbpedia1536-seed-1 | fp16 | 0.0001 | 5.61 | 0.500 | 1,3 |
+| quant-build-dbpedia1536-seed-1 | sq8 | 0.0006 | 2.13 | 0.252 | 1,3 |
+| quant-build-dbpedia1536-seed-2 | fp16 | 0.0001 | 3.44 | 0.500 | 1,3 |
+| quant-build-dbpedia1536-seed-2 | sq8 | 0.0028 | 1.74 | 0.252 | 1,2,3 |
+| quant-build-dbpedia1536-seed-3 | fp16 | 0.0001 | 5.77 | 0.500 | 1,3 |
+| quant-build-dbpedia1536-seed-3 | sq8 | 0.0000 | 2.14 | 0.252 | 1,3 |
+| quant-build-dbpedia768-seed-1 | fp16 | 0.0001 | 4.46 | 0.500 | 1,3 |
+| quant-build-dbpedia768-seed-1 | sq8 | 0.0006 | 1.98 | 0.252 | 1,2,3 |
+| quant-build-dbpedia768-seed-2 | fp16 | 0.0001 | 4.57 | 0.500 | 1,3 |
+| quant-build-dbpedia768-seed-2 | sq8 | 0.0028 | 2.03 | 0.252 | 1,3 |
+| quant-build-dbpedia768-seed-3 | fp16 | 0.0001 | 4.67 | 0.500 | 1,3 |
+| quant-build-dbpedia768-seed-3 | sq8 | 0.0000 | 2.04 | 0.252 | 1,3 |
+
+Runs where each bar held
+| Arm | Bar 1 | Bar 2 | Bar 3 | Verdict |
+|---|---|---|---|---|
+| fp16 | 6 of 6 | 0 of 6 | 6 of 6 | miss |
+| sq8 | 6 of 6 | 2 of 6 | 6 of 6 | miss |
+
+Reported, not judged: first ef that reaches recall 0.95 and 0.99, build seconds, heap after the build, heap peak (bytes)
+| Run | Arm | ef at 0.95 | ef at 0.99 | build s | heap after build | heap peak |
+|---|---|---|---|---|---|---|
+| quant-build-dbpedia1536-seed-1 | fp32 | 60 | 140 | 235.18 | 1188596776 | 2546121160 |
+| quant-build-dbpedia1536-seed-1 | fp16 | 60 | 140 | 1318.51 | 1496295104 | 3206954400 |
+| quant-build-dbpedia1536-seed-1 | sq8 | 60 | 140 | 499.90 | 1189315160 | 2577197104 |
+| quant-build-dbpedia1536-seed-2 | fp32 | 60 | 200 | 198.35 | 1185803696 | 2528892640 |
+| quant-build-dbpedia1536-seed-2 | fp16 | 60 | 200 | 682.33 | 1496052352 | 3208160456 |
+| quant-build-dbpedia1536-seed-2 | sq8 | 60 | 200 | 344.97 | 1186649240 | 2550672752 |
+| quant-build-dbpedia1536-seed-3 | fp32 | 60 | 200 | 218.97 | 1188170272 | 2544392392 |
+| quant-build-dbpedia1536-seed-3 | fp16 | 60 | 200 | 1264.17 | 1494966960 | 3211424784 |
+| quant-build-dbpedia1536-seed-3 | sq8 | 60 | 200 | 469.59 | 1189390232 | 2552094776 |
+| quant-build-dbpedia768-seed-1 | fp32 | 60 | 140 | 255.21 | 1188138048 | 2510261192 |
+| quant-build-dbpedia768-seed-1 | fp16 | 60 | 140 | 1139.27 | 1495440880 | 2846307584 |
+| quant-build-dbpedia768-seed-1 | sq8 | 60 | 140 | 506.51 | 1187841632 | 2587935072 |
+| quant-build-dbpedia768-seed-2 | fp32 | 60 | 200 | 247.48 | 1186501752 | 2595725312 |
+| quant-build-dbpedia768-seed-2 | fp16 | 60 | 200 | 1132.14 | 1496322608 | 3214513152 |
+| quant-build-dbpedia768-seed-2 | sq8 | 60 | 200 | 502.48 | 1187311400 | 2562390040 |
+| quant-build-dbpedia768-seed-3 | fp32 | 60 | 200 | 240.70 | 1186258144 | 2604352928 |
+| quant-build-dbpedia768-seed-3 | fp16 | 60 | 200 | 1123.96 | 1496083936 | 3222564448 |
+| quant-build-dbpedia768-seed-3 | sq8 | 60 | 200 | 491.43 | 1190048872 | 2551226576 |
+
+Means over the runs against fp32 (reported)
+fp16: build time 3.44 to 5.77 (mean 4.75); heap after build 1.258 to 1.262; heap peak 1.134 to 1.269
+sq8: build time 1.74 to 2.14 (mean 2.01); heap after build 1.000 to 1.003; heap peak 0.980 to 1.031

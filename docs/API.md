@@ -26,6 +26,7 @@ The supported surface is these classes, their public members as listed here, and
 | `RecordSource` | What a host offers so that `TieredIndex.open` can reconcile persisted state with the host's records | All |
 | `FlatIndex`, `GraphIndex`, `IvfIndex` | Standalone indexes: exact and quantized scan, concurrent HNSW, inverted file | The constructors, the methods of `VecIndex`, the nested `Params` of `GraphIndex` and `IvfIndex`, and the maintenance and diagnostic methods that each class documents in its Javadoc |
 | `Quant`, `Sq8Kernel` | The code kind and the SQ8 kernel that the flat index and the tier configuration name | All |
+| `BuildPrecision` | The vectors that graph construction reads (fp32, fp16, SQ8 codes), a constructor argument of `GraphIndex` (#642) | All |
 | `SegmentFormat.CorruptException`, `SegmentFormat.UnsupportedException`, `SegmentFormat.MismatchException` | What `TieredIndex.open` throws for damage, for a newer format, and for files of another index definition | The three nested classes. The rest of `SegmentFormat` is internal |
 
 Public members of the supported classes that are not in the table are for tests and diagnostics. They can change in any release: `TieredIndex.setSealHooks`, `activity`, `workerAlive`, `segmentCount`, `pendingTail`, `sealRatePerSec` and `setSealRatePerSec`; `GraphIndex.seal` and `GraphIndex.fromSealed`, which use the internal type `SealedGraph`.

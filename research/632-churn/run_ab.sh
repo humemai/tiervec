@@ -87,11 +87,11 @@ run_arm() { # <arm> <runbook> <rate> <window-ops> <score-queries> <folder>
     tier|lucene|arcadedb)
       "$JAVA" -Xmx"$CHURN_XMX" "-Dchurn.work=$work" "-Xlog:gc*:file=$HERE/$dir/gc-%p.log:time,uptime,level,tags:filesize=0" "${TIMED[@]}" -cp "$(java_cp "$arm")" \
         ai.humem.tiervec.AgentMemoryTimed --runbook "$CHURN_WORK/$rb" --variant "$arm $arm" --rates "$rate" --window-ops "$window" --score-queries "$score" \
-        --warmup "$CHURN_WARMUP" --restarts none --host-label ex63 --out "$dir" 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
+        --warmup "$CHURN_WARMUP" --restarts none --host-label "${CHURN_HOST:-ex63}" --out "$dir" 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
     sqlite-vec|vec1|libsql)
       "${PYRUN[@]}" python -I ./churn_sqlite.py --arm "$arm" --runbook "$CHURN_WORK/$rb" --work "$work" --out "$dir" --rate "$rate" --window-ops "$window" \
         --score-queries "$score" --warmup "$CHURN_WARMUP" --nprobe "$CHURN_VEC1_NPROBE" --threads "$CHURN_THREADS" --vec1-so "$CHURN_WORK/vec1.so" \
-        --host-label ex63 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
+        --host-label "${CHURN_HOST:-ex63}" 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
   esac
 }
 

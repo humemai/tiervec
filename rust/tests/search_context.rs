@@ -7,7 +7,6 @@
 #![cfg(not(any(loom, shuttle)))]
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tiervec::{
@@ -66,22 +65,6 @@ impl IdFilter for Sized {
     fn allowed_count(&self) -> Option<u64> {
         Some(self.0.len() as u64)
     }
-}
-
-fn params_of<'a>(
-    t: &TieredIndex,
-    fresh: Freshness,
-    filter: Option<&'a dyn IdFilter>,
-    ctx: Option<&'a dyn SearchContext>,
-) -> SearchParams<'a> {
-    let mut p = t.default_params(10).freshness(fresh);
-    if let Some(f) = filter {
-        p = p.filter(f);
-    }
-    if let Some(c) = ctx {
-        p = p.context(c);
-    }
-    p
 }
 
 fn hits(h: &[tiervec::Hit]) -> String {
@@ -204,137 +187,6 @@ fn sealed_only_leaves_the_tails_out_and_the_result_says_how_exact_it_is() {
         .search_result(&[1.0, 0.0, 0.0], &SearchParams::new(0, 50), &mut s)
         .unwrap();
     assert!(none.exact && none.hits.is_empty());
-}
-
-fn probe(dim: usize, metric: Metric, sq8: bool, tail_sq8: bool) -> String {
-    let t = tier(dim, metric, sq8, tail_sq8);
-    let mut s = Scratch::new();
-    let few = Sized(
-        (0..4000)
-            .step_by(400)
-            .chain((20_000..23_000).step_by(300))
-            .collect(),
-    );
-    let third = |id: i64| id % 3 == 0;
-    let mut out = String::new();
-    for qi in 0..4 {
-        let q = vector(9, 100 + qi, dim);
-        let filters: [(&str, Option<&dyn IdFilter>); 3] = [
-            ("none", None),
-            ("third", Some(&third)),
-            ("sized", Some(&few)),
-        ];
-        for (name, filter) in filters {
-            for (fname, fresh) in [
-                ("FRESH", Freshness::Fresh),
-                ("SEALED_ONLY", Freshness::SealedOnly),
-            ] {
-                let key = format!("{qi}\t{name}\t{fname}");
-                let r = t
-                    .search_result(&q, &params_of(&t, fresh, filter, None), &mut s)
-                    .unwrap();
-                writeln!(
-                    out,
-                    "result\t{key}\t{}\t{}\t{}\t{}",
-                    r.exact,
-                    r.tail_scanned,
-                    r.segments,
-                    hits(&r.hits)
-                )
-                .unwrap();
-                let never = Stopper::new(u64::MAX);
-                t.search_result(&q, &params_of(&t, fresh, filter, Some(&never)), &mut s)
-                    .unwrap();
-                let polls = never.polls.load(Ordering::SeqCst);
-                writeln!(out, "polls\t{key}\t{polls}").unwrap();
-                let step = (polls / 60).max(1);
-                let mut n = 1;
-                while n <= polls {
-                    let stopper = Stopper::new(n);
-                    let text = match t.search_result(
-                        &q,
-                        &params_of(&t, fresh, filter, Some(&stopper)),
-                        &mut s,
-                    ) {
-                        Ok(_) => "done\t".to_string(),
-                        Err(Error::SearchCancelled { partial }) => {
-                            format!("stopped\t{}", hits(&partial))
-                        }
-                        Err(e) => panic!("{e}"),
-                    };
-                    writeln!(out, "stop\t{key}\t{n}\t{text}").unwrap();
-                    n += step;
-                }
-            }
-        }
-    }
-    if tail_sq8 {
-        out.push_str(&small_tail(dim, metric));
-    }
-    out
-}
-
-/// the second tier of `SearchProbe.java` with a tail that holds SQ8 codes: 40 rows, a delete and a replace, searched with k 5 (a scan of the
-/// codes, 25 candidates for 39 rows) and with k 10 (50 candidates reach the rows, so the tail is scanned in fp32)
-fn small_tail(dim: usize, metric: Metric) -> String {
-    let mut cfg = Config::defaults();
-    cfg.build_threads = 1;
-    cfg.tail_limit = 100_000;
-    cfg.max_segments = 10;
-    cfg.merge_trigger_ratio = 0.0;
-    cfg.tail_age_ms = 0;
-    cfg.graph.m = 8;
-    cfg.graph.ef_construction = 48;
-    cfg.tail_quant = Quant::Sq8;
-    let t = TieredIndex::create_with(dim, metric, cfg, SumOrder::Scalar).unwrap();
-    for id in 0..40 {
-        t.add(id, &vector(3, id, dim)).unwrap();
-    }
-    t.delete(3).unwrap();
-    t.add(8, &vector(4, 8, dim)).unwrap();
-    let mut s = Scratch::new();
-    let mut out = String::new();
-    for qi in 0..3 {
-        for k in [5, 10] {
-            let q = vector(9, 200 + qi, dim);
-            let r = t.search_result(&q, &t.default_params(k), &mut s).unwrap();
-            writeln!(
-                out,
-                "small\t{qi}\t{k}\t{}\t{}\t{}",
-                r.exact,
-                r.tail_scanned,
-                hits(&r.hits)
-            )
-            .unwrap();
-        }
-    }
-    out
-}
-
-/// `SearchProbe.java` writes the file for a metric and for graphs with or without SQ8 codes, in a JVM held to the scalar twins; this crate runs
-/// the same searches in the same order and must write the same text. Run by CI with `TIERVEC_SEARCH_PROBE` set to the directory of the files.
-#[test]
-fn java_search_contexts_give_equal_results() {
-    let Ok(dir) = std::env::var("TIERVEC_SEARCH_PROBE") else {
-        return;
-    };
-    for (metric, name, sq8, tail_sq8) in [
-        (Metric::L2, "L2-plain", false, false),
-        (Metric::Cosine, "COSINE-sq8", true, false),
-        (Metric::Dot, "DOT-plain", false, false),
-        (Metric::L2, "L2-plain-tailsq8", false, true),
-        (Metric::Cosine, "COSINE-sq8-tailsq8", true, true),
-        (Metric::Dot, "DOT-plain-tailsq8", false, true),
-    ] {
-        let want = std::fs::read_to_string(format!("{dir}/search-probe-{name}.tsv"))
-            .expect("the probe file of the JVM");
-        let got = probe(13, metric, sq8, tail_sq8);
-        let (w, g): (Vec<&str>, Vec<&str>) = (want.lines().collect(), got.lines().collect());
-        assert_eq!(w.len(), g.len(), "{name}: the number of lines");
-        for (a, b) in w.iter().zip(&g) {
-            assert_eq!(a, b, "{name}");
-        }
-    }
 }
 
 /// Deferred SQ8 rescoring polls the context: with 2048 candidates to rescore at least one poll falls inside it, and a stop at the last poll of

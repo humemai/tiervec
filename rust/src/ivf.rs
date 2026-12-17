@@ -1,18 +1,18 @@
-//! The IVF index (`IvfIndex` of the Java build): k-means centroids, one append-only list per centroid, and a search that probes the nearest
-//! `nprobe` lists. Written from the specification in the Javadoc of `IvfIndex.java`; the arithmetic is that of Java, so that the same
-//! vectors and the same parameters give the same centroids, the same lists, and the same ids and score bits.
+//! The IVF index: k-means centroids, one append-only list per centroid, and a search that probes the nearest `nprobe` lists. The same
+//! vectors and the same parameters give the same centroids, the same lists, and the same ids and score bits. The index was ported from
+//! the Java build (removed 2026-12-17, branch `java-final`), and `JavaRandom` keeps the exact numbers of `java.util.Random` because the
+//! recorded answers depend on them.
 //!
-//! What equals Java, bit for bit: `java.util.Random` (the seeds of the k-means++ draw, the sample shuffle and the reseed of an empty
+//! What is fixed, bit for bit: the generator (the seeds of the k-means++ draw, the sample shuffle and the reseed of an empty
 //! cluster), the order of the vectors that a rebuild reads (list by list, slot by slot, one copy per id), the Lloyd sums in `f64`, the
 //! assignment (`2 x.c - |c|^2`, first best wins), the ranking of the centroids at a search, the probing rule when a filter leaves too few
-//! candidates, and the exact fp32 rerank (so the scores that come back are fp32 scores in the summation order of the JVM named by
+//! candidates, and the exact fp32 rerank (so the scores that come back are fp32 scores in the summation order named by
 //! [`SumOrder`]).
 //!
-//! What differs: one `RwLock` guards the index (Java has 64 stripe locks and lock-free reads). A rebuild does not hold it while k-means
-//! runs: writes made meanwhile go to a log that is replayed into the new model before the swap, as in Java. The scan of SQ8 codes picks its
-//! candidates with the arithmetic of the scalar twins of `Kernels`, whatever the JVM is (the scores that come back are fp32). There is no
-//! background maintenance thread: call `compact_if_needed` and `retrain_if_needed`. Java has no file format for an IVF index, and neither
-//! has this crate.
+//! One `RwLock` guards the index. A rebuild does not hold it while k-means
+//! runs: writes made meanwhile go to a log that is replayed into the new model before the swap. The scan of SQ8 codes picks its
+//! candidates with the arithmetic of the scalar order, whatever the machine is (the scores that come back are fp32). There is no
+//! background maintenance thread: call `compact_if_needed` and `retrain_if_needed`. The index has no file format.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +26,7 @@ use crate::kernel::{Kernel, SumOrder};
 use crate::segment::Metric;
 use crate::view::stored_form;
 
-/// `java.util.Random`: the 48-bit linear congruential generator.
+/// The generator of `java.util.Random`: the 48-bit linear congruential generator.
 pub(crate) struct JavaRandom {
     seed: u64,
 }
@@ -129,7 +129,7 @@ impl Default for IvfParams {
 }
 
 impl IvfParams {
-    /// The text form of Java (`Params.fromMap`): the keys `nlist nprobe trainAt quant rerankFactor overlap kmeansIters` (or `iters`)
+    /// The text form: the keys `nlist nprobe trainAt quant rerankFactor overlap kmeansIters` (or `iters`)
     /// `trainSample` (or `sample`) `seed threads driftRatio skewRatio growthRatio minAddsForDrift compactDeadFraction`.
     pub fn from_map(m: &BTreeMap<String, String>) -> Result<IvfParams, Error> {
         let mut q = IvfParams::default();

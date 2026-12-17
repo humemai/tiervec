@@ -4,7 +4,7 @@ The graph that a seal or a merge builds, as a specification: what an implementat
 
 ## What is deterministic
 
-A build with one thread is a function of its input: the rows in the order in which they are added (id and vector), the parameters, and the order in which the float kernels add. Two implementations that follow this page give the same arrays, so the same segment file, byte for byte. The conformance set checks that in CI ([CONFORMANCE.md](CONFORMANCE.md#graphs-that-no-build-reproduces)).
+A build with one thread is a function of its input: the rows in the order in which they are added (id and vector), the parameters, and the order in which the float kernels add. Two implementations that follow this page give the same arrays, so the same segment file, byte for byte. The conformance set checks that in CI ([CONFORMANCE.md](CONFORMANCE.md#graphs-that-are-not-reproducible)).
 
 A build with more than one thread is not: `build_threads` threads each insert a range of the rows into one graph at the same time, and which row sees which links depends on the schedule. The builder uses `min(build_threads, rows / 256 + 1)` threads, so a build of fewer than 256 rows is sequential whatever the setting. Only recall and structure can be checked for a graph of several threads.
 

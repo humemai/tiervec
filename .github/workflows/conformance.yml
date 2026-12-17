@@ -9,7 +9,7 @@ on:
   push:
     branches:
       - main
-    paths: &paths
+    paths:
       - "conformance/**"
       - "rust/**"
       - "scripts/parity.py"
@@ -17,7 +17,6 @@ on:
       - "docs/CONFORMANCE.md"
       - ".github/workflows/conformance.yml"
   pull_request:
-    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -30,8 +29,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A required check must report on every pull request, so this workflow has no path filter on pull_request: this job says whether a file that
+  # the jobs below read changed, and the jobs are skipped (a skipped job counts as passing) when none did.
+  changes:
+    name: changed files (conformance)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -E '^(conformance/|rust/|scripts/parity\.py|docs/RUST-PARITY\.md|docs/CONFORMANCE\.md|\.github/workflows/conformance\.yml)'; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+          fi
+
   rust:
     name: conformance (rust)
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

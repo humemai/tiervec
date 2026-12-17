@@ -85,7 +85,7 @@ Memory, as an estimate that no run has confirmed yet: the harness holds the vect
 
 The harness computes the exact top `k` of every query with its own scalar dot product, in one pass over the vectors on all available cores. It does not use a kernel of the library, so a wrong kernel cannot hide behind itself. It does that for the unfiltered query and for every share. Recall@k of a query is the share of the exact ids that the answer contains (the truth is the allowed set when the query has a filter). The `SEARCH` line has the mean over the queries and the minimum. A tie at the boundary of the top `k` can swap one id, so recall of exactly 1 is not expected from an exact path: the score of an answer is compared with the exact score instead (`maxScoreError`).
 
-The first pass over the queries in a cell is the warm-up and measures recall. The next `--reps` passes are timed, one search at a time on one thread, and give p50, p99, p99.9, mean, maximum and operations per second. A cell with `scanFirst=true` runs the exact scan of the allowed ids in every segment (the plan of [DESIGN.md](DESIGN.md#graph-index)).
+The first pass over the queries in a cell is the warm-up and measures recall. The next `--reps` passes are timed, one search at a time on one thread, and give p50, p99, p99.9, mean, maximum and operations per second. A cell with `scanFirst=true` runs the exact scan of the allowed ids in every segment (the plan of [DESIGN.md](DESIGN.md#segment-graphs)).
 
 ## Real data
 

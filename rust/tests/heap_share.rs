@@ -100,22 +100,4 @@ fn the_room_of_a_tier_is_what_the_limit_leaves_beside_the_others() {
     drop((a, b, small));
     let rust = script();
     assert!(rust.iter().all(|(_, ok)| *ok), "{rust:?}");
-    // the same lines from the Java build
-    let Ok(path) = std::env::var("TIERVEC_MAINTAIN_PROBE") else {
-        return;
-    };
-    let java: Vec<(String, String)> = std::fs::read_to_string(&path)
-        .expect("the probe file of the JVM")
-        .lines()
-        .filter_map(|l| l.strip_prefix("G\t"))
-        .map(|l| {
-            let (k, v) = l.rsplit_once('\t').unwrap();
-            (k.to_string(), v.to_string())
-        })
-        .collect();
-    let rust: Vec<(String, String)> = rust
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    assert_eq!(java, rust);
 }

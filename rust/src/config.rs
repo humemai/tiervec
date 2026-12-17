@@ -37,6 +37,23 @@ pub enum VectorStorage {
     Auto,
 }
 
+/// The precision of the vectors that graph construction reads when it picks neighbours (`BuildPrecision` of Java, issue #642). It changes
+/// only the distances of the insert (the descent, the beam, the neighbour selection, the reverse links, the outside slot): the stored
+/// vectors, the codes, the segment format and the search are the same for every value, so it is not part of a configuration file or of the
+/// fingerprint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildPrecision {
+    /// the fp32 vectors, as before (the default)
+    #[default]
+    Fp32,
+    /// a copy rounded to fp16, widened per distance (F16C where the CPU has it)
+    Fp16,
+    /// the SQ8 codes of the rows against the decoded row that is being inserted, the kernel of the SQ8 walk; needs `sq8`
+    Sq8,
+    /// the SQ8 codes of both sides, an int8 dot product (AVX-VNNI, AVX2, or NEON `sdot`); needs `sq8`
+    Sq8Sym,
+}
+
 /// The parameters of a segment graph (`GraphIndex.Params`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphParams {
@@ -53,6 +70,8 @@ pub struct GraphParams {
     /// keep no full-precision vector at all, only the SQ8 codes, and score every sealed row on them (`GraphIndex.Params.sq8Only`, docs/SEGMENT-FORMAT.md,
     /// "Codes only"). It needs `sq8` and excludes `fp16`; set when the index is created, because the fp32 copy cannot be brought back later
     pub sq8_only: bool,
+    /// the vectors that construction reads (not stored, not in the fingerprint)
+    pub build_precision: BuildPrecision,
 }
 
 impl GraphParams {
@@ -70,6 +89,7 @@ impl GraphParams {
             outside_draws: 0,
             fp16: false,
             sq8_only: false,
+            build_precision: BuildPrecision::Fp32,
         }
     }
 
@@ -80,6 +100,18 @@ impl GraphParams {
         }
         if self.sq8_only && self.fp16 {
             return Err("graph.sq8Only keeps no vector copy, so it excludes graph.fp16".into());
+        }
+        Ok(())
+    }
+
+    /// the precisions that read the SQ8 codes need them
+    pub fn check_build_precision(&self) -> Result<(), String> {
+        if matches!(
+            self.build_precision,
+            BuildPrecision::Sq8 | BuildPrecision::Sq8Sym
+        ) && !self.sq8
+        {
+            return Err("construction from SQ8 codes needs graph.sq8".into());
         }
         Ok(())
     }
@@ -166,6 +198,9 @@ impl Config {
             )));
         }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
+        self.graph
+            .check_build_precision()
+            .map_err(Error::Argument)?;
         // every count is an `int` in Java: a value above `i32::MAX` has no Java form
         let int = i32::MAX as u32;
         let ok = self.tail_limit >= 1
@@ -393,6 +428,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         )? as u32,
         fp16: flag(&m, "graph.fp16")?,
         sq8_only: flag(&m, "graph.sq8Only")?,
+        build_precision: BuildPrecision::Fp32,
     };
     let tail_quant = match m["tailQuant"].as_str() {
         "NONE" => Quant::None,

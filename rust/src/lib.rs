@@ -66,6 +66,7 @@ mod lock;
 mod manifest;
 mod mapped;
 mod pending;
+mod quantkernel;
 mod segment;
 mod source;
 #[cfg(feature = "sqlite")]
@@ -77,7 +78,8 @@ mod view;
 mod writer;
 
 pub use config::{
-    Config, DEFAULT_COMPACT_EF_SEARCH, Fingerprint, GraphParams, MergeMode, Quant, VectorStorage,
+    BuildPrecision, Config, DEFAULT_COMPACT_EF_SEARCH, Fingerprint, GraphParams, MergeMode, Quant,
+    VectorStorage,
 };
 pub use context::{Freshness, POLL_INTERVAL, SearchContext, SearchResult};
 pub use error::Error;
@@ -93,6 +95,7 @@ pub use index::SealedIndex;
 pub use ivf::{IvfIndex, IvfParams};
 pub use kernel::SumOrder;
 pub use lock::{DirectoryLock, LOCK_FILE};
+pub use quantkernel::build_kernel_name;
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
 #[cfg(feature = "sqlite")]

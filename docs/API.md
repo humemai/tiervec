@@ -6,7 +6,7 @@ Everything the crate exports is re-exported from the crate root (`rust/src/lib.r
 
 ## Supported items
 
-The supported surface is these items, their public members, and the behavior that [PROVIDER-CONTRACT.md](PROVIDER-CONTRACT.md) marks `exists today`.
+The supported surface is these items, their public members, and the behavior that [HOST-CONTRACT.md](HOST-CONTRACT.md) marks `exists today`.
 
 | Item | What it is |
 |---|---|
@@ -47,7 +47,7 @@ The version is `0.MINOR.PATCH` until the API is stable (see the plan in [issue 6
 
 - A breaking change to the supported surface needs a new minor version, and a line in `CHANGELOG.md` that says what to change.
 - A patch release never makes a breaking change to the supported surface.
-- Breaking means: a supported item or member is removed, renamed or moved; a signature or a return type changes; a public field is added to a struct that callers build field by field; an enum variant is removed; or behavior changes against a guarantee that [PROVIDER-CONTRACT.md](PROVIDER-CONTRACT.md) marks `exists today`. Callers build `Config` and `GraphParams` from `defaults()`, so a new field with a default is not breaking.
+- Breaking means: a supported item or member is removed, renamed or moved; a signature or a return type changes; a public field is added to a struct that callers build field by field; an enum variant is removed; or behavior changes against a guarantee that [HOST-CONTRACT.md](HOST-CONTRACT.md) marks `exists today`. Callers build `Config` and `GraphParams` from `defaults()`, so a new field with a default is not breaking.
 - Not breaking: a new item, a new method, or a new variant of an enum that callers do not match exhaustively. A new variant is listed in the changelog.
 - A guarantee marked `partly` or `planned` in the contract can change in any minor release.
 - The members that are not in the table above can change in any release.

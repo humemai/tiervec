@@ -1,6 +1,16 @@
 # Host contract
 
-This page states what a database (the host) must provide to embed tiervec, and what tiervec guarantees in return. It is written for an engine developer who reviews the contract before writing an adapter. The word provider appears in the file name: tiervec is the provider of a vector index, and the host is the database that calls it. The code is the Rust crate in `rust/`. The Java implementation that first defined this contract was removed on 2026-12-17 (its last state is the branch `java-final`).
+This page states what a database (the host) must provide to embed tiervec, and what tiervec guarantees in return. It is written for an engine developer who reviews the contract before writing an adapter. The code is the Rust crate in `rust/`. The Java implementation that first defined this contract was removed on 2026-12-17 (its last state is the branch `java-final`).
+
+Terms used here and in the rest of the docs:
+
+| Term | Meaning |
+|---|---|
+| core | the tiervec library itself (the Rust crate in `rust/`): index logic and kernels |
+| host | the database tiervec runs inside, such as SQLite, HumemDB or ArcadeDB |
+| host contract | this page: what the host provides and what the core guarantees |
+| adapter | the code, one per host, that implements this contract; it ships in the host's own form (a SQLite extension, a PostgreSQL index access method, a DuckDB extension, an ArcadeDB index type) |
+| binding | a language wrapper of the core for direct use without a database (Python, Node, the C interface) |
 
 The library is experimental. It is wired into SQLite through the adapter in `rust/src/sqlite.rs` ([#576](https://github.com/humemai/tiervec/issues/576)), and not yet into HumemDB or ArcadeDB. Most lines below describe where the library is going, not where it is. Every line carries a mark, so a reader can tell a promise from a plan. Nothing here is a measurement.
 

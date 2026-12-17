@@ -118,7 +118,7 @@ nav:
       - Rust write path design: RUST-WRITE-PATH-DESIGN.md
   - Reference:
       - API and stability policy: API.md
-      - Host contract: PROVIDER-CONTRACT.md
+      - Host contract: HOST-CONTRACT.md
       - SQLite adapter design: SQLITE-ADAPTER-DESIGN.md
       - Benchmark harness: BENCHMARKS.md
   - Research:

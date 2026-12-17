@@ -2,7 +2,7 @@
 # Laptop smoke of the FFM downcall measurement (issue #649). Usage: run.sh WORKDIR   (expects WORKDIR/lib with libtiervec_c.so, libffmshim.so and the inproc executable; see README)
 # Env: CORRETTO_HOME, GRAALVM_HOME, SYSTEM_JAVA (optional). Every run is wrapped in a 6 GB scope and nice 10; raw output goes to WORKDIR/raw.
 set -euo pipefail
-W=${1:?workdir}; HERE=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "${1:?workdir}"; W=$(cd "$1" && pwd); HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=$W/lib; RAW=$W/raw; mkdir -p "$RAW" "$W/classes" "$W/ni"
 # run one repetition into a temp file; the final .jsonl exists only after a successful exit
 rep() { local n=$1; shift; [ -s "$RAW/$n.jsonl" ] || { wrap "$@" > "$RAW/$n.jsonl.tmp" 2> "$RAW/$n.err" && mv "$RAW/$n.jsonl.tmp" "$RAW/$n.jsonl"; }; }

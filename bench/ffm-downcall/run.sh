@@ -15,6 +15,13 @@ else
   { date -u; cat "$RAW/env.new"; } > "$RAW/env.txt"
 fi
 rm -f "$RAW/env.new"
+# harness inputs: the Java source, the reachability metadata and the staged Rust artifacts; retained repetitions measured with other inputs are discarded
+( cd "$HERE/java" && sha256sum FfmBench.java && find META-INF -type f | LC_ALL=C sort | xargs sha256sum; cd "$LIB" && find . -type f | LC_ALL=C sort | xargs sha256sum ) > "$RAW/inputs.new"
+if [ -f "$RAW/inputs.txt" ] && ! cmp -s "$RAW/inputs.txt" "$RAW/inputs.new"; then
+  echo "harness inputs differ from $RAW/inputs.txt; discarding retained repetitions" >&2
+  rm -f "$RAW"/*.jsonl "$RAW"/*.jsonl.tmp "$RAW"/*.err
+fi
+mv "$RAW/inputs.new" "$RAW/inputs.txt"
 "$GRAALVM_HOME/bin/javac" --release 25 -d "$W/classes" "$HERE/java/FfmBench.java"
 # native image: the metadata file for the downcall shapes sits on the class path
 cp -r "$HERE/java/META-INF" "$W/classes/"

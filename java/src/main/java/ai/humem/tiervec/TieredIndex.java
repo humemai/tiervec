@@ -322,7 +322,7 @@ public final class TieredIndex implements VecIndex {
         int compactEfSearch
     ) {
         /** the beam of a segment that walks on SQ8 codes when a search names none: see {@link #compactEfSearch} */
-        public static final int DEFAULT_COMPACT_EF_SEARCH = 60;
+        public static final int DEFAULT_COMPACT_EF_SEARCH = 70;
 
         /** the 16-component form without compactEfSearch: it is {@link #DEFAULT_COMPACT_EF_SEARCH} */
         public Config(

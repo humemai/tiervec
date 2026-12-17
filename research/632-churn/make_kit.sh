@@ -12,7 +12,7 @@ mkdir -p "$TARGET/src"
 git -C "$REPO" archive "$COMMIT" java/src/main java/src/bench | tar -x -C "$TARGET" --strip-components=1
 mkdir -p "$TARGET/src/vec1"
 git -C "$REPO" archive "$COMMIT" bench/vec1/vec1 | tar -x -C "$TARGET/src/vec1" --strip-components=3
-for f in run_ab.sh churn_sqlite.py summarize.py PREREG.md; do git -C "$REPO" show "$COMMIT:research/632-churn/$f" > "$TARGET/$f"; done
+for f in run_ab.sh churn_sqlite.py prep_pool_bin.py summarize.py PREREG.md; do git -C "$REPO" show "$COMMIT:research/632-churn/$f" > "$TARGET/$f"; done
 for f in config.env README.txt jars-bench.sha256 jars-arcadedb.sha256; do git -C "$REPO" show "$COMMIT:research/632-churn/kits/$KIT/$f" > "$TARGET/$f"; done
 git -C "$REPO" rev-parse "$COMMIT" > "$TARGET/COMMIT"
 chmod +x "$TARGET/run_ab.sh"

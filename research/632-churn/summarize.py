@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ARMS = ["tier", "lucene", "arcadedb", "sqlite-vec", "vec1", "libsql"]
-CELL = re.compile(r"^(tier|lucene|arcadedb|sqlite-vec|vec1|libsql)-(100k|1m)-(read|write)-r([1-5])$")
+CELL = re.compile(r"^(tier|lucene|arcadedb|sqlite-vec|vec1|libsql)-(wiki-100k|wiki-1m|gen-100k)-(read|write)-r([1-5])$")
 
 
 def rung(text):
@@ -45,7 +45,7 @@ def main(root):
             if r and r["refused"] == 0 and r["scored"] > 0:
                 cells[(m[2], m[3], m[1])].append(r)
     for size, mix in sorted({(k[0], k[1]) for k in cells}):
-        print(f"\n### {size} rows, {mix} mix\n")
+        print(f"\n### {size}, {mix} mix\n")
         print("| arm | runs | recall@10 | search p50 us | search p99 us | write rows/s | sustained | engine MiB per 1000 rows | CPU s per 1000 ops | p50 spread |")
         print("|---|---|---|---|---|---|---|---|---|---|")
         med = {}

@@ -5,7 +5,8 @@ The kit of [#632](https://github.com/humemai/tiervec/issues/632): tiervec agains
 | File | What it is |
 |---|---|
 | `PREREG.md` | The arms and their settings, the workload, the measures, the runs, the bars, the limits |
-| `run_ab.sh` | The script of one claim: `build`, `data` (or `data-smoke`), `smoke`, the timed cells `<arm>-<size>-<mix>-r<N>`, `summary` |
+| `run_ab.sh` | The script of one claim: `build`, `data` (or `data-smoke`), `smoke`, the timed cells `<arm>-<data>-<size>-<mix>-r<N>`, `summary` |
+| `prep_pool_bin.py` | Makes the pool of real vectors (Wikipedia Cohere 768, 8 clusters) that the primary runbooks are drawn from |
 | `churn_sqlite.py` | The timed replay for `sqlite-vec`, `vec1` and `libsql`, with the same rules and the same result keys as `AgentMemoryTimed` |
 | `summarize.py` | One table per size and mix from the result files, with the bars of PREREG.md |
 | `make_kit.sh` | Builds the folder of a kit (`src/` is `git archive` of a commit) with its `SHA256SUMS` |

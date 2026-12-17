@@ -21,16 +21,17 @@ Every arm is the engine as shipped at its latest release on 2026-12-17, with the
 
 The arms differ in where they keep data: `tier`, `lucene` hold their index in the JVM heap; `arcadedb`, `sqlite-vec`, `vec1` and `libsql` keep it in database files behind their own caches. Memory per row below is the process's resident set, so each arm pays for what it really holds. nprobe 32 for `vec1` is set here, before any run, from the manual's guidance; a different nprobe is a different kit.
 
-Not in this kit: the SQLite adapter of tiervec (Rust), which the issue also names. Its arm needs the Rust harness of `bench/vec1` extended with this workload; it is a follow-up and the comparison of this kit does not wait for it. Also not here: filters, restarts (the Java program times them, off for this study), the shapes of many small memories and of the large shared memory of #60, and real embeddings (see Limits).
+Not in this kit: the SQLite adapter of tiervec (Rust), which the issue also names. Its arm needs the Rust harness of `bench/vec1` extended with this workload; it is tracked in #640 and the comparison of this kit does not wait for it. Also not here: filters, restarts (the Java program times them, off for this study), and the shapes of many small memories and of the large shared memory of #60.
 
 ## Workload
 
-One runbook file per size and mix, generated once by `AgentMemoryTimed --write-runbook` (seed 1) and read by every arm; its SHA-256 is in each result and in `data/runbooks.sha256`.
+One runbook file per data set, size and mix, generated once by `AgentMemoryTimed --write-runbook` (seed 1) and read by every arm; its SHA-256 is in each result and in `data/runbooks.sha256`.
 
 | Item | Value |
 |---|---|
-| Data | clustered unit vectors, 768 dimensions, 16 clusters, noise in a 48-dimensional subspace per cluster (`latent 48`), cosine. Queries are new rows of the cluster of a random live row |
-| Load | 1,000,000 rows (sizes 1m) or 100,000 (100k), applied at once, not measured |
+| Data, primary | real embeddings: Wikipedia Cohere 768 (the files of kit `tiervec-vec1-20261216`, `wiki-cohere-768`), the first 3,000,000 rows (for the 1M runbooks) or 600,000 rows (for 100k) of the base file, scaled to length 1, exact duplicates dropped, clustered into 8 clusters by spherical k-means (`prep_pool_bin.py`). The generator draws rows and replacement rows from these clusters and queries from held-out vectors of the same clusters, so the clusters share graph edges as real data does. Tag `wiki` |
+| Data, secondary | generated clustered unit vectors (16 clusters, noise in a 48-dimensional subspace, `latent 48`), 100k only, to compare with the real set. Tag `gen`. Generated data alone does not hold for this comparison: its clusters share almost no graph edges (0.0001 to 0.0008 of the edges, against 0.27 to 0.37 on real embeddings, TIER-POLICY S22 against S23) |
+| Load | 1,000,000 rows (`wiki-1m`) or 100,000 (`wiki-100k`, `gen-100k`), applied at once, not measured |
 | Churn | the first round after the load: 30 percent expire (oldest rows deleted), 30 percent one cluster deleted, 30 percent updates, the rest deleted and added again under the same id; replacement rows from the cluster that grows; some writes in batches of 1 to 50 (applied one by one; an arm without atomic batches is not asked for them) |
 | Mixes | `read`: 4 searches per written row; `write`: 1 search per 8 written rows |
 | Rate | 200 offered operations per second (a batch is one operation); operation i of the window is scheduled at start + i / 200 s, a late operation does not move the schedule, latency runs from the scheduled start |
@@ -45,7 +46,7 @@ Recall at 10 against exact search; p50 and p99 (and maximum) latency of searches
 
 ## Runs
 
-Cells are `<arm>-<size>-<mix>-r<N>`; the study is every arm at size 1m on both mixes, runs r1 to r3. r4 and r5 follow for an arm and mix when the search p50 of its first three runs spreads by more than 5 percent ((max - min) / median). The 100k cells run first as a calibration of time and memory and are reported beside the 1m ones. Valid runs only count: a run whose host throttled while it ran (`HUMEMOPS_RUN_SAMPLES`, `throttle_ms` grew) is invalid and repeats, at most twice; three throttled attempts mean "not decided because of heat". The host timing rules of the Worker apply (timed, turbo off, cores of one type).
+Cells are `<arm>-<data>-<size>-<mix>-r<N>` (data `wiki` or `gen`, size `100k` or `1m`, as `wiki-1m`; `gen` exists at 100k only); the study is every arm on `wiki-1m` on both mixes, runs r1 to r3. r4 and r5 follow for an arm and mix when the search p50 of its first three runs spreads by more than 5 percent ((max - min) / median). The `wiki-100k` cells run first as a calibration of time and memory and are reported beside the 1m ones; the `gen-100k` cells are reported beside `wiki-100k` as the secondary set, with one run each (r1) unless a spread asks for more. Valid runs only count: a run whose host throttled while it ran (`HUMEMOPS_RUN_SAMPLES`, `throttle_ms` grew) is invalid and repeats, at most twice; three throttled attempts mean "not decided because of heat". The host timing rules of the Worker apply (timed, turbo off, cores of one type).
 
 The Python arms stop the window (warm-up included) at the first operation that is more than 30 seconds late (`abortedAtOp` in the result line): that run is not sustained, its latencies are those of the measured operations done by then (none when it stops in the warm-up), and its recall is scored on the rows applied by then; an arm that cannot keep up would otherwise run for hours. The Java arms have no such cutoff.
 
@@ -58,7 +59,7 @@ The Python arms stop the window (warm-up included) at the first operation that i
 
 ## Limits (disclosed, not hidden)
 
-- The data are generated, not real embeddings; recall on real data can differ. A real-data cell follows when the pool of real vectors is in the generator (#159).
+- One embedding model and domain (Wikipedia, Cohere 768); the runbook's churn (clusters that grow, expire and are replaced) is generated over real vectors, not recorded from an agent.
 - One offered rate; a ladder of rates is a second kit.
 - The SQLite arms are driven from Python (per-operation overhead of about tens of microseconds, against operations of milliseconds); the Java arms from the JVM. Both measure from the scheduled start, so queueing is counted the same.
 - ArcadeDB brings its own JVector (4.0.2) and Lucene (10.6.0); the `lucene` arm uses 10.6.1, the newest release.

@@ -55,6 +55,7 @@ public final class AgentMemoryTimed {
         d.put("out", "target/agent-memory-timed/out");
         d.put("runbook", ""); // a runbook file (Runbook.write) to replay instead of generating one: every engine of one study reads the same bytes
         d.put("write-runbook", ""); // generate the runbook, write it to this file, print its SHA-256, and stop
+        d.put("pool", ""); // a pool of real vectors (research/632-churn/prep_pool_bin.py) instead of generated ones: 8 clusters, 768 dimensions
         d.put("latent", "0"); // the kind of data of the generator, see Runbook
         d.put("window-ops", "0"); // the operations after the load that are replayed (0: all)
         d.put("score-queries", "0"); // after the window (untimed): recall at 10 of this many queries against exact search over the live rows (0: none)
@@ -477,21 +478,28 @@ public final class AgentMemoryTimed {
                 dim = runbook.params.dim();
                 runbookSha = read.sha256();
             } else {
-                runbook = Runbook.generate(
-                    new Runbook.Params(
-                        Long.parseLong(o.get("seed")),
-                        dim,
-                        rows,
-                        1,
-                        Double.parseDouble(o.get("turnover")),
-                        Math.max(4, Math.min(16, rows / 20)),
-                        spw,
-                        10,
-                        50,
-                        50,
-                        Integer.parseInt(o.get("latent"))
-                    )
+                boolean real = !o.get("pool").isEmpty();
+                Runbook.Params params = new Runbook.Params(
+                    Long.parseLong(o.get("seed")),
+                    dim,
+                    rows,
+                    1,
+                    Double.parseDouble(o.get("turnover")),
+                    real ? RealPool.CLUSTERS : Math.max(4, Math.min(16, rows / 20)),
+                    spw,
+                    10,
+                    50,
+                    50,
+                    Integer.parseInt(o.get("latent"))
                 );
+                if (real) {
+                    RealPool pool = new RealPool(Path.of(o.get("pool")), params.seed(), 2000);
+                    Runbook.poolCentres = pool.centres();
+                    runbook = Runbook.generate(params, pool);
+                    runbookSha = "pool " + pool.describe();
+                } else {
+                    runbook = Runbook.generate(params);
+                }
             }
             if (!o.get("write-runbook").isEmpty()) {
                 String sha = runbook.write(Path.of(o.get("write-runbook")));

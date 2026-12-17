@@ -2,10 +2,10 @@
 # Timed churn study of tiervec against the vector indexes its hosts ship (humemai/tiervec#632), one claim per run. The Worker starts it as
 # `bash ./run_ab.sh` with OUT=<claim>:
 #   build                          untimed: fetch the jars of jars-*.sha256 from Maven Central (checked), compile src/ with the JDK of config.env, build vec1.so
-#   data                           untimed: write the runbooks (1M and 100k rows, read and write mix) with the generator of src/, and their SHA-256
-#   data-smoke                     untimed: the 2,000-row runbook of the smoke only (a host that cannot hold 1M rows)
-#   smoke                          untimed: all six arms on a runbook of 2,000 rows (window 1,500 operations); every arm must print scored rows (rows > 0, recall > 0)
-#   <arm>-<size>-<mix>-r<N>        timed: run N (1 to 5) of one arm on one runbook. arm: tier, lucene, arcadedb (Java), sqlite-vec, vec1, libsql (Python);
+#   data                           untimed: pools of real vectors (Wikipedia Cohere 768) and the runbooks (wiki at 1M and 100k rows, generated at 100k; read and write mix) with the generator of src/, and their SHA-256
+#   data-smoke                     untimed: the 2,000-row runbook of the smoke only, from a pool of 40,000 real vectors (a host that cannot hold 1M rows)
+#   smoke                          untimed: all six arms on the real-vector runbook of 2,000 rows (window 1,500 operations); every arm must print scored rows (rows > 0, recall > 0)
+#   <arm>-<data>-<size>-<mix>-r<N> timed: run N (1 to 5) of one arm on one runbook. data: wiki (real) or gen (generated, 100k only). arm: tier, lucene, arcadedb (Java), sqlite-vec, vec1, libsql (Python);
 #                                  size: 1m or 100k rows; mix: read (4 searches per written row) or write (1 search per 8 written rows)
 #   summary                        untimed: one table from the result files of the cells in this folder (summarize.py)
 # Heat rule (as kit tiervec-vec1-20261216): a cell whose host throttled while it ran (HUMEMOPS_RUN_SAMPLES, `throttle_ms` grew between the start and
@@ -61,16 +61,27 @@ case "$OUT" in
   data|data-smoke)
     [ -d "$CHURN_WORK/classes" ] || { echo "run the claim build first" >&2; exit 2; }
     : > "$OUT/runbooks.sha256"
-    gen() { # <file> <rows> <mix>
-      [ -s "$CHURN_WORK/$1" ] || "$JAVA" -Xmx"$CHURN_XMX" "${TIMED[@]}" -cp "$CP_MAIN" ai.humem.tiervec.AgentMemoryTimed --write-runbook "$CHURN_WORK/$1" \
-        --rows "$2" --dim "$CHURN_DIM" --mix "$3" --latent "$CHURN_LATENT" --seed "$CHURN_SEED" --turnover "$CHURN_TURNOVER" | tee -a "$OUT/data.log"
-      (cd "$CHURN_WORK" && sha256sum "$1") >> "$OUT/runbooks.sha256"
+    prep() { # <pool name> <source file of the data set> <rows of the pool>
+      [ -s "$CHURN_WORK/pool-$1/pool.f32" ] || "${PYRUN[@]}" python -I ./prep_pool_bin.py "$CHURN_DATA/$2" "$CHURN_WORK/pool-$1" --rows "$3" | tee -a "$OUT/data.log"
     }
+    gen() { # <file> <rows> <mix> <generator options: --pool DIR for real vectors, or --latent N for generated ones>
+      local f="$1" rows="$2" mix="$3"; shift 3
+      [ -s "$CHURN_WORK/$f" ] || "$JAVA" -Xmx"$CHURN_XMX_DATA" "${TIMED[@]}" -cp "$CP_MAIN" ai.humem.tiervec.AgentMemoryTimed --write-runbook "$CHURN_WORK/$f" \
+        --rows "$rows" --dim "$CHURN_DIM" --mix "$mix" --seed "$CHURN_SEED" --turnover "$CHURN_TURNOVER" "$@" | tee -a "$OUT/data.log"
+      (cd "$CHURN_WORK" && sha256sum "$f") >> "$OUT/runbooks.sha256"
+    }
+    # real vectors (Wikipedia Cohere, 768 dimensions, the files of kit tiervec-vec1-20261216) are the primary data; generated ones are a secondary set at 100k
     if [ "$OUT" = data ]; then
-      gen rb-1m-read.rb 1000000 read; gen rb-1m-write.rb 1000000 write
-      gen rb-100k-read.rb 100000 read; gen rb-100k-write.rb 100000 write
+      prep wiki-1m wiki-cohere-768/wikipedia_base_prefix10M.bin "$CHURN_POOL_ROWS_1M"
+      prep wiki-100k wiki-cohere-768/wikipedia_base_prefix1M.bin "$CHURN_POOL_ROWS_100K"
+      for mix in read write; do
+        gen "rb-wiki-1m-$mix.rb" 1000000 "$mix" --pool "$CHURN_WORK/pool-wiki-1m"
+        gen "rb-wiki-100k-$mix.rb" 100000 "$mix" --pool "$CHURN_WORK/pool-wiki-100k"
+        gen "rb-gen-100k-$mix.rb" 100000 "$mix" --latent "$CHURN_LATENT"
+      done
     fi
-    gen rb-smoke.rb 2000 read
+    prep smoke wiki-cohere-768/wikipedia_base_prefix1M.bin 40000
+    gen rb-smoke.rb 2000 read --pool "$CHURN_WORK/pool-smoke"
     cat "$OUT/runbooks.sha256"
     exit 0 ;;
   summary)
@@ -118,10 +129,10 @@ print("SMOKE ok: %d of %d arms scored" % (len(seen), len(arms)))' "$OUT"
     exit 0 ;;
 esac
 
-[[ "$OUT" =~ ^(tier|lucene|arcadedb|sqlite-vec|vec1|libsql)-(100k|1m)-(read|write)-r([1-5])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
+[[ "$OUT" =~ ^(tier|lucene|arcadedb|sqlite-vec|vec1|libsql)-(wiki-100k|wiki-1m|gen-100k)-(read|write)-r([1-5])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 ARM="${BASH_REMATCH[1]}"; SIZE="${BASH_REMATCH[2]}"; MIX="${BASH_REMATCH[3]}"
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] || { echo "the Worker did not give HUMEMOPS_RUN_SAMPLES (a timed claim never starts without a heat check)" >&2; exit 2; }
-RB="rb-$SIZE-$MIX.rb"
+RB="rb-$SIZE-$MIX.rb" # SIZE is <data>-<size>
 [ -s "$CHURN_WORK/$RB" ] || { echo "run the claim data first" >&2; exit 2; }
 # the runbook is the one that the data claim wrote: the same bytes for every arm
 (cd "$CHURN_WORK" && grep " $RB\$" "$HERE/data/runbooks.sha256" 2>/dev/null | sha256sum --quiet -c -) || { echo "the runbook $RB differs from data/runbooks.sha256 (or the data claim ran in another folder)" >&2; exit 2; }

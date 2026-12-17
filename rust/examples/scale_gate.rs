@@ -34,9 +34,9 @@ fn main() {}
 mod gate {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, HashMap};
-    use std::fs::{self, File, OpenOptions};
+    use std::fs::{self, File};
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
@@ -973,9 +973,17 @@ mod gate {
         }
     }
 
+    /// a file that bypasses the page cache, or None where the platform has no O_DIRECT (macOS: the gate runs on Linux)
+    #[cfg(not(target_os = "linux"))]
+    fn open_direct(_path: &Path, _align: usize) -> Option<File> {
+        None
+    }
+
     /// a file that bypasses the page cache, or None where the file system refuses it
+    #[cfg(target_os = "linux")]
     fn open_direct(path: &Path, align: usize) -> Option<File> {
-        let f = OpenOptions::new()
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECT)
             .open(path)

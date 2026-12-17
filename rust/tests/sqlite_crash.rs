@@ -176,6 +176,12 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
         std::thread::sleep(std::time::Duration::from_millis(pause));
         child.kill().unwrap();
         child.wait().unwrap();
+        // the child goes on committing during the pause: read what it printed before the kill, so `reported` is its last line
+        for line in lines.map_while(Result::ok) {
+            if let Some(n) = line.strip_prefix("durable ") {
+                reported = n.parse().unwrap();
+            }
+        }
         steps = check(&path, reported);
     }
     clean();

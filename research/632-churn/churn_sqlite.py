@@ -257,13 +257,13 @@ class Libsql(Arm):
         for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-262144", "mmap_size=0"):
             self.c.execute("PRAGMA " + pragma).fetchall()
         self.c.execute(f"CREATE TABLE t(id INTEGER PRIMARY KEY, emb F32_BLOB({dim}))")
-        self.c.execute("CREATE INDEX t_idx ON t(libsql_vector_idx(emb, 'metric=cosine'))")
+        self.c.execute("CREATE INDEX t_idx ON t(libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8'))")
         self.c.commit()
         self.n = 0
         self.loading = False
 
     def describe(self):
-        return f"libsql python {self.version}; libsql_vector_idx(emb, 'metric=cosine') created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
+        return f"libsql python {self.version}; libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8') (the documented example form; uncompressed neighbors, the default, took 2.4 GB for 20,000 rows in calibration) created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
 
     def begin_load(self):
         self.loading = True

@@ -37,6 +37,12 @@ interface MemoryArm extends AutoCloseable {
         throw new UnsupportedOperationException("this arm has no atomic batches");
     }
 
+    /** a timed run calls it before the load of the first rows, which is not timed: an arm may take the writes in groups until {@link #endLoad} */
+    default void beginLoad() {}
+
+    /** the load is done: whatever {@link #beginLoad} held back is applied, and writes are applied one by one again */
+    default void endLoad() {}
+
     /** the maintenance that is due after a write or a batch */
     default void maintain() {}
 
@@ -224,8 +230,9 @@ interface MemoryArm extends AutoCloseable {
                 }
                 case "jvector" -> external("ai.humem.tiervec.JVectorMemoryArm", dim);
                 case "lucene" -> external("ai.humem.tiervec.LuceneMemoryArm", dim);
+                case "arcadedb" -> external("ai.humem.tiervec.ArcadeMemoryArm", dim);
                 default -> throw new IllegalArgumentException(
-                    "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene)"
+                    "unknown arm '" + arm + "' of the variant " + name + " (exact, tier, graph, ivf, rebuild, jvector, lucene, arcadedb)"
                 );
             };
         }

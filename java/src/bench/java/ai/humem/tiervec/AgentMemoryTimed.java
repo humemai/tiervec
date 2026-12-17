@@ -53,6 +53,12 @@ public final class AgentMemoryTimed {
         d.put("require-sustained", "false"); // fail when no rung is sustained
         d.put("host-label", "unlabelled");
         d.put("out", "target/agent-memory-timed/out");
+        d.put("runbook", ""); // a runbook file (Runbook.write) to replay instead of generating one: every engine of one study reads the same bytes
+        d.put("write-runbook", ""); // generate the runbook, write it to this file, print its SHA-256, and stop
+        d.put("pool", ""); // a pool of real vectors (research/632-churn/prep_pool_bin.py) instead of generated ones: 8 clusters, 768 dimensions
+        d.put("latent", "0"); // the kind of data of the generator, see Runbook
+        d.put("window-ops", "0"); // the operations after the load that are replayed (0: all)
+        d.put("score-queries", "0"); // after the window (untimed): recall at 10 of this many queries against exact search over the live rows (0: none)
         d.put("self-test", "false");
         return d;
     }
@@ -90,6 +96,10 @@ public final class AgentMemoryTimed {
         long rssBytes,
         long rssPeakBytes,
         long rssFileBytes,
+        long rssDeltaBytes,
+        long hwmDeltaBytes,
+        double recall,
+        int scored,
         String failure
     ) {}
 
@@ -102,7 +112,7 @@ public final class AgentMemoryTimed {
     }
 
     /** the writes and searches of the first collection, cut at {@code maxOps}, and the live rows at the end */
-    private static Plan plan(Runbook runbook, int maxOps) {
+    private static Plan plan(Runbook runbook, int maxOps, int windowOps) {
         Plan p = new Plan();
         for (Runbook.Op op : runbook.collections.get(0)) {
             switch (op.kind()) {
@@ -122,6 +132,7 @@ public final class AgentMemoryTimed {
                 } // filtered searches and restarts: not part of a timed run
             }
             if (maxOps > 0 && p.ops.size() >= maxOps) break;
+            if (windowOps > 0 && p.loadOps >= 0 && p.ops.size() >= p.loadOps + windowOps) break;
         }
         if (p.loadOps < 0) p.loadOps = p.ops.size();
         return p;
@@ -173,7 +184,7 @@ public final class AgentMemoryTimed {
         }
     }
 
-    private static Rung rung(MemoryArm.Variant variant, int dim, Plan plan, double rate, double warmup, long backlogLimitNs) {
+    private static Rung rung(MemoryArm.Variant variant, int dim, Plan plan, double rate, double warmup, long backlogLimitNs, int scoreQueries) {
         OperatingSystemMXBean os = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         int n = plan.ops.size();
         // the load is not measured, and neither is the first share of the operations after it
@@ -184,6 +195,10 @@ public final class AgentMemoryTimed {
         long[] writeLat = new long[n],
             searchLat = new long[n];
         long heapBase = usedHeap();
+        // the memory of the engine is what the process holds beyond what it held before the engine opened (the runbook is in the heap of this
+        // program): the resident set before, and the peak after the peak counter was reset (clear_refs 5)
+        long rssBase = Bench.statusKb("VmRSS") * 1024;
+        resetPeak();
         int nw = 0,
             ns = 0;
         long refused = 0,
@@ -198,10 +213,20 @@ public final class AgentMemoryTimed {
         int measured = 0;
         MemoryArm arm = variant.open(dim);
         try {
-            long start = System.nanoTime() + 20_000_000L;
+            long start = 0;
+            arm.beginLoad();
             for (int i = 0; i < n; i++) {
                 Runbook.Op op = plan.ops.get(i);
-                long sched = start + (long) ((i * 1e9) / rate);
+                if (i < plan.loadOps) {
+                    // the load is not paced and not measured
+                    if (op.kind() != Runbook.Kind.SEARCH) apply(arm, op);
+                    continue;
+                }
+                if (i == plan.loadOps) {
+                    arm.endLoad();
+                    start = System.nanoTime() + 20_000_000L;
+                }
+                long sched = start + (long) (((i - plan.loadOps) * 1e9) / rate);
                 waitUntil(sched);
                 if (i == warm) {
                     cpu0 = os.getProcessCpuTime();
@@ -251,6 +276,14 @@ public final class AgentMemoryTimed {
             long rss = Bench.statusKb("VmRSS") * 1024,
                 hwm = Bench.statusKb("VmHWM") * 1024,
                 file = Bench.statusKb("RssFile") * 1024;
+            double recall = 0;
+            int scored = 0;
+            if (scoreQueries > 0) {
+                // untimed, after the memory was read
+                Object[] r = score(arm, plan, scoreQueries);
+                recall = (double) r[0];
+                scored = (int) r[1];
+            }
             double cpuPer1000 = measured == 0 ? 0 : ((cpu1 - cpu0) / 1e9 / measured) * 1000.0;
             return new Rung(
                 rate,
@@ -273,11 +306,72 @@ public final class AgentMemoryTimed {
                 rss,
                 hwm,
                 file,
+                rss - rssBase,
+                hwm - rssBase,
+                recall,
+                scored,
                 failure
             );
         } finally {
             arm.close();
         }
+    }
+
+    /** resets the peak resident set (VmHWM) of this process, so that the peak after it is the peak of the engine and what was there before */
+    private static void resetPeak() {
+        try {
+            Files.writeString(Path.of("/proc/self/clear_refs"), "5");
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot reset VmHWM through /proc/self/clear_refs: " + e);
+        }
+    }
+
+    /**
+     * Recall at 10 of {@code count} queries (search operations of the plan, spread evenly) against exact search over the live rows of the
+     * plan, which are the rows the arm holds when the window has ended. The vectors have length 1, so the dot product is the cosine.
+     * Returns {recall, queries scored}.
+     */
+    private static Object[] score(MemoryArm arm, Plan plan, int count) {
+        List<float[]> all = new ArrayList<>();
+        for (Runbook.Op op : plan.ops) if (op.kind() == Runbook.Kind.SEARCH) all.add(op.vec());
+        int step = Math.max(1, all.size() / count);
+        List<float[]> picked = new ArrayList<>();
+        for (int i = 0; i < all.size() && picked.size() < count; i += step) picked.add(all.get(i));
+        long[] ids = new long[plan.live.size()];
+        float[][] vecs = new float[ids.length][];
+        int m = 0;
+        for (Map.Entry<Long, float[]> e : plan.live.entrySet()) {
+            ids[m] = e.getKey();
+            vecs[m++] = e.getValue();
+        }
+        final int k = MemoryReplay.K;
+        double[] per = new double[picked.size()];
+        java.util.stream.IntStream.range(0, picked.size())
+            .parallel()
+            .forEach(qi -> {
+                float[] q = picked.get(qi);
+                java.util.PriorityQueue<long[]> heap = new java.util.PriorityQueue<>((a, b) ->
+                    Float.compare(Float.intBitsToFloat((int) a[0]), Float.intBitsToFloat((int) b[0]))
+                );
+                for (int r = 0; r < vecs.length; r++) {
+                    float dot = 0;
+                    float[] v = vecs[r];
+                    for (int d = 0; d < v.length; d++) dot += v[d] * q[d];
+                    if (heap.size() < k) heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
+                    else if (dot > Float.intBitsToFloat((int) heap.peek()[0])) {
+                        heap.poll();
+                        heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
+                    }
+                }
+                java.util.Set<Long> exact = new java.util.HashSet<>();
+                for (long[] h : heap) exact.add(h[1]);
+                int hit = 0;
+                for (Hit h : arm.search(q, k, null)) if (exact.contains(h.id())) hit++;
+                per[qi] = (double) hit / Math.min(k, ids.length);
+            });
+        double sum = 0;
+        for (double x : per) sum += x;
+        return new Object[] { per.length == 0 ? 0.0 : sum / per.length, per.length };
     }
 
     private record Restart(String mode, boolean supported, double openMs, double logMs, double firstAnswerMs, long logWrites, long probes, long misses) {}
@@ -352,6 +446,7 @@ public final class AgentMemoryTimed {
         }
         if (o.get("self-test").equals("true")) System.exit(selfTest());
         MemoryArm.Variant variant;
+        String runbookSha = "generated";
         List<Double> rates = new ArrayList<>();
         Plan plan;
         int dim = Integer.parseInt(o.get("dim"));
@@ -376,22 +471,42 @@ public final class AgentMemoryTimed {
                 default -> throw new IllegalArgumentException("--mix is read or write");
             };
             int rows = Integer.parseInt(o.get("rows"));
-            Runbook runbook = Runbook.generate(
-                new Runbook.Params(
+            Runbook runbook;
+            if (!o.get("runbook").isEmpty()) {
+                Runbook.Read read = Runbook.read(Path.of(o.get("runbook")));
+                runbook = read.runbook();
+                dim = runbook.params.dim();
+                runbookSha = read.sha256();
+            } else {
+                boolean real = !o.get("pool").isEmpty();
+                Runbook.Params params = new Runbook.Params(
                     Long.parseLong(o.get("seed")),
                     dim,
                     rows,
                     1,
                     Double.parseDouble(o.get("turnover")),
-                    Math.max(4, Math.min(16, rows / 20)),
+                    real ? RealPool.CLUSTERS : Math.max(4, Math.min(16, rows / 20)),
                     spw,
                     10,
                     50,
                     50,
-                    0
-                )
-            );
-            plan = plan(runbook, Integer.parseInt(o.get("max-ops")));
+                    Integer.parseInt(o.get("latent"))
+                );
+                if (real) {
+                    RealPool pool = new RealPool(Path.of(o.get("pool")), params.seed(), 2000);
+                    Runbook.poolCentres = pool.centres();
+                    runbook = Runbook.generate(params, pool);
+                    runbookSha = "pool " + pool.describe();
+                } else {
+                    runbook = Runbook.generate(params);
+                }
+            }
+            if (!o.get("write-runbook").isEmpty()) {
+                String sha = runbook.write(Path.of(o.get("write-runbook")));
+                System.out.println("RUNBOOK sha256=" + sha + " params=" + runbook.params.describe());
+                System.exit(0);
+            }
+            plan = plan(runbook, Integer.parseInt(o.get("max-ops")), Integer.parseInt(o.get("window-ops")));
             if (plan.loadOps + (int) ((plan.ops.size() - plan.loadOps) * warmup) >= plan.ops.size()) {
                 throw new IllegalArgumentException(
                     "no operation is left to measure after the load (" +
@@ -401,7 +516,7 @@ public final class AgentMemoryTimed {
                         " operations): raise --max-ops or lower --warmup"
                 );
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | IOException e) {
             System.err.println(e);
             System.exit(2);
             return;
@@ -426,6 +541,7 @@ public final class AgentMemoryTimed {
                 " pagecache=not dropped"
         );
         lines.add("OPTIONS " + o);
+        lines.add("RUNBOOK sha256=" + runbookSha + " dim=" + dim);
         long writesInPlan = plan.ops
             .stream()
             .filter(x -> x.kind() != Runbook.Kind.SEARCH)
@@ -446,13 +562,13 @@ public final class AgentMemoryTimed {
         boolean anySustained = false;
         double bestSustainedRows = 0;
         for (double rate : rates) {
-            Rung r = rung(variant, dim, plan, rate, warmup, backlogNs);
+            Rung r = rung(variant, dim, plan, rate, warmup, backlogNs, Integer.parseInt(o.get("score-queries")));
             lines.add(
                 String.format(
                     java.util.Locale.ROOT,
                     "RUNG rate=%.1f sustained=%s operations=%d achievedOps=%.1f backlogMs=%.1f refused=%d writeRowsPerSecond=%.1f writeLatencyUs" +
                         "(p50=%d p99=%d max=%d n=%d) searchLatencyUs(p50=%d p99=%d max=%d n=%d) cpuSecondsPer1000Ops=%.4f rowsBuiltPerRowWritten=%.3f" +
-                        " liveRows=%d heapBytesPerRow=%.1f bytesHeldPerRow=%.1f vmRssBytes=%d vmHwmBytes=%d rssFileBytes=%d%s",
+                        " liveRows=%d heapBytesPerRow=%.1f bytesHeldPerRow=%.1f vmRssBytes=%d vmHwmBytes=%d rssFileBytes=%d rssDeltaBytes=%d hwmDeltaBytes=%d recallAt10=%.4f scoredQueries=%d%s",
                     r.rate(),
                     r.sustained(),
                     r.operations(),
@@ -476,6 +592,10 @@ public final class AgentMemoryTimed {
                     r.rssBytes(),
                     r.rssPeakBytes(),
                     r.rssFileBytes(),
+                    r.rssDeltaBytes(),
+                    r.hwmDeltaBytes(),
+                    r.recall(),
+                    r.scored(),
                     r.failure() == null ? "" : " failure=" + r.failure().replace(' ', '_')
                 )
             );

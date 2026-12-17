@@ -1,5 +1,5 @@
 //! The contract between a host and the library (`HostEnv`, `ContractVersion`, `Capability`, `MetricSink` of the Java build,
-//! docs/PROVIDER-CONTRACT.md).
+//! docs/HOST-CONTRACT.md).
 //!
 //! A host that runs many tiers in one process gives each of them the threads, the permission to build, the memory budget and a place for the
 //! numbers. The tier made with [`standalone`] keeps its own threads and is never refused; the one made with `TieredIndex::create_in` or

@@ -4,7 +4,7 @@ Design for [#71](https://github.com/humemai/tiervec/issues/71), written on 2026-
 
 ## Method
 
-1. **Port from the specification, not line by line.** The specification is [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md), [DESIGN.md](DESIGN.md) and [PROVIDER-CONTRACT.md](PROVIDER-CONTRACT.md). The Java build is the reference that conformance and cross-implementation tests check against. Where Java and the specification disagree, the disagreement is an issue, and the specification is fixed first.
+1. **Port from the specification, not line by line.** The specification is [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md), [DESIGN.md](DESIGN.md) and [HOST-CONTRACT.md](HOST-CONTRACT.md). The Java build is the reference that conformance and cross-implementation tests check against. Where Java and the specification disagree, the disagreement is an issue, and the specification is fixed first.
 2. **Never a third implementation.** Other languages bind to the Rust core (see [Bindings and layout](#bindings-and-layout)).
 3. **Java stays pure Java**, for ArcadeDB and the native image. Java as a binding over Rust is not decided (see [Questions for the owner](#questions-for-the-owner)).
 
@@ -50,7 +50,7 @@ Rejected: `RwLock<Arc<View>>` (a writer waits for readers, which breaks "a searc
 
 ## Batch and apply semantics, identical to Java
 
-The contract is [PROVIDER-CONTRACT.md](PROVIDER-CONTRACT.md) items 6 and 7, and [DESIGN.md](DESIGN.md#batches). In Rust:
+The contract is [HOST-CONTRACT.md](HOST-CONTRACT.md) items 6 and 7, and [DESIGN.md](DESIGN.md#batches). In Rust:
 
 - `apply(batch)` takes the write lock once, applies the adds, then the deletes, takes one version per add and per delete of a live id from one counter (a delete of an absent id takes none, as in Java), and publishes one view with one swap. A search that started earlier answers from its view; one that starts later sees the adds and not the deleted ids.
 - Applying the same batch again changes nothing visible (idempotent): a delete of an absent id is a no-op, and an add of an id with the same vector replaces it by an equal row.
@@ -159,7 +159,7 @@ Target layout of the repository, reached in steps:
 
 | Path | Content |
 |---|---|
-| `spec/` | the format, contract and design pages (today `docs/SEGMENT-FORMAT.md`, `PROVIDER-CONTRACT.md`, `DESIGN.md`, `ID-EPOCH-AND-REPLAY.md`) |
+| `spec/` | the format, contract and design pages (today `docs/SEGMENT-FORMAT.md`, `HOST-CONTRACT.md`, `DESIGN.md`, `ID-EPOCH-AND-REPLAY.md`) |
 | `conformance/` | golden segment directories and expected answers that every build must pass, as in `parquet-testing` and the Arrow integration tests (exists since phase 1, [CONFORMANCE.md](CONFORMANCE.md)) |
 | `java/` | the Maven project, moved from the root |
 | `rust/` | a Cargo workspace: `tiervec` (core), `tiervec-c` (C ABI), later `tiervec-py` |

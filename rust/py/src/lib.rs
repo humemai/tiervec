@@ -654,7 +654,6 @@ impl TieredIndex_ {
 
 #[pymodule]
 fn _tiervec(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("TiervecError", py.get_type::<TiervecError>())?;
     m.add("ClosedError", py.get_type::<ClosedError>())?;
     m.add("LockedError", py.get_type::<LockedError>())?;

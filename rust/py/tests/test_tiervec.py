@@ -173,8 +173,10 @@ def test_the_golden_directories_of_java(tmp_path, name):
     tier.close()
 
 
-def test_version():
-    assert tiervec.__version__
+def test_version_is_the_wheel_metadata_version():
+    from importlib.metadata import version
+
+    assert tiervec.__version__ == version("tiervec")
 
 
 def run_with_timeout(fn, seconds=20):

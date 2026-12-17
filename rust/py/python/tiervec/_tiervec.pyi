@@ -3,8 +3,6 @@ from typing_extensions import Buffer
 from os import PathLike
 from typing import Literal, Self
 
-__version__: str
-
 # a sequence of floats, or any buffer of float32 (array.array('f'), a NumPy float32 row, memoryview)
 Vector = Sequence[float] | Buffer
 Filter = Callable[[int], bool]

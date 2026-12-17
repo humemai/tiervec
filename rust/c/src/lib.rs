@@ -278,7 +278,7 @@ pub unsafe extern "C" fn tv_flat_free(h: *mut TvFlat) {
 /// Adds a vector of `len` floats; the second add of an id replaces its vector.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_flat_add(h: *mut TvFlat, id: i64, v: *const f32, len: usize) -> i32 {
-    run_ptrs(!h.is_null(), "handle", || {
+    run_ptrs(!h.is_null() && !v.is_null(), "handle or vector", || {
         // SAFETY: non-null handle from this library; `v` as documented
         unsafe { (*h).0.add(id, floats(v, len, "vector")?) }
     })
@@ -311,8 +311,12 @@ pub unsafe extern "C" fn tv_flat_search(
     out_scores: *mut f32,
     out_n: *mut usize,
 ) -> i32 {
-    let ok = !h.is_null() && !out_ids.is_null() && !out_scores.is_null() && !out_n.is_null();
-    run_ptrs(ok, "handle, out_ids, out_scores or out_n", || {
+    let ok = !h.is_null()
+        && !q.is_null()
+        && !out_ids.is_null()
+        && !out_scores.is_null()
+        && !out_n.is_null();
+    run_ptrs(ok, "handle, query, out_ids, out_scores or out_n", || {
         // SAFETY: non-null handle from this library; `q` and `filter` as documented
         unsafe {
             let q = floats(q, len, "query")?;
@@ -353,7 +357,7 @@ pub unsafe extern "C" fn tv_flat_compact(h: *mut TvFlat) -> i32 {
 /// Writes the index to a file in the format of `FlatIndex.serialize` of the Java build.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_flat_save(h: *mut TvFlat, path: *const c_char) -> i32 {
-    run_ptrs(!h.is_null(), "handle", || {
+    run_ptrs(!h.is_null() && !path.is_null(), "handle or path", || {
         // SAFETY: as above
         let path = unsafe { text(path, "path")? };
         let file = std::fs::File::create(path).map_err(|source| Error::Io {
@@ -367,7 +371,7 @@ pub unsafe extern "C" fn tv_flat_save(h: *mut TvFlat, path: *const c_char) -> i3
 /// Reads a file that `tv_flat_save` or `FlatIndex.serialize` wrote.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_flat_load(path: *const c_char, out: *mut *mut TvFlat) -> i32 {
-    run_ptrs(!out.is_null(), "out", || {
+    run_ptrs(!out.is_null() && !path.is_null(), "out or path", || {
         // SAFETY: a NUL-terminated string
         let path = unsafe { text(path, "path")? };
         let file = std::fs::File::open(path).map_err(|source| Error::Io {
@@ -436,7 +440,7 @@ pub unsafe extern "C" fn tv_ivf_free(h: *mut TvIvf) {
 /// `train_at`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_ivf_add(h: *mut TvIvf, id: i64, v: *const f32, len: usize) -> i32 {
-    run_ptrs(!h.is_null(), "handle", || {
+    run_ptrs(!h.is_null() && !v.is_null(), "handle or vector", || {
         // SAFETY: as in `tv_flat_add`
         unsafe { (*h).0.add(id, floats(v, len, "vector")?) }
     })
@@ -469,8 +473,12 @@ pub unsafe extern "C" fn tv_ivf_search(
     out_scores: *mut f32,
     out_n: *mut usize,
 ) -> i32 {
-    let ok = !h.is_null() && !out_ids.is_null() && !out_scores.is_null() && !out_n.is_null();
-    run_ptrs(ok, "handle, out_ids, out_scores or out_n", || {
+    let ok = !h.is_null()
+        && !q.is_null()
+        && !out_ids.is_null()
+        && !out_scores.is_null()
+        && !out_n.is_null();
+    run_ptrs(ok, "handle, query, out_ids, out_scores or out_n", || {
         // SAFETY: as in `tv_flat_search`
         unsafe {
             let q = floats(q, len, "query")?;
@@ -561,7 +569,7 @@ pub unsafe extern "C" fn tv_tier_open(
     config: *const c_char,
     out: *mut *mut TvTier,
 ) -> i32 {
-    run_ptrs(!out.is_null(), "out", || {
+    run_ptrs(!out.is_null() && !dir.is_null(), "out or dir", || {
         // SAFETY: NUL-terminated strings
         let (dir, cfg) = unsafe { (text(dir, "dir")?, config_of(config)?) };
         let t = TieredIndex::open(dir, cfg)?;
@@ -596,7 +604,7 @@ pub unsafe extern "C" fn tv_tier_close(h: *mut TvTier) -> i32 {
 /// Adds a vector of `len` floats; the second add of an id replaces it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_tier_add(h: *mut TvTier, id: i64, v: *const f32, len: usize) -> i32 {
-    run_ptrs(!h.is_null(), "handle", || {
+    run_ptrs(!h.is_null() && !v.is_null(), "handle or vector", || {
         // SAFETY: as in `tv_flat_add`
         unsafe { (*h).0.add(id, floats(v, len, "vector")?) }
     })
@@ -629,8 +637,12 @@ pub unsafe extern "C" fn tv_tier_search(
     out_scores: *mut f32,
     out_n: *mut usize,
 ) -> i32 {
-    let ok = !h.is_null() && !out_ids.is_null() && !out_scores.is_null() && !out_n.is_null();
-    run_ptrs(ok, "handle, out_ids, out_scores or out_n", || {
+    let ok = !h.is_null()
+        && !q.is_null()
+        && !out_ids.is_null()
+        && !out_scores.is_null()
+        && !out_n.is_null();
+    run_ptrs(ok, "handle, query, out_ids, out_scores or out_n", || {
         // SAFETY: as in `tv_flat_search`
         unsafe {
             let q = floats(q, len, "query")?;
@@ -682,7 +694,7 @@ pub unsafe extern "C" fn tv_tier_merge_now(h: *mut TvTier, merged: *mut bool) ->
 /// Writes a generation to `dir` (segments, hidden rows, tail, manifest) that the Java build can open.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_tier_checkpoint(h: *mut TvTier, dir: *const c_char) -> i32 {
-    run_ptrs(!h.is_null(), "handle", || {
+    run_ptrs(!h.is_null() && !dir.is_null(), "handle or dir", || {
         // SAFETY: as above
         unsafe { (*h).0.checkpoint(text(dir, "dir")?) }
     })

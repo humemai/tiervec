@@ -124,7 +124,7 @@ One bounded experiment would test the verdict at low cost: implement DiskANN's p
 - hnsw_rs was not re-read; its rows come from the 2026-11-30 survey.
 - DiskANN's `diskann-garnet` was read for its callbacks and terms only. Whether its writes are atomic in Garnet, and whether `diskann-quantization` is published on crates.io as a stable crate, were not checked. Bit widths of its `spherical` module were not tabulated.
 - `vec1` internals were not read; its row follows HumemDB's note and the vec1 page. The vec1 license was not checked in the source.
-- Star counts and download numbers are from 2026-12-17 and move; they were typed from the `gh api` output of that day, not generated into this file by a script.
+- Star counts and download numbers are from 2026-12-17 and move; the star counts were checked against `gh api` `stargazers_count` by script on that day (rounded to the nearest hundred above 1,000).
 - Nothing was run: no recall, speed, or size figure for any candidate.
 
 ## Sources

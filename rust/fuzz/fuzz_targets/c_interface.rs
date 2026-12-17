@@ -155,7 +155,9 @@ fuzz_target!(|data: &[u8]| {
                         5 => {
                             ok_code(tv_flat_save(h, path.as_ptr()));
                             let mut g: *mut TvFlat = null_mut();
-                            if tv_flat_load(path.as_ptr(), &mut g) == TV_OK {
+                            let rc = tv_flat_load(path.as_ptr(), &mut g);
+                            ok_code(rc);
+                            if rc == TV_OK {
                                 tv_flat_free(g);
                             }
                         }
@@ -303,7 +305,9 @@ fuzz_target!(|data: &[u8]| {
                 ok_code(tv_tier_close(h));
                 // reopen what a checkpoint wrote, if there was one
                 let mut t: *mut TvTier = null_mut();
-                if tv_tier_open(dir.as_ptr(), null(), &mut t) == TV_OK {
+                let rc = tv_tier_open(dir.as_ptr(), null(), &mut t);
+                ok_code(rc);
+                if rc == TV_OK {
                     tv_tier_free(t);
                 }
                 tv_tier_free(h);

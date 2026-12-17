@@ -13,8 +13,10 @@ fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fuzz_regressions")
         .join(target);
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return Vec::new();
+    let rd = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("cannot read fuzz corpus {}: {e}", dir.display()),
     };
     let mut v: Vec<_> = rd
         .map(|e| e.unwrap())

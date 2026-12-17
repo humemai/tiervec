@@ -645,7 +645,7 @@ mod tests {
         assert!(c.split_beam && c.merge_trigger_ratio == 0.10);
         assert_eq!(
             (c.merge_mode, c.vector_storage, c.compact_ef_search),
-            (MergeMode::Rebuild, VectorStorage::Auto, 60)
+            (MergeMode::Rebuild, VectorStorage::Auto, 70)
         );
         c.validate().expect("the defaults are valid");
     }

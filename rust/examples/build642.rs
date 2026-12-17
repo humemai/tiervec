@@ -95,20 +95,28 @@ mod driver {
         }
     }
 
-    fn read_floats(path: &Path, count: usize, dim: usize) -> Res<Vec<f32>> {
-        let bytes = fs::read(path).map_err(|x| format!("{}: {x}", path.display()))?;
-        if bytes.len() < count * dim * 4 {
-            return Err(format!(
-                "{} holds fewer than {count} vectors",
-                path.display()
-            ));
+    /// the first `count` rows of a file of `data_dim` floats per row, each cut to `dim` and made a unit vector again; one row is read at a time, so
+    /// the peak is the cut rows and not the whole file (a million rows of 1,536 floats are 6 GB)
+    fn read_rows(path: &Path, count: usize, data_dim: usize, dim: usize) -> Res<Vec<Vec<f32>>> {
+        use std::io::Read;
+        let file = fs::File::open(path).map_err(|x| format!("{}: {x}", path.display()))?;
+        let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
+        let mut raw = vec![0u8; data_dim * 4];
+        let mut rows = Vec::with_capacity(count);
+        for _ in 0..count {
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| format!("{} holds fewer than {count} vectors", path.display()))?;
+            let mut v: Vec<f32> = raw[..dim * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            unit(&mut v);
+            rows.push(v);
         }
-        Ok(bytes[..count * dim * 4]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect())
+        Ok(rows)
     }
 
     /// the dimension that `--dim` and a label ending in digits ask for (0: none)
@@ -239,17 +247,8 @@ mod driver {
             ));
         }
         let dim = if wanted != 0 { wanted } else { data_dim };
-        let cut = |all: Vec<f32>, n: usize| -> Vec<Vec<f32>> {
-            (0..n)
-                .map(|r| {
-                    let mut v = all[r * data_dim..r * data_dim + dim].to_vec();
-                    unit(&mut v);
-                    v
-                })
-                .collect()
-        };
-        let mut base = cut(read_floats(&dir.join("vectors.f32"), rows, data_dim)?, rows);
-        let asked = cut(read_floats(&dir.join("queries.f32"), nq, data_dim)?, nq);
+        let mut base = read_rows(&dir.join("vectors.f32"), rows, data_dim, dim)?;
+        let asked = read_rows(&dir.join("queries.f32"), nq, data_dim, dim)?;
         // the order of the rows depends on the seed only, so the arms add the same rows in the same order
         let mut random = JavaRandom::new(seed * 7919 + 1);
         for i in (1..rows).rev() {

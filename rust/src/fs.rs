@@ -165,7 +165,9 @@ impl Step {
 /// Replaces the file at `path` with what `fill` writes, so that a failure or a crash at any point leaves the old file as it was.
 ///
 /// `fill` writes into a temporary file in the same directory (same file system, so the rename is atomic). The temporary file is flushed, renamed
-/// over `path`, and the directory is flushed. When `fill` or any later step fails, the temporary file is removed and `path` is untouched.
+/// over `path` (which keeps the permissions of the file it replaces), and the directory is flushed. When `fill` or any step before the rename
+/// fails, the temporary file is removed and `path` is untouched. An error from the final directory flush comes after the rename: `path` then
+/// holds the new file, and the error says only that its name may not be durable yet.
 pub(crate) fn atomic_write<F>(path: &Path, fill: F) -> io::Result<()>
 where
     F: FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
@@ -178,17 +180,22 @@ where
         _ => Path::new("."),
     };
     let mut tmp_name = name.to_os_string();
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    tmp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let tmp = dir.join(tmp_name);
     let result = (|| {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut w = io::BufWriter::new(file);
         fill(&mut w)?;
         w.flush()?;
+        // a replaced file keeps its permissions
+        if let Ok(meta) = fs::metadata(path) {
+            w.get_ref().set_permissions(meta.permissions())?;
+        }
         w.get_ref().sync_all()?;
         drop(w);
         fs::rename(&tmp, path)?;

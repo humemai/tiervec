@@ -1,0 +1,117 @@
+jobs 12, SUMMARY lines not 'status=OK failures=0': 0, violations over all rows: 0
+
+Rule 1: df10 against df30 on p2000, recall difference needs -0.005 or more, a target ratio needs 0.9 or less
+| Data | Seed | recallChurnMean difference | distancesPerSearch ratio | bytesHeldPerRow ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 0.969 | 0.846 | yes | yes | yes |
+| generated | 2 | +0.0000 | 0.968 | 0.858 | yes | yes | yes |
+| generated | 3 | +0.0000 | 0.971 | 0.841 | yes | yes | yes |
+| real | 1 | +0.0000 | 0.950 | 0.846 | yes | yes | yes |
+| real | 2 | +0.0000 | 0.952 | 0.850 | yes | yes | yes |
+| real | 3 | +0.0000 | 0.948 | 0.859 | yes | yes | yes |
+held in 6 of 6 cells
+
+Rule 1: df10 against df30 on a10k, recall difference needs -0.005 or more, a target ratio needs 0.9 or less
+| Data | Seed | recallChurnMean difference | distancesPerSearch ratio | bytesHeldPerRow ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 0.975 | 1.000 | yes | no | no |
+| generated | 2 | -0.0003 | 0.975 | 1.000 | yes | no | no |
+| generated | 3 | +0.0000 | 0.976 | 1.000 | yes | no | no |
+| real | 1 | -0.0001 | 0.966 | 1.000 | yes | no | no |
+| real | 2 | +0.0000 | 0.963 | 1.000 | yes | no | no |
+| real | 3 | +0.0002 | 0.956 | 1.000 | yes | no | no |
+held in 0 of 6 cells
+
+Rule 1: df20 against df30 on p2000, recall difference needs -0.005 or more, a target ratio needs 0.9 or less
+| Data | Seed | recallChurnMean difference | distancesPerSearch ratio | bytesHeldPerRow ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 0.981 | 0.935 | yes | no | no |
+| generated | 2 | +0.0000 | 0.982 | 0.967 | yes | no | no |
+| generated | 3 | +0.0000 | 0.982 | 0.968 | yes | no | no |
+| real | 1 | +0.0000 | 0.970 | 0.935 | yes | no | no |
+| real | 2 | +0.0000 | 0.972 | 0.936 | yes | no | no |
+| real | 3 | +0.0000 | 0.972 | 0.967 | yes | no | no |
+held in 0 of 6 cells
+
+Rule 1: df20 against df30 on a10k, recall difference needs -0.005 or more, a target ratio needs 0.9 or less
+| Data | Seed | recallChurnMean difference | distancesPerSearch ratio | bytesHeldPerRow ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+| generated | 2 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+| generated | 3 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+| real | 1 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+| real | 2 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+| real | 3 | +0.0000 | 1.000 | 1.000 | yes | no | no |
+held in 0 of 6 cells
+
+Rule 2: df50 against df30 on p2000, recall difference needs -0.005 or more, a target ratio needs 0.8 or less
+| Data | Seed | recallChurnMean difference | rowsBuiltPerRowWritten ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 0.622 | yes | yes | yes |
+| generated | 2 | +0.0000 | 0.622 | yes | yes | yes |
+| generated | 3 | +0.0000 | 0.621 | yes | yes | yes |
+| real | 1 | +0.0000 | 0.621 | yes | yes | yes |
+| real | 2 | +0.0000 | 0.622 | yes | yes | yes |
+| real | 3 | +0.0000 | 0.622 | yes | yes | yes |
+held in 6 of 6 cells
+
+Rule 2: df50 against df30 on a10k, recall difference needs -0.005 or more, a target ratio needs 0.8 or less
+| Data | Seed | recallChurnMean difference | rowsBuiltPerRowWritten ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|
+| generated | 1 | +0.0000 | 1.000 | yes | no | no |
+| generated | 2 | +0.0000 | 1.000 | yes | no | no |
+| generated | 3 | +0.0000 | 1.000 | yes | no | no |
+| real | 1 | +0.0000 | 1.000 | yes | no | no |
+| real | 2 | +0.0000 | 1.000 | yes | no | no |
+| real | 3 | +0.0000 | 1.000 | yes | no | no |
+held in 0 of 6 cells
+
+Rule 3: hf2 against hf4 on a10k, recall difference needs -0.005 or more, a target ratio needs 0.6 or less
+| Data | Seed | recallChurnMean difference | tailMax ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|
+| generated | 1 | -0.0011 | 0.501 | yes | yes | yes |
+| generated | 2 | -0.0006 | 0.500 | yes | yes | yes |
+| generated | 3 | -0.0010 | 0.502 | yes | yes | yes |
+| real | 1 | -0.0003 | 0.500 | yes | yes | yes |
+| real | 2 | -0.0004 | 0.502 | yes | yes | yes |
+| real | 3 | -0.0002 | 0.501 | yes | yes | yes |
+held in 6 of 6 cells
+
+Rule 3: hf8 against hf4 on a10k, recall difference needs -0.005 or more, a target ratio needs 0.8 or less
+| Data | Seed | recallChurnMean difference | rowsBuiltPerRowWritten ratio | Recall ok | Target ok | Holds |
+|---|---|---|---|---|---|---|
+| generated | 1 | +0.0002 | 0.764 | yes | yes | yes |
+| generated | 2 | +0.0002 | 0.765 | yes | yes | yes |
+| generated | 3 | +0.0004 | 0.764 | yes | yes | yes |
+| real | 1 | +0.0000 | 0.765 | yes | yes | yes |
+| real | 2 | +0.0000 | 0.765 | yes | yes | yes |
+| real | 3 | +0.0000 | 0.765 | yes | yes | yes |
+held in 6 of 6 cells
+
+Means over the 6 cells of each shape and arm (reported, not judged except as above; tailMax of p2000 sums over 5 collections and is not judged)
+| Shape | Arm | recallChurnMean | rowsBuiltPerRowWritten | segmentsPerSearch | distancesPerSearch | bytesHeldPerRow | tailMax | bigMerges | hostWaits | segmentsMax |
+|---|---|---|---|---|---|---|---|---|---|---|
+| p2000 | exact | 1.0000 | 0.000 | - | 2000.0 | 6351.2 | - | - | - | - |
+| p2000 | df10 | 1.0000 | 4.359 | 0.932 | 1872.5 | 3421.3 | 9995.0 | 1703.5 | 0.0 | 10.0 |
+| p2000 | df20 | 1.0000 | 2.219 | 0.887 | 1906.2 | 3829.3 | 9995.0 | 906.5 | 0.0 | 10.0 |
+| p2000 | df30 | 1.0000 | 1.500 | 0.855 | 1952.5 | 4024.7 | 9995.0 | 588.3 | 0.0 | 10.0 |
+| p2000 | df50 | 1.0000 | 0.933 | 0.817 | 2068.6 | 4022.8 | 9995.0 | 329.8 | 0.0 | 10.0 |
+| a10k | exact | 1.0000 | 0.000 | - | 10000.0 | 5097.0 | - | - | - | - |
+| a10k | df10 | 0.9988 | 13.290 | 1.330 | 2971.7 | 3508.2 | 1999.0 | 220.0 | 0.0 | 1.0 |
+| a10k | df20 | 0.9988 | 7.545 | 1.619 | 3073.3 | 3507.3 | 1999.0 | 114.5 | 0.0 | 1.0 |
+| a10k | df30 | 0.9988 | 5.625 | 1.788 | 3073.3 | 3507.3 | 1999.0 | 76.0 | 0.0 | 1.0 |
+| a10k | df50 | 0.9988 | 5.625 | 1.786 | 3073.3 | 3507.3 | 1999.0 | 76.0 | 0.0 | 1.0 |
+| a10k | hf2 | 0.9987 | 3.103 | 1.325 | 3349.5 | 3524.3 | 4010.2 | 9.0 | 7.0 | 1.0 |
+| a10k | hf4 | 0.9993 | 1.481 | 1.238 | 5904.9 | 3524.2 | 8000.0 | 3.0 | 1.0 | 1.0 |
+| a10k | hf8 | 0.9994 | 1.132 | 0.984 | 6724.9 | 3524.2 | 10009.7 | 2.0 | 0.0 | 1.0 |
+
+Verdict (candidate = holds in 6 of 6 cells on every shape its rule names)
+df10: no candidate
+df20: no candidate
+df50: no candidate
+hf2: candidate
+hf8: candidate
+
+What the two candidates cost against hf4 (ratio of the means over the 6 cells; for tailMax a value above 1 is a cost of hf8, below 1 a gain of hf2)
+hf2: tailMax 0.501, rowsBuiltPerRowWritten 2.095, distancesPerSearch 0.567, segmentsPerSearch 1.070, bigMerges 3.000, hostWaits 7.000, recallChurnMean 0.999
+hf8: tailMax 1.251, rowsBuiltPerRowWritten 0.764, distancesPerSearch 1.139, segmentsPerSearch 0.795, bigMerges 0.667, hostWaits 0.000, recallChurnMean 1.000

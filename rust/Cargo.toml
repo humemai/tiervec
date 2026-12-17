@@ -30,7 +30,7 @@ rusqlite = { version = "0.44.0", optional = true }
 
 [features]
 default = []
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "rusqlite/limits"]
 # `hooks`: the tests deny a statement with an authorizer, to check that a failed cleanup is reported
 sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it

@@ -274,7 +274,7 @@ fn a_segment_blob_is_a_segment_file_of_the_shared_format() {
     }
     ix.seal(&c).unwrap();
     let image: Vec<u8> = c
-        .query_row("SELECT image FROM v_tv_seg", [], |r| r.get(0))
+        .query_row("SELECT bytes FROM v_tv_img", [], |r| r.get(0))
         .unwrap();
     let file = db.0.with_extension("seg");
     std::fs::write(&file, &image).unwrap();
@@ -542,7 +542,7 @@ fn a_context_that_expires_before_the_second_image_load_stops_the_search_there() 
     }
     // the older segment (id 1) cannot be decoded: a search that loads it fails with a segment error, not with a cancellation
     assert_eq!(
-        c.execute("UPDATE \"v_tv_seg\" SET image = x'00' WHERE id = 1", [])
+        c.execute("UPDATE \"v_tv_img\" SET bytes = x'00' WHERE seg = 1", [])
             .unwrap(),
         1
     );
@@ -559,4 +559,53 @@ fn a_context_that_expires_before_the_second_image_load_stops_the_search_there() 
         ))
     ));
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_segment_image_over_the_length_limit_is_stored_in_parts_and_read_back() {
+    use rusqlite::limits::Limit;
+    let db = Db::new("parts");
+    let limit = 4096;
+    let c = db.open();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, Config::defaults()).unwrap();
+    for i in 0..200 {
+        ix.add(&c, i, &vector(i as u64)).unwrap();
+    }
+    // the limit that stock SQLite puts at 1 GB, lowered so that the image is longer than one value may be
+    c.set_limit(Limit::SQLITE_LIMIT_LENGTH, limit).unwrap();
+    assert!(ix.seal(&c).unwrap());
+    let sizes: Vec<i64> = c
+        .prepare("SELECT length(bytes) FROM v_tv_img ORDER BY part")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let total: i64 = sizes.iter().sum();
+    assert!(
+        total > limit as i64,
+        "image of {total} bytes is over the limit"
+    );
+    assert!(sizes.len() > 1, "more than one part: {sizes:?}");
+    assert!(sizes.iter().all(|&n| n <= limit as i64));
+    let q = vector(7);
+    let want = ids_scores(&search(&ix, &c, &q, 5));
+    assert_eq!(want[0].0, 7);
+    drop(ix);
+    drop(c);
+    // a new connection under the same limit reads the parts back as one image
+    let c = db.open();
+    c.set_limit(Limit::SQLITE_LIMIT_LENGTH, limit).unwrap();
+    let ix = SqliteIndex::open(&c, "v", Config::defaults()).unwrap();
+    assert_eq!(ix.segment_count(&c).unwrap(), 1);
+    assert_eq!(ids_scores(&search(&ix, &c, &q, 5)), want);
+    // the parts are the image of the shared format, in order
+    let image: Vec<u8> = c
+        .prepare("SELECT bytes FROM v_tv_img ORDER BY part")
+        .unwrap()
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .flat_map(|b| b.unwrap())
+        .collect();
+    assert_eq!(image.len() as i64, total);
 }

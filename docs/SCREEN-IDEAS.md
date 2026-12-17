@@ -1,5 +1,7 @@
 # Screen ideas
 
+New screens run on the Rust build from S46 on (the Java build is parked since 2026-12-17, [#649](https://github.com/humemai/tiervec/issues/649)); S1 to S45 ran on Java and stay as recorded.
+
 Every idea for the index is listed here before its first run, with its source, what it is expected to do, and the bar it has to pass. The result is added after the run. An idea that misses its bar stays in the list as parked, with its numbers and a condition under which to try it again.
 
 The ideas are tested in two stages ([plan on #159](https://github.com/humemai/tiervec/issues/159#issuecomment-7222822816)): many quick rounds on the [screen](AGENT-MEMORY-BENCHMARK.md#the-screen), at small sizes, and then a confirmation at larger sizes only for the ideas that pass, under rules written before that run. A screen has no timing, and its sizes and data are small and generated, so no default changes on a screen result alone.

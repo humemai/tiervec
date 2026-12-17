@@ -1,5 +1,7 @@
 # Rust build: parity with the Java build
 
+Since 2026-12-17 the Java build is parked (bug fixes only) and Rust no longer follows it ([#649](https://github.com/humemai/tiervec/issues/649)). This table is the record of the parity work, and the conformance cases still guard the shared file format.
+
 Status of the Rust build ([`rust/`](../rust/README.md)) against the Java build, capability by capability. The goal, decided on 2026-12-08 on [#71](https://github.com/humemai/tiervec/issues/71), is full parity, so that a Rust database such as HumemDB can use every capability of tiervec the way ArcadeDB uses the Java build. The segment file format stays the contract between the two builds, checked in both directions in CI. The port follows the specification ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md), [DESIGN.md](DESIGN.md), [PROVIDER-CONTRACT.md](PROVIDER-CONTRACT.md)), not the Java code line by line, and the Java build is the reference that the tests compare against. The design of the write path, the test plan, the bindings and the repository layout are in [RUST-WRITE-PATH-DESIGN.md](RUST-WRITE-PATH-DESIGN.md).
 
 States: **done** means the Rust build has it and a CI test compares it with Java. **partial** means a part of it exists. **missing** means nothing exists. The Java sources are in `java/src/main/java/ai/humem/tiervec/`.

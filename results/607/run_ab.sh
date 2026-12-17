@@ -68,10 +68,11 @@ for CELL in $CELLS; do
     fi
     echo "$hv"; echo "$hv" > "$A/heat.txt"
     if [ "$hrc" -eq 1 ]; then echo "$CELL attempt $ATT is invalid: throttled while its rounds ran"; continue; fi
+    if [ "$hrc" -eq 3 ] && [ "$OUT" = ab ]; then echo "$CELL attempt $ATT is undecided (no heat verdict): not counted"; continue; fi   # only smoke may count without a verdict
     [ "$hrc" -eq 0 ] || [ "$hrc" -eq 3 ] || { echo "heat_window.py failed rc=$hrc" >&2; exit 2; }
     COUNTING="attempt-$ATT"; break
   done
-  if [ -z "$COUNTING" ]; then COUNTING="not decided because of heat: all $((KIT_MAX_REPEATS + 1)) attempts throttled"; fi
+  if [ -z "$COUNTING" ]; then COUNTING="not decided because of heat: all $((KIT_MAX_REPEATS + 1)) attempts throttled or without a heat verdict"; fi
   echo "$COUNTING" > "$C/COUNTING"
 done
 uv run --no-project python -I ./report.py "$OUT" > "$OUT/report.md" || { cat "$OUT/report.md"; echo "claim $OUT finished with invalid or undecided cells" >&2; exit 3; }

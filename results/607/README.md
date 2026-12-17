@@ -1,6 +1,6 @@
-# #607: prefetch of the neighbor rows in the layer-0 walk, by segment size
+# #607: prefetch of the neighbor rows in the layer-0 walk, by segment size (exploratory, EX63 run with co-running jobs)
 
-Kit `tiervec-prefetch607-20261217-ex63` (a copy of `tiervec-prefetch607-20261215`, run on a Hetzner EX63 instead of the mini), code at commit `4e3371c5e1385af0e7deebaf7bc72e175370f4fb` (head of `perf/607-prefetch`, PR #609). One P core (queue cpus 0-3), turbo on, 15 paired rounds of 500 queries per cell, hits equal in every round. The rules are in [`README.txt`](README.txt). Other timed jobs ran on the host beside it (list in `ab/run-evidence.json`, `host_co_runners`), so the microseconds are indicative and the ratio inside a round is the result. A ratio above 1 means the prefetch helps. Medians over the 15 rounds, off and on in microseconds per search.
+Kit `tiervec-prefetch607-20261217-ex63` (a copy of `tiervec-prefetch607-20261215`, run on a Hetzner EX63 instead of the mini), code at commit `4e3371c5e1385af0e7deebaf7bc72e175370f4fb` (head of `perf/607-prefetch`, PR #609). One P core (queue cpus 0-3), turbo on, 15 paired rounds of 500 queries per cell, hits equal in every round. The rules are in [`README.txt`](README.txt). **These numbers are exploratory, not a timing result:** other timed jobs ran on the host during the counted rounds of every cell (list in `ab/run-evidence.json`, `host_co_runners`; per cell in `ab/overlap-by-cell.txt`), which the rule in [`README.txt`](README.txt) (nothing else running beside it) forbids, so load may have hit the off and on arms differently inside a round. An isolated rerun is the claim. Until then, read the ratios as a direction only, not as a measured size. A ratio above 1 means the prefetch helps. A ratio above 1 means the prefetch helps. Medians over the 15 rounds, off and on in microseconds per search.
 
 | rows | SQ8 walk: off / on us (median) | SQ8 ratio off/on (q1-q3) | fp32 walk: off / on us | fp32 ratio off/on (q1-q3) |
 |---|---|---|---|---|
@@ -12,7 +12,7 @@ Kit `tiervec-prefetch607-20261217-ex63` (a copy of `tiervec-prefetch607-20261215
 | Cohere 1,000,000 | 553.78 / 369.44 | 1.497 (1.493-1.499) | 547.65 / 473.26 | 1.154 (1.143-1.170) |
 
 
-Heat check per cell (a cell whose host throttled while its rounds ran is rerun, at most twice; `rand-2k-sq8` ran 2 seconds, shorter than the 61 second sample period, so it has no heat verdict):
+Heat check per cell (a cell whose host throttled while its rounds ran is rerun, at most twice; `rand-2k-sq8` ran 2 seconds and no sample followed it within the old helper's span, so it has no heat verdict in `heat.txt`; the bracketing helper of this folder, rerun on the same samples, gives `clean` for it and the same verdict as `heat.txt` for every other attempt, see `ab/heat-recheck.txt`):
 
 | cell | attempts | counting | verdict |
 |---|---|---|---|

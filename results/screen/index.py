@@ -121,6 +121,7 @@ BELONGS = {
     "48272612531": "S32, the first run of the IVF screen, which gave no result: the jobs hit the 6 hour limit, and only the three jobs of the real pool left files (#404, results/404)",
     "48382826954": "S32, the IVF screen, after the skew-trigger fix (#515) and the six-part jobs (#517) (#404, results/404)",
     "48382826954": "S32, the IVF screen, after the skew-trigger fix (#515) and the six-part jobs (#517) (#404, results/404)",
+    "50040072228": "S44, the dead-share and hard-tail screen (#636, results/636)",
     "49288555382": "S34, the fp16 copy for the rerank of the SQ8 codes (#563); run on d617b06, before the review fixes of #567; of those only the joint-miss outcome of bar 2 concerns this arm, and no target of the run was a joint miss",
     "49291650460": "S35, the 4-bit codes with and without the rerank, and after churn (#564)",
     "42391333521": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",

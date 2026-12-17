@@ -1,0 +1,11 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery	tailPerSearch
+p2000	exact	exact	defaults	false	0	0	0	0	5296	0	1.0000	1.0000	1.0000	2000.0	0.0	0.0	0.000	0.000	6352	7365	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	0.0
+p2000	df10	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.1	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1769.8	0.0	4050.9	4.349	3.849	3364	3353	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	1234.6
+p2000	df20	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.2	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1794.6	0.0	2088.0	2.212	1.712	3791	3837	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	1234.6
+p2000	df30	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.3	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1827.4	0.0	1451.6	1.499	0.999	3920	3986	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	1234.6
+p2000	df50	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.5	true	0	0	0	0	0	0	1.0000	1.0000	1.0000	1909.0	0.0	953.4	0.933	0.433	3918	3963	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	1234.6
+a10k	exact	exact	defaults	false	0	0	0	0	5053	0	1.0000	1.0000	1.0000	10000.0	0.0	0.0	0.000	0.000	5097	6529	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	0.0
+a10k	df10	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.1	true	0	0	0	0	0	0	0.9960	0.9930	0.9984	2277.6	0.0	29199.3	13.292	12.327	3363	3390	0.0003	0.0020	0.0100	0.8800	0.8000	0.8000	1002.1
+a10k	df20	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.2	true	0	0	0	0	0	0	0.9960	0.9930	0.9987	2336.4	0.0	16270.1	7.422	6.457	3363	3393	0.0003	0.0020	0.0100	0.8800	0.8000	0.8000	1002.1
+a10k	df30	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.3	true	0	0	0	0	0	0	0.9960	0.9930	0.9987	2336.4	0.0	12533.7	5.626	4.661	3363	3377	0.0003	0.0020	0.0100	0.8800	0.8000	0.8000	1002.1
+a10k	df50	tier	writesPerMinute=3,virtualAgeMs=0,deadFraction=0.5	true	0	0	0	0	0	0	0.9960	0.9930	0.9987	2336.4	0.0	12533.7	5.626	4.661	3363	3390	0.0003	0.0020	0.0100	0.8800	0.8000	0.8000	1002.1

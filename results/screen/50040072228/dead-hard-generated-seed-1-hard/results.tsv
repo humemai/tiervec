@@ -1,0 +1,5 @@
+shape	variant	arm	settings	atomicBatches	violations	writeNotSeen	deletedReturned	oldScore	partOfBatch	tooFewHits	recallFinal	recallLowest	recallChurnMean	distancesPerSearch	quantizedPerSearch	distancesPerRowWritten	rowsBuiltPerRowWritten	rowsRebuiltPerRowWritten	bytesHeldPerRow	heapBytesPerRow	lostShareFinal	lostShareMax	shareBelow90Max	recallWorst5pctLowest	recallWorst1pctLowest	recallMinQuery	tailPerSearch
+a10k	exact	exact	defaults	false	0	0	0	0	1015	0	1.0000	1.0000	1.0000	10000.0	0.0	0.0	0.000	0.000	5097	6562	0.0000	0.0000	0.0000	1.0000	1.0000	1.0000	0.0
+a10k	hf2	tier	writesPerMinute=3,virtualAgeMs=0,sealLag=20000,hardTailFactor=2	true	0	0	0	0	0	0	0.9990	0.9960	0.9978	2618.0	0.0	6939.6	3.103	2.193	3515	3561	0.0005	0.0007	0.0000	0.9200	0.9000	0.9000	1238.9
+a10k	hf4	tier	writesPerMinute=3,virtualAgeMs=0,sealLag=20000,hardTailFactor=4	true	0	0	0	0	0	0	0.9990	0.9970	0.9989	4841.1	0.0	3467.3	1.480	0.747	3515	3561	0.0005	0.0005	0.0000	0.9400	0.9000	0.9000	3364.5
+a10k	hf8	tier	writesPerMinute=3,virtualAgeMs=0,sealLag=20000,hardTailFactor=8	true	0	0	0	0	0	0	0.9990	0.9970	0.9991	5740.0	0.0	2615.4	1.130	0.497	3515	3553	0.0005	0.0005	0.0000	0.9400	0.9000	0.9000	4596.9

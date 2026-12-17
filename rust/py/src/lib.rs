@@ -162,8 +162,8 @@ impl IdFilter for PyFilter {
 }
 
 thread_local! {
-    /// The indexes (by address) whose filter callback runs on this thread. A call into the same index from there would wait for a lock that the
-    /// search holds, so it is refused.
+    /// The indexes (by address) whose filter callback runs on this thread. A call into any tiervec index from there is refused: it could
+    /// wait for a lock that a search holds, on this index or, crossed with another thread, on another one.
     static IN_FILTER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -188,12 +188,12 @@ impl Drop for FilterScope {
     }
 }
 
-/// Raises a `TiervecError` when this thread is inside a filter callback of the index at `addr`.
-fn not_in_filter<T>(addr: *const T) -> PyResult<()> {
-    let a = addr as usize;
-    if IN_FILTER.with(|v| v.borrow().contains(&a)) {
+/// Raises a `TiervecError` when this thread is inside a filter callback of any index. A filter runs under the read lock of its index, so a call
+/// into another index could wait for that index's write lock while a filter of the other one waits for this one (issue #676).
+fn not_in_filter<T>(_addr: *const T) -> PyResult<()> {
+    if IN_FILTER.with(|v| !v.borrow().is_empty()) {
         return Err(TiervecError::new_err(
-            "an index cannot be used from inside its own filter callback",
+            "an index cannot be used from inside a filter callback",
         ));
     }
     Ok(())

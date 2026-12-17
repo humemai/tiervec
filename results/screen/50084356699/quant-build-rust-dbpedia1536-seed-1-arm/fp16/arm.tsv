@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+fp16	100000	1536	1	2007.01	3072.0	1444052992	3658493952	dbpedia1536	aarch64	portable	aarch64 implementer 0x41 part 0xd49

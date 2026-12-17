@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (94)
+## Runs with their result files here (95)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -102,6 +102,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [50040072228](https://github.com/humemai/tiervec/actions/runs/50040072228) | S44, the dead-share and hard-tail screen (#636, results/636) | [folder](50040072228/) | `4c75202999` | #637 | 2026-12-17 | 1, 1, 2, 2, 3, 3, 1, 1, 2, 2, 3, 3 | 16, 16, 16, 16, 16, 16, 8, 16, 16, 16, 16, 16 | shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3 |
 | [50058834316](https://github.com/humemai/tiervec/actions/runs/50058834316) | S45, the construction precision screen (#642, results/642) | [folder](50058834316/) | `6401a66464` | #643 | 2026-12-17 | - | - | - |
 | [50069486296](https://github.com/humemai/tiervec/actions/runs/50069486296) | S45 rerun: dbpedia768 cut to 768, fp16 widening vectorized (#642, results/642) | [folder](50069486296/) | `ea9619ada2` | #647 | 2026-12-17 | - | - | - |
+| [50084356699](https://github.com/humemai/tiervec/actions/runs/50084356699) | S46, the Rust form of the construction precision screen, on x86-64 and Arm runners (#642, results/642) | [folder](50084356699/) | `0313a6bde8` | #650 | 2026-12-17 | - | - | - |
 
 ## Runs without result files (13)
 

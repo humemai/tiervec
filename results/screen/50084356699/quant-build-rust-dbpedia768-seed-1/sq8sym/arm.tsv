@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8sym	100000	768	1	40.76	784.0	752623616	1871241216	dbpedia768	x86_64	avxvnni	AMD EPYC 9V45 96-Core Processor

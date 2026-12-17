@@ -193,7 +193,7 @@ test('a filter cannot call into its own index', () => {
       for (const call of calls) {
         let msg = '';
         const f = (id) => { call(id); return true; }; try { if (idx.sealNow) idx.search([0, 0], 1, 0, f); else idx.search([0, 0], 1, f); } catch (e) { msg = String(e.message); }
-        if (!/own filter callback/.test(msg)) { console.log('FAIL ' + msg); process.exit(1); }
+        if (!/inside a filter callback/.test(msg)) { console.log('FAIL ' + msg); process.exit(1); }
       }
       if (idx.size !== 2) { console.log('FAIL size'); process.exit(1); }
     }

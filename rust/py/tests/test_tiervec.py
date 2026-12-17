@@ -218,12 +218,54 @@ def test_a_filter_that_calls_its_own_index_raises_instead_of_hanging(which):
         return lambda: idx.search([0.0, 0.0], 1, filter=f)
 
     for call in (idx.delete, lambda i: idx.add(9, [0.0, 0.0]), lambda i: len(idx), lambda i: idx.search([0.0, 0.0], 1)):
-        with pytest.raises(TiervecError, match="own filter callback"):
+        with pytest.raises(TiervecError, match="inside a filter callback"):
             run_with_timeout(search_with(call))
-    # the index is usable afterwards, and another index may be used from the filter
+    # the index is usable afterwards; another index is refused too (two filters on two indexes could wait for each other)
     assert len(idx) == 2
     other = FlatIndex(2)
-    assert run_with_timeout(lambda: idx.search([0.0, 0.0], 1, filter=lambda i: other.add(i, [0.0, 0.0]) is None))
+    with pytest.raises(TiervecError, match="inside a filter callback"):
+        run_with_timeout(lambda: idx.search([0.0, 0.0], 1, filter=lambda i: other.add(i, [0.0, 0.0]) is None))
+
+
+def test_filters_that_delete_on_each_others_index_do_not_deadlock():
+    # thread 1 searches A with a filter that deletes on B, thread 2 searches B with a filter that deletes on A; the barrier holds both inside
+    # their filters (each holding its own index's read lock) before either calls delete
+    a, b = FlatIndex(2), FlatIndex(2)
+    for idx in (a, b):
+        idx.add(1, [0.0, 1.0])
+    barrier = threading.Barrier(2, timeout=10)
+
+    def search_with(own, other):
+        def f(ident):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+            other.delete(ident)
+            return True
+
+        return lambda: own.search([0.0, 0.0], 1, filter=f)
+
+    results = {}
+
+    def run(name, fn):
+        try:
+            results[name] = fn()
+        except TiervecError as e:
+            results[name] = e
+
+    threads = [
+        threading.Thread(target=run, args=("a", search_with(a, b)), daemon=True),
+        threading.Thread(target=run, args=("b", search_with(b, a)), daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert not any(t.is_alive() for t in threads), "deadlock: the searches did not return"
+    # the call from inside a filter is refused, so both searches end with an error and nothing is deleted
+    assert all(isinstance(r, TiervecError) for r in results.values())
+    assert len(a) == 1 and len(b) == 1
 
 
 def test_len_does_not_deadlock_with_a_filtered_search_and_a_writer():
@@ -258,9 +300,9 @@ def test_a_filter_cannot_close_its_tier():
         tier.__exit__(None, None, None)
         return True
 
-    with pytest.raises(TiervecError, match="own filter callback"):
+    with pytest.raises(TiervecError, match="inside a filter callback"):
         run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=f))
-    with pytest.raises(TiervecError, match="own filter callback"):
+    with pytest.raises(TiervecError, match="inside a filter callback"):
         run_with_timeout(lambda: tier.search([0.0, 0.0], 1, filter=lambda i: tier.close()))
     assert len(tier) == 2
     tier.close()

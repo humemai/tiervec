@@ -94,6 +94,10 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 12 | `SQ8_PARAMS` | f32 | `3 * n` | `qbase`, then `qdelta`, then `qnorm`. Present with section 11, never alone. |
 | 13 | `VEC16` | u16 | `n * dim` | The vectors as IEEE 754 binary16 bit patterns (the fp16 copy), instead of `VEC`. Required, and present only when `VEC` is absent. |
 
+| 14 | `RABITQ_CODES` | u8 | `n * code_bytes` | The RaBitQ codes of the rows (see "RaBitQ codes"). Required, and present only with sections 15 and 16. |
+| 15 | `RABITQ_FACTORS` | f32 | `5 * n` | The five factors of each row. Required. |
+| 16 | `RABITQ_CENTROID` | f32 | `dim` | The centre that the residuals were taken from. Required. |
+
 Section ids are never reused. The `REQUIRED` flag (bit 0 of the section flags) is set on the sections a reader cannot do without, and matters only for ids a reader does not know.
 
 ### Footer
@@ -111,7 +115,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only") |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only"), bits 4 to 7 are the width of the RaBitQ codes (0, 1, 2 or 4; see "RaBitQ codes") |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
 | 60 | 4 | reserved |
@@ -158,6 +162,15 @@ A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/
 - The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
 - The manifest records the mode as bit 1 of its SQ8 byte (bit 0 is the SQ8 flag; bit 1 without bit 0 is damage), so a checkpoint that holds only a tail, with no sealed segment to say it, still carries it. The fingerprint text of the configuration carries `;graph.sq8Only=true`. `open` refuses a manifest whose mode differs from the configuration, and a directory in which a segment is codes-only and the configuration is not, or the other way round, with a `Error::Mismatch` that names the stored mode: open with the stored setting, or rebuild. The fp32 vectors cannot be made back from the codes, and a seal under the wrong mode would drop the exact vectors of the tail.
 
+### RaBitQ codes
+
+A segment can carry RaBitQ codes of 1, 2 or 4 bits per dimension ([#74](https://github.com/humemai/tiervec/issues/74), configuration key `graph.codes` = `rabitq1`, `rabitq2` or `rabitq4`; the default `none` writes the file of before, byte for byte). The walk of the segment, and an exact scan of its passing rows, run on the RaBitQ estimates, and the search ranks the answer on the full vectors of the segment, as it does for SQ8 codes: the vectors stay in the file (`VEC` or `VEC16`), and the scores that a search returns are exact. The code, the estimator and the error bound are `src/rabitq.rs`, which a segment calls and does not contain, so that an IVF list can call it too.
+
+- Footer flag bits 4 to 7 hold the width (1, 2 or 4; 0 is none) and the file has the three sections `RABITQ_CODES`, `RABITQ_FACTORS` and `RABITQ_CENTROID`, all three or none. All three are marked required. The file has **minor version 3** (the fp16 copy and the external vectors are told apart by their flag and section, not by the minor). A reader that does not know the sections refuses the file (`UnsupportedException`), so it never walks a graph without the codes it was written with. A reader that knows them refuses a file where the flag bits and the sections disagree, where the width is not 1, 2 or 4, where the dimension is below 2, or that is also external or codes-only (`CorruptException`).
+- `RABITQ_CODES` has `code_bytes = ceil(dim / 64) * 64 * bits / 8` bytes a row, in the layout of `src/rabitq.rs` (1 bit: bit `d % 8` of byte `d / 8`; 2 bits: 16 bytes a block of 64 dimensions; 4 bits: 32 bytes a block). `RABITQ_FACTORS` has, a row, `nr`, `1 / kappa`, `err`, the bits of the sum of the code values `sumu` (a u32 in an f32 slot), and `rc`. `RABITQ_CENTROID` is the mean of the rows of the segment. The rotation is seeded with the constant `0x524251540001`, which a file does not record.
+- The codes are made from the stored vectors of the rows (for `VEC16`, the widened fp16 values), when the segment is built, in a seal and in a merge, so the centroid is that of the rows of the new segment. An open with another width, or with none, makes the codes in memory from the vectors, or drops them, and leaves the file as it is: the next seal or merge writes the width of the configuration.
+- The fingerprint has `;graph.codes=rabitq<bits>` only when the width is not 0, so the text and the SHA-256 of every other configuration are what they were. A configuration with `graph.sq8Only` or an index over a host column (external vectors) does not take the key: the codes need the vectors of the segment.
+
 ## Integrity rules
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
@@ -183,7 +196,7 @@ The manifest, the tombstone section, and the tail section carry their own `major
 
 | File | Version written | Versions read |
 |---|---|---|
-| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, or 2.0 codes only | 1.0, 1.1 and 2.0 (Rust also 1.2, from the host's storage only) |
+| Segment | 1.0, 1.1 with `VEC16`, 1.2 with external vectors, 1.3 with RaBitQ codes, or 2.0 codes only | 1.0, 1.1, 1.3 and 2.0 (Rust also 1.2, from the host's storage only) |
 | Tombstone section | 1 | 1 |
 | Tail section | 1 | 1 |
 | Generation file (manifest) | 3 | 3 only |

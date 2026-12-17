@@ -142,6 +142,13 @@ jobs:
         env:
           TIERVEC_CRASH_STORAGE: mapped
         run: cargo test --release --locked --test crash
+      # Issue #74. The same crash tests with RaBitQ codes in the segments (`graph.codes rabitq2`): a cut at any step leaves one generation, and
+      # the segments that come back read their codes.
+      - name: Crash tests with RaBitQ codes
+        working-directory: rust
+        env:
+          TIERVEC_CRASH_CODES: rabitq2
+        run: cargo test --release --locked --test crash
 
   # Issue #254. The lock of a directory (rust/src/lock.rs) has one branch for Unix and one for Windows, so each system runs its own tests.
   lock:

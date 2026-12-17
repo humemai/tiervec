@@ -70,6 +70,10 @@ pub struct GraphParams {
     /// keep no full-precision vector at all, only the SQ8 codes, and score every sealed row on them (`GraphIndex.Params.sq8Only`, docs/SEGMENT-FORMAT.md,
     /// "Codes only"). It needs `sq8` and excludes `fp16`; set when the index is created, because the fp32 copy cannot be brought back later
     pub sq8_only: bool,
+    /// the sealed segments also carry RaBitQ codes of this many bits per dimension (1, 2 or 4; 0 is off, the default) and their walk runs on the
+    /// RaBitQ estimates instead of the SQ8 codes, with the rerank from the full vectors as for SQ8 (`graph.codes` = `rabitq1`, `rabitq2`,
+    /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
+    pub rabitq_bits: u8,
     /// the vectors that construction reads (not stored, not in the fingerprint)
     pub build_precision: BuildPrecision,
 }
@@ -89,6 +93,7 @@ impl GraphParams {
             outside_draws: 0,
             fp16: false,
             sq8_only: false,
+            rabitq_bits: 0,
             build_precision: BuildPrecision::Fp32,
         }
     }
@@ -100,6 +105,23 @@ impl GraphParams {
         }
         if self.sq8_only && self.fp16 {
             return Err("graph.sq8Only keeps no vector copy, so it excludes graph.fp16".into());
+        }
+        Ok(())
+    }
+
+    /// RaBitQ codes are 1, 2 or 4 bits, and they walk beside the vectors of the segment: no codes-only mode
+    pub fn check_rabitq(&self) -> Result<(), String> {
+        if !matches!(self.rabitq_bits, 0 | 1 | 2 | 4) {
+            return Err(format!(
+                "graph.codes: RaBitQ codes have 1, 2 or 4 bits, not {}",
+                self.rabitq_bits
+            ));
+        }
+        if self.rabitq_bits != 0 && self.sq8_only {
+            return Err(
+                "graph.codes rabitq keeps the vectors of the segment, so it excludes graph.sq8Only"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -198,6 +220,7 @@ impl Config {
             )));
         }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
+        self.graph.check_rabitq().map_err(Error::Argument)?;
         self.graph
             .check_build_precision()
             .map_err(Error::Argument)?;
@@ -265,6 +288,13 @@ impl Config {
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
+        put(
+            "graph.codes",
+            match g.rabitq_bits {
+                0 => "none".to_string(),
+                b => format!("rabitq{b}"),
+            },
+        );
         put("buildThreads", self.build_threads.to_string());
         put(SPLIT_BEAM, self.split_beam.to_string());
         put("mergeTriggerRatio", java_double(self.merge_trigger_ratio));
@@ -299,7 +329,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -315,6 +345,11 @@ impl Config {
                 ";graph.sq8Only=true"
             } else {
                 ""
+            },
+            if g.rabitq_bits == 0 {
+                String::new()
+            } else {
+                format!(";graph.codes=rabitq{}", g.rabitq_bits)
             },
         );
         let sha256 = {
@@ -428,6 +463,19 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         )? as u32,
         fp16: flag(&m, "graph.fp16")?,
         sq8_only: flag(&m, "graph.sq8Only")?,
+        rabitq_bits: match m["graph.codes"].as_str() {
+            "none" => 0,
+            "rabitq1" => 1,
+            "rabitq2" => 2,
+            "rabitq4" => 4,
+            _ => {
+                return Err(bad(
+                    &m,
+                    "graph.codes",
+                    "one of [none, rabitq1, rabitq2, rabitq4]",
+                ));
+            }
+        },
         build_precision: BuildPrecision::Fp32,
     };
     let tail_quant = match m["tailQuant"].as_str() {
@@ -696,7 +744,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 25, "the 17 components, the graph as 9 keys");
+        assert_eq!(m.len(), 26, "the 17 components, the graph as 10 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

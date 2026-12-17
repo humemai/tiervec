@@ -42,12 +42,19 @@ pub(crate) const SQ8_CODES: u16 = 11;
 pub(crate) const SQ8_PARAMS: u16 = 12;
 /// the fp16 copy of the vectors: instead of `VEC`, never beside it (docs/SEGMENT-FORMAT.md, "The fp16 copy")
 pub(crate) const VEC16: u16 = 13;
+/// the RaBitQ codes of the rows (`n * code_bytes` bytes), their factors (5 floats a row) and the centroid (`dim` floats): the three come
+/// together, are required (an older reader refuses the file), and are described by footer flag bits 4 to 7 (docs/SEGMENT-FORMAT.md, "RaBitQ codes")
+pub(crate) const RABITQ_CODES: u16 = 14;
+pub(crate) const RABITQ_FACTORS: u16 = 15;
+pub(crate) const RABITQ_CENTROID: u16 = 16;
+/// the seed of the rotation of the RaBitQ codes of a segment; fixed, so a file need not record it
+pub(crate) const RABITQ_SEED: u64 = 0x5242_5154_0001;
 const REQUIRED: [u16; 9] = [
     IDS, BYID, VEC, LEVEL, L0_OFF, L0_EDGES, UP_IDX, UP_OFF, UP_EDGES,
 ];
 
 fn section_name(id: u16) -> String {
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 16] = [
         "IDS",
         "VERS",
         "BYID",
@@ -61,6 +68,9 @@ fn section_name(id: u16) -> String {
         "SQ8_CODES",
         "SQ8_PARAMS",
         "VEC16",
+        "RABITQ_CODES",
+        "RABITQ_FACTORS",
+        "RABITQ_CENTROID",
     ];
     match NAMES.get(usize::from(id).wrapping_sub(1)) {
         Some(name) => (*name).to_string(),
@@ -72,8 +82,9 @@ fn section_name(id: u16) -> String {
 fn width_of(id: u16) -> Option<u32> {
     match id {
         IDS | VERS => Some(8),
-        BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS => Some(4),
-        LEVEL | SQ8_CODES => Some(1),
+        BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS
+        | RABITQ_FACTORS | RABITQ_CENTROID => Some(4),
+        LEVEL | SQ8_CODES | RABITQ_CODES => Some(1),
         VEC16 => Some(2),
         _ => None,
     }
@@ -200,6 +211,8 @@ pub struct SegmentInfo {
     /// the segment holds no full-precision vector at all, only its SQ8 codes, and every score of it is a code score (footer flag bit 3,
     /// docs/SEGMENT-FORMAT.md, "Codes only")
     pub sq8_only: bool,
+    /// the bits of the RaBitQ codes that the segment carries and that its walk runs on (footer flag bits 4 to 7), 0 for none
+    pub rabitq_bits: u8,
     pub entry_row: usize,
     pub max_level: usize,
     pub sections: Vec<Section>,
@@ -427,6 +440,8 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                     VEC | VEC16 | SQ8_CODES => Some(n * dim),
                     L0_OFF => Some(n + 1),
                     SQ8_PARAMS => Some(3 * n),
+                    RABITQ_FACTORS => Some(5 * n),
+                    RABITQ_CENTROID => Some(dim),
                     _ => None,
                 };
                 if expected.is_some_and(|e| e != s.count) {
@@ -502,6 +517,34 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             ));
         }
     }
+    // the RaBitQ block: three sections and the bits of the flags, all or nothing, beside the vectors of the segment
+    let rabitq_bits = ((le_u32(&f, 48) >> 4) & 15) as u8;
+    let block = [RABITQ_CODES, RABITQ_FACTORS, RABITQ_CENTROID];
+    if block.iter().any(|&id| has(id)) != (rabitq_bits != 0)
+        || block.iter().any(|&id| !has(id)) && rabitq_bits != 0
+    {
+        return Err(Error::corrupt(
+            "RABITQ_CODES",
+            "the RaBitQ flag bits and the three RaBitQ sections disagree",
+        ));
+    }
+    if rabitq_bits != 0 {
+        if !matches!(rabitq_bits, 1 | 2 | 4) || dim < 2 || external || sq8_only {
+            return Err(Error::corrupt(
+                "RABITQ_CODES",
+                format!("RaBitQ codes of {rabitq_bits} bits in this segment"),
+            ));
+        }
+        let code_bytes =
+            crate::rabitq::code_bytes_of(dim as usize, usize::from(rabitq_bits)) as u64;
+        let codes = sections.iter().find(|s| s.id == RABITQ_CODES).expect("has");
+        if n.checked_mul(code_bytes) != Some(codes.count) {
+            return Err(Error::corrupt(
+                "RABITQ_CODES",
+                format!("element count {}", codes.count),
+            ));
+        }
+    }
     if has(SQ8_CODES) != has(SQ8_PARAMS) {
         return Err(Error::corrupt(
             "SQ8_PARAMS",
@@ -527,6 +570,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         fp16,
         external,
         sq8_only,
+        rabitq_bits,
         entry_row: entry_row.max(0) as usize,
         max_level: max_level.max(0) as usize,
         sections,
@@ -589,6 +633,31 @@ pub(crate) struct Sq8 {
     pub(crate) norm: Vec<f32>,
 }
 
+/// The RaBitQ codes of the rows of a segment and the quantizer that made them.
+pub(crate) struct RabitqSeg {
+    pub(crate) rq: crate::rabitq::Rabitq,
+    pub(crate) codes: crate::rabitq::RabitqCodes,
+}
+
+impl RabitqSeg {
+    /// the codes of `vectors` (`n * dim` floats) at `bits` per dimension
+    pub(crate) fn make(
+        vectors: &[f32],
+        dim: usize,
+        bits: u8,
+        metric: Metric,
+    ) -> Result<RabitqSeg, Error> {
+        let (rq, codes) = crate::rabitq::Rabitq::encode_rows(
+            vectors,
+            dim,
+            usize::from(bits),
+            metric,
+            RABITQ_SEED,
+        )?;
+        Ok(RabitqSeg { rq, codes })
+    }
+}
+
 /// One sealed graph, read from a segment file. Immutable.
 pub struct Segment {
     pub(crate) info: SegmentInfo,
@@ -607,6 +676,8 @@ pub struct Segment {
     pub(crate) up_off: Vec<u32>,
     pub(crate) up_edges: Vec<u32>,
     pub(crate) sq8: Option<Sq8>,
+    /// the RaBitQ codes, when the segment has them (`info.rabitq_bits`): the walk runs on them instead of on the SQ8 codes
+    pub(crate) rabitq: Option<RabitqSeg>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -666,6 +737,9 @@ impl Segment {
             + 4 * (self.off0.len() + self.edges0.len())
             + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
             + sq8
+            + self.rabitq.as_ref().map_or(0, |r| {
+                r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
+            })
     }
 
     /// whether the fp32 vectors are read from a mapped file
@@ -762,6 +836,25 @@ impl Segment {
             _ => None,
         };
 
+        let rabitq = if info.rabitq_bits != 0 {
+            let bytes = read_array(f, path, need(RABITQ_CODES)?, |b: [u8; 1]| b[0])?;
+            let factors = read_array(f, path, need(RABITQ_FACTORS)?, f32::from_le_bytes)?;
+            let centroid = read_array(f, path, need(RABITQ_CENTROID)?, f32::from_le_bytes)?;
+            let rq = crate::rabitq::Rabitq::new(
+                dim,
+                usize::from(info.rabitq_bits),
+                info.metric,
+                Some(&centroid),
+                RABITQ_SEED,
+            )?;
+            Some(RabitqSeg {
+                rq,
+                codes: crate::rabitq::RabitqCodes::from_parts(bytes, &factors),
+            })
+        } else {
+            None
+        };
+
         if off0[0] != 0 || off0[n] as usize != edges0.len() {
             return Err(Error::corrupt(
                 "L0_OFF",
@@ -823,6 +916,7 @@ impl Segment {
             up_off,
             up_edges,
             sq8,
+            rabitq,
             dropped_code_bytes: 0,
         })
     }

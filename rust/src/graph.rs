@@ -6,6 +6,7 @@
 use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
 use crate::kernel;
+use crate::rabitq::RabitqQuery;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};
@@ -257,6 +258,12 @@ impl Scratch {
         Scratch::default()
     }
 
+    /// the rows whose fp32 vector the last search of one segment read: a walk on codes reads about `ef` of them, a walk on fp32 reads every
+    /// row that it visits
+    pub fn fp32_reads(&self) -> u64 {
+        self.fp32
+    }
+
     /// asks the context now and starts a new interval; true when it says stop
     pub(crate) fn poll_now(&mut self, context: Option<&dyn SearchContext>) -> bool {
         let Some(context) = context else {
@@ -327,6 +334,8 @@ struct Search<'a> {
     query_sum: f32,
     query_norm: f32,
     q8: bool,
+    /// the query of the RaBitQ estimator, when the segment walks on RaBitQ codes (they replace the SQ8 codes for the walk)
+    rabitq: Option<RabitqQuery>,
     context: Option<&'a dyn SearchContext>,
     vectors: Option<&'a dyn VectorSource>,
     /// the fp32 distances of this search, handed to the scratch when the search ends
@@ -381,6 +390,13 @@ impl Search<'_> {
 
     /// the distance of the walk: from the SQ8 codes when the graph has them
     fn distance(&self, query: &[f32], row: usize) -> f32 {
+        if let (Some(r), Some(q)) = (self.seg.rabitq.as_ref(), self.rabitq.as_ref()) {
+            let (score, _) = r.codes.estimate(&r.rq, q, row);
+            return match self.seg.info.metric {
+                Metric::L2 | Metric::Dot => -score,
+                Metric::Cosine => 1.0 - score,
+            };
+        }
         let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.q8) else {
             return self.exact(query, row);
         };
@@ -695,7 +711,11 @@ fn prepare<'a>(
         filter,
         query_sum: kernel::sum(&s.query),
         query_norm: (seg.kernel.dot)(&s.query, &s.query),
-        q8: seg.sq8.is_some() && seg.info.sq8,
+        q8: walks_on_codes(seg),
+        rabitq: seg
+            .rabitq
+            .as_ref()
+            .map(|r| RabitqQuery::new(&r.rq, &s.query)),
         context,
         vectors,
         fp32: std::cell::Cell::new(0),
@@ -744,9 +764,9 @@ pub(crate) fn scan_found(
     found
 }
 
-/// whether a walk of this segment runs on SQ8 codes and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)
+/// whether a walk of this segment runs on codes (RaBitQ when it has them, else SQ8) and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)
 pub(crate) fn walks_on_codes(seg: &Segment) -> bool {
-    seg.sq8.is_some() && seg.info.sq8
+    seg.rabitq.is_some() || (seg.sq8.is_some() && seg.info.sq8)
 }
 
 /// the fp32 answer for rows of this segment, best first (`SealedGraph.rescore`): equal distances keep the order of `rows`

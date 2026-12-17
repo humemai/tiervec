@@ -25,6 +25,15 @@ Method:
 - `search_flat_sq8` is the existing flat index with the default `TV_SQ8_F8X4` kernel, one thread, rerank factor 5. The Rust in-process search is `FlatIndex::search` (what `tv_flat_search` calls).
 - Rust: `rust/` builds the shim (`libffmshim.so`) and `inproc`; the library under test is `libtiervec_c.so` built from `rust/c` in release mode.
 - Native image: GraalVM CE 25.4.4.1.1 (from the official release, checksum checked), `-H:+UnlockExperimentalVMOptions -H:+ForeignAPISupport --enable-native-access=ALL-UNNAMED -O2`, the downcall shapes registered in `java/META-INF/native-image/.../reachability-metadata.json`, and `--initialize-at-build-time=FfmBench$Late` (the class that holds the address-taking handles). The native library is loaded with `dlopen` at run time (`SymbolLookup.libraryLookup`); linking it beside the binary is not tested here.
+- Before `run.sh`, stage the Rust artifacts (the script builds and copies none of them):
+
+```
+cargo build --release -p tiervec-c --manifest-path rust/Cargo.toml        # rust/target/release/libtiervec_c.so
+cargo build --release --manifest-path bench/ffm-downcall/rust/Cargo.toml   # bench/ffm-downcall/rust/target/release/{libffmshim.so,inproc}
+mkdir -p WORKDIR/lib
+cp rust/target/release/libtiervec_c.so bench/ffm-downcall/rust/target/release/{libffmshim.so,inproc} WORKDIR/lib/
+```
+
 - `run.sh WORKDIR` does the whole run (javac, native-image, 3 repetitions each of Corretto, native image and Rust, one of the Ubuntu JDK); `summarize.py` makes the tables from the raw files. Raw output is in `results/laptop-smoke-20261217/raw/` (one `.jsonl` per run, `.err` for build time and the log, `env.txt`).
 
 Which run used what:
@@ -80,7 +89,7 @@ All figures are per call. "median per run" lists the median of each repetition; 
 
 ## Reading
 
-- On HotSpot an empty downcall costs about 10 to 13 ns, and the call cost of a 768-float search or a 100-vector batch is 0.4 to 2 percent of the call, within the spread of the runs (the Rust in-process search and the downcall search differ by less than their own run-to-run spread). The boundary is not the problem there.
+- On HotSpot an empty downcall costs about 10 to 13 ns, and the call cost of a 768-float search or a 100-vector batch is 0.7 to 1.9 percent of the call (0.4 to 0.8 percent in the native image), within the spread of the runs (the Rust in-process search and the downcall search differ by less than their own run-to-run spread). The boundary is not the problem there.
 - In the native image, a handle created at run time (`SymbolLookup` then `downcallHandle(address, ...)`, the usual way) costs about 2.4 us per call, whether `critical` or not. A handle built when the image is built, with the address passed as an argument, costs about 15 ns, like HotSpot. The cause of the 2.4 us was not isolated (the `USE_SPEC` property made no difference). That is 0.0006 percent of a 1M-row flat search but about 25 percent of a 100-vector rerank (9.4 us), so the rule for the adapter is: build handles at image build time and pass addresses.
 - `empty_critical` on HotSpot is a noisy side case here (6.7 to 87 ns over builds of the harness); it does not decide anything.
 - Not part of the cases: building the 1M-row index through 1M `tv_flat_add` calls took 7.4 s on HotSpot and 40 s in the native image (see the `.err` files); the extra time is in the add loop (row generation plus the call) and was not separated.

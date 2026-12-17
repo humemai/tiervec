@@ -63,7 +63,7 @@ public final class FfmBench {
         Arrays.sort(ns);
         double med = ns[ns.length / 2] / (double) per;
         double p99 = ns[Math.min(ns.length - 1, ns.length * 99 / 100)] / (double) per;
-        System.out.printf("{\"harness\":\"%s\",\"case\":\"%s\",\"rows\":%s,\"samples\":%d,\"per_sample_calls\":%d,\"median_ns\":%.1f,\"p99_ns\":%.1f}%n",
+        System.out.printf(java.util.Locale.ROOT, "{\"harness\":\"%s\",\"case\":\"%s\",\"rows\":%s,\"samples\":%d,\"per_sample_calls\":%d,\"median_ns\":%.1f,\"p99_ns\":%.1f}%n",
                 harness, cse, rows, ns.length, per, med, p99);
         System.out.flush();
     }

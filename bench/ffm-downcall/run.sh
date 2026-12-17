@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
-# Laptop smoke of the FFM downcall measurement (issue #649). Usage: run.sh WORKDIR   (expects WORKDIR/lib with libtiervec_c.so and libffmshim.so)
+# Laptop smoke of the FFM downcall measurement (issue #649). Usage: run.sh WORKDIR   (expects WORKDIR/lib with libtiervec_c.so, libffmshim.so and the inproc executable; see README)
 # Env: CORRETTO_HOME, GRAALVM_HOME, SYSTEM_JAVA (optional). Every run is wrapped in a 6 GB scope and nice 10; raw output goes to WORKDIR/raw.
 set -euo pipefail
 W=${1:?workdir}; HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=$W/lib; RAW=$W/raw; mkdir -p "$RAW" "$W/classes" "$W/ni"
+# run one repetition into a temp file; the final .jsonl exists only after a successful exit
+rep() { local n=$1; shift; [ -s "$RAW/$n.jsonl" ] || { wrap "$@" > "$RAW/$n.jsonl.tmp" 2> "$RAW/$n.err" && mv "$RAW/$n.jsonl.tmp" "$RAW/$n.jsonl"; }; }
 wrap() { systemd-run --user --scope -q -p MemoryMax=6G nice -n 10 "$@"; }
+# toolchain record first: a reused WORKDIR must come from the same toolchain, or the kept results would be mislabelled
+{ uname -srvm; grep -m1 'model name' /proc/cpuinfo; "$CORRETTO_HOME/bin/java" -version 2>&1; "$GRAALVM_HOME/bin/native-image" --version 2>&1 | head -3; "${SYSTEM_JAVA:-java}" -version 2>&1; } > "$RAW/env.new"
+if [ -f "$RAW/env.txt" ]; then
+  tail -n +2 "$RAW/env.txt" | cmp -s - "$RAW/env.new" || { echo "toolchain differs from the one in $RAW/env.txt; use a new WORKDIR" >&2; exit 1; }
+else
+  { date -u; cat "$RAW/env.new"; } > "$RAW/env.txt"
+fi
+rm -f "$RAW/env.new"
 "$GRAALVM_HOME/bin/javac" --release 25 -d "$W/classes" "$HERE/java/FfmBench.java"
 # native image: the metadata file for the downcall shapes sits on the class path
 cp -r "$HERE/java/META-INF" "$W/classes/"
 wrap "$GRAALVM_HOME/bin/native-image" -cp "$W/classes" -H:+UnlockExperimentalVMOptions -H:+ForeignAPISupport --enable-native-access=ALL-UNNAMED -O2 \
   '--initialize-at-build-time=FfmBench$Late' -o "$W/ni/ffmbench" FfmBench > "$RAW/native-image-build.log" 2>&1
 for i in 1 2 3; do
-  [ -s "$RAW/corretto-$i.jsonl" ] || wrap "$CORRETTO_HOME/bin/java" --enable-native-access=ALL-UNNAMED -Xmx512m -Dffm.libdir="$LIB" -cp "$W/classes" FfmBench 1000000 corretto-25-hotspot 300 > "$RAW/corretto-$i.jsonl" 2> "$RAW/corretto-$i.err"
-  [ -s "$RAW/native-$i.jsonl" ] || wrap "$W/ni/ffmbench" -Dffm.libdir="$LIB" 1000000 graalvm-ce-25.4.4.1.1-native-image 300 > "$RAW/native-$i.jsonl" 2> "$RAW/native-$i.err"
-  [ -s "$RAW/inproc-$i.jsonl" ] || wrap "$W/lib/inproc" 1000000 300 > "$RAW/inproc-$i.jsonl" 2> "$RAW/inproc-$i.err"
+  rep corretto-$i "$CORRETTO_HOME/bin/java" --enable-native-access=ALL-UNNAMED -Xmx512m -Dffm.libdir="$LIB" -cp "$W/classes" FfmBench 1000000 corretto-25-hotspot 300
+  rep native-$i "$W/ni/ffmbench" -Dffm.libdir="$LIB" 1000000 graalvm-ce-25.4.4.1.1-native-image 300
+  rep inproc-$i "$W/lib/inproc" 1000000 300
 done
-[ -s "$RAW/ubuntu-openjdk-1.jsonl" ] || wrap "${SYSTEM_JAVA:-java}" --enable-native-access=ALL-UNNAMED -Xmx512m -Dffm.libdir="$LIB" -cp "$W/classes" FfmBench 1000000 ubuntu-openjdk-25-hotspot 300 > "$RAW/ubuntu-openjdk-1.jsonl" 2> "$RAW/ubuntu-openjdk-1.err"
-{ date -u; uname -srvm; grep -m1 'model name' /proc/cpuinfo; "$CORRETTO_HOME/bin/java" -version 2>&1; "$GRAALVM_HOME/bin/native-image" --version 2>&1 | head -3; "${SYSTEM_JAVA:-java}" -version 2>&1; } > "$RAW/env.txt"
+rep ubuntu-openjdk-1 "${SYSTEM_JAVA:-java}" --enable-native-access=ALL-UNNAMED -Xmx512m -Dffm.libdir="$LIB" -cp "$W/classes" FfmBench 1000000 ubuntu-openjdk-25-hotspot 300
 echo done

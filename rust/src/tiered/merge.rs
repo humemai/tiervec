@@ -370,10 +370,16 @@ impl TieredIndex {
         w.segs = Arc::new(keep);
         self.publish(&w); // the swap
         drop(w);
+        // the inputs go here, before the tier is idle again: this is the last hold of a segment that no reader has, and its file is removed by
+        // its drop (`PendingFile`). Left to the end of the function, a caller that waits for an idle tier saw the files of a big merge still
+        // being removed, one by one (#683)
+        let built_rows = rows.len() as u64;
+        drop(rows); // borrows from the inputs
+        drop(picked);
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
-        self.count_merge(rows.len() as u64, big_merge, started.elapsed());
+        self.count_merge(built_rows, big_merge, started.elapsed());
         Ok(MergeOutcome::Ran)
     }
 }

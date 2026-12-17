@@ -64,7 +64,8 @@ TAIL = {
     ),
 }
 # methods of Kern and Kernels that the rest of the library may call and that are not distances
-NOT_DISTANCES = {"sum", "lanes", "normalized", "widenF16", "sqF16"}  # widenF16 decodes a row, sqF16 is the norm half of an fp16 L2 (#642)
+# widenF16 decodes a row and sqF16 is the norm half of an fp16 L2 (#642)
+NOT_DISTANCES = {"sum", "lanes", "normalized", "widenF16", "sqF16"}
 # the files below the two counted ones: no other file of the library may call them
 BACKENDS = ("NKernels.java", "VKernels.java", "VKern.java")
 

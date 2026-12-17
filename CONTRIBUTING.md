@@ -13,7 +13,7 @@ Do not copy code or text into the repository unless its licence is compatible wi
 - A security problem is not an issue. Follow [SECURITY.md](SECURITY.md).
 - A question is not a bug. See [SUPPORT.md](SUPPORT.md).
 - Search the [open issues](https://github.com/humemai/tiervec/issues) first. If your idea is not there, open an issue and say what problem it solves. For a new feature or a change in behavior, wait for an answer before you write much code.
-- Read [docs/DESIGN.md](docs/DESIGN.md) and [docs/PROVIDER-CONTRACT.md](docs/PROVIDER-CONTRACT.md). They say what the library does and what it promises to a host database.
+- Read [docs/DESIGN.md](docs/DESIGN.md) and [docs/HOST-CONTRACT.md](docs/HOST-CONTRACT.md). They say what the library does and what it promises to a host database.
 
 ## Build and test
 

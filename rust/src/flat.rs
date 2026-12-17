@@ -995,6 +995,12 @@ mod tests {
         );
         // no temporary file is left
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // a replaced file keeps its permissions
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         // a good save replaces the file
         let bigger = make(Quant::None, Metric::Cosine, Sq8Kernel::DEFAULT, 30, 8);
         bigger.save_to_path(&path).unwrap();
@@ -1004,6 +1010,14 @@ mod tests {
                 .size(),
             30
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

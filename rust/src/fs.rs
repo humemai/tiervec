@@ -188,12 +188,20 @@ where
     ));
     let tmp = dir.join(tmp_name);
     let result = (|| {
-        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let old = fs::metadata(path).ok();
+        let mut open = OpenOptions::new();
+        open.write(true).create_new(true);
+        // a replaced file keeps its permissions, from the first byte (no wider window than the file it replaces)
+        #[cfg(unix)]
+        if let Some(meta) = &old {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            open.mode(meta.permissions().mode());
+        }
+        let file = open.open(&tmp)?;
         let mut w = io::BufWriter::new(file);
         fill(&mut w)?;
         w.flush()?;
-        // a replaced file keeps its permissions
-        if let Ok(meta) = fs::metadata(path) {
+        if let Some(meta) = &old {
             w.get_ref().set_permissions(meta.permissions())?;
         }
         w.get_ref().sync_all()?;

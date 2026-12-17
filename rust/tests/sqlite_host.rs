@@ -153,9 +153,12 @@ fn no_table_of_the_index_holds_a_vector_and_the_segment_says_so() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(tables, ["h", "x_tv_del", "x_tv_manifest", "x_tv_seg"]);
+    assert_eq!(
+        tables,
+        ["h", "x_tv_del", "x_tv_img", "x_tv_manifest", "x_tv_seg"]
+    );
     let image: Vec<u8> = c
-        .query_row("SELECT image FROM x_tv_seg", [], |r| r.get(0))
+        .query_row("SELECT bytes FROM x_tv_img", [], |r| r.get(0))
         .unwrap();
     let file = std::env::temp_dir().join(format!("tiervec-577-{}.seg", std::process::id()));
     std::fs::write(&file, &image).unwrap();
@@ -1297,7 +1300,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         )
         .unwrap()
     };
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
     c.execute_batch(
         "DROP TRIGGER x_tv_ins; DROP TRIGGER x_tv_upd; DROP TRIGGER x_tv_del; DROP TRIGGER x_tv_nul",
     )
@@ -1322,7 +1325,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("x_tv_manifest") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 3));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
     // a stray table of the name of the vector table does not turn a host-column index into an own-vector one
     let c = host_db();
     SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
@@ -1332,7 +1335,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("`_tv_vec`") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
     c.execute_batch("DROP TABLE x_tv_vec").unwrap();
     SqliteIndex::drop_index(&c, "x").unwrap();
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
@@ -1355,7 +1358,7 @@ fn drop_index_refuses_a_masked_table_info() {
         .unwrap()
     };
     let before = count(&c);
-    assert_eq!(before, 7);
+    assert_eq!(before, 8);
     c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Read {
             table_name: "pragma_table_info",

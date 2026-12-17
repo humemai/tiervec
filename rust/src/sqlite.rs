@@ -7,12 +7,13 @@
 //! not committed. The segment bytes are those of `docs/SEGMENT-FORMAT.md`, the same image that `Segment::write` writes as a file, so the
 //! core (the graph build, the search, the merge of the hit lists) is the one that every other host uses.
 //!
-//! Per index `<name>`, four tables (the design of #499):
+//! Per index `<name>`, five tables (the design of #499):
 //!
 //! | table | holds |
 //! |---|---|
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), and in host-column mode the host table and column and the `watermark` |
-//! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), its row count, and the image |
+//! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
+//! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
 //! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
 //!
@@ -38,7 +39,7 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`, `image`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
@@ -51,6 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::build::{GraphBuilder, Pace};
@@ -110,6 +112,9 @@ impl From<rusqlite::Error> for SqliteError {
 }
 
 type Result<T> = std::result::Result<T, SqliteError>;
+
+/// the most bytes in one part of a segment image (a lower `SQLITE_LIMIT_LENGTH` makes the parts smaller)
+const PART_BYTES: usize = 256 << 20;
 
 fn metric_code(m: Metric) -> i64 {
     match m {
@@ -299,6 +304,7 @@ type Loaded = Vec<(i64, Arc<Segment>)>;
 pub struct SqliteIndex {
     t_manifest: String,
     t_seg: String,
+    t_img: String,
     t_del: String,
     t_vec: String,
     dim: usize,
@@ -329,9 +335,9 @@ fn table_names_one(name: &str) -> Result<String> {
 
 /// the tables of an index, qualified with `main` (the host's tables are `main` tables, and a TEMP table of the same name must neither be
 /// dropped by a create nor answer a read); a trigger body takes the names unqualified (`local`), which SQLite resolves in the trigger's schema
-fn table_names(name: &str) -> Result<[String; 4]> {
+fn table_names(name: &str) -> Result<[String; 5]> {
     table_names_one(name)?;
-    Ok(["manifest", "seg", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
+    Ok(["manifest", "seg", "img", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
 }
 
 /// The `CREATE TRIGGER` text of one trigger of an index over a host column, as SQLite stores it in `sqlite_master.sql` (no schema in front
@@ -340,7 +346,7 @@ fn table_names(name: &str) -> Result<[String; 4]> {
 fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -> Result<String> {
     let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
     let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
-    let [t_manifest, _, t_del, _] = table_names(name)?;
+    let [t_manifest, _, _, t_del, _] = table_names(name)?;
     let (m_local, d_local) = (local(&t_manifest), local(&t_del));
     let unnote = |id: &str| format!("DELETE FROM {d_local} WHERE seg = -1 AND id = {id};");
     let note = |id: &str| {
@@ -439,11 +445,12 @@ impl SqliteIndex {
         cfg: Config,
         host: Option<Host>,
     ) -> Result<SqliteIndex> {
-        let [t_manifest, t_seg, t_del, t_vec] = table_names(name)?;
+        let [t_manifest, t_seg, t_img, t_del, t_vec] = table_names(name)?;
         let order = SumOrder::jvm_default();
         Ok(SqliteIndex {
             t_manifest,
             t_seg,
+            t_img,
             t_del,
             t_vec,
             dim,
@@ -482,12 +489,14 @@ impl SqliteIndex {
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
                     instance INTEGER NOT NULL);
-                 CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL, image BLOB NOT NULL);
+                 CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL);
+                 CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
                  CREATE INDEX {vi} ON {vl} (seg);",
                 m = ix.t_manifest,
                 s = ix.t_seg,
+                i = ix.t_img,
                 d = ix.t_del,
                 v = ix.t_vec,
                 vl = local(&ix.t_vec),
@@ -1251,14 +1260,15 @@ impl SqliteIndex {
             // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
             let inserted = conn.execute(
                 &format!(
-                    "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
+                    "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2)",
                     self.t_seg
                 ),
-                params![seg, plan.rows.len() as i64, plan.image],
+                params![seg, plan.rows.len() as i64],
             )?;
             if inserted != 1 {
                 return Ok(false);
             }
+            self.write_image(conn, seg, &plan.image)?;
             if self.host.is_some() {
                 let moved = conn.execute(
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
@@ -1397,6 +1407,48 @@ impl SqliteIndex {
         }
     }
 
+    /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
+    /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
+    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8]) -> Result<()> {
+        let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
+        let part = PART_BYTES.min(limit / 2);
+        let mut st = conn.prepare_cached(&format!(
+            "INSERT INTO {} (seg, part, bytes) VALUES (?1, ?2, ?3)",
+            self.t_img
+        ))?;
+        for (k, bytes) in image.chunks(part).enumerate() {
+            st.execute(params![seg, k as i64, bytes])?;
+        }
+        Ok(())
+    }
+
+    /// The image of segment `seg`: its parts in order. A one-part image is returned as read, with no copy.
+    fn read_image(&self, conn: &Connection, seg: i64) -> Result<Vec<u8>> {
+        let mut st = conn.prepare_cached(&format!(
+            "SELECT bytes FROM {} WHERE seg = ?1 ORDER BY part",
+            self.t_img
+        ))?;
+        let mut rows = st.query([seg])?;
+        let mut image: Vec<u8> = match rows.next()? {
+            Some(r) => r.get(0)?,
+            None => {
+                return Err(
+                    Error::corrupt("VEC", format!("segment {seg} has no image rows")).into(),
+                );
+            }
+        };
+        while let Some(r) = rows.next()? {
+            image.extend_from_slice(r.get_ref(0)?.as_blob().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Null,
+                    Box::new(e),
+                )
+            })?);
+        }
+        Ok(image)
+    }
+
     /// the segments of the table as of the connection's snapshot, newest first, loaded once each. `stop` is asked before each image read
     /// (a cached segment is not read); `None` when it said true.
     fn segments(
@@ -1422,11 +1474,7 @@ impl SqliteIndex {
                     if stop() {
                         return Ok(None);
                     }
-                    let image: Vec<u8> = conn.query_row(
-                        &format!("SELECT image FROM {} WHERE id = ?1", self.t_seg),
-                        [id],
-                        |r| r.get(0),
-                    )?;
+                    let image = self.read_image(conn, id)?;
                     let s = Arc::new(Segment::from_hosted_image(
                         image,
                         std::path::Path::new(&format!("<segment {id} of the database>")),
@@ -2068,6 +2116,10 @@ impl SqliteIndex {
                 return Ok(false);
             }
             conn.execute(
+                &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_img),
+                [],
+            )?;
+            conn.execute(
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
                 [],
             )?;
@@ -2076,15 +2128,16 @@ impl SqliteIndex {
                 let new_seg = first_seg + k as i64;
                 let inserted = conn.execute(
                     &format!(
-                        "INSERT INTO {} (id, uid, n, image) VALUES (?1, random(), ?2, ?3)",
+                        "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2)",
                         self.t_seg
                     ),
-                    params![new_seg, out.rows.len() as i64, out.image],
+                    params![new_seg, out.rows.len() as i64],
                 )?;
                 // a host trigger that ignores the insert would leave the rows in no segment once the inputs are gone
                 if inserted != 1 {
                     return Ok(false);
                 }
+                self.write_image(conn, new_seg, &out.image)?;
                 for &(id, ver) in &out.rows {
                     planned.insert(id, new_seg);
                     if self.host.is_none() {

@@ -13,7 +13,7 @@
 #   seed, about 30 to 60 minutes. Both studies are the program QuantScreen.java (docs/SCREEN-IDEAS.md, "The quantization screens"), which has the bars; a
 #   job's summary table is on its run page, and its files (result.txt, curve.tsv, matched.tsv, memory.tsv, summary.md) are the artifact.
 #
-# study build (#642, screen S36): graph construction from fp32 (today), from the fp16 copy, and from SQ8 codes, on dbpedia768 and dbpedia1536 at 100,000 rows:
+# study build (#642, screen S45): graph construction from fp32 (today), from the fp16 copy, and from SQ8 codes, on dbpedia768 and dbpedia1536 at 100,000 rows:
 #   recall@10 over the beam grid, build time, and the bytes that construction reads per vector. The program is BuildPrecisionScreen.java (one JVM per arm, then the
 #   judge), the bars are in docs/SCREEN-IDEAS.md, "The construction precision screen". One job per data set and seed, about 30 to 60 minutes.
 #
@@ -178,7 +178,7 @@ jobs:
             java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.OneBitScreen \
               --data target/quant/data --dim "$dim" --seed "$SEED" --out target/quant/out/screen
           elif [ "$STUDY" = build ]; then
-            # screen S36: one JVM per arm (the heap of one is not in the other), then the judge reads the three folders
+            # screen S45: one JVM per arm (the heap of one is not in the other), then the judge reads the three folders
             for arm in fp32 fp16 sq8; do
               java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen \
                 --arm "$arm" --data target/quant/data --rows "$ROWS" --seed "$SEED" --out "target/quant/out/screen/$arm"

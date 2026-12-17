@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 /**
- * The construction-precision screen S36 (issue #642, step 1), docs/SCREEN-IDEAS.md, "The construction precision screen". One sealed graph of
+ * The construction-precision screen S45 (issue #642, step 1), docs/SCREEN-IDEAS.md, "The construction precision screen". One sealed graph of
  * {@code --rows} rows is built by the library with {@link BuildPrecision} {@code --arm} ({@code fp32}, {@code fp16}, or {@code sq8}), adding the rows
  * one at a time in one thread, and searched with the library at every {@code ef} of the grid (SQ8 walk, fp32 rerank, the same for every arm). The
  * recall@10 is against an exact scan. The program writes {@code arm.tsv} (build seconds, bytes that construction reads per vector, heap) and

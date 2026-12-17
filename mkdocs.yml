@@ -108,6 +108,7 @@ nav:
       - Roadmap: ROADMAP.md
   - Design:
       - Design: DESIGN.md
+      - Hardware and quantization: QUANTIZATION.md
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md

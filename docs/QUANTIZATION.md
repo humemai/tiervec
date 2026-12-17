@@ -1,0 +1,33 @@
+# Hardware and quantization
+
+What tiervec stores in place of full fp32 vectors, which CPU instructions it uses, and what is planned. Facts come from `rust/src/config.rs`, `rust/src/flat.rs` and `rust/src/kernel.rs`; the parts that wait for [PR #650](https://github.com/humemai/tiervec/pull/650) say so.
+
+## Codes today
+
+| Form | Where | What it is |
+|---|---|---|
+| fp32 | all tiers | the vectors as given; the exact answer and the rerank read them |
+| SQ8 (`graph.sq8`) | graph segments, IVF lists, the flat index | one byte per dimension; the walk scores on the codes and the best candidates are rescored on the full vectors |
+| SQ8 only (`graph.sq8_only`) | graph segments | a sealed row keeps its codes and no full vector, for a host that already stores every vector in its own records; a hit then carries a code score |
+| fp16 copy (`graph.fp16`) | graph segments (section `VEC16`) | the full vectors kept at half width, read for the rerank |
+| Binary | the flat index | one bit per dimension, with an fp32 rerank |
+| int8 and fp16 kernels, build precision (`BuildPrecision`: `Fp32`, `Fp16`, `Sq8`, `Sq8Sym`) | in PR #650, not merged | the graph build picks neighbours on a cheaper form of the vectors; stored vectors, codes and the segment format do not change |
+
+The layout that keeps the SQ8 codes in memory and the fp16 copy on disk for the rerank is decided and not built yet ([#646](https://github.com/humemai/tiervec/issues/646), [#642](https://github.com/humemai/tiervec/issues/642)). Widths of 1, 2 and 4 bits per dimension are planned and not built; the scope is [#74](https://github.com/humemai/tiervec/issues/74) and the 1-bit decision is part of [#164](https://github.com/humemai/tiervec/issues/164). Measured recall of each code is in [SCREEN-IDEAS.md](SCREEN-IDEAS.md) and [EVIDENCE.md](EVIDENCE.md); a code is a default only after a screen on real embeddings says so.
+
+## Kernels are chosen at run time
+
+The crate has no build setting tied to one CPU (no `target-cpu` flag). At first use it asks the CPU what it has and picks a kernel set (`SumOrder::detect` in `rust/src/kernel.rs`):
+
+| Kernel set | When | Where |
+|---|---|---|
+| Portable | any CPU, and the form every test compares against | `rust/src/kernel.rs` |
+| AVX2 with FMA | x86-64 with AVX2 | `rust/src/kernel.rs` |
+| NEON | aarch64 | `rust/src/kernel.rs` |
+| AVX-VNNI int8 dot, AVX2 int8 dot, Arm `sdot` int8 dot, F16C fp16 | when the CPU has them, else the portable form | in PR #650 (`rust/src/quantkernel.rs`) |
+
+The sum order of the float kernels is fixed per lane width and does not depend on the CPU that runs it, so the same files give the same answers on an old machine and a new one; the tests check every form the CPU has against the portable form. AVX-512 and SVE are not used ([#52](https://github.com/humemai/tiervec/issues/52)).
+
+## Toolchain
+
+The crate sets `rust-version = "1.89"` in `rust/Cargo.toml`, and CI builds with the toolchain pinned in `rust/rust-toolchain.toml`.

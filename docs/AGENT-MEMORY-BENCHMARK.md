@@ -1,10 +1,10 @@
 # Agent-memory benchmark
 
-> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
-
 This page defines the benchmark that would show whether tiervec is a good index, or the best one, for the memory of an agent inside a database engine. **Part of it is built.** `AgentMemory` replays the runbook, filtered searches and restarts included, into the exact, tier, live graph, JVector, and Lucene arms, and counts violations, recall at every checkpoint, lost rows, the worst queries, the work (distance computations, rows built per row written), and memory per row. Its [screen](#the-screen) has run untimed. `AgentMemoryTimed` implements the [timed rules](#rules-for-a-timed-run) for one arm, one shape, and one collection, and has not been used for a study. Not built: real embeddings, many collections as their own study, and the other libraries in the timed program, so there are no timed results ([What exists today](#what-exists-today)). The work is tracked in [#159](https://github.com/humemai/tiervec/issues/159) (the programs); the arms of the other libraries were built in [#160](https://github.com/humemai/tiervec/issues/160), closed on 2026-11-30. Why these questions and these baselines: [RELATED-WORK.md](RELATED-WORK.md).
 
 Every size, rate, and bound on this page is a choice made here. A study fixes its own values in its rules before its first run, under the protocol of [ROADMAP.md](ROADMAP.md#how-to-read-measurements).
+
+> The programs of this benchmark (`AgentMemory`, `AgentMemoryTimed`, the screen workflow `screen.yml` and the JVector and Lucene arms) were Java programs. They were removed with the Java implementation on 2026-12-17 and are on the branch `java-final`. The design below (the workload, the runbook, the metrics and the verdicts) is the specification for the Rust port, which is not done yet: the churn comparison is [#632](https://github.com/humemai/tiervec/issues/632) and the screens run on the Rust build from S46 on ([SCREEN-IDEAS.md](SCREEN-IDEAS.md)). Result files and screens S1 to S45 stay as the record of what the Java programs measured.
 
 ## The question
 
@@ -97,8 +97,7 @@ Three options add operations to a runbook. All are 0 by default; the file then h
 **What this does not test.** The replay is one process. A kill closes the index without a checkpoint, which writes nothing; it does not cut a write in the middle and does not lose the page cache. Torn files are the subject of the library's own crash tests.
 
 ```text
-java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemory \
-  --mix write --filtered 0.25 --filter-queries 5 --restarts 2 --variants 'exact exact; tier tier' --out target/agent-memory/ops
+(the command ran a Java program at java-final; it is not on main)
 ```
 
 The results are `filtered.tsv` (one row per shape, variant, and cell) and `restart.tsv` (one row per shape, variant, and restart), with the same lines in `result.txt` (`FILTERED`, `RESTART`, and `OPERATIONS`).
@@ -141,8 +140,7 @@ No timed run of this benchmark exists. The program of the [untimed replay](#how-
 ### The timed program
 
 ```text
-java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemoryTimed \
-  --variant 'tier tier' --rows 3000 --rates 2000,8000 --warmup 0.2 --restarts clean,kill --out target/agent-memory-timed/out
+(the command ran a Java program at java-final; it is not on main)
 ```
 
 It generates the runbook of `AgentMemory` for one collection (`--rows`, `--seed`, `--dim`, `--mix`, `--turnover`, with the checkpoints, queries, and batch size of the shapes of that program, so `--rows 3000` is its `smoke` runbook; `--max-ops` keeps the first operations only), drops its checkpoints, and replays the writes, batches, and searches on one thread. Operation `i` is scheduled at `start + i / rate`. A late operation does not move the schedule, so the wait behind a slow one counts in the latency of the next. A batch is one operation. A write ends after the arm's maintenance and `refresh()`, so it is visible to the next search. The load (the operations before the first checkpoint) and the first `--warmup` share of the operations after it are not measured. A variant with `reopen` or `vectorStorage=MAPPED` is refused, because the plan has no checkpoint to set it up.
@@ -168,20 +166,13 @@ At every checkpoint of the runbook the program computes the exact top 10 over th
 ## How the program replays a runbook
 
 ```text
-mkdir -p target/bench/classes
-javac -d target/bench/classes --add-modules jdk.incubator.vector $(find java/src/main/java java/src/bench/java -name '*.java')
-java -Xmx2g --add-modules jdk.incubator.vector -cp target/bench/classes ai.humem.tiervec.AgentMemory \
-  --shapes smoke,p20 --variants 'exact exact; tier tier; graph-a12 graph graph.alpha=1.2' --mix read --out target/agent-memory/out
+(the command ran a Java program at java-final; it is not on main)
 ```
 
 The arms `jvector` and `lucene` need the jars of the profile `bench` of the pom. Fetch them, compile `java/src/bench/jvector` and `java/src/bench/lucene` with the rest, and put them on the class path:
 
 ```text
-mvn -B -ntp -f java/pom.xml -Pbench dependency:copy-dependencies -DoutputDirectory="$PWD/target/bench/lib" -DincludeScope=runtime
-javac -d target/bench/classes --add-modules jdk.incubator.vector -cp 'target/bench/lib/*' \
-  $(find java/src/main/java java/src/bench/java java/src/bench/jvector java/src/bench/lucene -name '*.java')
-java -Xmx2g --add-modules jdk.incubator.vector -Djvector.vectorization_provider=panama -cp 'target/bench/classes:target/bench/lib/*' \
-  ai.humem.tiervec.AgentMemory --variants 'exact exact; jvector jvector; lucene lucene' --out target/agent-memory/out
+(the command ran a Java program at java-final; it is not on main)
 ```
 
 The program writes one runbook per shape into `--out`, reads it back, replays it into each variant, and writes there `result.txt` (one line per fact), `results.tsv` (one row per shape and variant), `curve.tsv` (recall at every checkpoint), `graph.tsv` ([the shape of the graphs](#the-shape-of-the-graphs) at every checkpoint), and `summary.md`. A variant is `name arm key=value ...`. The arm `tier` takes every key of `TieredIndex.Config` (see `Config.toMap`) except `buildThreads`, `tailAgeMs`, and `mergeRatePerSec`, and the key `reopen` (`false` by default: with `true` the arm writes the tier with `checkpoint`, closes it, and opens it again before the searches of each checkpoint, which `vectorStorage=MAPPED` needs, because it acts on the segments that `open` reads); the arm `graph` takes `graph.M`, `graph.efConstruction`, `graph.efSearch`, `graph.alpha`, `graph.sq8`, and `consolidateAt` (default 0.2: `consolidate()` runs when the deleted nodes are more than that share of the live ones); the arm `rebuild` takes the `graph.` keys; the arm `exact` takes none; the arm `jvector` takes `degree` (32, on the base layer), `upperDegree` (16, above it), `efConstruction` (200), `efSearch` (100), `alpha` (1.2), `neighborOverflow` (1.2), and `removeAt` (0.2). Its degrees and beam widths are those of the graphs of the tier, and `alpha` and the overflow are those of JVector's tuning page; the arm `lucene` takes `maxConn` (16), `beamWidth` (200), `efSearch` (100), and `quant` (`none`, or `int8`). For an arm that reports them, `result.txt` also has an `ABOUT` line (the library, its SIMD provider, and the settings) and a `COUNTERS` line (counts of the arm's own work, summed over the collections). The shapes are `smoke` (3,000 rows), `p20`, `p200`, and `p2000` (50, 20, and 5 collections of that many rows), and `a10k` and `a100k`. `--turnover` sets how many row versions are retired per live row (3 by default), and `--checkpoints` how many checkpoints follow the load (10 by default).
@@ -233,8 +224,7 @@ The screen is the quick round for one idea: small shapes, many named variants ov
 Start it by hand on any branch that has it. The result files are the artifact `screen-results` of the run, and the summary table is on the run page. GitHub deletes an artifact after 90 days, so the files of every cited run are kept in [results/screen/](../results/screen/README.md).
 
 ```text
-gh workflow run screen.yml --ref <branch>
-gh workflow run screen.yml --ref <branch> -f shapes=p20,a10k -f variants='tier tier; mine tier tailLimit=500' -f seed=2
+(the command ran a Java program at java-final; it is not on main)
 ```
 
 `--preset screen` runs `p20`, `p200`, `p2000`, and `a10k` (add `a100k` with `--shapes`), 768 dimensions with `--latent` 768 and `--clusters` 8 ([how that data was chosen](SCREEN-IDEAS.md#the-data-of-the-screen)), the write-heavy mix, and the variants of `java/src/bench/agent-memory-screen.variants`. It reports violations, recall at every checkpoint and its mean over the checkpoints after the load (`recallChurnMean`), distance computations per search and per written row, rows built per row written, and memory per row.

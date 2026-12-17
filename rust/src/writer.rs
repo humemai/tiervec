@@ -345,6 +345,7 @@ impl Segment {
                 outside_draws: 0,
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
+                build_precision: Default::default(),
             },
             ids: &self.ids,
             vers: self.versions.as_deref(),
@@ -487,6 +488,7 @@ mod tests {
                     .unwrap_or(0),
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
+                build_precision: Default::default(),
             };
             let mut b =
                 GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();

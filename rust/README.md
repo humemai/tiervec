@@ -18,6 +18,7 @@ let hits = index.search(&query, &SearchParams::new(10, 100).filter(&allow), &mut
 | Segment file, with every section checksummed | `SegmentReader` | `Segment` |
 | Generation file (manifest, tombstone section, tail section), with the fallback to an older generation | `Manifest`, `TieredIndex.open` | `SealedIndex::open` |
 | fp32 dot and squared L2, SQ8 dot, in the summation order of the JVM | `VKern`, `Kernels`, `NKernels.dotF8N` | `SumOrder` |
+| Build precision (issue #642, no Java form yet): the distances that pick neighbours at insert read fp32 (default), the fp16 copy (F16C), the SQ8 codes against the decoded row, or the codes of both sides (int8 dot: AVX-VNNI, AVX2, NEON `sdot`) | `BuildPrecision` (no `Sq8Sym` there) | `GraphParams::build_precision`, `src/quantkernel.rs`, `examples/build642.rs` |
 | Graph search: upper layers, beam, filters, scan-first plan, visit budget, exact scan (ranked on the codes, best 100 rescored, when the graph has them), SQ8 rescore | `SealedGraph`, `FilterPlan` | `Segment::search` |
 | Search over several segments: hidden rows, newest segment first, one shared fp32 rescoring list of `ef` rows for segments with SQ8 codes, merge by score and id | `TieredIndex.search` | `SealedIndex::search` |
 | The tier in memory: `add`, `delete`, `apply`, the flat tail, versions, the view, search at a version, `close` | `TieredIndex.add`, `delete`, `apply`, `search`, `View`, `FlatIndex.searchAt` | `TieredIndex`, `Batch`, `View` |
@@ -147,6 +148,8 @@ Limits of the claim:
 ## Test
 
 `cargo test` runs the tests that need no Java. Among them, every SIMD kernel is compared with its portable form, bit for bit, and the model test and the conformance cases run the write path.
+
+The kernels of `src/quantkernel.rs` (the int8 dot and the fp16 dot, squared distance, and widening) have no summation order to match: the int8 dot is exact integer arithmetic, and the fp16 kernels add in one fixed order. Their tests call every form that the CPU has next to the portable form (`dot_i8_forms`, `f16_forms`), so the portable form is exercised on every CI machine, SIMD or not; the extreme codes (-128 against +127 and -127) are in the cases, because a form that adds pairs of bytes in 16 bits saturates there. The AVX2 int8 form sign-extends to 16 bits and uses `vpmaddwd` for that reason, and the AVX-VNNI form uses the non-saturating `vpdpbusd` on the row made unsigned by adding 128, with the surplus taken off. The variable `TIERVEC_QUANT_KERNEL=portable` makes a build, and so a screen run, use the portable forms. No build of this crate uses `target-cpu=native`: the forms are picked from the CPU features when the code runs, and the Arm CI runner (`rust.yml`, `ubuntu-24.04-arm`) runs the `sdot` form where its CPU has `dotprod`.
 
 ## Rust writes, Java reads
 

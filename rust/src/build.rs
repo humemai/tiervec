@@ -7,11 +7,13 @@
 //! a build above 256 rows, and so does `add_many` with `buildThreads` above 1; then the graph depends on thread scheduling and no build can
 //! reproduce it, only its recall: `docs/CONFORMANCE.md`.)
 
-use crate::config::GraphParams;
+use crate::config::{BuildPrecision, GraphParams};
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
-use crate::segment::{Metric, Segment, Sq8};
+use crate::quantkernel::QuantKernel;
+use crate::segment::{Metric, Segment, Sq8, f32_to_f16};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -126,6 +128,13 @@ pub(crate) struct GraphBuilder {
     qbase: Vec<f32>,
     qdelta: Vec<f32>,
     qnorm: Vec<f32>,
+    /// the precision that the distances of the insert read (`GraphParams::build_precision`)
+    precision: BuildPrecision,
+    qk: QuantKernel,
+    /// the fp16 copy of every row, only for `Fp16`
+    half: Vec<u16>,
+    /// the sum of the codes of every row, only for `Sq8Sym`
+    qsum: Vec<i32>,
     /// per row, per layer, the neighbors in the order in which they were chosen. One lock per row (Java: a striped monitor of the owning node,
     /// taken by one writer at a time and never nested); a reader copies a list under the read lock, so it always sees a whole list
     links: Vec<RwLock<Vec<Vec<u32>>>>,
@@ -159,6 +168,29 @@ pub(crate) struct GraphBuilder {
 
 /// no row: an empty outside slot
 const NO_ROW: u32 = u32::MAX;
+
+thread_local! {
+    /// the decoded form of a row that a node-to-node distance of the fp16 and SQ8 builds reads (one buffer per thread, as Java's `decoded`)
+    static DECODED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The row that is being inserted, as the distances of its insert read it (`Scratch.q` of Java): the fp32 vector (`Fp32`), the widened fp16
+/// row (`Fp16`), the decoded SQ8 row with its sum and squared norm (`Sq8`), or its own codes (`Sq8Sym`).
+struct Probe {
+    f: Vec<f32>,
+    sumq: f32,
+    qq: f32,
+    codes: Vec<i8>,
+    base: f32,
+    delta: f32,
+    norm: f32,
+    csum: i32,
+}
+
+/// the sum of the codes of a row
+fn code_sum(c: &[i8]) -> i32 {
+    c.iter().map(|&x| i32::from(x)).sum()
+}
 
 fn contains(a: &[u32], v: u32) -> bool {
     a.contains(&v)
@@ -223,6 +255,7 @@ impl GraphBuilder {
         if p.m < 1 {
             return Err(Error::Argument("graph.M must be at least 1".into()));
         }
+        p.check_build_precision().map_err(Error::Argument)?;
         let m = p.m as usize;
         Ok(GraphBuilder {
             dim,
@@ -243,6 +276,10 @@ impl GraphBuilder {
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
+            precision: p.build_precision,
+            qk: QuantKernel::detect(),
+            half: Vec::new(),
+            qsum: Vec::new(),
             links: Vec::new(),
             indeg: Vec::new(),
             outside: Vec::new(),
@@ -277,6 +314,9 @@ impl GraphBuilder {
             map.insert(id, r as u32);
             let v = seg.row_vector(r);
             b.vectors.extend_from_slice(&v);
+            if b.precision == BuildPrecision::Fp16 {
+                b.half.extend(v.iter().map(|&x| f32_to_f16(x)));
+            }
             if p.sq8 {
                 match &seg.sq8 {
                     Some(q) => {
@@ -322,6 +362,9 @@ impl GraphBuilder {
             }
             b.live.push(AtomicBool::new(true));
             b.dead.push(false);
+        }
+        if b.precision == BuildPrecision::Sq8Sym {
+            b.qsum = b.codes.chunks_exact(dim).map(code_sum).collect();
         }
         *b.started.get_mut() = n;
         for r in 0..n {
@@ -369,7 +412,134 @@ impl GraphBuilder {
     }
 
     fn dist_nodes(&self, a: u32, b: u32) -> f32 {
-        self.dist(self.vec(a), self.vec(b))
+        match self.precision {
+            BuildPrecision::Fp32 => self.dist(self.vec(a), self.vec(b)),
+            BuildPrecision::Sq8Sym => self.sym(
+                self.row_codes(a),
+                (
+                    self.qbase[a as usize],
+                    self.qdelta[a as usize],
+                    self.qnorm[a as usize],
+                ),
+                self.qsum[a as usize],
+                b,
+            ),
+            BuildPrecision::Fp16 | BuildPrecision::Sq8 => DECODED.with(|cell| {
+                let mut buf = cell.borrow_mut();
+                buf.clear();
+                buf.resize(self.dim, 0.0);
+                self.decode(a, &mut buf);
+                let (sumq, qq) = self.sum_and_norm(&buf);
+                self.dist_decoded(&buf, sumq, qq, b)
+            }),
+        }
+    }
+
+    fn row_codes(&self, row: u32) -> &[i8] {
+        let at = row as usize * self.dim;
+        &self.codes[at..at + self.dim]
+    }
+
+    fn row_half(&self, row: u32) -> &[u16] {
+        let at = row as usize * self.dim;
+        &self.half[at..at + self.dim]
+    }
+
+    /// the row as construction reads it: the fp16 copy widened, or the SQ8 code decoded (`GraphIndex.decode`)
+    fn decode(&self, row: u32, out: &mut [f32]) {
+        if self.precision == BuildPrecision::Fp16 {
+            (self.qk.widen_f16)(self.row_half(row), out);
+        } else {
+            let (base, delta) = (self.qbase[row as usize], self.qdelta[row as usize]);
+            for (o, &c) in out.iter_mut().zip(self.row_codes(row)) {
+                *o = base + delta * f32::from(c);
+            }
+        }
+    }
+
+    /// the sum and the squared norm of a decoded row, as `GraphIndex.insert` computes them
+    fn sum_and_norm(&self, v: &[f32]) -> (f32, f32) {
+        (crate::kernel::sum(v), (self.kernel.dot)(v, v))
+    }
+
+    /// the distance of a decoded vector to row `x`, from the fp16 copy or the SQ8 codes (`GraphIndex.distDecoded`)
+    fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, x: u32) -> f32 {
+        if self.precision == BuildPrecision::Sq8 {
+            let dv = self.qbase[x as usize] * sumq
+                + self.qdelta[x as usize] * (self.kernel.dot_q8)(q, self.row_codes(x));
+            return match self.metric {
+                Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
+                Metric::Cosine => 1.0 - dv,
+                Metric::Dot => -dv,
+            };
+        }
+        let h = self.row_half(x);
+        match self.metric {
+            Metric::L2 => (self.qk.l2_f16)(q, h),
+            Metric::Cosine => 1.0 - (self.qk.dot_f16)(q, h),
+            Metric::Dot => -(self.qk.dot_f16)(q, h),
+        }
+    }
+
+    /// The symmetric SQ8 distance of a row given by its codes and `(base, delta, norm)` and the sum of its codes to row `x`. A value is
+    /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
+    /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
+    fn sym(&self, codes: &[i8], (base, delta, norm): (f32, f32, f32), csum: i32, x: u32) -> f32 {
+        let xi = x as usize;
+        let dot = f64::from((self.qk.dot_i8)(codes, self.row_codes(x)));
+        let (b2, d2) = (f64::from(self.qbase[xi]), f64::from(self.qdelta[xi]));
+        let (b1, d1) = (f64::from(base), f64::from(delta));
+        let dv = (self.dim as f64 * b1 * b2
+            + b1 * d2 * f64::from(self.qsum[xi])
+            + b2 * d1 * f64::from(csum)
+            + d1 * d2 * dot) as f32;
+        match self.metric {
+            Metric::L2 => norm - 2.0 * dv + self.qnorm[xi],
+            Metric::Cosine => 1.0 - dv,
+            Metric::Dot => -dv,
+        }
+    }
+
+    /// the row `o` that is being inserted, in the form that its distances read
+    fn probe(&self, o: u32) -> Probe {
+        let oi = o as usize;
+        let mut p = Probe {
+            f: Vec::new(),
+            sumq: 0.0,
+            qq: 0.0,
+            codes: Vec::new(),
+            base: 0.0,
+            delta: 0.0,
+            norm: 0.0,
+            csum: 0,
+        };
+        match self.precision {
+            BuildPrecision::Fp32 => p.f = self.vec(o).to_vec(),
+            BuildPrecision::Fp16 | BuildPrecision::Sq8 => {
+                p.f = vec![0.0; self.dim];
+                self.decode(o, &mut p.f);
+                (p.sumq, p.qq) = self.sum_and_norm(&p.f);
+            }
+            BuildPrecision::Sq8Sym => {
+                p.codes = self.row_codes(o).to_vec();
+                (p.base, p.delta, p.norm, p.csum) = (
+                    self.qbase[oi],
+                    self.qdelta[oi],
+                    self.qnorm[oi],
+                    self.qsum[oi],
+                );
+            }
+        }
+        p
+    }
+
+    /// the distance of the probe to row `x`
+    fn dist_probe(&self, p: &Probe, x: u32) -> f32 {
+        match self.precision {
+            BuildPrecision::Fp32 => self.dist(&p.f, self.vec(x)),
+            BuildPrecision::Fp16 | BuildPrecision::Sq8 => self.dist_decoded(&p.f, p.sumq, p.qq, x),
+            BuildPrecision::Sq8Sym => self.sym(&p.codes, (p.base, p.delta, p.norm), p.csum, x),
+        }
     }
 
     fn read(&self, row: u32) -> RwLockReadGuard<'_, Vec<Vec<u32>>> {
@@ -447,6 +617,12 @@ impl GraphBuilder {
             self.qbase.push(b);
             self.qdelta.push(d);
             self.qnorm.push(n);
+            if self.precision == BuildPrecision::Sq8Sym {
+                self.qsum.push(code_sum(&self.codes[at..]));
+            }
+        }
+        if self.precision == BuildPrecision::Fp16 {
+            self.half.extend(stored.iter().map(|&x| f32_to_f16(x)));
         }
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
@@ -594,13 +770,13 @@ impl GraphBuilder {
                 }
             }
         };
-        let q = self.vec(o).to_vec();
+        let q = self.probe(o);
         let mut fwd: Vec<Vec<u32>>;
         let mut first_cand0: Vec<u32>;
         loop {
             let (entry, entry_level) = e;
             let mut cur = entry;
-            let cur_d = self.dist(&q, self.vec(cur));
+            let cur_d = self.dist_probe(&q, cur);
             for l in (level + 1..=entry_level).rev() {
                 cur = self.greedy(work, &q, cur, cur_d, l);
             }
@@ -608,7 +784,7 @@ impl GraphBuilder {
             fwd = vec![Vec::new(); level + 1];
             first_cand0 = Vec::new();
             for l in (0..=top).rev() {
-                let d0 = self.dist(&q, self.vec(cur));
+                let d0 = self.dist_probe(&q, cur);
                 self.beam(work, &q, cur, d0, self.p.ef_construction as usize, l);
                 work.cn.clear();
                 work.cd.clear();
@@ -708,7 +884,7 @@ impl GraphBuilder {
     fn greedy(
         &self,
         work: &mut Work,
-        q: &[f32],
+        q: &Probe,
         mut cur: u32,
         mut cur_d: f32,
         layer: usize,
@@ -723,7 +899,7 @@ impl GraphBuilder {
                 if self.removed && self.dead[x as usize] {
                     continue;
                 }
-                let d = self.dist(q, self.vec(x));
+                let d = self.dist_probe(q, x);
                 if d < cur_d {
                     cur_d = d;
                     next = x;
@@ -736,7 +912,7 @@ impl GraphBuilder {
     }
 
     /// the beam search of one layer; the best `ef` rows, ascending, in `work.out_n` and `work.out_d`
-    fn beam(&self, work: &mut Work, q: &[f32], entry: u32, entry_d: f32, ef: usize, layer: usize) {
+    fn beam(&self, work: &mut Work, q: &Probe, entry: u32, entry_d: f32, ef: usize, layer: usize) {
         work.new_generation();
         work.cand.clear();
         work.res.clear();
@@ -760,7 +936,7 @@ impl GraphBuilder {
                 if gone && self.removed {
                     continue;
                 }
-                let d = self.dist(q, self.vec(x));
+                let d = self.dist_probe(q, x);
                 let worst = work.res.top().map_or(0.0, |t| -t.0);
                 if work.res.len() < ef || d < worst {
                     work.cand.push(d, x);
@@ -1041,13 +1217,13 @@ impl GraphBuilder {
             if seen[o as usize] || self.dead[o as usize] {
                 continue;
             }
-            let q = self.vec(o).to_vec();
-            let d0 = self.dist(&q, self.vec(entry));
+            let q = self.probe(o);
+            let d0 = self.dist_probe(&q, entry);
             let mut cur = entry;
             for l in (1..=entry_level).rev() {
                 cur = self.greedy(&mut work, &q, cur, d0, l);
             }
-            let d = self.dist(&q, self.vec(cur));
+            let d = self.dist_probe(&q, cur);
             self.beam(
                 &mut work,
                 &q,
@@ -1544,6 +1720,123 @@ mod tests {
             for o in (0..n).filter(|o| !g.dead[*o]) {
                 assert_eq!(g.indeg(o as u32), count[o], "seed {seed}, row {o}");
             }
+        }
+    }
+
+    /// FNV-1a over the layer 0 lists, the entry row, and the codes of a build
+    fn graph_hash(b: &Built) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u64| {
+            h ^= x;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        };
+        for &x in &b.off0 {
+            eat(u64::from(x));
+        }
+        for &x in &b.edges0 {
+            eat(u64::from(x));
+        }
+        for &x in &b.up_edges {
+            eat(u64::from(x));
+        }
+        eat(b.entry_row as u64);
+        if let Some(q) = &b.sq8 {
+            for &c in &q.codes {
+                eat(c as u8 as u64);
+            }
+        }
+        h
+    }
+
+    fn built_with(metric: Metric, p: &GraphParams, n: usize) -> Built {
+        let mut b = GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Lanes8), p).unwrap();
+        for i in 0..n {
+            b.add(i as i64, &vec_of(i as u64)).unwrap();
+        }
+        b.finish()
+    }
+
+    /// The graph of a default build (fp32 distances, SQ8 codes kept) of 400 rows in each metric. The three hashes were printed by the code
+    /// of `main` before the build precision existed (issue #642), so a change in them is a change of the default build.
+    #[test]
+    fn the_default_build_is_the_build_of_before_the_option() {
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        let got: Vec<u64> = [Metric::L2, Metric::Cosine, Metric::Dot]
+            .into_iter()
+            .map(|m| graph_hash(&built_with(m, &p, 400)))
+            .collect();
+        assert_eq!(got, DEFAULT_HASHES, "the default build changed");
+    }
+
+    const DEFAULT_HASHES: [u64; 3] = [
+        3037534284707221479,
+        3166369046318565926,
+        10117485215852267778,
+    ];
+
+    /// every precision builds a graph that reaches every row, keeps the stored vectors and codes of the default build, and picks neighbours
+    /// that mostly are the ones of the fp32 build (unit vectors of a few hundred rows: the lists agree to a large share)
+    #[test]
+    fn every_precision_builds_a_whole_graph_with_the_same_stored_rows() {
+        let mut base = GraphParams::defaults();
+        base.sq8 = true;
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let want = built_with(metric, &base, 400);
+            for precision in [
+                BuildPrecision::Fp16,
+                BuildPrecision::Sq8,
+                BuildPrecision::Sq8Sym,
+            ] {
+                let mut p = base;
+                p.build_precision = precision;
+                let got = built_with(metric, &p, 400);
+                assert_eq!(got.vectors, want.vectors, "{precision:?} {metric:?}");
+                assert_eq!(
+                    got.sq8.as_ref().unwrap().codes,
+                    want.sq8.as_ref().unwrap().codes
+                );
+                assert_eq!(reached(&got), 400, "{precision:?} {metric:?}");
+                let (mut same, mut all) = (0usize, 0usize);
+                for r in 0..400 {
+                    let a = &want.edges0[want.off0[r] as usize..want.off0[r + 1] as usize];
+                    let b = &got.edges0[got.off0[r] as usize..got.off0[r + 1] as usize];
+                    all += a.len();
+                    same += a.iter().filter(|x| b.contains(x)).count();
+                }
+                assert!(
+                    same * 10 >= all * 7,
+                    "{precision:?} {metric:?}: {same} of {all} edges agree with fp32"
+                );
+            }
+        }
+    }
+
+    /// the SQ8 precisions need the codes
+    #[test]
+    fn the_sq8_precisions_refuse_a_graph_without_codes() {
+        for precision in [BuildPrecision::Sq8, BuildPrecision::Sq8Sym] {
+            let mut p = GraphParams::defaults();
+            p.build_precision = precision;
+            assert!(GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).is_err());
+        }
+    }
+
+    /// the symmetric distance is the distance of the decoded rows, to the rounding of the codes
+    #[test]
+    fn the_symmetric_distance_is_that_of_the_decoded_rows() {
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        p.build_precision = BuildPrecision::Sq8Sym;
+        let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        for i in 0..20 {
+            b.add(i, &vec_of(i as u64)).unwrap();
+        }
+        for (x, y) in [(0u32, 1u32), (3, 7), (5, 5), (19, 2)] {
+            let (vx, vy) = (b.vec(x).to_vec(), b.vec(y).to_vec());
+            let exact: f32 = vx.iter().zip(&vy).map(|(a, c)| (a - c) * (a - c)).sum();
+            let got = b.dist_nodes(x, y);
+            assert!((got - exact).abs() < 0.02, "{x} {y}: {got} against {exact}");
         }
     }
 }

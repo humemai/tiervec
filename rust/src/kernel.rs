@@ -128,7 +128,7 @@ pub(crate) fn sum(a: &[f32]) -> f32 {
 }
 
 /// The fixed order of the lane sum (VKernels.hsum): the upper half onto the lower half until one lane is left.
-fn reduce(lanes: &mut [f32]) -> f32 {
+pub(crate) fn reduce(lanes: &mut [f32]) -> f32 {
     let mut h = lanes.len() / 2;
     while h >= 1 {
         for j in 0..h {

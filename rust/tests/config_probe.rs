@@ -1,6 +1,5 @@
-//! `Config` against the Java build (row `config-defaults` of docs/RUST-PARITY.md, issue #418): the defaults, the text form, the refusals, the
-//! fingerprint and `reconfigure` must give the lines of `ConfigProbe.java`, one by one. CI sets `TIERVEC_CONFIG_PROBE` to the file of the JVM.
-//! The script is the same as in `ConfigProbe.java`: change one and the other changes with it.
+//! `Config` end to end (row `config-defaults` of docs/RUST-PARITY.md, issue #418): the defaults, the text form, the refusals, the
+//! fingerprint and `reconfigure` are run by one script, and the test checks that the script runs and that every line says what is expected.
 
 #![cfg(not(any(loom, shuttle)))]
 
@@ -81,7 +80,7 @@ fn small(d: &Config, tail_limit: u32) -> Config {
     c
 }
 
-/// the seal hooks and the seal rate: `sealOptions` of `ConfigProbe.java`
+/// the seal hooks and the seal rate: the seal options of the script
 fn seal_options(p: &mut Lines, d: &Config) {
     let t = Arc::new(
         TieredIndex::create_with(8, Metric::Cosine, small(d, 100), SumOrder::Scalar).unwrap(),
@@ -308,6 +307,7 @@ fn script() -> Lines {
         outside_draws: 3,
         fp16: true,
         sq8_only: false,
+        build_precision: Default::default(),
     };
     odd.tail_limit = 5;
     odd.small_limit = 1000;
@@ -389,7 +389,7 @@ fn script() -> Lines {
     ); // a u32 cannot be -1: the type refuses it
     p.line(
         "create dim 0",
-        // the text differs on purpose: Java says "dim", this build says what is wrong; the class is compared
+        // the text differs on purpose: the old Java text said "dim", this build says what is wrong; the class is compared
         msg(
             TieredIndex::create_with(0, Metric::L2, d.clone(), SumOrder::Scalar)
                 .map(|_| String::new()),
@@ -442,50 +442,6 @@ fn script() -> Lines {
     );
     seal_options(&mut p, &d);
     p
-}
-
-#[test]
-fn java_config_is_equal() {
-    let Ok(path) = std::env::var("TIERVEC_CONFIG_PROBE") else {
-        return;
-    };
-    let rust = script().0;
-    let java: Vec<(String, String)> = std::fs::read_to_string(&path)
-        .expect("the probe file of the JVM")
-        .lines()
-        .map(|l| {
-            let (a, b) = l.split_once('\t').unwrap_or((l, ""));
-            (a.to_string(), b.to_string())
-        })
-        .collect();
-    let mut wrong = Vec::new();
-    for (i, ((jk, jv), (rk, rv))) in java.iter().zip(&rust).enumerate() {
-        if jk != rk {
-            wrong.push(format!("line {i}: java {jk:?}, rust {rk:?}"));
-            break;
-        }
-        if jv != rv {
-            wrong.push(format!("{jk}: java {jv:?}, rust {rv:?}"));
-        }
-    }
-    if java.len() != rust.len() {
-        wrong.push(format!(
-            "java has {} lines, rust {}",
-            java.len(),
-            rust.len()
-        ));
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} lines differ:\n{}",
-        wrong.len(),
-        wrong
-            .iter()
-            .take(40)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
 }
 
 /// the script alone, with no JVM: it must run to the end and say what the defaults are

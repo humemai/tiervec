@@ -438,21 +438,6 @@ impl TieredIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{BuildKind, HostEnv, Permit, Task};
-
-    struct Budget(u64);
-
-    impl HostEnv for Budget {
-        fn spawn(&self, task: Task) {
-            task();
-        }
-        fn acquire_build(&self, _: BuildKind, _: u64) -> Option<Permit> {
-            Some(Permit::granted())
-        }
-        fn memory_budget_bytes(&self) -> u64 {
-            self.0
-        }
-    }
 
     fn cfg_of(m: u32, sq8: bool, max_rows: u32) -> Config {
         let mut c = Config::defaults();
@@ -508,80 +493,6 @@ mod tests {
             2 * need,
             false
         ));
-    }
-
-    /// `HostProbe.java` (rust/interop) writes the automatic segment limit, the layout choice, the tail limit of a hosted tier, the contract version
-    /// and the capabilities of the Java build; this crate must give the same numbers. Run by CI with `TIERVEC_HOST_PROBE` set to the file.
-    #[test]
-    fn java_budget_arithmetic_is_equal() {
-        let Ok(path) = std::env::var("TIERVEC_HOST_PROBE") else {
-            return;
-        };
-        let text = std::fs::read_to_string(&path).expect("the probe file of the JVM");
-        let (mut caps, mut compacts, mut tails, mut names) = (0, 0, 0, Vec::new());
-        for line in text.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            match f[0] {
-                "contract" => assert_eq!(f[1], crate::host::CONTRACT_VERSION.to_string()),
-                "capability" => names.push(f[1].to_string()),
-                "cap" => {
-                    let (dim, m): (usize, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
-                    let how = Layout {
-                        sq8: f[3] == "true",
-                        mapped: f[4] == "true",
-                        fp16: false,
-                        codes_only: false,
-                    };
-                    let (budget, held): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
-                    let want: usize = f[7].parse().unwrap();
-                    let cfg = cfg_of(m, how.sq8, 0);
-                    let t = TieredIndex::create(dim, Metric::L2, cfg.clone()).unwrap();
-                    assert_eq!(t.automatic_row_cap(budget, held, how, &cfg), want, "{line}");
-                    caps += 1;
-                }
-                "compact" => {
-                    let (dim, m): (usize, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
-                    let cfg = cfg_of(m, f[3] == "true", f[4].parse().unwrap());
-                    let (rows, room): (u64, u64) = (f[5].parse().unwrap(), f[6].parse().unwrap());
-                    let now = f[7] == "true";
-                    assert_eq!(
-                        wants_compact(&cfg, dim, rows, room, now),
-                        f[8] == "true",
-                        "{line}"
-                    );
-                    compacts += 1;
-                }
-                "tail" => {
-                    let dim: usize = f[1].parse().unwrap();
-                    let mut cfg = Config::defaults();
-                    cfg.tail_limit = f[2].parse().unwrap();
-                    cfg.small_limit = 0;
-                    let budget: u64 = f[3].parse().unwrap();
-                    let t = TieredIndex::create_in(
-                        dim,
-                        Metric::L2,
-                        cfg,
-                        std::sync::Arc::new(Budget(budget)),
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        t.effective_tail_limit(),
-                        f[4].parse::<usize>().unwrap(),
-                        "{line}"
-                    );
-                    tails += 1;
-                }
-                other => panic!("unknown line {other}"),
-            }
-        }
-        assert!(
-            caps > 100 && compacts > 100 && tails > 10,
-            "{caps} {compacts} {tails}"
-        );
-        // every capability of this crate exists in Java, and the missing ones are rows of docs/RUST-PARITY.md
-        for c in crate::host::capabilities() {
-            assert!(names.iter().any(|n| n == c.java_name()), "{c:?}");
-        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 name = "vec1-head-to-head"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
 description = "tiervec against SQLite vec1 on one SQLite build and one data set (humemai/tiervec#502)"

@@ -1,16 +1,13 @@
 //! `checkpoint`: a tier written to a directory as a generation, and the lock that the tier keeps on the directory.
 //!
-//! The steps are the eight of `docs/SEGMENT-FORMAT.md`, "Publish", in the order of `Manifest.publish` and `TieredIndex.publishGeneration` of the
-//! Java build, and the call does nothing where Java does nothing ("A checkpoint with nothing to record", #226): a checkpoint of a tier that has
-//! not changed since its last one writes no generation, flushes only what an `open` has not flushed yet, and runs the cleanup. Every
-//! change of a directory goes through [`Fs`], and a hook is called after each step of a publish, so that a test can cut a publish short at any
-//! step or record the order of the flushes.
+//! The steps are the eight of `docs/SEGMENT-FORMAT.md`, "Publish". A checkpoint with nothing to record does nothing (#226): a checkpoint of a
+//! tier that has not changed since its last one writes no generation, flushes only what an `open` has not flushed yet, and runs the cleanup.
+//! Every change of a directory goes through [`Fs`], and a hook is called after each step of a publish, so that a test can cut a publish short
+//! at any step or record the order of the flushes.
 //!
-//! One difference from Java, on purpose: the tiers of one process do not share a directory. The lock is taken by `open` and by the first
-//! `checkpoint` into a directory and kept until `close` or the drop of the tier, and a second tier of the same process that opens or
-//! checkpoints into that directory gets [`Error::Locked`], as a second process does. Java lets the tiers of one process share the lock, and
-//! orders their checkpoints with a process-wide guard; the rule here needs no guard, and no reader of a directory depends on the other.
-//! `PendingSegments` of Java belongs to mapped vectors, which phase 5 brings.
+//! The tiers of one process do not share a directory. The lock is taken by `open` and by the first `checkpoint` into a directory and kept
+//! until `close` or the drop of the tier, and a second tier of the same process that opens or checkpoints into that directory gets
+//! [`Error::Locked`], as a second process does. The rule needs no process-wide guard, and no reader of a directory depends on the other.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,7 +34,7 @@ pub(super) struct Persist {
 }
 
 impl Persist {
-    /// the directory of the tier and the first segment id that no manifest of it names (`spillDir` of Java)
+    /// the directory of the tier and the first segment id that no manifest of it names
     pub(super) fn spill(&self) -> (PathBuf, i64) {
         (
             self.dir.clone(),
@@ -177,7 +174,7 @@ impl TieredIndex {
         self.checkpoint_with(dir, &StdFs, &|_| Ok(()))
     }
 
-    /// `checkpoint` through a given file system, with `hook` called after each step of a publish (`FaultHook` of the Java build): a hook that
+    /// `checkpoint` through a given file system, with `hook` called after each step of a publish: a hook that
     /// returns an error ends the publish there, as a kill would, and the error is the result of the call. For tests of crash safety.
     pub fn checkpoint_with(
         &self,

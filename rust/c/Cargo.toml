@@ -3,7 +3,7 @@ name = "tiervec-c"
 version = "0.0.0"
 description = "The C interface of the tiervec Rust build: opaque handles, extern \"C\" functions, error codes, a generated header"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 license = "Apache-2.0"
 repository = "https://github.com/humemai/tiervec"
 # Nothing is published until the owner says so (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout").

@@ -1,7 +1,7 @@
-//! The distance kernels. A float score depends on the order in which the terms are added, so each kernel here adds in the order of one
-//! Java kernel: `VKern` (fp32 dot and squared L2, the SQ8 dot), the scalar twins of `Kernels`, and the 128-bit SQ8 dot of `NKernels`
-//! that an aarch64 JVM uses. Each order has a SIMD form (AVX2 with FMA on x86-64, NEON on aarch64) and a portable form that gives the
-//! same bits.
+//! The distance kernels. A float score depends on the order in which the terms are added, so each kernel here adds in one fixed order
+//! (a [`SumOrder`]): the fp32 dot and squared L2 and the SQ8 dot in 4, 8, or 16 lanes, or one element after another. The orders were
+//! ported from the Java build (removed 2026-12-17, branch `java-final`) because the golden directories of `conformance/` were written
+//! with them. Each order has a SIMD form (AVX2 with FMA on x86-64, NEON on aarch64) and a portable form that gives the same bits.
 //!
 //! The order of the vector kernels with `L` lanes: two accumulators of `L` lanes take `2 * L` elements per step, then the first one takes
 //! `L` per step; the two are added lane by lane; the upper half of the lanes is added to the lower half until one lane is left; the rest of
@@ -10,10 +10,11 @@
 // the number of a lane or of a register gives the offset of the elements too, so the loops index by it
 #![allow(clippy::needless_range_loop)]
 
-/// Which Java kernels the scores must be equal to. It is a property of the machine and the JVM that would read the files, not of the files.
+/// The summation order of the kernels, so that the same files give the same score bits. It is a property of the machine that reads the files,
+/// not of the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SumOrder {
-    /// The scalar twins of the JVM: `-Dai.humem.tiervec.scalar=true`, or no `jdk.incubator.vector` module.
+    /// One element after another, the same on every machine.
     Scalar,
     /// A JVM whose preferred float species has 4 lanes: aarch64 with 128-bit vectors.
     Lanes4,
@@ -118,7 +119,7 @@ fn portable_kernel(order: SumOrder) -> Kernel {
     }
 }
 
-/// Kern.sum of Java: the elements added one after another.
+/// The elements added one after another.
 pub(crate) fn sum(a: &[f32]) -> f32 {
     let mut s = 0.0f32;
     for &x in a {
@@ -128,7 +129,7 @@ pub(crate) fn sum(a: &[f32]) -> f32 {
 }
 
 /// The fixed order of the lane sum (VKernels.hsum): the upper half onto the lower half until one lane is left.
-fn reduce(lanes: &mut [f32]) -> f32 {
+pub(crate) fn reduce(lanes: &mut [f32]) -> f32 {
     let mut h = lanes.len() / 2;
     while h >= 1 {
         for j in 0..h {
@@ -781,104 +782,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The data of `rust/interop/java/ai/humem/tiervec/KernelProbe.java`: the same generator on both sides, so the inputs are equal bits.
-    fn probe_data(seed: u64, n: usize) -> Vec<u64> {
-        let mut x = seed;
-        (0..n)
-            .map(|_| {
-                x = x
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                x
-            })
-            .collect()
-    }
-
-    /// Every length from 1 to 140 (so every block boundary of 4, 8 and 16 lanes, minus 1, exact and plus 1) of the fp32 dot, the squared L2 and
-    /// the SQ8 dot of the JVM that wrote `TIERVEC_KERNEL_PROBE` (cold, interpreted, C1 or C2 compiled: the file says which, and the CI job runs
-    /// them all) must be equal to the bits of this crate, in the order of that JVM and in the scalar twins.
-    #[test]
-    fn java_kernels_give_equal_bits_at_every_block_boundary() {
-        let Ok(path) = std::env::var("TIERVEC_KERNEL_PROBE") else {
-            return;
-        };
-        let text = std::fs::read_to_string(&path).expect("the probe file of the JVM");
-        let mut lines = text.lines();
-        let lanes: usize = lines
-            .next()
-            .and_then(|l| l.strip_prefix("lanes\t"))
-            .and_then(|l| l.parse().ok())
-            .expect("the lanes line");
-        let order = match lanes {
-            0 => SumOrder::Scalar,
-            4 => SumOrder::Lanes4,
-            8 => SumOrder::Lanes8,
-            16 => SumOrder::Lanes16,
-            other => panic!("no summation order for {other} float lanes"),
-        };
-        let float = |v: &u64| {
-            let m = ((v >> 40) & 0xFF_FFFF) as f32;
-            (m / 16777216f32 - 0.5f32) * (1u32 << ((v >> 20) & 7)) as f32
-        };
-        let x: Vec<f32> = probe_data(1, 140).iter().map(float).collect();
-        let y: Vec<f32> = probe_data(2, 140).iter().map(float).collect();
-        let c: Vec<i8> = probe_data(3, 140)
-            .iter()
-            .map(|v| ((v >> 33) & 0xFF) as u8 as i8)
-            .collect();
-        let loose_q8 = std::env::var("TIERVEC_KERNEL_PROBE_LOOSE_Q8").is_ok_and(|v| v == "1");
-        let (vector, scalar) = (Kernel::of(order), Kernel::of(SumOrder::Scalar));
-        let mut rows = 0;
-        for line in lines {
-            let f: Vec<&str> = line.split('\t').collect();
-            let n: usize = f[0].parse().unwrap();
-            let want: Vec<u32> = f[1..]
-                .iter()
-                .map(|h| u32::from_str_radix(h, 16).unwrap())
-                .collect();
-            let got = [
-                (vector.dot)(&x[..n], &y[..n]).to_bits(),
-                (vector.l2)(&x[..n], &y[..n]).to_bits(),
-                (vector.dot_q8)(&x[..n], &c[..n]).to_bits(),
-                (scalar.dot)(&x[..n], &y[..n]).to_bits(),
-                (scalar.l2)(&x[..n], &y[..n]).to_bits(),
-                (scalar.dot_q8)(&x[..n], &c[..n]).to_bits(),
-                (vector.flat_dot)(&x[..n], &y[..n]).to_bits(),
-                (vector.flat_l2)(&x[..n], &y[..n]).to_bits(),
-            ];
-            let names = [
-                "dot",
-                "l2",
-                "dot_q8",
-                "scalar dot",
-                "scalar l2",
-                "scalar dot_q8",
-                "flat dot",
-                "flat l2",
-            ];
-            for k in 0..8 {
-                // The SQ8 dot of an aarch64 JVM (`NKernels.dotF8N`) sums its 4 lanes with `reduceLanes(ADD)`, whose order the interpreter, C1
-                // and C2 do not share (C2 adds in pairs, as this crate does); a probe of a JVM that was not C2-compiled names the rule loose.
-                if k == 2 && lanes == 4 && loose_q8 {
-                    let (a, b) = (f32::from_bits(got[k]), f32::from_bits(want[k]));
-                    assert!(
-                        (a - b).abs() <= 1e-6 * (1.0 + b.abs()),
-                        "{} at length {n}: {a} against {b}, {path}",
-                        names[k]
-                    );
-                    continue;
-                }
-                assert_eq!(
-                    got[k], want[k],
-                    "{} at length {n}, {lanes} lanes, {path}",
-                    names[k]
-                );
-            }
-            rows += 1;
-        }
-        assert_eq!(rows, 140);
     }
 
     /// Small integers add without rounding, so every order must give the exact value: this catches an element that is skipped or read twice.

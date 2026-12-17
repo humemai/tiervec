@@ -1,5 +1,7 @@
 # Conformance set
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 The conformance set is the shared test of the Java build and the Rust build ([RUST-PARITY.md](RUST-PARITY.md), phase 1, [#418](https://github.com/humemai/tiervec/issues/418)). It is a folder of golden index directories, written by the Java build from fixed operation lists, with the answers that Java gave to a fixed list of searches. Both builds read it in CI. A case that the Rust build cannot pass yet is marked, with the row of the parity table that it waits on, so the table is a test result and not a list that someone keeps by hand.
 
 ## What is in it

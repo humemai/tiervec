@@ -9,8 +9,7 @@ Use GitHub's private reporting: open the [Security tab](https://github.com/humem
 Please include:
 
 - The version or the commit of tiervec.
-- The JDK (the output of `java -version`), the operating system and the CPU architecture.
-- Whether the Vector API module is on (`--add-modules jdk.incubator.vector`), or the scalar twins are in use, or the code runs in a native image.
+- The Rust toolchain version, the operating system and the CPU architecture.
 - A description of the problem and its impact.
 - Steps to reproduce it, or a small program that shows it.
 

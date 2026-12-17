@@ -1,5 +1,7 @@
 # The graph build
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 The graph that a seal or a merge builds, as a specification: what a second implementation has to do to build the graph that the Java build builds ([`GraphIndex`](../java/src/main/java/ai/humem/tiervec/GraphIndex.java) and `TieredIndex.build`). The file that results is described in [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md). The Rust build ([`rust/src/build.rs`](../rust/src/build.rs)) was written from this page, and the points that the page did not settle before ([#431](https://github.com/humemai/tiervec/issues/431)) were read in the Java source and are written here.
 
 ## What is deterministic

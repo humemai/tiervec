@@ -1,10 +1,6 @@
-# The Rust pilot (rust/, issue #71): format, lints, and tests of the crate, and the cross-implementation test, in which Java writes index
-# directories and segment files, records what its searches return, and Rust must return the same ids and score bits from the same files.
-# It runs when the crate changes or the Java library that writes the files changes. x86-64 has 8 float lanes on most runners and 16 on
-# some; arm64 has 4. Each runner also covers the scalar twins of the JVM, and x86-64 a JVM held to 4 lanes.
-# The job "lock" is the cross-language test of the directory lock (issue #254) on Linux, macOS, and Windows: a Java process holds the lock of an
-# index directory and a Rust process must be refused, and the other way round. It needs only the Java sources of the lock, which it compiles
-# itself, and the toolchain of the job above.
+# The Rust crate (rust/, issue #71): format, lints, and tests of the crate. It runs when the crate changes. x86-64 has 8 float lanes on most runners
+# and 16 on some; arm64 has 4. The job "lock" runs the directory lock tests (issue #254) on Linux, macOS, and Windows. The Java implementation was
+# removed on 2026-12-17 (branch java-final), and with it the cross-implementation tests, in which Java wrote files that Rust had to read.
 # The jobs "loom", "shuttle" and "miri" check the write path (issue #426, docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): loom runs the publish core
 # under every interleaving of a few threads, shuttle runs whole schedules of writers, readers and a reconfigurer at random, and Miri runs the
 # safe core (tail, view, config) and a threaded test for undefined behavior and data races, in four parallel shards of the tests
@@ -19,14 +15,10 @@ on:
       - main
     paths:
       - "rust/**"
-      - "java/src/main/**"
-      - "java/pom.xml"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
-      - "java/src/main/**"
-      - "java/pom.xml"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
 
@@ -61,22 +53,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-          # Its own cache key (issue #354): this job resolves a part of what the full builds do, and a shared key would keep the small cache
-          # of whichever job saves first (3 MB once), which sends every full build to Maven Central, which answers with 429.
-          cache-dependency-path: |
-            **/pom.xml
-            .github/workflows/rust.yml
       - name: Toolchain
         working-directory: rust
         run: |
           rustup toolchain install
           cargo --version
-          java -version
       - name: Format and lints
         working-directory: rust
         run: |
@@ -96,7 +77,7 @@ jobs:
           cargo test --release --locked -p tiervec --features sqlite-bundled --test sqlite --test sqlite_host --test sqlite_merge
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled
       # Phase 7 (#418). The Python binding: a wheel with maturin (abi3, one wheel for every Python from 3.11), installed into a fresh environment on the
-      # oldest and the newest supported Python, and the tests of rust/py/tests, which include directories that the Java build wrote.
+      # oldest and the newest supported Python, and the tests of rust/py/tests, which include the directories of conformance/.
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -110,7 +91,7 @@ jobs:
           for python in 3.11 3.14; do
             uv run --no-project --python "$python" --with "$wheel" --with pytest pytest rust/py/tests -q
           done
-      # Phase 7 (#418). The Node binding (napi-rs): built with the pinned @napi-rs/cli, tested with node:test, including directories that the Java build wrote.
+      # Phase 7 (#418). The Node binding (napi-rs): built with the pinned @napi-rs/cli, tested with node:test, including the directories of conformance/.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -138,238 +119,8 @@ jobs:
         env:
           TIERVEC_CRASH_STORAGE: mapped
         run: cargo test --release --locked --test crash
-      - name: Compile the library and the Java half of the test
-        run: |
-          mvn -B -ntp -q -f java/pom.xml compile
-          mkdir -p target/rust-interop/classes
-          javac --add-modules jdk.incubator.vector -cp java/target/classes -d target/rust-interop/classes rust/interop/java/ai/humem/tiervec/RustInterop.java rust/interop/java/ai/humem/tiervec/RustSealInterop.java rust/interop/java/ai/humem/tiervec/RustDirInterop.java rust/interop/java/ai/humem/tiervec/RustFlatInterop.java rust/interop/java/ai/humem/tiervec/RustIvfInterop.java rust/interop/java/ai/humem/tiervec/KernelProbe.java rust/interop/java/ai/humem/tiervec/HostProbe.java rust/interop/java/ai/humem/tiervec/MaintainProbe.java rust/interop/java/ai/humem/tiervec/OpenProbe.java rust/interop/java/ai/humem/tiervec/MetricsProbe.java rust/interop/java/ai/humem/tiervec/ConfigProbe.java rust/interop/java/ai/humem/tiervec/SearchProbe.java
-      # Issue #437. The score bits of every kernel of the JVM at every length from 1 to 140 (every block boundary of 4, 8 and 16 lanes, minus 1,
-      # exact and plus 1), from the first calls of the JVM, after 300,000 calls (C2), with C1 only, with 4 lanes and with the scalar twins, must be
-      # the bits of the kernels of this crate.
-      - name: Kernel probe
-        run: |
-          set -euo pipefail
-          probe() {
-            name="$1"
-            mode="$2"
-            shift 2
-            file="$PWD/target/kernel-probe-$name.tsv"
-            java --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.KernelProbe "$mode" > "$file"
-            echo "== $name: $(head -1 "$file")"
-            # an aarch64 JVM sums the lanes of its SQ8 dot with reduceLanes, whose order depends on the tier of the JIT (docs/CONFORMANCE.md):
-            # only a probe of a C2-compiled JVM is exact there
-            loose=0
-            if [ "$(uname -m)" = aarch64 ] && [ "$name" != warm ] && [ "$name" != scalar ]; then loose=1; fi
-            (cd rust && TIERVEC_KERNEL_PROBE_LOOSE_Q8="$loose" TIERVEC_KERNEL_PROBE="$file" cargo test --release --locked --lib java_kernels_give_equal_bits_at_every_block_boundary -- --nocapture)
-          }
-          probe cold cold
-          probe interpreted cold -Xint
-          probe c1 warm -XX:TieredStopAtLevel=1
-          probe warm warm
-          probe scalar warm -Dai.humem.tiervec.scalar=true
-          if [ "$(uname -m)" = x86_64 ]; then probe 4-lanes warm -XX:MaxVectorSize=16; fi
-      # Issue #418, phase 6. The arithmetic of the memory budget (the automatic segment limit, the choice of the compact layout, the seal threshold of a
-      # hosted tier), the contract version and the capabilities of the Java build, written by Java and compared by this crate.
-      - name: Host probe
-        run: |
-          set -euo pipefail
-          file="$PWD/target/host-probe.tsv"
-          java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.HostProbe > "$file"
-          echo "== $(wc -l < "$file") lines"
-          (cd rust && TIERVEC_HOST_PROBE="$file" cargo test --release --locked --lib java_budget_arithmetic_is_equal -- --nocapture)
-      # Issue #418, phase 6 (host-health, host-maintain, host-env, heap-accounting). The background maintenance of a tier on a host, as a script with
-      # its observations (health, last error, awaitIdle, awaitCapacity, the host's timer and its back-off, the sink, the permits, the room beside
-      # other tiers), written by Java and compared by this crate.
-      - name: Maintenance probe
-        run: |
-          set -euo pipefail
-          file="$PWD/target/maintain-probe.tsv"
-          java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.MaintainProbe > "$file"
-          echo "== $(wc -l < "$file") lines"
-          (cd rust && TIERVEC_MAINTAIN_PROBE="$file" cargo test --release --locked --test maintain --test heap_share -- --nocapture)
-      # Issue #418, phase 6 (host-record-source, open-record-source, rebuild-from). Scripted scenarios of the record source, the open with a record
-      # source (reconcile or cold build, epoch, replay, shape mismatch, damage, lost files, refused permits) and the rebuild from a snapshot (position,
-      # writes during the build, failure, close), with the outcomes written by Java and compared by this crate.
-      - name: Open and rebuild probe
-        run: |
-          set -euo pipefail
-          file="$PWD/target/open-probe.tsv"
-          rm -rf "$PWD/target/open-probe-dir"
-          java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.OpenProbe "$PWD/target/open-probe-dir" > "$file"
-          echo "== $(wc -l < "$file") lines"
-          (cd rust && TIERVEC_OPEN_PROBE="$file" cargo test --release --locked --test open_probe -- --nocapture)
-      # Issue #418, phase 6 (metrics). What a tier reports about itself over a fixed script of writes, deletes, replaces, seals, searches, merges, a
-      # checkpoint and a reopen, on two tiers (heap fp32, and SQ8 codes with mapped vectors): `metrics()`, the 26 fields of `Stats`, `segmentLayouts()`
-      # and what a bound sink receives. Java runs in the scalar JVM (graphs of one build thread are equal there). The times, the bytes held and the
-      # row limit of a segment are compared as present only.
-      - name: Metrics probe
-        run: |
-          set -euo pipefail
-          file="$PWD/target/metrics-probe.tsv"
-          rm -rf "$PWD/target/metrics-probe-dir"
-          java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.MetricsProbe "$PWD/target/metrics-probe-dir" > "$file"
-          echo "== $(wc -l < "$file") lines"
-          (cd rust && TIERVEC_METRICS_PROBE="$file" cargo test --release --locked --test metrics -- --nocapture)
-      # Issue #418, row config-defaults. `Config`: the defaults, the text form (`toMap`, `fromMap`, `fromStoredMap`) with every number written and read as
-      # Java does, a refusal for every key and a set of bad values, the fingerprint (text and SHA-256), what a tier refuses at its creation, and
-      # `reconfigure`, seal hooks and seal rate. About 730 lines, which must be equal.
-      - name: Config probe
-        run: |
-          set -euo pipefail
-          file="$PWD/target/config-probe.tsv"
-          java --add-modules jdk.incubator.vector -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.ConfigProbe > "$file"
-          echo "== $(wc -l < "$file") lines"
-          (cd rust && TIERVEC_CONFIG_PROBE="$file" cargo test --release --locked --test config_probe -- --nocapture)
-      # Issue #418, phase 6. A search with a context: the results, the polls and the partial hits of a context that stops at the Nth poll, from Java in
-      # the scalar JVM (graphs of one build thread are equal there) and from this crate, over three metrics, with and without SQ8 codes.
-      - name: Search context probe
-        run: |
-          set -euo pipefail
-          dir="$PWD/target/search-probe"
-          mkdir -p "$dir"
-          probe() { java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.SearchProbe 13 "$1" "$2" > "$dir/search-probe-$1-$2.tsv"; }
-          probe_tail() { java --add-modules jdk.incubator.vector -Dai.humem.tiervec.scalar=true -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.SearchProbe 13 "$1" "$2" tailsq8 > "$dir/search-probe-$1-$2-tailsq8.tsv"; }
-          probe L2 plain
-          probe COSINE sq8
-          probe DOT plain
-          probe_tail L2 plain
-          probe_tail COSINE sq8
-          probe_tail DOT plain
-          (cd rust && TIERVEC_SEARCH_PROBE="$dir" cargo test --release --locked --test search_context -- --nocapture)
-      # -Xbatch compiles hot methods before they go on, so the recorded scores come from one tier of the JIT once it is warm.
-      - name: Java writes, Rust reads
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          run() {
-            mode="$1"
-            default="$2"
-            shift 2
-            files="$PWD/target/rust-interop/$mode"
-            echo "== JVM: $mode"
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustInterop "$files"
-            (
-              cd rust
-              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
-              TIERVEC_INTEROP_DIR="$files" cargo test --release --locked --test interop -- --ignored --nocapture
-            )
-          }
-          run default yes
-          run scalar no -Dai.humem.tiervec.scalar=true
-          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
-      # Phase 3 of docs/RUST-PARITY.md: Rust builds and seals tiers and writes the segment files (36 of them, 700 rows each over three metrics, with
-      # and without SQ8 codes); Java opens each with SealedGraph.load (every section CRC is checked) and searches; Rust reads the answers of Java and
-      # compares the ids and the score bits with its own search of the same file, in the summation order of that JVM.
-      - name: Rust writes, Java reads
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          run() {
-            mode="$1"
-            default="$2"
-            shift 2
-            files="$PWD/target/rust-seal/$mode"
-            echo "== JVM: $mode"
-            (
-              cd rust
-              TIERVEC_SEAL_DIR="$files" cargo test --release --locked --test seal_interop -- --ignored write_segments
-            )
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustSealInterop "$files"
-            (
-              cd rust
-              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
-              TIERVEC_SEAL_DIR="$files" cargo test --release --locked --test seal_interop -- --ignored --nocapture java_returns_what_rust_returns
-            )
-          }
-          run default yes
-          run scalar no -Dai.humem.tiervec.scalar=true
-          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
-      # Issue #434. Whole directories, both ways: Rust checkpoints one (segments, hidden rows, a tail) and Java opens, searches, writes and checkpoints;
-      # Java writes one and Rust does the same; each step checks ids and score bits in the summation order of the JVM that ran. A root is used once.
-      - name: Rust and Java directories
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          run() {
-            mode="$1"
-            shift
-            root="$PWD/target/rust-dir/$mode"
-            rm -rf "$root"
-            echo "== JVM: $mode"
-            step() { (cd rust && TIERVEC_DIR_INTEROP="$root" cargo test --release --locked --test dir_interop -- --ignored --nocapture "$1"); }
-            jv() { java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustDirInterop "$root" $JARG; }
-            step 1_rust_writes
-            JARG= jv "${@}"
-            step 2_rust_reads_and_goes_on
-            JARG=final jv "${@}"
-            step 3_java_read_the_second_generation
-          }
-          run default
-          run scalar -Dai.humem.tiervec.scalar=true
-          if [ "$ARCH" = x86-64 ]; then run 4-lanes -XX:MaxVectorSize=16; fi
 
-      # Phase 7 (#418). The flat index in both directions: Java saves 18 indexes (three metrics; no codes, SQ8 with its four kernels, binary codes) and
-      # records its answers; Rust loads the files, gives the same ids and score bits, and saves the same bytes; then Rust builds and saves them and Java
-      # loads them and gives Rust's answers (tests/flat_interop.rs, RustFlatInterop.java). Cosine may differ in the last bit in a vector JVM.
-      - name: Flat index, Java and Rust
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          run() {
-            mode="$1"
-            default="$2"
-            shift 2
-            root="$PWD/target/flat-interop/$mode"
-            rm -rf "$root"
-            mkdir -p "$root"
-            echo "== JVM: $mode"
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustFlatInterop write "$root"
-            lanes="$(head -1 "$root/java/expected.tsv" | cut -f2)"
-            (
-              cd rust
-              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
-              TIERVEC_FLAT_INTEROP="$root" cargo test --release --locked --test flat_interop -- --ignored --nocapture java_writes_rust_reads
-              TIERVEC_FLAT_LANES="$lanes" TIERVEC_FLAT_INTEROP="$root" cargo test --release --locked --test flat_interop -- --ignored rust_writes
-            )
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustFlatInterop check "$root"
-          }
-          run default yes
-          run scalar no -Dai.humem.tiervec.scalar=true
-          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
-
-      # Phase 7 (#418). The IVF index has no file in Java, so the test is a reproduction: Java builds 24 indexes from fixed operation lists and records the
-      # number of lists, the size of every list and its answers; Rust runs the same operations and must give the same lists (the same k-means) and answers
-      # (tests/ivf_interop.rs, RustIvfInterop.java).
-      - name: IVF index, Java and Rust
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          run() {
-            mode="$1"
-            default="$2"
-            shift 2
-            root="$PWD/target/ivf-interop/$mode"
-            rm -rf "$root"
-            echo "== JVM: $mode"
-            java -Xbatch --add-modules jdk.incubator.vector "$@" -cp java/target/classes:target/rust-interop/classes ai.humem.tiervec.RustIvfInterop "$root"
-            (
-              cd rust
-              if [ "$default" = yes ]; then export TIERVEC_INTEROP_DEFAULT_JVM=1; fi
-              TIERVEC_IVF_INTEROP="$root" cargo test --release --locked --test ivf_interop -- --ignored --nocapture
-            )
-          }
-          run default yes
-          run scalar no -Dai.humem.tiervec.scalar=true
-          if [ "$ARCH" = x86-64 ]; then run 4-lanes no -XX:MaxVectorSize=16; fi
-
-  # Issue #254. Java takes the lock of a directory with FileChannel.tryLock (fcntl F_SETLK on Linux and macOS, LockFileEx on Windows); the lock of
-  # std::fs::File::try_lock is flock on Unix, and the two do not see each other. DirectoryLock (rust/src/lock.rs) takes the call of Java, and the
-  # test starts Java as a child process that holds the lock, and the other way round. A Rust test of the crate needs no Java and runs in "test".
+  # Issue #254. The lock of a directory (rust/src/lock.rs) has one branch for Unix and one for Windows, so each system runs its own tests.
   lock:
     name: directory lock (${{ matrix.os_name }})
     strategy:
@@ -387,39 +138,24 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TIERVEC_LOCK_CLASSES: ${{ github.workspace }}/target/lock-interop/classes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
       - name: Toolchain
         working-directory: rust
         run: |
           rustup toolchain install
           cargo --version
-          java -version
       # the lock code has one branch for Unix and one for Windows, so each system checks its own
       - name: Format and lints
         working-directory: rust
         run: |
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
-      - name: Tests of the lock that need no Java
+      - name: Tests of the lock
         working-directory: rust
         run: cargo test --release --locked --lib lock
-      # no Maven: DirectoryLock and the exception that it throws need no other class of the library
-      - name: Compile the Java half
-        run: |
-          mkdir -p "$TIERVEC_LOCK_CLASSES"
-          javac -sourcepath java/src/main/java -d "$TIERVEC_LOCK_CLASSES" rust/interop/java/ai/humem/tiervec/RustLockInterop.java
-      - name: Java holds, Rust is refused; Rust holds, Java is refused
-        working-directory: rust
-        run: cargo test --release --locked --test lock_interop -- --ignored --nocapture
 
   # Issue #426. loom and shuttle replace the primitives of rust/src/sync.rs (RUSTFLAGS selects them), so each has its own target directory and
   # its own build of the crate. Both stay far under the 10 minutes of a pull-request check: the build is most of the time.

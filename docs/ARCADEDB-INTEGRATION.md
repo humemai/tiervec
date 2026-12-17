@@ -1,5 +1,7 @@
 # ArcadeDB integration notes
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 Under design: [#499](https://github.com/humemai/tiervec/issues/499) puts segments and the manifest in the host's transaction.
 
 This page is the first step of [#78]: a reading of ArcadeDB's index interface and its vector indexes, compared with the [host contract](PROVIDER-CONTRACT.md) and the [id epoch and replay protocol](ID-EPOCH-AND-REPLAY.md). It comes from reading source only. Nothing was built or run, no ArcadeDB code was changed, and nothing was sent to the ArcadeDB project.

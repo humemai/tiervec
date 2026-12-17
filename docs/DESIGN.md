@@ -1,5 +1,7 @@
 # Design
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 This page describes what the code in `java/src/main/java/ai/humem/tiervec` does today. It is written from the sources and their Javadoc. Where something is not built yet, it says so.
 
 ## The contract: `VecIndex`

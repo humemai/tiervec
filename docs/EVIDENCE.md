@@ -1,5 +1,7 @@
 # Evidence
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 This page lists the studies behind what the repository says about tiervec: the question, what the result does and does not claim, the commit it ran on, the command, and the result files. The files hold numbers only, and the tables here are printed from them by [`scripts/evidence_tables.py`](../scripts/evidence_tables.py):
 
 ```

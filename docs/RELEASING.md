@@ -1,5 +1,7 @@
 # Releasing
 
+> The Java implementation was removed on 2026-12-17 (last state: branch `java-final`). Paths, class names and commands on this page that name Java refer to that state. The Rust crate in `rust/` is the implementation.
+
 This page is the rule for version numbers and the steps of a release. The first release is `0.1.0`. Between releases the version on `main` is the next `-SNAPSHOT`.
 
 ## When a release is cut

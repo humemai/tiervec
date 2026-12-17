@@ -1,9 +1,0 @@
-# The hard-tail arms of the dead-share and hard-tail screen S44 (docs/SCREEN-IDEAS.md, "The dead-share and hard-tail screen", issue #636),
-# one per line: name arm key=value ... The host's executor keeps the maintenance task and runs it every 20,000 written rows (sealLag), so the
-# writer is faster than the seals and the tail grows until a write finds it at hardTailFactor * max(tailLimit, smallLimit) rows (4,000, 8,000,
-# 16,000 at the default tailLimit 2000 and smallLimit 1000); then the host runs the task at once. No seal by age (virtualAgeMs=0). hf4 is the
-# default and the control. The rules were written before the first run.
-exact exact
-hf2 tier writesPerMinute=3 virtualAgeMs=0 sealLag=20000 hardTailFactor=2
-hf4 tier writesPerMinute=3 virtualAgeMs=0 sealLag=20000 hardTailFactor=4
-hf8 tier writesPerMinute=3 virtualAgeMs=0 sealLag=20000 hardTailFactor=8

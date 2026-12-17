@@ -139,7 +139,7 @@ fn check_flat_ids(b: &[u8]) -> Result<()> {
             break;
         }
         let id = i64::from_be_bytes(b[at..at + 8].try_into().expect("8 bytes"));
-        if id.abs() > MAX_SAFE {
+        if !(-MAX_SAFE..=MAX_SAFE).contains(&id) {
             return Err(bad(format!(
                 "the file holds the id {id}, which is not a safe integer: this binding takes ids up to 2^53 - 1"
             )));
@@ -159,7 +159,7 @@ pub struct Hit {
 fn hits(h: Vec<tiervec::Hit>) -> Result<Vec<Hit>> {
     h.into_iter()
         .map(|h| {
-            if h.id.abs() > MAX_SAFE {
+            if !(-MAX_SAFE..=MAX_SAFE).contains(&h.id) {
                 return Err(bad(format!("the answer id {} is not a safe integer", h.id)));
             }
             Ok(Hit {
@@ -198,7 +198,7 @@ impl IdFilter for JsFilter<'_> {
         if self.error.borrow().is_some() {
             return false;
         }
-        if id.abs() > MAX_SAFE {
+        if !(-MAX_SAFE..=MAX_SAFE).contains(&id) {
             *self.error.borrow_mut() = Some(bad(format!("the id {id} is not a safe integer")));
             return false;
         }

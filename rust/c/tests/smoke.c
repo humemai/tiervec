@@ -49,10 +49,10 @@ int main(void) {
   remove("smoke.flat");
 
   /* errors are codes and a message, never a crash */
-  EXPECT(tv_flat_add(flat, 1, v, DIM + 1) == TV_ERR_ARGUMENT);
+  EXPECT(tv_flat_add(flat, 1, v, DIM - 1) == TV_ERR_ARGUMENT);
   EXPECT(strlen(tv_last_error()) > 0);
   EXPECT(tv_flat_add(NULL, 1, v, DIM) == TV_ERR_NULL);
-  EXPECT(tv_flat_add(flat, 1, NULL, DIM) == TV_ERR_ARGUMENT);
+  EXPECT(tv_flat_add(flat, 1, NULL, DIM) == TV_ERR_NULL);
   EXPECT(tv_flat_new(0, TV_METRIC_L2, TV_QUANT_NONE, 0, TV_SQ8_F8X4, &again) == TV_ERR_ARGUMENT);
   EXPECT(tv_flat_new(DIM, 9, TV_QUANT_NONE, 0, TV_SQ8_F8X4, &again) == TV_ERR_ARGUMENT);
   EXPECT(tv_flat_load("no-such-file.flat", &again) == TV_ERR_IO);

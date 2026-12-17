@@ -1,6 +1,6 @@
 # Id epoch and replay
 
-This page specifies how a host numbers the vectors it gives to tiervec, how it tells the library that the numbering changed, and what the host and the library do after a restart. It belongs to the [host contract](PROVIDER-CONTRACT.md) and answers the questions that page leaves open about ids and recovery.
+This page specifies how a host numbers the vectors it gives to tiervec, how it tells the library that the numbering changed, and what the host and the library do after a restart. It belongs to the [host contract](HOST-CONTRACT.md) and answers the questions that page leaves open about ids and recovery.
 
 Status: specification, partly built. A piece is built only when it is marked `exists today` and names the test that shows it; everything else is `planned`. The tracking issues are [#7] (epoch, snapshot rebuild, replay) and [#9] (the manifest that stores the epoch). Nothing here is a measurement.
 

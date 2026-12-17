@@ -11,7 +11,7 @@ The maintainer is [@tae898](https://github.com/tae898). Every issue and pull req
 | You want to | Do this |
 |---|---|
 | Report a bug | [Open an issue](https://github.com/humemai/tiervec/issues/new/choose) with the bug template. It asks for the version, the platform, and the steps to reproduce. |
-| Ask how something works | Read [README.md](README.md), [docs/DESIGN.md](docs/DESIGN.md) and [docs/PROVIDER-CONTRACT.md](docs/PROVIDER-CONTRACT.md). If they do not answer it, open an issue with the `question` label. |
+| Ask how something works | Read [README.md](README.md), [docs/DESIGN.md](docs/DESIGN.md) and [docs/HOST-CONTRACT.md](docs/HOST-CONTRACT.md). If they do not answer it, open an issue with the `question` label. |
 | Propose a feature | [Open an issue](https://github.com/humemai/tiervec/issues/new/choose) with the feature template. |
 | Report a security problem | Follow [SECURITY.md](SECURITY.md). Do not use a public issue. |
 

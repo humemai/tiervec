@@ -319,7 +319,13 @@ mod gate {
     fn residency(files: &[PathBuf]) -> Res<(u64, i64)> {
         let (mut bytes, mut resident) = (0u64, 0i64);
         for f in files {
-            bytes += fs::metadata(f).map_err(e)?.len();
+            // a segment file that a merge replaced is removed when the last view of it is dropped, which can be after the directory was listed
+            // (10M x 768 run d768-10m-bd-r1: the search phase failed with a bare ENOENT): a file that is gone is no vector file any more
+            match fs::metadata(f) {
+                Ok(m) => bytes += m.len(),
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(x) => return Err(format!("{}: {x}", f.display())),
+            }
             match sh(
                 "fincore",
                 &[
@@ -896,14 +902,16 @@ mod gate {
                 if take < 1 {
                     return Err(format!("{item}: {} holds {rows} rows", path.display()));
                 }
-                inp.align = inp
-                    .align
-                    .max(fs::metadata(&path).map_err(e)?.blksize() as usize);
+                inp.align = inp.align.max(
+                    fs::metadata(&path)
+                        .map_err(|x| format!("{}: {x}", path.display()))?
+                        .blksize() as usize,
+                );
                 let file = match open_direct(&path, inp.align) {
                     Some(f) => f,
                     None => {
                         all = false;
-                        File::open(&path).map_err(e)?
+                        File::open(&path).map_err(|x| format!("{}: {x}", path.display()))?
                     }
                 };
                 inp.parts.push(Part {
@@ -998,12 +1006,14 @@ mod gate {
     fn layout(path: &Path) -> Res<(usize, u64)> {
         let mut head = [0u8; 8];
         File::open(path)
-            .map_err(e)?
+            .map_err(|x| format!("{}: {x}", path.display()))?
             .read_exact_at(&mut head, 0)
             .map_err(|x| format!("{}: {x}", path.display()))?;
         let a = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as u64;
         let dim = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
-        let size = fs::metadata(path).map_err(e)?.len();
+        let size = fs::metadata(path)
+            .map_err(|x| format!("{}: {x}", path.display()))?
+            .len();
         if a < 1 || !(1..=1 << 16).contains(&dim) {
             return Err(format!(
                 "{}: not a vector file (header: {a}, {dim})",
@@ -1016,8 +1026,10 @@ mod gate {
     /// The published exact answers of a big-ann-benchmarks ground truth file: uint32 queries, uint32 k, then queries x k uint32 ids, best first,
     /// then (optionally) as many float32 scores, which are not read. Every id must be below `rows`.
     fn read_truth(file: &Path, nq: usize, k: usize, rows: usize) -> Res<Vec<Vec<i64>>> {
-        let f = File::open(file).map_err(e)?;
-        let size = fs::metadata(file).map_err(e)?.len();
+        let f = File::open(file).map_err(|x| format!("{}: {x}", file.display()))?;
+        let size = fs::metadata(file)
+            .map_err(|x| format!("{}: {x}", file.display()))?
+            .len();
         let mut h = [0u8; 8];
         f.read_exact_at(&mut h, 0)
             .map_err(|_| format!("{} has no header", file.display()))?;
@@ -3193,6 +3205,30 @@ mod gate {
                 }
             }
             fs::write(path, b).unwrap();
+        }
+
+        #[test]
+        fn residency_skips_a_file_that_was_removed_after_the_listing_and_names_other_failures() {
+            let dir =
+                std::env::temp_dir().join(format!("scale-gate-residency-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let kept = dir.join("seg-000001.tvs");
+            let gone = dir.join("seg-000002.tvs");
+            fs::write(&kept, [7u8; 100]).unwrap();
+            fs::write(&gone, [7u8; 50]).unwrap();
+            let listed = files_in(&dir).unwrap();
+            assert_eq!(listed.len(), 2);
+            // a merge's cleanup removes the file between the listing and the measurement
+            fs::remove_file(&gone).unwrap();
+            let (bytes, _) = residency(&listed).expect("a vanished file is not an error");
+            assert_eq!(bytes, 100);
+            // any other failure names the file
+            let blocked = dir.join("not-a-dir").join("x");
+            fs::write(dir.join("not-a-dir"), b"f").unwrap();
+            let err = residency(std::slice::from_ref(&blocked)).unwrap_err();
+            assert!(err.contains(&blocked.display().to_string()), "{err}");
+            let _ = fs::remove_dir_all(&dir);
         }
 
         #[test]

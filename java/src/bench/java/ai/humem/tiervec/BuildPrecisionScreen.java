@@ -25,7 +25,10 @@ import java.util.stream.IntStream;
  * {@code summary.md} with the bars. Arms run in their own JVM, so the heap of one is not in the other.
  *
  * <p>Options, each with a value: {@code --arm}, {@code --judge}, {@code --data} (a directory of {@link RealData}), {@code --rows}, {@code --queries},
- * {@code --seed}, {@code --out}.
+ * {@code --seed}, {@code --out}, {@code --dim} (0: the dimension of the data; below it, the vectors are cut to their first dimensions before they are made unit
+ * vectors, as {@link QuantRecall} does), and {@code --name} (the label of the data, as {@code dbpedia768}). The program refuses (exit status 2) a run whose dimension is not
+ * the one {@code --dim} asks for or the one a label ending in digits names, and writes the dimension it used to {@code arm.tsv}. {@code --judge} reads the dimension of each arm and
+ * refuses arms that differ from each other or from the same {@code --dim} and {@code --name}.
  */
 public final class BuildPrecisionScreen {
 
@@ -82,9 +85,16 @@ public final class BuildPrecisionScreen {
         Files.createDirectories(out);
         RealData real = RealData.open(Path.of(o.get("data")));
         if (real.metric() != Metric.COSINE) throw new IllegalArgumentException("this screen reads unit vectors for the cosine");
-        int dim = real.dim;
+        int wanted = wantedDim(o);
+        if (wanted > real.dim) throw new IllegalArgumentException("the data has " + real.dim + " dimensions, " + wanted + " asked");
         float[][] all = real.readVectors(rows),
             asked = real.readQueries(nq);
+        if (wanted != 0 && wanted < real.dim) {
+            for (int r = 0; r < rows; r++) all[r] = java.util.Arrays.copyOf(all[r], wanted);
+            for (int q = 0; q < nq; q++) asked[q] = java.util.Arrays.copyOf(asked[q], wanted);
+        }
+        int dim = all[0].length;
+        if (wanted != 0 && dim != wanted) throw new IllegalStateException("the run has " + dim + " dimensions, " + wanted + " asked");
         for (int r = 0; r < rows; r++) all[r] = unit(all[r]);
         for (int q = 0; q < nq; q++) asked[q] = unit(asked[q]);
         // the order of the rows depends on the seed only, so the three arms add the same rows in the same order
@@ -140,8 +150,8 @@ public final class BuildPrecisionScreen {
         };
         List<String> arm = new ArrayList<>(),
             curve = new ArrayList<>();
-        arm.add("arm\trows\tdim\tseed\tbuildSeconds\tconstructionReadBytesPerVector\theapAfterBuild\theapPeakDuringBuild");
-        arm.add(String.join("\t", name, "" + rows, "" + dim, "" + seed, f(buildSeconds, 2), f(readBytes, 1), "" + (after - before), "" + peak));
+        arm.add("arm\trows\tdim\tseed\tbuildSeconds\tconstructionReadBytesPerVector\theapAfterBuild\theapPeakDuringBuild\tname");
+        arm.add(String.join("\t", name, "" + rows, "" + dim, "" + seed, f(buildSeconds, 2), f(readBytes, 1), "" + (after - before), "" + peak, o.get("name")));
         curve.add("arm\tef\trecall");
         for (int ef : GRID) {
             double sum = 0;
@@ -193,9 +203,28 @@ public final class BuildPrecisionScreen {
         return -1;
     }
 
-    private static int judge(Path dir) throws IOException {
+    /** the dimension that {@code --dim} and a label ending in digits ask for (0: none); it throws when the two differ */
+    static int wantedDim(Map<String, String> o) {
+        int dim = Integer.parseInt(o.get("dim")),
+            end = o.get("name").length();
+        int start = end;
+        while (start > 0 && Character.isDigit(o.get("name").charAt(start - 1))) start--;
+        int label = start < end ? Integer.parseInt(o.get("name").substring(start)) : 0;
+        if (dim != 0 && label != 0 && dim != label) throw new IllegalArgumentException("--dim " + dim + " does not match the label " + o.get("name"));
+        return dim != 0 ? dim : label;
+    }
+
+    private static int judge(Path dir, Map<String, String> o) throws IOException {
         Map<Integer, Double> base = curveOf(dir.resolve("fp32/curve.tsv"));
         String[] baseArm = armOf(dir.resolve("fp32/arm.tsv"));
+        int wanted = wantedDim(o);
+        for (String name : new String[] { "fp32", "fp16", "sq8" }) {
+            int d = Integer.parseInt(armOf(dir.resolve(name + "/arm.tsv"))[2]);
+            if (d != Integer.parseInt(baseArm[2]) || (wanted != 0 && d != wanted)) {
+                System.err.println("arm " + name + " has " + d + " dimensions, fp32 has " + baseArm[2] + ", " + wanted + " asked (0: not asked)");
+                return 2;
+            }
+        }
         double baseSeconds = Double.parseDouble(baseArm[4]),
             baseBytes = Double.parseDouble(baseArm[5]);
         List<String> md = new ArrayList<>();
@@ -258,6 +287,8 @@ public final class BuildPrecisionScreen {
         o.put("rows", "100000");
         o.put("queries", "1000");
         o.put("seed", "1");
+        o.put("dim", "0");
+        o.put("name", "");
         o.put("out", "target/build-precision/out");
         for (int i = 0; i < args.length; i += 2) {
             String name = args[i].startsWith("--") ? args[i].substring(2) : "";
@@ -267,6 +298,6 @@ public final class BuildPrecisionScreen {
             }
             o.put(name, args[i + 1]);
         }
-        System.exit(o.get("judge").isEmpty() ? arm(o) : judge(Path.of(o.get("judge"))));
+        System.exit(o.get("judge").isEmpty() ? arm(o) : judge(Path.of(o.get("judge")), o));
     }
 }

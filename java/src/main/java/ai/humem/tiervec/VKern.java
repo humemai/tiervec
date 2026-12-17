@@ -2,6 +2,9 @@ package ai.humem.tiervec;
 
 import jdk.incubator.vector.ByteVector;
 import jdk.incubator.vector.FloatVector;
+import jdk.incubator.vector.IntVector;
+import jdk.incubator.vector.ShortVector;
+import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorShape;
 import jdk.incubator.vector.VectorShuffle;
@@ -91,6 +94,63 @@ final class VKern {
         }
         float s = laneSum(s0);
         for (; i < n; i++) s += q[i] * codes[co + i];
+        return s;
+    }
+
+    /** the fp16 kernels need a 16-bit lane species of the same lane count as F: 64 to 512 bits, so 4, 8, 16, or 32 float lanes */
+    static final boolean F16_OK = L >= 4 && L <= 32;
+    private static final VectorSpecies<Short> HS = F16_OK ? VectorSpecies.of(short.class, VectorShape.forBitSize(L * 16)) : ShortVector.SPECIES_64;
+    private static final VectorSpecies<Integer> IS = VectorSpecies.of(int.class, F.vectorShape());
+
+    /**
+     * L fp16 values (IEEE binary16 bits) at {@code h[ho + i]} as float lanes, bit for bit what {@link Float#float16ToFloat} returns: the conversion is exact.
+     * Normal numbers and infinities and NaNs are moved by shifting the exponent and the fraction (an infinity or a NaN needs 224 added to the exponent field, to reach 255, and a NaN gets its quiet bit, as in the JDK); a zero or
+     * a subnormal is the integer em times 2^-24, which float arithmetic computes exactly.
+     */
+    private static FloatVector widen(short[] h, int i) {
+        IntVector x = (IntVector) ShortVector.fromArray(HS, h, i).convertShape(VectorOperators.S2I, IS, 0);
+        IntVector sign = x.and(0x8000).lanewise(VectorOperators.LSHL, 16);
+        IntVector em = x.and(0x7FFF);
+        IntVector shifted = em.lanewise(VectorOperators.LSHL, 13).add(112 << 23);
+        IntVector special = em.lanewise(VectorOperators.LSHL, 13).add(224 << 23);
+        special = special.blend(special.or(0x400000), em.compare(VectorOperators.GT, 0x7C00));
+        IntVector big = shifted.blend(special, em.compare(VectorOperators.GE, 0x7C00));
+        FloatVector small = ((FloatVector) em.convert(VectorOperators.I2F, 0)).mul(0x1p-24f);
+        VectorMask<Integer> sub = em.compare(VectorOperators.LT, 0x0400);
+        IntVector bits = big.blend(small.reinterpretAsInts(), sub);
+        return bits.or(sign).reinterpretAsFloats();
+    }
+
+    /** dst[i] = float16ToFloat(h[ho + i]) for i below n; the same bits as the scalar twin */
+    static void widenF16(short[] h, int ho, float[] dst, int n) {
+        int i = 0;
+        for (; i + L <= n; i += L) widen(h, ho + i).intoArray(dst, i);
+        for (; i < n; i++) dst[i] = Float.float16ToFloat(h[ho + i]);
+    }
+
+    /** sum over i of q[i] * float16ToFloat(h[ho + i]), lanes summed in the fixed order of {@link #laneSum}; only when F16_OK */
+    static float dotF16(float[] q, short[] h, int ho, int n) {
+        FloatVector s0 = FloatVector.zero(F);
+        int i = 0;
+        for (; i + L <= n; i += L) s0 = FloatVector.fromArray(F, q, i).fma(widen(h, ho + i), s0);
+        float s = laneSum(s0);
+        for (; i < n; i++) s += q[i] * Float.float16ToFloat(h[ho + i]);
+        return s;
+    }
+
+    /** sum over i of float16ToFloat(h[ho + i]) squared; only when F16_OK */
+    static float sqF16(short[] h, int ho, int n) {
+        FloatVector s0 = FloatVector.zero(F);
+        int i = 0;
+        for (; i + L <= n; i += L) {
+            FloatVector x = widen(h, ho + i);
+            s0 = x.fma(x, s0);
+        }
+        float s = laneSum(s0);
+        for (; i < n; i++) {
+            float x = Float.float16ToFloat(h[ho + i]);
+            s += x * x;
+        }
         return s;
     }
 }

@@ -35,6 +35,27 @@ final class Kern {
         return Kernels.NATIVE_VECTOR ? NKernels.dotF8(q, 0, codes, co, n) : Kernels.dotF8Scalar(q, 0, codes, co, n);
     }
 
+    /** true when the fp16 kernels below are the Vector API ones of {@link VKern} (a JVM, not an image, with 4 to 32 float lanes) */
+    private static boolean f16Vector() {
+        return Kernels.VECTOR && !Kernels.IN_IMAGE && VKern.F16_OK;
+    }
+
+    /** dst[i] = the float of the fp16 bits h[ho + i], i below n: the same bits in both modes (the conversion is exact) */
+    static void widenF16(short[] h, int ho, float[] dst, int n) {
+        if (f16Vector()) VKern.widenF16(h, ho, dst, n);
+        else Kernels.widenF16Scalar(h, ho, dst, n);
+    }
+
+    /** sum over i of q[i] * the float of h[ho + i] (the query starts at index 0) */
+    static float dotF16(float[] q, short[] h, int ho, int n) {
+        return f16Vector() ? VKern.dotF16(q, h, ho, n) : Kernels.dotF16Scalar(q, h, ho, n);
+    }
+
+    /** sum over i of the square of the float of h[ho + i] */
+    static float sqF16(short[] h, int ho, int n) {
+        return f16Vector() ? VKern.sqF16(h, ho, n) : Kernels.sqF16Scalar(h, ho, n);
+    }
+
     static float sum(float[] a, int n) {
         float s = 0;
         for (int i = 0; i < n; i++) s += a[i];

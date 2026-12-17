@@ -241,6 +241,28 @@ final class Kernels {
         return s0 + s1 + (s2 + s3);
     }
 
+    /** the scalar twin of the fp16 widening: {@code dst[i] = float16ToFloat(h[ho + i])}; the Vector API kernel returns the same bits */
+    static void widenF16Scalar(short[] h, int ho, float[] dst, int n) {
+        for (int i = 0; i < n; i++) dst[i] = Float.float16ToFloat(h[ho + i]);
+    }
+
+    /** float query against fp16 values, one accumulator in index order */
+    static float dotF16Scalar(float[] q, short[] h, int ho, int n) {
+        float s = 0;
+        for (int i = 0; i < n; i++) s += q[i] * Float.float16ToFloat(h[ho + i]);
+        return s;
+    }
+
+    /** sum of squares of fp16 values, one accumulator in index order */
+    static float sqF16Scalar(short[] h, int ho, int n) {
+        float s = 0;
+        for (int i = 0; i < n; i++) {
+            float x = Float.float16ToFloat(h[ho + i]);
+            s += x * x;
+        }
+        return s;
+    }
+
     static void block16Scalar(float[] q, int qo, byte[] c, int base, int n, float[] out) {
         for (int lane = 0; lane < 16; lane++) out[lane] = 0f;
         for (int j = 0; j < n; j++) {

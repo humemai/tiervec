@@ -53,6 +53,8 @@ Only the maintainer tags and publishes a release.
     gh release create <version> --title <version> --notes-file <file with the section>
     ```
 
+A dev tag `0.MINOR.PATCH.devN`, equal to the version in `rust/py/pyproject.toml`, publishes only the Python wheels and sdist to PyPI as a dev release (after the same approval in the `pypi` environment); pip installs it only when asked (`--pre` or the exact version), and crates.io, npm and the docs are not touched. The first one, `0.0.0.dev0`, claimed the PyPI name.
+
 A tag is never moved or deleted. A published version on crates.io, PyPI or npm cannot be changed, only yanked: a mistake is fixed by the next PATCH release, and the changelog says so.
 
 ## Python and Node bindings

@@ -5,6 +5,10 @@
 # he approves, and nothing here stores a token: both registries use trusted publishing (OIDC), and only the two publish jobs have `id-token: write`.
 # The tag is the version of the whole repository, so it also starts the docs deploy (deploy-docs.yml).
 #
+# A dev tag (0.MINOR.PATCH.devN, the PEP 440 pre-release of the version in rust/py/pyproject.toml) builds the same files and publishes the wheels
+# and the sdist to PyPI only, after the same approval: pip installs a dev release only when asked (--pre or the exact version), and npm, crates.io
+# and the docs are not touched (their tag patterns do not match a dev tag).
+#
 # A pull request that changes this workflow, the version check or the two package files runs the same builds and publishes nothing (the publish
 # jobs run for a tag only).
 #
@@ -16,6 +20,7 @@ on:
   push:
     tags:
       - "0.[0-9]+.[0-9]+"
+      - "0.[0-9]+.[0-9]+.dev[0-9]+"
   pull_request:
     paths:
       - ".github/workflows/release-bindings.yml"
@@ -185,7 +190,7 @@ jobs:
   # into package.json), then the main package. npm publishes with OIDC and provenance (npm 11.5.1 or newer, which Node 24 ships).
   npm:
     name: Publish to npm
-    if: ${{ github.ref_type == 'tag' }}
+    if: ${{ github.ref_type == 'tag' && !contains(github.ref_name, '.dev') }}
     needs: [addons]
     runs-on: ubuntu-latest
     timeout-minutes: 15

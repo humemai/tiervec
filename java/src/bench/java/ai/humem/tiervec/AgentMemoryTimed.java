@@ -216,7 +216,8 @@ public final class AgentMemoryTimed {
             arm.beginLoad();
             for (int i = 0; i < n; i++) {
                 Runbook.Op op = plan.ops.get(i);
-                if (i < plan.loadOps) { // the load is not paced and not measured
+                if (i < plan.loadOps) {
+                    // the load is not paced and not measured
                     if (op.kind() != Runbook.Kind.SEARCH) apply(arm, op);
                     continue;
                 }
@@ -276,7 +277,8 @@ public final class AgentMemoryTimed {
                 file = Bench.statusKb("RssFile") * 1024;
             double recall = 0;
             int scored = 0;
-            if (scoreQueries > 0) { // untimed, after the memory was read
+            if (scoreQueries > 0) {
+                // untimed, after the memory was read
                 Object[] r = score(arm, plan, scoreQueries);
                 recall = (double) r[0];
                 scored = (int) r[1];
@@ -343,27 +345,29 @@ public final class AgentMemoryTimed {
         }
         final int k = MemoryReplay.K;
         double[] per = new double[picked.size()];
-        java.util.stream.IntStream.range(0, picked.size()).parallel().forEach(qi -> {
-            float[] q = picked.get(qi);
-            java.util.PriorityQueue<long[]> heap = new java.util.PriorityQueue<>((a, b) ->
-                Float.compare(Float.intBitsToFloat((int) a[0]), Float.intBitsToFloat((int) b[0]))
-            );
-            for (int r = 0; r < vecs.length; r++) {
-                float dot = 0;
-                float[] v = vecs[r];
-                for (int d = 0; d < v.length; d++) dot += v[d] * q[d];
-                if (heap.size() < k) heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
-                else if (dot > Float.intBitsToFloat((int) heap.peek()[0])) {
-                    heap.poll();
-                    heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
+        java.util.stream.IntStream.range(0, picked.size())
+            .parallel()
+            .forEach(qi -> {
+                float[] q = picked.get(qi);
+                java.util.PriorityQueue<long[]> heap = new java.util.PriorityQueue<>((a, b) ->
+                    Float.compare(Float.intBitsToFloat((int) a[0]), Float.intBitsToFloat((int) b[0]))
+                );
+                for (int r = 0; r < vecs.length; r++) {
+                    float dot = 0;
+                    float[] v = vecs[r];
+                    for (int d = 0; d < v.length; d++) dot += v[d] * q[d];
+                    if (heap.size() < k) heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
+                    else if (dot > Float.intBitsToFloat((int) heap.peek()[0])) {
+                        heap.poll();
+                        heap.add(new long[] { Float.floatToIntBits(dot), ids[r] });
+                    }
                 }
-            }
-            java.util.Set<Long> exact = new java.util.HashSet<>();
-            for (long[] h : heap) exact.add(h[1]);
-            int hit = 0;
-            for (Hit h : arm.search(q, k, null)) if (exact.contains(h.id())) hit++;
-            per[qi] = (double) hit / Math.min(k, ids.length);
-        });
+                java.util.Set<Long> exact = new java.util.HashSet<>();
+                for (long[] h : heap) exact.add(h[1]);
+                int hit = 0;
+                for (Hit h : arm.search(q, k, null)) if (exact.contains(h.id())) hit++;
+                per[qi] = (double) hit / Math.min(k, ids.length);
+            });
         double sum = 0;
         for (double x : per) sum += x;
         return new Object[] { per.length == 0 ? 0.0 : sum / per.length, per.length };

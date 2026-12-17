@@ -51,7 +51,10 @@ final class ArcadeMemoryArm implements MemoryArm {
         }
         StringBuilder meta = new StringBuilder("dimensions: " + dim + ", similarity: 'COSINE'");
         for (String key : List.of("maxConnections", "beamWidth")) {
-            if (settings.containsKey(key)) meta.append(", ").append(key).append(": ").append(Integer.parseInt(settings.get(key)));
+            if (settings.containsKey(key)) meta.append(", ")
+                .append(key)
+                .append(": ")
+                .append(Integer.parseInt(settings.get(key)));
         }
         efSearch = settings.containsKey("efSearch") ? String.valueOf(Integer.parseInt(settings.get("efSearch"))) : null;
         try {
@@ -126,9 +129,10 @@ final class ArcadeMemoryArm implements MemoryArm {
     @Override
     public Hit[] search(float[] q, int k, LongPredicate allow) {
         if (allow != null) throw new UnsupportedOperationException("the churn study has no filtered search");
-        String sql = efSearch == null
-            ? "SELECT expand(vectorNeighbors('Doc[embedding]', ?, ?))"
-            : "SELECT expand(vectorNeighbors('Doc[embedding]', ?, ?, " + efSearch + "))";
+        String sql =
+            efSearch == null
+                ? "SELECT expand(vectorNeighbors('Doc[embedding]', ?, ?))"
+                : "SELECT expand(vectorNeighbors('Doc[embedding]', ?, ?, " + efSearch + "))";
         List<Hit> hits = new ArrayList<>(k);
         try (ResultSet rs = db.query("sql", sql, q, k)) {
             while (rs.hasNext()) {

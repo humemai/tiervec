@@ -325,3 +325,67 @@ fn searches_and_writes_go_on_while_a_mapped_tier_seals_and_merges() {
     t.close();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// the `.tvs` files of `dir`, by name only (a file may be removed while this runs, so none is read)
+fn segment_file_count(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tvs")
+        })
+        .count()
+}
+
+/// the mappings of this process that are of a deleted file of `dir` (Linux: `/proc/self/maps` marks them `(deleted)`)
+fn deleted_mappings(dir: &Path) -> usize {
+    let Ok(maps) = fs::read_to_string("/proc/self/maps") else {
+        return 0;
+    };
+    let dir = dir.canonicalize().unwrap();
+    maps.lines()
+        .filter(|l| {
+            l.ends_with("(deleted)") && l.contains(dir.to_str().unwrap()) && l.contains(".tvs")
+        })
+        .count()
+}
+
+/// #683: a merge that the worker ran has removed the files of its inputs, and unmapped them, by the time the tier says it is idle (no reader
+/// holds a view). Before, the inputs were dropped after the tier was marked idle, so a caller that waited for an idle tier counted the files of
+/// a big merge that were still being removed one by one.
+#[test]
+fn the_files_of_a_merge_are_gone_when_the_tier_is_idle_again() {
+    let dir = temp("idle-merge");
+    let mut c = config(VectorStorage::Mapped);
+    c.max_segment_rows = 1000;
+    let t = std::sync::Arc::new(
+        TieredIndex::create_with(DIM, Metric::L2, c, SumOrder::Scalar).unwrap(),
+    );
+    t.checkpoint(&dir).unwrap();
+    // a long period: nothing merges until the wake
+    let w = t.spawn_merge_worker(std::time::Duration::from_secs(3600));
+    let mut id = 0;
+    for round in 0..4 {
+        for _ in 0..100 {
+            for _ in 0..8 {
+                t.add(id, &vector(1, id)).unwrap();
+                id += 1;
+            }
+            t.seal_now().unwrap();
+        }
+        assert!(segment_file_count(&dir) >= 100, "round {round}");
+        w.wake();
+        assert!(t.await_idle(std::time::Duration::from_secs(60)));
+        assert_eq!(
+            segment_file_count(&dir),
+            t.segment_count(),
+            "round {round}: a file of a merged-away segment is still there when the tier is idle"
+        );
+        assert_eq!(deleted_mappings(&dir), 0, "round {round}");
+    }
+    t.close();
+    let _ = fs::remove_dir_all(&dir);
+}

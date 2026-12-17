@@ -161,3 +161,56 @@ impl Step {
         Step::DirSyncedAfterRename,
     ];
 }
+
+/// Replaces the file at `path` with what `fill` writes, so that a failure or a crash at any point leaves the old file as it was.
+///
+/// `fill` writes into a temporary file in the same directory (same file system, so the rename is atomic). The temporary file is flushed, renamed
+/// over `path` (which keeps the permissions of the file it replaces), and the directory is flushed. When `fill` or any step before the rename
+/// fails, the temporary file is removed and `path` is untouched. An error from the final directory flush comes after the rename: `path` then
+/// holds the new file, and the error says only that its name may not be durable yet.
+pub(crate) fn atomic_write<F>(path: &Path, fill: F) -> io::Result<()>
+where
+    F: FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
+{
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut tmp_name = name.to_os_string();
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    tmp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let tmp = dir.join(tmp_name);
+    let result = (|| {
+        let old = fs::metadata(path).ok();
+        let mut open = OpenOptions::new();
+        open.write(true).create_new(true);
+        // a replaced file keeps its permissions, from the first byte (no wider window than the file it replaces)
+        #[cfg(unix)]
+        if let Some(meta) = &old {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            open.mode(meta.permissions().mode());
+        }
+        let file = open.open(&tmp)?;
+        let mut w = io::BufWriter::new(file);
+        fill(&mut w)?;
+        w.flush()?;
+        if let Some(meta) = &old {
+            w.get_ref().set_permissions(meta.permissions())?;
+        }
+        w.get_ref().sync_all()?;
+        drop(w);
+        fs::rename(&tmp, path)?;
+        StdFs.sync_dir(dir)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}

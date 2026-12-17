@@ -301,11 +301,7 @@ impl FlatIndex {
     #[napi]
     pub fn save(&self, path: String) -> Result<()> {
         not_in_filter(&self.inner)?;
-        let file = std::fs::File::create(&path)
-            .map_err(|e| napi::Error::new(Status::GenericFailure, format!("{path}: {e}")))?;
-        self.inner
-            .serialize(std::io::BufWriter::new(file))
-            .map_err(err)
+        self.inner.save_to_path(&path).map_err(err)
     }
 
     /// Reads a file that `save` or `FlatIndex.serialize` wrote.

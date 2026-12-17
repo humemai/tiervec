@@ -356,11 +356,7 @@ pub unsafe extern "C" fn tv_flat_save(h: *mut TvFlat, path: *const c_char) -> i3
     run_ptrs(!h.is_null(), "handle", || {
         // SAFETY: as above
         let path = unsafe { text(path, "path")? };
-        let file = std::fs::File::create(path).map_err(|source| Error::Io {
-            path: path.into(),
-            source,
-        })?;
-        unsafe { (*h).0.serialize(std::io::BufWriter::new(file)) }
+        unsafe { (*h).0.save_to_path(path) }
     })
 }
 

@@ -440,7 +440,7 @@ public final class GraphIndex implements VecIndex {
     private void decode(Chunk c, int off, float[] dst) {
         int vo = off * dim;
         if (build == BuildPrecision.FP16) {
-            for (int i = 0; i < dim; i++) dst[i] = Float.float16ToFloat(c.vec16[vo + i]);
+            Kern.widenF16(c.vec16, vo, dst, dim);
         } else {
             float base = c.qbase[off],
                 delta = c.qdelta[off];
@@ -455,13 +455,8 @@ public final class GraphIndex implements VecIndex {
             float dv = c.qbase[off] * sumq + c.qdelta[off] * Kern.dotQ8(q, c.codes, vo, dim);
             return mode == L2 ? qq - 2f * dv + c.qnorm[off] : mode == COS ? 1f - dv : -dv;
         }
-        float dot = 0f,
-            sq = 0f;
-        for (int i = 0; i < dim; i++) {
-            float x = Float.float16ToFloat(c.vec16[vo + i]);
-            dot += q[i] * x;
-            if (mode == L2) sq += x * x;
-        }
+        float dot = Kern.dotF16(q, c.vec16, vo, dim),
+            sq = mode == L2 ? Kern.sqF16(c.vec16, vo, dim) : 0f;
         return mode == L2 ? qq - 2f * dot + sq : mode == COS ? 1f - dot : -dot;
     }
 

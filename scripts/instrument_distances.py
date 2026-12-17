@@ -31,6 +31,8 @@ KERNELS = {
         "static float dot(float[] a, int ao, float[] b, int bo, int n) {": NOT_A_NORM + "DistanceCount.full(1);",
         "static float l2(float[] a, int ao, float[] b, int bo, int n) {": "DistanceCount.full(1);",
         "static float dotQ8(float[] q, byte[] codes, int co, int n) {": "DistanceCount.quantized(1);",
+        # the distance of construction at the fp16 build precision (#642): a float distance over the fp16 copy, counted as full
+        "static float dotF16(float[] q, short[] h, int ho, int n) {": "DistanceCount.full(1);",
     },
     "Kernels.java": {
         "static float dot(float[] a, int ao, float[] b, int bo, int n) {": NOT_A_NORM + "DistanceCount.full(1);",
@@ -62,7 +64,8 @@ TAIL = {
     ),
 }
 # methods of Kern and Kernels that the rest of the library may call and that are not distances
-NOT_DISTANCES = {"sum", "lanes", "normalized"}
+# widenF16 decodes a row and sqF16 is the norm half of an fp16 L2 (#642)
+NOT_DISTANCES = {"sum", "lanes", "normalized", "widenF16", "sqF16"}
 # the files below the two counted ones: no other file of the library may call them
 BACKENDS = ("NKernels.java", "VKernels.java", "VKern.java")
 

@@ -179,11 +179,12 @@ jobs:
               --data target/quant/data --dim "$dim" --seed "$SEED" --out target/quant/out/screen
           elif [ "$STUDY" = build ]; then
             # screen S45: one JVM per arm (the heap of one is not in the other), then the judge reads the three folders
+            # --dim and --name make the program cut dbpedia768 to 768 and refuse a run of another dimension (the first S45 run ran 1536 in all six jobs)
             for arm in fp32 fp16 sq8; do
               java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen \
-                --arm "$arm" --data target/quant/data --rows "$ROWS" --seed "$SEED" --out "target/quant/out/screen/$arm"
+                --arm "$arm" --data target/quant/data --dim "$dim" --name "$DATA" --rows "$ROWS" --seed "$SEED" --out "target/quant/out/screen/$arm"
             done
-            java --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen --judge target/quant/out/screen
+            java --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen --dim "$dim" --name "$DATA" --judge target/quant/out/screen
           elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
             java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantScreen \
               --study "$STUDY" --data target/quant/data --dim "$dim" --rows "$ROWS" --seed "$SEED" --out target/quant/out/screen

@@ -112,6 +112,7 @@ nav:
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
+      - Fuzzing: FUZZING.md
       - Rust parity with Java (record): RUST-PARITY.md
       - Conformance set: CONFORMANCE.md
       - The graph build: GRAPH-BUILD.md

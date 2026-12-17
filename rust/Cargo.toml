@@ -19,6 +19,8 @@ include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 [workspace]
 members = [".", "c", "py", "node"]
 default-members = [".", "c"]
+# the fuzz crate has its own workspace (fuzz/Cargo.toml) and needs a nightly compiler
+exclude = ["fuzz"]
 resolver = "3"
 
 [dependencies]

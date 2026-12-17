@@ -26,6 +26,19 @@ updates:
       cargo:
         patterns:
           - "*"
+  # The fuzz targets of the Rust build (rust/fuzz/Cargo.toml, its own workspace): libfuzzer-sys.
+  - package-ecosystem: cargo
+    directory: /rust/fuzz
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns:
+          - "*"
   # The Node binding of the Rust build (rust/node/package.json): the pinned napi-rs command line tool.
   - package-ecosystem: npm
     directory: /rust/node

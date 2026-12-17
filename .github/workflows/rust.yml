@@ -308,21 +308,70 @@ jobs:
         # the filters are words for the test binary, split on purpose
         run: cargo +"$NIGHTLY" miri test --locked --lib -- $FILTERS
 
+  # A short fuzz pass (issue #670, docs/FUZZING.md): each target runs for 60 seconds from its seed corpus. cargo-fuzz needs a nightly compiler; the
+  # date and the cargo-fuzz version are pinned so that a new release cannot turn the job red by itself. A crash fails the job and its input is kept
+  # as an artifact; it becomes a regression test before the fix merges. Long runs are not CI's job: docs/FUZZING.md, "Long runs".
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [segment_load, config_map, manifest_open, c_interface]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NIGHTLY: nightly-2026-12-01
+      CARGO_FUZZ: 0.13.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        working-directory: rust
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
+          cargo +"$NIGHTLY" --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-fuzz
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/fuzz/target
+          key: fuzz-${{ env.NIGHTLY }}-${{ env.CARGO_FUZZ }}-${{ matrix.target }}-${{ hashFiles('rust/Cargo.lock', 'rust/fuzz/Cargo.lock', 'rust/src/**', 'rust/c/src/**', 'rust/fuzz/**') }}
+          restore-keys: |
+            fuzz-${{ env.NIGHTLY }}-${{ env.CARGO_FUZZ }}-${{ matrix.target }}-
+      - name: cargo-fuzz
+        run: command -v cargo-fuzz >/dev/null || cargo install cargo-fuzz --version "$CARGO_FUZZ" --locked
+      - name: Fuzz 60 seconds
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +"$NIGHTLY" fuzz run --fuzz-dir fuzz "$TARGET" "fuzz/corpus/$TARGET" -- -max_total_time=60 -rss_limit_mb=2048
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: rust/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
   # The one required check of this workflow (issue: required matrix checks never report when skipped). A skipped matrix job reports under its
   # unexpanded name, such as "rust (${{ matrix.arch }})", so a required "rust (x86-64)" never reports on a pull request that does not touch the
   # crate and blocks it. This job always runs and passes when every job above passed or was skipped.
   result:
     name: rust (all)
-    needs: [changes, test, lock, schedules, miri]
+    needs: [changes, test, lock, schedules, miri, fuzz]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every Rust job passed or was skipped
         env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }} ${{ needs.fuzz.result }}
         run: |
-          echo "changes test lock schedules miri: $RESULTS"
+          echo "changes test lock schedules miri fuzz: $RESULTS"
           [ "${RESULTS%% *}" = success ] || exit 1
           for r in $RESULTS; do
             case "$r" in success|skipped) ;; *) exit 1 ;; esac

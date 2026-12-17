@@ -161,3 +161,41 @@ impl Step {
         Step::DirSyncedAfterRename,
     ];
 }
+
+/// Replaces the file at `path` with what `fill` writes, so that a failure or a crash at any point leaves the old file as it was.
+///
+/// `fill` writes into a temporary file in the same directory (same file system, so the rename is atomic). The temporary file is flushed, renamed
+/// over `path`, and the directory is flushed. When `fill` or any later step fails, the temporary file is removed and `path` is untouched.
+pub(crate) fn atomic_write<F>(path: &Path, fill: F) -> io::Result<()>
+where
+    F: FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
+{
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut tmp_name = name.to_os_string();
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = dir.join(tmp_name);
+    let result = (|| {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        let mut w = io::BufWriter::new(file);
+        fill(&mut w)?;
+        w.flush()?;
+        w.get_ref().sync_all()?;
+        drop(w);
+        fs::rename(&tmp, path)?;
+        StdFs.sync_dir(dir)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}

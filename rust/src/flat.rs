@@ -826,6 +826,20 @@ impl FlatIndex {
             })
     }
 
+    /// Writes the index to `path` in the format of `serialize`, replacing a file there only when the whole write has succeeded: the bytes go to a
+    /// temporary file in the same directory, which is flushed, renamed over `path`, and the directory is flushed. A failed or interrupted save
+    /// leaves the old file readable. This is the one save path of the Python, Node and C bindings.
+    pub fn save_to_path(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        crate::fs::atomic_write(path, |w| {
+            self.serialize(w).map_err(|e| match e {
+                Error::Io { source, .. } => source,
+                other => std::io::Error::other(other.to_string()),
+            })
+        })
+        .map_err(Error::io(path))
+    }
+
     /// Reads what `serialize` (this crate or Java) wrote, with the summation order of this CPU's JVM.
     pub fn load(r: impl Read) -> Result<FlatIndex, Error> {
         FlatIndex::load_with(r, SumOrder::jvm_default())
@@ -955,6 +969,42 @@ mod tests {
             idx.add(id, &vector(1, id, dim)).unwrap();
         }
         idx
+    }
+
+    #[test]
+    fn failed_save_leaves_the_old_file_loadable() {
+        let dir = std::env::temp_dir().join(format!("tv678-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("idx.flat");
+        let old = make(Quant::None, Metric::Cosine, Sq8Kernel::DEFAULT, 20, 8);
+        old.save_to_path(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // a write that errors after some bytes
+        let err = crate::fs::atomic_write(&path, |w| {
+            w.write_all(&[7u8; 100])?;
+            w.flush()?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            FlatIndex::load(std::fs::File::open(&path).unwrap())
+                .unwrap()
+                .size(),
+            20
+        );
+        // no temporary file is left
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // a good save replaces the file
+        let bigger = make(Quant::None, Metric::Cosine, Sq8Kernel::DEFAULT, 30, 8);
+        bigger.save_to_path(&path).unwrap();
+        assert_eq!(
+            FlatIndex::load(std::fs::File::open(&path).unwrap())
+                .unwrap()
+                .size(),
+            30
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

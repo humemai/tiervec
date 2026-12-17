@@ -291,14 +291,7 @@ impl FlatIndex_ {
     /// Writes the index in the file format of `FlatIndex.serialize` of the Java build.
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         not_in_filter(&self.0)?;
-        py.detach(|| {
-            let file = std::fs::File::create(&path).map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
-            self.0.serialize(std::io::BufWriter::new(file))
-        })
-        .map_err(err)
+        py.detach(|| self.0.save_to_path(&path)).map_err(err)
     }
 
     /// Reads a file that `save` or `FlatIndex.serialize` wrote.

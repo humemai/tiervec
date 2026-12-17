@@ -57,7 +57,7 @@ on:
           - write
           - read
       program:
-        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only. ivf-screen: the IVF screen S32, generated and real data, seeds 1, 2, 3; reads no other input"
+        description: "agent-memory: the screen of the agent-memory benchmark. filtered-walk: the filter screen, seeds 1, 2, 3. filtered-pick: the filter pick screen, seeds 1, 2, 3. filtered-budget: the budget scan screen, seeds 1, 2, 3. filtered-deleted: the deleted filter screen at 10,000 and 100,000 rows, seeds 1, 2, 3. filtered-range: the filter range screen on sift128, dbpedia768 and dbpedia1536, seeds 1, 2, 3. connectivity: the connectivity trace of the long churn, seeds 1, 2, 3. one-bit: the 1-bit code screen on dbpedia768 and dbpedia1536, seeds 1, 2, 3. The last seven read no other input. size-screen: the size-threshold screen S26, generated and real data, seeds 1, 2, 3; reads shapes only. ivf-screen: the IVF screen S32, generated and real data, seeds 1, 2, 3; reads no other input. dead-hard-screen: the dead-share and hard-tail screen S44, generated and real data, seeds 1, 2, 3; reads no other input"
         required: false
         default: "agent-memory"
         type: choice
@@ -72,6 +72,7 @@ on:
           - one-bit
           - size-screen
           - ivf-screen
+          - dead-hard-screen
 
 permissions:
   contents: read
@@ -464,7 +465,7 @@ jobs:
   # The IVF screen reads the same pool; the age-seal check runs with it and is not part of that screen.
   size-pool:
     name: size screen, age-seal check and pool (JDK 25)
-    if: ${{ inputs.program == 'size-screen' || inputs.program == 'ivf-screen' }}
+    if: ${{ inputs.program == 'size-screen' || inputs.program == 'ivf-screen' || inputs.program == 'dead-hard-screen' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -487,7 +488,7 @@ jobs:
           javac -d target/size/classes --add-modules jdk.incubator.vector @target/size/sources.txt
       - name: The seal by age of the library, on its own clock
         # not part of the IVF screen, which only reads the pool: there it reports and does not stop the screen
-        continue-on-error: ${{ inputs.program == 'ivf-screen' }}
+        continue-on-error: ${{ inputs.program != 'size-screen' }}
         run: |
           mkdir -p target/size/check
           rc=0
@@ -583,6 +584,76 @@ jobs:
           path: |
             target/size/out
             !target/size/out/*.runbook
+          if-no-files-found: ignore
+
+  # The dead-share and hard-tail screen ("The dead-share and hard-tail screen", idea S44, issue #636):
+  # gh workflow run screen.yml --ref <branch> -f program=dead-hard-screen
+  # One job per data, seed, and part reads the pool of size-pool (data real) or makes the generated data of the screen. Part dead replays the
+  # long churn (turnover 15, 15 checkpoints) of p2000 and a10k into java/src/bench/dead-screen.variants; part hard replays a10k with the defaults
+  # of the screen into java/src/bench/hard-screen.variants. Nothing is timed. The result files are the artifacts "dead-hard-<data>-seed-<seed>-<part>".
+  deadhard:
+    name: dead-share and hard-tail screen, ${{ matrix.data }}, seed ${{ matrix.seed }}, ${{ matrix.part }} (JDK 25)
+    needs: size-pool
+    if: ${{ inputs.program == 'dead-hard-screen' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        data: [generated, real]
+        seed: ["1", "2", "3"]
+        part: [dead, hard]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Get the pool
+        if: ${{ matrix.data == 'real' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: size-screen-pool
+          path: target/deadhard/pool
+      - name: Compile the benchmark with the copy of the library that counts distances
+        run: |
+          uv run --no-project --python 3.12 scripts/instrument_distances.py java/src/main/java target/deadhard/src
+          mkdir -p target/deadhard/classes
+          find target/deadhard/src java/src/bench/java -name '*.java' > target/deadhard/sources.txt
+          javac -d target/deadhard/classes --add-modules jdk.incubator.vector @target/deadhard/sources.txt
+      - name: Run the screen
+        env:
+          DATA: ${{ matrix.data }}
+          SEED: ${{ matrix.seed }}
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "$PART" = dead ]; then
+            args=(--shapes p2000,a10k --turnover 15 --checkpoints 15 --variants @java/src/bench/dead-screen.variants)
+          else
+            args=(--shapes a10k --variants @java/src/bench/hard-screen.variants)
+          fi
+          args+=(--preset screen --seed "$SEED" --out target/deadhard/out)
+          if [ "$DATA" = real ]; then args+=(--pool target/deadhard/pool); fi
+          java -Xmx10g --add-modules jdk.incubator.vector -cp target/deadhard/classes ai.humem.tiervec.AgentMemory "${args[@]}"
+      - name: Summary
+        if: always()
+        run: cat target/deadhard/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      # the runbooks are left out: the same seed on the same commit writes them again, and result.txt holds their SHA-256
+      - name: Upload the result files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dead-hard-${{ matrix.data }}-seed-${{ matrix.seed }}-${{ matrix.part }}
+          path: |
+            target/deadhard/out
+            !target/deadhard/out/*.runbook
           if-no-files-found: ignore
 
   # The IVF screen ("The IVF screen", idea S32, issue #404): gh workflow run screen.yml --ref <branch> -f program=ivf-screen

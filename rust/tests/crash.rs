@@ -61,6 +61,10 @@ fn config() -> Config {
     if std::env::var("TIERVEC_CRASH_STORAGE").is_ok_and(|v| v == "mapped") {
         c.vector_storage = tiervec::VectorStorage::Mapped;
     }
+    // TIERVEC_CRASH_CODES=rabitq2 runs every test of this file with RaBitQ codes in the segments (`graph.codes`, issue #74), as CI does
+    if std::env::var("TIERVEC_CRASH_CODES").is_ok_and(|v| v == "rabitq2") {
+        c.graph.rabitq_bits = 2;
+    }
     c
 }
 

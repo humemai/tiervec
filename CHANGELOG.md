@@ -4,6 +4,10 @@ All notable changes to tiervec are in this file. The layout follows [Keep a Chan
 
 ## Unreleased
 
+### Added
+
+- RaBitQ codes of 1, 2 and 4 bits in a sealed graph segment ([#74](https://github.com/humemai/tiervec/issues/74)): the configuration key `graph.codes` (`none` by default, `rabitq1`, `rabitq2`, `rabitq4`; `GraphParams::rabitq_bits` in Rust) makes the walk of a sealed segment run on the RaBitQ estimates of `rabitq.rs` and the search rank the answer on the full vectors, as for SQ8 codes. Segment format minor 3: footer flag bits 4 to 7 and the sections `RABITQ_CODES`, `RABITQ_FACTORS` and `RABITQ_CENTROID` (docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The default writes the files of before, byte for byte, and the fingerprint has the key only when it is set. The screen S47 (`quant-recall.yml` with `study=codes-rust`) puts the three widths beside the SQ8 arms.
+
 ### Changed
 
 - The default `compactEfSearch` is 70 instead of 60 ([#627](https://github.com/humemai/tiervec/issues/627)), in Java and Rust. At 10,000,000 rows and 768 dimensions, with every segment on SQ8 codes, the gate's recall after the load at 60 sat on the bar of 0.95 (0.9510, 0.9501, 0.9499 over three runs); a sweep of the beam on the same data (seed 42, budget 48 GiB) gave 0.9507 at 60, 0.9567 at 70 and 0.9633 at 80 after the load, with p99 9.2, 9.8 and 11.1 ms. 70 is the smallest beam that clears the bar by about three times the spread of the three gate runs; the release gates run again with it, the pace of the writes included. To keep the old beam, set `compactEfSearch` to 60.

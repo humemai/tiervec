@@ -592,6 +592,12 @@ impl SqliteIndex {
             )
             .into());
         }
+        if cfg.graph.rabitq_bits != 0 {
+            return Err(Error::Argument(
+                "graph.codes rabitq keeps the vectors in the segment, and an index over a host column keeps none: use graph.sq8".into(),
+            )
+            .into());
+        }
         let [quoted_table, quoted_column] = [table, column].map(table_names_one);
         let (quoted_table, quoted_column) = (quoted_table?, quoted_column?);
         let [t_manifest, ..] = table_names(name)?;

@@ -1,7 +1,7 @@
 //! The Rust form of the construction precision screen S46 (issue #642, `docs/SCREEN-IDEAS.md`, "The construction precision screen"). It reads the
 //! data of the Java screen `BuildPrecisionScreen` (a directory of `RealData`: `meta.properties`, `vectors.f32`, `queries.f32`), cuts the vectors to
 //! `--dim` and makes them unit vectors again, puts the rows in the order that the Java screen draws from the seed, builds one sealed graph of
-//! `--rows` rows with `BuildPrecision` `--arm` (`fp32`, `fp16`, `sq8`, `sq8sym`), adding the rows one after another in one thread, and searches it at
+//! `--rows` rows with `BuildPrecision` `--arm` (`fp32`, `fp16`, `sq8`, `sq8sym`, and `rabitq1`, `rabitq2`, `rabitq4`, which walk on RaBitQ codes (issue #74, screen S47)), adding the rows one after another in one thread, and searches it at
 //! every `ef` of the grid (SQ8 walk, fp32 rerank, the same for every arm). The recall@10 is against an exact scan. It writes `arm.tsv` and
 //! `curve.tsv` to `--out`, in the columns of the Java screen, with the columns `arch`, `kernel` (the kernel that ran) and `cpu` after them;
 //! `results/642/report.py` judges them.
@@ -32,7 +32,7 @@ mod driver {
 
     use tiervec::{
         BuildPrecision, Config, Metric, Quant, Scratch, SearchParams, SumOrder, TieredIndex,
-        build_kernel_name,
+        build_kernel_name, rabitq_kernel_name,
     };
 
     const K: usize = 10;
@@ -95,20 +95,28 @@ mod driver {
         }
     }
 
-    fn read_floats(path: &Path, count: usize, dim: usize) -> Res<Vec<f32>> {
-        let bytes = fs::read(path).map_err(|x| format!("{}: {x}", path.display()))?;
-        if bytes.len() < count * dim * 4 {
-            return Err(format!(
-                "{} holds fewer than {count} vectors",
-                path.display()
-            ));
+    /// the first `count` rows of a file of `data_dim` floats per row, each cut to `dim` and made a unit vector again; one row is read at a time, so
+    /// the peak is the cut rows and not the whole file (a million rows of 1,536 floats are 6 GB)
+    fn read_rows(path: &Path, count: usize, data_dim: usize, dim: usize) -> Res<Vec<Vec<f32>>> {
+        use std::io::Read;
+        let file = fs::File::open(path).map_err(|x| format!("{}: {x}", path.display()))?;
+        let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
+        let mut raw = vec![0u8; data_dim * 4];
+        let mut rows = Vec::with_capacity(count);
+        for _ in 0..count {
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| format!("{} holds fewer than {count} vectors", path.display()))?;
+            let mut v: Vec<f32> = raw[..dim * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            unit(&mut v);
+            rows.push(v);
         }
-        Ok(bytes[..count * dim * 4]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect())
+        Ok(rows)
     }
 
     /// the dimension that `--dim` and a label ending in digits ask for (0: none)
@@ -189,13 +197,21 @@ mod driver {
             i += 2;
         }
         let name = o["arm"].as_str();
+        // the arms rabitq1, rabitq2 and rabitq4 (screen S47, issue #74) build from fp32 and walk on RaBitQ codes of that many bits instead of SQ8
+        let rabitq_bits: u8 = match name {
+            "rabitq1" => 1,
+            "rabitq2" => 2,
+            "rabitq4" => 4,
+            _ => 0,
+        };
         let precision = match name {
+            "rabitq1" | "rabitq2" | "rabitq4" => BuildPrecision::Fp32,
             "fp32" => BuildPrecision::Fp32,
             "fp16" => BuildPrecision::Fp16,
             "sq8" => BuildPrecision::Sq8,
             "sq8sym" => BuildPrecision::Sq8Sym,
             _ => {
-                eprintln!("--arm is fp32, fp16, sq8, or sq8sym");
+                eprintln!("--arm is fp32, fp16, sq8, sq8sym, rabitq1, rabitq2, or rabitq4");
                 return Ok(ExitCode::from(2));
             }
         };
@@ -231,17 +247,8 @@ mod driver {
             ));
         }
         let dim = if wanted != 0 { wanted } else { data_dim };
-        let cut = |all: Vec<f32>, n: usize| -> Vec<Vec<f32>> {
-            (0..n)
-                .map(|r| {
-                    let mut v = all[r * data_dim..r * data_dim + dim].to_vec();
-                    unit(&mut v);
-                    v
-                })
-                .collect()
-        };
-        let mut base = cut(read_floats(&dir.join("vectors.f32"), rows, data_dim)?, rows);
-        let asked = cut(read_floats(&dir.join("queries.f32"), nq, data_dim)?, nq);
+        let mut base = read_rows(&dir.join("vectors.f32"), rows, data_dim, dim)?;
+        let asked = read_rows(&dir.join("queries.f32"), nq, data_dim, dim)?;
         // the order of the rows depends on the seed only, so the arms add the same rows in the same order
         let mut random = JavaRandom::new(seed * 7919 + 1);
         for i in (1..rows).rev() {
@@ -283,7 +290,8 @@ mod driver {
         cfg.merge_rate_per_sec = 0;
         cfg.tail_quant = Quant::None;
         cfg.build_threads = 1;
-        cfg.graph.sq8 = true;
+        cfg.graph.sq8 = rabitq_bits == 0;
+        cfg.graph.rabitq_bits = rabitq_bits;
         cfg.graph.build_precision = precision;
 
         let _ = fs::write("/proc/self/clear_refs", "5"); // the peak of the resident set starts here
@@ -313,7 +321,12 @@ mod driver {
             // the codes with base, delta, and norm, and the sum of the codes (an i32)
             BuildPrecision::Sq8Sym => dim as f64 + 16.0,
         };
-        let kernel = build_kernel_name(precision, SumOrder::jvm_default());
+        // a RaBitQ arm names the kernel of its walk (the construction reads fp32 whatever the arm)
+        let kernel = if rabitq_bits == 0 {
+            build_kernel_name(precision, SumOrder::jvm_default())
+        } else {
+            format!("rabitq-{}", rabitq_kernel_name())
+        };
         let cpu = cpu_model();
         let mut arm = vec![
             "arm\trows\tdim\tseed\tbuildSeconds\tconstructionReadBytesPerVector\theapAfterBuild\theapPeakDuringBuild\tname\tarch\tkernel\tcpu".to_string(),

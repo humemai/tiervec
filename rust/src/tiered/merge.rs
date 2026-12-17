@@ -332,6 +332,7 @@ impl TieredIndex {
                     outside_draws: cfg.graph.outside_draws,
                     fp16: cfg.graph.fp16,
                     sq8_only: cfg.graph.sq8_only,
+                    rabitq_bits: cfg.graph.rabitq_bits,
                     build_precision: cfg.graph.build_precision,
                 };
                 vec![self.build_inserted(

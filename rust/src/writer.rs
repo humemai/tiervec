@@ -15,8 +15,9 @@ use crate::error::Error;
 use crate::kernel::SumOrder;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
-    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, Metric, SQ8_CODES,
-    SQ8_PARAMS, Segment, SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
+    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, Metric, RABITQ_CENTROID,
+    RABITQ_CODES, RABITQ_FACTORS, RabitqSeg, SQ8_CODES, SQ8_PARAMS, Segment, SegmentInfo, Sq8,
+    UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
 
 const ALIGN: u64 = 4096;
@@ -51,6 +52,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) up_off: &'a [u32],
     pub(crate) up_edges: &'a [u32],
     pub(crate) sq8: Option<&'a Sq8>,
+    /// the RaBitQ codes of the rows (footer flag bits 4 to 7, minor version 3)
+    pub(crate) rabitq: Option<&'a RabitqSeg>,
     pub(crate) entry_row: usize,
     pub(crate) max_level: usize,
     /// the vectors are the host's: no `VEC` and no `VEC16` (`vectors` is not written), footer flag bit 2, minor version 2
@@ -130,7 +133,9 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
         .to_le_bytes(),
     );
     // minor 0, 1 for the fp16 copy (`VEC16`), 2 for external vectors; codes only (no vector at all) is major 2, minor 0
-    let minor = if p.external {
+    let minor = if p.rabitq.is_some() {
+        3
+    } else if p.external {
         2
     } else {
         u16::from(p.params.fp16)
@@ -199,6 +204,21 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
         });
     }
 
+    if let Some(r) = p.rabitq {
+        let codes = r.codes.code_bytes();
+        img.section(RABITQ_CODES, REQUIRED, 1, codes.len() as u64, |o| {
+            o.extend_from_slice(codes)
+        });
+        let factors = r.codes.factors();
+        img.section(RABITQ_FACTORS, REQUIRED, 4, factors.len() as u64, |o| {
+            le(o, &factors, f32::to_le_bytes)
+        });
+        let centroid = r.rq.centroid();
+        img.section(RABITQ_CENTROID, REQUIRED, 4, centroid.len() as u64, |o| {
+            le(o, centroid, f32::to_le_bytes)
+        });
+    }
+
     let (mut ver_min, mut ver_max) = (0i64, 0i64);
     if let Some(v) = p.vers.filter(|v| !v.is_empty()) {
         ver_min = *v.iter().min().expect("not empty");
@@ -218,7 +238,8 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     let flags = u32::from(p.params.sq8)
         | (u32::from(p.params.fp16) << 1)
         | (u32::from(p.external) << 2)
-        | (u32::from(p.params.sq8_only) << 3);
+        | (u32::from(p.params.sq8_only) << 3)
+        | (p.rabitq.map_or(0, |r| r.rq.bits() as u32) << 4);
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
     footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
@@ -281,6 +302,12 @@ pub(crate) fn built_image_with(
     external: bool,
 ) -> Vec<u8> {
     let by_id = rows_by_id(&built.ids);
+    let rabitq = (params.rabitq_bits != 0 && !external)
+        .then(|| {
+            // a dimension of 1 has no RaBitQ code (the quantizer refuses it): the segment then walks on its vectors
+            RabitqSeg::make(&built.vectors, dim, params.rabitq_bits, metric).ok()
+        })
+        .flatten();
     image(&Parts {
         dim,
         metric,
@@ -296,6 +323,7 @@ pub(crate) fn built_image_with(
         up_off: &built.up_off,
         up_edges: &built.up_edges,
         sq8: built.sq8.as_ref(),
+        rabitq: rabitq.as_ref(),
         entry_row: built.entry_row,
         max_level: built.max_level,
         external,
@@ -329,6 +357,20 @@ impl Segment {
         q
     }
 
+    /// The RaBitQ codes at `bits` per dimension that a build with `graph.codes` makes for the rows of this segment, made from its stored vectors
+    /// (a file that lacks them, or has another width, is opened with the codes of the configuration, as for SQ8). `None` for `bits` 0, for a
+    /// dimension below 2, and for a segment that holds no vector of its own.
+    pub(crate) fn quantized_rabitq(&self, bits: u8) -> Option<RabitqSeg> {
+        if bits == 0 || self.info.external || self.info.sq8_only {
+            return None;
+        }
+        let mut all = Vec::with_capacity(self.info.n * self.info.dim);
+        for row in 0..self.info.n {
+            all.extend_from_slice(&self.row_vector(row));
+        }
+        RabitqSeg::make(&all, self.info.dim, bits, self.info.metric).ok()
+    }
+
     /// The bytes of this graph with other codes (or none): the same links and vectors, so a change of layout builds no graph.
     pub(crate) fn to_image_with(&self, sq8: Option<&crate::segment::Sq8>, flag: bool) -> Vec<u8> {
         let i = &self.info;
@@ -345,6 +387,7 @@ impl Segment {
                 outside_draws: 0,
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
+                rabitq_bits: i.rabitq_bits,
                 build_precision: Default::default(),
             },
             ids: &self.ids,
@@ -358,6 +401,7 @@ impl Segment {
             up_off: &self.up_off,
             up_edges: &self.up_edges,
             sq8,
+            rabitq: self.rabitq.as_ref(),
             entry_row: i.entry_row,
             max_level: i.max_level,
             external: i.external,
@@ -488,6 +532,7 @@ mod tests {
                     .unwrap_or(0),
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
+                rabitq_bits: i.rabitq_bits,
                 build_precision: Default::default(),
             };
             let mut b =

@@ -548,6 +548,17 @@ impl TieredIndex {
                 }
             }
         }
+        if automatic {
+            // the RaBitQ codes of the configuration: a file that lacks them, or has another width, gets them made in memory from its vectors
+            // (the file stays as it is, and the next seal or merge writes the width of the configuration); none when the configuration has none
+            for p in &mut parts {
+                let want = cfg.graph.rabitq_bits;
+                if p.segment.info.rabitq_bits != want {
+                    p.segment.rabitq = p.segment.quantized_rabitq(want);
+                    p.segment.info.rabitq_bits = p.segment.rabitq.as_ref().map_or(0, |_| want);
+                }
+            }
+        }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction

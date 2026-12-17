@@ -217,6 +217,11 @@ pub(crate) struct RowFactors {
     rc: f32,
 }
 
+/// the bytes of the code of one row of `dim` coordinates at `bits` per dimension (`Rabitq::code_bytes` without a quantizer)
+pub(crate) fn code_bytes_of(dim: usize, bits: usize) -> usize {
+    dim.div_ceil(BLOCK) * BLOCK * bits / 8
+}
+
 /// The parameters of one set of codes: dimension, width, metric, centroid, rotation, and the kernel form.
 pub struct Rabitq {
     dim: usize,
@@ -287,6 +292,29 @@ impl Rabitq {
 
     pub fn bits(&self) -> usize {
         self.bits
+    }
+
+    /// the centre that the residuals are taken from (a segment file keeps it, so that a reader makes the same quantizer)
+    pub fn centroid(&self) -> &[f32] {
+        &self.centroid
+    }
+
+    /// The quantizer of one set of rows (the mean of the rows as the centroid) and the codes of the rows, in row order. `vectors` is `n * dim`
+    /// floats. This is the entry point of a sealed graph segment (docs/SEGMENT-FORMAT.md, "RaBitQ codes"), and that of an IVF list later.
+    pub fn encode_rows(
+        vectors: &[f32],
+        dim: usize,
+        bits: usize,
+        metric: Metric,
+        seed: u64,
+    ) -> Result<(Rabitq, RabitqCodes), Error> {
+        let centroid = (!vectors.is_empty()).then(|| mean(vectors, dim));
+        let rq = Rabitq::new(dim, bits, metric, centroid.as_deref(), seed)?;
+        let mut codes = RabitqCodes::new();
+        for v in vectors.chunks_exact(dim) {
+            codes.push(&rq, v);
+        }
+        Ok((rq, codes))
     }
 
     /// the kernel form that scores the rows: `avx2`, `neon`, `neon-dotprod` or `portable`
@@ -564,6 +592,37 @@ impl RabitqCodes {
 
     pub fn is_empty(&self) -> bool {
         self.factors.is_empty()
+    }
+
+    /// the code bytes of all rows, `code_bytes` a row
+    pub fn code_bytes(&self) -> &[u8] {
+        &self.codes
+    }
+
+    /// The factors of all rows as 5 floats a row (`nr`, `1 / kappa`, `err`, the bits of `sumu`, `rc`), the form that a segment file keeps.
+    pub fn factors(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(5 * self.factors.len());
+        for f in &self.factors {
+            out.extend_from_slice(&[f.nr, f.inv_kappa, f.err, f32::from_bits(f.sumu), f.rc]);
+        }
+        out
+    }
+
+    /// The codes of rows that were written with [`code_bytes`](Self::code_bytes) and [`factors`](Self::factors); the caller checks the lengths.
+    pub fn from_parts(codes: Vec<u8>, factors: &[f32]) -> RabitqCodes {
+        RabitqCodes {
+            codes,
+            factors: factors
+                .chunks_exact(5)
+                .map(|f| RowFactors {
+                    nr: f[0],
+                    inv_kappa: f[1],
+                    err: f[2],
+                    sumu: f[3].to_bits(),
+                    rc: f[4],
+                })
+                .collect(),
+        }
     }
 
     /// Encodes `v` as the next row and returns its number.

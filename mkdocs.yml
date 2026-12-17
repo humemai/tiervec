@@ -119,6 +119,7 @@ nav:
   - Reference:
       - API and stability policy: API.md
       - Host contract: HOST-CONTRACT.md
+      - SQLite adapter design: SQLITE-ADAPTER-DESIGN.md
       - Benchmark harness: BENCHMARKS.md
   - Research:
       - Related work: RELATED-WORK.md

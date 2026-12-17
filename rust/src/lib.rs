@@ -67,6 +67,7 @@ mod manifest;
 mod mapped;
 mod pending;
 mod quantkernel;
+mod rabitq;
 mod segment;
 mod source;
 #[cfg(feature = "sqlite")]
@@ -96,6 +97,7 @@ pub use ivf::{IvfIndex, IvfParams};
 pub use kernel::SumOrder;
 pub use lock::{DirectoryLock, LOCK_FILE};
 pub use quantkernel::build_kernel_name;
+pub use rabitq::{Rabitq, RabitqCodes, RabitqQuery, mean as rabitq_mean, rabitq_kernel_name};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
 #[cfg(feature = "sqlite")]

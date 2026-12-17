@@ -1,0 +1,389 @@
+AGENT-MEMORY format=1
+RUN started=2026-12-17T11:25:20.600931445Z commit=4c7520299999d110f9e69d530916ea516e9dd38c jdk=25.0.5.1+2-LTS arch=amd64 kernels=vector lanes=16
+OPTIONS {preset=screen, shapes=p2000,a10k, variants=@java/src/bench/dead-screen.variants, seed=3, dim=768, latent=768, clusters=8, mix=write, turnover=15, checkpoints=15, filtered=0, filter-queries=0, restarts=0, min-recall=0, out=target/deadhard/out}
+SELF-QUERIES perCollection=10000 k=10 badRecall=0.9
+SHAPE name=p2000 probeEvery=1 runbookSha256=73417a337c0ff1a0270303d5999e8bce99d3e95f987cb223c94325c96fc62af7 seed=3 dim=768 rows=2000 collections=5 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=40 maxBatch=50 latent=768
+DATA shape=p2000 queries=3200 intrinsicDimension=66.8 dimensionNeighbours=100 contrast10=1.575
+VARIANT shape=p2000 variant=exact arm=exact atomicBatches=false fullAnswers=true settings=defaults
+CHECKPOINT shape=p2000 variant=exact n=0 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=1 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=2 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=3 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=4 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=5 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=6 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=7 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=8 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=9 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=10 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=11 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=12 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=13 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=14 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=exact n=15 recall=1.0000
+FINDABLE shape=p2000 variant=exact n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5374 tooFewHits=0 added=160000 deleted=105000 batches=5492 searches=33125 probes=146649 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=6351 distancesPerSearch=2000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=7402 tailPerSearch=0.0
+FINDABILITY shape=p2000 variant=exact lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2267 (BATCH) of 34 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2277 (BATCH) of 39 writes was seen in part
+EXAMPLE shape=p2000 variant=exact partOfBatch: collection 0 operation 2283 (BATCH) of 22 writes was seen in part
+VARIANT shape=p2000 variant=df10 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.1
+COUNTERS shape=p2000 variant=df10 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=40 sizeSealRows=80001 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=40 sealsShared=0 merges=1756 mergedRows=619362 searchCalls=1719296 segmentsSearched=1597819 segmentsMax=10 tailMax=9995 hostWaits=0 segmentsFinal=5 tailFinal=2126 bigMerges=1715 minutes=88335
+CHECKPOINT shape=p2000 variant=df10 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=11 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=12 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=13 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=13 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=14 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df10 n=15 recall=1.0000
+FINDABLE shape=p2000 variant=df10 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=df10 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5492 searches=33125 probes=146649 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=4.371 rowsRebuiltPerWrite=3.871 bytesHeldPerRow=3496 distancesPerSearch=1782.6 quantizedPerSearch=0.0 distancesPerRowWritten=4083.2 heapBytesPerRow=3502 tailPerSearch=1247.6
+FINDABILITY shape=p2000 variant=df10 lostShareFinal=0.0000 lostShareMax=0.0001 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+PRUNE shape=p2000 variant=df10 site=insert calls=745810 candidates=118269455 examined=109886923 keptByRule=6216538 keptByFill=0 stoppedAtLimit=64968
+PRUNE shape=p2000 variant=df10 site=reverse calls=297440 candidates=9740624 examined=9728714 keptByRule=5180616 keptByFill=4262568 stoppedAtLimit=11910
+VARIANT shape=p2000 variant=df20 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.2
+COUNTERS shape=p2000 variant=df20 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=40 sizeSealRows=80001 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=40 sealsShared=0 merges=962 mergedRows=274435 searchCalls=999417 segmentsSearched=862186 segmentsMax=10 tailMax=9995 hostWaits=0 segmentsFinal=5 tailFinal=2126 bigMerges=922 minutes=88335
+CHECKPOINT shape=p2000 variant=df20 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=11 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=12 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=13 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=14 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df20 n=15 recall=1.0000
+FINDABLE shape=p2000 variant=df20 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=df20 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5492 searches=33125 probes=146649 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=2.215 rowsRebuiltPerWrite=1.715 bytesHeldPerRow=4027 distancesPerSearch=1802.4 quantizedPerSearch=0.0 distancesPerRowWritten=2093.5 heapBytesPerRow=4031 tailPerSearch=1247.6
+FINDABILITY shape=p2000 variant=df20 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+PRUNE shape=p2000 variant=df20 site=insert calls=377833 candidates=60056636 examined=55632133 keptByRule=3164352 keptByFill=0 stoppedAtLimit=34113
+PRUNE shape=p2000 variant=df20 site=reverse calls=158641 candidates=5191521 examined=5184868 keptByRule=2790875 keptByFill=2242005 stoppedAtLimit=6653
+VARIANT shape=p2000 variant=df30 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.3
+COUNTERS shape=p2000 variant=df30 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=40 sizeSealRows=80001 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=40 sealsShared=0 merges=633 mergedRows=160094 searchCalls=819656 segmentsSearched=686376 segmentsMax=10 tailMax=9995 hostWaits=0 segmentsFinal=5 tailFinal=2126 bigMerges=596 minutes=88335
+CHECKPOINT shape=p2000 variant=df30 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=11 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=12 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=13 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=13 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=14 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df30 n=15 recall=1.0000
+FINDABLE shape=p2000 variant=df30 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=df30 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5492 searches=33125 probes=146649 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=1.501 rowsRebuiltPerWrite=1.001 bytesHeldPerRow=4158 distancesPerSearch=1834.9 quantizedPerSearch=0.0 distancesPerRowWritten=1451.8 heapBytesPerRow=4200 tailPerSearch=1247.6
+FINDABILITY shape=p2000 variant=df30 lostShareFinal=0.0000 lostShareMax=0.0001 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+PRUNE shape=p2000 variant=df30 site=insert calls=255893 candidates=41078580 examined=37887248 keptByRule=2167275 keptByFill=0 stoppedAtLimit=24455
+PRUNE shape=p2000 variant=df30 site=reverse calls=114557 candidates=3748765 examined=3743640 keptByRule=2047977 keptByFill=1586231 stoppedAtLimit=5125
+VARIANT shape=p2000 variant=df50 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.5
+COUNTERS shape=p2000 variant=df50 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=40 sizeSealRows=80001 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=40 sealsShared=0 merges=367 mergedRows=69047 searchCalls=652014 segmentsSearched=520426 segmentsMax=10 tailMax=9995 hostWaits=0 segmentsFinal=5 tailFinal=2126 bigMerges=334 minutes=88335
+CHECKPOINT shape=p2000 variant=df50 n=0 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=1 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=2 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=3 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=4 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=5 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=6 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=7 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=8 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=9 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=10 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=11 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=12 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=13 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=14 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=p2000 variant=df50 n=15 recall=1.0000
+FINDABLE shape=p2000 variant=df50 n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=p2000 variant=df50 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5492 searches=33125 probes=146649 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.932 rowsRebuiltPerWrite=0.432 bytesHeldPerRow=4156 distancesPerSearch=1929.9 quantizedPerSearch=0.0 distancesPerRowWritten=950.8 heapBytesPerRow=4206 tailPerSearch=1247.6
+FINDABILITY shape=p2000 variant=df50 lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+PRUNE shape=p2000 variant=df50 site=insert calls=158711 candidates=26068488 examined=23804748 keptByRule=1380008 keptByFill=0 stoppedAtLimit=17131
+PRUNE shape=p2000 variant=df50 site=reverse calls=83654 candidates=2735190 examined=2731185 keptByRule=1518343 keptByFill=1133193 stoppedAtLimit=4005
+SHAPE name=a10k probeEvery=10 runbookSha256=8be6237aa630f08cc9ab5fee3f9297f1da7a5d37095da2cfb5b0c4f097e98b9d seed=3 dim=768 rows=10000 collections=1 turnover=15.0 clusters=8 searchesPerWrite=0.125 checkpoints=15 queries=100 maxBatch=50 latent=768
+DATA shape=a10k queries=1600 intrinsicDimension=101.9 dimensionNeighbours=100 contrast10=1.596
+VARIANT shape=a10k variant=exact arm=exact atomicBatches=false fullAnswers=true settings=defaults
+CHECKPOINT shape=a10k variant=exact n=0 recall=1.0000
+FINDABLE shape=a10k variant=exact n=0 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=1 recall=1.0000
+FINDABLE shape=a10k variant=exact n=1 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=2 recall=1.0000
+FINDABLE shape=a10k variant=exact n=2 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=3 recall=1.0000
+FINDABLE shape=a10k variant=exact n=3 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=4 recall=1.0000
+FINDABLE shape=a10k variant=exact n=4 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=5 recall=1.0000
+FINDABLE shape=a10k variant=exact n=5 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=6 recall=1.0000
+FINDABLE shape=a10k variant=exact n=6 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=7 recall=1.0000
+FINDABLE shape=a10k variant=exact n=7 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=8 recall=1.0000
+FINDABLE shape=a10k variant=exact n=8 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=9 recall=1.0000
+FINDABLE shape=a10k variant=exact n=9 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=10 recall=1.0000
+FINDABLE shape=a10k variant=exact n=10 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=11 recall=1.0000
+FINDABLE shape=a10k variant=exact n=11 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=12 recall=1.0000
+FINDABLE shape=a10k variant=exact n=12 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=13 recall=1.0000
+FINDABLE shape=a10k variant=exact n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=14 recall=1.0000
+FINDABLE shape=a10k variant=exact n=14 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=exact n=15 recall=1.0000
+FINDABLE shape=a10k variant=exact n=15 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+RESULT shape=a10k variant=exact violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=5130 tooFewHits=0 added=160000 deleted=105000 batches=5237 searches=33125 probes=18777 recallFinal=1.0000 recallLowest=1.0000 recallChurnMean=1.0000 rowsBuiltPerWrite=0.000 rowsRebuiltPerWrite=0.000 bytesHeldPerRow=5097 distancesPerSearch=10000.0 quantizedPerSearch=0.0 distancesPerRowWritten=0.0 heapBytesPerRow=6565 tailPerSearch=0.0
+FINDABILITY shape=a10k variant=exact lostShareFinal=0.0000 lostShareMax=0.0000 shareBelow90Max=0.0000 recallWorst5pctLowest=1.0000 recallWorst1pctLowest=1.0000 recallMinQuery=1.0000
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11275 (BATCH) of 26 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11323 (BATCH) of 32 writes was seen in part
+EXAMPLE shape=a10k variant=exact partOfBatch: collection 0 operation 11336 (BATCH) of 31 writes was seen in part
+VARIANT shape=a10k variant=df10 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.1
+COUNTERS shape=a10k variant=df10 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=77 sizeSealRows=154272 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=77 sealsShared=0 merges=220 mergedRows=1971671 searchCalls=3256806 segmentsSearched=4280399 segmentsMax=1 tailMax=1999 hostWaits=0 segmentsFinal=1 tailFinal=844 bigMerges=220 minutes=88333
+CHECKPOINT shape=a10k variant=df10 n=0 recall=0.9920
+FINDABLE shape=a10k variant=df10 n=0 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=1 recall=1.0000
+FINDABLE shape=a10k variant=df10 n=1 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=df10 n=2 recall=0.9990
+FINDABLE shape=a10k variant=df10 n=2 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=3 recall=0.9970
+FINDABLE shape=a10k variant=df10 n=3 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=4 recall=0.9960
+FINDABLE shape=a10k variant=df10 n=4 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.9200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df10 n=5 recall=0.9940
+FINDABLE shape=a10k variant=df10 n=5 selfQueried=10000 lost=7 lostShare=0.0007 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=6 recall=0.9970
+FINDABLE shape=a10k variant=df10 n=6 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df10 n=7 recall=0.9990
+FINDABLE shape=a10k variant=df10 n=7 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=8 recall=0.9990
+FINDABLE shape=a10k variant=df10 n=8 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=9 recall=0.9970
+FINDABLE shape=a10k variant=df10 n=9 selfQueried=10000 lost=5 lostShare=0.0005 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df10 n=10 recall=0.9990
+FINDABLE shape=a10k variant=df10 n=10 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=11 recall=0.9960
+FINDABLE shape=a10k variant=df10 n=11 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=12 recall=0.9980
+FINDABLE shape=a10k variant=df10 n=12 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=13 recall=0.9980
+FINDABLE shape=a10k variant=df10 n=13 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=14 recall=0.9980
+FINDABLE shape=a10k variant=df10 n=14 selfQueried=10000 lost=6 lostShare=0.0006 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df10 n=15 recall=0.9980
+FINDABLE shape=a10k variant=df10 n=15 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a10k variant=df10 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5237 searches=33125 probes=18777 recallFinal=0.9980 recallLowest=0.9920 recallChurnMean=0.9977 rowsBuiltPerWrite=13.287 rowsRebuiltPerWrite=12.323 bytesHeldPerRow=3536 distancesPerSearch=2299.4 quantizedPerSearch=0.0 distancesPerRowWritten=29146.0 heapBytesPerRow=3556 tailPerSearch=1031.1
+FINDABILITY shape=a10k variant=df10 lostShareFinal=0.0002 lostShareMax=0.0009 shareBelow90Max=0.0100 recallWorst5pctLowest=0.9000 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+PRUNE shape=a10k variant=df10 site=insert calls=2269337 candidates=440957082 examined=319135321 keptByRule=26542201 keptByFill=0 stoppedAtLimit=848128
+PRUNE shape=a10k variant=df10 site=reverse calls=6143984 candidates=197369344 examined=196267664 keptByRule=144023867 keptByFill=47201493 stoppedAtLimit=1101680
+VARIANT shape=a10k variant=df20 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.2
+COUNTERS shape=a10k variant=df20 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=77 sizeSealRows=154272 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=77 sealsShared=0 merges=115 mergedRows=1056701 searchCalls=1705673 segmentsSearched=2724226 segmentsMax=1 tailMax=1999 hostWaits=0 segmentsFinal=1 tailFinal=844 bigMerges=115 minutes=88333
+CHECKPOINT shape=a10k variant=df20 n=0 recall=0.9920
+FINDABLE shape=a10k variant=df20 n=0 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=1 recall=0.9990
+FINDABLE shape=a10k variant=df20 n=1 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=2 recall=1.0000
+FINDABLE shape=a10k variant=df20 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=df20 n=3 recall=0.9970
+FINDABLE shape=a10k variant=df20 n=3 selfQueried=10000 lost=10 lostShare=0.0010 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=4 recall=0.9960
+FINDABLE shape=a10k variant=df20 n=4 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.9200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df20 n=5 recall=0.9940
+FINDABLE shape=a10k variant=df20 n=5 selfQueried=10000 lost=7 lostShare=0.0007 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=6 recall=0.9970
+FINDABLE shape=a10k variant=df20 n=6 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df20 n=7 recall=0.9990
+FINDABLE shape=a10k variant=df20 n=7 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=8 recall=0.9990
+FINDABLE shape=a10k variant=df20 n=8 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=9 recall=0.9970
+FINDABLE shape=a10k variant=df20 n=9 selfQueried=10000 lost=5 lostShare=0.0005 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df20 n=10 recall=0.9990
+FINDABLE shape=a10k variant=df20 n=10 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=11 recall=0.9960
+FINDABLE shape=a10k variant=df20 n=11 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=12 recall=0.9990
+FINDABLE shape=a10k variant=df20 n=12 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=13 recall=0.9980
+FINDABLE shape=a10k variant=df20 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=14 recall=0.9980
+FINDABLE shape=a10k variant=df20 n=14 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df20 n=15 recall=0.9980
+FINDABLE shape=a10k variant=df20 n=15 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a10k variant=df20 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5237 searches=33125 probes=18777 recallFinal=0.9980 recallLowest=0.9920 recallChurnMean=0.9977 rowsBuiltPerWrite=7.569 rowsRebuiltPerWrite=6.604 bytesHeldPerRow=3535 distancesPerSearch=2356.8 quantizedPerSearch=0.0 distancesPerRowWritten=16594.9 heapBytesPerRow=3567 tailPerSearch=1031.1
+FINDABILITY shape=a10k variant=df20 lostShareFinal=0.0002 lostShareMax=0.0010 shareBelow90Max=0.0100 recallWorst5pctLowest=0.9000 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+PRUNE shape=a10k variant=df20 site=insert calls=1292584 candidates=250330852 examined=180755249 keptByRule=15094652 keptByFill=0 stoppedAtLimit=484276
+PRUNE shape=a10k variant=df20 site=reverse calls=3489666 candidates=112182354 examined=111543573 keptByRule=82243093 keptByFill=26449595 stoppedAtLimit=638781
+VARIANT shape=a10k variant=df30 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.3
+COUNTERS shape=a10k variant=df30 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=77 sizeSealRows=154272 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=77 sealsShared=0 merges=76 mergedRows=745633 searchCalls=1383466 segmentsSearched=2398961 segmentsMax=1 tailMax=1999 hostWaits=0 segmentsFinal=1 tailFinal=844 bigMerges=76 minutes=88333
+CHECKPOINT shape=a10k variant=df30 n=0 recall=0.9920
+FINDABLE shape=a10k variant=df30 n=0 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=1 recall=0.9990
+FINDABLE shape=a10k variant=df30 n=1 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=2 recall=1.0000
+FINDABLE shape=a10k variant=df30 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=df30 n=3 recall=0.9970
+FINDABLE shape=a10k variant=df30 n=3 selfQueried=10000 lost=10 lostShare=0.0010 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=4 recall=0.9960
+FINDABLE shape=a10k variant=df30 n=4 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.9200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df30 n=5 recall=0.9940
+FINDABLE shape=a10k variant=df30 n=5 selfQueried=10000 lost=7 lostShare=0.0007 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=6 recall=0.9970
+FINDABLE shape=a10k variant=df30 n=6 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df30 n=7 recall=0.9990
+FINDABLE shape=a10k variant=df30 n=7 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=8 recall=0.9990
+FINDABLE shape=a10k variant=df30 n=8 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=9 recall=0.9970
+FINDABLE shape=a10k variant=df30 n=9 selfQueried=10000 lost=5 lostShare=0.0005 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df30 n=10 recall=0.9990
+FINDABLE shape=a10k variant=df30 n=10 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=11 recall=0.9960
+FINDABLE shape=a10k variant=df30 n=11 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=12 recall=0.9990
+FINDABLE shape=a10k variant=df30 n=12 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=13 recall=0.9980
+FINDABLE shape=a10k variant=df30 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=14 recall=0.9980
+FINDABLE shape=a10k variant=df30 n=14 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df30 n=15 recall=0.9980
+FINDABLE shape=a10k variant=df30 n=15 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a10k variant=df30 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5237 searches=33125 probes=18777 recallFinal=0.9980 recallLowest=0.9920 recallChurnMean=0.9977 rowsBuiltPerWrite=5.624 rowsRebuiltPerWrite=4.660 bytesHeldPerRow=3535 distancesPerSearch=2356.8 quantizedPerSearch=0.0 distancesPerRowWritten=12507.5 heapBytesPerRow=3567 tailPerSearch=1031.1
+FINDABILITY shape=a10k variant=df30 lostShareFinal=0.0002 lostShareMax=0.0010 shareBelow90Max=0.0100 recallWorst5pctLowest=0.9000 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+PRUNE shape=a10k variant=df30 site=insert calls=960469 candidates=185662618 examined=133261537 keptByRule=11242417 keptByFill=0 stoppedAtLimit=364538
+PRUNE shape=a10k variant=df30 site=reverse calls=2636917 candidates=84770485 examined=84272894 keptByRule=62560557 keptByFill=19573011 stoppedAtLimit=497591
+VARIANT shape=a10k variant=df50 arm=tier atomicBatches=true fullAnswers=true settings=writesPerMinute=3,virtualAgeMs=0,deadFraction=0.5
+COUNTERS shape=a10k variant=df50 ageSeals=0 ageSealRows=0 ageSealRows1=0 ageSealRows2to10=0 ageSealRows11to100=0 ageSealRows101to1000=0 ageSealRowsOver1000=0 sizeSeals=77 sizeSealRows=154272 sizeSealRows1=0 sizeSealRows2to10=0 sizeSealRows11to100=0 sizeSealRows101to1000=0 sizeSealRowsOver1000=77 sealsShared=0 merges=76 mergedRows=745633 searchCalls=1380435 segmentsSearched=2390945 segmentsMax=1 tailMax=1999 hostWaits=0 segmentsFinal=1 tailFinal=844 bigMerges=76 minutes=88333
+CHECKPOINT shape=a10k variant=df50 n=0 recall=0.9920
+FINDABLE shape=a10k variant=df50 n=0 selfQueried=10000 lost=9 lostShare=0.0009 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=1 recall=0.9990
+FINDABLE shape=a10k variant=df50 n=1 selfQueried=10000 lost=4 lostShare=0.0004 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=2 recall=1.0000
+FINDABLE shape=a10k variant=df50 n=2 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=1.0000 recallWorst1pct=1.0000 recallMinQuery=1.0000
+CHECKPOINT shape=a10k variant=df50 n=3 recall=0.9970
+FINDABLE shape=a10k variant=df50 n=3 selfQueried=10000 lost=10 lostShare=0.0010 shareBelow90=0.0000 recallWorst5pct=0.9400 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=4 recall=0.9960
+FINDABLE shape=a10k variant=df50 n=4 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0100 recallWorst5pct=0.9200 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df50 n=5 recall=0.9940
+FINDABLE shape=a10k variant=df50 n=5 selfQueried=10000 lost=7 lostShare=0.0007 shareBelow90=0.0000 recallWorst5pct=0.9000 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=6 recall=0.9970
+FINDABLE shape=a10k variant=df50 n=6 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df50 n=7 recall=0.9990
+FINDABLE shape=a10k variant=df50 n=7 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=8 recall=0.9990
+FINDABLE shape=a10k variant=df50 n=8 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=9 recall=0.9970
+FINDABLE shape=a10k variant=df50 n=9 selfQueried=10000 lost=5 lostShare=0.0005 shareBelow90=0.0100 recallWorst5pct=0.9400 recallWorst1pct=0.8000 recallMinQuery=0.8000
+CHECKPOINT shape=a10k variant=df50 n=10 recall=0.9990
+FINDABLE shape=a10k variant=df50 n=10 selfQueried=10000 lost=1 lostShare=0.0001 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=11 recall=0.9960
+FINDABLE shape=a10k variant=df50 n=11 selfQueried=10000 lost=3 lostShare=0.0003 shareBelow90=0.0000 recallWorst5pct=0.9200 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=12 recall=0.9990
+FINDABLE shape=a10k variant=df50 n=12 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9800 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=13 recall=0.9980
+FINDABLE shape=a10k variant=df50 n=13 selfQueried=10000 lost=0 lostShare=0.0000 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=14 recall=0.9980
+FINDABLE shape=a10k variant=df50 n=14 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+CHECKPOINT shape=a10k variant=df50 n=15 recall=0.9980
+FINDABLE shape=a10k variant=df50 n=15 selfQueried=10000 lost=2 lostShare=0.0002 shareBelow90=0.0000 recallWorst5pct=0.9600 recallWorst1pct=0.9000 recallMinQuery=0.9000
+RESULT shape=a10k variant=df50 violations=0 writeNotSeen=0 deletedReturned=0 oldScore=0 partOfBatch=0 tooFewHits=0 added=160000 deleted=105000 batches=5237 searches=33125 probes=18777 recallFinal=0.9980 recallLowest=0.9920 recallChurnMean=0.9977 rowsBuiltPerWrite=5.624 rowsRebuiltPerWrite=4.660 bytesHeldPerRow=3535 distancesPerSearch=2356.8 quantizedPerSearch=0.0 distancesPerRowWritten=12507.5 heapBytesPerRow=3576 tailPerSearch=1031.1
+FINDABILITY shape=a10k variant=df50 lostShareFinal=0.0002 lostShareMax=0.0010 shareBelow90Max=0.0100 recallWorst5pctLowest=0.9000 recallWorst1pctLowest=0.8000 recallMinQuery=0.8000
+PRUNE shape=a10k variant=df50 site=insert calls=960469 candidates=185662618 examined=133261537 keptByRule=11242417 keptByFill=0 stoppedAtLimit=364538
+PRUNE shape=a10k variant=df50 site=reverse calls=2636917 candidates=84770485 examined=84272894 keptByRule=62560557 keptByFill=19573011 stoppedAtLimit=497591
+SUMMARY status=OK failures=0

@@ -199,6 +199,11 @@ interface MemoryArm extends AutoCloseable {
                     // the size-threshold screen (S26, issue #275): settings of the arm, not of the tier, see Tier.beforeWrite
                     double perMinute = Double.parseDouble(ofTier.containsKey("writesPerMinute") ? ofTier.remove("writesPerMinute") : "0");
                     long ageMs = Long.parseLong(ofTier.containsKey("virtualAgeMs") ? ofTier.remove("virtualAgeMs") : "0");
+                    // the dead-share and hard-tail screen (S44, issue #636): the host's executor runs its tasks only every sealLag written rows
+                    long lag = Long.parseLong(ofTier.containsKey("sealLag") ? ofTier.remove("sealLag") : "0");
+                    if (lag < 0 || (lag > 0 && perMinute == 0)) {
+                        throw new IllegalArgumentException("sealLag must be 0 or more, and needs writesPerMinute above 0 (variant " + name + ")");
+                    }
                     if (!(perMinute >= 0 && perMinute < 1e9) || ageMs < 0 || (ageMs > 0 && perMinute == 0)) {
                         throw new IllegalArgumentException(
                             "writesPerMinute must be 0 or more, and virtualAgeMs needs writesPerMinute above 0 (variant " + name + ")"
@@ -211,7 +216,8 @@ interface MemoryArm extends AutoCloseable {
                     if (perMinute > 0 && reopen.equals("true")) throw new IllegalArgumentException(
                         "writesPerMinute and reopen do not go together (variant " + name + ")"
                     );
-                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs);
+                    if (lag > 0 && reopen.equals("true")) throw new IllegalArgumentException("sealLag and reopen do not go together (variant " + name + ")");
+                    yield new Tier(dim, c, reopen.equals("true"), perMinute, ageMs, lag);
                 }
                 case "graph" -> {
                     refuse(
@@ -419,6 +425,14 @@ interface MemoryArm extends AutoCloseable {
          */
         private final double msPerWrite;
         private final long ageMs;
+        /**
+         * The dead-share and hard-tail screen (S44, issue #636). With {@code sealLag} above 0 the host's executor keeps the maintenance task it
+         * is given and runs it only after that many written rows, so the writer is faster than the seals; a write that finds the tail at the hard
+         * limit ({@code awaitCapacity} says no) runs the task at once, as a host that waits for room does. {@code tailMax} is the largest tail.
+         */
+        private final long lag;
+        private final java.util.ArrayDeque<Runnable> pending = new java.util.ArrayDeque<>();
+        private long sinceRun, hostWaits, tailMax;
         /** the clock, and the time of the first row of the tail */
         private double now, first;
         private TieredIndex.Stats last;
@@ -426,16 +440,17 @@ interface MemoryArm extends AutoCloseable {
         private long segmentsMax;
 
         Tier(int dim, TieredIndex.Config config, boolean reopen) {
-            this(dim, config, reopen, 0, 0);
+            this(dim, config, reopen, 0, 0, 0);
         }
 
-        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs) {
+        Tier(int dim, TieredIndex.Config config, boolean reopen, double writesPerMinute, long ageMs, long lag) {
             this.dim = dim;
+            this.lag = lag;
             this.config = config;
             this.reopen = reopen;
             this.msPerWrite = writesPerMinute > 0 ? 60_000.0 / writesPerMinute : 0;
             this.ageMs = ageMs;
-            index = new TieredIndex(dim, Metric.COSINE, config, INLINE);
+            index = new TieredIndex(dim, Metric.COSINE, config, lag > 0 ? deferred() : INLINE);
             if (msPerWrite > 0) {
                 last = index.stats();
                 for (String kind : List.of("age", "size")) {
@@ -447,10 +462,50 @@ interface MemoryArm extends AutoCloseable {
             }
         }
 
+        /** a host environment whose executor only keeps the tasks; {@link #runPending} runs them */
+        private HostEnv deferred() {
+            return new HostEnv() {
+                @Override
+                public Executor executor() {
+                    return pending::add;
+                }
+
+                @Override
+                public Permit acquireBuild(BuildKind kind, long estimatedPeakBytes) {
+                    return () -> {};
+                }
+            };
+        }
+
+        private boolean runPending() {
+            boolean any = false;
+            for (Runnable r = pending.poll(); r != null; r = pending.poll()) {
+                r.run();
+                any = true;
+            }
+            if (any) account("size");
+            return any;
+        }
+
+        /** the host's side of the lag: its timer runs the kept task every {@code lag} written rows, and a full tail runs it at once */
+        private void hostRuns(int rows) {
+            sinceRun += rows;
+            if (sinceRun >= lag) {
+                sinceRun = 0;
+                runPending();
+            }
+            for (int round = 0; round < 8 && !index.awaitCapacity(System.nanoTime()); round++) {
+                hostWaits++;
+                index.maintain();
+                if (!runPending()) break;
+            }
+        }
+
         /** before a write of {@code rows} rows: the clock moves on, and the seal by age that has become due runs first */
         private void beforeWrite(int rows) {
             if (msPerWrite == 0) return;
             now += rows * msPerWrite;
+            if (lag > 0) hostRuns(rows);
             TieredIndex.Stats s = index.stats();
             if (ageMs > 0 && s.tailSize() > 0 && s.live() >= config.smallLimit() && now - first > ageMs) {
                 index.sealNow();
@@ -466,6 +521,7 @@ interface MemoryArm extends AutoCloseable {
             long seals = last.seals();
             account("size");
             int tail = last.tailSize();
+            tailMax = Math.max(tailMax, tail);
             if (tail > 0 && (tailBefore == 0 || last.seals() > seals)) first = now;
         }
 
@@ -558,6 +614,8 @@ interface MemoryArm extends AutoCloseable {
             if (msPerWrite > 0) {
                 Map<String, Long> own = new LinkedHashMap<>(sizes);
                 own.put("segmentsMax", segmentsMax);
+                own.put("tailMax", tailMax);
+                own.put("hostWaits", hostWaits);
                 own.put("segmentsFinal", (long) index.segmentCount());
                 own.put("tailFinal", (long) index.stats().tailSize());
                 own.put("bigMerges", index.stats().bigMerges());

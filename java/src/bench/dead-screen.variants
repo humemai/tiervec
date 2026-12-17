@@ -1,0 +1,9 @@
+# The dead-share arms of the dead-share and hard-tail screen S44 (docs/SCREEN-IDEAS.md, "The dead-share and hard-tail screen", issue #636),
+# one per line: name arm key=value ... Every tier variant keeps a clock of its own (MemoryArm.Tier), 3 written rows a minute, with no seal
+# by age (virtualAgeMs=0), so that the tiny segments of the seal by age (#297) do not mix into the compactions. A name says the deadFraction;
+# df30 is the default and the control. The rules were written before the first run.
+exact exact
+df10 tier writesPerMinute=3 virtualAgeMs=0 deadFraction=0.1
+df20 tier writesPerMinute=3 virtualAgeMs=0 deadFraction=0.2
+df30 tier writesPerMinute=3 virtualAgeMs=0 deadFraction=0.3
+df50 tier writesPerMinute=3 virtualAgeMs=0 deadFraction=0.5

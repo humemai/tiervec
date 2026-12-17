@@ -1,0 +1,1 @@
+HEAT verdict=throttled throttle_ms_grew=36 samples=2 roundsStart=1797523001 roundsEnd=1797523015 periodS=61.6

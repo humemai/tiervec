@@ -1,0 +1,377 @@
+COMMIT 4e3371c5e1385af0e7deebaf7bc72e175370f4fb (head of perf/607-prefetch that the kit pins)
+built /home/tk/build-scratch/tiervec-prefetch607-work-20261215/target/release/examples/prefetch607
+COMMIT 4e3371c5e1385af0e7deebaf7bc72e175370f4fb (head of perf/607-prefetch that the kit pins)
+CELL rand-2k-sq8 attempt 1 of at most 3 (heat rule)
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797520969.076
+ROUND 1 rows 2000 dim 768 mode sq8 off_us 160.27 on_us 174.63
+ROUND 2 rows 2000 dim 768 mode sq8 off_us 158.56 on_us 171.46
+ROUND 3 rows 2000 dim 768 mode sq8 off_us 159.15 on_us 171.33
+ROUNDS epoch_end 1797520969.176
+SUMMARY rows 2000 dim 768 mode sq8 rounds 3 off_us q1 158.56 med 159.15 q3 160.27 on_us q1 171.33 med 171.46 q3 174.63 ratio_off_over_on q1 0.918 med 0.925 q3 0.929 hits_equal_every_round true
+rows 2000 dim 768 mode sq8 ef 100 queries 100 rounds 3: median us per search, without 159.1, with 171.5, ratio 0.928; hits equal in every round
+HEAT verdict=no-samples reason=samples-do-not-cover-span start=1797520969 end=1797520969 period=61.9
+CELL rand-2k-fp32 attempt 1 of at most 3 (heat rule)
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797521179.435
+ROUND 1 rows 2000 dim 768 mode fp32 off_us 129.64 on_us 156.98
+ROUND 2 rows 2000 dim 768 mode fp32 off_us 129.25 on_us 155.55
+ROUND 3 rows 2000 dim 768 mode fp32 off_us 130.14 on_us 156.61
+ROUNDS epoch_end 1797521179.521
+SUMMARY rows 2000 dim 768 mode fp32 rounds 3 off_us q1 129.25 med 129.64 q3 130.14 on_us q1 155.55 med 156.61 q3 156.98 ratio_off_over_on q1 0.826 med 0.831 q3 0.831 hits_equal_every_round true
+rows 2000 dim 768 mode fp32 ef 100 queries 100 rounds 3: median us per search, without 129.6, with 156.6, ratio 0.828; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797521179 roundsEnd=1797521180 periodS=61.7
+| cell | attempt | rounds | off us med (q1-q3) | on us med (q1-q3) | ratio off/on med (q1-q3) | heat |
+|---|---|---|---|---|---|---|
+| rand-2k-fp32 | attempt-1 | 3 | 129.64 (129.25-130.14) | 156.61 (155.55-156.98) | 0.831 (0.826-0.831) | verdict=clean |
+| rand-2k-sq8 | attempt-1 | 3 | 159.15 (158.56-160.27) | 171.46 (171.33-174.63) | 0.925 (0.918-0.929) | verdict=no-samples |
+claim smoke finished
+COMMIT 4e3371c5e1385af0e7deebaf7bc72e175370f4fb (head of perf/607-prefetch that the kit pins)
+CELL rand-2k-sq8 attempt 1 of at most 3 (heat rule)
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797521341.640
+ROUND 1 rows 2000 dim 768 mode sq8 off_us 127.55 on_us 138.45
+ROUND 2 rows 2000 dim 768 mode sq8 off_us 128.22 on_us 138.37
+ROUND 3 rows 2000 dim 768 mode sq8 off_us 127.75 on_us 138.54
+ROUND 4 rows 2000 dim 768 mode sq8 off_us 128.14 on_us 139.19
+ROUND 5 rows 2000 dim 768 mode sq8 off_us 128.22 on_us 138.71
+ROUND 6 rows 2000 dim 768 mode sq8 off_us 128.03 on_us 140.04
+ROUND 7 rows 2000 dim 768 mode sq8 off_us 127.78 on_us 139.38
+ROUND 8 rows 2000 dim 768 mode sq8 off_us 128.13 on_us 138.44
+ROUND 9 rows 2000 dim 768 mode sq8 off_us 128.09 on_us 138.65
+ROUND 10 rows 2000 dim 768 mode sq8 off_us 127.71 on_us 138.84
+ROUND 11 rows 2000 dim 768 mode sq8 off_us 128.72 on_us 138.40
+ROUND 12 rows 2000 dim 768 mode sq8 off_us 128.40 on_us 138.08
+ROUND 13 rows 2000 dim 768 mode sq8 off_us 127.56 on_us 137.71
+ROUND 14 rows 2000 dim 768 mode sq8 off_us 127.84 on_us 138.30
+ROUND 15 rows 2000 dim 768 mode sq8 off_us 127.72 on_us 138.05
+ROUNDS epoch_end 1797521343.640
+SUMMARY rows 2000 dim 768 mode sq8 rounds 15 off_us q1 127.72 med 128.03 q3 128.22 on_us q1 138.30 med 138.45 q3 138.84 ratio_off_over_on q1 0.921 med 0.924 q3 0.926 hits_equal_every_round true
+rows 2000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 128.0, with 138.5, ratio 0.925; hits equal in every round
+HEAT verdict=no-samples reason=samples-do-not-cover-span start=1797521342 end=1797521344 period=61.6
+CELL rand-2k-fp32 attempt 1 of at most 3 (heat rule)
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797521554.054
+ROUND 1 rows 2000 dim 768 mode fp32 off_us 140.67 on_us 170.24
+ROUND 2 rows 2000 dim 768 mode fp32 off_us 141.88 on_us 169.36
+ROUND 3 rows 2000 dim 768 mode fp32 off_us 141.34 on_us 169.34
+ROUND 4 rows 2000 dim 768 mode fp32 off_us 140.92 on_us 172.91
+ROUND 5 rows 2000 dim 768 mode fp32 off_us 144.95 on_us 176.46
+ROUND 6 rows 2000 dim 768 mode fp32 off_us 144.41 on_us 172.36
+ROUND 7 rows 2000 dim 768 mode fp32 off_us 139.65 on_us 172.31
+ROUND 8 rows 2000 dim 768 mode fp32 off_us 139.47 on_us 168.28
+ROUND 9 rows 2000 dim 768 mode fp32 off_us 142.55 on_us 168.45
+ROUND 10 rows 2000 dim 768 mode fp32 off_us 144.89 on_us 174.57
+ROUND 11 rows 2000 dim 768 mode fp32 off_us 147.26 on_us 176.90
+ROUND 12 rows 2000 dim 768 mode fp32 off_us 143.86 on_us 175.97
+ROUND 13 rows 2000 dim 768 mode fp32 off_us 145.27 on_us 174.52
+ROUND 14 rows 2000 dim 768 mode fp32 off_us 145.49 on_us 173.88
+ROUND 15 rows 2000 dim 768 mode fp32 off_us 146.56 on_us 173.60
+ROUNDS epoch_end 1797521556.424
+SUMMARY rows 2000 dim 768 mode fp32 rounds 15 off_us q1 140.92 med 143.86 q3 145.27 on_us q1 169.36 med 172.91 q3 174.57 ratio_off_over_on q1 0.821 med 0.832 q3 0.838 hits_equal_every_round true
+rows 2000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 143.9, with 172.9, ratio 0.832; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797521554 roundsEnd=1797521556 periodS=61.6
+CELL rand-20k-sq8 attempt 1 of at most 3 (heat rule)
+built 20000 x 768 in 2 s
+ROUNDS epoch_start 1797521698.873
+ROUND 1 rows 20000 dim 768 mode sq8 off_us 269.32 on_us 252.04
+ROUND 2 rows 20000 dim 768 mode sq8 off_us 267.75 on_us 251.70
+ROUND 3 rows 20000 dim 768 mode sq8 off_us 268.08 on_us 251.76
+ROUND 4 rows 20000 dim 768 mode sq8 off_us 268.97 on_us 251.79
+ROUND 5 rows 20000 dim 768 mode sq8 off_us 268.80 on_us 252.20
+ROUND 6 rows 20000 dim 768 mode sq8 off_us 268.54 on_us 251.65
+ROUND 7 rows 20000 dim 768 mode sq8 off_us 268.38 on_us 251.57
+ROUND 8 rows 20000 dim 768 mode sq8 off_us 264.30 on_us 250.01
+ROUND 9 rows 20000 dim 768 mode sq8 off_us 258.78 on_us 250.59
+ROUND 10 rows 20000 dim 768 mode sq8 off_us 258.42 on_us 249.86
+ROUND 11 rows 20000 dim 768 mode sq8 off_us 259.10 on_us 249.60
+ROUND 12 rows 20000 dim 768 mode sq8 off_us 259.75 on_us 249.77
+ROUND 13 rows 20000 dim 768 mode sq8 off_us 258.79 on_us 250.48
+ROUND 14 rows 20000 dim 768 mode sq8 off_us 257.97 on_us 249.90
+ROUND 15 rows 20000 dim 768 mode sq8 off_us 258.88 on_us 249.94
+ROUNDS epoch_end 1797521702.733
+SUMMARY rows 20000 dim 768 mode sq8 rounds 15 off_us q1 258.79 med 264.30 q3 268.54 on_us q1 249.90 med 250.59 q3 251.76 ratio_off_over_on q1 1.034 med 1.057 q3 1.067 hits_equal_every_round true
+rows 20000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 264.3, with 250.6, ratio 1.055; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797521699 roundsEnd=1797521703 periodS=61.6
+CELL rand-20k-fp32 attempt 1 of at most 3 (heat rule)
+built 20000 x 768 in 2 s
+ROUNDS epoch_start 1797521845.290
+ROUND 1 rows 20000 dim 768 mode fp32 off_us 491.24 on_us 488.92
+ROUND 2 rows 20000 dim 768 mode fp32 off_us 492.63 on_us 488.24
+ROUND 3 rows 20000 dim 768 mode fp32 off_us 491.63 on_us 489.01
+ROUND 4 rows 20000 dim 768 mode fp32 off_us 491.88 on_us 489.08
+ROUND 5 rows 20000 dim 768 mode fp32 off_us 491.59 on_us 489.02
+ROUND 6 rows 20000 dim 768 mode fp32 off_us 491.77 on_us 488.46
+ROUND 7 rows 20000 dim 768 mode fp32 off_us 492.40 on_us 488.62
+ROUND 8 rows 20000 dim 768 mode fp32 off_us 491.60 on_us 488.10
+ROUND 9 rows 20000 dim 768 mode fp32 off_us 491.35 on_us 488.61
+ROUND 10 rows 20000 dim 768 mode fp32 off_us 491.83 on_us 489.65
+ROUND 11 rows 20000 dim 768 mode fp32 off_us 491.54 on_us 488.08
+ROUND 12 rows 20000 dim 768 mode fp32 off_us 491.56 on_us 488.58
+ROUND 13 rows 20000 dim 768 mode fp32 off_us 491.87 on_us 488.84
+ROUND 14 rows 20000 dim 768 mode fp32 off_us 491.31 on_us 487.89
+ROUND 15 rows 20000 dim 768 mode fp32 off_us 491.59 on_us 488.48
+ROUNDS epoch_end 1797521852.643
+SUMMARY rows 20000 dim 768 mode fp32 rounds 15 off_us q1 491.54 med 491.60 q3 491.87 on_us q1 488.24 med 488.61 q3 489.01 ratio_off_over_on q1 1.005 med 1.006 q3 1.007 hits_equal_every_round true
+rows 20000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 491.6, with 488.6, ratio 1.006; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797521845 roundsEnd=1797521853 periodS=61.6
+CELL rand-100k-sq8 attempt 1 of at most 3 (heat rule)
+built 100000 x 768 in 24 s
+ROUNDS epoch_start 1797522016.903
+ROUND 1 rows 100000 dim 768 mode sq8 off_us 744.80 on_us 548.85
+ROUND 2 rows 100000 dim 768 mode sq8 off_us 749.53 on_us 567.73
+ROUND 3 rows 100000 dim 768 mode sq8 off_us 750.88 on_us 565.60
+ROUND 4 rows 100000 dim 768 mode sq8 off_us 750.47 on_us 569.55
+ROUND 5 rows 100000 dim 768 mode sq8 off_us 766.16 on_us 577.68
+ROUND 6 rows 100000 dim 768 mode sq8 off_us 766.01 on_us 580.36
+ROUND 7 rows 100000 dim 768 mode sq8 off_us 762.11 on_us 578.49
+ROUND 8 rows 100000 dim 768 mode sq8 off_us 769.24 on_us 582.18
+ROUND 9 rows 100000 dim 768 mode sq8 off_us 769.73 on_us 572.38
+ROUND 10 rows 100000 dim 768 mode sq8 off_us 764.13 on_us 574.51
+ROUND 11 rows 100000 dim 768 mode sq8 off_us 752.70 on_us 578.59
+ROUND 12 rows 100000 dim 768 mode sq8 off_us 748.00 on_us 570.71
+ROUND 13 rows 100000 dim 768 mode sq8 off_us 747.06 on_us 573.80
+ROUND 14 rows 100000 dim 768 mode sq8 off_us 732.14 on_us 546.12
+ROUND 15 rows 100000 dim 768 mode sq8 off_us 729.92 on_us 547.27
+ROUNDS epoch_end 1797522026.822
+SUMMARY rows 100000 dim 768 mode sq8 rounds 15 off_us q1 747.06 med 750.88 q3 766.01 on_us q1 565.60 med 572.38 q3 578.49 ratio_off_over_on q1 1.317 med 1.321 q3 1.334 hits_equal_every_round true
+rows 100000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 750.9, with 572.4, ratio 1.312; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=3 roundsStart=1797522017 roundsEnd=1797522027 periodS=61.5
+CELL rand-100k-fp32 attempt 1 of at most 3 (heat rule)
+built 100000 x 768 in 24 s
+ROUNDS epoch_start 1797522191.770
+ROUND 1 rows 100000 dim 768 mode fp32 off_us 1066.36 on_us 1056.27
+ROUND 2 rows 100000 dim 768 mode fp32 off_us 1066.45 on_us 1052.04
+ROUND 3 rows 100000 dim 768 mode fp32 off_us 1062.76 on_us 1057.36
+ROUND 4 rows 100000 dim 768 mode fp32 off_us 1064.50 on_us 1055.46
+ROUND 5 rows 100000 dim 768 mode fp32 off_us 1063.62 on_us 1053.75
+ROUND 6 rows 100000 dim 768 mode fp32 off_us 1068.19 on_us 1055.82
+ROUND 7 rows 100000 dim 768 mode fp32 off_us 1068.68 on_us 1054.64
+ROUND 8 rows 100000 dim 768 mode fp32 off_us 1058.00 on_us 1052.54
+ROUND 9 rows 100000 dim 768 mode fp32 off_us 1063.55 on_us 1054.17
+ROUND 10 rows 100000 dim 768 mode fp32 off_us 1064.06 on_us 1051.51
+ROUND 11 rows 100000 dim 768 mode fp32 off_us 1063.75 on_us 1044.53
+ROUND 12 rows 100000 dim 768 mode fp32 off_us 1072.98 on_us 1054.28
+ROUND 13 rows 100000 dim 768 mode fp32 off_us 1065.48 on_us 1050.29
+ROUND 14 rows 100000 dim 768 mode fp32 off_us 1068.06 on_us 1055.49
+ROUND 15 rows 100000 dim 768 mode fp32 off_us 1062.79 on_us 1046.68
+ROUNDS epoch_end 1797522207.657
+SUMMARY rows 100000 dim 768 mode fp32 rounds 15 off_us q1 1063.55 med 1064.50 q3 1068.06 on_us q1 1051.51 med 1054.17 q3 1055.49 ratio_off_over_on q1 1.009 med 1.012 q3 1.014 hits_equal_every_round true
+rows 100000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 1064.5, with 1054.2, ratio 1.010; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=3 roundsStart=1797522192 roundsEnd=1797522208 periodS=61.5
+CELL rand-1m-sq8 attempt 1 of at most 3 (heat rule)
+built 1000000 x 768 in 245 s
+ROUNDS epoch_start 1797522593.037
+ROUND 1 rows 1000000 dim 768 mode sq8 off_us 768.83 on_us 471.40
+ROUND 2 rows 1000000 dim 768 mode sq8 off_us 765.18 on_us 472.25
+ROUND 3 rows 1000000 dim 768 mode sq8 off_us 767.41 on_us 470.08
+ROUND 4 rows 1000000 dim 768 mode sq8 off_us 763.37 on_us 471.26
+ROUND 5 rows 1000000 dim 768 mode sq8 off_us 766.63 on_us 471.41
+ROUND 6 rows 1000000 dim 768 mode sq8 off_us 763.39 on_us 471.18
+ROUND 7 rows 1000000 dim 768 mode sq8 off_us 765.14 on_us 470.19
+ROUND 8 rows 1000000 dim 768 mode sq8 off_us 763.69 on_us 471.56
+ROUND 9 rows 1000000 dim 768 mode sq8 off_us 765.33 on_us 471.73
+ROUND 10 rows 1000000 dim 768 mode sq8 off_us 766.53 on_us 471.99
+ROUND 11 rows 1000000 dim 768 mode sq8 off_us 768.18 on_us 471.61
+ROUND 12 rows 1000000 dim 768 mode sq8 off_us 768.57 on_us 473.88
+ROUND 13 rows 1000000 dim 768 mode sq8 off_us 768.57 on_us 471.27
+ROUND 14 rows 1000000 dim 768 mode sq8 off_us 769.48 on_us 470.88
+ROUND 15 rows 1000000 dim 768 mode sq8 off_us 771.73 on_us 471.88
+ROUNDS epoch_end 1797522602.325
+SUMMARY rows 1000000 dim 768 mode sq8 rounds 15 off_us q1 765.14 med 766.63 q3 768.57 on_us q1 471.18 med 471.41 q3 471.88 ratio_off_over_on q1 1.620 med 1.626 q3 1.631 hits_equal_every_round true
+rows 1000000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 766.6, with 471.4, ratio 1.626; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797522593 roundsEnd=1797522602 periodS=61.5
+CELL rand-1m-fp32 attempt 1 of at most 3 (heat rule)
+built 1000000 x 768 in 258 s
+ROUNDS epoch_start 1797523001.397
+ROUND 1 rows 1000000 dim 768 mode fp32 off_us 1045.40 on_us 883.04
+ROUND 2 rows 1000000 dim 768 mode fp32 off_us 1036.72 on_us 849.59
+ROUND 3 rows 1000000 dim 768 mode fp32 off_us 958.67 on_us 867.56
+ROUND 4 rows 1000000 dim 768 mode fp32 off_us 978.23 on_us 789.52
+ROUND 5 rows 1000000 dim 768 mode fp32 off_us 978.56 on_us 786.14
+ROUND 6 rows 1000000 dim 768 mode fp32 off_us 984.02 on_us 772.13
+ROUND 7 rows 1000000 dim 768 mode fp32 off_us 947.57 on_us 769.43
+ROUND 8 rows 1000000 dim 768 mode fp32 off_us 950.82 on_us 768.58
+ROUND 9 rows 1000000 dim 768 mode fp32 off_us 950.29 on_us 769.44
+ROUND 10 rows 1000000 dim 768 mode fp32 off_us 951.27 on_us 769.54
+ROUND 11 rows 1000000 dim 768 mode fp32 off_us 951.46 on_us 769.48
+ROUND 12 rows 1000000 dim 768 mode fp32 off_us 951.22 on_us 759.97
+ROUND 13 rows 1000000 dim 768 mode fp32 off_us 994.54 on_us 777.35
+ROUND 14 rows 1000000 dim 768 mode fp32 off_us 969.67 on_us 796.12
+ROUND 15 rows 1000000 dim 768 mode fp32 off_us 1026.26 on_us 805.53
+ROUNDS epoch_end 1797523014.701
+SUMMARY rows 1000000 dim 768 mode fp32 rounds 15 off_us q1 951.22 med 969.67 q3 994.54 on_us q1 769.44 med 777.35 q3 805.53 ratio_off_over_on q1 1.220 med 1.236 q3 1.252 hits_equal_every_round true
+rows 1000000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 969.7, with 777.4, ratio 1.247; hits equal in every round
+HEAT verdict=throttled throttle_ms_grew=36 samples=2 roundsStart=1797523001 roundsEnd=1797523015 periodS=61.6
+rand-1m-fp32 attempt 1 is invalid: throttled while its rounds ran
+CELL rand-1m-fp32 attempt 2 of at most 3 (heat rule)
+built 1000000 x 768 in 254 s
+ROUNDS epoch_start 1797523339.589
+ROUND 1 rows 1000000 dim 768 mode fp32 off_us 1040.41 on_us 908.37
+ROUND 2 rows 1000000 dim 768 mode fp32 off_us 1054.57 on_us 878.29
+ROUND 3 rows 1000000 dim 768 mode fp32 off_us 989.93 on_us 804.86
+ROUND 4 rows 1000000 dim 768 mode fp32 off_us 1019.18 on_us 843.75
+ROUND 5 rows 1000000 dim 768 mode fp32 off_us 1027.96 on_us 886.30
+ROUND 6 rows 1000000 dim 768 mode fp32 off_us 999.54 on_us 831.10
+ROUND 7 rows 1000000 dim 768 mode fp32 off_us 994.35 on_us 788.45
+ROUND 8 rows 1000000 dim 768 mode fp32 off_us 1009.85 on_us 795.19
+ROUND 9 rows 1000000 dim 768 mode fp32 off_us 1042.57 on_us 826.84
+ROUND 10 rows 1000000 dim 768 mode fp32 off_us 1378.97 on_us 861.78
+ROUND 11 rows 1000000 dim 768 mode fp32 off_us 1075.52 on_us 860.99
+ROUND 12 rows 1000000 dim 768 mode fp32 off_us 1086.72 on_us 913.93
+ROUND 13 rows 1000000 dim 768 mode fp32 off_us 1060.35 on_us 878.58
+ROUND 14 rows 1000000 dim 768 mode fp32 off_us 1049.87 on_us 882.34
+ROUND 15 rows 1000000 dim 768 mode fp32 off_us 1002.29 on_us 824.39
+ROUNDS epoch_end 1797523353.898
+SUMMARY rows 1000000 dim 768 mode fp32 rounds 15 off_us q1 1002.29 med 1040.41 q3 1060.35 on_us q1 824.39 med 860.99 q3 882.34 ratio_off_over_on q1 1.190 med 1.208 q3 1.261 hits_equal_every_round true
+rows 1000000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 1040.4, with 861.0, ratio 1.208; hits equal in every round
+HEAT verdict=throttled throttle_ms_grew=4 samples=2 roundsStart=1797523340 roundsEnd=1797523354 periodS=61.5
+rand-1m-fp32 attempt 2 is invalid: throttled while its rounds ran
+CELL rand-1m-fp32 attempt 3 of at most 3 (heat rule)
+built 1000000 x 768 in 267 s
+ROUNDS epoch_start 1797523761.826
+ROUND 1 rows 1000000 dim 768 mode fp32 off_us 1150.30 on_us 996.29
+ROUND 2 rows 1000000 dim 768 mode fp32 off_us 1139.52 on_us 983.03
+ROUND 3 rows 1000000 dim 768 mode fp32 off_us 1127.50 on_us 979.55
+ROUND 4 rows 1000000 dim 768 mode fp32 off_us 1121.63 on_us 952.63
+ROUND 5 rows 1000000 dim 768 mode fp32 off_us 1125.17 on_us 943.14
+ROUND 6 rows 1000000 dim 768 mode fp32 off_us 1152.41 on_us 970.07
+ROUND 7 rows 1000000 dim 768 mode fp32 off_us 1166.74 on_us 990.81
+ROUND 8 rows 1000000 dim 768 mode fp32 off_us 1176.81 on_us 1054.62
+ROUND 9 rows 1000000 dim 768 mode fp32 off_us 1187.06 on_us 1063.45
+ROUND 10 rows 1000000 dim 768 mode fp32 off_us 1190.52 on_us 1092.06
+ROUND 11 rows 1000000 dim 768 mode fp32 off_us 1176.82 on_us 1083.14
+ROUND 12 rows 1000000 dim 768 mode fp32 off_us 1159.59 on_us 1009.83
+ROUND 13 rows 1000000 dim 768 mode fp32 off_us 1145.57 on_us 1033.11
+ROUND 14 rows 1000000 dim 768 mode fp32 off_us 1160.38 on_us 1040.48
+ROUND 15 rows 1000000 dim 768 mode fp32 off_us 1190.46 on_us 1057.55
+ROUNDS epoch_end 1797523778.137
+SUMMARY rows 1000000 dim 768 mode fp32 rounds 15 off_us q1 1139.52 med 1159.59 q3 1176.82 on_us q1 979.55 med 1009.83 q3 1057.55 ratio_off_over_on q1 1.115 med 1.148 q3 1.177 hits_equal_every_round true
+rows 1000000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 1159.6, with 1009.8, ratio 1.148; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797523762 roundsEnd=1797523778 periodS=61.5
+CELL real-100k-sq8 attempt 1 of at most 3 (heat rule)
+built 100000 x 768 in 5 s
+ROUNDS epoch_start 1797523923.945
+ROUND 1 rows 100000 dim 768 mode sq8 off_us 361.33 on_us 270.67
+ROUND 2 rows 100000 dim 768 mode sq8 off_us 360.92 on_us 269.00
+ROUND 3 rows 100000 dim 768 mode sq8 off_us 358.96 on_us 268.40
+ROUND 4 rows 100000 dim 768 mode sq8 off_us 361.61 on_us 275.56
+ROUND 5 rows 100000 dim 768 mode sq8 off_us 357.64 on_us 273.18
+ROUND 6 rows 100000 dim 768 mode sq8 off_us 365.26 on_us 275.34
+ROUND 7 rows 100000 dim 768 mode sq8 off_us 354.37 on_us 272.69
+ROUND 8 rows 100000 dim 768 mode sq8 off_us 346.90 on_us 252.07
+ROUND 9 rows 100000 dim 768 mode sq8 off_us 321.98 on_us 239.34
+ROUND 10 rows 100000 dim 768 mode sq8 off_us 344.78 on_us 260.04
+ROUND 11 rows 100000 dim 768 mode sq8 off_us 343.58 on_us 260.02
+ROUND 12 rows 100000 dim 768 mode sq8 off_us 346.08 on_us 261.01
+ROUND 13 rows 100000 dim 768 mode sq8 off_us 340.62 on_us 262.37
+ROUND 14 rows 100000 dim 768 mode sq8 off_us 346.06 on_us 259.52
+ROUND 15 rows 100000 dim 768 mode sq8 off_us 345.46 on_us 262.21
+ROUNDS epoch_end 1797523928.554
+SUMMARY rows 100000 dim 768 mode sq8 rounds 15 off_us q1 344.78 med 346.90 q3 360.92 on_us q1 260.02 med 262.37 q3 272.69 ratio_off_over_on q1 1.312 med 1.326 q3 1.337 hits_equal_every_round true
+rows 100000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 346.9, with 262.4, ratio 1.322; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797523924 roundsEnd=1797523929 periodS=61.5
+CELL real-100k-fp32 attempt 1 of at most 3 (heat rule)
+built 100000 x 768 in 5 s
+ROUNDS epoch_start 1797524073.813
+ROUND 1 rows 100000 dim 768 mode fp32 off_us 413.49 on_us 394.89
+ROUND 2 rows 100000 dim 768 mode fp32 off_us 402.31 on_us 367.36
+ROUND 3 rows 100000 dim 768 mode fp32 off_us 353.59 on_us 359.03
+ROUND 4 rows 100000 dim 768 mode fp32 off_us 376.93 on_us 311.69
+ROUND 5 rows 100000 dim 768 mode fp32 off_us 328.40 on_us 310.04
+ROUND 6 rows 100000 dim 768 mode fp32 off_us 329.29 on_us 309.66
+ROUND 7 rows 100000 dim 768 mode fp32 off_us 340.73 on_us 324.37
+ROUND 8 rows 100000 dim 768 mode fp32 off_us 342.41 on_us 318.05
+ROUND 9 rows 100000 dim 768 mode fp32 off_us 337.11 on_us 320.74
+ROUND 10 rows 100000 dim 768 mode fp32 off_us 338.56 on_us 316.70
+ROUND 11 rows 100000 dim 768 mode fp32 off_us 338.73 on_us 315.33
+ROUND 12 rows 100000 dim 768 mode fp32 off_us 336.97 on_us 312.72
+ROUND 13 rows 100000 dim 768 mode fp32 off_us 339.48 on_us 316.15
+ROUND 14 rows 100000 dim 768 mode fp32 off_us 338.40 on_us 316.60
+ROUND 15 rows 100000 dim 768 mode fp32 off_us 335.17 on_us 315.50
+ROUNDS epoch_end 1797524078.893
+SUMMARY rows 100000 dim 768 mode fp32 rounds 15 off_us q1 336.97 med 338.73 q3 353.59 on_us q1 312.72 med 316.60 q3 324.37 ratio_off_over_on q1 1.051 med 1.069 q3 1.077 hits_equal_every_round true
+rows 100000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 338.7, with 316.6, ratio 1.070; hits equal in every round
+HEAT verdict=throttled throttle_ms_grew=2855 samples=2 roundsStart=1797524074 roundsEnd=1797524079 periodS=61.5
+real-100k-fp32 attempt 1 is invalid: throttled while its rounds ran
+CELL real-100k-fp32 attempt 2 of at most 3 (heat rule)
+built 100000 x 768 in 5 s
+ROUNDS epoch_start 1797524223.870
+ROUND 1 rows 100000 dim 768 mode fp32 off_us 339.91 on_us 313.90
+ROUND 2 rows 100000 dim 768 mode fp32 off_us 342.75 on_us 327.00
+ROUND 3 rows 100000 dim 768 mode fp32 off_us 383.54 on_us 332.08
+ROUND 4 rows 100000 dim 768 mode fp32 off_us 365.98 on_us 336.57
+ROUND 5 rows 100000 dim 768 mode fp32 off_us 361.52 on_us 338.51
+ROUND 6 rows 100000 dim 768 mode fp32 off_us 367.11 on_us 341.45
+ROUND 7 rows 100000 dim 768 mode fp32 off_us 358.48 on_us 340.95
+ROUND 8 rows 100000 dim 768 mode fp32 off_us 358.42 on_us 343.39
+ROUND 9 rows 100000 dim 768 mode fp32 off_us 367.94 on_us 340.55
+ROUND 10 rows 100000 dim 768 mode fp32 off_us 362.74 on_us 340.29
+ROUND 11 rows 100000 dim 768 mode fp32 off_us 360.98 on_us 349.24
+ROUND 12 rows 100000 dim 768 mode fp32 off_us 357.34 on_us 340.48
+ROUND 13 rows 100000 dim 768 mode fp32 off_us 363.88 on_us 339.75
+ROUND 14 rows 100000 dim 768 mode fp32 off_us 355.91 on_us 339.22
+ROUND 15 rows 100000 dim 768 mode fp32 off_us 355.41 on_us 347.47
+ROUNDS epoch_end 1797524229.106
+SUMMARY rows 100000 dim 768 mode fp32 rounds 15 off_us q1 355.91 med 360.98 q3 365.98 on_us q1 336.57 med 340.29 q3 341.45 ratio_off_over_on q1 1.048 med 1.066 q3 1.080 hits_equal_every_round true
+rows 100000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 361.0, with 340.3, ratio 1.061; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797524224 roundsEnd=1797524229 periodS=61.5
+CELL real-1m-sq8 attempt 1 of at most 3 (heat rule)
+built 1000000 x 768 in 86 s
+ROUNDS epoch_start 1797524454.907
+ROUND 1 rows 1000000 dim 768 mode sq8 off_us 554.14 on_us 364.43
+ROUND 2 rows 1000000 dim 768 mode sq8 off_us 548.23 on_us 367.12
+ROUND 3 rows 1000000 dim 768 mode sq8 off_us 549.39 on_us 366.56
+ROUND 4 rows 1000000 dim 768 mode sq8 off_us 549.62 on_us 367.05
+ROUND 5 rows 1000000 dim 768 mode sq8 off_us 551.39 on_us 367.25
+ROUND 6 rows 1000000 dim 768 mode sq8 off_us 544.29 on_us 368.76
+ROUND 7 rows 1000000 dim 768 mode sq8 off_us 552.48 on_us 370.12
+ROUND 8 rows 1000000 dim 768 mode sq8 off_us 552.54 on_us 368.96
+ROUND 9 rows 1000000 dim 768 mode sq8 off_us 553.78 on_us 369.44
+ROUND 10 rows 1000000 dim 768 mode sq8 off_us 554.99 on_us 371.77
+ROUND 11 rows 1000000 dim 768 mode sq8 off_us 556.25 on_us 371.35
+ROUND 12 rows 1000000 dim 768 mode sq8 off_us 555.53 on_us 372.18
+ROUND 13 rows 1000000 dim 768 mode sq8 off_us 555.42 on_us 370.99
+ROUND 14 rows 1000000 dim 768 mode sq8 off_us 555.95 on_us 372.11
+ROUND 15 rows 1000000 dim 768 mode sq8 off_us 556.60 on_us 372.14
+ROUNDS epoch_end 1797524461.823
+SUMMARY rows 1000000 dim 768 mode sq8 rounds 15 off_us q1 549.62 med 553.78 q3 555.53 on_us q1 367.12 med 369.44 q3 371.77 ratio_off_over_on q1 1.493 med 1.497 q3 1.499 hits_equal_every_round true
+rows 1000000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 553.8, with 369.4, ratio 1.499; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797524455 roundsEnd=1797524462 periodS=61.4
+CELL real-1m-fp32 attempt 1 of at most 3 (heat rule)
+built 1000000 x 768 in 84 s
+ROUNDS epoch_start 1797524686.220
+ROUND 1 rows 1000000 dim 768 mode fp32 off_us 549.58 on_us 477.43
+ROUND 2 rows 1000000 dim 768 mode fp32 off_us 548.55 on_us 478.64
+ROUND 3 rows 1000000 dim 768 mode fp32 off_us 551.64 on_us 478.10
+ROUND 4 rows 1000000 dim 768 mode fp32 off_us 555.41 on_us 485.98
+ROUND 5 rows 1000000 dim 768 mode fp32 off_us 552.61 on_us 486.47
+ROUND 6 rows 1000000 dim 768 mode fp32 off_us 547.65 on_us 473.26
+ROUND 7 rows 1000000 dim 768 mode fp32 off_us 549.82 on_us 474.69
+ROUND 8 rows 1000000 dim 768 mode fp32 off_us 532.34 on_us 450.30
+ROUND 9 rows 1000000 dim 768 mode fp32 off_us 529.18 on_us 452.41
+ROUND 10 rows 1000000 dim 768 mode fp32 off_us 543.48 on_us 462.19
+ROUND 11 rows 1000000 dim 768 mode fp32 off_us 530.43 on_us 466.07
+ROUND 12 rows 1000000 dim 768 mode fp32 off_us 540.46 on_us 474.74
+ROUND 13 rows 1000000 dim 768 mode fp32 off_us 940.95 on_us 472.77
+ROUND 14 rows 1000000 dim 768 mode fp32 off_us 544.84 on_us 469.45
+ROUND 15 rows 1000000 dim 768 mode fp32 off_us 542.32 on_us 470.94
+ROUNDS epoch_end 1797524694.037
+SUMMARY rows 1000000 dim 768 mode fp32 rounds 15 off_us q1 540.46 med 547.65 q3 551.64 on_us q1 466.07 med 473.26 q3 478.10 ratio_off_over_on q1 1.143 med 1.154 q3 1.170 hits_equal_every_round true
+rows 1000000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 547.7, with 473.3, ratio 1.157; hits equal in every round
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797524686 roundsEnd=1797524694 periodS=61.4
+| cell | attempt | rounds | off us med (q1-q3) | on us med (q1-q3) | ratio off/on med (q1-q3) | heat |
+|---|---|---|---|---|---|---|
+| rand-100k-fp32 | attempt-1 | 15 | 1064.50 (1063.55-1068.06) | 1054.17 (1051.51-1055.49) | 1.012 (1.009-1.014) | verdict=clean |
+| rand-100k-sq8 | attempt-1 | 15 | 750.88 (747.06-766.01) | 572.38 (565.60-578.49) | 1.321 (1.317-1.334) | verdict=clean |
+| rand-1m-fp32 | attempt-3 | 15 | 1159.59 (1139.52-1176.82) | 1009.83 (979.55-1057.55) | 1.148 (1.115-1.177) | verdict=clean |
+| rand-1m-sq8 | attempt-1 | 15 | 766.63 (765.14-768.57) | 471.41 (471.18-471.88) | 1.626 (1.620-1.631) | verdict=clean |
+| rand-20k-fp32 | attempt-1 | 15 | 491.60 (491.54-491.87) | 488.61 (488.24-489.01) | 1.006 (1.005-1.007) | verdict=clean |
+| rand-20k-sq8 | attempt-1 | 15 | 264.30 (258.79-268.54) | 250.59 (249.90-251.76) | 1.057 (1.034-1.067) | verdict=clean |
+| rand-2k-fp32 | attempt-1 | 15 | 143.86 (140.92-145.27) | 172.91 (169.36-174.57) | 0.832 (0.821-0.838) | verdict=clean |
+| rand-2k-sq8 | attempt-1 | 15 | 128.03 (127.72-128.22) | 138.45 (138.30-138.84) | 0.924 (0.921-0.926) | verdict=no-samples |
+| real-100k-fp32 | attempt-2 | 15 | 360.98 (355.91-365.98) | 340.29 (336.57-341.45) | 1.066 (1.048-1.080) | verdict=clean |
+| real-100k-sq8 | attempt-1 | 15 | 346.90 (344.78-360.92) | 262.37 (260.02-272.69) | 1.326 (1.312-1.337) | verdict=clean |
+| real-1m-fp32 | attempt-1 | 15 | 547.65 (540.46-551.64) | 473.26 (466.07-478.10) | 1.154 (1.143-1.170) | verdict=clean |
+| real-1m-sq8 | attempt-1 | 15 | 553.78 (549.62-555.53) | 369.44 (367.12-371.77) | 1.497 (1.493-1.499) | verdict=clean |
+claim ab finished

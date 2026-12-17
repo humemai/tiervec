@@ -1,0 +1,20 @@
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797521341.640
+ROUND 1 rows 2000 dim 768 mode sq8 off_us 127.55 on_us 138.45
+ROUND 2 rows 2000 dim 768 mode sq8 off_us 128.22 on_us 138.37
+ROUND 3 rows 2000 dim 768 mode sq8 off_us 127.75 on_us 138.54
+ROUND 4 rows 2000 dim 768 mode sq8 off_us 128.14 on_us 139.19
+ROUND 5 rows 2000 dim 768 mode sq8 off_us 128.22 on_us 138.71
+ROUND 6 rows 2000 dim 768 mode sq8 off_us 128.03 on_us 140.04
+ROUND 7 rows 2000 dim 768 mode sq8 off_us 127.78 on_us 139.38
+ROUND 8 rows 2000 dim 768 mode sq8 off_us 128.13 on_us 138.44
+ROUND 9 rows 2000 dim 768 mode sq8 off_us 128.09 on_us 138.65
+ROUND 10 rows 2000 dim 768 mode sq8 off_us 127.71 on_us 138.84
+ROUND 11 rows 2000 dim 768 mode sq8 off_us 128.72 on_us 138.40
+ROUND 12 rows 2000 dim 768 mode sq8 off_us 128.40 on_us 138.08
+ROUND 13 rows 2000 dim 768 mode sq8 off_us 127.56 on_us 137.71
+ROUND 14 rows 2000 dim 768 mode sq8 off_us 127.84 on_us 138.30
+ROUND 15 rows 2000 dim 768 mode sq8 off_us 127.72 on_us 138.05
+ROUNDS epoch_end 1797521343.640
+SUMMARY rows 2000 dim 768 mode sq8 rounds 15 off_us q1 127.72 med 128.03 q3 128.22 on_us q1 138.30 med 138.45 q3 138.84 ratio_off_over_on q1 0.921 med 0.924 q3 0.926 hits_equal_every_round true
+rows 2000 dim 768 mode sq8 ef 100 queries 500 rounds 15: median us per search, without 128.0, with 138.5, ratio 0.925; hits equal in every round

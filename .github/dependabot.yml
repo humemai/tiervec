@@ -13,18 +13,6 @@ updates:
       github-actions:
         patterns:
           - "*"
-  - package-ecosystem: maven
-    directory: /java
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 2
-    commit-message:
-      prefix: build
-    groups:
-      maven:
-        patterns:
-          - "*"
   # The crate of the Rust build (rust/Cargo.toml): arc-swap, the system crates of the directory lock, and the test tools proptest, loom and shuttle.
   - package-ecosystem: cargo
     directory: /rust

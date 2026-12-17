@@ -1,6 +1,6 @@
 site_name: tiervec
 site_url: https://docs.humem.ai/tiervec/
-site_description: Documentation for tiervec, a tiered vector index for agent-memory databases, in Java and in Rust (experimental)
+site_description: Documentation for tiervec, a tiered vector index for agent-memory databases, in Rust (experimental)
 site_author: HumemAI
 repo_url: https://github.com/humemai/tiervec
 repo_name: humemai/tiervec
@@ -108,10 +108,11 @@ nav:
       - Roadmap: ROADMAP.md
   - Design:
       - Design: DESIGN.md
+      - Hardware and quantization: QUANTIZATION.md
       - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
       - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
       - Segment files: SEGMENT-FORMAT.md
-      - Rust parity with Java: RUST-PARITY.md
+      - Rust parity with Java (record): RUST-PARITY.md
       - Conformance set: CONFORMANCE.md
       - The graph build: GRAPH-BUILD.md
       - Rust write path design: RUST-WRITE-PATH-DESIGN.md

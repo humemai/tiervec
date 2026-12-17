@@ -1,15 +1,16 @@
-//! The directory lock, taken with the call that the Java library takes.
+//! The directory lock.
 //!
-//! `checkpoint` and `open` of the Java library take an exclusive lock on the file `LOCK` of the index directory (`docs/SEGMENT-FORMAT.md`,
-//! "The lock call"): `FileChannel.tryLock()`, which is `fcntl(fd, F_SETLK)` with a whole-file write lock on Linux and macOS, and
-//! `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY` over the first `i64::MAX` bytes on Windows. The lock of
-//! `std::fs::File::try_lock` is another call on Unix (`flock`), and the two do not see each other: a Rust process that took it would own
-//! the directory beside a Java process that holds the lock (issue #254). This module takes the Java call, so that the two exclude each other.
+//! `checkpoint` and `open` take an exclusive lock on the file `LOCK` of the index directory (`docs/SEGMENT-FORMAT.md`, "The lock call"):
+//! `fcntl(fd, F_SETLK)` with a whole-file write lock on Linux and macOS, and `LockFileEx` with
+//! `LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY` over the first `i64::MAX` bytes on Windows. This is the call that
+//! `FileChannel.tryLock()` of the Java build made (removed 2026-12-17, branch `java-final`), so a directory that a JVM still holds is refused
+//! too (issue #254). The lock of `std::fs::File::try_lock` is another call on Unix (`flock`), and the two do not see each other, which is why
+//! it is not used.
 //!
 //! A POSIX record lock belongs to the process, not to the descriptor, so a second call of the same process on the same file succeeds and
 //! closing any descriptor of the file releases the lock. A process-wide set of the directories that this module holds closes that gap for
 //! this module: a second [`DirectoryLock::try_acquire`] of a held directory is refused. A library of another language in the same process
-//! (a Rust library loaded into a JVM that holds the directory) is not covered by it.
+//! that holds the directory is not covered by it.
 //!
 //! The read path of this crate does not take the lock yet (`rust/README.md`).
 
@@ -34,7 +35,7 @@ pub struct DirectoryLock {
 }
 
 impl DirectoryLock {
-    /// Takes the lock on the file `LOCK` of `dir`, which must exist, and creates the file when it is missing (the Java library does the same).
+    /// Takes the lock on the file `LOCK` of `dir`, which must exist, and creates the file when it is missing.
     /// It does not wait.
     ///
     /// # Errors

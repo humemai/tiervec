@@ -1,6 +1,5 @@
-# The conformance set (issue #418, docs/CONFORMANCE.md): golden index directories that the Java build writes, with the answers it gave.
-# Job "conformance (java)": the generator writes the set again and the result must have the same bytes as the checked-in files (only the
-# line `javaCommit` of a case.tsv may differ), the set stays small, and ConformanceTest reads every case back. Job "conformance (rust)": the
+# The conformance set (issue #418, docs/CONFORMANCE.md): golden index directories that the Java build wrote (the Java implementation was removed
+# on 2026-12-17; its last state is the branch java-final), with the answers it gave. The set stays small, the
 # Rust test passes every case that is not listed as expected to fail, fails on a listed case that passes, and scripts/parity.py checks that
 # docs/RUST-PARITY.md (counts and states of the rows) is what the results say.
 # Actions are pinned to full commit SHAs (see lint-workflows.yml).
@@ -10,18 +9,14 @@ on:
   push:
     branches:
       - main
-    paths: &paths
+    paths:
       - "conformance/**"
-      - "java/src/main/**"
-      - "java/src/test/java/ai/humem/tiervec/Conformance*.java"
-      - "java/pom.xml"
       - "rust/**"
       - "scripts/parity.py"
       - "docs/RUST-PARITY.md"
       - "docs/CONFORMANCE.md"
       - ".github/workflows/conformance.yml"
   pull_request:
-    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -33,53 +28,52 @@ concurrency:
   group: conformance-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # Maven Central answers bursts of downloads with 429 (issue #281): 6 more tries, 15 s, 30 s, ... 90 s apart.
-  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=15000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503
-
 jobs:
-  java:
-    name: conformance (java)
+  # A required check must report on every pull request, so this workflow has no path filter on pull_request: this job says whether a file that
+  # the jobs below read changed, and the jobs are skipped (a skipped job counts as passing) when none did.
+  changes:
+    name: changed files (conformance)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -E '^(conformance/|rust/|scripts/parity\.py|docs/RUST-PARITY\.md|docs/CONFORMANCE\.md|\.github/workflows/conformance\.yml)'; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  rust:
+    name: conformance (rust)
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-          # Its own cache key (issue #354): see rust.yml.
-          cache-dependency-path: |
-            **/pom.xml
-            .github/workflows/conformance.yml
-      # The same bytes: GNU diff -r, ignoring the lines of the commit that wrote them. A change of the library that changes a segment file
-      # fails here until the files are written again (conformance/generate.sh) in the same pull request.
-      - name: Write the set again and compare
-        run: |
-          set -euo pipefail
-          conformance/generate.sh "$RUNNER_TEMP/regenerated" "$(git rev-parse HEAD)"
-          diff -r -I '^javaCommit' conformance/cases "$RUNNER_TEMP/regenerated/cases"
-          echo "identical: $(ls conformance/cases | wc -l) cases"
       - name: The set stays small
         run: |
           set -euo pipefail
           bytes=$(du -sb conformance | cut -f1)
           echo "conformance/ is $bytes bytes"
           test "$bytes" -le 4000000
-      - name: Java reads every case back
-        run: mvn -B -ntp -f java/pom.xml test -Dtest=ConformanceTest -Dsurefire.failIfNoSpecifiedTests=false
-
-  rust:
-    name: conformance (rust)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Toolchain
         working-directory: rust
         run: |

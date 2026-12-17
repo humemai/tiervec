@@ -13,6 +13,10 @@
 #   seed, about 30 to 60 minutes. Both studies are the program QuantScreen.java (docs/SCREEN-IDEAS.md, "The quantization screens"), which has the bars; a
 #   job's summary table is on its run page, and its files (result.txt, curve.tsv, matched.tsv, memory.tsv, summary.md) are the artifact.
 #
+# study build (#642, screen S36): graph construction from fp32 (today), from the fp16 copy, and from SQ8 codes, on dbpedia768 and dbpedia1536 at 100,000 rows:
+#   recall@10 over the beam grid, build time, and the bytes that construction reads per vector. The program is BuildPrecisionScreen.java (one JVM per arm, then the
+#   judge), the bars are in docs/SCREEN-IDEAS.md, "The construction precision screen". One job per data set and seed, about 30 to 60 minutes.
+#
 # study outlier (#562): per embedding set, the outlier ratio max |x_i| / rms(x) of each vector (median, mean, p99, max over the 100,000 base vectors), with
 #   scripts/outlier_ratio.py. One job per set. study sq8-only (#562): screen S33 unchanged (OneBitScreen: SQ8 codes without the fp32 rerank, recall@10 and the
 #   largest score error), on the sets named in `sets`, one job per set and seed. The sets other than dbpedia768 and dbpedia1536 are listed with their
@@ -23,6 +27,7 @@
 #   gh workflow run quant-recall.yml -f study=sq8 -f seeds=1,2,3
 #   gh workflow run quant-recall.yml -f study=f16 -f seeds=1,2,3
 #   gh workflow run quant-recall.yml -f study=q4 -f seeds=1,2,3
+#   gh workflow run quant-recall.yml -f study=build -f seeds=1,2,3
 #   gh workflow run quant-recall.yml -f study=outlier
 #   gh workflow run quant-recall.yml -f study=sq8-only -f sets=gte-small,dbpedia1536 -f seeds=1,2,3
 # The data is downloaded and prepared in the job, as in screen.yml (the DBpedia shards are pinned to one revision of the data set).
@@ -32,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       study:
-        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72). f16: fp16 full copy (#563). q4: 4-bit codes through updates and merges (#564). outlier: outlier ratio of each set in `sets` (#562). sq8-only: screen S33 on the sets in `sets` (#562)"
+        description: "binary: recall of the binary flat index over rerankFactor (#73). sq8: SQ8 on the graph, recall and heap after the build (#72). f16: fp16 full copy (#563). q4: 4-bit codes through updates and merges (#564). build: graph construction from fp32, fp16, or SQ8 codes (#642). outlier: outlier ratio of each set in `sets` (#562). sq8-only: screen S33 on the sets in `sets` (#562)"
         required: true
         default: binary
         type: choice
@@ -41,6 +46,7 @@ on:
           - sq8
           - f16
           - q4
+          - build
           - outlier
           - sq8-only
       sets:
@@ -84,7 +90,7 @@ jobs:
             matrix="$(jq -cn --arg sets "$SETS" '{include: [($sets | split(",")[]) as $d | {data: $d, rows: "100000", seed: "1"}]}')"
           elif [ "$STUDY" = sq8-only ]; then
             matrix="$(jq -cn --arg sets "$SETS" --arg seeds "$SEEDS" '{include: [($sets | split(",")[]) as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
-          elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
+          elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ] || [ "$STUDY" = build ]; then
             # the screens of the quantization read unit vectors for the cosine: the DBpedia sets only
             matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
           else
@@ -171,6 +177,13 @@ jobs:
             mkdir -p target/quant/out/screen
             java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.OneBitScreen \
               --data target/quant/data --dim "$dim" --seed "$SEED" --out target/quant/out/screen
+          elif [ "$STUDY" = build ]; then
+            # screen S36: one JVM per arm (the heap of one is not in the other), then the judge reads the three folders
+            for arm in fp32 fp16 sq8; do
+              java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen \
+                --arm "$arm" --data target/quant/data --rows "$ROWS" --seed "$SEED" --out "target/quant/out/screen/$arm"
+            done
+            java --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.BuildPrecisionScreen --judge target/quant/out/screen
           elif [ "$STUDY" = f16 ] || [ "$STUDY" = q4 ]; then
             java -Xmx10g --add-modules jdk.incubator.vector -cp target/quant/classes ai.humem.tiervec.QuantScreen \
               --study "$STUDY" --data target/quant/data --dim "$dim" --rows "$ROWS" --seed "$SEED" --out target/quant/out/screen
@@ -183,7 +196,7 @@ jobs:
             done
           fi
       - name: Summary of the screen
-        if: ${{ always() && (inputs.study == 'f16' || inputs.study == 'q4' || inputs.study == 'sq8-only') }}
+        if: ${{ always() && (inputs.study == 'f16' || inputs.study == 'q4' || inputs.study == 'build' || inputs.study == 'sq8-only') }}
         run: cat target/quant/out/screen/summary.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Summary of the outlier ratio
         if: ${{ always() && inputs.study == 'outlier' }}

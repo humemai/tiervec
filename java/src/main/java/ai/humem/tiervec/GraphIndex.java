@@ -37,7 +37,7 @@ import java.util.function.LongPredicate;
  *    the walk has collected.
  *  - Optional SQ8 (Params.sq8): per-vector min/max scalar quantization (signed byte codes; x ~ base + delta * code). Traversal distances
  *    use the codes; the ef collected candidates are re-scored in fp32 at the end. The fp32 vectors stay in memory (bytesHeld counts both),
- *    construction always uses fp32.
+ *    construction reads fp32 unless the index is created with a {@link BuildPrecision} (fp16 or SQ8 codes, issue #642).
  *  - Cosine: vectors are normalized at add and the query at search; internal distance is 1 - dot. DOT: -dot. L2: squared L2.
  */
 public final class GraphIndex implements VecIndex {
@@ -127,6 +127,8 @@ public final class GraphIndex implements VecIndex {
     static final class Chunk {
 
         final float[] vec;
+        /** the fp16 rounding of {@code vec}, only when construction reads fp16 ({@link BuildPrecision#FP16}); null otherwise */
+        final short[] vec16;
         final byte[] codes;
         final float[] qbase, qdelta, qnorm;
         final long[] ids;
@@ -136,10 +138,11 @@ public final class GraphIndex implements VecIndex {
         /** the outside slot: the target of the outside entry of each layer-0 list, or -1; null when {@link Params#outsideDraws} is 0 */
         final int[] outside;
 
-        Chunk(int dim, boolean sq8, boolean outsideSlot) {
+        Chunk(int dim, boolean sq8, boolean outsideSlot, boolean half) {
             outside = outsideSlot ? new int[CHUNK] : null;
             if (outsideSlot) Arrays.fill(outside, -1);
             vec = new float[CHUNK * dim];
+            vec16 = half ? new short[CHUNK * dim] : null;
             codes = sq8 ? new byte[CHUNK * dim] : null;
             qbase = sq8 ? new float[CHUNK] : null;
             qdelta = sq8 ? new float[CHUNK] : null;
@@ -164,6 +167,9 @@ public final class GraphIndex implements VecIndex {
         int qoff;
         float sumq, qq;
         float[] qbuf;
+        // the vector of the node that is being inserted, as construction reads it (fp16 or SQ8 build): decoded to float; null otherwise
+        float[] bq;
+        boolean build;
         // result arrays (ascending distance)
         int[] outN = new int[256];
         float[] outD = new float[256];
@@ -210,6 +216,8 @@ public final class GraphIndex implements VecIndex {
     private final int dim, mode, M, maxDeg0;
     private final Metric metric;
     private final Params p;
+    private final BuildPrecision build;
+    private final ThreadLocal<float[]> decoded;
     private final double mL;
     private final float alphaEff;
 
@@ -250,6 +258,19 @@ public final class GraphIndex implements VecIndex {
     private final AtomicLong outsideSeq = new AtomicLong();
 
     public GraphIndex(int dim, Metric metric, Params p) {
+        this(dim, metric, p, BuildPrecision.FP32);
+    }
+
+    /**
+     * As {@link #GraphIndex(int, Metric, Params)}, with construction reading vectors of the given precision (issue #642). {@code FP32}, the default,
+     * builds the graph as before, bit for bit. {@code SQ8} needs {@link Params#sq8()}. The vectors, codes and layout of the sealed graph are the
+     * same for every precision; only the distances that pick neighbours differ. The fp32 vectors are still held in this step, so it does not
+     * lower the memory of the build; it is the quality and time screen of the idea.
+     */
+    public GraphIndex(int dim, Metric metric, Params p, BuildPrecision build) {
+        if (build == BuildPrecision.SQ8 && !p.sq8()) throw new IllegalArgumentException("construction from SQ8 codes needs graph.sq8");
+        this.build = build;
+        this.decoded = ThreadLocal.withInitial(() -> new float[dim]);
         this.dim = dim;
         this.metric = metric;
         this.p = p;
@@ -321,7 +342,7 @@ public final class GraphIndex implements VecIndex {
                 cs = Arrays.copyOf(cs, Math.max(cs.length * 2, ci + 1));
             }
             if (cs[ci] == null) {
-                cs[ci] = new Chunk(dim, p.sq8(), outsideDraws > 0);
+                cs[ci] = new Chunk(dim, p.sq8(), outsideDraws > 0, build == BuildPrecision.FP16);
             }
             chunks = cs;
             return cs[ci];
@@ -411,12 +432,47 @@ public final class GraphIndex implements VecIndex {
     }
 
     private float distC(Scratch s, Chunk c, int off, boolean q8) {
+        if (s.build) return distDecoded(s.q, s.sumq, s.qq, c, off);
         return q8 ? distQ8(s, c, off) : distFp(s.q, s.qoff, c, off);
+    }
+
+    /** the vector of row {@code off} of {@code c} as construction reads it: the fp16 copy widened, or the SQ8 code decoded */
+    private void decode(Chunk c, int off, float[] dst) {
+        int vo = off * dim;
+        if (build == BuildPrecision.FP16) {
+            for (int i = 0; i < dim; i++) dst[i] = Float.float16ToFloat(c.vec16[vo + i]);
+        } else {
+            float base = c.qbase[off],
+                delta = c.qdelta[off];
+            for (int i = 0; i < dim; i++) dst[i] = base + delta * c.codes[vo + i];
+        }
+    }
+
+    /** the distance of a decoded vector {@code q} to row {@code off} of {@code c}, read at the build precision (never FP32) */
+    private float distDecoded(float[] q, float sumq, float qq, Chunk c, int off) {
+        int vo = off * dim;
+        if (build == BuildPrecision.SQ8) {
+            float dv = c.qbase[off] * sumq + c.qdelta[off] * Kern.dotQ8(q, c.codes, vo, dim);
+            return mode == L2 ? qq - 2f * dv + c.qnorm[off] : mode == COS ? 1f - dv : -dv;
+        }
+        float dot = 0f,
+            sq = 0f;
+        for (int i = 0; i < dim; i++) {
+            float x = Float.float16ToFloat(c.vec16[vo + i]);
+            dot += q[i] * x;
+            if (mode == L2) sq += x * x;
+        }
+        return mode == L2 ? qq - 2f * dot + sq : mode == COS ? 1f - dot : -dot;
     }
 
     private float distNodes(int a, int b) {
         Chunk ca = chunk(a),
             cb = chunk(b);
+        if (build != BuildPrecision.FP32) {
+            float[] buf = decoded.get();
+            decode(ca, a & MASK, buf);
+            return distDecoded(buf, Kern.sum(buf, dim), Kern.dot(buf, 0, buf, 0, dim), cb, b & MASK);
+        }
         return distFp(ca.vec, (a & MASK) * dim, cb, b & MASK);
     }
 
@@ -491,6 +547,7 @@ public final class GraphIndex implements VecIndex {
             Integer old = idMap.put(id, o);
             if (old != null) tombstone(old);
         } finally {
+            s.build = false;
             exit(s);
         }
     }
@@ -508,6 +565,7 @@ public final class GraphIndex implements VecIndex {
         }
         c.ids[off] = id;
         if (p.sq8()) quantize(c.vec, vo, dim, c.codes, vo, c.qbase, c.qdelta, c.qnorm, off);
+        if (c.vec16 != null) for (int i = 0; i < dim; i++) c.vec16[vo + i] = Float.floatToFloat16(c.vec[vo + i]);
     }
 
     /**
@@ -551,19 +609,29 @@ public final class GraphIndex implements VecIndex {
                 e = entry;
             }
         }
-        s.q = c.vec;
-        s.qoff = off * dim;
+        if (build != BuildPrecision.FP32) {
+            if (s.bq == null) s.bq = new float[dim];
+            decode(c, off, s.bq);
+            s.q = s.bq;
+            s.qoff = 0;
+            s.sumq = Kern.sum(s.bq, dim);
+            s.qq = Kern.dot(s.bq, 0, s.bq, 0, dim);
+            s.build = true;
+        } else {
+            s.q = c.vec;
+            s.qoff = off * dim;
+        }
         int[][] fwd = new int[level + 1][];
         int[] firstCand0;
         while (true) {
             int cur = e.node;
-            float curD = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
+            float curD = distC(s, chunk(cur), cur & MASK, false);
             for (int l = e.level; l > level; l--) cur = greedy(s, cur, curD, l, false);
             int top = Math.min(level, e.level);
             for (int l = 0; l <= level; l++) fwd[l] = EMPTY;
             firstCand0 = EMPTY;
             for (int l = top; l >= 0; l--) {
-                float d0 = distFp(s.q, s.qoff, chunk(cur), cur & MASK);
+                float d0 = distC(s, chunk(cur), cur & MASK, false);
                 beam(s, cur, d0, p.efConstruction(), l, null, false, 0);
                 int n = s.outCount; // ascending
                 s.ensureSel(n + 1);

@@ -1,0 +1,1 @@
+HEAT verdict=clean throttle_ms_grew=0 samples=2 roundsStart=1797521845 roundsEnd=1797521853 periodS=61.6

@@ -118,7 +118,7 @@ pub struct Config {
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
-pub const DEFAULT_COMPACT_EF_SEARCH: u32 = 60;
+pub const DEFAULT_COMPACT_EF_SEARCH: u32 = 70;
 
 const EF_SEARCH: &str = "graph.efSearch";
 const SPLIT_BEAM: &str = "splitBeam";

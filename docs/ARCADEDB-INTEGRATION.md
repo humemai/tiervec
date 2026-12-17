@@ -31,6 +31,40 @@ One JAR carries a native library per platform, as sqlite-jdbc and zstd-jni do. T
 
 Each library carries the portable kernels and the SIMD ones, picked at run time from the CPU (see [QUANTIZATION.md](QUANTIZATION.md)), so one library per platform covers old and new CPUs. No build is tied to one CPU.
 
+### Resource layout
+
+The workflow `native-library.yml` builds `rust/c` for the seven platforms and uploads one artifact per platform (`native-<platform>`); merged, they are the resource tree of the JAR. The header is the artifact `tiervec-header` (`rust/c/include/tiervec.h`). No build sets `target-cpu`.
+
+| Platform folder | Library file | Built on | Linked against |
+|---|---|---|---|
+| `native/linux-x86_64/` | `libtiervec.so` | `ubuntu-latest` | glibc 2.17 or newer (cargo-zigbuild) |
+| `native/linux-aarch64/` | `libtiervec.so` | `ubuntu-24.04-arm` | glibc 2.17 or newer |
+| `native/linux-x86_64-musl/` | `libtiervec.so` | `ubuntu-latest` | musl, dynamic (`-C target-feature=-crt-static`) |
+| `native/linux-aarch64-musl/` | `libtiervec.so` | `ubuntu-24.04-arm` | musl, dynamic |
+| `native/macos-aarch64/` | `libtiervec.dylib` | `macos-15` | system |
+| `native/macos-x86_64/` | `libtiervec.dylib` | `macos-15-intel` | system |
+| `native/windows-x86_64/` | `tiervec.dll` | `windows-latest` | MSVC runtime |
+
+Every job checks the library it built: each `tv_` function of the header is exported, and a flat index adds 100 vectors and finds one, through ctypes (`rust/c/tests/smoke.py`; on Alpine for the musl platforms) and, except on musl, through the Java loader on JDK 25 (`java-ffm/`). The JAR job itself (collect the artifacts, write the JAR, run the loader test from the JAR) is the rest of [#652](https://github.com/humemai/tiervec/issues/652).
+
+### How the JVM picks and loads the library
+
+`java-ffm/src/ai/humem/tiervec/ffm/TiervecNative.java` has no dependencies and needs JDK 22 or newer (FFM is final).
+
+1. The platform folder is `<os>-<cpu>[-musl]`. `os` comes from `os.name` (`linux`, `macos`, `windows`), `cpu` from `os.arch` (`amd64` and `x86_64` give `x86_64`; `aarch64` and `arm64` give `aarch64`; anything else is refused with a message naming the value). On Linux the suffix `-musl` is added when `/lib` holds `ld-musl-*` and there is no glibc loader (`/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`), so a glibc system with musl installed beside it stays glibc.
+2. The resource `/native/<platform>/<file>` is read from the class path.
+3. Its SHA-256 (first 16 hex digits) names a folder `tiervec-native-<hash>` under `java.io.tmpdir`. The file is written there once (to a temporary name, then moved atomically), so two JVMs, or a restart, reuse it and a changed library never collides with an old one.
+4. `SymbolLookup.libraryLookup(path, Arena.global())` opens it, and `Linker.nativeLinker()` makes the downcall handles. `NativeSmoke` shows `tv_api_version` and a flat search.
+5. The system property `tiervec.native.path` names a library file to load instead of the resource (development, and the native image below).
+
+The loader reports the platform (`TiervecNative.platform()`). It does not yet report the kernel path (portable, AVX2, AVX-VNNI, `sdot`), because the C interface has no call that names it; that call is part of #652.
+
+### GraalVM native image
+
+- Native image links no JAR resource at run time: the library file sits beside the binary and is loaded by path (`tiervec.native.path`, set to that file). The build copies the file of the build platform from the artifact tree.
+- FFM downcalls are supported by default from GraalVM 25 (Linux and Windows x64, macOS and Linux AArch64). Each downcall shape has to be known at image build time: the `FunctionDescriptor`s are constants in the code that the build can see, and a `reachability-metadata.json` entry (`"foreign": {"downcalls": [...]}`) lists any shape it does not find. There are no upcalls (the design never calls back into Java), so no upcall stubs are registered.
+- Run with `--enable-native-access=ALL-UNNAMED` on HotSpot. The native-image case is not built here yet: it is the second bullet of #652.
+
 ## Why the Rust core
 
 Rust reaches the CPU's int8 dot product (AVX-VNNI, Arm `sdot`) and F16C. Java's Vector API has no int8 dot product operation (it is still incubating in JDK 26, JEP 529; the request from the Lucene developers is JDK-8377386, open). Elasticsearch closed the same gap with native C++ kernels called through Panama (its `simdvec` library).

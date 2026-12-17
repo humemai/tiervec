@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (92)
+## Runs with their result files here (93)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -100,6 +100,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [49288555382](https://github.com/humemai/tiervec/actions/runs/49288555382) | S34, the fp16 copy for the rerank of the SQ8 codes (#563); run on d617b06, before the review fixes of #567; of those only the joint-miss outcome of bar 2 concerns this arm, and no target of the run was a joint miss | [folder](49288555382/) | `d617b063ef` | #567 | 2026-12-14 | 1, 2, 3, 1, 2, 3 | 16, 16, 8, 16, 16, 16 | - |
 | [49291650460](https://github.com/humemai/tiervec/actions/runs/49291650460) | S35, the 4-bit codes with and without the rerank, and after churn (#564) | [folder](49291650460/) | `7691158390` | #567 | 2026-12-14 | 1, 2, 3, 1, 2, 3 | 16, 16, 16, 16, 16, 16 | - |
 | [50040072228](https://github.com/humemai/tiervec/actions/runs/50040072228) | S44, the dead-share and hard-tail screen (#636, results/636) | [folder](50040072228/) | `4c75202999` | #637 | 2026-12-17 | 1, 1, 2, 2, 3, 3, 1, 1, 2, 2, 3, 3 | 16, 16, 16, 16, 16, 16, 8, 16, 16, 16, 16, 16 | shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3; shapes=p2000,a10k latent=768 clusters=8 turnover=15; shapes=a10k latent=768 clusters=8 turnover=3 |
+| [50058834316](https://github.com/humemai/tiervec/actions/runs/50058834316) | S45, the construction precision screen (#642, results/642) | [folder](50058834316/) | `6401a66464` | #643 | 2026-12-17 | - | - | - |
 
 ## Runs without result files (13)
 

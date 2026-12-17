@@ -1,6 +1,6 @@
 //! The in-memory write path of a tier: `TieredIndex.add`, `delete` and `apply`, and the search of the view that they publish.
 //!
-//! The semantics are those of the Java `TieredIndex` (docs/DESIGN.md, "Batches" and "Atomic swap of the segment list"; docs/PROVIDER-CONTRACT.md
+//! The semantics are those of the Java `TieredIndex` (docs/DESIGN.md, "Batches" and "Atomic swap of the segment list"; docs/HOST-CONTRACT.md
 //! items 6 and 7). One mutex serializes the writers. A write takes a version from one counter, changes the parts that views share (a new slot in
 //! the tail, the marks of hidden rows) in a way that no search can see before the publish, and then stores one new [`View`]. A batch makes all
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
@@ -1069,7 +1069,7 @@ impl TieredIndex {
             .fetch_add(batch.adds.len() as u64, Ordering::AcqRel);
         self.publish(&w); // one write after every change of the batch: from here on a search sees all of it
         drop(w);
-        // a commit does not wait for maintenance (docs/PROVIDER-CONTRACT.md): a host that runs its tasks inline gets its work from `maintain`, its
+        // a commit does not wait for maintenance (docs/HOST-CONTRACT.md): a host that runs its tasks inline gets its work from `maintain`, its
         // timer and the other writes
         self.after_write_off_the_commit_path();
         Ok(())

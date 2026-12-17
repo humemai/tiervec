@@ -1,0 +1,1207 @@
+//! RaBitQ codes of 1, 2 and 4 bits per dimension (issue #74, #164), with a per-row distance estimator and its error bound.
+//!
+//! Borrowed from RaBitQ (Gao and Long, SIGMOD 2024, arXiv 2405.12497) and extended RaBitQ (Gao et al., SIGMOD 2025, arXiv 2409.09913), read in
+//! `VectorDB-NTU/RaBitQ-Library` (Apache-2.0), commit `68724b362c34fa9e27bab00708735a5195024845`: `src/core/rabitq_impl.cpp`
+//! (`one_bit::one_bit_code_with_factor_into`, `code_factor_terms`, `ex_bits::event_sweep`, `ex_bits_code`), `include/rabitqlib/core/estimator.hpp`
+//! (`split_single_estdist`, `xy_single_full_dist`), `src/core/query.cpp` (the 4-bit query of the 1-bit estimator). `THIRD_PARTY.md` has the row.
+//! Nothing is copied: the code below is written from those files and the papers, and it differs where tiervec's walk needs it to.
+//!
+//! What a row is. The caller picks a centroid `c` (the mean of the rows, or zero). A row `x` is the residual `r = x - c`, its norm `nr`, and a
+//! code of the rotated unit residual `o' = P r / nr`, where `P` is a seeded orthogonal transform (random signs, a Walsh-Hadamard transform of
+//! 64 coordinates, and a permutation, four times; `O(D log 64)`, no matrix is stored). The code of `B` bits per dimension is the integer
+//! `u` in `0..2^B`: the sign of `o'` is the top bit, and the magnitude is quantized to the `B - 1` bits below it at the scale that maximizes the
+//! cosine of the code with `o'` (the exact event sweep of the library, so no table of constants). The code value is `x_bar = u - (2^B - 1) / 2`,
+//! and `kappa = <x_bar, o'>`. For a query `q`, with `qr = q - c` and `q' = P qr`:
+//!
+//! ```text
+//! <r / nr, qr> ~ <x_bar, q'> / kappa        (unbiased; the error is of order |qr| * sqrt((|x_bar|^2 / kappa^2 - 1) / (D - 1)))
+//! L2 distance^2  = nr^2 + |qr|^2 - 2 nr <r / nr, qr>        dot product = <c, q> + <r, c> + nr <r / nr, qr>
+//! ```
+//!
+//! The error bound is `1.9` (the `kConstEpsilon` of the library) times that error order, so a bound holds for about 94 in 100 pairs of a row and a
+//! query at one bit and for more at more bits (a probabilistic bound, as in the library, not a certain one). The library scales its 1-bit
+//! factor by `2^-(B-1)` for the extended bits; here the factor is computed from the code of `B` bits itself, the same formula.
+//!
+//! The per-row cost, and where it differs from the library. One row is one stride of `D * B / 8` bytes and 16 bytes of factors, scored on its
+//! own at the walk: the FastScan layout of the library needs 32 rows of one block in one table lookup, and the graph walk reaches rows by
+//! id, so it is not used. The query is quantized once to 4 bits (1-bit codes, as the library does) or 8 bits (2 and 4 bits), so that
+//! every kernel is an integer sum: the same value in every form, and the float steps after it are the same code for all of them.
+//!
+//! Layout of the code (all forms read it, `D` is a multiple of 64):
+//! * 1 bit: bit `d % 8` of byte `d / 8` is the sign of dimension `d`. The query is 4 planes of the same layout (plane `k` is bit `k` of the
+//!   4-bit query, one after the other).
+//! * 2 bits: a block of 64 dimensions is 16 bytes; byte `j` holds the dimensions `j`, `j + 16`, `j + 32` and `j + 48` in bit pairs 0 to 3.
+//! * 4 bits: a block of 64 dimensions is 32 bytes; byte `j` holds the dimension `j` in the low nibble and `j + 32` in the high nibble.
+//!
+//! Forms, picked once per quantizer: x86-64 AVX2 (nibble-table popcount for 1 bit; `vpmaddubsw` and `vpmaddwd` for 2 and 4 bits, whose pair
+//! sums are at most `2 * 255 * 15`, no saturation), aarch64 NEON (`vcnt` for 1 bit) and NEON `udot` (feature `dotprod`, for 2 and 4 bits), and
+//! the portable form. `TIERVEC_QUANT_KERNEL=portable` forces the portable form, as for the build kernels of `quantkernel.rs`.
+
+#![allow(
+    clippy::needless_range_loop,
+    clippy::chunks_exact_to_as_chunks,
+    clippy::unnecessary_cast
+)]
+
+use crate::error::Error;
+use crate::segment::Metric;
+
+/// the `kConstEpsilon` of the library: the number of standard deviations of the error that the bound covers
+const EPSILON: f64 = 1.9;
+/// rounds of the rotation
+const ROUNDS: usize = 4;
+/// The width of the Walsh-Hadamard blocks of the rotation, and the padding of the dimension.
+const BLOCK: usize = 64;
+
+type DotPlanes = fn(&[u8], &[u8]) -> u32;
+type DotBytes = fn(&[u8], &[u8]) -> u32;
+
+/// The forms of the three integer kernels that this CPU runs.
+#[derive(Clone, Copy)]
+pub(crate) struct RabitqForm {
+    /// the sum over the 4 planes of the query of `popcount(code & plane) << k` (code, planes)
+    dot1: DotPlanes,
+    /// the sum of `query[d] * code[d]` for 2-bit codes (query bytes, code bytes)
+    dot2: DotBytes,
+    /// the same for 4-bit codes
+    dot4: DotBytes,
+    /// `portable`, `avx2`, `neon`, or `neon-dotprod`
+    pub(crate) name: &'static str,
+}
+
+/// The forms of this CPU, the portable one first, then in rising speed.
+pub(crate) fn forms() -> Vec<RabitqForm> {
+    #[allow(unused_mut)]
+    let mut v = vec![RabitqForm {
+        dot1: portable::dot1,
+        dot2: portable::dot2,
+        dot4: portable::dot4,
+        name: "portable",
+    }];
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        v.push(RabitqForm {
+            dot1: x86::dot1,
+            dot2: x86::dot2,
+            dot4: x86::dot4,
+            name: "avx2",
+        });
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        v.push(RabitqForm {
+            dot1: arm::dot1,
+            dot2: portable::dot2,
+            dot4: portable::dot4,
+            name: "neon",
+        });
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            v.push(RabitqForm {
+                dot1: arm::dot1,
+                dot2: arm::dot2,
+                dot4: arm::dot4,
+                name: "neon-dotprod",
+            });
+        }
+    }
+    v
+}
+
+fn detect() -> RabitqForm {
+    let all = forms();
+    if std::env::var("TIERVEC_QUANT_KERNEL").is_ok_and(|v| v == "portable") {
+        return all[0];
+    }
+    *all.last().expect("the portable form is always there")
+}
+
+/// The name of the RaBitQ kernel that runs on this CPU, for a result file: `avx2`, `neon`, `neon-dotprod`, or `portable`.
+pub fn rabitq_kernel_name() -> &'static str {
+    detect().name
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the rotation
+
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// A seeded orthogonal transform of `n` coordinates (`n` a multiple of 64): `ROUNDS` times random signs, a Walsh-Hadamard transform of each
+/// block of 64, and a permutation of all coordinates. The adds of the transform are in one fixed order, so the result is the same on every CPU.
+struct Rotation {
+    n: usize,
+    signs: Vec<Vec<f32>>,
+    perms: Vec<Vec<u32>>,
+}
+
+impl Rotation {
+    fn new(n: usize, seed: u64) -> Rotation {
+        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut signs = Vec::new();
+        let mut perms = Vec::new();
+        for _ in 0..ROUNDS {
+            signs.push(
+                (0..n)
+                    .map(|_| {
+                        if next(&mut state) >> 63 == 0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    })
+                    .collect(),
+            );
+            let mut p: Vec<u32> = (0..n as u32).collect();
+            for i in (1..n).rev() {
+                let j = (next(&mut state) % (i as u64 + 1)) as usize;
+                p.swap(i, j);
+            }
+            perms.push(p);
+        }
+        Rotation { n, signs, perms }
+    }
+
+    /// `out = P x` for `x` of at most `n` coordinates (the rest is zero); `tmp` is scratch
+    fn apply(&self, x: &[f32], out: &mut Vec<f32>, tmp: &mut Vec<f32>) {
+        out.clear();
+        out.extend_from_slice(x);
+        out.resize(self.n, 0.0);
+        tmp.resize(self.n, 0.0);
+        for round in 0..ROUNDS {
+            for (v, s) in out.iter_mut().zip(&self.signs[round]) {
+                *v *= s;
+            }
+            for block in out.chunks_exact_mut(BLOCK) {
+                let mut h = 1;
+                while h < BLOCK {
+                    for start in (0..BLOCK).step_by(2 * h) {
+                        for j in start..start + h {
+                            let (a, b) = (block[j], block[j + h]);
+                            block[j] = a + b;
+                            block[j + h] = a - b;
+                        }
+                    }
+                    h *= 2;
+                }
+                for v in block.iter_mut() {
+                    *v *= 0.125; // 1 / sqrt(64), exact
+                }
+            }
+            for (i, &d) in self.perms[round].iter().enumerate() {
+                tmp[d as usize] = out[i];
+            }
+            std::mem::swap(out, tmp);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the quantizer
+
+/// What a row keeps besides its code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowFactors {
+    /// the norm of the residual `x - c`
+    nr: f32,
+    /// `1 / kappa`
+    inv_kappa: f32,
+    /// the error of the estimate of `<r / nr, qr>` per unit of `|qr|`, with the 1.9 standard deviations
+    err: f32,
+    /// the sum of the code values `u`
+    sumu: u32,
+    /// `<r, c>`, the part of a dot product that the residual of the query does not carry
+    rc: f32,
+}
+
+/// The parameters of one set of codes: dimension, width, metric, centroid, rotation, and the kernel form.
+pub struct Rabitq {
+    dim: usize,
+    padded: usize,
+    bits: usize,
+    metric: Metric,
+    centroid: Vec<f32>,
+    rot: Rotation,
+    form: RabitqForm,
+}
+
+impl Rabitq {
+    /// A quantizer of `bits` (1, 2 or 4) per dimension for vectors of `dim` coordinates. `centroid` is the centre that the residuals are taken from
+    /// (`None` is zero; the mean of the rows is the usual choice, see [`mean`]). `seed` fixes the rotation.
+    pub fn new(
+        dim: usize,
+        bits: usize,
+        metric: Metric,
+        centroid: Option<&[f32]>,
+        seed: u64,
+    ) -> Result<Rabitq, Error> {
+        if !matches!(bits, 1 | 2 | 4) {
+            return Err(Error::Argument(
+                "RaBitQ codes have 1, 2 or 4 bits".to_string(),
+            ));
+        }
+        if dim < 2 {
+            return Err(Error::Argument(
+                "RaBitQ needs a dimension of at least 2".to_string(),
+            ));
+        }
+        let centroid = match centroid {
+            Some(c) if c.len() == dim => c.to_vec(),
+            Some(_) => {
+                return Err(Error::Argument(
+                    "the centroid has the wrong dimension".to_string(),
+                ));
+            }
+            None => vec![0.0; dim],
+        };
+        let padded = dim.div_ceil(BLOCK) * BLOCK;
+        Ok(Rabitq {
+            dim,
+            padded,
+            bits,
+            metric,
+            centroid,
+            rot: Rotation::new(padded, seed),
+            form: detect(),
+        })
+    }
+
+    /// the same quantizer on another kernel form (for the tests that compare forms)
+    #[cfg(test)]
+    fn with_form(mut self, form: RabitqForm) -> Rabitq {
+        self.form = form;
+        self
+    }
+
+    /// the bytes of the code of one row
+    pub fn code_bytes(&self) -> usize {
+        self.padded * self.bits / 8
+    }
+
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+
+    pub fn bits(&self) -> usize {
+        self.bits
+    }
+
+    /// the kernel form that scores the rows: `avx2`, `neon`, `neon-dotprod` or `portable`
+    pub fn kernel_name(&self) -> &'static str {
+        self.form.name
+    }
+
+    /// The code and the factors of one row.
+    fn encode(&self, v: &[f32], code: &mut Vec<u8>) -> RowFactors {
+        let d = self.padded;
+        code.clear();
+        code.resize(self.code_bytes(), 0);
+        let r: Vec<f32> = v.iter().zip(&self.centroid).map(|(a, c)| a - c).collect();
+        let nr = r
+            .iter()
+            .map(|x| f64::from(*x) * f64::from(*x))
+            .sum::<f64>()
+            .sqrt();
+        if nr == 0.0 || !nr.is_finite() {
+            return RowFactors {
+                nr: 0.0,
+                inv_kappa: 0.0,
+                err: 0.0,
+                sumu: 0,
+                rc: 0.0,
+            };
+        }
+        let rc = r
+            .iter()
+            .zip(&self.centroid)
+            .map(|(a, c)| a * c)
+            .sum::<f32>();
+        let unit: Vec<f32> = r.iter().map(|x| (f64::from(*x) / nr) as f32).collect();
+        let (mut o, mut tmp) = (Vec::new(), Vec::new());
+        self.rot.apply(&unit, &mut o, &mut tmp);
+        let ex = self.bits - 1;
+        let levels = best_levels(&o, (1u32 << ex) - 1);
+        let top = 1u32 << ex;
+        let half = f64::from((1u32 << self.bits) - 1) / 2.0;
+        let (mut s2, mut kappa, mut sumu) = (0.0f64, 0.0f64, 0u32);
+        let mut u = vec![0u8; d];
+        for i in 0..d {
+            let m = u32::from(levels[i]);
+            let value = if o[i] > 0.0 { top + m } else { top - 1 - m };
+            u[i] = value as u8;
+            let centred = f64::from(value) - half;
+            s2 += centred * centred;
+            kappa += centred * f64::from(o[i]);
+            sumu += value;
+        }
+        pack(self.bits, &u, code);
+        if kappa <= 0.0 {
+            code.fill(0);
+            return RowFactors {
+                nr: nr as f32,
+                inv_kappa: 0.0,
+                err: 0.0,
+                sumu: 0,
+                rc,
+            };
+        }
+        let spread = ((s2 / (kappa * kappa) - 1.0) / (d as f64 - 1.0)).max(0.0);
+        RowFactors {
+            nr: nr as f32,
+            inv_kappa: (1.0 / kappa) as f32,
+            err: (EPSILON * spread.sqrt()) as f32,
+            sumu,
+            rc,
+        }
+    }
+}
+
+/// The mean of `rows` vectors of `dim` coordinates, the usual centroid.
+pub fn mean(vectors: &[f32], dim: usize) -> Vec<f32> {
+    let mut sum = vec![0.0f64; dim];
+    let rows = vectors.len() / dim;
+    for row in vectors.chunks_exact(dim) {
+        for (s, x) in sum.iter_mut().zip(row) {
+            *s += f64::from(*x);
+        }
+    }
+    sum.iter()
+        .map(|s| (s / rows.max(1) as f64) as f32)
+        .collect()
+}
+
+/// The levels of the magnitudes of a unit vector (`o`, signs ignored) that maximize the cosine of the code `level + 0.5` with the vector: the
+/// event sweep of the library (`ex_bits::event_sweep`), over every scale at which one coordinate steps to its next level. A step is a pair
+/// (scale, coordinate), and ties in the scale are taken together.
+fn best_levels(o: &[f32], max_code: u32) -> Vec<u8> {
+    let d = o.len();
+    let mut levels = vec![0u8; d];
+    if max_code == 0 {
+        return levels;
+    }
+    let mag: Vec<f64> = o.iter().map(|x| f64::from(x.abs())).collect();
+    let mut events: Vec<(f64, u32)> = Vec::with_capacity(d * max_code as usize);
+    for (i, &m) in mag.iter().enumerate() {
+        if m > 0.0 {
+            for k in 1..=max_code {
+                events.push((f64::from(k) / m, i as u32));
+            }
+        }
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut cur = vec![0u32; d];
+    let mut den = d as f64 * 0.25;
+    let mut num = 0.5 * mag.iter().sum::<f64>();
+    let (mut best, mut best_at) = (num / den.sqrt(), 0usize);
+    let mut at = 0;
+    while at < events.len() {
+        let t = events[at].0;
+        while at < events.len() && events[at].0 == t {
+            let i = events[at].1 as usize;
+            cur[i] += 1;
+            den += 2.0 * f64::from(cur[i]);
+            num += mag[i];
+            at += 1;
+        }
+        let ip = num / den.sqrt();
+        if ip > best {
+            best = ip;
+            best_at = at;
+        }
+    }
+    for &(_, i) in &events[..best_at] {
+        levels[i as usize] += 1;
+    }
+    levels
+}
+
+/// Packs the code values `u` (one per dimension, `padded` of them) in the layout of the module.
+fn pack(bits: usize, u: &[u8], out: &mut [u8]) {
+    match bits {
+        1 => {
+            for (d, &v) in u.iter().enumerate() {
+                out[d / 8] |= (v & 1) << (d % 8);
+            }
+        }
+        2 => {
+            for (b, block) in u.chunks_exact(64).enumerate() {
+                for j in 0..16 {
+                    out[16 * b + j] =
+                        (0..4).fold(0u8, |a, s| a | (block[16 * s + j] & 3) << (2 * s));
+                }
+            }
+        }
+        _ => {
+            for (b, block) in u.chunks_exact(64).enumerate() {
+                for j in 0..32 {
+                    out[32 * b + j] = (block[j] & 15) | (block[32 + j] & 15) << 4;
+                }
+            }
+        }
+    }
+}
+
+/// The code values of a packed row (the inverse of `pack`), for the tests and for an exact decode.
+#[cfg(test)]
+pub(crate) fn unpack(bits: usize, code: &[u8], padded: usize) -> Vec<u8> {
+    let mut u = vec![0u8; padded];
+    match bits {
+        1 => {
+            for (d, v) in u.iter_mut().enumerate() {
+                *v = (code[d / 8] >> (d % 8)) & 1;
+            }
+        }
+        2 => {
+            for (b, block) in code.chunks_exact(16).enumerate() {
+                for j in 0..16 {
+                    for s in 0..4 {
+                        u[64 * b + 16 * s + j] = (block[j] >> (2 * s)) & 3;
+                    }
+                }
+            }
+        }
+        _ => {
+            for (b, block) in code.chunks_exact(32).enumerate() {
+                for j in 0..32 {
+                    u[64 * b + j] = block[j] & 15;
+                    u[64 * b + 32 + j] = block[j] >> 4;
+                }
+            }
+        }
+    }
+    u
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the query
+
+/// What one query needs once: the rotated query quantized to 4 bits (planes, for 1-bit codes) or 8 bits, and the terms of the estimator.
+pub struct RabitqQuery {
+    bits: usize,
+    /// 1-bit codes: 4 planes of `padded / 8` bytes; else the 8-bit query of `padded` bytes
+    q: Vec<u8>,
+    delta: f32,
+    vl: f32,
+    /// `(2^B - 1) / 2 * sum(q')`
+    half_sumq: f32,
+    /// `|qr|^2`
+    qq: f32,
+    qnorm: f32,
+    /// `<c, q>`
+    cq: f32,
+}
+
+impl RabitqQuery {
+    pub fn new(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
+        let d = rq.padded;
+        let qr: Vec<f32> = query.iter().zip(&rq.centroid).map(|(a, c)| a - c).collect();
+        let (mut rotated, mut tmp) = (Vec::new(), Vec::new());
+        rq.rot.apply(&qr, &mut rotated, &mut tmp);
+        let qq = qr.iter().map(|x| x * x).sum::<f32>();
+        let cq = query
+            .iter()
+            .zip(&rq.centroid)
+            .map(|(a, c)| a * c)
+            .sum::<f32>();
+        let sumq = rotated.iter().sum::<f32>();
+        let (lo, hi) = rotated
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        let qbits = if rq.bits == 1 { 4 } else { 8 };
+        let steps = ((1u32 << qbits) - 1) as f32;
+        let delta = if hi > lo { (hi - lo) / steps } else { 1.0 };
+        let quantized: Vec<u8> = rotated
+            .iter()
+            .map(|&x| (((x - lo) / delta + 0.5).floor()).clamp(0.0, steps) as u8)
+            .collect();
+        let q = if rq.bits == 1 {
+            let mut planes = vec![0u8; 4 * (d / 8)];
+            for (i, &v) in quantized.iter().enumerate() {
+                for k in 0..4 {
+                    planes[k * (d / 8) + i / 8] |= ((v >> k) & 1) << (i % 8);
+                }
+            }
+            planes
+        } else {
+            quantized
+        };
+        RabitqQuery {
+            bits: rq.bits,
+            q,
+            delta,
+            vl: lo,
+            half_sumq: f32::from((1u16 << rq.bits) as u16 - 1) / 2.0 * sumq,
+            qq,
+            qnorm: qq.sqrt(),
+            cq,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the codes of many rows
+
+/// The codes and factors of rows, in row order.
+pub struct RabitqCodes {
+    codes: Vec<u8>,
+    factors: Vec<RowFactors>,
+}
+
+impl RabitqCodes {
+    pub fn new() -> RabitqCodes {
+        RabitqCodes {
+            codes: Vec::new(),
+            factors: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.factors.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.factors.is_empty()
+    }
+
+    /// Encodes `v` as the next row and returns its number.
+    pub fn push(&mut self, rq: &Rabitq, v: &[f32]) -> usize {
+        let mut code = Vec::new();
+        let f = rq.encode(v, &mut code);
+        self.codes.extend_from_slice(&code);
+        self.factors.push(f);
+        self.factors.len() - 1
+    }
+
+    /// The estimate for one row and its error: `(score, bound)`. The score is higher for a nearer row (`-distance^2` for L2, the dot product
+    /// otherwise, as the exact kernels of tiervec); the true score is within `bound` of it for most rows (see the module text).
+    pub fn estimate(&self, rq: &Rabitq, q: &RabitqQuery, row: usize) -> (f32, f32) {
+        let cb = rq.code_bytes();
+        let code = &self.codes[row * cb..(row + 1) * cb];
+        let f = self.factors[row];
+        let ipu = match rq.bits {
+            1 => (rq.form.dot1)(code, &q.q),
+            2 => (rq.form.dot2)(&q.q, code),
+            _ => (rq.form.dot4)(&q.q, code),
+        };
+        let num = q.delta * ipu as f32 + q.vl * f.sumu as f32 - q.half_sumq;
+        let ip = num * f.inv_kappa;
+        match rq.metric {
+            Metric::L2 => {
+                let d2 = f.nr * f.nr + q.qq - 2.0 * f.nr * ip;
+                (-d2, 2.0 * f.nr * f.err * q.qnorm)
+            }
+            Metric::Dot | Metric::Cosine => (q.cq + f.rc + f.nr * ip, f.nr * f.err * q.qnorm),
+        }
+    }
+
+    /// The estimates of the contiguous rows `from..to`, for a scan of a list (an IVF list, a flat tail) instead of a visit by id: the same
+    /// value for each row as [`estimate`](Self::estimate), written to `out` (cleared first). This is the entry point that a batched layout
+    /// (FastScan blocks of 32 rows) would replace without changing the callers.
+    pub fn estimate_range(
+        &self,
+        rq: &Rabitq,
+        q: &RabitqQuery,
+        from: usize,
+        to: usize,
+        out: &mut Vec<(f32, f32)>,
+    ) {
+        out.clear();
+        out.extend((from..to.min(self.len())).map(|r| self.estimate(rq, q, r)));
+    }
+
+    /// The `n` rows with the best estimates, best first (ties: the smaller row), for the exact rerank that follows.
+    pub fn top(&self, rq: &Rabitq, q: &RabitqQuery, n: usize) -> Vec<(u32, f32)> {
+        debug_assert_eq!(q.bits, rq.bits);
+        let mut all: Vec<(u32, f32)> = (0..self.len())
+            .map(|r| (r as u32, self.estimate(rq, q, r).0))
+            .collect();
+        let order = |a: &(u32, f32), b: &(u32, f32)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+        if n < all.len() {
+            all.select_nth_unstable_by(n, order);
+            all.truncate(n);
+        }
+        all.sort_by(order);
+        all
+    }
+}
+
+impl Default for RabitqCodes {
+    fn default() -> Self {
+        RabitqCodes::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the kernels
+
+mod portable {
+    pub(super) fn dot1(code: &[u8], planes: &[u8]) -> u32 {
+        let n = code.len();
+        let mut total = 0u32;
+        for (w, chunk) in code.chunks_exact(8).enumerate() {
+            let c = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+            for k in 0..4 {
+                let p = u64::from_le_bytes(
+                    planes[k * n + 8 * w..k * n + 8 * w + 8]
+                        .try_into()
+                        .expect("8 bytes"),
+                );
+                total += (c & p).count_ones() << k;
+            }
+        }
+        total
+    }
+
+    pub(super) fn dot2(q: &[u8], code: &[u8]) -> u32 {
+        let mut s = 0u32;
+        for (b, block) in code.chunks_exact(16).enumerate() {
+            for j in 0..16 {
+                for t in 0..4 {
+                    s += u32::from(q[64 * b + 16 * t + j]) * u32::from((block[j] >> (2 * t)) & 3);
+                }
+            }
+        }
+        s
+    }
+
+    pub(super) fn dot4(q: &[u8], code: &[u8]) -> u32 {
+        let mut s = 0u32;
+        for (b, block) in code.chunks_exact(32).enumerate() {
+            for j in 0..32 {
+                s += u32::from(q[64 * b + j]) * u32::from(block[j] & 15)
+                    + u32::from(q[64 * b + 32 + j]) * u32::from(block[j] >> 4);
+            }
+        }
+        s
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unused_unsafe)] // which intrinsics need `unsafe` depends on the features of the target
+mod x86 {
+    use std::arch::x86_64::*;
+
+    /// 32 bytes of code per step: for each of the 4 planes, `code & plane`, its bytes counted by two nibble lookups (`vpshufb`), the counts
+    /// summed into 4 `u64` lanes (`vpsadbw`). Integer, so the total is that of the portable form. The last bytes (fewer than 32) go by words.
+    #[target_feature(enable = "avx2")]
+    fn dot1_in(code: &[u8], planes: &[u8]) -> u32 {
+        let n = code.len();
+        let (pc, pp) = (code.as_ptr(), planes.as_ptr());
+        let mut at = 0;
+        let mut total = 0u32;
+        // SAFETY: every load reads 32 bytes below n of the code and of a plane (the planes hold 4 * n bytes); the feature is that of this function
+        unsafe {
+            let lut = _mm256_setr_epi8(
+                0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3,
+                2, 3, 3, 4,
+            );
+            let low = _mm256_set1_epi8(0x0f);
+            let zero = _mm256_setzero_si256();
+            let mut acc = [_mm256_setzero_si256(); 4];
+            while at + 32 <= n {
+                let c = _mm256_loadu_si256(pc.add(at).cast());
+                for k in 0..4 {
+                    let p = _mm256_loadu_si256(pp.add(k * n + at).cast());
+                    let x = _mm256_and_si256(c, p);
+                    let lo = _mm256_and_si256(x, low);
+                    let hi = _mm256_and_si256(_mm256_srli_epi16(x, 4), low);
+                    let cnt =
+                        _mm256_add_epi8(_mm256_shuffle_epi8(lut, lo), _mm256_shuffle_epi8(lut, hi));
+                    acc[k] = _mm256_add_epi64(acc[k], _mm256_sad_epu8(cnt, zero));
+                }
+                at += 32;
+            }
+            for k in 0..4 {
+                let mut l = [0u64; 4];
+                _mm256_storeu_si256(l.as_mut_ptr().cast(), acc[k]);
+                total += (l.iter().sum::<u64>() as u32) << k;
+            }
+        }
+        while at + 8 <= n {
+            let c = u64::from_le_bytes(code[at..at + 8].try_into().expect("8 bytes"));
+            for k in 0..4 {
+                let p = u64::from_le_bytes(
+                    planes[k * n + at..k * n + at + 8]
+                        .try_into()
+                        .expect("8 bytes"),
+                );
+                total += (c & p).count_ones() << k;
+            }
+            at += 8;
+        }
+        total
+    }
+
+    pub(super) fn dot1(code: &[u8], planes: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX2
+        unsafe { dot1_in(code, planes) }
+    }
+
+    fn hsum(v: __m256i) -> u32 {
+        let mut l = [0i32; 8];
+        // SAFETY: stores 32 bytes into a 32-byte array; AVX is the baseline of the callers
+        unsafe { _mm256_storeu_si256(l.as_mut_ptr().cast(), v) };
+        l.iter().map(|&x| x as u32).fold(0u32, u32::wrapping_add)
+    }
+
+    /// A block of 64 dimensions is 32 bytes of code: the low nibbles are the dimensions 0..32 and the high nibbles 32..64. `vpmaddubsw` takes the
+    /// query (unsigned) against the nibble (at most 15), pair sums at most 7650, then `vpmaddwd` with ones widens them to `i32`; exact.
+    #[target_feature(enable = "avx2")]
+    fn dot4_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 32;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        // SAFETY: a block reads 32 bytes of the code and 64 of the query, both below their lengths; the feature is that of this function
+        unsafe {
+            let ones = _mm256_set1_epi16(1);
+            let mask = _mm256_set1_epi8(0x0f);
+            let mut acc = _mm256_setzero_si256();
+            for b in 0..blocks {
+                let c = _mm256_loadu_si256(pc.add(32 * b).cast());
+                let lo = _mm256_and_si256(c, mask);
+                let hi = _mm256_and_si256(_mm256_srli_epi16(c, 4), mask);
+                let ql = _mm256_loadu_si256(pq.add(64 * b).cast());
+                let qh = _mm256_loadu_si256(pq.add(64 * b + 32).cast());
+                let s =
+                    _mm256_add_epi16(_mm256_maddubs_epi16(ql, lo), _mm256_maddubs_epi16(qh, hi));
+                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(s, ones));
+            }
+            hsum(acc)
+        }
+    }
+
+    pub(super) fn dot4(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX2
+        unsafe { dot4_in(q, code) }
+    }
+
+    /// A block of 64 dimensions is 16 bytes of code: the bit pair `t` of byte `j` is the dimension `16 t + j`.
+    #[target_feature(enable = "avx2")]
+    fn dot2_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 16;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        // SAFETY: a block reads 16 bytes of the code and 64 of the query, both below their lengths; the feature is that of this function
+        unsafe {
+            let ones = _mm_set1_epi16(1);
+            let mask = _mm_set1_epi8(3);
+            let mut acc = _mm_setzero_si128();
+            for b in 0..blocks {
+                let c = _mm_loadu_si128(pc.add(16 * b).cast());
+                let t0 = _mm_and_si128(c, mask);
+                let t1 = _mm_and_si128(_mm_srli_epi16(c, 2), mask);
+                let t2 = _mm_and_si128(_mm_srli_epi16(c, 4), mask);
+                let t3 = _mm_and_si128(_mm_srli_epi16(c, 6), mask);
+                let q0 = _mm_loadu_si128(pq.add(64 * b).cast());
+                let q1 = _mm_loadu_si128(pq.add(64 * b + 16).cast());
+                let q2 = _mm_loadu_si128(pq.add(64 * b + 32).cast());
+                let q3 = _mm_loadu_si128(pq.add(64 * b + 48).cast());
+                let s = _mm_add_epi16(
+                    _mm_add_epi16(_mm_maddubs_epi16(q0, t0), _mm_maddubs_epi16(q1, t1)),
+                    _mm_add_epi16(_mm_maddubs_epi16(q2, t2), _mm_maddubs_epi16(q3, t3)),
+                );
+                acc = _mm_add_epi32(acc, _mm_madd_epi16(s, ones));
+            }
+            let mut l = [0i32; 4];
+            _mm_storeu_si128(l.as_mut_ptr().cast(), acc);
+            l.iter().map(|&x| x as u32).fold(0u32, u32::wrapping_add)
+        }
+    }
+
+    pub(super) fn dot2(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX2
+        unsafe { dot2_in(q, code) }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unused_unsafe)] // which intrinsics need `unsafe` depends on the features of the target
+mod arm {
+    use std::arch::aarch64::*;
+
+    /// 16 bytes of code per step: for each of the 4 planes `vcnt` counts the bits of `code & plane` per byte, `vpaddl` and `vpadal` add them
+    /// into `u32` lanes. Integer, so the total is that of the portable form. The last bytes (fewer than 16) go by words.
+    #[target_feature(enable = "neon")]
+    fn dot1_in(code: &[u8], planes: &[u8]) -> u32 {
+        let n = code.len();
+        let mut at = 0;
+        let mut total = 0u32;
+        // SAFETY: every load reads 16 bytes below n of the code and of a plane (the planes hold 4 * n bytes); the feature is that of this function
+        unsafe {
+            let mut acc = [vdupq_n_u32(0); 4];
+            while at + 16 <= n {
+                let c = vld1q_u8(code.as_ptr().add(at));
+                for k in 0..4 {
+                    let p = vld1q_u8(planes.as_ptr().add(k * n + at));
+                    let cnt = vcntq_u8(vandq_u8(c, p));
+                    acc[k] = vpadalq_u16(acc[k], vpaddlq_u8(cnt));
+                }
+                at += 16;
+            }
+            for k in 0..4 {
+                total += vaddvq_u32(acc[k]) << k;
+            }
+        }
+        while at + 8 <= n {
+            let c = u64::from_le_bytes(code[at..at + 8].try_into().expect("8 bytes"));
+            for k in 0..4 {
+                let p = u64::from_le_bytes(
+                    planes[k * n + at..k * n + at + 8]
+                        .try_into()
+                        .expect("8 bytes"),
+                );
+                total += (c & p).count_ones() << k;
+            }
+            at += 8;
+        }
+        total
+    }
+
+    pub(super) fn dot1(code: &[u8], planes: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with NEON
+        unsafe { dot1_in(code, planes) }
+    }
+
+    /// `udot` (`vdotq_u32`) adds four products of unsigned bytes into each `u32` lane; exact. Layout as in the portable form: the low nibbles
+    /// of 32 bytes are the dimensions 0..32 of the block and the high nibbles 32..64.
+    #[target_feature(enable = "neon,dotprod")]
+    fn dot4_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 32;
+        // SAFETY: a block reads 32 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = vdupq_n_u8(0x0f);
+            let mut acc = vdupq_n_u32(0);
+            for b in 0..blocks {
+                let (pq, pc) = (q.as_ptr().add(64 * b), code.as_ptr().add(32 * b));
+                for half in 0..2 {
+                    let c = vld1q_u8(pc.add(16 * half));
+                    acc = vdotq_u32(acc, vld1q_u8(pq.add(16 * half)), vandq_u8(c, mask));
+                    acc = vdotq_u32(acc, vld1q_u8(pq.add(32 + 16 * half)), vshrq_n_u8(c, 4));
+                }
+            }
+            vaddvq_u32(acc)
+        }
+    }
+
+    pub(super) fn dot4(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with `dotprod`
+        unsafe { dot4_in(q, code) }
+    }
+
+    /// as `dot4_in`; the bit pair `t` of byte `j` of a 16-byte block is the dimension `16 t + j`
+    #[target_feature(enable = "neon,dotprod")]
+    fn dot2_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 16;
+        // SAFETY: a block reads 16 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = vdupq_n_u8(3);
+            let mut acc = vdupq_n_u32(0);
+            for b in 0..blocks {
+                let pq = q.as_ptr().add(64 * b);
+                let c = vld1q_u8(code.as_ptr().add(16 * b));
+                acc = vdotq_u32(acc, vld1q_u8(pq), vandq_u8(c, mask));
+                acc = vdotq_u32(acc, vld1q_u8(pq.add(16)), vandq_u8(vshrq_n_u8(c, 2), mask));
+                acc = vdotq_u32(acc, vld1q_u8(pq.add(32)), vandq_u8(vshrq_n_u8(c, 4), mask));
+                acc = vdotq_u32(acc, vld1q_u8(pq.add(48)), vshrq_n_u8(c, 6));
+            }
+            vaddvq_u32(acc)
+        }
+    }
+
+    pub(super) fn dot2(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with `dotprod`
+        unsafe { dot2_in(q, code) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gauss(state: &mut u64) -> f32 {
+        let u = |s: &mut u64| ((next(s) >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
+        let (a, b) = (u(state), u(state));
+        ((-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()) as f32
+    }
+
+    /// clustered data: rows are a centre plus noise, so that the centroid is not zero
+    fn data(n: usize, dim: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed;
+        let centres: Vec<f32> = (0..8 * dim).map(|_| gauss(&mut s)).collect();
+        let mut out = Vec::with_capacity(n * dim);
+        for i in 0..n {
+            let c = &centres[(i % 8) * dim..(i % 8 + 1) * dim];
+            out.extend(c.iter().map(|x| x + 0.7 * gauss(&mut s)));
+        }
+        out
+    }
+
+    #[test]
+    fn the_rotation_keeps_norms_and_is_deterministic() {
+        let mut s = 7u64;
+        for n in [64usize, 192, 768, 1024] {
+            let rot = Rotation::new(n, 42);
+            let x: Vec<f32> = (0..n).map(|_| gauss(&mut s)).collect();
+            let y: Vec<f32> = (0..n).map(|_| gauss(&mut s)).collect();
+            let (mut rx, mut ry, mut t) = (Vec::new(), Vec::new(), Vec::new());
+            rot.apply(&x, &mut rx, &mut t);
+            rot.apply(&y, &mut ry, &mut t);
+            let dot =
+                |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(p, q)| f64::from(p * q)).sum::<f64>();
+            assert!(
+                (dot(&x, &x) - dot(&rx, &rx)).abs() < 1e-3 * dot(&x, &x),
+                "norm n {n}"
+            );
+            assert!(
+                (dot(&x, &y) - dot(&rx, &ry)).abs() < 1e-3 * dot(&x, &x),
+                "dot n {n}"
+            );
+            let mut again = Vec::new();
+            Rotation::new(n, 42).apply(&x, &mut again, &mut t);
+            assert_eq!(rx, again);
+            assert_ne!(rx, x);
+        }
+    }
+
+    #[test]
+    fn pack_and_unpack_are_inverse() {
+        let mut s = 99u64;
+        for bits in [1usize, 2, 4] {
+            for padded in [64usize, 128, 768] {
+                let u: Vec<u8> = (0..padded)
+                    .map(|_| (next(&mut s) as u8) & ((1u8 << bits) - 1))
+                    .collect();
+                let mut code = vec![0u8; padded * bits / 8];
+                pack(bits, &u, &mut code);
+                assert_eq!(
+                    unpack(bits, &code, padded),
+                    u,
+                    "bits {bits} padded {padded}"
+                );
+            }
+        }
+    }
+
+    /// Every form of the three integer kernels gives the portable value, on random rows and on the extremes (every query byte 255 against
+    /// every code at its largest, where a 16-bit step that saturated would show), at several dimensions.
+    #[test]
+    fn every_form_equals_the_portable_form() {
+        let all = forms();
+        assert_eq!(all[0].name, "portable");
+        let mut s = 5u64;
+        for padded in [64usize, 128, 192, 704, 768, 1024, 1536] {
+            for case in 0..3 {
+                for &bits in &[1usize, 2, 4] {
+                    let max = (1u8 << bits) - 1;
+                    let u: Vec<u8> = (0..padded)
+                        .map(|_| {
+                            if case == 2 {
+                                max
+                            } else {
+                                (next(&mut s) as u8) & max
+                            }
+                        })
+                        .collect();
+                    let mut code = vec![0u8; padded * bits / 8];
+                    pack(bits, &u, &mut code);
+                    let qbits = if bits == 1 { 4 } else { 8 };
+                    let q: Vec<u8> = (0..padded)
+                        .map(|_| {
+                            if case == 2 {
+                                (1u8 << qbits).wrapping_sub(1)
+                            } else {
+                                (next(&mut s) as u8) & ((1u16 << qbits) - 1) as u8
+                            }
+                        })
+                        .collect();
+                    // the value from the unpacked code, by hand
+                    let want: u32 = if bits == 1 {
+                        (0..4)
+                            .map(|k| {
+                                (0..padded)
+                                    .map(|d| u32::from(u[d] & (q[d] >> k) & 1))
+                                    .sum::<u32>()
+                                    << k
+                            })
+                            .sum()
+                    } else {
+                        (0..padded).map(|d| u32::from(u[d]) * u32::from(q[d])).sum()
+                    };
+                    let planes: Vec<u8> = if bits == 1 {
+                        let mut p = vec![0u8; 4 * padded / 8];
+                        for (i, &v) in q.iter().enumerate() {
+                            for k in 0..4 {
+                                p[k * padded / 8 + i / 8] |= ((v >> k) & 1) << (i % 8);
+                            }
+                        }
+                        p
+                    } else {
+                        Vec::new()
+                    };
+                    for f in &all {
+                        let got = match bits {
+                            1 => (f.dot1)(&code, &planes),
+                            2 => (f.dot2)(&q, &code),
+                            _ => (f.dot4)(&q, &code),
+                        };
+                        assert_eq!(
+                            got, want,
+                            "{} bits {bits} padded {padded} case {case}",
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Codes built under every form give the same estimates to the bit, and the kernel name is one of the known ones.
+    #[test]
+    fn estimates_are_the_same_bits_in_every_form() {
+        let dim = 200;
+        let v = data(60, dim, 3);
+        let c = mean(&v, dim);
+        for bits in [1usize, 2, 4] {
+            let mut reference: Option<Vec<(u32, u32)>> = None;
+            for f in forms() {
+                let rq = Rabitq::new(dim, bits, Metric::L2, Some(&c), 1)
+                    .unwrap()
+                    .with_form(f);
+                let mut codes = RabitqCodes::new();
+                for row in v.chunks_exact(dim) {
+                    codes.push(&rq, row);
+                }
+                let q = RabitqQuery::new(&rq, &v[..dim]);
+                let mut batch = Vec::new();
+                codes.estimate_range(&rq, &q, 0, codes.len(), &mut batch);
+                for (r, b) in batch.iter().enumerate() {
+                    assert_eq!(*b, codes.estimate(&rq, &q, r));
+                }
+                let got: Vec<(u32, u32)> = (0..codes.len())
+                    .map(|r| {
+                        let (s, b) = codes.estimate(&rq, &q, r);
+                        (s.to_bits(), b.to_bits())
+                    })
+                    .collect();
+                match &reference {
+                    None => reference = Some(got),
+                    Some(want) => assert_eq!(&got, want, "{} bits {bits}", f.name),
+                }
+            }
+        }
+        assert!(["avx2", "neon", "neon-dotprod", "portable"].contains(&rabitq_kernel_name()));
+    }
+
+    /// The estimate is near the truth, the error shrinks with the width, and the bound covers the error for nearly every pair
+    /// (a probabilistic bound: 1.9 standard deviations of the error, so the test asks for 90 pairs in 100 and not for all).
+    #[test]
+    fn the_error_bound_holds_on_a_seeded_sample() {
+        let (n, dim, nq) = (1500, 192, 20);
+        let v = data(n + nq, dim, 11);
+        let (rows, queries) = v.split_at(n * dim);
+        let c = mean(rows, dim);
+        for metric in [Metric::L2, Metric::Dot] {
+            let mut mean_errors = Vec::new();
+            for bits in [1usize, 2, 4] {
+                let rq = Rabitq::new(dim, bits, metric, Some(&c), 5).unwrap();
+                let mut codes = RabitqCodes::new();
+                for row in rows.chunks_exact(dim) {
+                    codes.push(&rq, row);
+                }
+                let (mut covered, mut total, mut abs, mut scale) = (0usize, 0usize, 0.0f64, 0.0f64);
+                for q in queries.chunks_exact(dim) {
+                    let prepared = RabitqQuery::new(&rq, q);
+                    for (r, row) in rows.chunks_exact(dim).enumerate() {
+                        let truth: f32 = match metric {
+                            Metric::L2 => -row
+                                .iter()
+                                .zip(q)
+                                .map(|(a, b)| (a - b) * (a - b))
+                                .sum::<f32>(),
+                            _ => row.iter().zip(q).map(|(a, b)| a * b).sum::<f32>(),
+                        };
+                        let (est, bound) = codes.estimate(&rq, &prepared, r);
+                        let err = (est - truth).abs();
+                        covered += usize::from(err <= bound);
+                        total += 1;
+                        abs += f64::from(err);
+                        scale += f64::from(truth.abs());
+                    }
+                }
+                let rate = covered as f64 / total as f64;
+                mean_errors.push(abs / scale);
+                assert!(
+                    rate >= 0.90,
+                    "{metric:?} bits {bits}: the bound covers {rate:.4} of the pairs"
+                );
+            }
+            assert!(
+                mean_errors[0] > mean_errors[1] && mean_errors[1] > mean_errors[2],
+                "{metric:?}: the relative error must fall with the width: {mean_errors:?}"
+            );
+        }
+    }
+
+    /// Recall at tiny scale: the estimate picks `k * factor` rows and the exact distance reranks them.
+    #[test]
+    fn recall_smoke_at_tiny_scale() {
+        let (n, dim, nq, k) = (2000, 128, 30, 10);
+        let v = data(n + nq, dim, 21);
+        let (rows, queries) = v.split_at(n * dim);
+        let c = mean(rows, dim);
+        for (bits, factor, want) in [(1usize, 10usize, 0.85), (2, 5, 0.93), (4, 3, 0.97)] {
+            let rq = Rabitq::new(dim, bits, Metric::L2, Some(&c), 9).unwrap();
+            let mut codes = RabitqCodes::new();
+            for row in rows.chunks_exact(dim) {
+                codes.push(&rq, row);
+            }
+            let exact = |q: &[f32], r: usize| -> f32 {
+                -rows[r * dim..(r + 1) * dim]
+                    .iter()
+                    .zip(q)
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f32>()
+            };
+            let mut hit = 0;
+            for q in queries.chunks_exact(dim) {
+                let mut truth: Vec<(usize, f32)> = (0..n).map(|r| (r, exact(q, r))).collect();
+                truth.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let truth: Vec<usize> = truth[..k].iter().map(|t| t.0).collect();
+                let prepared = RabitqQuery::new(&rq, q);
+                let mut picked: Vec<(usize, f32)> = codes
+                    .top(&rq, &prepared, k * factor)
+                    .iter()
+                    .map(|&(r, _)| (r as usize, exact(q, r as usize)))
+                    .collect();
+                picked.sort_by(|a, b| b.1.total_cmp(&a.1));
+                hit += picked[..k].iter().filter(|p| truth.contains(&p.0)).count();
+            }
+            let recall = hit as f64 / (nq * k) as f64;
+            assert!(
+                recall >= want,
+                "bits {bits} factor {factor}: recall {recall:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_at_the_centroid_is_exact_and_bad_input_is_refused() {
+        let dim = 64;
+        let c = vec![0.5f32; dim];
+        let rq = Rabitq::new(dim, 4, Metric::L2, Some(&c), 1).unwrap();
+        let mut codes = RabitqCodes::new();
+        codes.push(&rq, &c);
+        let q: Vec<f32> = (0..dim).map(|i| i as f32 / 10.0).collect();
+        let (est, _) = codes.estimate(&rq, &RabitqQuery::new(&rq, &q), 0);
+        let truth: f32 = -q
+            .iter()
+            .zip(&c)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f32>();
+        assert!((est - truth).abs() < 1e-3 * truth.abs());
+        assert!(Rabitq::new(dim, 3, Metric::L2, None, 1).is_err());
+        assert!(Rabitq::new(1, 1, Metric::L2, None, 1).is_err());
+        assert!(Rabitq::new(dim, 2, Metric::L2, Some(&c[..10]), 1).is_err());
+    }
+}

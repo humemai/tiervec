@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8	100000	1536	2	439.71	1548.0	1443160064	3658313728	dbpedia1536	x86_64	avx2-fma	Intel(R) Xeon(R) 6975P-C

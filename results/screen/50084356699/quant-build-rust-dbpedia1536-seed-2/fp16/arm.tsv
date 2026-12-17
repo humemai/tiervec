@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+fp16	100000	1536	2	413.82	3072.0	1443688448	3658883072	dbpedia1536	x86_64	f16c	Intel(R) Xeon(R) 6975P-C

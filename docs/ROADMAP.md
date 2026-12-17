@@ -11,7 +11,7 @@ There is no further release until the gates of [#321](https://github.com/humemai
 | Size | The published large sizes of two real data sets: the first 10,000,000 rows of Cohere Wikipedia at 768 dimensions and all 7,414,023 vectors of the Caselaw single-vector set at 1,536 dimensions, with the published ground truth |
 | Both shapes of memory | One large memory that a team shares, and thousands of small memories on one machine |
 | Default settings | A user chooses no algorithm, tier layout, or quantization for a number of vectors. The library picks segment size, storage, and codes from the number of vectors, the dimension, and the memory budget that the host gives it. Overrides are optional, and the gates run on the defaults |
-| Beyond 10 million | A database host can have larger collections, but more than 10 million is not a goal of this release. The segment cap and the file format should not rule it out |
+| Beyond 10 million | Not a goal of this release: the gates stay at 10 million. The next target is 100 million vectors at 768 dimensions ([After 0.2.0: the 100M tier](#after-020-the-100m-tier)). The segment cap and the file format must not rule it out |
 | A DiskANN-style build | A fallback only: it is looked at again if search over capped segments misses the latency gate at 3 million or at the large gate size |
 
 The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written for one large collection. The bars for the thousands of small memories are on [#331](https://github.com/humemai/tiervec/issues/331): 10,000 collections of 20 to 20,000 rows on one machine. They are confirmed (2026-12-02), and none has been run as a gate. Earlier measurements already miss two of them: the memory of an idle collection under 1,000 rows, and the time to unload a changed one.
@@ -25,10 +25,28 @@ The bars on [#321](https://github.com/humemai/tiervec/issues/321) are written fo
 | [#338](https://github.com/humemai/tiervec/issues/338) | One data manifest for the gates: a seeded random subset, nested sizes, and exact answers, shared with MMDBBench |
 | [#331](https://github.com/humemai/tiervec/issues/331) | The gates for thousands of small memories on one machine: bars for memory, open, unload, latency under mixed load, recall, threads, and crashes |
 | [#326](https://github.com/humemai/tiervec/issues/326) | A search over mapped vectors reads fewer rows from disk |
-| [#164](https://github.com/humemai/tiervec/issues/164) | The measurement of SQ8 codes in memory with mapped fp32 vectors, the route at 1,536 dimensions, and the decision on 1-bit codes, which come afterwards and only if timing shows they are worth it |
+| [#164](https://github.com/humemai/tiervec/issues/164) | Memory per vector: codes of 1, 2, 4, 8 and 16 bits in memory with the full vectors on disk, measured at 1M then 10M, and the route at 1,536 dimensions |
 | [#4](https://github.com/humemai/tiervec/issues/4) | The default merge policy, which sets how many segments a search walks |
 | [#60](https://github.com/humemai/tiervec/issues/60) | One large shared memory: many writers and readers, throughput, tail latency, and crashes at size |
 | [#226](https://github.com/humemai/tiervec/issues/226) | Thousands of small memories: what it costs to checkpoint and unload an idle one |
+
+## After 0.2.0: the 100M tier
+
+Decided 2026-12-17. The 0.2.0 gate stays at 10 million ([#321](https://github.com/humemai/tiervec/issues/321), on the Rust build). The next target is 100 million vectors at 768 dimensions on a 64 GB machine: codes of 1, 2 or 4 bits in memory, the full vectors on disk, measured small first (1M, then 10M, then 100M). The work sits in the milestone `100M tier`.
+
+| Issue | Part |
+|---|---|
+| [#60](https://github.com/humemai/tiervec/issues/60) | The scale target, now up to 100M x 768. The data set survey is on the issue (LAION-100M first) |
+| [#74](https://github.com/humemai/tiervec/issues/74) | The code widths 1, 2, 4 (RaBitQ, [PR #655](https://github.com/humemai/tiervec/pull/655)), 8 (SQ8, SQ8 symmetric) and 16 bits (fp16), screened side by side on x86 without VNNI, x86 with VNNI and Arm |
+| [#642](https://github.com/humemai/tiervec/issues/642) | Build from codes. Screen S46 ([PR #661](https://github.com/humemai/tiervec/pull/661)) kept SQ8 symmetric and parked the fp16 and plain SQ8 builds |
+| [#646](https://github.com/humemai/tiervec/issues/646) | Layout at scale: SQ8 codes in memory and an fp16 copy mapped on disk for the rerank |
+| [#404](https://github.com/humemai/tiervec/issues/404) | IVF as a segment format, reopened: graph with RaBitQ codes against IVF with RaBitQ codes, on the same codes |
+
+## Hosts and adapters
+
+The order is fixed. SQLite and HumemDB first: the adapter is `rust/src/sqlite.rs`, with its design in `docs/SQLITE-ADAPTER-DESIGN.md` ([PR #663](https://github.com/humemai/tiervec/pull/663), [#499](https://github.com/humemai/tiervec/issues/499)). ArcadeDB second, through the C interface with FFM downcalls ([#649](https://github.com/humemai/tiervec/issues/649), packaging [#652](https://github.com/humemai/tiervec/issues/652), [PR #662](https://github.com/humemai/tiervec/pull/662)). Other databases later, as extensions (DuckDB, PostgreSQL-style), to learn how hosts differ ([#665](https://github.com/humemai/tiervec/issues/665)); that starts when the SQLite adapter slices are done and the numbers of [#628](https://github.com/humemai/tiervec/issues/628) are in hand. The core never syncs or owns transactions: index bytes go into the host's storage inside its transactions, and each vector is stored once, in the host's rows, at the user's precision (fp32 by default, fp16 as an option per column: [humemdb#658](https://github.com/humemai/humemdb/issues/658)). The terms (core, host, host contract, adapter, binding) are in the [host contract](HOST-CONTRACT.md).
+
+What tiervec offers over other vector libraries is the placement and the behavior, not a speed claim: in-database (stored once, durable through the host's log), churn, and one core for every host. Speed is to be shown by [#628](https://github.com/humemai/tiervec/issues/628) and [#502](https://github.com/humemai/tiervec/issues/502), and the math is borrowed from the best implementations ([host-integrated index survey](../research/host-integrated-index-survey-20261217.md)).
 
 ## What a host needs
 
@@ -50,12 +68,12 @@ These issues are open and wait. Each has a condition under which it is taken up 
 
 | Issue | Subject | When to revisit |
 |---|---|---|
-| [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 million or at the large gate size, or when collections beyond 10 million become a goal. Revisit the other items when the 0.2.0 gates pass. |
+| [#19](https://github.com/humemai/tiervec/issues/19) | Later: work that waits until the host contract holds | Revisit the on-disk graph (a DiskANN-style build) if search over capped segments misses the latency gate at 3 million or at the large gate size, or when collections beyond 10 million become a goal (they are the next target, see above: [#404](https://github.com/humemai/tiervec/issues/404) is reopened for it). Revisit the other items when the 0.2.0 gates pass. |
 | [#67](https://github.com/humemai/tiervec/issues/67) | Evidence page: how the tiervec measurements are published | Revisit when the results of the release gates are published. |
 | [#69](https://github.com/humemai/tiervec/issues/69) | JOSS submission: a short software paper, not before 2027-05-08 | Revisit from 2027-05-08, the earliest date for the submission. |
 | [#72](https://github.com/humemai/tiervec/issues/72) | Quantization: screen SQ8 on the graph tier at 100k and 1M | Run on the Rust build (the earlier Java runs are in [results/72](../results/72/README.md)). Revisit when the 1,536-dimension route (#164) needs a figure that those runs do not give. |
 | [#73](https://github.com/humemai/tiervec/issues/73) | Binary quantization: recall at 1M and the re-rank policy | Revisit when the 1-bit codes of #164 are timed. |
-| [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Revisit if SQ8 codes miss the memory gate at the large gate size, or when collections beyond 10 million become a goal. |
+| [#74](https://github.com/humemai/tiervec/issues/74) | Product quantization: scope and a decision | Widened on 2026-12-17 to every code width, screened side by side for the 100M tier (see above); in the milestone `100M tier`, not parked. |
 | [#79](https://github.com/humemai/tiervec/issues/79) | Systems paper: outline, claims and the evidence list | Revisit when the results of the release gates are in. |
 | [#121](https://github.com/humemai/tiervec/issues/121) | Head-to-head: tiervec graph tier against jvector at 100k, 1M and 10M | Revisit when the 0.2.0 gates pass; the Java harness that held the jvector arm is on the branch `java-final`. Its largest cell can then use the 10 million rows of the 768 gate. |
 | [#159](https://github.com/humemai/tiervec/issues/159) | Benchmark: replay an agent-memory runbook and score recall, freshness, latency, write cost, memory, and restart under churn | Revisit when the 0.2.0 gates pass, for the comparison with other designs under churn. |
@@ -76,6 +94,8 @@ Each is the current decision and open to change. The reasons are on the issues.
 - Release: none until the gates pass, at 768 and 1,536 dimensions, on default settings ([#321](https://github.com/humemai/tiervec/issues/321), decided 2026-12-01).
 - ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)). Decided 2026-12-17: ArcadeDB uses the Rust core through its C interface, with one JAR that carries a library per platform and the vectors stored once in ArcadeDB's records ([#649](https://github.com/humemai/tiervec/issues/649), [ARCADEDB-INTEGRATION.md](ARCADEDB-INTEGRATION.md)); this replaces the Java integration plan of 2026-12-09. The Rust build also serves SQLite and HumemDB ([#499](https://github.com/humemai/tiervec/issues/499), [#500](https://github.com/humemai/tiervec/issues/500), [#502](https://github.com/humemai/tiervec/issues/502)); the design is to store inside the host database, each vector once. Nothing goes to ArcadeData/arcadedb.
 - SQLite and HumemDB: the Rust build has a SQLite adapter that stores an index inside the SQLite file, with merge, store-once and maintain ([#576](https://github.com/humemai/tiervec/issues/576), [#587](https://github.com/humemai/tiervec/issues/587), [#595](https://github.com/humemai/tiervec/issues/595)); SQ8-only on SQLite is open in [#597](https://github.com/humemai/tiervec/issues/597). The HumemDB side is still the design of [#499](https://github.com/humemai/tiervec/issues/499), drop-in for `vec1` ([#500](https://github.com/humemai/tiervec/issues/500)), measured against it ([#502](https://github.com/humemai/tiervec/issues/502)).
+- Hardware (2026-12-17): every kernel has a portable twin that gives the same answer, picked at run time (AVX2, AVX-VNNI, Arm `sdot`, F16C); no build is tied to one CPU, the minimum Rust is 1.98 and builds use 1.100.1, and screens record the kernel and the CPU and include Arm ([QUANTIZATION.md](QUANTIZATION.md)).
+- Scale (2026-12-17): the 0.2.0 gate stays at 10 million ([#321](https://github.com/humemai/tiervec/issues/321)); the next target is 100M x 768 on a 64 GB machine, small first ([#60](https://github.com/humemai/tiervec/issues/60)). IVF ([#404](https://github.com/humemai/tiervec/issues/404)) is reopened for it.
 - Rust: the crate is the implementation. The Java implementation was removed on 2026-12-17 (branch `java-final`; [#649](https://github.com/humemai/tiervec/issues/649)). The parity work of [#71](https://github.com/humemai/tiervec/issues/71) (decided 2026-12-08) is recorded in [RUST-PARITY.md](RUST-PARITY.md), and the segment format stays the contract with the files that the Java build wrote. Quantization and kernels follow [QUANTIZATION.md](QUANTIZATION.md).
 - Screens: every screen also runs on one real-data pool ([#270](https://github.com/humemai/tiervec/issues/270), decided 2026-11-30).
 - Benchmark: time-window filters and a decayed ranking come in as a counting screen after the top three experiments of the research page ([#251](https://github.com/humemai/tiervec/issues/251), decided 2026-11-30).
@@ -127,7 +147,7 @@ Tracked, not scheduled.
 
 ## Milestones
 
-`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper` and `JOSS submission` keep their themes, and their open issues are parked too. `integration and upkeep` keeps its theme, and its open issues are not parked ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)).
+`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper` and `JOSS submission` keep their themes, and their open issues are parked too. `integration and upkeep` keeps its theme, holds the adapters and the speed comparisons, and its open issues are not parked. `100M tier` holds the work for the next scale target and is not parked either ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)).
 
 ## How to read measurements
 

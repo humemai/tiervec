@@ -187,16 +187,84 @@ impl Drop for Abandon<'_> {
     }
 }
 
-/// Runs `body` inside a savepoint: its writes stand together or not at all, whether the connection is in a transaction of the host or not.
-fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
-    // the SAVEPOINT of an idle connection opens a transaction that only a commit or a ROLLBACK ends: `ROLLBACK TO` keeps it open
-    let owns_transaction = conn.is_autocommit();
-    conn.execute_batch("SAVEPOINT tv_atomic")?;
-    let mut guard = Abandon {
-        conn,
-        owns_transaction,
-        armed: true,
+/// A named step of a publish, where the tests kill the process (issue #499, slice 2): with the feature `kill-points` and the environment
+/// variable `TIERVEC_KILL_AT` equal to the name, the process ends there with SIGKILL, with the transaction open. Without the feature the
+/// macro expands to nothing, so no build of a host has it.
+#[cfg(feature = "kill-points")]
+macro_rules! kill_point {
+    ($($name:tt)*) => {
+        if std::env::var("TIERVEC_KILL_AT").is_ok_and(|v| v == format!($($name)*)) {
+            // SAFETY: raise has no preconditions; the signal ends the process at once
+            #[cfg(unix)]
+            unsafe {
+                libc::raise(libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            std::process::abort();
+        }
     };
+}
+#[cfg(not(feature = "kill-points"))]
+macro_rules! kill_point {
+    ($($name:tt)*) => {};
+}
+
+/// Opens the scope of a call: on an idle connection a transaction of its own, inside the host's transaction a nested savepoint. A call
+/// that writes (`write`) begins with `BEGIN IMMEDIATE` on an idle connection and takes the write lock at once. A deferred `SAVEPOINT`
+/// would start as a read transaction, and in WAL mode the first write of a transaction that read before, after another connection
+/// committed, fails with SQLITE_BUSY_SNAPSHOT, which the busy handler does not wait for (https://www.sqlite.org/rescode.html). With the
+/// lock held from the start the call waits in the busy handler of the host's connection (a host setting) and then reads the latest
+/// state, so a stale plan ends as `Ok(false)`. A read-only call keeps the deferred form: it takes no write lock and never blocks a writer.
+/// Inside the host's transaction nothing can be chosen here: if that transaction is a read transaction that another connection has
+/// outdated, the first write of the call fails with that error, and the host must begin its transaction with `BEGIN IMMEDIATE`.
+fn begin_scope(conn: &Connection, write: bool) -> Result<(Abandon<'_>, bool)> {
+    let owns_transaction = conn.is_autocommit();
+    let immediate = owns_transaction && write;
+    // the SAVEPOINT of an idle connection opens a transaction that only a commit or a ROLLBACK ends: `ROLLBACK TO` keeps it open
+    conn.execute_batch(if immediate {
+        "BEGIN IMMEDIATE"
+    } else {
+        "SAVEPOINT tv_atomic"
+    })?;
+    Ok((
+        Abandon {
+            conn,
+            owns_transaction,
+            armed: true,
+        },
+        immediate,
+    ))
+}
+
+/// Ends a scope that was not rolled back. A release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the
+/// transaction it opened, in place: it is rolled back then.
+fn end_scope(conn: &Connection, guard: &mut Abandon<'_>, immediate: bool) -> Result<()> {
+    if let Err(e) = conn.execute_batch(if immediate {
+        "COMMIT"
+    } else {
+        "RELEASE tv_atomic"
+    }) {
+        let e = SqliteError::from(e);
+        guard.rollback(Some(&e))?;
+        return Err(e);
+    }
+    guard.armed = false;
+    Ok(())
+}
+
+/// Runs `body` inside a savepoint: its writes stand together or not at all, whether the connection is in a transaction of the host or not.
+/// For a call that writes (see `begin_scope`); a call that only reads uses `reading`.
+fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    scoped(conn, true, body)
+}
+
+/// `atomically` for a call that only reads: one snapshot, no write lock.
+fn reading<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    scoped(conn, false, body)
+}
+
+fn scoped<T>(conn: &Connection, write: bool, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    let (mut guard, immediate) = begin_scope(conn, write)?;
     let value = match body() {
         Ok(v) => v,
         Err(e) => {
@@ -204,27 +272,14 @@ fn atomically<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<
             return Err(e);
         }
     };
-    // a release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the transaction it opened, in place: it is
-    // rolled back then
-    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
-        let e = SqliteError::from(e);
-        guard.rollback(Some(&e))?;
-        return Err(e);
-    }
-    guard.armed = false;
+    end_scope(conn, &mut guard, immediate)?;
     Ok(value)
 }
 
 /// `atomically` for a body that may refuse: when it returns false, its writes are rolled back, not released. A rollback that fails is an
 /// error, never `Ok(false)`, which means that nothing changed.
 fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> Result<bool> {
-    let owns_transaction = conn.is_autocommit();
-    conn.execute_batch("SAVEPOINT tv_atomic")?;
-    let mut guard = Abandon {
-        conn,
-        owns_transaction,
-        armed: true,
-    };
+    let (mut guard, immediate) = begin_scope(conn, true)?;
     match body() {
         Ok(true) => {}
         Ok(false) => {
@@ -236,12 +291,7 @@ fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> 
             return Err(e);
         }
     }
-    if let Err(e) = conn.execute_batch("RELEASE tv_atomic") {
-        let e = SqliteError::from(e);
-        guard.rollback(Some(&e))?;
-        return Err(e);
-    }
-    guard.armed = false;
+    end_scope(conn, &mut guard, immediate)?;
     Ok(true)
 }
 
@@ -675,7 +725,7 @@ impl SqliteIndex {
         cfg: Config,
         between: &dyn Fn(),
     ) -> Result<SqliteIndex> {
-        atomically(conn, || SqliteIndex::open_in(conn, name, cfg, between))
+        reading(conn, || SqliteIndex::open_in(conn, name, cfg, between))
     }
 
     fn open_in(
@@ -1091,7 +1141,7 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
-        let read = atomically(conn, || {
+        let read = reading(conn, || {
             self.check_instance(conn)?;
             self.read_tail(conn)
         })?;
@@ -1250,6 +1300,7 @@ impl SqliteIndex {
                 [],
                 |r| r.get(0),
             )?;
+            kill_point!("seal.bumped");
             if self.host.is_some() {
                 self.absorb_marks(conn, plan)?;
             }
@@ -1268,12 +1319,14 @@ impl SqliteIndex {
             if inserted != 1 {
                 return Ok(false);
             }
-            self.write_image(conn, seg, &plan.image)?;
+            kill_point!("seal.segment_row");
+            self.write_image(conn, seg, &plan.image, "seal")?;
             if self.host.is_some() {
                 let moved = conn.execute(
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
                     [plan.new_watermark],
                 )?;
+                kill_point!("seal.end");
                 return Ok(moved == 1);
             }
             let mut take = conn.prepare(&format!(
@@ -1286,6 +1339,7 @@ impl SqliteIndex {
                     self.hide(conn, seg, id)?;
                 }
             }
+            kill_point!("seal.end");
             Ok(true)
         })
     }
@@ -1409,7 +1463,7 @@ impl SqliteIndex {
 
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
-    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8]) -> Result<()> {
+    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], _step: &str) -> Result<()> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = PART_BYTES.min(limit / 2);
         let mut st = conn.prepare_cached(&format!(
@@ -1418,6 +1472,7 @@ impl SqliteIndex {
         ))?;
         for (k, bytes) in image.chunks(part).enumerate() {
             st.execute(params![seg, k as i64, bytes])?;
+            kill_point!("{_step}.image_part.{k}");
         }
         Ok(())
     }
@@ -1560,14 +1615,14 @@ impl SqliteIndex {
         // segment row whose replacement the tail read missed
         let lists = if self.external() {
             // the rescore reads the host rows, so the whole search stays in the snapshot
-            atomically(conn, || {
+            reading(conn, || {
                 let snap = self.read_snapshot(conn, &params, scratch)?;
                 self.answer(snap, query, &params, ef, scratch, host_rows.as_ref())
             })?
         } else {
             // everything that the walk needs is read first and the savepoint is released: the walk and the filter callbacks run with no
             // read lock held
-            let snap = atomically(conn, || self.read_snapshot(conn, &params, scratch))?;
+            let snap = reading(conn, || self.read_snapshot(conn, &params, scratch))?;
             self.answer(snap, query, &params, ef, scratch, None)?
         };
         Ok(merge(lists, params.k))
@@ -1853,7 +1908,7 @@ impl SqliteIndex {
             )
             .into());
         }
-        let Some(read) = atomically(conn, || {
+        let Some(read) = reading(conn, || {
             self.check_instance(conn)?;
             self.read_merge(conn, force)
         })?
@@ -2102,6 +2157,7 @@ impl SqliteIndex {
                 [made.max(1)],
                 |r| r.get(0),
             )?;
+            kill_point!("merge.bumped");
             let list = plan
                 .inputs
                 .iter()
@@ -2123,6 +2179,7 @@ impl SqliteIndex {
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
                 [],
             )?;
+            kill_point!("merge.inputs_removed");
             let mut planned: HashMap<i64, i64> = HashMap::new();
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;
@@ -2137,7 +2194,8 @@ impl SqliteIndex {
                 if inserted != 1 {
                     return Ok(false);
                 }
-                self.write_image(conn, new_seg, &out.image)?;
+                kill_point!("merge.segment_row.{k}");
+                self.write_image(conn, new_seg, &out.image, "merge")?;
                 for &(id, ver) in &out.rows {
                     planned.insert(id, new_seg);
                     if self.host.is_none() {
@@ -2152,6 +2210,7 @@ impl SqliteIndex {
                     }
                 }
             }
+            kill_point!("merge.rows_moved");
             if self.host.is_none() {
                 let orphans: i64 = conn.query_row(
                     &format!("SELECT count(*) FROM {} WHERE seg IN ({list})", self.t_vec),
@@ -2171,6 +2230,7 @@ impl SqliteIndex {
             if self.host.is_some() {
                 self.reclaim_marks(conn, &segments, &plan.inputs, &planned)?;
             }
+            kill_point!("merge.end");
             Ok(true)
         })
     }

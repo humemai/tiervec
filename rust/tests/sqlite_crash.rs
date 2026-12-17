@@ -186,3 +186,240 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
     }
     clean();
 }
+
+// ---- kills at each named step of a publish (slice 2) ----------------------------------------------------------------------------------
+//
+// The library, built with the feature `kill-points`, ends the process with SIGKILL at a step that the variable `TIERVEC_KILL_AT` names
+// (`kill_point!` in `src/sqlite.rs`). The parent makes a database with three segments and a tail, a child runs one seal or one merge and is
+// killed at step k, and the parent checks that the reopened database is exactly the one before the call (the transaction was open, so
+// SQLite's log undoes all of it), with the invariants of the loop above, and that the same call then runs to its end.
+
+#[cfg(feature = "kill-points")]
+mod steps {
+    use super::*;
+    use rusqlite::limits::Limit;
+    use std::os::unix::process::ExitStatusExt;
+
+    /// a connection that limits a value to 2048 bytes, so that an image of a few KB is several parts (the parent writes, the child and the
+    /// checks read with the same limit: a value longer than it cannot be read back)
+    fn open_small(path: &PathBuf) -> Connection {
+        let c = open_db(path);
+        c.set_limit(Limit::SQLITE_LIMIT_LENGTH, 2048).unwrap();
+        c
+    }
+
+    fn blob(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    fn put(c: &Connection, id: i64) {
+        c.execute(
+            "INSERT OR REPLACE INTO h (id, v) VALUES (?1, ?2)",
+            rusqlite::params![id, blob(&vector(id as u64))],
+        )
+        .unwrap();
+    }
+
+    fn cfg(host: bool) -> Config {
+        let mut c = Config::defaults();
+        c.graph.sq8 = host;
+        c.build_threads = 1;
+        c
+    }
+
+    /// three sealed segments of 30 rows, one deleted row in the first, and ten rows in the tail
+    fn setup(path: &PathBuf, host: bool) {
+        let c = open_small(path);
+        let ix = if host {
+            c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+                .unwrap();
+            SqliteIndex::create_over(&c, "v", "h", "v", DIM, Metric::L2, cfg(true)).unwrap()
+        } else {
+            SqliteIndex::create(&c, "v", DIM, Metric::L2, cfg(false)).unwrap()
+        };
+        let add = |id: i64| {
+            if host {
+                put(&c, id)
+            } else {
+                ix.add(&c, id, &vector(id as u64)).unwrap()
+            }
+        };
+        for b in 0..3 {
+            (30 * b..30 * b + 30).for_each(add);
+            assert!(ix.seal(&c).unwrap());
+        }
+        if host {
+            c.execute("DELETE FROM h WHERE id = 5", []).unwrap();
+        } else {
+            assert!(ix.delete(&c, 5).unwrap());
+        }
+        (90..100).for_each(add);
+    }
+
+    /// the child: one call of a publish, on a connection with the small value limit
+    #[test]
+    #[ignore = "run by the test that starts a child process"]
+    fn child_publish() {
+        let path = PathBuf::from(std::env::var("TIERVEC_CHILD_DB").unwrap());
+        let host = std::env::var("TIERVEC_CHILD_HOST").unwrap() == "1";
+        let op = std::env::var("TIERVEC_CHILD_OP").unwrap();
+        let mut c = open_small(&path);
+        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        match op.as_str() {
+            "seal" => assert!(ix.seal(&c).unwrap()),
+            "seal_in_transaction" => {
+                let tx = c.transaction().unwrap();
+                assert!(ix.seal(&tx).unwrap());
+                tx.commit().unwrap();
+            }
+            "merge" => assert!(ix.merge_now(&c).unwrap()),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// everything that the reopened database says about the index, and the checks that every state must pass
+    fn state(path: &PathBuf, host: bool) -> String {
+        let c = open_small(path);
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        let segments = ix.segment_count(&c).unwrap();
+        let images: i64 = c
+            .query_row("SELECT count(DISTINCT seg) FROM v_tv_img", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(segments as i64, images, "a segment without an image");
+        let parts: i64 = c
+            .query_row("SELECT count(*) FROM v_tv_img", [], |r| r.get(0))
+            .unwrap();
+        let (version, next_seg): (i64, i64) = c
+            .query_row("SELECT version, next_seg FROM v_tv_manifest", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let mut answers = Vec::new();
+        for q in 0..100u64 {
+            let hits = ix
+                .search(
+                    &c,
+                    &vector(q),
+                    &SearchParams::new(5, 200),
+                    &mut Scratch::new(),
+                )
+                .unwrap();
+            assert!(hits.iter().all(|h| h.id != 5), "the deleted row 5 is a hit");
+            answers.push(format!(
+                "{:?}",
+                hits.iter()
+                    .map(|h| (h.id, h.score.to_bits()))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        format!(
+            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} {}",
+            ix.len(&c).unwrap(),
+            ix.tail_rows(&c).unwrap(),
+            answers.join(";")
+        )
+    }
+
+    /// kills the child at `point`: true when it died there, false when the call ended without reaching the step
+    fn kill_at(path: &PathBuf, host: bool, op: &str, point: &str) -> bool {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "steps::child_publish",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TIERVEC_CHILD_DB", path)
+            .env("TIERVEC_CHILD_HOST", if host { "1" } else { "0" })
+            .env("TIERVEC_CHILD_OP", op)
+            .env("TIERVEC_KILL_AT", point)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .status()
+            .unwrap();
+        match status.signal() {
+            Some(libc::SIGKILL) => true,
+            Some(s) => panic!("{op} at {point}: killed by signal {s}"),
+            None => {
+                assert!(
+                    status.success(),
+                    "{op} at {point}: the child failed: {status}"
+                );
+                false
+            }
+        }
+    }
+
+    fn clean(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = path.to_path_buf().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// the steps of a publish that the kill covers; `image_part.N` runs on while the image has an N-th part
+    fn points(op: &str) -> Vec<String> {
+        let kind = if op == "merge" { "merge" } else { "seal" };
+        let fixed: &[&str] = if kind == "merge" {
+            &[
+                "bumped",
+                "inputs_removed",
+                "segment_row.0",
+                "rows_moved",
+                "end",
+            ]
+        } else {
+            &["bumped", "segment_row", "end"]
+        };
+        let mut v: Vec<String> = fixed.iter().map(|p| format!("{kind}.{p}")).collect();
+        v.extend((0..4).map(|k| format!("{kind}.image_part.{k}")));
+        v
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_at_each_step_of_a_publish_leaves_the_state_before_the_call() {
+        let mut covered = Vec::new();
+        for host in [false, true] {
+            for op in ["seal", "seal_in_transaction", "merge"] {
+                let path = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-steps-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&path);
+                setup(&path, host);
+                let before = state(&path, host);
+                let mut killed = 0;
+                for point in points(op) {
+                    let reached = kill_at(&path, host, op, &point);
+                    if !point.contains("image_part") {
+                        assert!(reached, "{op} (host {host}) never reached {point}");
+                    }
+                    if reached {
+                        killed += 1;
+                        covered.push(format!("{op}/host={host}/{point}"));
+                    }
+                    assert_eq!(
+                        state(&path, host),
+                        before,
+                        "{op} (host {host}) killed at {point}"
+                    );
+                }
+                assert!(killed >= 6, "{op}: only {killed} steps reached");
+                // a call that runs to its end changes the state, and the next kill-free call leaves a database that passes the same checks
+                assert!(!kill_at(&path, host, op, "none"));
+                assert_ne!(state(&path, host), before, "{op} (host {host})");
+                clean(&path);
+            }
+        }
+        // a kill inside an image of several parts, in both calls
+        assert!(covered.iter().any(|p| p.contains("seal.image_part.1")));
+        assert!(covered.iter().any(|p| p.contains("merge.image_part.1")));
+        println!("steps covered: {}", covered.join(" "));
+    }
+}

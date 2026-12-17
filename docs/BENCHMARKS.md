@@ -483,6 +483,25 @@ What the program does not measure:
 
 Recall counts a hit when its score is no worse than the score of the last exact answer (within `1e-4 * (1 + abs(score))`, the tolerance of the check of the scores), not when its id is in the list: the published 768 answers swap near-tied neighbours between sizes, and a vector that comes back under another id ties with its old row. The workflow `scale-gates.yml` runs every gate at 12,000 generated rows of 768 and 1,536 dimensions (and once at 768 with no row after the loaded ones) with loose bars, checks that `verify` sees a lost id, a deleted id that came back, and a wrong vector, and checks the refusals of `gate`. It measures nothing.
 
+### The release gates for the Rust build
+
+Since the Java library is parked and the Python and Node packages ship the Rust crate, the release gate of [issue #321](https://github.com/humemai/tiervec/issues/321) is run by [`rust/examples/scale_gate.rs`](../rust/examples/scale_gate.rs). It reads the same gates file (`results/321/gates.properties`), the same data files and published answers, runs the same phases, and writes the same `result.txt` and `gates.tsv` (same gate and check names, bars, summary lines), so one scoring reads both. It starts its own children (`run`, `reopen`, `writer`, `verify`) from the same executable, with the same fresh-process rule.
+
+```
+cargo build --release --locked --example scale_gate
+rust/target/release/examples/scale_gate gate --data base.fbin --queries query.fbin --truth gt.ibin --metric dot \
+  --n 10000000 --memory-budget-gb 48 --only-run 1 --dir /path/to/empty --repo . --host-label NAME
+```
+
+Differences from `ScaleGate`, all stated in the result file:
+
+- Memory is the resident set of the process, not a JVM heap. The check `memory peakAnonGiB` is the peak of `RssAnon` plus `VmSwap` sampled every 100 ms (the same rule as Java), `MEM` lines say `kind=rss`, and `MEM-PEAK` adds `VmHWM`. There is no heap cap, so the library budget and the claim's memory limit are the only caps. `gcCount` and `gcMs` of the `WINDOW` lines are 0.
+- A process that runs out of memory is killed, so `memory outOfMemory` is 0 when the run reaches its end, and the killed child shows as a failed `harness` row of the driver, as in Java.
+- Only `gate` is ported (`gen` and `study` are not), and the inputs are `.fbin` files (the multi-vector Caselaw file and prepared sets are not read). `SplittableRandom` is reimplemented, so the churn order and the crash writer's choices equal Java's for the same seed.
+- The defaults are the crate's own (`Config::defaults()`), which equal the Java defaults after #627 (`compactEfSearch` 70); the `CONFIG` line prints them.
+
+The tiny-scale test (`cargo test --release --example scale_gate`) runs every phase on 2,600 rows of 16 dimensions, including real `SIGKILL`s of the writer, and checks that the correctness checks pass.
+
 ### The release gates on GitHub runners
 
 The workflow `release-gates-runner.yml` (issue [#369](https://github.com/humemai/tiervec/issues/369), plan in [#321](https://github.com/humemai/tiervec/issues/321#issuecomment-7469220744)) runs the gates on a GitHub runner, on the published files of the manifest, at 100,000 rows or at 1,000,000 rows, at 768 and at 1,536 dimensions. **GitHub runner, correctness only, no timing claims.** Of the 45 checks that a run prints, 32 do not depend on timing and are judged; 13 do and are not judged and not shown. A run is one job per dimension and run (`--only-run N`), all at once (12 at most), and the workflow takes one slot group for itself. It runs every day at 100,000 rows, every day at 1,000,000 rows, by hand at either, and on a push to `main` that changes what it reads. The job time of a runner is not a figure of the library: the jobs of the first runs took 15 to 22 minutes at 100,000 rows and 46 minutes (768 dimensions) and 62 minutes (1,536) at 1,000,000 rows, with a peak of 10.2 and 5.0 GiB of anonymous memory, against the runner's 6 hours and 16 GB. The image had 87 GB of free disk, not the documented 14 GB, and 80 GB were still free after the 1,536-dimension download of 6.8 GB (the disk that the index files take was not measured). The 3,000,000 rows and the large sizes do not fit and stay on the mini.

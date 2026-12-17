@@ -101,6 +101,19 @@ class Runbook:
         return np.frombuffer(os.pread(self.fd, self.vec_bytes, off), dtype=">f4").astype("<f4")
 
 
+def live_until(ops, last):
+    """the live rows (id -> offset) after the operations up to and including index last"""
+    live = {}
+    for kind, payload in ops[: last + 1]:
+        if kind == "w":
+            for k, i, off in payload:
+                if k == 2:
+                    live.pop(i, None)
+                else:
+                    live[i] = off
+    return live
+
+
 def plan(rb, window_ops):
     """the ops up to the end of the window, the live rows at its end (id -> offset), the load length"""
     ops = rb.ops
@@ -346,6 +359,7 @@ def main():
     ap.add_argument("--window-ops", type=int, default=0)
     ap.add_argument("--warmup", type=float, default=0.2)
     ap.add_argument("--backlog-ms", type=int, default=1000)
+    ap.add_argument("--abort-s", type=float, default=30.0, help="a measured operation later than this ends the window (not sustained): an arm that cannot keep up would run for hours")
     ap.add_argument("--score-queries", type=int, default=0)
     ap.add_argument("--nprobe", type=int, default=32)
     ap.add_argument("--threads", type=int, default=6)
@@ -377,6 +391,7 @@ def main():
     failure = ""
     cpu0 = first_late = last_late = win_start = win_end = 0
     measured = 0
+    aborted = -1
     t_load = time.perf_counter()
     arm.begin_load()
     start = 0
@@ -441,6 +456,9 @@ def main():
                 win_end = done
             if failed:
                 break
+            if (done - sched) > a.abort_s * 1e9:
+                aborted = idx
+                break
         if rb.load_ops >= len(ops):
             arm.end_load()
         cpu1 = time.process_time()
@@ -451,6 +469,8 @@ def main():
         wlat.sort()
         slat.sort()
         recall, scored = 0.0, 0
+        if aborted >= 0:  # the rows the arm holds are those of the operations applied so far
+            live = live_until(ops, aborted)
         if a.score_queries > 0 and not failure:
             all_s = [p for k, p in ops if k == "s"]
             step = max(1, len(all_s) // a.score_queries)
@@ -462,7 +482,7 @@ def main():
             scored = len(picked)
             recall = hits / (K * scored) if scored else 0.0
         backlog = last_late - first_late
-        sustained = refused == 0 and backlog <= a.backlog_ms * 1_000_000
+        sustained = refused == 0 and aborted < 0 and backlog <= a.backlog_ms * 1_000_000
         lines.append(f"ARM {arm.describe()}")
         lines.append(f"LOAD seconds={load_s:.1f} rows={len(present)}")
         lines.append(
@@ -471,7 +491,7 @@ def main():
             f"max={pct(wlat, 1.0) // 1000} n={len(wlat)}) searchLatencyUs(p50={pct(slat, .5) // 1000} p99={pct(slat, .99) // 1000} max={pct(slat, 1.0) // 1000} "
             f"n={len(slat)}) cpuSecondsPer1000Ops={((cpu1 - cpu0) / measured * 1000) if measured else 0:.4f} rowsBuiltPerRowWritten=0.000 liveRows={len(live)} "
             f"heapBytesPerRow=0.0 bytesHeldPerRow=0.0 vmRssBytes={rss} vmHwmBytes={hwm} rssFileBytes={rss_file} rssDeltaBytes={rss - rss_base} "
-            f"hwmDeltaBytes={hwm - rss_base} recallAt10={recall:.4f} scoredQueries={scored}" + (f" failure={failure}" if failure else "")
+            f"hwmDeltaBytes={hwm - rss_base} recallAt10={recall:.4f} scoredQueries={scored}" + (f" abortedAtOp={aborted - rb.load_ops}" if aborted >= 0 else "") + (f" failure={failure}" if failure else "")
         )
         lines.append(f"SUMMARY status={'OK' if refused == 0 else 'FAILED'} failures={refused}")
     finally:

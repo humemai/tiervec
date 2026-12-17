@@ -47,6 +47,8 @@ Recall at 10 against exact search; p50 and p99 (and maximum) latency of searches
 
 Cells are `<arm>-<size>-<mix>-r<N>`; the study is every arm at size 1m on both mixes, runs r1 to r3. r4 and r5 follow for an arm and mix when the search p50 of its first three runs spreads by more than 5 percent ((max - min) / median). The 100k cells run first as a calibration of time and memory and are reported beside the 1m ones. Valid runs only count: a run whose host throttled while it ran (`HUMEMOPS_RUN_SAMPLES`, `throttle_ms` grew) is invalid and repeats, at most twice; three throttled attempts mean "not decided because of heat". The host timing rules of the Worker apply (timed, turbo off, cores of one type).
 
+The Python arms stop the window (warm-up included) at the first operation that is more than 30 seconds late (`abortedAtOp` in the result line): that run is not sustained, its latencies are those of the measured operations done by then (none when it stops in the warm-up), and its recall is scored on the rows applied by then; an arm that cannot keep up would otherwise run for hours. The Java arms have no such cutoff.
+
 ## Bars (fixed now)
 
 1. An arm holds recall when the median recall at 10 over its valid runs is at least 0.95; it is sustained when every valid run is sustained at 200 operations per second.

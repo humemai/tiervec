@@ -525,31 +525,36 @@ What a run shows: a wrong answer, a lost or resurrected row, a rebuild or change
 
 ## The small-memory gates
 
-`SmallMemoryGate` runs the gates of [issue #331](https://github.com/humemai/tiervec/issues/331): thousands of small collections on one machine, one `TieredIndex` per collection, one `HostEnv` for all, the library's defaults, and no call of `sealNow`. The pass values are in [`results/331/bars.properties`](https://github.com/humemai/tiervec/blob/main/results/331/bars.properties), the bars of the issue as confirmed on 2026-12-02. A change to a bar is posted on the issue before the run it applies to, and is made in that file with it.
+`small_gate` (`rust/examples/small_gate.rs`) runs the gates of [issue #331](https://github.com/humemai/tiervec/issues/331): thousands of small collections on one machine, one `TieredIndex` per collection, one `HostEnv` for all, the library's defaults, and no call of `sealNow`. The pass values are in [`results/331/bars.properties`](https://github.com/humemai/tiervec/blob/main/results/331/bars.properties), the bars of the issue as confirmed on 2026-12-02. A change to a bar is posted on the issue before the run it applies to, and is made in that file with it.
 
 ```text
-(the command ran the Java harness at java-final; it is not on main)
+cargo build --release --locked --example small_gate
+small_gate gate --dim 768 --scale 100 --dir EMPTY_DIR --drop-cache 'sync; uv run --no-project python -I research/331-small-memory-gates/kits/20261218/dropcache.py EMPTY_DIR'
+small_gate gate --smoke --dim 128 --dir EMPTY_DIR
+uv run --no-project python -I research/331-small-memory-gates/score.py results/331/bars.properties EMPTY_DIR
 ```
+
+The program is the Rust port of the Java `SmallMemoryGate` (removed with the Java build, [#651](https://github.com/humemai/tiervec/issues/651); `git show a178fa60^:java/src/bench/java/ai/humem/tiervec/SmallMemoryGate.java`): the same eleven gates, the same check names, the same bars file. It shares its output, host, random-number, and file-reading code with `scale_gate` (`rust/examples/gate_common/mod.rs`). It prints one line per check as it is made (`GATE gate=G check=NAME value=V op=<= bar=B status=PASS|FAIL|NOT-MEASURED|NOT-RUN|REPORTED`), and exits 0 when every check passed, 1 when one failed, 2 for a wrong option, 3 when nothing failed but a check was not measured or a gate was not run, 4 when the program itself failed. A gate that cannot run says so and is never counted as passed. `research/331-small-memory-gates/score.py` reads the bars from `bars.properties`, works the bar of every check out again from the run's own shape (dimension, collections of each size, the sum of `bytes_held()`), compares it with the program's row and the status with the value, and checks that every check the run had to make is there.
 
 | Option | Meaning |
 |---|---|
 | `--dim` | 768 or 1,536 (any dimension works) |
-| `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4 of 2,000, and 1 of 20,000. `10` is the 1,000-collection rehearsal, `100` the 10,000 of the gate |
+| `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4.5 of 2,000, and 0.5 of 20,000, so the scale must be even. `10` is the 1,000-collection rehearsal (800, 150, 45, 5), `100` the 10,000 of the gate (8,000, 1,500, 450, 50: 2.36 million rows, 7.25 GB raw at 768). The Java program built 4 and 1 per step, 400 of 2,000 rows and 100 of 20,000 (3.26 million rows), which is not the mix of the issue |
 | `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program |
 | `--dir` | An empty directory for the collections and the results |
 | `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |
 | `--host-timer` | `true` (default): the host has a timer. `false`: it has none, and the library asks for `maintain()` calls instead |
-| `--report-only` | The exit code is 0 when every measured gate ran, whether or not a bar was met, so that a run that is expected to miss a bar is a result and not a failure |
+| `--repo` | The repository root that the posted bars file is read from (default `.`) |
 | `--mixed-seconds` | Length of gate 8 in seconds (3,600 by default, 8 with `--smoke`) |
 | `--kills`, `--crash-collections` | Gate 11: the number of SIGKILLs (20 by default, 3 with `--smoke`) and the collections they run over (100, 10 with `--smoke`) |
 | `--no-mixed`, `--no-crash` | Skip gate 8 or gate 11. They print `NOT-RUN` |
-| `--bars`, `--threads`, `--memory-budget-gb`, `--host-label` | The bars file (default: the posted one), the threads of the host's executor (4), the memory budget given to the library in GiB (48), and a label for the result |
+| `--bars`, `--threads`, `--memory-budget-gb`, `--host-label` | The bars file (default: the posted one under `--repo`), the threads of the host's executor (4), the memory budget given to the library in GiB (48), and a label for the result |
 
 What each gate measures here:
 
 | Gate | Measured as |
 |---|---|
-| 1 closed | The heap that one more closed collection leaves (the slope over the second half of the build, after a full collection), and the open file descriptors below the directory |
+| 1 closed | The heap that one more closed collection leaves (the slope over the second half of the build), and the open file descriptors below the directory |
 | 2 empty | The heap of 1,000 open empty collections, divided by 1,000 |
 | 3 idle | Per size, the heap that the collections of that size add when they are opened from their directories, divided by their number, against 1.25 x raw + 64 KiB (raw is rows x dimensions x 4 bytes) |
 | 4 active | The idle heap of the size plus what up to 5 collections of it add when they take writes (5 percent more rows and 3 searches), against 3 x raw + 256 KiB |
@@ -559,17 +564,20 @@ What each gate measures here:
 | 8 mixed load | After gate 7, for `--mixed-seconds`: one thread searches at 100 per second, one thread adds 100 and deletes 20 per second, latency counted from the scheduled start. 90 percent of the operations go to the 1/10 of the collections that are the active set, 10 percent to a collection drawn uniformly from the others. A thread of the program keeps at most as many collections open as the active set has and unloads the least recently used one (`checkpoint` if it took a write, then `close`). Search p50 and p99 on an open collection, p99 of a search that had to open one (the bar of gate 6 plus 50 ms, by size), add p99 and the slowest add, and the collections whose `health()` was not OK when they were unloaded |
 | 9 recall | Mean recall@10 at the default `ef` against the exact answers, over up to 20 unwritten collections of each size, and the hits that belong to another collection |
 | 10 threads, files | The threads that opening all collections adds with the host's `HostEnv` (baseline taken after the host's own threads exist), and the descriptors per open collection |
-| 11 crash safety | `--crash-collections` collections (every fifth of 1,500 rows, the others of 50) are built and checkpointed, then `--kills` times: a child JVM runs random writes (10 adds and the deletes of the ids i with i % 5 == 2, as one batch), checkpoints, `sealNow` on the large ones, unloads, and opens across them, and appends `collection high delHigh` to a ledger after each batch checkpoint that returned (the checkpoints of unloads do not advance it, so the check is against the last state that the ledger acknowledges). After the parent kills it with SIGKILL after 0.3 to 2.5 s, every collection is opened with no rebuild source and no manual step, and a sample of the ledger's live ids has to be found and a sample of its deleted ids must not be returned. Power loss is not covered |
+| 11 crash safety | `--crash-collections` collections (every fifth of 1,500 rows, the others of 50) are built and checkpointed, then `--kills` times: a child process runs random writes (10 adds and the deletes of the ids i with i % 5 == 2, as one batch), checkpoints, `sealNow` on the large ones, unloads, and opens across them, and appends `collection high delHigh` to a ledger after each batch checkpoint that returned (the checkpoints of unloads do not advance it, so the check is against the last state that the ledger acknowledges). After the parent kills it with SIGKILL after 0.3 to 2.5 s, every collection is opened with no rebuild source and no manual step, and a sample of the ledger's live ids has to be found and a sample of its deleted ids must not be returned. Power loss is not covered |
 
-The exit code is 3 when nothing failed but a gate was not run (`--no-mixed`, `--no-crash`), 1 when a bar was missed, 2 for a wrong option. The result is `result.txt` and `gates.tsv` (`gate`, `check`, `value`, `op`, `bar`, `status`) in `--dir`.
+The result is `result.txt` and `gates.tsv` (`gate`, `check`, `value`, `op`, `bar`, `status`, `note`) in `--dir`; the status is `PASS`, `FAIL`, `NOT-MEASURED` (no cache-drop command, no `/proc`), `NOT-RUN` (`--no-mixed`, `--no-crash`), or `REPORTED` (a figure without a bar: the delete and unload p99 of gate 8).
+
+What "heap" is. The Java program read the live heap after full collections. This program installs a counting global allocator and reads the bytes that the process has asked of it and not yet freed: the arrays of the segments, the tails, the tasks, everything the library owns on the heap, exact to the byte, after the background tasks have settled. Files that the library maps into memory are not on the heap and are not counted (a mapped segment's vectors are no heap in the Java build either). What the allocator keeps from the system after a free is not counted; the peak of `RssAnon` plus `VmSwap` of gate 5 does count it. A tier that runs on a host has to be shared (`TieredIndex::shared`), or it cannot hand itself to the host's tasks and no seal ever runs; the program does that for every collection.
 
 What the program does not do yet, and what to read with its figures:
 
-- The vectors are generated (clustered unit vectors, seeded), not real embeddings. The result lines say `data=generated`. Memory and latency depend on the rows and the dimension, not on the values; recall on clusters is easier than on real data.
-- Each run is one run in one JVM, not three runs in fresh JVMs on the benchmark host's performance cores. A runner is a shared machine: its figures are a rehearsal.
-- Heap is read after four calls of `System.gc()`; it is the live heap, not the footprint of the process.
+- The vectors are generated (clustered unit vectors, seeded), not real embeddings. The result lines say `data=generated`. Memory and latency depend on the rows and the dimension, not on the values; recall on clusters is easier than on real data. The stream of random numbers is not the JVM's (`SplittableRandom.nextGaussian` is not ported), so the rows are the same construction as the Java rows, not the same numbers.
+- The mix is the one of the issue (450 collections of 2,000 rows and 50 of 20,000). The Java program built 400 and 100, so its figures at 10,000 collections are for 3.26 million rows, not 2.36 million.
+- Each run is one run of one process. The gate asks for three runs per dimension; the kit [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) has one claim for each, and says in its README how a loaded host affects each gate.
+- The unload of gates 6 and 7 times `checkpoint` and `close`; the release of the memory when the tier is dropped afterwards is not timed, as the garbage collection after `close` was not in Java.
 
-The workflow `small-memory-gates.yml` runs the self-check and a smoke on every pull request that changes the program, its bars, or the workflow (about 3 minutes), and the rehearsal at 768 and 1,536 dimensions when it is started by hand (`workflow_dispatch`, inputs `scale` and `dims`). The rehearsal ends green when every gate was measured; its figures are the artifact and the job summary.
+The tests of the example (`cargo test --release --locked`, which CI runs) check the mix of the issue, the percentile and the ledger, the counting allocator, and run every gate at the smoke size (11 collections, 2 s of mixed load, 2 kills): the correctness checks must pass, a timing or memory bar may fail on a shared runner. There is no rehearsal workflow yet; the kit in [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) is the run on the benchmark host.
 
 ## Memory per row
 

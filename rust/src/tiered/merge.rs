@@ -6,8 +6,10 @@
 //! write lock. A write that hides a row of an input while the build runs is applied to the new segment at the swap (`carryOver`). The inputs
 //! are dropped at the swap; their files are removed by the cleanup of the next checkpoint.
 
+use super::maintain::{C_FAILURES, SEAL, clock_ns};
 use super::*;
 use crate::config::MergeMode;
+use std::time::Duration;
 
 /// the rows and hidden rows of one segment, as the pick sees them
 pub(crate) struct Shape {
@@ -21,8 +23,96 @@ impl Shape {
     }
 }
 
+/// What a merge's build shares with the seals beside it (`SealBeside` of Java). The merge holds the work lock for its whole build, which can
+/// take far longer than the tail takes to fill (a merge by rebuild of a large segment: minutes), so a writer would wait for it. The threads of
+/// the build look at the tail between their inserts, and one of them seals it when it holds half of the hard tail, then goes on with the
+/// merge. One seal runs at a time, and the seals of one merge stop at as many rows as the merge builds. The counters of these seals go up
+/// when the merge has let the work lock go (`flush_beside`), since a sink of the host may call the tier.
+pub(crate) struct Beside {
+    /// one seal at a time, so that there is at most one frozen tail
+    turn: Mutex<()>,
+    /// the rows that the merge builds: no seal starts once the seals beside it have sealed as many
+    merge_rows: AtomicU64,
+    sealed: AtomicU64,
+    /// the merge has left its build, or a seal beside it failed: no more seals beside it
+    over: AtomicBool,
+    /// the seals that ran: rows, time and the end of the task (`clock_ns`)
+    done: Mutex<Vec<(u64, Duration, u64)>>,
+    failures: AtomicU64,
+}
+
+impl Beside {
+    fn new() -> Beside {
+        Beside {
+            turn: Mutex::new(()),
+            merge_rows: AtomicU64::new(0),
+            sealed: AtomicU64::new(0),
+            over: AtomicBool::new(false),
+            done: Mutex::new(Vec::new()),
+            failures: AtomicU64::new(0),
+        }
+    }
+}
+
+/// the permit bytes of a running merge, in the budget until its build ends
+struct Reserved<'a>(&'a AtomicU64);
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+impl TieredIndex {
+    /// Seals the active tail on the thread of a running merge's build, when it holds half of the hard tail (a writer waits at the whole of it),
+    /// and the merge goes on after it. A thread that finds another one sealing goes on at once. A seal that the budget or the host refuses
+    /// waits for the next look; one that fails ends the seals beside this merge (the merge does not fail; the frozen tail stays, and the next
+    /// seal takes it).
+    pub(super) fn seal_beside(&self, b: &Beside) {
+        if b.over.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if self.view.load().tail.rows() < self.hard_tail() / 2 {
+            return;
+        }
+        let Some(_turn) = try_lock(&b.turn) else {
+            return;
+        };
+        // looked at again under the turn: another thread may have sealed the tail meanwhile
+        if b.over.load(Ordering::Acquire)
+            || b.sealed.load(Ordering::Acquire) >= b.merge_rows.load(Ordering::Acquire)
+            || self.view.load().tail.rows() < self.hard_tail() / 2
+        {
+            return;
+        }
+        let _lent = self.lend_work();
+        let started = std::time::Instant::now();
+        match self.seal_inner(true, true) {
+            Ok((Sealed::Ran, rows, _permit)) => {
+                b.sealed.fetch_add(rows, Ordering::AcqRel);
+                lock(&b.done).push((rows, started.elapsed(), clock_ns()));
+            }
+            Ok(_) | Err(Error::Closed) | Err(Error::BuildRefused { .. }) => {}
+            Err(e) => {
+                b.over.store(true, Ordering::Release);
+                self.note_failure(SEAL, &e);
+                b.failures.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    /// counts the seals that ran beside a merge, after the merge has let the work lock go
+    fn flush_beside(&self, b: &Beside) {
+        let done = std::mem::take(&mut *lock(&b.done));
+        for (rows, took, end) in done {
+            self.count_seal_at(rows, took, end);
+        }
+        self.bump(C_FAILURES, b.failures.swap(0, Ordering::AcqRel));
+    }
+}
+
 /// The indexes of the segments that one merge takes, or `None` when none is due (`pickMerge` of Java without the fold of the segments that a
-/// seal beside a merge made: the Rust build has no such seal).
+/// seal beside a merge made: the count rule takes them after the merge, #560).
 pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
     let ns = segs.len();
     if ns == 0 {
@@ -150,10 +240,24 @@ impl TieredIndex {
 
     /// `merge` with the work lock held by the caller
     pub(super) fn merge_locked(&self, force: bool, turn: Turn<'_>) -> Result<MergeOutcome, Error> {
+        // a forced merge (`merge_now`) builds and does nothing else
+        let beside = Beside::new();
+        let out = self.merge_body(force, turn, (!force).then_some(&beside));
+        beside.over.store(true, Ordering::Release);
+        self.flush_beside(&beside); // the turn is let go by now, on every path
+        out
+    }
+
+    fn merge_body(
+        &self,
+        force: bool,
+        turn: Turn<'_>,
+        beside: Option<&Beside>,
+    ) -> Result<MergeOutcome, Error> {
         let started = std::time::Instant::now();
         let busy = self.busy(2);
         // under the write lock: pick, and note which rows each input has hidden by now (the rows that are hidden later are carried over)
-        let (picked, seen, cfg, how, visible, insert, big_merge, _permit) = {
+        let (picked, seen, cfg, how, visible, insert, big_merge, _permit, extra) = {
             let w = lock(&self.write);
             self.check_open()?;
             if self.inline_stop_with(&w.cfg) {
@@ -278,8 +382,14 @@ impl TieredIndex {
                 insert,
                 at.is_some(),
                 permit,
+                extra,
             )
         };
+        if let Some(b) = beside {
+            b.merge_rows.store(visible as u64, Ordering::Release);
+        }
+        self.maint.merge_reserved.store(extra, Ordering::Release);
+        let reserved = Reserved(&self.maint.merge_reserved);
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)
         // a row of the fp16 copy is widened here, where the build reads it, and held for the build only
@@ -343,9 +453,10 @@ impl TieredIndex {
                     how,
                     rate,
                     cfg.build_threads as usize,
+                    beside,
                 )?]
             }
-            None => self.build_segments(&rows, &cfg, how, rate, true)?,
+            None => self.build_segments(&rows, &cfg, how, rate, true, beside)?,
         };
         // under the write lock: the swap
         let mut w = lock(&self.write);
@@ -377,6 +488,7 @@ impl TieredIndex {
         drop(rows); // borrows from the inputs
         drop(picked);
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
+        drop(reserved); // before the work lock too: the next merge sets its own
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
         self.count_merge(built_rows, big_merge, started.elapsed());

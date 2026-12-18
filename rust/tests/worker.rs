@@ -196,3 +196,63 @@ fn close_cuts_a_paced_merge_short_and_leaves_no_file() {
     drop(t);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// issue #687: a seal runs while a merge runs. The merge holds the work lock for its whole build, and a seal waited for it: a writer that
+/// filled the hard tail waited for the merge to end (the 0.2.0 gate: an add waited the ten-second cap while a merge rebuilt for 16 minutes).
+/// The merge here is paced at 20 rows a second, so its build takes about four seconds; the hard tail is 32 rows (`tail_limit` 8, factor 4).
+#[test]
+fn a_seal_runs_while_a_merge_runs_and_a_writer_does_not_wait_for_the_merge() {
+    let mut cfg = config();
+    cfg.tail_limit = 8;
+    cfg.hard_tail_factor = 4;
+    cfg.max_segments = 1; // the second segment makes a merge due
+    cfg.merge_rate_per_sec = 20;
+    let t = tier(cfg);
+    for id in 0..40 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    t.seal_now().unwrap();
+    for id in 100..140 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    t.seal_now().unwrap(); // two segments of 40 rows: one merge of 80 rows, about four seconds
+    let w = t.spawn_merge_worker(Duration::from_millis(10)); // after the seal: a merge that ran first would hold the lock against it
+    w.wake();
+    until("the merge is running", || t.activity() == 2);
+    let before = t.segment_count();
+    // 60 rows are more than the hard tail of 32: the writer needs a seal, which must come from the thread of the merge's build
+    let started = Instant::now();
+    for id in 1000..1060 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    assert_eq!(t.stats().merges, 0, "the merge ended before the adds did");
+    assert_eq!(t.activity(), 2, "the merge ended before the adds did");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the adds waited for the merge: {:?}",
+        started.elapsed()
+    );
+    // the writer goes on once the tail is frozen; the segment is published a moment later, still while the merge builds
+    until("a seal ran beside the merge", || t.segment_count() > before);
+    assert_eq!(t.activity(), 2, "the merge ended before the seal published");
+    // the seals beside a merge are counted after the merge has let go of its lock, so both counters are waited for
+    until("the merge and the seals beside it are counted", || {
+        t.stats().merges == 1 && t.stats().seals >= 3
+    });
+    // the seals beside the merge are counted, none failed, and every row is still found
+    assert!(t.stats().seals >= 3, "seals counted: {}", t.stats().seals);
+    assert_eq!(t.health(), tiervec::Health::Ok);
+    let mut scratch = tiervec::Scratch::new();
+    for id in [0, 139, 1000, 1059] {
+        let found = t
+            .search(
+                &vector(id),
+                &tiervec::SearchParams::new(8, 64),
+                &mut scratch,
+            )
+            .unwrap();
+        // the vectors of ids 97 apart are equal, so the id is one of the first hits
+        assert!(found.iter().any(|h| h.id == id), "id {id} not found");
+    }
+    w.stop();
+}

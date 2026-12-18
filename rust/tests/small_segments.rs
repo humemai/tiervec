@@ -1,4 +1,5 @@
-//! Issue #560: this crate does not seal beside a running merge (a long merge makes writers wait), so it does not pile segments up that way.
+//! Issue #560: this crate seals beside a running merge (#687) but does not fold the segments that these seals leave (Java does), so they wait for
+//! the count rule after the merge; the seals of this test are explicit and none is beside a merge.
 //! With the default settings, under a steady stream of adds and deletes, the tier holds at most `max_segments` segments once the merges
 //! have caught up. That is not an unconditional cap: under `max_segment_rows` the count rule takes only segments that are at most half
 //! full, so full segments can stay. Nothing here measures time.

@@ -124,6 +124,23 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// The work lock of a tier, lent to a thread of a running merge's build for a seal beside it: the thread counts as inside a build (`owns_work`)
+/// until this is dropped, so that a callback of the host (the release of the permit) does not wait for the lock that the merge holds.
+pub(crate) struct Lent {
+    key: usize,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        OWNED_WORK.with(|o| {
+            let mut o = o.borrow_mut();
+            if let Some(at) = o.iter().rposition(|&k| k == self.key) {
+                o.swap_remove(at);
+            }
+        });
+    }
+}
+
 fn inline_limit_passed() -> bool {
     INLINE_UNTIL.with(|c| {
         c.get()
@@ -160,7 +177,7 @@ enum Done {
 }
 
 /// the kinds that wait before a retry
-const SEAL: usize = 0;
+pub(super) const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
 /// the value of `queued` between the claim of the place and the number of the submission
@@ -217,6 +234,8 @@ pub(super) struct Maint {
     /// the number of the work turns taken (under `work`, so it follows the order of the lock)
     turns: AtomicU64,
     activity: AtomicU32,
+    /// the bytes that the permit of a running merge covers, while its build runs: a seal beside it counts them in the budget
+    pub(super) merge_reserved: AtomicU64,
     /// when the active tail got its first row, in nanoseconds after `base`; `u64::MAX` while it is empty
     tail_first: AtomicU64,
     base: Instant,
@@ -240,7 +259,7 @@ struct TaskLog {
 }
 
 /// the nanoseconds since the first call in this process: the stamps of the task log, as `System.nanoTime()` is the origin of Java's
-fn clock_ns() -> u64 {
+pub(super) fn clock_ns() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
@@ -323,7 +342,7 @@ const COUNTER_NAMES: [&str; 9] = [
 ];
 const C_SEALS: usize = 0;
 const C_MERGES: usize = 1;
-const C_FAILURES: usize = 2;
+pub(super) const C_FAILURES: usize = 2;
 const C_BACKPRESSURE: usize = 3;
 const C_SEALED: usize = 4;
 const C_MERGED: usize = 5;
@@ -363,6 +382,7 @@ impl Maint {
             step_turn: SyncMutex::new([0; 3]),
             turns: AtomicU64::new(0),
             activity: AtomicU32::new(0),
+            merge_reserved: AtomicU64::new(0),
             tail_first: AtomicU64::new(u64::MAX),
             base: Instant::now(),
             age_asked: AtomicU64::new(u64::MAX),
@@ -498,7 +518,7 @@ impl TieredIndex {
 
     /// the state of a failure; the caller bumps the failure counter after it lets its locks go (its callback may call the tier, which must see
     /// the failure already and must not wait for a lock that the caller holds)
-    fn note_failure(&self, kind: usize, e: &Error) {
+    pub(super) fn note_failure(&self, kind: usize, e: &Error) {
         self.maint.fails[kind].fetch_add(1, Ordering::AcqRel);
         self.set_error(kind, e);
     }
@@ -798,6 +818,13 @@ impl TieredIndex {
         });
     }
 
+    /// the thread of a merge's build lends the merge's work lock to a seal beside it
+    pub(super) fn lend_work(&self) -> Lent {
+        let key = self as *const Self as usize;
+        OWNED_WORK.with(|o| o.borrow_mut().push(key));
+        Lent { key }
+    }
+
     /// whether this thread holds the work lock of this tier (it is inside a build, in a callback of the host)
     pub(super) fn owns_work(&self) -> bool {
         let key = self as *const Self as usize;
@@ -1040,7 +1067,7 @@ impl TieredIndex {
     }
 
     /// the most rows that the active tail may hold before a writer waits (`hardTail`)
-    fn hard_tail(&self) -> usize {
+    pub(super) fn hard_tail(&self) -> usize {
         self.hard_tail_of(&self.fixed, self.effective_tail_limit())
     }
     fn hard_tail_of(&self, cfg: &Config, limit: usize) -> usize {
@@ -1229,9 +1256,13 @@ impl TieredIndex {
 
     /// the work of a seal, counted at its swap
     pub(super) fn count_seal(&self, rows: u64, took: Duration) {
-        let c = &self.maint.counters;
         // the end of the task is read before any callback of the sink: a slow sink does not move it
-        let end = clock_ns();
+        self.count_seal_at(rows, took, clock_ns());
+    }
+
+    /// `count_seal` for a seal that ended at `end` (`clock_ns`): a seal beside a merge is counted when the merge is over
+    pub(super) fn count_seal_at(&self, rows: u64, took: Duration, end: u64) {
+        let c = &self.maint.counters;
         let ns = took.as_nanos() as u64;
         self.log_task(1, end, ns, rows);
         self.bump(C_SEALS, 1);

@@ -210,7 +210,7 @@ impl TieredIndex {
                 .enumerate()
                 .map(|(i, (id, v))| (*id, base + 1 + i as u64, v.as_slice()))
                 .collect();
-            built = self.build_segments(&refs, &cfg, how, self.seal_rate_per_sec(), false)?;
+            built = self.build_segments(&refs, &cfg, how, self.seal_rate_per_sec(), false, None)?;
             reserved = base + n as u64;
             drop(permit);
         }

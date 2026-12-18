@@ -380,8 +380,8 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
         host.forced.load(Ordering::Relaxed) - forced0,
         host.lagged.load(Ordering::Relaxed) - lagged0,
     );
-    let lat = searcher.join().map_err(|_| "searcher panicked")?;
     let peak_tail_now = t.pending_tail();
+    let lat = searcher.join().map_err(|_| "searcher panicked")?;
 
     // recall@10 against exact, after the window, over the live rows
     let row = |id: usize| -> Vec<f32> {
@@ -441,12 +441,13 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
     let line = format!(
         "{{\"kind\":\"result\",\"label\":\"{label}\",\"round\":{round},\"hard_tail_factor\":{hf},\"n\":{n},\"writes\":{writes},\
 \"write_rate\":{wrate},\"search_rate\":{srate},\"lag\":{lag},\"threads\":{threads},\"wall_s\":{wall:.3},\
-\"searches\":{},\"searches_scored\":{scored},\"search_p50_ms\":{:.4},\"search_p99_ms\":{:.4},\"search_max_ms\":{:.4},\
+\"searches\":{},\"searches_scheduled\":{},\"searches_scored\":{scored},\"search_p50_ms\":{:.4},\"search_p99_ms\":{:.4},\"search_max_ms\":{:.4},\
 \"add_p50_ms\":{:.4},\"add_p99_ms\":{:.4},\"add_max_ms\":{:.4},\"add_service_p99_ms\":{:.4},\"stall_ms_total\":{stall_ms:.3},\
 \"backpressure_waits\":{},\"seals\":{},\"merges\":{},\"rows_built\":{built},\"adds\":{adds},\"rows_built_per_row_written\":{:.4},\
 \"seal_ms\":{},\"merge_ms\":{},\"cpu_s\":{cpu:.3},\"cpu_s_per_1000_writes\":{:.4},\"forced_runs\":{},\"lag_runs\":{},\
 \"peak_tail_rows\":{peak_tail},\"tail_at_end\":{peak_tail_now},\"recall_at_10\":{:.4},\"segments\":{},\"failures\":{}}}",
         sl.len(),
+        (wall * srate).floor() as u64,
         pct(&mut sl, 0.5),
         pct(&mut sl.clone(), 0.99),
         pct(&mut sl.clone(), 1.0),

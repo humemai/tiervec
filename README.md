@@ -2,7 +2,7 @@
 
 A tiered vector index for agent-memory databases, in Rust.
 
-**Status: experimental.** The API is not stable. The crate has a SQLite adapter that stores an index inside a SQLite file. No released database uses tiervec yet: HumemDB's vector search is SQLite's `vec1`. The Python and Node packages ship it. No absolute speed is claimed: the published measurements are recall results, counting screens, and timed comparisons of two arms (two versions of the code, or two settings) on one machine, which give ratios between them ([docs/EVIDENCE.md](docs/EVIDENCE.md)). [What is proven](#what-is-proven) says what the repository shows today, and [docs/STATUS.md](docs/STATUS.md) has the detail.
+**Status: experimental.** The API is not stable. The crate has a SQLite adapter that stores an index inside a SQLite file. No released database uses tiervec yet: HumemDB's vector search is SQLite's `vec1`. The Python and Node packages of tiervec ship the adapter. No absolute speed is claimed: the published measurements are recall results, counting screens, and timed comparisons of two arms (two versions of the code, or two settings) on one machine, which give ratios between them ([docs/EVIDENCE.md](docs/EVIDENCE.md)). [What is proven](#what-is-proven) says what the repository shows today, and [docs/STATUS.md](docs/STATUS.md) has the detail.
 
 The earlier Java implementation was removed on 2026-12-17: its last state is the branch `java-final`, and its published releases (`0.1.0`, `0.1.1`) stay where they are. ArcadeDB will use the Rust core through its C interface ([#649](https://github.com/humemai/tiervec/issues/649)). Measurements in `results/` and `docs/` that ran on the Java build are kept as the record and say so.
 

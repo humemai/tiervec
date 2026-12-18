@@ -745,6 +745,9 @@ mod gate {
         let scale: usize = o.num("scale", "2")?;
         let smoke = o.flag("smoke");
         let threads: usize = o.num("threads", "4")?;
+        if threads == 0 {
+            return Err("--threads must be at least 1".into());
+        }
         let budget_gib: f64 = o.num("memory-budget-gb", "48")?;
         let drop_cmd = o.get("drop-cache", "");
         let host_timer = o.get("host-timer", "true") != "false";
@@ -1268,7 +1271,15 @@ mod gate {
             let s = &self.slots[c];
             let mut opened = false;
             loop {
-                let g = lock_poisoned(s.lock.read());
+                // a read that has to wait is waiting for an open (a writer holds the slot): its latency holds that open
+                let g = match s.lock.try_read() {
+                    Ok(g) => g,
+                    Err(TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(TryLockError::WouldBlock) => {
+                        opened = true;
+                        lock_poisoned(s.lock.read())
+                    }
+                };
                 if g.is_some() {
                     return Ok((g, opened));
                 }
@@ -1895,7 +1906,7 @@ mod gate {
                     break;
                 }
                 let line = line.trim().to_string();
-                if line == "READY" {
+                if line.ends_with("READY") {
                     ready = true;
                     break;
                 }

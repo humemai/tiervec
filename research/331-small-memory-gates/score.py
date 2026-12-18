@@ -225,7 +225,10 @@ def main(argv):
     worst = 0
     order = {0: 0, 3: 1, 1: 2, 2: 3}  # a malformed run outranks a failed one, which outranks an incomplete one
     for run in argv[2:]:
-        code, lines = score(bars, run)
+        try:
+            code, lines = score(bars, run)
+        except (KeyError, ValueError, TypeError, AttributeError) as x:  # a row that is not what the file format says: not a verdict
+            code, lines = 2, [f"{run}: malformed result files: {x!r}"]
         print("\n".join(lines))
         if order[code] > order[worst]:
             worst = code

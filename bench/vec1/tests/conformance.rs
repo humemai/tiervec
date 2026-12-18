@@ -500,3 +500,142 @@ fn approximate_modes_recall() {
         );
     }
 }
+
+/// A graph `rebuild` or `maintain` that fails after it wrote, in an explicit transaction whose host catches the error and commits: the
+/// table keeps its settings and rows, and a search must still equal the exact answer, then and after the commit, and the statements must
+/// then run (SQLite has no statement journal for a one-row statement, so the module heals the index itself; see `Tab::heal`). The fault is a trigger on the image table
+/// of the index that raises on the first insert, which fires after the new segment row and the manifest were written. Run on the module in
+/// this process and, when `TIERVEC_EXT_LIB` is set, on the loadable extension.
+#[test]
+fn a_failed_rebuild_or_maintain_leaves_the_index_as_it_was() {
+    let mut engines = vec![Engine::Tiervec];
+    if ext_path().is_some() {
+        engines.push(Engine::Ext);
+    }
+    for e in engines {
+        let c = open(e);
+        let point = |i: i64| {
+            format!(
+                "[{},{},{},{}]",
+                (i * 37) % 101,
+                (i * 53) % 103,
+                (i * 71) % 107,
+                (i * 11) % 97
+            )
+        };
+        c.execute_batch("CREATE VIRTUAL TABLE t USING vec1(vector, tag)")
+            .unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        for i in 1..=60 {
+            c.execute(
+                "INSERT INTO t(rowid, vector, tag) VALUES (?1, vec1_from_json(?2), ?3)",
+                rusqlite::params![i, point(i), i % 3],
+            )
+            .unwrap();
+        }
+        c.execute_batch("COMMIT").unwrap();
+        c.execute_batch("INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\"}')")
+            .unwrap();
+        c.execute_batch(
+            "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"l2\"}')",
+        )
+        .unwrap();
+        let state = |c: &Connection| -> String {
+            // the settings of the table and its rows: a failed statement heals the index (empty segments, every row in the exact tail), so the
+            // manifest and the segments differ from before, and the answers do not
+            c.query_row(
+                "SELECT (SELECT dim || ',' || dist || ',' || mode FROM t_tv_conf) || ' ' || (SELECT count(*) FROM t)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let answers = |c: &Connection, exact: bool| -> Vec<Vec<i64>> {
+            (100..120)
+                .map(|i| {
+                    let sql = if exact {
+                        format!("SELECT rowid FROM t ORDER BY vec1_l2_distance(vector, vec1_from_json('{}')), rowid LIMIT 10", point(i))
+                    } else {
+                        format!("SELECT rowid FROM t(vec1_from_json('{}'), '{{K:10, nprobe:0.999}}')", point(i))
+                    };
+                    let mut st = c.prepare(&sql).unwrap();
+                    let mut ids: Vec<i64> = st.query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+                    ids.sort();
+                    ids
+                })
+                .collect()
+        };
+        // rows in the tail, so that `maintain` has a segment to write; and an update of a sealed row
+        c.execute_batch("BEGIN").unwrap();
+        for i in 61..=80 {
+            c.execute(
+                "INSERT INTO t(rowid, vector, tag) VALUES (?1, vec1_from_json(?2), ?3)",
+                rusqlite::params![i, point(i), i % 3],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "UPDATE t SET vector = vec1_from_json(?1) WHERE rowid = 5",
+            [point(500)],
+        )
+        .unwrap();
+        let before = state(&c);
+        assert_eq!(
+            answers(&c, false),
+            answers(&c, true),
+            "{e:?}: before the fault"
+        );
+        c.execute_batch(
+            "CREATE TRIGGER boom BEFORE INSERT ON t_tv_img BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        .unwrap();
+        for sql in [
+            "INSERT INTO t(cmd) VALUES ('maintain')",
+            "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"cos\"}')",
+            "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\"}')",
+        ] {
+            let err = c.execute_batch(sql).unwrap_err().to_string();
+            assert!(err.contains("boom"), "{e:?}: {sql}: {err}");
+            assert_eq!(
+                state(&c),
+                before,
+                "{e:?}: {sql}: state after the failed statement"
+            );
+            assert_eq!(
+                answers(&c, false),
+                answers(&c, true),
+                "{e:?}: {sql}: search after the failed statement"
+            );
+        }
+        // the host caught the errors and commits
+        c.execute_batch("DROP TRIGGER boom").unwrap();
+        c.execute_batch("COMMIT").unwrap();
+        assert_eq!(state(&c), before, "{e:?}: after the commit");
+        assert_eq!(
+            answers(&c, false),
+            answers(&c, true),
+            "{e:?}: after the commit"
+        );
+        // and the statements then run: the index is whole
+        c.execute_batch("INSERT INTO t(cmd) VALUES ('maintain')")
+            .unwrap();
+        assert_eq!(
+            answers(&c, false),
+            answers(&c, true),
+            "{e:?}: after maintain"
+        );
+        c.execute_batch(
+            "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"cos\"}')",
+        )
+        .unwrap();
+        c.execute_batch(
+            "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"l2\"}')",
+        )
+        .unwrap();
+        assert_eq!(
+            answers(&c, false),
+            answers(&c, true),
+            "{e:?}: after rebuild"
+        );
+    }
+}

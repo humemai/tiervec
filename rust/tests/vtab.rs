@@ -407,3 +407,145 @@ fn a_renamed_table_says_so_when_it_is_opened_again_and_works_after_the_rename_ba
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_temp_table_of_the_same_name_is_not_read_or_written_instead() {
+    let c = db();
+    // a TEMP table with the name of a shadow table comes first in SQLite's lookup of an unqualified name
+    c.execute_batch("CREATE TEMP TABLE t_tv_base (id INTEGER PRIMARY KEY, v BLOB, c0)")
+        .unwrap();
+    c.execute_batch("CREATE TEMP TABLE t_tv_conf (x)").unwrap();
+    table(&c, 20);
+    graph(&c);
+    assert_eq!(ids(&c, "SELECT count(*) FROM t"), [20]);
+    assert_eq!(ids(&c, "SELECT count(*) FROM temp.t_tv_base"), [0]);
+    assert_eq!(ids(&c, "SELECT count(*) FROM main.t_tv_base"), [20]);
+    c.execute_batch("DELETE FROM t WHERE rowid = 3").unwrap();
+    c.execute_batch("DROP TABLE t").unwrap();
+    assert_eq!(
+        ids(
+            &c,
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 't\\_tv\\_%' ESCAPE '\\'"
+        ),
+        [0]
+    );
+    assert_eq!(
+        ids(
+            &c,
+            "SELECT count(*) FROM temp.sqlite_schema WHERE name IN ('t_tv_base', 't_tv_conf')"
+        ),
+        [2]
+    );
+}
+
+#[test]
+fn another_schema_is_refused_with_a_message() {
+    let c = db();
+    c.execute_batch("ATTACH DATABASE ':memory:' AS aux")
+        .unwrap();
+    for sql in [
+        "CREATE VIRTUAL TABLE aux.a USING vec1(vector)",
+        "CREATE VIRTUAL TABLE temp.a USING vec1(vector)",
+    ] {
+        let e = err(&c, sql);
+        assert!(e.contains("must be in the main database"), "{sql}: {e}");
+    }
+    assert_eq!(ids(&c, "SELECT count(*) FROM aux.sqlite_schema"), [0]);
+}
+
+#[test]
+fn a_filter_with_more_values_than_sqlite_has_variables_fails_as_in_vec1_on_both_kinds_of_table() {
+    let c = db();
+    c.execute_batch("CREATE VIRTUAL TABLE t USING vec1(vector, c0)")
+        .unwrap();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+         INSERT INTO t(rowid, vector, c0) SELECT i, vec1_from_json('[' || (i % 97) || ',' || (i % 89) || ']'), i FROM n",
+    )
+    .unwrap();
+    let list = "SELECT i FROM (WITH RECURSIVE m(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM m WHERE i < 40000) SELECT i FROM m)";
+    let sql =
+        format!("SELECT count(*) FROM t(vec1_from_json('[1,2]'), 100000) WHERE c0 IN ({list})");
+    let small =
+        "SELECT count(*) FROM t(vec1_from_json('[1,2]'), 100000) WHERE c0 IN (1, 2, 3, 40000)";
+    for graph_index in [false, true] {
+        if graph_index {
+            graph(&c);
+        }
+        let e = c
+            .query_row(&sql, [], |r| r.get::<_, i64>(0))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("variable number must be between ?1 and ?32766"),
+            "{e}"
+        );
+        // a short list still answers
+        assert_eq!(ids(&c, small), [4]);
+    }
+}
+
+#[test]
+fn a_zero_vector_has_distance_one_under_cosine_in_the_exact_scan_and_in_a_graph() {
+    let c = db();
+    c.execute_batch("CREATE VIRTUAL TABLE t USING vec1(vector)")
+        .unwrap();
+    for (i, v) in ["[0,0]", "[1,0]", "[0,1]", "[1,1]"].iter().enumerate() {
+        c.execute(
+            &format!(
+                "INSERT INTO t(rowid, vector) VALUES ({}, vec1_from_json('{v}'))",
+                i + 1
+            ),
+            [],
+        )
+        .unwrap();
+    }
+    let ds = |c: &Connection, q: &str| -> Vec<(i64, f64)> {
+        let mut st = c
+            .prepare(&format!("SELECT rowid, distance FROM t(vec1_from_json('{q}'), '{{K:4, nprobe:0.999}}') ORDER BY rowid"))
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect()
+    };
+    c.execute_batch(
+        "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"flat\", distance:\"cos\"}')",
+    )
+    .unwrap();
+    let exact: Vec<_> = ["[1,0]", "[0,0]", "[2,2]"]
+        .iter()
+        .map(|q| ds(&c, q))
+        .collect();
+    assert_eq!(exact[0][0], (1, 1.0), "a stored zero vector");
+    assert!(
+        exact[1].iter().all(|(_, d)| *d == 1.0),
+        "a zero query: {:?}",
+        exact[1]
+    );
+    c.execute_batch(
+        "INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"cos\"}')",
+    )
+    .unwrap();
+    for (q, want) in ["[1,0]", "[0,0]", "[2,2]"].iter().zip(&exact) {
+        let got = ds(&c, q);
+        assert_eq!(got.len(), want.len(), "{q}");
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(g.0, w.0, "{q}");
+            assert!((g.1 - w.1).abs() < 1e-6, "{q}: graph {g:?}, exact {w:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rowid_equality_with_another_type_finds_the_row_as_in_an_ordinary_table() {
+    let c = db();
+    table(&c, 6);
+    assert_eq!(ids(&c, "SELECT rowid FROM t WHERE rowid = 5.0"), [5]);
+    assert_eq!(ids(&c, "SELECT rowid FROM t WHERE rowid = '5'"), [5]);
+    assert!(ids(&c, "SELECT rowid FROM t WHERE rowid = 5.5").is_empty());
+    c.execute_batch("UPDATE t SET color = 'x' WHERE rowid = 4.0; DELETE FROM t WHERE rowid = '6'")
+        .unwrap();
+    assert_eq!(ids(&c, "SELECT count(*) FROM t WHERE color = 'x'"), [1]);
+    assert_eq!(ids(&c, "SELECT count(*) FROM t"), [5]);
+}

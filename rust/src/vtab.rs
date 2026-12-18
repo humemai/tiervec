@@ -474,7 +474,7 @@ impl Tab {
     }
 
     /// the row with this id, or none
-    fn fetch(&self, id: i64) -> Result<Option<Row>> {
+    fn fetch(&self, id: impl rusqlite::ToSql) -> Result<Option<Row>> {
         let mut st = self.conn.prepare_cached(&format!(
             "SELECT id, v{} FROM {} WHERE id = ?1",
             self.meta_columns(),
@@ -485,6 +485,17 @@ impl Tab {
             Some(r) => Ok(Some(self.read_row(r)?)),
             None => Ok(None),
         }
+    }
+
+    /// `vec1` fails a filter with more values than SQLite has variables, with the message of SQLite; so does this module (the same limit)
+    fn check_variables(&self, n: usize) -> Result<()> {
+        let max = self
+            .conn
+            .limit(rusqlite::limits::Limit::SQLITE_LIMIT_VARIABLE_NUMBER)?;
+        if n as i64 > i64::from(max) {
+            return fail(format!("variable number must be between ?1 and ?{max}"));
+        }
+        Ok(())
     }
 
     fn read_row(&self, r: &rusqlite::Row<'_>) -> Result<Row> {
@@ -534,6 +545,7 @@ impl Tab {
         // exact: the rows in the order of the distance function, ties by id
         let mut params = vec![Value::Blob(query.to_vec())];
         let filter_sql = where_sql(filters, &mut params);
+        self.check_variables(params.len())?;
         let limit = if streaming { -1 } else { k };
         let mut st = self.conn.prepare(&format!(
             "SELECT id, {}(v, ?1) AS d FROM {}{filter_sql} ORDER BY d, id LIMIT {limit}",
@@ -568,6 +580,7 @@ impl Tab {
         } else {
             let mut params = Vec::new();
             let filter_sql = where_sql(filters, &mut params);
+            self.check_variables(params.len())?;
             let mut st = self
                 .conn
                 .prepare(&format!("SELECT id FROM {}{filter_sql}", self.base_table))?;
@@ -757,12 +770,50 @@ impl Tab {
             let _scope = InStatement::enter();
             ix.seal(&self.conn).map(|_| ()).map_err(lib_err)
         })
+        .map_err(|e| self.heal(c, e))
+    }
+
+    /// A statement of one row has no statement journal in SQLite, so when `build` or the seal of `maintain` fails after it wrote, the writes
+    /// of the call stand (a savepoint cannot be opened in a running statement either). What is left is made whole again here: the index is
+    /// emptied in place with the settings of before (every row is then in the exact tail, which a search reads), and the generation changes so
+    /// that other connections open it again. A search is then exact, and the next `maintain` or `rebuild` seals again. The error is returned.
+    fn heal(&self, c: &Conf, error: Error) -> Error {
+        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _scope = InStatement::enter();
+        let exists = self
+            .conn
+            .query_row(
+                "SELECT count(*) > 0 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
+                [format!("{}_tv_manifest", self.name)],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            return error;
+        }
+        let healed = SqliteIndex::open(&self.conn, &self.name, index_config())
+            .map_err(lib_err)
+            .and_then(|mut ix| ix.reset_over(&self.conn, c.dist.metric()).map_err(lib_err));
+        if healed.is_ok() {
+            let mut now = *c;
+            now.built = true;
+            now.generation = self
+                .conn
+                .query_row("SELECT random()", [], |r| r.get(0))
+                .unwrap_or(c.generation.wrapping_add(1));
+            let _ = self.write_conf(&now);
+        }
+        error
     }
 
     /// Makes the index over `t_tv_base` and seals every row into one segment: made, if it was not; else emptied and made again (the tables
     /// stay, since SQLite refuses a `DROP TABLE` in a running statement). `next` gets the new generation, which other connections read
     /// as "open the index again".
     fn build(&self, c: &Conf, next: &mut Conf) -> Result<()> {
+        self.build_once(c, next).map_err(|e| self.heal(c, e))
+    }
+
+    fn build_once(&self, c: &Conf, next: &mut Conf) -> Result<()> {
         let _scope = InStatement::enter();
         // a random number and not a counter: a rebuild that is rolled back must not leave a handle under a number that another connection's
         // committed rebuild then reuses
@@ -1070,8 +1121,9 @@ fn make(
         base: sqlite3_vtab::default(),
         conn,
         name: table.to_string(),
-        base_table: quote(&format!("{table}_tv_base")),
-        conf_table: quote(&format!("{table}_tv_conf")),
+        // qualified: a TEMP table of the same name would otherwise take its place
+        base_table: format!("\"main\".{}", quote(&format!("{table}_tv_base"))),
+        conf_table: format!("\"main\".{}", quote(&format!("{table}_tv_conf"))),
         nmeta,
         settings: aux.cloned().unwrap_or_else(|| {
             Arc::new(Mutex::new(Settings {
@@ -1230,8 +1282,10 @@ struct Cur<'a> {
 impl Cur<'_> {
     fn next_batch(&mut self) -> Result<()> {
         let t = self.tab;
+        // the first batch includes the smallest rowid; a batch that ends at it would be the last one
+        let from = if self.last == i64::MIN { ">=" } else { ">" };
         let mut st = t.conn.prepare_cached(&format!(
-            "SELECT id, v{} FROM {} WHERE id > ?1 ORDER BY id LIMIT {SCAN_BATCH}",
+            "SELECT id, v{} FROM {} WHERE id {from} ?1 ORDER BY id LIMIT {SCAN_BATCH}",
             t.meta_columns(),
             t.base_table
         ))?;
@@ -1393,11 +1447,16 @@ unsafe impl VTabCursor for Cur<'_> {
             }
             2 | 3 => {
                 self.plan = Plan::Lookup;
-                let id = match args.iter().next() {
-                    Some(ValueRef::Integer(i)) => Some(i),
-                    _ => None,
-                };
-                if let Some(r) = id.map(|i| self.tab.fetch(i)).transpose()?.flatten() {
+                // the value as it came (a REAL 5.0 or a TEXT '5' too): the base table's INTEGER PRIMARY KEY applies SQLite's own comparison
+                if let Some(r) = args
+                    .iter()
+                    .next()
+                    .map(|v| Value::try_from(v).map_err(Error::from))
+                    .transpose()?
+                    .map(|v| self.tab.fetch(v))
+                    .transpose()?
+                    .flatten()
+                {
                     self.rows.push(r);
                 }
                 Ok(())

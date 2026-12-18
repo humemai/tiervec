@@ -302,9 +302,9 @@ thread_local! {
 }
 
 /// Marks the calls that a virtual table (`src/vtab.rs`) makes while one of its own statements runs. SQLite refuses `SAVEPOINT` and `BEGIN`
-/// while a statement is in progress, and the statement already is the scope: a failure of the virtual table rolls the statement back with
-/// every write it made, and its read snapshot lasts until it ends. So while a guard is alive on this thread `atomically` and `reading` run
-/// their body as it is, and the body that `atomically_unless` runs must refuse before it writes (it does: it checks the manifest first).
+/// while a statement is in progress, and the statement already is the scope: its read snapshot lasts until it ends. A statement of one row has
+/// no statement journal, so a failure in the middle is not undone by SQLite: the module heals the index itself (`Tab::heal` in `vtab.rs`). So while a guard is alive on this thread `atomically` and `reading` run
+/// their body as it is; the body that `atomically_unless` runs, if it refuses (`Ok(false)`), is an error there, since a refusal may come after a write.
 #[cfg_attr(not(feature = "vtab"), allow(dead_code))]
 pub(crate) struct InStatement;
 
@@ -400,7 +400,16 @@ fn scoped<T>(conn: &Connection, write: bool, body: impl FnOnce() -> Result<T>) -
 /// error, never `Ok(false)`, which means that nothing changed.
 fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> Result<bool> {
     if in_statement() {
-        return body();
+        // a statement of a virtual table has no savepoint to roll back to, so a refusal that may come after a write cannot be an `Ok(false)`:
+        // it is an error, which rolls back the statement that runs the call
+        return match body()? {
+            true => Ok(true),
+            false => Err(Error::Argument(
+                "the index refused the change inside a statement: the statement is rolled back"
+                    .into(),
+            )
+            .into()),
+        };
     }
     let (mut guard, immediate) = begin_scope(conn, true)?;
     match body() {

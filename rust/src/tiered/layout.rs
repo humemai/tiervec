@@ -318,6 +318,8 @@ impl TieredIndex {
         };
         // off the lock: the new segment from the graph that exists
         let seg = &part.segment;
+        // the new image copies the vectors under a checksum of its own: a damaged vector found here is refused, not copied (issue #716)
+        seg.verify_vectors()?;
         let (new, file) = if compact {
             let computed;
             let codes = match &seg.sq8 {

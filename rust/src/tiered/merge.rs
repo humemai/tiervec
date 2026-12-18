@@ -390,6 +390,11 @@ impl TieredIndex {
         }
         self.maint.merge_reserved.store(extra, Ordering::Release);
         let reserved = Reserved(&self.maint.merge_reserved);
+        // The vectors of a mapped segment were not checksummed at open (issue #716): the merge reads them all, so it checks them first, and a
+        // damaged vector is never copied into a new segment that would carry a valid checksum of its own
+        for part in &picked {
+            part.segment.verify_vectors()?;
+        }
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)
         // a row of the fp16 copy is widened here, where the build reads it, and held for the build only

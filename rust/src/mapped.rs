@@ -113,6 +113,12 @@ impl Map {
         })
     }
 
+    /// the bytes of the section as they lie in the file (for the CRC32C that a merge and `verify` compute)
+    pub(crate) fn bytes(&self) -> &[u8] {
+        // SAFETY: the same range as `as_slice`, read as bytes (a `u8` has no alignment and every bit pattern is valid)
+        unsafe { std::slice::from_raw_parts(self.map.as_ptr().add(self.start), self.len * 4) }
+    }
+
     fn as_slice(&self) -> &[f32] {
         // SAFETY: `new` checked the length and the alignment, and the file holds f32 in the order of this host (little-endian only); every
         // bit pattern is a valid f32

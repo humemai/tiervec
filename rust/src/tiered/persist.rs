@@ -166,6 +166,22 @@ fn create_dirs_durably(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
 }
 
 impl TieredIndex {
+    /// Checks what `open` does not read: the CRC32C of the vectors of every segment that is mapped (`open` reads no vector byte of a mapped
+    /// segment, issue #716; a segment with its vectors on the heap checked them when it was read). Returns one line for each problem, and an
+    /// empty list when there is none. It never fails for a damaged file. It reads every mapped vector once, so the cost follows the size of the
+    /// vectors; a merge makes the same check of its inputs before it builds.
+    pub fn verify(&self) -> Vec<String> {
+        let segs = lock(&self.write).segs.clone();
+        segs.iter()
+            .filter_map(|p| {
+                p.segment
+                    .verify_vectors()
+                    .err()
+                    .map(|e| format!("segment of file {}: {e}", p.file_id()))
+            })
+            .collect()
+    }
+
     /// Writes the tier to a directory as a generation (`TieredIndex.checkpoint`): one file per segment (a segment that the last checkpoint or
     /// `open` of this tier put in the directory is named again, not written again), and one generation file that holds the manifest, the
     /// tombstones (the rows that deletes and replaces hid) and the tail rows, written under a temporary name, flushed, renamed and followed by a
@@ -341,6 +357,8 @@ fn publish_generation(
             None => {
                 let id = next_seg;
                 let path = dir.join(manifest::segment_name(id));
+                // a segment that was opened with mapped vectors did not check them (issue #716), and the new file gets a checksum of its own
+                part.segment.verify_vectors()?;
                 fs.write_file(&path, &part.segment.to_image(), true)
                     .map_err(io_error(&path))?;
                 fs.sync_file(&path).map_err(io_error(&path))?;

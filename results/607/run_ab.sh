@@ -42,7 +42,7 @@ case "$OUT" in
   *) echo "unknown claim OUT=$OUT" >&2; exit 2 ;;
 esac
 THREADS="$(nproc)"   # the build uses the cores the Worker gave; the searches use one thread
-{ echo "host=$(hostname)"; echo "date=$(date -u +%FT%TZ)"; echo "nproc=$THREADS"; free -b | sed -n 2p; echo "rounds=$ROUNDS queries=$QUERIES ef=$KIT_EF seed=$KIT_SEED"; } > "$OUT/env.txt"
+bash ./env_txt.sh "$OUT" "$THREADS" "$ROUNDS" "$QUERIES" "$KIT_EF" "$KIT_SEED" || exit 2   # keeps the first env.txt of a claim; refuses a resume on another core count
 mkdir -p "$OUT/cells"
 for CELL in $CELLS; do
   IFS=- read -r KIND SZ MODE <<< "$CELL"

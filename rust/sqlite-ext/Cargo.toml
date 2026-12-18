@@ -1,0 +1,18 @@
+[package]
+name = "tiervec-sqlite"
+version = "0.0.0"
+description = "tiervec as a loadable SQLite extension that takes the SQL of vec1 (issue #500)"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/humemai/tiervec"
+publish = false
+
+[lib]
+name = "tiervec_sqlite"
+crate-type = ["cdylib"]
+
+[dependencies]
+tiervec = { path = "..", features = ["vtab"] }
+# `loadable_extension`: SQLite calls go through the API table that the host passes at load time, and no SQLite is linked
+rusqlite = { version = "0.44.0", features = ["loadable_extension", "vtab", "functions"] }

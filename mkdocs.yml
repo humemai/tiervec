@@ -121,6 +121,7 @@ nav:
       - API and stability policy: API.md
       - Host contract: HOST-CONTRACT.md
       - SQLite adapter design: SQLITE-ADAPTER-DESIGN.md
+      - The vec1 SQL on tiervec: SQLITE-EXTENSION.md
       - Benchmark harness: BENCHMARKS.md
   - Research:
       - Related work: RELATED-WORK.md

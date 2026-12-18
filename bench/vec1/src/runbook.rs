@@ -698,6 +698,7 @@ pub fn write_runbook(
     p: &Params,
     pool_dir: Option<&Path>,
     file: &Path,
+    min_window_ops: i32,
 ) -> Res<(String, String, i32)> {
     p.validate()?;
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -773,6 +774,10 @@ pub fn write_runbook(
     f.write_all(&n.to_be_bytes())?;
     f.sync_all()?;
     drop(f);
+    if after_load < min_window_ops {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("the runbook has {after_load} operations after the load and the window needs {min_window_ops}: raise --turnover (nothing written)").into());
+    }
     let sha = sha256_file(&tmp)?;
     fs::rename(&tmp, file)?;
     Ok((sha, meta, after_load))
@@ -1045,7 +1050,7 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("rb-test-{}", std::process::id()));
         let file = dir.join("java.rb");
-        let (sha, _, _) = write_runbook(&p, None, &file).unwrap();
+        let (sha, _, _) = write_runbook(&p, None, &file, 0).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(
             sha,

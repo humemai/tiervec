@@ -510,6 +510,9 @@ def main():
             f"hwmDeltaBytes={hwm - rss_base} recallAt10={recall:.4f} scoredQueries={scored}" + (f" abortedAtOp={aborted - rb.load_ops}" if aborted >= 0 else "") + (f" failure={failure}" if failure else "")
         )
         lines.append(f"SUMMARY status={'OK' if refused == 0 else 'FAILED'} failures={refused}")
+    except Exception as e:  # an engine error in the load, the build or the scoring is a failed result, kept visible
+        refused += 1
+        lines.append(f"SUMMARY status=FAILED failures={refused} error={type(e).__name__}:{str(e)[:200]}".replace(" ", "_"))
     finally:
         arm.close()
     out = Path(a.out)

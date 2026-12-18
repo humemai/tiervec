@@ -1,6 +1,6 @@
 //! The timed churn replay of humemai/tiervec#632 for tiervec's SQLite adapter (#640): the same rules as `research/632-churn/churn_sqlite.py`
 //! (the load is applied at once and not measured; operation i of the window is scheduled at start + i / rate, a late operation does not
-//! move the schedule, latency runs from the scheduled start; recall at 10 of a sample of the window's queries is scored against exact search
+//! move the schedule, latency runs from the scheduled start; recall at 10 of a sample of the runbook's searches (those of the load included: they are held-out queries of the same clusters) is scored against exact search
 //! over the live rows after the window, untimed), the same SQLite settings (WAL, `synchronous=NORMAL`, 256 MiB page cache, no mmap), and the
 //! same result lines (`ARM`, `LOAD`, `RUNG` with the keys of `AgentMemoryTimed`, `SUMMARY`), so `summarize.py` reads both.
 //!
@@ -46,20 +46,14 @@ pub fn write_runbook_cmd(a: &Args) -> Res<()> {
         latent: a.num("latent", Some(0)),
     };
     let out = a.req("out");
+    let want: i32 = a.num("min-window-ops", Some(0));
     let (sha, meta, after_load) =
-        runbook::write_runbook(&p, pool.as_deref().map(Path::new), Path::new(&out))?;
+        runbook::write_runbook(&p, pool.as_deref().map(Path::new), Path::new(&out), want)?;
     println!(
         "RUNBOOK sha256={sha} params={} operationsAfterLoad={after_load}",
         p.describe()
     );
-    // a runbook with fewer operations after the load than the window needs would give a shorter window than the study says
-    let want: i32 = a.num("min-window-ops", Some(0));
-    if after_load < want {
-        let _ = fs::remove_file(&out);
-        die(&format!(
-            "the runbook has {after_load} operations after the load and the window needs {want}: raise --turnover (file removed)"
-        ));
-    }
+
     if pool.is_some() {
         println!("POOL {meta}");
     }
@@ -275,7 +269,24 @@ fn live_until(rb: &Runbook, upto: usize) -> HashMap<i64, u64> {
     live
 }
 
+/// An error after the arguments are accepted (a failed build, load or search of the engine, or a bad runbook) is written as a failed result, so it stays visible:
+/// `result.txt` has a `SUMMARY status=FAILED` line and no `RUNG` line, and the exit status is 1.
 pub fn run(a: &Args) -> Res<()> {
+    if let Err(e) = run_inner(a) {
+        let msg = e.to_string().replace([' ', '\n'], "_");
+        let text = format!(
+            "AGENT-MEMORY-TIMED format=1 (vec1-head-to-head churn)\nSUMMARY status=FAILED failures=1 error={msg}\n"
+        );
+        let out = PathBuf::from(a.req("out"));
+        let _ = fs::create_dir_all(&out);
+        let _ = fs::write(out.join("result.txt"), &text);
+        print!("{text}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn run_inner(a: &Args) -> Res<()> {
     let arm_name = a.req("arm");
     if arm_name != "tv-sqlite" && arm_name != "tv-sqlite-aa" {
         die("--arm is tv-sqlite or tv-sqlite-aa (the other arms are churn_sqlite.py)");

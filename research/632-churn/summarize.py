@@ -48,8 +48,12 @@ def main(root):
         for arm in ARMS:
             f = d / arm / "result.txt"
             if f.exists():
-                r = rung(f.read_text())
-                if r and r["refused"] > 0:
+                text = f.read_text()
+                r = rung(text)
+                if r is None and "SUMMARY status=FAILED" in text:
+                    err = re.search(r"error=(\S+)", text)
+                    failures.append(f"{d.name} {arm}: failed before or after the window ({err[1] if err else 'no message'}), no scored rows")
+                elif r and r["refused"] > 0:
                     failures.append(f"{d.name} {arm}: {int(r['refused'])} refused write(s), the run ended there (an engine failure, a result of that engine)")
                 elif r and r["scored"] > 0:
                     cells[(m[1], m[2])].setdefault(int(m[3]), {})[arm] = r
@@ -110,7 +114,8 @@ def main(root):
             bestmem = min(v["mem"] for v in holds.values())
             t = med[CORE]
             print(
-                f"{CORE}: holds={CORE in holds}; search p99 {t['s99'] / best99:.2f}x the best holding arm (bar 1.20x); "
+                f"{CORE}: holds={CORE in holds}; search p99 {t['s99'] / best99:.2f}x the best holding arm (bar 1.20x; "
+                f"{'readable: a valid A/A pair gives a band' if aa['s99'] else 'NOT READABLE: no valid A/A pair, so the search bar is not passed'}); "
                 f"memory per row {t['mem'] / bestmem:.2f}x the lowest holding arm (bar 1.50x)."
             )
 

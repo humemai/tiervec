@@ -75,6 +75,35 @@ impl Chunk {
     }
 }
 
+/// The live rows of a tail: ids, versions and the vectors in one flat array. One array, not a `Vec` per row: a million small buffers of a few
+/// KiB that are freed after a seal stay in the arenas of the allocator (glibc gives only the top of an arena back), the one array is mapped
+/// and goes back whole (issue #703).
+pub(crate) struct LiveRows {
+    dim: usize,
+    pub(crate) ids: Vec<i64>,
+    pub(crate) vers: Vec<u64>,
+    pub(crate) vecs: Vec<f32>,
+}
+
+impl LiveRows {
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// the rows as a build reads them: id, version, vector where it lies
+    pub(crate) fn refs(&self) -> Vec<(i64, u64, &[f32])> {
+        (0..self.ids.len())
+            .map(|i| {
+                (
+                    self.ids[i],
+                    self.vers[i],
+                    &self.vecs[i * self.dim..(i + 1) * self.dim],
+                )
+            })
+            .collect()
+    }
+}
+
 /// The writer's side of a tail: under the write lock only.
 pub(crate) struct TailWriter {
     dim: usize,
@@ -110,8 +139,14 @@ impl TailWriter {
 
     /// The live rows in slot order, which is the order of their versions: id, version, vector in stored form (what `orderByVersion` and
     /// `FlatIndex.rows` give a seal in Java).
-    pub(crate) fn live_rows(&self) -> Vec<(i64, u64, Vec<f32>)> {
-        let mut rows = Vec::with_capacity(self.slot_of.len());
+    pub(crate) fn live_rows(&self) -> LiveRows {
+        let n = self.slot_of.len();
+        let mut rows = LiveRows {
+            dim: self.dim,
+            ids: Vec::with_capacity(n),
+            vers: Vec::with_capacity(n),
+            vecs: Vec::with_capacity(n * self.dim),
+        };
         for slot in 0..self.used {
             let (i, start) = locate(slot);
             let chunk = &self.chunks[i];
@@ -119,14 +154,13 @@ impl TailWriter {
             if chunk.retired[off].load(Ordering::Acquire) != 0 {
                 continue;
             }
-            let v = (0..self.dim)
-                .map(|j| f32::from_bits(chunk.vecs[off * self.dim + j].load(Ordering::Relaxed)))
-                .collect();
-            rows.push((
-                chunk.ids[off].load(Ordering::Relaxed),
-                self.slot_ver[slot],
-                v,
-            ));
+            rows.ids.push(chunk.ids[off].load(Ordering::Relaxed));
+            rows.vers.push(self.slot_ver[slot]);
+            rows.vecs.extend(
+                (0..self.dim).map(|j| {
+                    f32::from_bits(chunk.vecs[off * self.dim + j].load(Ordering::Relaxed))
+                }),
+            );
         }
         rows
     }

@@ -94,20 +94,26 @@ impl Writer {
 
     /// the rows of the tails (the frozen one that a failed seal left behind, and the active one) in the order of their versions
     pub(super) fn tail_rows(&self) -> TailRows {
-        let mut rows = self
-            .frozen
-            .as_ref()
-            .map_or_else(Vec::new, TailWriter::live_rows);
-        rows.extend(self.tail.live_rows());
-        rows.sort_by_key(|r| r.1);
+        let mut parts = Vec::new();
+        parts.extend(self.frozen.as_ref().map(TailWriter::live_rows));
+        parts.push(self.tail.live_rows());
+        // the order of the versions, over the frozen tail and the active one: (part, row) sorted by version
+        let mut order: Vec<(u64, usize, usize)> = parts
+            .iter()
+            .enumerate()
+            .flat_map(|(p, r)| r.vers.iter().enumerate().map(move |(i, &v)| (v, p, i)))
+            .collect();
+        order.sort_by_key(|o| o.0); // stable: a tie stays in the order of the tails
         let mut out = TailRows {
             held: true,
             ..TailRows::default()
         };
-        for (id, ver, v) in rows {
-            out.ids.push(id);
+        for (ver, p, i) in order {
+            let r = &parts[p];
+            let dim = r.vecs.len() / r.ids.len();
+            out.ids.push(r.ids[i]);
             out.vers.push(ver as i64);
-            out.vecs.extend(v);
+            out.vecs.extend_from_slice(&r.vecs[i * dim..(i + 1) * dim]);
         }
         out
     }

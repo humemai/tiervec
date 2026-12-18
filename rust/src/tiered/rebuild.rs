@@ -438,7 +438,7 @@ impl TieredIndex {
         // the held ids: the tail first (a row only moves from the tail into a segment), then the rows of the segments with whether they are hidden
         let (tail_ids, seg_rows): (Vec<i64>, Vec<(i64, bool)>) = {
             let w = lock(&self.write);
-            let tail = w.tail.live_rows().into_iter().map(|r| r.0).collect();
+            let tail = w.tail.live_rows().ids;
             let mut rows = Vec::new();
             for part in w.segs.iter() {
                 let hidden = part.hidden_bits();

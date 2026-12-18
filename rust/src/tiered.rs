@@ -122,15 +122,9 @@ mod worker;
 #[cfg(not(any(loom, shuttle)))]
 pub use worker::MergeWorker;
 
-/// a row of a tail that a seal reads: id, version, vector in stored form
-type Row = (i64, u64, Vec<f32>);
-type Rows = Vec<Row>;
 /// a row that a build reads where it lies (the tail that a seal froze, or the segment that a merge takes): id, version, vector in stored form
 type RowRef<'a> = (i64, u64, &'a [f32]);
 
-fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
-    rows.iter().map(|r| (r.0, r.1, r.2.as_slice())).collect()
-}
 /// the fp32 rows that a merge holds for its build: `4 * dim` for each of `widened`, the visible rows of the selected fp16 segments
 /// (an fp32 segment is read where it lies, so the output setting and unselected segments are not charged)
 fn merge_widened_bytes(dim: u64, kind: Build) -> u64 {
@@ -167,8 +161,10 @@ pub(super) enum Sealed {
     Cut,
 }
 
-type FrozenParts = (Rows, Config, Layout, Permit);
+type FrozenParts = (crate::tail::LiveRows, Config, Layout, Permit);
 
+// a value returned once per seal, never stored: the size of the variant does not matter
+#[allow(clippy::large_enum_variant)]
 enum Frozen {
     Ready(Option<FrozenParts>),
     NotDue,
@@ -1189,7 +1185,7 @@ impl TieredIndex {
             cfg.build_threads = 1; // the merge has the other cores
         }
         let parts = self.build_segments(
-            &refs(&rows),
+            &rows.refs(),
             &cfg,
             how,
             self.seal_rate_per_sec(),
@@ -1211,7 +1207,7 @@ impl TieredIndex {
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
     #[cfg(test)]
-    fn freeze(&self) -> Result<Option<(Rows, Config, Layout, Permit)>, Error> {
+    fn freeze(&self) -> Result<Option<FrozenParts>, Error> {
         match self.freeze_gated(false)? {
             Frozen::Ready(parts) => Ok(parts),
             Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
@@ -2089,7 +2085,7 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0, false, None)
+            .build_segments(&rows.refs(), &cfg, Layout::on_heap(&cfg), 0, false, None)
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

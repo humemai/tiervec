@@ -18,7 +18,9 @@ OUT="${OUT:?OUT names the claim}"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" TMPDIR="${TMPDIR:-$HOME/build-scratch/tmp}" DK_ALPHA DK_CACHE_MIB DK_MMAP_MIB VEC1_SEED
-BIN="$KIT_WORK/target/release/diskann3-sqlite-proto"
+# one target folder per pin: every file of src.tar has the same date (make_kit.sh), so cargo would take a target folder of other sources for up to date
+TARGET="$KIT_WORK/target-$KIT_PIN"
+BIN="$TARGET/release/diskann3-sqlite-proto"
 mkdir -p "$OUT" "$KIT_WORK/shared"
 CPUS="${HUMEM_HOST_CPU:-$(nproc)}"; CPUS="${CPUS%%.*}"
 { echo "claim=$OUT pin=$KIT_PIN"; echo "host_cpu=${HUMEM_HOST_CPU:-} host_memory_gb=${HUMEM_HOST_MEMORY_GB:-} nproc=$(nproc)"; date -u +%FT%TZ; uname -r
@@ -59,7 +61,7 @@ ensure_bin() { # several claims may start at once: one builds under the lock, th
     if [ ! -x "$BIN" ] || [ "$(cat "$KIT_WORK/pin.txt" 2>/dev/null)" != "$KIT_PIN" ]; then
       rm -rf "$KIT_WORK/src"; mkdir -p "$KIT_WORK/src"
       tar -xf "$HERE/src.tar" -C "$KIT_WORK/src"
-      ( cd "$KIT_WORK/src/research/723-reuse/diskann3" && CARGO_TARGET_DIR="$KIT_WORK/target" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 cargo build --release --locked ) > "$HERE/$OUT/cargo.log" 2>&1
+      ( cd "$KIT_WORK/src/research/723-reuse/diskann3" && CARGO_TARGET_DIR="$TARGET" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 cargo build --release --locked ) > "$HERE/$OUT/cargo.log" 2>&1
       test -x "$BIN"
       echo "$KIT_PIN" > "$KIT_WORK/pin.txt"
     fi

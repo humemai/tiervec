@@ -614,8 +614,10 @@ impl TieredIndex_ {
     /// The counters and gauges of the tier as a dict of the names of the Java build (`"tiervec.seals"`) to integers.
     fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         not_in_filter(&self.0)?;
+        // without the GIL: reading the counters takes the index read lock, which a checkpoint may hold for writing
+        let metrics = py.detach(|| self.0.metrics());
         let d = PyDict::new(py);
-        for (name, value) in self.0.metrics() {
+        for (name, value) in metrics {
             d.set_item(name, value)?;
         }
         Ok(d)

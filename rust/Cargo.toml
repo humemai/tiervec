@@ -75,3 +75,7 @@ required-features = ["bench-trace"]
 [[example]]
 name = "scale_gate"
 test = true
+
+# the timed A/B of hardTailFactor (issue #645, examples/churn645.rs)
+[[example]]
+name = "churn645"

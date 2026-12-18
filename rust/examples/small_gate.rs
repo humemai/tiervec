@@ -140,17 +140,30 @@ mod gate {
 
     // ------------------------------------------------------------------------------------------------ the heap
 
-    /// The global allocator of this program: the system allocator, and a count of the bytes that are allocated and not yet freed.
-    pub struct Counting;
+    /// The global allocator of this program: the system allocator, and a count of the bytes that are allocated and not yet freed. The count is the
+    /// field of the value, so that a test can make an allocator of its own and read a count that no other thread touches (`ALLOC` is the program's).
+    pub struct Counting {
+        live: AtomicI64,
+    }
 
-    static LIVE: AtomicI64 = AtomicI64::new(0);
+    impl Counting {
+        pub const fn new() -> Counting {
+            Counting {
+                live: AtomicI64::new(0),
+            }
+        }
+
+        fn live(&self) -> i64 {
+            self.live.load(Ordering::Relaxed)
+        }
+    }
 
     // SAFETY: every call is forwarded to the system allocator with the arguments it was given; the count is a side effect only.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 {
             let p = unsafe { System.alloc(l) };
             if !p.is_null() {
-                LIVE.fetch_add(l.size() as i64, Ordering::Relaxed);
+                self.live.fetch_add(l.size() as i64, Ordering::Relaxed);
             }
             p
         }
@@ -158,41 +171,42 @@ mod gate {
         unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
             let p = unsafe { System.alloc_zeroed(l) };
             if !p.is_null() {
-                LIVE.fetch_add(l.size() as i64, Ordering::Relaxed);
+                self.live.fetch_add(l.size() as i64, Ordering::Relaxed);
             }
             p
         }
 
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
             unsafe { System.dealloc(p, l) };
-            LIVE.fetch_sub(l.size() as i64, Ordering::Relaxed);
+            self.live.fetch_sub(l.size() as i64, Ordering::Relaxed);
         }
 
         unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
             let q = unsafe { System.realloc(p, l, new) };
             if !q.is_null() {
-                LIVE.fetch_add(new as i64 - l.size() as i64, Ordering::Relaxed);
+                self.live
+                    .fetch_add(new as i64 - l.size() as i64, Ordering::Relaxed);
             }
             q
         }
     }
 
     #[global_allocator]
-    static ALLOC: Counting = Counting;
+    static ALLOC: Counting = Counting::new();
 
     /// The bytes on the heap, once the background tasks of the hosted tiers have settled: two readings 50 ms apart that agree (at most 40 tries).
     fn heap_used() -> i64 {
         std::thread::sleep(Duration::from_millis(100));
-        let mut last = LIVE.load(Ordering::Relaxed);
+        let mut last = ALLOC.live();
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
-            let now = LIVE.load(Ordering::Relaxed);
+            let now = ALLOC.live();
             if now == last {
                 break;
             }
             last = now;
         }
-        LIVE.load(Ordering::Relaxed)
+        ALLOC.live()
     }
 
     /// Raises the soft limit of open files to the hard limit, as a host that keeps thousands of collections open does (every open collection
@@ -2092,11 +2106,23 @@ mod gate {
 
         #[test]
         fn the_counting_allocator_counts() {
-            let a = LIVE.load(Ordering::Relaxed);
-            let big = vec![0u8; 1 << 20];
-            let b = LIVE.load(Ordering::Relaxed);
-            assert!(b - a >= 1 << 20, "{a} {b}");
-            drop(big);
+            // an allocator of the test's own: the program's `ALLOC` is counted by every test that runs at the same time
+            let c = Counting::new();
+            let l = Layout::from_size_align(1 << 20, 8).unwrap();
+            // SAFETY: each pointer comes from `c` with the layout it is given back with, and is freed once
+            unsafe {
+                let p = c.alloc(l);
+                assert!(!p.is_null());
+                assert_eq!(c.live(), 1 << 20);
+                let q = c.realloc(p, l, 3 << 19);
+                assert_eq!(c.live(), 3 << 19);
+                c.dealloc(q, Layout::from_size_align(3 << 19, 8).unwrap());
+                assert_eq!(c.live(), 0);
+                let z = c.alloc_zeroed(l);
+                assert_eq!(c.live(), 1 << 20);
+                c.dealloc(z, l);
+                assert_eq!(c.live(), 0);
+            }
         }
 
         // the program reads /proc: its smoke test runs on Linux

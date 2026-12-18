@@ -41,6 +41,7 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     fails = []
     if ab: fails.append("falls behind 200/s")
     if any(x["violations_deleted_returned"] for x in rs): fails.append("returned deleted rows")
+    if any(x["probe_not_found"] for x in rs): fails.append("new row not found at once")
     if rmin is None: fails.append("no checkpoint reached")
     elif rmin < 0.95: fails.append(f"recall {rmin:.3f}")
     if sp99 > 100_000: fails.append("search p99")

@@ -19,7 +19,7 @@
 //!
 //! # Host-column mode (issue #577, store-once)
 //!
-//! [`SqliteIndex::create_over`] makes an index over a table of the host that holds the vectors (a BLOB of little-endian fp32 in a column,
+//! [`SqliteIndex::create_over`] makes an index over a table of the host that holds the vectors (a BLOB of little-endian fp32 in a column, or fp16 with [`SqliteIndex::create_over_as`] and [`HostPrecision::F16`],
 //! the id is its `INTEGER PRIMARY KEY`). Nothing here copies a vector: there is no `<name>_tv_vec`, and a segment holds its graph links and SQ8 codes only
 //! (a segment with external vectors, `docs/SEGMENT-FORMAT.md`). A search walks on the codes and rescores its candidates from the host
 //! column through a [`crate::VectorSource`] that reads the host rows in the search's own snapshot, so the host column is the only fp32 copy.
@@ -137,16 +137,104 @@ fn vector_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-fn vector_of(bytes: &[u8], dim: usize) -> Result<Vec<f32>> {
-    if bytes.len() != dim * 4 {
+/// How a vector sits in the host column of an index over a host column ([`SqliteIndex::create_over_as`]). This is the precision of the
+/// host's own bytes, a different thing from `graph.fp16`, which is tiervec's copy of the vectors inside a segment (an index over a host
+/// column keeps no such copy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HostPrecision {
+    /// a BLOB of `4 * dim` bytes, little-endian fp32 (the default, and the only one before this setting)
+    #[default]
+    F32,
+    /// a BLOB of `2 * dim` bytes, little-endian IEEE 754 binary16. Every value widens to fp32 exactly, so an index over such a column
+    /// answers as one over the same values as fp32
+    F16,
+}
+
+impl HostPrecision {
+    /// the bytes of one component in the column
+    pub fn bytes_per_dim(self) -> usize {
+        match self {
+            HostPrecision::F32 => 4,
+            HostPrecision::F16 => 2,
+        }
+    }
+
+    /// the text kept in the manifest (`None` for fp32, so that the manifest of an fp32 index is what it was before this setting)
+    fn stored(self) -> Option<&'static str> {
+        match self {
+            HostPrecision::F32 => None,
+            HostPrecision::F16 => Some("f16"),
+        }
+    }
+
+    fn of_stored(text: Option<&str>) -> Result<HostPrecision> {
+        match text {
+            None => Ok(HostPrecision::F32),
+            Some("f16") => Ok(HostPrecision::F16),
+            Some(other) => {
+                Err(Error::corrupt("MANIFEST", format!("unknown host precision `{other}`")).into())
+            }
+        }
+    }
+
+    /// `out` filled from the bytes of one vector, which must be `out.len() * bytes_per_dim()` long (the caller checks)
+    fn widen(self, bytes: &[u8], out: &mut [f32]) {
+        match self {
+            HostPrecision::F32 => {
+                for (x, c) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                    *x = f32::from_le_bytes(*c);
+                }
+            }
+            HostPrecision::F16 => {
+                // the widening kernel of this CPU (F16C, NEON or portable), on blocks of words so that no heap is touched per row
+                static KERNEL: std::sync::OnceLock<crate::quantkernel::QuantKernel> =
+                    std::sync::OnceLock::new();
+                let widen = KERNEL
+                    .get_or_init(crate::quantkernel::QuantKernel::detect)
+                    .widen_f16;
+                let mut words = [0u16; 256];
+                for (chunk, out) in bytes.chunks(512).zip(out.chunks_mut(256)) {
+                    let words = &mut words[..out.len()];
+                    for (w, b) in words.iter_mut().zip(chunk.as_chunks::<2>().0) {
+                        *w = u16::from_le_bytes(*b);
+                    }
+                    widen(words, out);
+                }
+            }
+        }
+    }
+}
+
+/// The bytes of a vector for a host column of precision [`HostPrecision::F16`]: little-endian fp16, each component the nearest fp16 (ties
+/// to even). A component that is NaN or infinite, or whose magnitude is too large for fp16 (65,520 or more, which would round to an
+/// infinity), is refused with `Error::Argument` and nothing is written: this never produces an infinity. A component too small for fp16
+/// rounds to a subnormal or to zero, as any rounding does.
+pub fn encode_fp16(v: &[f32]) -> std::result::Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(v.len() * 2);
+    for (i, &x) in v.iter().enumerate() {
+        let h = crate::segment::f32_to_f16(x);
+        if !x.is_finite() || h & 0x7c00 == 0x7c00 {
+            return Err(Error::Argument(format!(
+                "component {i} ({x}) cannot be held as a finite fp16 value (the largest is 65504)"
+            )));
+        }
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    Ok(out)
+}
+
+fn vector_of(bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<Vec<f32>> {
+    let want = dim * prec.bytes_per_dim();
+    if bytes.len() != want {
         return Err(Error::corrupt(
             "VEC",
-            format!("a stored vector has {} bytes, not {}", bytes.len(), dim * 4),
+            format!("a stored vector has {} bytes, not {want}", bytes.len()),
         )
         .into());
     }
-    let (words, _) = bytes.as_chunks::<4>();
-    Ok(words.iter().map(|b| f32::from_le_bytes(*b)).collect())
+    let mut v = vec![0.0f32; dim];
+    prec.widen(bytes, &mut v);
+    Ok(v)
 }
 
 /// Ends the adapter's own savepoint (or the transaction that it opened on an idle connection) unless it was released: when the body failed,
@@ -326,6 +414,8 @@ struct Host {
     table: String,
     col: String,
     id: String,
+    /// how a vector sits in the column
+    prec: HostPrecision,
 }
 
 /// what `prepare_seal` reads of a snapshot
@@ -538,7 +628,7 @@ impl SqliteIndex {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
-                    instance INTEGER NOT NULL);
+                    instance INTEGER NOT NULL, host_prec TEXT);
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL);
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
@@ -554,7 +644,7 @@ impl SqliteIndex {
             ))?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random())",
+                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random(), NULL)",
                     ix.t_manifest
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
@@ -581,6 +671,34 @@ impl SqliteIndex {
         name: &str,
         table: &str,
         column: &str,
+        dim: usize,
+        metric: Metric,
+        cfg: Config,
+    ) -> Result<SqliteIndex> {
+        SqliteIndex::create_over_as(
+            conn,
+            name,
+            table,
+            column,
+            HostPrecision::F32,
+            dim,
+            metric,
+            cfg,
+        )
+    }
+
+    /// `create_over` for a host column that holds each vector as `precision` says: [`HostPrecision::F32`] is `create_over`, and
+    /// [`HostPrecision::F16`] a BLOB of `2 * dim` bytes of little-endian fp16 ([`encode_fp16`] makes one). The precision is stored in the
+    /// manifest, `open` reads it, and [`SqliteIndex::open_as`] refuses an index of another precision. It is a property of the host's bytes
+    /// and not of the graph, so it is not in the fingerprint and no `Config` key names it. A blob of another length than the precision
+    /// gives is refused as before. The values are widened to fp32 exactly, so every score is that of the same values held as fp32.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_over_as(
+        conn: &Connection,
+        name: &str,
+        table: &str,
+        column: &str,
+        precision: HostPrecision,
         dim: usize,
         metric: Metric,
         cfg: Config,
@@ -677,15 +795,16 @@ impl SqliteIndex {
                     table: format!("\"main\".{quoted_table}"),
                     col: quoted_column.clone(),
                     id: quoted_key.clone(),
+                    prec: precision,
                 }),
                 ..ix
             };
             conn.execute(
                 &format!(
-                    "UPDATE {t_manifest} SET host_table = ?1, host_col = ?2, host_id = ?3, watermark = ?4 WHERE k = 1"
+                    "UPDATE {t_manifest} SET host_table = ?1, host_col = ?2, host_id = ?3, watermark = ?4, host_prec = ?5 WHERE k = 1"
                 ),
                 // no segment yet: every host row is above the watermark, whatever its id
-                params![table, column, key, i64::MIN],
+                params![table, column, key, i64::MIN, precision.stored()],
             )?;
             // a row with the lowest possible id is not above the initial watermark: it gets a mark, which puts it in the tail
             conn.execute(
@@ -720,6 +839,30 @@ impl SqliteIndex {
     /// directory layout does.
     pub fn open(conn: &Connection, name: &str, cfg: Config) -> Result<SqliteIndex> {
         SqliteIndex::open_observed(conn, name, cfg, &|| {})
+    }
+
+    /// `open`, and `Error::Mismatch` when the index over a host column holds another [`HostPrecision`] than `precision` (an own-vector
+    /// index is `F32`). A host that knows what its column holds uses this, so that a wrong guess fails here and not in a search.
+    pub fn open_as(
+        conn: &Connection,
+        name: &str,
+        cfg: Config,
+        precision: HostPrecision,
+    ) -> Result<SqliteIndex> {
+        let ix = SqliteIndex::open(conn, name, cfg)?;
+        if ix.host_precision() != precision {
+            return Err(Error::Mismatch(format!(
+                "the index `{name}` reads its host column as {:?}, not {precision:?}",
+                ix.host_precision()
+            ))
+            .into());
+        }
+        Ok(ix)
+    }
+
+    /// how the host column of this index holds a vector (`F32` for an own-vector index)
+    pub fn host_precision(&self) -> HostPrecision {
+        self.host.as_ref().map_or(HostPrecision::F32, |h| h.prec)
     }
 
     /// `open`, calling `between` after the definition is read, for a test that changes the index there: the definition and the instance
@@ -765,10 +908,16 @@ impl SqliteIndex {
             "instance",
             "an index that cannot read its instance cannot be opened (a search-only connection needs it as well)",
         )?;
+        // a manifest made before the host precision has no such column: its host column is fp32
+        let prec_column = if columns.contains("host_prec") {
+            "host_prec"
+        } else {
+            "NULL"
+        };
         let row = conn
             .query_row(
                 &format!(
-                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id, instance FROM {t_manifest} WHERE k = 1"
+                    "SELECT fingerprint, dim, metric, host_table, host_col, host_id, instance, {prec_column} FROM {t_manifest} WHERE k = 1"
                 ),
                 [],
                 |r| {
@@ -780,12 +929,14 @@ impl SqliteIndex {
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, i64>(6)?,
+                        r.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .optional()?;
         between();
-        let Some((stored, dim, code, host_table, host_col, host_id, instance)) = row else {
+        let Some((stored, dim, code, host_table, host_col, host_id, instance, host_prec)) = row
+        else {
             return Err(Error::Argument(format!("the index `{name}` has no manifest row")).into());
         };
         let metric = metric_of(code)?;
@@ -804,6 +955,7 @@ impl SqliteIndex {
                 table: format!("\"main\".{}", table_names_one(&t)?),
                 col: table_names_one(&c)?,
                 id: table_names_one(&k)?,
+                prec: HostPrecision::of_stored(host_prec.as_deref())?,
             }),
             _ => None,
         };
@@ -1245,7 +1397,7 @@ impl SqliteIndex {
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 let bytes = r.get::<_, Vec<u8>>(2)?;
                 hashes.push(hash_of(&bytes));
-                let v = vector_of(&bytes, self.dim)?;
+                let v = vector_of(&bytes, self.dim, self.host_precision())?;
                 stored.push(stored_form(&self.kernel, self.metric, &v));
             }
         }
@@ -1611,6 +1763,7 @@ impl SqliteIndex {
             .map(|h| HostRows {
                 conn,
                 sql: format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
+                prec: h.prec,
                 error: RefCell::new(None),
             });
         let params = match &host_rows {
@@ -1660,6 +1813,7 @@ impl SqliteIndex {
                 table: t,
                 id: k,
                 col: c,
+                ..
             }) if self.cfg.graph.sq8_only => {
                 let fresh_rows = format!(
                     "({k} > (SELECT watermark FROM {m} WHERE k = 1) OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
@@ -1702,7 +1856,10 @@ impl SqliteIndex {
                 if scratch.poll_before(params.context, 1) {
                     return Err(cancelled(Vec::new(), params).into());
                 }
-                tail.push((r.get(0)?, vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim)?));
+                tail.push((
+                    r.get(0)?,
+                    vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim, self.host_precision())?,
+                ));
             }
         }
         let ctx = params.context;
@@ -1778,6 +1935,7 @@ impl SqliteIndex {
 struct HostRows<'c> {
     conn: &'c Connection,
     sql: String,
+    prec: HostPrecision,
     error: RefCell<Option<rusqlite::Error>>,
 }
 
@@ -1790,10 +1948,10 @@ impl VectorSource for HostRows<'_> {
                 return Ok(false);
             };
             match r.get_ref(0)? {
-                rusqlite::types::ValueRef::Blob(b) if b.len() == out.len() * 4 => {
-                    for (x, c) in out.iter_mut().zip(b.as_chunks::<4>().0) {
-                        *x = f32::from_le_bytes(*c);
-                    }
+                rusqlite::types::ValueRef::Blob(b)
+                    if b.len() == out.len() * self.prec.bytes_per_dim() =>
+                {
+                    self.prec.widen(b, out);
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -2047,7 +2205,7 @@ impl SqliteIndex {
                         rows.push((
                             r.get(0)?,
                             r.get(1)?,
-                            vector_of(&r.get::<_, Vec<u8>>(2)?, self.dim)?,
+                            vector_of(&r.get::<_, Vec<u8>>(2)?, self.dim, HostPrecision::F32)?,
                         ));
                     }
                 }
@@ -2068,8 +2226,13 @@ impl SqliteIndex {
                         // dropped: the plan is refused, because the publish would delete the only segment that holds it
                         let bytes: Option<Option<Vec<u8>>> =
                             read.query_row([id], |r| r.get(0)).optional()?;
-                        match bytes.flatten().filter(|b| b.len() == self.dim * 4) {
-                            Some(b) => rows.push((id, 0, vector_of(&b, self.dim)?)),
+                        match bytes
+                            .flatten()
+                            .filter(|b| b.len() == self.dim * self.host_precision().bytes_per_dim())
+                        {
+                            Some(b) => {
+                                rows.push((id, 0, vector_of(&b, self.dim, self.host_precision())?))
+                            }
                             None => {
                                 return Err(Error::Argument(format!(
                                     "the host row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",

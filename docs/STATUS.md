@@ -17,7 +17,7 @@ CI (`rust.yml`, `conformance.yml`) runs the tests below on every pull request th
 | Tier | `TieredIndex`: exact tail, sealed graph segments, seal, merge (rebuild and insert), tombstones marked on the rows with the version that hid them, `apply(batch)`, `rebuild_from_snapshot`, `checkpoint` and `open` (segments, tombstones, the tail, and a manifest per generation, [format](SEGMENT-FORMAT.md)), and `open_records` with a record source (epoch check, durable prefix, liveness check, replay), the background worker, the memory budget and layout | `tests/model.rs`, `tests/merge_insert.rs`, `tests/worker.rs`, `tests/maintain.rs`, `tests/budget.rs`, `tests/layout.rs`, `tests/host.rs`, `tests/record_source.rs`, `tests/open_probe.rs`, `tests/crash.rs` |
 | Search context | deadline and cancellation, partial results | `tests/search_context.rs` |
 | Concurrency | the publish core under loom and shuttle schedules, and Miri on the safe core | `tests/loom.rs`, `tests/shuttle.rs`, the `miri` job |
-| SQLite adapter | an index stored in the tables of a SQLite database, with seal, merge, maintain and store-once `create_over` | `tests/sqlite.rs`, `tests/sqlite_host.rs`, `tests/sqlite_merge.rs` |
+| SQLite adapter | an index stored in the tables of a SQLite database, with seal, merge, maintain and store-once `create_over` | `tests/sqlite.rs`, `tests/sqlite_host.rs`, `tests/sqlite_host_fp16.rs`, `tests/sqlite_merge.rs` |
 | Bindings and C interface | `rust/c` (C interface and header), `rust/py` (Python), `rust/node` (Node) | their own tests in CI |
 
 ## Record-id reuse and tombstones

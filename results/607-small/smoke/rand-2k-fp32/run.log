@@ -1,0 +1,8 @@
+built 2000 x 768 in 0 s
+ROUNDS epoch_start 1797586432.618
+ROUND 1 rows 2000 dim 768 mode fp32 off_us 117.39 on_us 151.02
+ROUND 2 rows 2000 dim 768 mode fp32 off_us 117.91 on_us 138.47
+ROUND 3 rows 2000 dim 768 mode fp32 off_us 113.56 on_us 136.98
+ROUNDS epoch_end 1797586432.695
+SUMMARY rows 2000 dim 768 mode fp32 rounds 3 off_us q1 113.56 med 117.39 q3 117.91 on_us q1 136.98 med 138.47 q3 151.02 ratio_off_over_on q1 0.777 med 0.829 q3 0.852 hits_equal_every_round true
+rows 2000 dim 768 mode fp32 ef 100 queries 100 rounds 3: median us per search, without 117.4, with 138.5, ratio 0.848; hits equal in every round

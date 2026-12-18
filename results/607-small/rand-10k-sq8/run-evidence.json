@@ -1,0 +1,123 @@
+{
+ "cpu": 1.0,
+ "cpus": null,
+ "cpuset": "0-19",
+ "foreign_cpu_max": 0.342,
+ "foreign_trees": 1,
+ "freq_khz_end": {
+  "0": 803023,
+  "1": 800000,
+  "10": 800000,
+  "11": 1491326,
+  "12": 4585824,
+  "13": 4078951,
+  "14": 4600000,
+  "15": 4062687,
+  "16": 4601446,
+  "17": 800000,
+  "18": 800000,
+  "19": 4644512,
+  "2": 2200000,
+  "3": 800000,
+  "4": 800000,
+  "5": 800000,
+  "6": 800000,
+  "7": 3699714,
+  "8": 800000,
+  "9": 800000
+ },
+ "freq_khz_start": {
+  "0": 4464799,
+  "1": 4416344,
+  "10": 1200145,
+  "11": 800000,
+  "12": 800000,
+  "13": 800000,
+  "14": 800000,
+  "15": 1856645,
+  "16": 800000,
+  "17": 4154833,
+  "18": 800000,
+  "19": 800000,
+  "2": 4345654,
+  "3": 4566585,
+  "4": 4463607,
+  "5": 4355477,
+  "6": 4521596,
+  "7": 4491773,
+  "8": 1493090,
+  "9": 800000
+ },
+ "gate_max_c": null,
+ "gate_ok": null,
+ "gate_temp_c": null,
+ "gate_wait_s": null,
+ "governor": "powersave",
+ "governor_ok": null,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "job": "prefetch-607-small-20261218@rand-10k-fp32",
+   "overlap_s": 67.95
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-20k-fp32",
+   "overlap_s": 67.95
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-20k-sq8",
+   "overlap_s": 67.95
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-2k-fp32",
+   "overlap_s": 67.89
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-2k-sq8",
+   "overlap_s": 67.847
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-5k-fp32",
+   "overlap_s": 67.931
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-5k-sq8",
+   "overlap_s": 67.911
+  },
+  {
+   "job": "tiervec-gates-rust-20261218b@d768-10m-bd-r1",
+   "overlap_s": 67.95
+  }
+ ],
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "d958c91f9b0617077550b7089367b11a3e881f11928e36fc9829c0f0f23ccf90",
+ "mem_avail_gb_start": 49.93,
+ "memory_gb": 0.5,
+ "no_turbo": 0,
+ "pkg_c_end": 62.0,
+ "pkg_c_start": 88.0,
+ "power": {
+  "arm": "on",
+  "end": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  },
+  "held": true,
+  "kind": "timed",
+  "posture": null,
+  "start": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  }
+ },
+ "qualification": "none",
+ "sampled_s": 67.95,
+ "throttle_max_ms": 1000,
+ "throttle_ms": 0,
+ "turbo_ok": null
+}

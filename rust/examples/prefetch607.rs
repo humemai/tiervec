@@ -12,7 +12,7 @@
 //! and `ROUNDS epoch_end` (Unix seconds) bound the timed part, so that a host's heat samples can be compared with it.
 //!
 //! Builds one sealed segment of `--rows` random unit vectors in memory (`--mode sq8` walks on SQ8 codes, `fp32` on the fp32 rows), then
-//! searches every query with the prefetch on and off, the order of the two arms alternating per round. The hits of the two arms must be
+//! searches every query with the prefetch forced on (at any size, which the library does not do by default below 2 MiB of codes) and forced off, the order of the two arms alternating per round. The hits of the two arms must be
 //! equal, id and score bits, or the program exits with 1.
 
 use std::process::ExitCode;
@@ -165,7 +165,8 @@ fn run() -> Result<(), String> {
     };
     let params = tiervec::SearchParams::new(10, ef).compact_ef(ef);
     let (mut on, mut off) = (Scratch::new(), Scratch::new());
-    off.set_prefetch(false);
+    off.set_prefetch(Some(false));
+    on.set_prefetch(Some(true)); // forced on at every size, to time the prefetch below its default size too
     let search = |s: &mut Scratch| -> Result<(Vec<(i64, u32)>, f64), String> {
         let mut all = Vec::new();
         let t = Instant::now();

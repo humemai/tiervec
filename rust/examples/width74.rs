@@ -226,10 +226,18 @@ fn main() -> Result<(), String> {
     );
     if let Some(gt) = o.get("gt") {
         let bytes = fs::read(gt).map_err(|e| format!("{gt}: {e}"))?;
+        if bytes.len() < 8 {
+            return Err(format!("{gt}: shorter than its header"));
+        }
         let (gn, gk) = (
             u32::from_le_bytes(bytes[0..4].try_into().expect("4")) as usize,
             u32::from_le_bytes(bytes[4..8].try_into().expect("4")) as usize,
         );
+        if gk < K || bytes.len() < 8 + gn * gk * 4 {
+            return Err(format!(
+                "{gt}: not a truth file of at least {K} ids per query"
+            ));
+        }
         let check = nq.min(gn);
         let mut same = 0usize;
         for (i, t) in tr.iter().take(check).enumerate() {
@@ -276,7 +284,7 @@ fn main() -> Result<(), String> {
                 base.row(r, &mut v);
                 codes.push(&rq, &v);
             }
-            code_row_bytes = rq.code_bytes() + 16;
+            code_row_bytes = rq.code_bytes() + 20;
             kernel = rq.kernel_name().to_string();
             rq_opt = Some(rq);
         }
@@ -295,7 +303,7 @@ fn main() -> Result<(), String> {
                 f.add(r as i64, &v).map_err(|e| e.to_string())?;
             }
             // the flat index also keeps the fp32 rows on the heap: bytes_held counts them, the codes are dim + 16 per row
-            code_row_bytes = dim + 16;
+            code_row_bytes = dim + 16; // SQ8 codes and the three per-row floats
             kernel = "flat-sq8-f8x4".to_string();
             flat = Some(f);
         }

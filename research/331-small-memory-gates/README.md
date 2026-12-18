@@ -30,3 +30,7 @@ uv run --no-project python -I research/331-small-memory-gates/score.py results/3
 ```
 
 Where it differs from the Java program: the heap is the count of a counting global allocator and not the live heap of a JVM, and the mix is the one of the issue (450 collections of 2,000 rows and 50 of 20,000), where the Java program built 400 and 100. Both are written in `docs/BENCHMARKS.md`, "The small-memory gates". No run of this kit exists yet; the result files of the first runs go to `results/331/runs/`.
+
+## Kit 20261218b: the same program on the published vectors
+
+[`kits/20261218b/`](kits/20261218b) amends the kit above: the program reads the published vectors of the #321 gates (`--data`, `--queries`: one contiguous slice for each collection, held-out rows for every added row, queries from the query file of the set), the claims are `build`, `check`, `smoke`, `smoke-data-768`, `smoke-data-1536`, `s100-768-r1` to `r3` and `s100-1536-r1` to `r3`, and the memory claims are the expected use (20 GB at 768, 32 GB at 1,536) and not the bar. Gate 1 is reported only in a smoke. The runs of `20261218` used generated data: a first look, not the gate.

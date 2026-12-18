@@ -31,6 +31,7 @@ def props(path):
 def shape(text):
     """dimension, collections, rows of each size, bytes_held sum, smoke, kills asked, from the lines of result.txt"""
     start = re.search(r"SMALLGATE-START dim=(\d+) collections=(\d+) rows=(\d+) perSize=\[([\d, ]+)\].* smoke=(true|false)", text)
+    data = re.search(r"SMALLGATE-START .* data=(\S+)", text)
     if not start:
         raise ValueError("result.txt has no SMALLGATE-START line")
     per = dict(zip(SIZES, (int(x) for x in start.group(4).split(","))))
@@ -41,6 +42,7 @@ def shape(text):
         "n": int(start.group(2)),
         "per": per,
         "smoke": start.group(5) == "true",
+        "data": data.group(1) if data else "unknown",
         "held": int(held.group(3)) if held else None,
         "asked": int(asked.group(1)) if asked else None,
     }
@@ -171,7 +173,9 @@ def score(bars, run):
             problems.append(f"{name}: status {status}")
             continue
         if status in ("NOT-MEASURED", "NOT-RUN", "REPORTED") and r["op"] == "none":
-            if status == "REPORTED" and name not in ("mixedDeleteP99Ms", "mixedUnloadP99Ms"):
+            if status == "REPORTED" and name not in ("mixedDeleteP99Ms", "mixedUnloadP99Ms") and not (
+                ctx["smoke"] and name == "closedHeapBytesPerCollection"
+            ):
                 problems.append(f"{name}: a reported figure that has a bar")
             continue
         try:
@@ -200,7 +204,7 @@ def score(bars, run):
     if missing_gates:
         problems.append(f"no check of gate {', '.join(missing_gates)}")
     lines.append(
-        f"{run}: dim={ctx['dim']} collections={ctx['n']} PASS={count['PASS']} FAIL={count['FAIL']} "
+        f"{run}: dim={ctx['dim']} collections={ctx['n']} data={ctx['data']} PASS={count['PASS']} FAIL={count['FAIL']} "
         f"NOT-MEASURED={count['NOT-MEASURED']} NOT-RUN={count['NOT-RUN']} REPORTED={count['REPORTED']}"
     )
     for r in rows:
@@ -210,9 +214,12 @@ def score(bars, run):
         lines.append(f"  PROBLEM {p}")
     if problems:
         return 2, lines
+    rehearsal = ctx["data"] == "generated" and not ctx["smoke"]
+    if rehearsal:
+        lines.append("  generated data: a rehearsal, not the gate (the gate runs on the published vectors, --data)")
     if count["FAIL"]:
         return 1, lines
-    if count["NOT-MEASURED"] or count["NOT-RUN"]:
+    if count["NOT-MEASURED"] or count["NOT-RUN"] or rehearsal:
         return 3, lines
     return 0, lines
 

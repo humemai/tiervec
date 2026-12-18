@@ -50,13 +50,14 @@ mod gate_common;
 mod gate {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::collections::{BTreeMap, HashMap};
-    use std::fs::{self, OpenOptions};
+    use std::fs::{self, File, OpenOptions};
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::FileExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, TryLockError};
+    use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, TryLockError};
     use std::time::{Duration, Instant};
 
     use tiervec::{
@@ -115,7 +116,7 @@ mod gate {
         "crash.minKills",
     ];
 
-    const OPTIONS: [&str; 19] = [
+    const OPTIONS: [&str; 25] = [
         "dim",
         "scale",
         "threads",
@@ -135,8 +136,14 @@ mod gate {
         "seed",
         "collections",
         "mode",
+        "data",
+        "queries",
+        "data-name",
+        "held-from",
+        "allow-short",
+        "timer-drain-seconds",
     ];
-    const FLAGS: [&str; 3] = ["smoke", "no-mixed", "no-crash"];
+    const FLAGS: [&str; 4] = ["smoke", "no-mixed", "no-crash", "allow-short"];
 
     // ------------------------------------------------------------------------------------------------ the heap
 
@@ -281,6 +288,201 @@ mod gate {
 
     // ------------------------------------------------------------------------------------------------ the data
 
+    /// The vectors of a published set (`--data`, an `.fbin` file of big-ann-benchmarks: uint32 rows, uint32 dimension, float32 values). Collection
+    /// `c` of the mix takes one contiguous slice of the file in collection order, and slices do not overlap. A row that no collection holds
+    /// (rows added by the mixed load and the crash gate, the crash gate's own collections, the warm-up) comes from the held-out rows that follow
+    /// the last slice, so it is never a row of a collection. Queries are the rows of `--queries` when that file has enough of them, else held-out
+    /// rows from the end of the data file (kept out of the rows that the adds take). Rows are read with `pread`, one at a time: the file is not
+    /// copied into the process, so neither the heap figures nor the anonymous memory count it (the page cache does not count as anonymous).
+    struct Real {
+        name: String,
+        data: File,
+        dim: usize,
+        starts: Vec<usize>,
+        lens: Vec<usize>,
+        held_from: usize,
+        pool: usize,
+        queries: Option<(File, usize)>,
+        tail_from: usize,
+        tail: usize,
+        queries_from: &'static str,
+    }
+
+    static REAL: OnceLock<Real> = OnceLock::new();
+    static SMOKE: AtomicBool = AtomicBool::new(false);
+
+    /// held-out queries: the rows at the end of the file, when the query file has fewer than this many rows
+    const QUERY_MIN: usize = 2000;
+    const TAIL_RESERVE: usize = 5000;
+    /// vector keys of the crash gate's own collections: they must not read the slices of the mix
+    const CRASH_KEY: usize = 1 << 20;
+
+    fn fbin_layout(path: &Path, dim: usize) -> Res<(File, usize)> {
+        let f = File::open(path).map_err(|x| format!("{}: {x}", path.display()))?;
+        let mut h = [0u8; 8];
+        f.read_exact_at(&mut h, 0)
+            .map_err(|x| format!("{}: no header: {x}", path.display()))?;
+        let head = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as u64;
+        let d = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+        if d != dim {
+            return Err(format!(
+                "{}: dimension {d}, the run has --dim {dim}",
+                path.display()
+            ));
+        }
+        let size = f.metadata().map_err(e)?.len();
+        let whole = (size.saturating_sub(8)) / (dim as u64 * 4);
+        Ok((f, head.min(whole) as usize))
+    }
+
+    impl Real {
+        fn open(
+            data: &Path,
+            queries: Option<&Path>,
+            name: &str,
+            dim: usize,
+            lens: &[usize],
+            held_from: usize,
+            allow_short: bool,
+        ) -> Res<Real> {
+            let (file, rows) = fbin_layout(data, dim)?;
+            let total: usize = lens.iter().sum();
+            if !lens.is_empty() && rows < total {
+                return Err(format!(
+                    "{} holds {rows} rows, the run needs {total}: refused",
+                    data.display()
+                ));
+            }
+            let mut starts = Vec::with_capacity(lens.len());
+            let mut at = 0;
+            for l in lens {
+                starts.push(at);
+                at += l;
+            }
+            let queries = match queries {
+                Some(q) => {
+                    let (qf, qn) = fbin_layout(q, dim)?;
+                    (qn >= QUERY_MIN).then_some((qf, qn))
+                }
+                None => None,
+            };
+            let tail = if queries.is_some() {
+                0
+            } else {
+                TAIL_RESERVE.min(rows / 4)
+            };
+            let held_from = if lens.is_empty() { held_from } else { total };
+            if rows < held_from + tail + 100_000 && !allow_short {
+                return Err(format!(
+                    "{} holds {rows} rows: after the {held_from} rows of the collections and {tail} of queries, fewer than 100,000 are left to add (--allow-short only for a smoke)",
+                    data.display()
+                ));
+            }
+            let pool = rows.saturating_sub(held_from + tail).max(1);
+            Ok(Real {
+                name: name.into(),
+                data: file,
+                dim,
+                starts,
+                lens: lens.to_vec(),
+                held_from,
+                pool,
+                queries_from: if queries.is_some() {
+                    "query-file"
+                } else {
+                    "held-out-rows"
+                },
+                queries,
+                tail_from: rows - tail,
+                tail,
+            })
+        }
+
+        /// the unit vector of file row `idx` (the index measures by cosine; unit rows make the dot product the cosine)
+        fn read(file: &File, hdr: usize, dim: usize, idx: usize) -> Vec<f32> {
+            let mut raw = vec![0u8; dim * 4];
+            file.read_exact_at(&mut raw, hdr as u64 + idx as u64 * dim as u64 * 4)
+                .unwrap_or_else(|x| panic!("reading vector row {idx}: {x}"));
+            let mut v: Vec<f32> = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            let n = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+            if n > 0.0 {
+                let inv = (1.0 / n) as f32;
+                v.iter_mut().for_each(|x| *x *= inv);
+            }
+            v
+        }
+
+        fn row(&self, c: usize, i: usize) -> Vec<f32> {
+            let idx = if c < self.starts.len() && i < self.lens[c] {
+                self.starts[c] + i
+            } else {
+                let off = if c < self.lens.len() {
+                    i - self.lens[c]
+                } else {
+                    i
+                };
+                self.held_from + (mix3(c as u64, 0, 11) as usize % self.pool + off) % self.pool
+            };
+            Real::read(&self.data, 8, self.dim, idx)
+        }
+
+        fn query(&self, c: usize, j: usize) -> Vec<f32> {
+            let m = mix3(c as u64, j as u64, 3) as usize;
+            match &self.queries {
+                Some((f, n)) => Real::read(f, 8, self.dim, m % n),
+                None => Real::read(&self.data, 8, self.dim, self.tail_from + m % self.tail),
+            }
+        }
+    }
+
+    fn data_name() -> &'static str {
+        REAL.get().map_or("generated", |r| r.name.as_str())
+    }
+
+    /// the data set of a run is the file's folder name unless `--data-name` says
+    fn init_real(o: &Opts, dim: usize, lens: &[usize], held_from: usize) -> Res<()> {
+        let d = o.get("data", "");
+        if d.is_empty() {
+            return Ok(());
+        }
+        let path = PathBuf::from(&d);
+        let name = o.get(
+            "data-name",
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("data"),
+        );
+        let q = o.get("queries", "");
+        let r = Real::open(
+            &path,
+            (!q.is_empty()).then(|| Path::new(&q)),
+            &name,
+            dim,
+            lens,
+            held_from,
+            o.flag("allow-short"),
+        )?;
+        info(format!(
+            "SMALLGATE-DATA name={} file={} dim={dim} rows={} slices={} heldOutFrom={} heldOutRows={} queries={} data={}",
+            r.name,
+            path.display(),
+            r.tail_from + r.tail,
+            r.starts.len(),
+            r.held_from,
+            r.pool,
+            r.queries_from,
+            r.name
+        ));
+        REAL.set(r)
+            .map_err(|_| "the data are set twice".to_string())
+    }
+
     fn mix3(a: u64, b: u64, c: u64) -> u64 {
         let mut z = SEED.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(a);
         z = (z ^ (z >> 30))
@@ -322,6 +524,9 @@ mod gate {
 
     /// The vector of row `i` of collection `c`: a point around one of 8 topic centres of the collection, as a unit vector.
     fn vec(c: usize, i: usize, dim: usize) -> Vec<f32> {
+        if let Some(r) = REAL.get() {
+            return r.row(c, i);
+        }
         let mut r = Splittable(mix3(c as u64, i as u64, 1));
         let topic = r.next_int_bound(TOPICS);
         let mut g = Gauss::new(r);
@@ -345,6 +550,9 @@ mod gate {
 
     /// A query: a new point near a random row of collection `c`.
     fn query(c: usize, rows: usize, j: usize, dim: usize) -> Vec<f32> {
+        if let Some(r) = REAL.get() {
+            return r.query(c, j);
+        }
         let mut r = Splittable(mix3(c as u64, j as u64, 3));
         let row = r.next_int_bound(rows as i32) as usize;
         let mut v = vec(c, row, dim);
@@ -510,13 +718,18 @@ mod gate {
 
     /// a line of the result besides the checks: printed now, and kept for `result.txt`
     fn info(line: String) {
+        let line = if line.contains(" data=") {
+            line
+        } else {
+            format!("{line} data={}", data_name())
+        };
         say(&line);
         LINES.lock().unwrap().push(line);
     }
 
     fn push(c: Check) {
         say(format!(
-            "GATE gate={} check={} value={} op={} bar={} status={}{}",
+            "GATE gate={} check={} value={} op={} bar={} status={}{} data={}",
             c.gate,
             c.name,
             c.value,
@@ -527,7 +740,8 @@ mod gate {
                 String::new()
             } else {
                 format!(" note={}", c.note.replace(' ', "_"))
-            }
+            },
+            data_name()
         ));
         CHECKS.lock().unwrap().push(c);
     }
@@ -600,6 +814,11 @@ mod gate {
                 _ => missing += 1,
             }
         }
+        // data that the program made up are a rehearsal: the gate is run on the published vectors, and a rehearsal never counts as passed
+        let rehearsal = data_name() == "generated" && !SMOKE.load(Ordering::Acquire);
+        if rehearsal {
+            missing += 1;
+        }
         let verdict = if harness_error {
             "ERROR"
         } else if failed > 0 {
@@ -609,9 +828,15 @@ mod gate {
         } else {
             "PASS"
         };
+        if rehearsal {
+            info(
+                "SMALLGATE-NOTE generated data: a rehearsal, not the gate (use --data)".to_string(),
+            );
+        }
         let summary = format!(
-            "SMALLGATE-SUMMARY checks={} failed={failed} notMeasuredOrNotRun={missing} verdict={verdict} data=generated",
-            checks.len()
+            "SMALLGATE-SUMMARY checks={} failed={failed} notMeasuredOrNotRun={missing} verdict={verdict} data={}",
+            checks.len(),
+            data_name()
         );
         say(&summary);
         if let Some(d) = dir {
@@ -726,12 +951,13 @@ mod gate {
         t.search(q, p, sc).map_err(e)
     }
 
-    fn build(t: &TieredIndex, c: usize, rows: usize, dim: usize) -> Res<()> {
+    /// adds `rows` rows with the ids of collection `c`, and the vectors of key `vk` (the crash gate's collections use a key of their own)
+    fn build(t: &TieredIndex, c: usize, vk: usize, rows: usize, dim: usize) -> Res<()> {
         let mut adds: Vec<IdVector> = Vec::with_capacity(500);
         for i in 0..rows {
             adds.push(IdVector {
                 id: id(c, i),
-                v: vec(c, i, dim),
+                v: vec(vk, i, dim),
             });
             if adds.len() == 500 || i + 1 == rows {
                 t.apply(&Batch::new(std::mem::take(&mut adds), Vec::new()))
@@ -758,6 +984,7 @@ mod gate {
         let dim: usize = o.num("dim", "768")?;
         let scale: usize = o.num("scale", "2")?;
         let smoke = o.flag("smoke");
+        SMOKE.store(smoke, Ordering::Release);
         let threads: usize = o.num("threads", "4")?;
         if threads == 0 {
             return Err("--threads must be at least 1".into());
@@ -769,6 +996,7 @@ mod gate {
         let rows = shape(&per_class);
         let n = rows.len();
         let total_rows: usize = rows.iter().sum();
+        init_real(o, dim, &rows, 0)?;
         let data = root.join("data");
         fs::create_dir_all(&data).map_err(e)?;
         let host = Host::with_timers(
@@ -780,7 +1008,8 @@ mod gate {
         let cfg = Config::defaults();
         let p = params(&cfg);
         info(format!(
-            "SMALLGATE-START dim={dim} collections={n} rows={total_rows} perSize={per_class:?} data=generated hostTimer={host_timer} host={} heap=allocator-count smoke={smoke}",
+            "SMALLGATE-START dim={dim} collections={n} rows={total_rows} perSize={per_class:?} data={} hostTimer={host_timer} host={} heap=allocator-count smoke={smoke}",
+            data_name(),
             o.get("host-label", "unlabelled")
         ));
         let (soft, hard) = raise_nofile();
@@ -791,7 +1020,7 @@ mod gate {
         for r in [30usize, 1200] {
             let d = root.join(format!("warm{r}"));
             let t = create(dim, &cfg, &env)?;
-            build(&t, n, r, dim)?;
+            build(&t, n, n, r, dim)?;
             let mut sc = Scratch::new();
             search(&t, &vec(n, 1, dim), &p, &mut sc)?;
             t.checkpoint(&d).map_err(e)?;
@@ -834,7 +1063,7 @@ mod gate {
         let mut heap_half = -1;
         for (c, &r) in rows.iter().enumerate() {
             let t = create(dim, &cfg, &env)?;
-            build(&t, c, r, dim)?;
+            build(&t, c, c, r, dim)?;
             t.checkpoint(tier_dir(&data, c)).map_err(e)?;
             t.close();
             drop(t);
@@ -847,6 +1076,24 @@ mod gate {
             t0.elapsed().as_secs_f64()
         ));
         let heap_closed = heap_used();
+        // a closed collection leaves what a task of the host's timer holds (the library asks for a seal by age, 60 s, and the task holds a
+        // `Weak` of the tier, which keeps the memory of the tier struct): the number of tasks that wait is the part of the figure that is not ours
+        info(format!(
+            "SMALLGATE-TIMERS pending={} closed={n}",
+            host.pending_timers()
+        ));
+        let drain: u64 = o.num("timer-drain-seconds", "0")?;
+        if drain > 0 {
+            // a diagnosis, not a gate: after the tasks of the timer have run, the tiers they pointed at are gone for good
+            std::thread::sleep(Duration::from_secs(drain));
+            let after = heap_used();
+            info(format!(
+                "SMALLGATE-TIMERS-DRAINED waitedSeconds={drain} pending={} heapBytesPerClosedCollectionBefore={:.1} after={:.1}",
+                host.pending_timers(),
+                (heap_closed - heap0) as f64 / n as f64,
+                (after - heap0) as f64 / n as f64
+            ));
+        }
         // the slope over the second half: what one more closed collection leaves behind, without the one-off state of the first that the
         // baseline does not hold
         let per_closed = if heap_half >= 0 && n > half {
@@ -854,12 +1101,23 @@ mod gate {
         } else {
             (heap_closed - heap0) as f64 / n as f64
         };
-        le(
-            "1",
-            "closedHeapBytesPerCollection",
-            per_closed,
-            bars.d("closed.maxHeapBytesPerCollection"),
-        );
+        if smoke {
+            // a figure per collection over 11 collections divides the fixed cost of the process by 11: a smoke is not a measurement of it
+            note(
+                "1",
+                "closedHeapBytesPerCollection",
+                per_closed,
+                "smoke:_a_few_collections,_reported_only",
+                REPORTED,
+            );
+        } else {
+            le(
+                "1",
+                "closedHeapBytesPerCollection",
+                per_closed,
+                bars.d("closed.maxHeapBytesPerCollection"),
+            );
+        }
         le(
             "1",
             "openFilesAfterClose",
@@ -1195,6 +1453,7 @@ mod gate {
             let kills: usize = o.num("kills", if smoke { "3" } else { "20" })?;
             let ncol: usize = o.num("crash-collections", if smoke { "10" } else { "100" })?;
             crash_gate(
+                o,
                 bars,
                 root,
                 dim,
@@ -1366,13 +1625,19 @@ mod gate {
             } else {
                 Ok(())
             };
+            if let Err(x) = r {
+                // the checkpoint failed: the tier still holds the rows that no checkpoint has, so it stays open and dirty (the next unload tries
+                // again), and the failure is counted as an error of the run
+                *w = Some(t);
+                return Err(x);
+            }
             t.close();
             self.unload.add(us(a));
             drop(t);
             s.dirty.store(false, Ordering::Release);
             s.open.store(false, Ordering::Release);
             self.open.fetch_sub(1, Ordering::AcqRel);
-            r.map(|()| true)
+            Ok(true)
         }
 
         fn searcher(&self, per_sec: f64, active_share: f64, end: Instant) {
@@ -1732,6 +1997,7 @@ mod gate {
         let dim: usize = o.num("dim", "768")?;
         let ncol: usize = o.num("collections", "10")?;
         let seed: u64 = o.num("seed", "1")?;
+        init_real(o, dim, &[], o.num("held-from", "0")?)?;
         let dir = PathBuf::from(o.get("dir", ""));
         let ledger_path = dir.join("ledger.log");
         let text = fs::read_to_string(&ledger_path).map_err(e)?;
@@ -1772,7 +2038,7 @@ mod gate {
                 let adds: Vec<IdVector> = (high..nh)
                     .map(|i| IdVector {
                         id: id(c, i),
-                        v: vec(c, i, dim),
+                        v: vec(CRASH_KEY + c, i, dim),
                     })
                     .collect();
                 let dels: Vec<i64> = (del_high..nh)
@@ -1817,7 +2083,6 @@ mod gate {
             ncol,
         );
         let (mut lost, mut deleted, mut open_fail) = (0u64, 0u64, 0u64);
-        let p = SearchParams::new(K, 200);
         let mut sc = Scratch::new();
         for (c, &[high, del_high]) in st.iter().enumerate() {
             let t = match open(&tier_dir(dir, c), cfg, env) {
@@ -1829,6 +2094,10 @@ mod gate {
                 }
             };
             let base = crash_rows(c);
+            // The crate has no lookup of an id, so a row is looked for by its own vector. `ef` is above every row that the collection can hold
+            // (the rows below `high`, and the 10 of a batch that the kill cut), so the graph search of a sealed segment visits all of its rows
+            // and the flat tail is scanned whole: the row is found when it is there, and its own vector is the nearest point (distance 0).
+            let p = SearchParams::new(K, high.max(base) + 100);
             // everything below the initial rows (never deleted before the first checkpoint) and below high is required, except the deleted kind
             let top = high.max(base);
             let step_req = (top / 200).max(1);
@@ -1836,7 +2105,7 @@ mod gate {
                 if is_deleted_kind(i) {
                     continue;
                 }
-                if !search(&t, &vec(c, i, dim), &p, &mut sc)?
+                if !search(&t, &vec(CRASH_KEY + c, i, dim), &p, &mut sc)?
                     .iter()
                     .any(|h| h.id == id(c, i))
                 {
@@ -1849,7 +2118,7 @@ mod gate {
                 if j >= del_high {
                     continue;
                 }
-                deleted += search(&t, &vec(c, j, dim), &p, &mut sc)?
+                deleted += search(&t, &vec(CRASH_KEY + c, j, dim), &p, &mut sc)?
                     .iter()
                     .filter(|h| h.id == id(c, j))
                     .count() as u64;
@@ -1859,7 +2128,9 @@ mod gate {
         Ok([lost, deleted, open_fail])
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn crash_gate(
+        o: &Opts,
         bars: &Bars,
         root: &Path,
         dim: usize,
@@ -1877,7 +2148,7 @@ mod gate {
             let mut ledger = fs::File::create(dir.join("ledger.log")).map_err(e)?;
             for c in 0..ncol {
                 let t = create(dim, &cfg, &env)?;
-                build(&t, c, crash_rows(c), dim)?;
+                build(&t, c, CRASH_KEY + c, crash_rows(c), dim)?;
                 t.checkpoint(tier_dir(&dir, c)).map_err(e)?;
                 t.close();
                 drop(t);
@@ -1902,6 +2173,24 @@ mod gate {
                 "--seed".into(),
                 (SEED + 100 + k as u64).to_string(),
             ];
+            let mut args = args.to_vec();
+            if let Some(r) = REAL.get() {
+                // the child reads the same set: the same file, the same queries file, the rows after the slices as held-out rows
+                args.extend([
+                    "--data".into(),
+                    o.get("data", ""),
+                    "--data-name".into(),
+                    r.name.clone(),
+                    "--held-from".into(),
+                    r.held_from.to_string(),
+                ]);
+                if !o.get("queries", "").is_empty() {
+                    args.extend(["--queries".into(), o.get("queries", "")]);
+                }
+                if o.flag("allow-short") {
+                    args.push("--allow-short".into());
+                }
+            }
             let exe = std::env::current_exe().map_err(e)?;
             let mut cmd = Command::new(exe);
             if cfg!(test) {
@@ -2068,6 +2357,80 @@ mod gate {
             assert_eq!(rows.iter().sum::<usize>(), 2_360_000);
             assert_eq!(rows.iter().sum::<usize>() * 768 * 4, 7_249_920_000);
             assert_eq!(shape(&c), rows, "a seeded order");
+        }
+
+        /// a file of `rows` rows of `dim` values in the layout of `.fbin`: row `i` holds `i + 1` in its first value and 1 in the others
+        fn write_fbin(path: &Path, rows: usize, dim: usize) {
+            let mut b = Vec::with_capacity(8 + rows * dim * 4);
+            b.extend((rows as u32).to_le_bytes());
+            b.extend((dim as u32).to_le_bytes());
+            for i in 0..rows {
+                for d in 0..dim {
+                    b.extend((if d == 0 { (i + 1) as f32 } else { 1.0 }).to_le_bytes());
+                }
+            }
+            fs::write(path, b).unwrap();
+        }
+
+        #[test]
+        fn the_real_rows_are_one_slice_each_and_the_added_rows_are_held_out() {
+            let dir = std::env::temp_dir().join(format!("small-gate-real-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let (data, queries) = (dir.join("base.bin"), dir.join("q.bin"));
+            let dim = 4;
+            write_fbin(&data, 1000, dim);
+            write_fbin(&queries, 10, dim); // too few to be the queries: held-out rows of the data file are
+            let lens = [20usize, 200, 20, 200];
+            let total: usize = lens.iter().sum();
+            assert!(
+                Real::open(&data, None, "t", dim, &lens, 0, false).is_err(),
+                "100,000 held-out rows are needed"
+            );
+            assert!(
+                Real::open(&data, None, "t", dim, &[2000], 0, true).is_err(),
+                "a file with too few rows is refused"
+            );
+            assert!(
+                Real::open(&data, None, "t", dim + 1, &lens, 0, true).is_err(),
+                "another dimension is refused"
+            );
+            let r = Real::open(&data, Some(&queries), "t", dim, &lens, 0, true).unwrap();
+            assert_eq!(r.queries_from, "held-out-rows");
+            // the row of file index `k` normalised: its first value says which row it was
+            let which = |v: &[f32]| {
+                let n = (v[0] / v[1]).round() as usize; // (k + 1) / 1
+                n - 1
+            };
+            let mut seen = std::collections::HashSet::new();
+            let mut at = 0;
+            for (c, l) in lens.iter().enumerate() {
+                for i in 0..*l {
+                    let k = which(&r.row(c, i));
+                    assert_eq!(k, at + i, "one contiguous slice for each collection");
+                    assert!(seen.insert(k), "slices do not overlap");
+                }
+                at += l;
+            }
+            assert_eq!(at, total);
+            // rows beyond a collection's own, and rows of a collection that the mix does not have, are never a row of a slice
+            for c in [0usize, 3, 4, 77, CRASH_KEY + 5] {
+                for i in [lens.get(c).copied().unwrap_or(0), 1000, 1001, 5] {
+                    if c < lens.len() && i < lens[c] {
+                        continue;
+                    }
+                    let k = which(&r.row(c, i));
+                    assert!(
+                        k >= total,
+                        "held-out row {k} (collection {c}, row {i}) is inside the slices"
+                    );
+                }
+            }
+            // the queries are held-out rows too, from the end of the file
+            for j in 0..50 {
+                let k = which(&r.query(1, j));
+                assert!(k >= total && k >= 1000 - 250, "{k}");
+            }
+            let _ = fs::remove_dir_all(&dir);
         }
 
         #[test]

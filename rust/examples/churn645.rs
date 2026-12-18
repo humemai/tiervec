@@ -108,6 +108,9 @@ impl Fbin {
         f.read_exact(&mut h).map_err(|e| e.to_string())?;
         let rows = u32::from_le_bytes(h[..4].try_into().unwrap()) as usize;
         let dim = u32::from_le_bytes(h[4..].try_into().unwrap()) as usize;
+        if dim == 0 {
+            return Err(format!("{p}: the header names dimension 0"));
+        }
         let size = f.metadata().map_err(|e| e.to_string())?.len() as usize;
         Ok(Fbin {
             f,
@@ -223,9 +226,31 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
         Some("l2") => Metric::L2,
         _ => return Err("--metric is cosine, dot or l2".into()),
     };
+    if n < 10
+        || writes == 0
+        || nq == 0
+        || !(wrate.is_finite() && wrate > 0.0 && srate.is_finite() && srate > 0.0)
+    {
+        return Err(
+            "--n at least 10, --writes and --queries-n at least 1, and both rates above 0".into(),
+        );
+    }
+    if label.is_empty()
+        || !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("--label is letters, digits, - and _ only".into());
+    }
     let mut data = Fbin::open(o.get("data").ok_or("--data is required")?)?;
     let mut qf = Fbin::open(o.get("queries").ok_or("--queries is required")?)?;
     let dim = data.dim;
+    if qf.dim != dim {
+        return Err(format!(
+            "the queries have dimension {}, the data {dim}",
+            qf.dim
+        ));
+    }
     let base = data.read(0, n)?;
     let repl = data.read(n, writes)?;
     let queries = qf.read(0, nq)?;
@@ -301,8 +326,13 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
             while !stop.load(Ordering::Acquire) {
                 let at = t0 + Duration::from_secs_f64(i as f64 / srate);
                 let now = Instant::now();
-                if at > now {
-                    std::thread::sleep(at - now);
+                let mut left = at.saturating_duration_since(now);
+                while !left.is_zero() && !stop.load(Ordering::Acquire) {
+                    std::thread::sleep(left.min(Duration::from_millis(20)));
+                    left = at.saturating_duration_since(Instant::now());
+                }
+                if stop.load(Ordering::Acquire) {
+                    break; // a search scheduled after the window is not counted
                 }
                 let qi = (i as usize) % nq;
                 let hits = t.search(&queries[qi * dim..(qi + 1) * dim], &params, &mut sc);
@@ -343,9 +373,14 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
     }
     let wall = t0.elapsed().as_secs_f64();
     stop.store(true, Ordering::Release);
-    let lat = searcher.join().map_err(|_| "searcher panicked")?;
+    // the counters and the CPU of the window end here, before the searcher is joined and before the exact recall is scored
     let cpu = cpu_seconds() - cpu0;
     let after = t.stats();
+    let (forced, lagged) = (
+        host.forced.load(Ordering::Relaxed) - forced0,
+        host.lagged.load(Ordering::Relaxed) - lagged0,
+    );
+    let lat = searcher.join().map_err(|_| "searcher panicked")?;
     let peak_tail_now = t.pending_tail();
 
     // recall@10 against exact, after the window, over the live rows
@@ -426,8 +461,8 @@ fn run(o: &HashMap<String, String>) -> Result<u8, String> {
         after.seal_millis - before.seal_millis,
         after.merge_millis - before.merge_millis,
         cpu / (writes as f64 / 1000.0),
-        host.forced.load(Ordering::Relaxed) - forced0,
-        host.lagged.load(Ordering::Relaxed) - lagged0,
+        forced,
+        lagged,
         hit as f64 / tot.max(1) as f64,
         after.segments,
         after.failures - before.failures,

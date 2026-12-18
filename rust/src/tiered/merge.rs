@@ -1,7 +1,7 @@
 //! Merge: the segments that a rule picks are rebuilt into one (or, above the size limit, into several), without the rows that are hidden.
 //!
 //! The rules are those of `pickMerge` of the Java `TieredIndex` (docs/DESIGN.md, "Merge"): the size-ratio trigger, the count rule
-//! (`max_segments`, `merge_fan`), the dead rule (`dead_fraction`) and, for `merge_now`, every segment that has hidden rows or room. The rows
+//! (`max_segments`, `merge_fan`; size-tiered by `merge_fan` once the live rows do not fit in one segment, #704), the dead rule (`dead_fraction`) and, for `merge_now`, every segment that has hidden rows or room. The rows
 //! go into the build in the order of their versions, so the graph is the graph that Java builds from the same rows. The build runs off the
 //! write lock. A write that hides a row of an input while the build runs is applied to the new segment at the swap (`carryOver`). The inputs
 //! are dropped at the swap; their files are removed by the cleanup of the next checkpoint.
@@ -162,8 +162,13 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
     } else {
         (0..ns).filter(|&i| segs[i].live() <= cap / 2).collect()
     };
-    let count = if fits { ns } else { cand.len() };
-    if count > cfg.max_segments as usize {
+    // Once the live rows do not fit in one segment the count rule is size-tiered (#704, `tier_group`), not a count: the delta that earlier
+    // merges built is always among the smallest, so a count rule rebuilt all of it at every seal.
+    if !fits && let Some(group) = tier_group(segs, &cand, cap, cfg) {
+        return Some(group);
+    }
+    let count = ns;
+    if fits && count > cfg.max_segments as usize {
         let mut by_live = cand.clone();
         by_live.sort_by_key(|&i| segs[i].live()); // stable: ties stay in segment order
         let k = 2
@@ -193,6 +198,44 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
         }
     }
     best.map(|i| vec![i])
+}
+
+/// The group size of the size-tiered rule: how many segments of one size tier must exist, and how much larger than the smallest of a group a member
+/// may be. The one place that names it, so that a constant in place of `merge_fan` is a one-line change (#704).
+fn tier_fan(cfg: &Config) -> usize {
+    (cfg.merge_fan as usize).max(2)
+}
+
+/// The size-tiered count rule for the case where the live rows do not fit in one segment (#704). `cand` holds the segments that are at most
+/// half full. Starting from the smallest, a group is the segments with at most `fan` times the live rows of its smallest member (`fan` is
+/// `merge_fan`, at least 2); the first group of `fan` or more is merged (the prefix of it that fits in `cap`). So a segment is never folded into
+/// one more than `fan` times larger than the smallest of the group, and a row is rebuilt about log_fan(rows / seal size) times.
+/// When none is due, each range [L, fan * L) of live rows holds at most `fan - 1` segments, so the candidates number at most
+/// `(fan - 1) * (1 + floor(log_fan(cap / 2 / smallest)))`, with the smallest counted as at least 1 row. `max_segments` is not read here.
+fn tier_group(segs: &[Shape], cand: &[usize], cap: usize, cfg: &Config) -> Option<Vec<usize>> {
+    let fan = tier_fan(cfg);
+    let mut by_live = cand.to_vec();
+    by_live.sort_by_key(|&i| segs[i].live()); // stable: ties stay in segment order
+    for (start, &first) in by_live.iter().enumerate() {
+        let reach = segs[first].live().max(1).saturating_mul(fan);
+        let end = by_live[start..]
+            .iter()
+            .take_while(|&&i| segs[i].live() <= reach)
+            .count();
+        if end < fan {
+            continue;
+        }
+        let (mut rows, mut fit) = (0usize, 0);
+        for &i in &by_live[start..start + end] {
+            rows += segs[i].live();
+            if rows > cap {
+                break;
+            }
+            fit += 1;
+        }
+        return Some(by_live[start..start + fit].to_vec());
+    }
+    None
 }
 
 /// whether the graph of a segment can be copied and grown for `now`: the same shape (the codes can be remade)
@@ -569,6 +612,299 @@ mod tests {
         );
         assert_eq!(pick(&shapes(&[(100, 0), (100, 0)]), true, 150, &c), None);
         assert_eq!(pick(&[], true, 150, &c), None);
+    }
+
+    /// `pick` of main before #704, to show that the case where the live rows fit in one segment did not change and what the old rule cost
+    #[allow(clippy::manual_inspect)]
+    fn legacy_pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
+        let ns = segs.len();
+        if ns == 0 {
+            return None;
+        }
+        if force {
+            let mut rest = Vec::new();
+            let (mut rows, mut drops) = (0usize, false);
+            for (i, s) in segs.iter().enumerate() {
+                if s.dead == 0 && s.n >= cap {
+                    continue; // nothing to drop, and no room for more rows
+                }
+                rest.push(i);
+                drops |= s.dead > 0;
+                rows += s.live();
+            }
+            return (drops || rows.div_ceil(cap) < rest.len()).then_some(rest);
+        }
+        let live_rows: usize = segs.iter().map(Shape::live).sum();
+        let fits = live_rows <= cap;
+        // the largest has the most live rows; ties go to the oldest
+        let largest = (0..ns).fold(0, |b, i| {
+            if segs[i].live() > segs[b].live() {
+                i
+            } else {
+                b
+            }
+        });
+        if fits && cfg.merge_trigger_ratio > 0.0 && ns >= 2 {
+            let small: usize = (0..ns)
+                .filter(|&i| i != largest)
+                .map(|i| segs[i].live())
+                .sum();
+            if small as f64 > cfg.merge_trigger_ratio * segs[largest].live() as f64 {
+                return Some((0..ns).collect());
+            }
+        }
+        let count_candidates = || -> Vec<usize> {
+            if cfg.merge_trigger_ratio <= 0.0 || cfg.max_segments < 2 || ns < 2 {
+                (0..ns).collect()
+            } else {
+                (0..ns).filter(|&i| i != largest).collect()
+            }
+        };
+        let cand: Vec<usize> = if fits {
+            count_candidates()
+        } else {
+            (0..ns).filter(|&i| segs[i].live() <= cap / 2).collect()
+        };
+        let count = if fits { ns } else { cand.len() };
+        if count > cfg.max_segments as usize {
+            let mut by_live = cand.clone();
+            by_live.sort_by_key(|&i| segs[i].live()); // stable: ties stay in segment order
+            let k = 2
+                .max(count - cfg.max_segments as usize + 1)
+                .max((cfg.merge_fan as usize).min(cand.len()))
+                .min(cand.len());
+            let smallest = &by_live[..k];
+            let (mut rows, mut fit) = (0usize, 0);
+            for &i in smallest {
+                rows += segs[i].live();
+                if rows > cap {
+                    break;
+                }
+                fit += 1;
+            }
+            return Some(smallest[..fit].to_vec());
+        }
+        let mut best = None;
+        let mut best_frac = 0.0;
+        for (i, s) in segs.iter().enumerate() {
+            if s.n > 0 && s.dead > 0 {
+                let f = s.dead as f64 / s.n as f64;
+                if f >= cfg.dead_fraction && f > best_frac {
+                    best_frac = f;
+                    best = Some(i);
+                }
+            }
+        }
+        best.map(|i| vec![i])
+    }
+
+    fn big_cfg(fan: u32) -> Config {
+        let mut c = cfg();
+        c.merge_fan = fan;
+        c
+    }
+
+    #[test]
+    fn once_the_rows_do_not_fit_the_count_rule_is_size_tiered() {
+        let c = cfg();
+        let cap = 1000;
+        // two full segments (above half the limit) make the live rows not fit; a count of the small ones alone is no reason to merge
+        let full = [(900, 0), (900, 0)];
+        let with = |small: &[(usize, usize)]| shapes(&[&full[..], small].concat());
+        // a lone delta and a new seal: the seal waits for a peer of its size (the old rule rebuilt the 300 with the 20)
+        assert_eq!(
+            pick(&with(&[(400, 0), (300, 0), (20, 0)]), false, cap, &c),
+            Some(vec![3, 2])
+        );
+        assert_eq!(
+            legacy_pick(&with(&[(400, 0), (300, 0), (20, 0)]), false, cap, &c),
+            Some(vec![4, 3])
+        );
+        // two seals of the same size merge, and a seal of 20 beside a delta of 300 does not
+        assert_eq!(pick(&with(&[(300, 0), (20, 0)]), false, cap, &c), None);
+        assert_eq!(
+            pick(&with(&[(20, 0), (20, 0)]), false, cap, &c),
+            Some(vec![2, 3])
+        );
+        // a group is the segments within fan times the smallest of it: 20, 20, 40 merge, 90 stays
+        assert_eq!(
+            pick(&with(&[(90, 0), (20, 0), (40, 0), (20, 0)]), false, cap, &c),
+            Some(vec![3, 5, 4])
+        );
+        // fan 4: three of a size are not enough, four are, and the group takes all that are within 4 times the smallest (80 rows here: not the 90)
+        let f4 = big_cfg(4);
+        assert_eq!(
+            pick(&with(&[(20, 0), (20, 0), (20, 0)]), false, cap, &f4),
+            None
+        );
+        assert_eq!(
+            pick(
+                &with(&[(20, 0), (20, 0), (20, 0), (50, 0), (90, 0)]),
+                false,
+                cap,
+                &f4
+            ),
+            Some(vec![2, 3, 4, 5])
+        );
+        assert_eq!(
+            pick(
+                &with(&[(20, 0), (20, 0), (20, 0), (200, 0)]),
+                false,
+                cap,
+                &f4
+            ),
+            None
+        );
+        // `max_segments` is not read: a high count limit does not stop the merge of two of a size
+        let mut high = cfg();
+        high.max_segments = 50;
+        assert_eq!(
+            pick(&with(&[(20, 0), (20, 0)]), false, cap, &high),
+            Some(vec![2, 3])
+        );
+        // the group is cut where its rows stop fitting in one segment; a segment above half the limit is never an input
+        assert_eq!(
+            pick(&shapes(&[(500, 0), (500, 0), (500, 0)]), false, cap, &c),
+            Some(vec![0, 1])
+        );
+        assert_eq!(
+            pick(&shapes(&[(600, 0), (600, 0), (500, 0)]), false, cap, &c),
+            None
+        );
+        // the shapes of a stuck smoke (7,500 rows in 8 segments of 633 to 1,087): the old rule takes the smallest ones at a large limit, and
+        // at a limit of 3,000 (not fit) the group of the smallest, 633, reaches 1,266 and takes every segment, cut where the rows stop fitting
+        let smoke = shapes(&[
+            (1087, 0),
+            (1048, 0),
+            (1048, 0),
+            (1048, 0),
+            (1048, 0),
+            (1048, 0),
+            (1048, 0),
+            (633, 0),
+        ]);
+        assert!(pick(&smoke, false, 100_000, &c).is_some());
+        assert_eq!(pick(&smoke, false, 3000, &c), Some(vec![7, 1, 2]));
+        // the dead rule still applies when no group is due
+        assert_eq!(pick(&with(&[(100, 40)]), false, cap, &c), Some(vec![2]));
+        // the forced merge is the same rule as before
+        assert_eq!(
+            pick(&with(&[(20, 0), (300, 0)]), true, cap, &c),
+            legacy_pick(&with(&[(20, 0), (300, 0)]), true, cap, &c)
+        );
+    }
+
+    #[test]
+    fn while_the_live_rows_fit_in_one_segment_pick_is_what_it_was() {
+        let mut z = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            z ^= z << 13;
+            z ^= z >> 7;
+            z ^= z << 17;
+            z % m
+        };
+        let (mut fits, mut some) = (0, 0);
+        for _ in 0..30_000 {
+            let mut c = Config::defaults();
+            c.merge_trigger_ratio = [0.0, 0.5, 1.0][next(3) as usize];
+            c.max_segments = 1 + next(4) as u32;
+            c.merge_fan = 2 + next(3) as u32;
+            c.dead_fraction = [0.1, 0.3][next(2) as usize];
+            let n = 1 + next(7) as usize;
+            let segs: Vec<Shape> = (0..n)
+                .map(|_| {
+                    let n = next(400) as usize;
+                    Shape {
+                        n,
+                        dead: (next(100) as usize * n / 250).min(n),
+                    }
+                })
+                .collect();
+            let live: usize = segs.iter().map(Shape::live).sum();
+            let cap = (live + next(3) as usize * 100).max(1); // the live rows fit
+            for force in [false, true] {
+                let (new, old) = (
+                    pick(&segs, force, cap, &c),
+                    legacy_pick(&segs, force, cap, &c),
+                );
+                assert_eq!(new, old, "{force} {cap} {c:?}");
+                fits += 1;
+                some += new.is_some() as usize;
+            }
+        }
+        assert!(
+            fits > 50_000 && some > 5_000,
+            "the cases cover the rules: {fits} {some}"
+        );
+    }
+
+    type PickFn = fn(&[Shape], bool, usize, &Config) -> Option<Vec<usize>>;
+
+    /// 180 seals of 2000 rows beside two full segments, merged by `pick` after each seal until none is due: (rows rebuilt per row added,
+    /// most segments after the merges, most candidates (segments at most half full) after the merges)
+    fn simulate(rule: PickFn, c: &Config) -> (f64, usize, usize) {
+        let (seal, seals, cap) = (2000usize, 180usize, 1_000_000usize);
+        let mut segs = vec![
+            Shape {
+                n: 600_000,
+                dead: 0,
+            },
+            Shape {
+                n: 600_000,
+                dead: 0,
+            },
+        ];
+        let (mut rebuilt, mut most, mut most_small) = (0usize, 0usize, 0usize);
+        for _ in 0..seals {
+            segs.push(Shape { n: seal, dead: 0 });
+            while let Some(idx) = rule(&segs, false, cap, c) {
+                let rows: usize = idx.iter().map(|&i| segs[i].live()).sum();
+                rebuilt += rows;
+                let mut gone = idx.clone();
+                gone.sort_unstable();
+                for &i in gone.iter().rev() {
+                    segs.remove(i);
+                }
+                segs.push(Shape { n: rows, dead: 0 });
+            }
+            most = most.max(segs.len());
+            most_small = most_small.max(segs.iter().filter(|s| s.live() <= cap / 2).count());
+        }
+        // the seals of a merge beside it are not simulated: they are 2000-row segments like these
+        (rebuilt as f64 / (seal * seals) as f64, most, most_small)
+    }
+
+    #[test]
+    fn a_stream_of_seals_beside_full_segments_rebuilds_each_row_a_logarithmic_number_of_times() {
+        let (seal, cap) = (2000f64, 1_000_000f64);
+        for fan in [2u32, 4] {
+            let c = big_cfg(fan);
+            let (amp, most, small) = simulate(pick, &c);
+            // the ranges [seal * fan^t, seal * fan^(t+1)) below half the limit: a merged group is at least fan times its smallest member, so
+            // every rebuild lifts a row at least one range, and a row is rebuilt at most once per range
+            let ranges = 1 + ((cap / 2.0 / seal).log(fan as f64)).floor() as usize;
+            // when no merge is due, a range holds at most fan - 1 segments
+            let small_bound = (fan as usize - 1) * ranges;
+            eprintln!(
+                "fan {fan}: amplification {amp:.2} (bound {ranges}), segments {most}, candidates {small} (bound {small_bound})"
+            );
+            assert!(
+                amp <= ranges as f64,
+                "fan {fan}: {amp} rows rebuilt per row added, bound {ranges}"
+            );
+            assert!(
+                small <= small_bound,
+                "fan {fan}: {small} candidates, bound {small_bound}"
+            );
+            assert_eq!(most, small + 2); // the two full segments are never inputs
+            // the old rule, with the same seals, has no such bound: it rebuilds the whole delta at each seal
+            let (old_amp, old_most, _) = simulate(legacy_pick, &c);
+            eprintln!("old rule, fan {fan}: amplification {old_amp:.2}, segments {old_most}");
+            assert!(
+                old_amp > ranges as f64 * 2.0,
+                "fan {fan}: the old rule is inside the bound: {old_amp}"
+            );
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! A slot is written once. The writer fills a slot and then publishes a view that says how many slots it holds; a search reads only the
 //! slots below the count of its view, so it never looks at a slot that is being written. A replace or a delete does not touch the slot of
 //! the old copy except for one number, its `retired` mark: the version at which it went, 0 while it lives. A search as of version `at`
-//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust: the numbers are atomics, written with `Relaxed` before
+//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but one read of a frozen tail (`FrozenRows`): the numbers are atomics, written with `Relaxed` before
 //! the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with `Acquire`.
 //!
 //! With `tailQuant` SQ8 a slot also holds the SQ8 codes of its vector, their scale, and for L2 the squared norm (what `FlatIndex` of Java keeps
@@ -19,16 +19,39 @@ use crate::kernel::Kernel;
 use crate::segment::Metric;
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-/// the slots of the first chunk; chunk `i` holds `FIRST << i`. A test under loom or shuttle takes tiny chunks, to keep the model small.
+/// the slots of the first chunk; chunk `i` holds `FIRST << i` until a chunk reaches `max_chunk`, and every chunk after it holds that many. A
+/// test under loom or shuttle takes tiny chunks, to keep the model small.
 const FIRST: usize = if cfg!(any(loom, shuttle)) { 2 } else { 8 };
+
+/// the bytes of vectors that the largest chunk holds, about: a tail that doubled its chunks without a limit held up to twice its rows (a
+/// 1M-row tail of 768 floats held 4.4 GiB for 2.9 GiB of rows, and its last chunk was one allocation and one zeroing of that size, issue #703)
+const CHUNK_BYTES: usize = 16 << 20;
+
+/// the rows of the largest chunk for vectors of `dim` floats: `FIRST` times a power of two, at most `CHUNK_BYTES` of vectors (at least `FIRST` rows)
+fn max_chunk(dim: usize) -> usize {
+    let rows = (CHUNK_BYTES / (4 * dim.max(1))).max(FIRST);
+    FIRST << (usize::BITS - 1 - (rows / FIRST).leading_zeros())
+}
+
+/// the slots of the chunk `i` when the largest chunk holds `max`
+fn cap_of(i: usize, max: usize) -> usize {
+    (FIRST << i.min((max / FIRST).trailing_zeros() as usize)).min(max)
+}
 
 /// the candidates that an SQ8 search keeps for each hit that it returns (`FlatIndex.rerank`, the default of SQ8 in Java)
 pub(crate) const RERANK: usize = 5;
 
-/// the number of the chunk of a slot, and the first slot of that chunk
-fn locate(slot: usize) -> (usize, usize) {
-    let i = (usize::BITS - 1 - (slot / FIRST + 1).leading_zeros()) as usize;
-    (i, FIRST * ((1usize << i) - 1))
+/// the number of the chunk of a slot, and the first slot of that chunk, when the largest chunk holds `max`
+fn locate(slot: usize, max: usize) -> (usize, usize) {
+    let m = (max / FIRST).trailing_zeros() as usize; // the chunks 0 to m double: FIRST, 2 FIRST, ... max
+    let doubling = FIRST * ((1usize << (m + 1)) - 1); // the slots of those chunks
+    if slot < doubling {
+        let i = (usize::BITS - 1 - (slot / FIRST + 1).leading_zeros()) as usize;
+        (i, FIRST * ((1usize << i) - 1))
+    } else {
+        let k = (slot - doubling) / max;
+        (m + 1 + k, doubling + k * max)
+    }
 }
 
 pub(crate) struct Chunk {
@@ -48,10 +71,9 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
-    fn new(index: usize, dim: usize, sq8: bool, l2: bool) -> Chunk {
-        let cap = FIRST << index;
+    fn new(start: usize, cap: usize, dim: usize, sq8: bool, l2: bool) -> Chunk {
         Chunk {
-            start: FIRST * ((1usize << index) - 1),
+            start,
             cap,
             ids: (0..cap).map(|_| AtomicI64::new(0)).collect(),
             retired: (0..cap).map(|_| AtomicU64::new(0)).collect(),
@@ -79,12 +101,14 @@ impl Chunk {
 /// KiB that are freed after a seal stay in the arenas of the allocator (glibc gives only the top of an arena back), the one array is mapped
 /// and goes back whole (issue #703).
 pub(crate) struct LiveRows {
+    #[cfg_attr(not(any(loom, shuttle)), allow(dead_code))]
     dim: usize,
     pub(crate) ids: Vec<i64>,
     pub(crate) vers: Vec<u64>,
     pub(crate) vecs: Vec<f32>,
 }
 
+#[cfg_attr(not(any(loom, shuttle)), allow(dead_code))] // a seal reads a frozen tail in place, but under loom
 impl LiveRows {
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
@@ -104,6 +128,61 @@ impl LiveRows {
     }
 }
 
+/// The live rows of a frozen tail, read where they lie: a seal builds its graph from these, so the rows exist once in the tail and once in the
+/// builder, not a third time as a copy of their own (issue #703: the copy of 1M rows of 768 floats was 2.9 GiB). A frozen tail takes no more
+/// writes: its slots are final (a write goes to the active tail, and hides an old copy with the `retired` mark only), so the floats of a slot
+/// do not change while these rows are read.
+#[cfg(not(any(loom, shuttle)))]
+pub(crate) struct FrozenRows {
+    dim: usize,
+    /// keeps the chunks that the rows lie in
+    chunks: Vec<Arc<Chunk>>,
+    /// the chunk and the slot in it of each row
+    spots: Vec<(u32, u32)>,
+    pub(crate) ids: Vec<i64>,
+    pub(crate) vers: Vec<u64>,
+}
+
+#[cfg(not(any(loom, shuttle)))]
+impl FrozenRows {
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// the rows as a build reads them: id, version, vector where it lies
+    pub(crate) fn refs(&self) -> Vec<(i64, u64, &[f32])> {
+        (0..self.ids.len())
+            .map(|i| {
+                let (c, off) = self.spots[i];
+                let chunk = &self.chunks[c as usize];
+                let at = off as usize * self.dim;
+                // SAFETY: `AtomicU32` has the layout of `u32` (and `f32::from_bits` is a bit cast), the slice is inside `chunk.vecs` (`off` is
+                // a slot of the chunk and a slot holds `dim` words), and nothing writes these words (see the type): the only accesses are
+                // loads, by this slice and by searches, which are not a race. The chunk lives as long as `self`.
+                let floats = unsafe {
+                    std::slice::from_raw_parts(chunk.vecs.as_ptr().add(at) as *const f32, self.dim)
+                };
+                (self.ids[i], self.vers[i], floats)
+            })
+            .collect()
+    }
+}
+
+/// under loom and shuttle the atomics are the model's, not words: the rows are copied
+#[cfg(any(loom, shuttle))]
+pub(crate) struct FrozenRows(LiveRows);
+
+#[cfg(any(loom, shuttle))]
+impl FrozenRows {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn refs(&self) -> Vec<(i64, u64, &[f32])> {
+        self.0.refs()
+    }
+}
+
 /// The writer's side of a tail: under the write lock only.
 pub(crate) struct TailWriter {
     dim: usize,
@@ -111,6 +190,8 @@ pub(crate) struct TailWriter {
     quant: Quant,
     /// the kernel that gives the squared norm of a stored vector, as `FlatIndex` of Java does for an SQ8 scan of L2
     kernel: Kernel,
+    /// the slots of the largest chunk (`max_chunk` of `dim`)
+    max: usize,
     chunks: Vec<Arc<Chunk>>,
     /// the chunks as the last snapshot took them; replaced when a chunk is added
     list: Arc<Vec<Arc<Chunk>>>,
@@ -129,6 +210,7 @@ impl TailWriter {
             metric,
             quant,
             kernel,
+            max: max_chunk(dim),
             chunks: Vec::new(),
             list: Arc::new(Vec::new()),
             used: 0,
@@ -148,7 +230,7 @@ impl TailWriter {
             vecs: Vec::with_capacity(n * self.dim),
         };
         for slot in 0..self.used {
-            let (i, start) = locate(slot);
+            let (i, start) = locate(slot, self.max);
             let chunk = &self.chunks[i];
             let off = slot - start;
             if chunk.retired[off].load(Ordering::Acquire) != 0 {
@@ -163,6 +245,36 @@ impl TailWriter {
             );
         }
         rows
+    }
+
+    /// The live rows in slot order, to be read where they lie (`FrozenRows`); the tail must be frozen: no write may come after this.
+    #[cfg(not(any(loom, shuttle)))]
+    pub(crate) fn frozen_rows(&self) -> FrozenRows {
+        let n = self.slot_of.len();
+        let mut rows = FrozenRows {
+            dim: self.dim,
+            chunks: self.chunks.clone(),
+            spots: Vec::with_capacity(n),
+            ids: Vec::with_capacity(n),
+            vers: Vec::with_capacity(n),
+        };
+        for slot in 0..self.used {
+            let (i, start) = locate(slot, self.max);
+            let chunk = &self.chunks[i];
+            let off = slot - start;
+            if chunk.retired[off].load(Ordering::Acquire) != 0 {
+                continue;
+            }
+            rows.spots.push((i as u32, off as u32));
+            rows.ids.push(chunk.ids[off].load(Ordering::Relaxed));
+            rows.vers.push(self.slot_ver[slot]);
+        }
+        rows
+    }
+
+    #[cfg(any(loom, shuttle))]
+    pub(crate) fn frozen_rows(&self) -> FrozenRows {
+        FrozenRows(self.live_rows())
     }
 
     /// the bytes that this tail owns: its chunks (an id, a retire mark and `dim` floats per slot, with SQ8 the codes, a scale and for L2 a
@@ -190,7 +302,7 @@ impl TailWriter {
     }
 
     fn retire(&self, slot: usize, ver: u64) {
-        let (i, start) = locate(slot);
+        let (i, start) = locate(slot, self.max);
         self.chunks[i].retired[slot - start].store(ver, Ordering::Release);
     }
 
@@ -198,10 +310,11 @@ impl TailWriter {
     pub(crate) fn put(&mut self, id: i64, stored: &[f32], ver: u64) -> bool {
         debug_assert_eq!(stored.len(), self.dim);
         let slot = self.used;
-        let (i, start) = locate(slot);
+        let (i, start) = locate(slot, self.max);
         if i == self.chunks.len() {
             self.chunks.push(Arc::new(Chunk::new(
-                i,
+                start,
+                cap_of(i, self.max),
                 self.dim,
                 self.quant == Quant::Sq8,
                 self.metric == Metric::L2,
@@ -257,6 +370,7 @@ impl TailWriter {
     pub(crate) fn snapshot(&self) -> TailRef {
         TailRef {
             chunks: Arc::clone(&self.list),
+            max: self.max,
             quant: self.quant,
             slots: self.used,
             rows: self.slot_of.len(),
@@ -279,6 +393,8 @@ pub(crate) struct Scan<'a> {
 #[derive(Clone)]
 pub(crate) struct TailRef {
     chunks: Arc<Vec<Arc<Chunk>>>,
+    /// the slots of the largest chunk
+    max: usize,
     quant: Quant,
     slots: usize,
     /// the live rows at the version of the view
@@ -289,6 +405,7 @@ impl TailRef {
     pub(crate) fn empty() -> TailRef {
         TailRef {
             chunks: Arc::new(Vec::new()),
+            max: FIRST,
             quant: Quant::None,
             slots: 0,
             rows: 0,
@@ -332,7 +449,7 @@ impl TailRef {
                     return Vec::new();
                 }
                 let slot = cs.slot[i];
-                let (c, start) = locate(slot);
+                let (c, start) = locate(slot, self.max);
                 let chunk = &self.chunks[c];
                 let off = slot - start;
                 chunk.load_row(off, &mut row);
@@ -542,14 +659,32 @@ mod tests {
     use crate::kernel::SumOrder;
 
     #[test]
-    fn chunks_hold_first_then_double() {
-        let mut next = 0;
-        for i in 0..6 {
-            let cap = FIRST << i;
-            for s in next..next + cap {
-                assert_eq!(locate(s), (i, next), "slot {s}");
+    fn chunks_hold_first_then_double_up_to_the_largest_and_stay_there() {
+        for max in [FIRST, 4 * FIRST, 64 * FIRST] {
+            let mut next = 0;
+            for i in 0..12 {
+                let cap = cap_of(i, max);
+                assert_eq!(cap, (FIRST << i).min(max), "chunk {i} of max {max}");
+                for s in next..next + cap {
+                    assert_eq!(locate(s, max), (i, next), "slot {s}, max {max}");
+                }
+                next += cap;
             }
-            next += cap;
+        }
+    }
+
+    #[test]
+    fn the_largest_chunk_holds_about_the_bytes_that_the_limit_names() {
+        for dim in [1, 2, 12, 128, 768, 1536, 100_000] {
+            let max = max_chunk(dim);
+            assert!(
+                max >= FIRST && (max / FIRST).is_power_of_two(),
+                "dim {dim}: {max}"
+            );
+            assert!(
+                max == FIRST || max * 4 * dim <= CHUNK_BYTES,
+                "dim {dim}: {max}"
+            );
         }
     }
 
@@ -614,6 +749,48 @@ mod tests {
                 ((x >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
             })
             .collect()
+    }
+
+    /// issue #703: a tail with a large `dim` holds at most one largest chunk more than its rows (the chunks used to double without a limit)
+    #[test]
+    fn a_tail_wastes_at_most_one_largest_chunk() {
+        let dim = 100_000; // the largest chunk is 32 rows of 400 KB
+        let (w, _) = filled(Quant::None, Metric::L2, 200, dim);
+        let max = max_chunk(dim);
+        assert_eq!(max, 32);
+        assert!(
+            w.chunks.iter().all(|c| c.cap <= max),
+            "a chunk is above {max}"
+        );
+        let slots: usize = w.chunks.iter().map(|c| c.cap).sum();
+        assert!(
+            (200..200 + max).contains(&slots),
+            "{slots} slots for 200 rows"
+        );
+        // the view reads every row through the chunks of that size
+        let snap = w.snapshot();
+        assert_eq!(snap.rows(), 200);
+    }
+
+    /// issue #703: the rows of a frozen tail are read where they lie, in the chunks, and equal the copy of `live_rows`
+    #[cfg(not(any(loom, shuttle)))]
+    #[test]
+    fn the_rows_of_a_frozen_tail_are_read_in_place() {
+        let dim = 8;
+        let (mut w, _) = filled(Quant::None, Metric::L2, 100, dim);
+        w.remove(7, 500); // a retired slot is not a row
+        let copy = w.live_rows();
+        let rows = w.frozen_rows();
+        assert_eq!(rows.len(), 99);
+        for (i, (id, ver, v)) in rows.refs().into_iter().enumerate() {
+            assert_eq!((id, ver), (copy.ids[i], copy.vers[i]));
+            assert_eq!(v, &copy.vecs[i * dim..(i + 1) * dim]);
+            let inside = w.chunks.iter().any(|c| {
+                let r = c.vecs.as_ptr_range();
+                (r.start as usize..r.end as usize).contains(&(v.as_ptr() as usize))
+            });
+            assert!(inside, "the row {i} is a copy");
+        }
     }
 
     fn filled(quant: Quant, metric: Metric, n: i64, dim: usize) -> (TailWriter, Kernel) {

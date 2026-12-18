@@ -161,7 +161,7 @@ pub(super) enum Sealed {
     Cut,
 }
 
-type FrozenParts = (crate::tail::LiveRows, Config, Layout, Permit);
+type FrozenParts = (crate::tail::FrozenRows, Config, Layout, Permit);
 
 // a value returned once per seal, never stored: the size of the variant does not matter
 #[allow(clippy::large_enum_variant)]
@@ -1251,7 +1251,7 @@ impl TieredIndex {
         }
         let frozen = w.frozen.as_ref().expect("frozen above");
         Ok(Frozen::Ready(Some((
-            frozen.live_rows(),
+            frozen.frozen_rows(),
             pinned,
             how,
             permit,

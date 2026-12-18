@@ -54,10 +54,10 @@ make_pool() {
 }
 # a runbook: $1 file name, $2 rows, $3 mix, then the options of the writer (--pool DIR for real vectors, or --latent N for generated ones); the SHA-256 goes beside it
 make_runbook() {
-  local f="$1" rows="$2" mix="$3"; shift 3
+  local f="$1" rows="$2" mix="$3" turn="$4"; shift 4
   if [ ! -s "$CHURN_WORK/$f.sha256" ]; then
     rm -f "$CHURN_WORK/$f"
-    "$BIN" write-runbook --out "$CHURN_WORK/$f.part" --rows "$rows" --dim "$CHURN_DIM" --mix "$mix" --seed "$CHURN_SEED" --turnover "$CHURN_TURNOVER" "$@" | tee -a "$OUT/data.log"
+    "$BIN" write-runbook --out "$CHURN_WORK/$f.part" --rows "$rows" --dim "$CHURN_DIM" --mix "$mix" --seed "$CHURN_SEED" --turnover "$turn" --min-window-ops "${MIN_WINDOW:-$CHURN_WINDOW_OPS}" "$@" | tee -a "$OUT/data.log"
     mv "$CHURN_WORK/$f.part" "$CHURN_WORK/$f"
     (cd "$CHURN_WORK" && sha256sum "$f") > "$CHURN_WORK/$f.sha256.part" && mv "$CHURN_WORK/$f.sha256.part" "$CHURN_WORK/$f.sha256"
   fi
@@ -68,18 +68,20 @@ make_runbook() {
 run_arm() { # <arm> <runbook file> <runbook sha256> <rate> <window-ops> <score-queries> <folder>
   local arm="$1" rb="$2" sha="$3" rate="$4" window="$5" score="$6" dir="$7" work
   work="$CHURN_WORK/cell-$(echo "$dir" | tr '/' '_')"
+  local st=0
   rm -rf "$work"; mkdir -p "$work" "$dir"
   case "$arm" in
     tv-sqlite|tv-sqlite-aa)
       "$BIN" churn --arm "$arm" --runbook "$CHURN_WORK/$rb" --runbook-sha256 "$sha" --work "$work" --out "$dir" --rate "$rate" --window-ops "$window" \
-        --score-queries "$score" --warmup "$CHURN_WARMUP" --threads "$CHURN_THREADS" --host-label "${CHURN_HOST:-$(hostname -s)}" 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
+        --score-queries "$score" --warmup "$CHURN_WARMUP" --threads "$CHURN_THREADS" --host-label "${CHURN_HOST:-$(hostname -s)}" 2>&1 | tee "$dir/run.log" | cut -c1-400 || st=$? ;;
     sqlite-vec|vec1|libsql)
       "${PYRUN[@]}" python -I ./churn_sqlite.py --arm "$arm" --runbook "$CHURN_WORK/$rb" --runbook-sha256 "$sha" --work "$work" --out "$dir" --rate "$rate" --window-ops "$window" \
         --score-queries "$score" --warmup "$CHURN_WARMUP" --nprobe "$CHURN_VEC1_NPROBE" --threads "$CHURN_THREADS" --vec1-so "$CHURN_WORK/vec1.so" \
-        --host-label "${CHURN_HOST:-$(hostname -s)}" 2>&1 | tee "$dir/run.log" | cut -c1-400 ;;
+        --host-label "${CHURN_HOST:-$(hostname -s)}" 2>&1 | tee "$dir/run.log" | cut -c1-400 || st=$? ;;
     *) echo "unknown arm $arm" >&2; return 2 ;;
   esac
   rm -rf "$work"
+  return "$st"
 }
 
 case "$OUT" in
@@ -87,7 +89,7 @@ case "$OUT" in
     mkdir -p "$CHURN_WORK/smoke"
     [ -s "$CHURN_WORK/pool-smoke/meta.properties" ] || { rm -rf "$CHURN_WORK/pool-smoke"; "${PYRUN[@]}" python -I ./prep_pool_bin.py "$CHURN_DATA/wiki-cohere-768/wikipedia_base_prefix1M.bin" "$CHURN_WORK/pool-smoke" --rows 40000 | tee "$OUT/data.log"; }
     rm -f "$CHURN_WORK/rb-smoke.rb.sha256"
-    make_runbook rb-smoke.rb 2000 read --pool "$CHURN_WORK/pool-smoke"
+    MIN_WINDOW=1500 make_runbook rb-smoke.rb 2000 read "$CHURN_TURNOVER" --pool "$CHURN_WORK/pool-smoke"
     sha="$(cut -d' ' -f1 "$CHURN_WORK/rb-smoke.rb.sha256")"
     for arm in $CHURN_ARMS; do run_arm "$arm" rb-smoke.rb "$sha" 300 1500 50 "$OUT/$arm"; done
     # every arm printed a RUNG line with operations, scored queries and a recall above 0, and no failed write
@@ -120,7 +122,10 @@ if [[ "$OUT" =~ ^data-(wiki-100k|wiki-1m|gen-100k)-(read|write)$ ]]; then
     gen-100k)  ROWS=100000; SRC=(--latent "$CHURN_LATENT") ;;
   esac
   [ "$SIZE" = gen-100k ] || [ -s "${SRC[1]}/meta.properties" ] || { echo "run the claim pool-${SIZE} first" >&2; exit 2; }
-  make_runbook "rb-$SIZE-$MIX.rb" "$ROWS" "$MIX" "${SRC[@]}"
+  # one round retires a tenth of the rows; a round of the write mix at 100,000 rows has about 11,000 operations (writes are batched, 1 search per 8 rows), so that mix runs 5 rounds there;
+  # the writer stops with an error (and no file) when fewer operations than the window follow the load
+  TURN="$CHURN_TURNOVER"; [ "$MIX" = write ] && [ "$ROWS" = 100000 ] && TURN="$CHURN_TURNOVER_WRITE_100K"
+  make_runbook "rb-$SIZE-$MIX.rb" "$ROWS" "$MIX" "$TURN" "${SRC[@]}"
   exit 0
 fi
 
@@ -144,6 +149,7 @@ printf 'arm\tattempt\trc\telapsed_ms\tthrottle_before\tthrottle_after\tthrottle_
 undecided=0; broken=0
 for ARM in "${ORDER[@]}"; do
   counted=""; rc=0
+  rm -rf "$OUT/$ARM"  # an earlier invocation's attempts and result never stay beside this one's
   for ATT in 1 2 3; do
     A="$OUT/$ARM/attempt-$ATT"
     read -r b0 t0 < <(cpustat); before="$(throttle)"; s0=$(date +%s%N)
@@ -161,11 +167,12 @@ for ARM in "${ORDER[@]}"; do
   if [ -z "$counted" ]; then
     echo "$ARM: not decided because of heat (all 3 attempts throttled more than 1 percent)" >> "$OUT/ATTEMPT-COUNTS"; undecided=1; continue
   fi
-  if [ -s "$OUT/$ARM/attempt-$counted/result.txt" ]; then
+  # rc 0 is a result, rc 1 is a failure inside the engine (a refused write: also a result); any other status is a fault of the harness
+  if [ -s "$OUT/$ARM/attempt-$counted/result.txt" ] && { [ "$rc" = 0 ] || [ "$rc" = 1 ]; }; then
     cp "$OUT/$ARM/attempt-$counted/result.txt" "$OUT/$ARM/result.txt"
     echo "$ARM: counting attempt $counted (run rc=$rc)" >> "$OUT/ATTEMPT-COUNTS"
   else
-    echo "$ARM: attempt $counted wrote no result (rc=$rc): a harness fault, not a result" >> "$OUT/ATTEMPT-COUNTS"; broken=1
+    echo "$ARM: attempt $counted gave rc=$rc and no usable result: a harness fault, not a result" >> "$OUT/ATTEMPT-COUNTS"; broken=1
   fi
 done
 echo "claim $OUT finished (undecided=$undecided, harness faults=$broken)"

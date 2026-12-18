@@ -318,6 +318,17 @@ ARMS = {"sqlite-vec": SqliteVec, "vec1": Vec1, "libsql": Libsql}
 # ---- measurement ----
 
 
+def file_sha256(path):
+    """the SHA-256 of a file, read in chunks (a runbook is several GB at 1M rows); the kit gives the digest it already checked"""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 24), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
 def status_kb(key):
     for line in open("/proc/self/status"):
         if line.startswith(key + ":"):
@@ -375,7 +386,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     for p in work.glob(f"{a.arm}.db*"):
         p.unlink()
-    sha = a.runbook_sha256 or (__import__("hashlib").sha256(Path(a.runbook).read_bytes()).hexdigest() if os.path.getsize(a.runbook) < 8 << 30 else "not computed")
+    sha = a.runbook_sha256 or file_sha256(a.runbook)
     lines.append(f"RUN started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={a.host_label} cpus={len(os.sched_getaffinity(0))} python={sys.version.split()[0]}")
     lines.append(f"RUNBOOK sha256={sha} dim={rb.dim}")
     writes = sum(1 for k, _ in ops if k == "w")
@@ -383,11 +394,12 @@ def main():
     warm = rb.load_ops + int((len(ops) - rb.load_ops) * a.warmup)
     if warm >= len(ops):
         raise SystemExit("no operation is left to measure after the load and the warm-up")
+    # the replay's own bookkeeping, preallocated before the baseline like the Rust arm's (a byte per id): not charged to the engine
+    present = bytearray(max(i for k, pl in ops if k == "w" for _, i, _ in pl) + 2)
     gc.collect()
     rss_base = status_kb("VmRSS") * 1024
     Path("/proc/self/clear_refs").write_text("5")
     arm = ARMS[a.arm](work, rb.dim, a)
-    present = set()
     wlat, slat = [], []
     refused = writes_rows = 0
     failure = ""
@@ -398,6 +410,7 @@ def main():
     arm.begin_load()
     start = 0
     load_s = 0.0
+    loaded_rows = 0
     try:
         for idx, (kind, payload) in enumerate(ops):
             if idx < rb.load_ops:
@@ -405,14 +418,15 @@ def main():
                     for k, i, off in payload:
                         if k == 2:
                             arm.delete(i)
-                            present.discard(i)
+                            present[i] = 0
                         else:
-                            arm.put(i, rb.vec(off), i in present)
-                            present.add(i)
+                            arm.put(i, rb.vec(off), present[i])
+                            present[i] = 1
                 continue
             if idx == rb.load_ops:
                 arm.end_load()
                 load_s = time.perf_counter() - t_load
+                loaded_rows = sum(present)
                 gc.collect()
                 gc.disable()
                 start = time.perf_counter_ns() + 20_000_000
@@ -434,10 +448,10 @@ def main():
                     for k, i, off in payload:
                         if k == 2:
                             arm.delete(i)
-                            present.discard(i)
+                            present[i] = 0
                         else:
-                            arm.put(i, rb.vec(off), i in present)
-                            present.add(i)
+                            arm.put(i, rb.vec(off), present[i])
+                            present[i] = 1
             except Exception as e:  # a failed operation ends the run and is reported
                 failed = True
                 refused += 1
@@ -486,7 +500,7 @@ def main():
         backlog = last_late - first_late
         sustained = refused == 0 and aborted < 0 and backlog <= a.backlog_ms * 1_000_000
         lines.append(f"ARM {arm.describe()}")
-        lines.append(f"LOAD seconds={load_s:.1f} rows={len(present)}")
+        lines.append(f"LOAD seconds={load_s:.1f} rows={loaded_rows}")
         lines.append(
             f"RUNG rate={a.rate:.1f} sustained={str(sustained).lower()} operations={measured} achievedOps={measured / seconds:.1f} backlogMs={backlog / 1e6:.1f} "
             f"refused={refused} writeRowsPerSecond={writes_rows / seconds:.1f} writeLatencyUs(p50={pct(wlat, .5) // 1000} p99={pct(wlat, .99) // 1000} "

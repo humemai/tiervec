@@ -45,9 +45,21 @@ pub fn write_runbook_cmd(a: &Args) -> Res<()> {
         max_batch: 50,
         latent: a.num("latent", Some(0)),
     };
-    let (sha, meta) =
-        runbook::write_runbook(&p, pool.as_deref().map(Path::new), Path::new(&a.req("out")))?;
-    println!("RUNBOOK sha256={sha} params={}", p.describe());
+    let out = a.req("out");
+    let (sha, meta, after_load) =
+        runbook::write_runbook(&p, pool.as_deref().map(Path::new), Path::new(&out))?;
+    println!(
+        "RUNBOOK sha256={sha} params={} operationsAfterLoad={after_load}",
+        p.describe()
+    );
+    // a runbook with fewer operations after the load than the window needs would give a shorter window than the study says
+    let want: i32 = a.num("min-window-ops", Some(0));
+    if after_load < want {
+        let _ = fs::remove_file(&out);
+        die(&format!(
+            "the runbook has {after_load} operations after the load and the window needs {want}: raise --turnover (file removed)"
+        ));
+    }
     if pool.is_some() {
         println!("POOL {meta}");
     }
@@ -265,7 +277,13 @@ fn live_until(rb: &Runbook, upto: usize) -> HashMap<i64, u64> {
 
 pub fn run(a: &Args) -> Res<()> {
     let arm_name = a.req("arm");
+    if arm_name != "tv-sqlite" && arm_name != "tv-sqlite-aa" {
+        die("--arm is tv-sqlite or tv-sqlite-aa (the other arms are churn_sqlite.py)");
+    }
     let rate: f64 = a.num("rate", None);
+    if !rate.is_finite() || rate <= 0.0 {
+        die("--rate is a positive number of operations per second");
+    }
     let window_ops: usize = a.num("window-ops", Some(0));
     let warmup: f64 = a.num("warmup", Some(0.2));
     let backlog_ms: i64 = a.num("backlog-ms", Some(1000));
@@ -287,17 +305,24 @@ pub fn run(a: &Args) -> Res<()> {
     let compact_ef: usize = a.num("compact-ef", Some(cfg.compact_ef_search as usize));
     let mut lines = vec!["AGENT-MEMORY-TIMED format=1 (vec1-head-to-head churn)".to_string()];
     let rb = Runbook::open(&rb_path, window_ops)?;
+    if window_ops > 0 && rb.window.len() < window_ops {
+        die(&format!(
+            "the runbook has {} operations after the load and the window asks for {window_ops}: a shorter window than the study says",
+            rb.window.len()
+        ));
+    }
     fs::create_dir_all(&work)?;
     let db = work.join(format!("{arm_name}.db"));
     for ext in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{ext}", db.display()));
     }
     let n_ops = rb.n_ops();
-    let writes = rb
-        .window
-        .iter()
-        .filter(|o| matches!(o, RbOp::Write(_)))
-        .count();
+    // the writes of the load count too, as in churn_sqlite.py
+    let writes = rb.load.len()
+        + rb.window
+            .iter()
+            .filter(|o| matches!(o, RbOp::Write(_)))
+            .count();
     let end_live = live_until(&rb, rb.window.len());
     lines.push(format!(
         "RUN started={} host={host_label} cpus={}",
@@ -343,6 +368,7 @@ pub fn run(a: &Args) -> Res<()> {
         }
     }
     let built = arm.end_load(dim)?;
+    let loaded_rows = present.iter().filter(|p| **p).count();
     let load_s = t_load.elapsed().as_secs_f64();
     let start = Instant::now() + Duration::from_millis(20);
     let mut last_idx = 0usize;
@@ -467,14 +493,12 @@ pub fn run(a: &Args) -> Res<()> {
     lines.push(format!(
         "ARM tiervec SqliteIndex (rust, this checkout) create_over (store-once) on SQLite {} (rusqlite bundled); plain table base(id INTEGER PRIMARY KEY, v BLOB), cosine, graph.sq8; \
          search ef={ef} compactEf={compact_ef} k={K}; config {}; build_threads={threads}; one autocommit statement per write, maintain after each write operation (inside the write latency); \
-         WAL + synchronous NORMAL + 256 MiB cache like the other SQLite arms. {built}",
+         WAL + synchronous NORMAL + {} KiB page cache (the other SQLite arms: 262144). {built}",
         rusqlite::version(),
-        cfg.to_map().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
+        cfg.to_map().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
+        cache_kib
     ));
-    lines.push(format!(
-        "LOAD seconds={load_s:.1} rows={}",
-        present.iter().filter(|p| **p).count().min(rb.load.len())
-    ));
+    lines.push(format!("LOAD seconds={load_s:.1} rows={}", loaded_rows));
     lines.push(format!(
         "RUNG rate={rate:.1} sustained={sustained} operations={measured} achievedOps={:.1} backlogMs={:.1} refused={refused} writeRowsPerSecond={:.1} \
          writeLatencyUs(p50={} p99={} max={} n={}) searchLatencyUs(p50={} p99={} max={} n={}) cpuSecondsPer1000Ops={:.4} rowsBuiltPerRowWritten=0.000 liveRows={} \

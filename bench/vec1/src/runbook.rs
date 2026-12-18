@@ -232,6 +232,12 @@ impl Pool {
         let mut meta: String = props.iter().map(|(k, v)| format!("{k}={v} ")).collect();
         let mut of: Vec<Vec<u32>> = vec![Vec::new(); clusters];
         for (i, &l) in label.iter().enumerate() {
+            if l as usize >= clusters {
+                return Err(format!(
+                    "cluster.u8 row {i} holds the label {l}, the set has {clusters} clusters"
+                )
+                .into());
+            }
             of[l as usize].push(i as u32);
         }
         let (mut free, mut queries) = (Vec::new(), Vec::new());
@@ -419,6 +425,9 @@ struct Generator {
     next_id: i64,
     owed: f64,
     sink: Sink,
+    /// operations before the first checkpoint, checkpoints not counted
+    load_ops: i32,
+    checkpoints: i32,
 }
 
 impl Generator {
@@ -545,6 +554,10 @@ impl Generator {
         for _ in 0..self.p.queries {
             qs.push(self.query());
         }
+        if self.load_ops == 0 {
+            self.load_ops = self.sink.n;
+        }
+        self.checkpoints += 1;
         self.sink.top(&Op::Checkpoint(qs))
     }
 
@@ -680,7 +693,12 @@ impl Generator {
 }
 
 /// Writes the runbook of `p` to `file` (one collection; `pool` for the vectors of a real set, otherwise generated ones) and returns its SHA-256.
-pub fn write_runbook(p: &Params, pool_dir: Option<&Path>, file: &Path) -> Res<(String, String)> {
+/// Returns the SHA-256, the pool's description, and the operations after the first checkpoint (the load).
+pub fn write_runbook(
+    p: &Params,
+    pool_dir: Option<&Path>,
+    file: &Path,
+) -> Res<(String, String, i32)> {
     p.validate()?;
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -696,7 +714,9 @@ pub fn write_runbook(p: &Params, pool_dir: Option<&Path>, file: &Path) -> Res<(S
     };
     let meta = pool.as_ref().map(|x| x.meta.clone()).unwrap_or_default();
     let dim = p.dim as usize;
-    let mut f = File::create(file)?;
+    // written beside the requested name and renamed when whole: a failure leaves an earlier runbook alone
+    let tmp = file.with_extension("rb.tmp");
+    let mut f = File::create(&tmp)?;
     // header, and the count of operations after it (patched at the end)
     let mut hdr: Vec<u8> = Vec::new();
     hdr.extend(MAGIC.to_be_bytes());
@@ -726,6 +746,8 @@ pub fn write_runbook(p: &Params, pool_dir: Option<&Path>, file: &Path) -> Res<(S
         at: HashMap::new(),
         next_id: 1,
         owed: 0.0,
+        load_ops: 0,
+        checkpoints: 0,
         sink: Sink {
             w: BufWriter::with_capacity(1 << 20, f.try_clone()?),
             pool: match pool_dir {
@@ -745,12 +767,15 @@ pub fn write_runbook(p: &Params, pool_dir: Option<&Path>, file: &Path) -> Res<(S
     g.run()?;
     g.sink.w.flush()?;
     let n = g.sink.n;
+    let after_load = n - g.load_ops - g.checkpoints;
     drop(g);
     f.seek(SeekFrom::Start(count_at))?;
     f.write_all(&n.to_be_bytes())?;
     f.sync_all()?;
     drop(f);
-    Ok((sha256_file(file)?, meta))
+    let sha = sha256_file(&tmp)?;
+    fs::rename(&tmp, file)?;
+    Ok((sha, meta, after_load))
 }
 
 pub fn sha256_file(path: &Path) -> Res<String> {
@@ -804,6 +829,7 @@ impl Runbook {
     /// Reads the file up to the end of the window (`window_ops` operations after the load, 0 for the whole file).
     pub fn open(path: &Path, window_ops: usize) -> Res<Runbook> {
         let file = File::open(path)?;
+        let file_len = file.metadata()?.len();
         let mut f = std::io::BufReader::with_capacity(1 << 20, file.try_clone()?);
         if i32::from_be_bytes(rd(&mut f)?) != MAGIC || i32::from_be_bytes(rd(&mut f)?) != FORMAT {
             return Err(format!("{} is not a runbook of format 2", path.display()).into());
@@ -834,10 +860,23 @@ impl Runbook {
         };
         let mut n_ops = 0usize; // operations so far, searches of the load included, checkpoints not
         let mut end = usize::MAX;
+        let flen = file_len;
+        // every skipped payload must lie inside the file: a truncated runbook is an error, not a short replay
         let skip = |f: &mut std::io::BufReader<File>, n: u64, pos: &mut u64| -> Res<()> {
+            let to = pos
+                .checked_add(n)
+                .filter(|&t| t <= flen)
+                .ok_or("a record of the runbook ends past the end of the file")?;
             f.seek_relative(n as i64)?;
-            *pos += n;
+            *pos = to;
             Ok(())
+        };
+        let check_id = |id: i64| -> Res<()> {
+            if id >= 1 {
+                Ok(())
+            } else {
+                Err(format!("a write names the id {id}: the replay needs ids of 1 or more").into())
+            }
         };
         for _ in 0..total {
             let kind = rd::<1>(&mut f)?[0];
@@ -866,6 +905,7 @@ impl Runbook {
             match kind {
                 CREATE | UPDATE | REUSE => {
                     let id = i64::from_be_bytes(rd(&mut f)?);
+                    check_id(id)?;
                     pos += 8;
                     let w = vec![W {
                         kind,
@@ -878,6 +918,7 @@ impl Runbook {
                 }
                 DELETE => {
                     let id = i64::from_be_bytes(rd(&mut f)?);
+                    check_id(id)?;
                     pos += 8;
                     one(
                         &mut rb,
@@ -892,11 +933,21 @@ impl Runbook {
                 }
                 BATCH => {
                     let m = i32::from_be_bytes(rd(&mut f)?);
+                    if m < 0 {
+                        return Err("a batch with a negative count".into());
+                    }
                     pos += 4;
                     let mut ws = Vec::new();
                     for _ in 0..m {
                         let k2 = rd::<1>(&mut f)?[0];
+                        if k2 > REUSE {
+                            return Err(format!(
+                                "operation {k2} inside a batch: only writes are allowed"
+                            )
+                            .into());
+                        }
                         let id = i64::from_be_bytes(rd(&mut f)?);
+                        check_id(id)?;
                         pos += 9;
                         if k2 == DELETE {
                             ws.push(W {
@@ -933,9 +984,12 @@ impl Runbook {
                             n_ops + window_ops
                         };
                     }
-                    let m = i32::from_be_bytes(rd(&mut f)?) as u64;
+                    let m = i32::from_be_bytes(rd(&mut f)?);
+                    if m < 0 {
+                        return Err("a checkpoint with a negative count".into());
+                    }
                     pos += 4;
-                    skip(&mut f, m * vb, &mut pos)?;
+                    skip(&mut f, m as u64 * vb, &mut pos)?;
                 }
                 other => return Err(format!("unknown operation {other}").into()),
             }
@@ -991,7 +1045,7 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("rb-test-{}", std::process::id()));
         let file = dir.join("java.rb");
-        let (sha, _) = write_runbook(&p, None, &file).unwrap();
+        let (sha, _, _) = write_runbook(&p, None, &file).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(
             sha,

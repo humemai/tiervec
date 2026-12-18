@@ -40,6 +40,7 @@ def rung(text):
 
 def main(root):
     cells = defaultdict(dict)  # (data-size, mix) -> run -> arm -> result
+    failures = []  # engine failures (a refused write), reported apart: they have no scored rows
     for d in sorted(Path(root).iterdir()):
         m = CLAIM.match(d.name)
         if not m:
@@ -48,13 +49,15 @@ def main(root):
             f = d / arm / "result.txt"
             if f.exists():
                 r = rung(f.read_text())
-                if r and r["refused"] == 0 and r["scored"] > 0:
+                if r and r["refused"] > 0:
+                    failures.append(f"{d.name} {arm}: {int(r['refused'])} refused write(s), the run ended there (an engine failure, a result of that engine)")
+                elif r and r["scored"] > 0:
                     cells[(m[1], m[2])].setdefault(int(m[3]), {})[arm] = r
     for size, mix in sorted(cells):
         runs = cells[(size, mix)]
         print(f"\n### {size}, {mix} mix ({len(runs)} claims: r{', r'.join(map(str, sorted(runs)))})\n")
-        print("| arm | runs | recall@10 | search p50 us | search p99 us | write p99 us | write rows/s | sustained | engine MiB per 1000 rows | CPU s per 1000 ops |")
-        print("|---|---|---|---|---|---|---|---|---|---|")
+        print("| arm | runs | cutoff runs | recall@10 | search p50 us | search p99 us | write p99 us | write rows/s | sustained | engine MiB per 1000 rows | CPU s per 1000 ops |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|")
         med = {}
         for arm in ARMS:
             rs = [r[arm] for r in runs.values() if arm in r]
@@ -62,9 +65,14 @@ def main(root):
                 continue
             md = lambda k: st.median(x[k] for x in rs)
             mem = md("rss") / md("live") * 1000 / 2**20
-            med[arm] = {"recall": md("recall"), "s99": md("s99"), "mem": mem, "sus": sum(x["sustained"] for x in rs) * 2 > len(rs)}
+            # a run stopped by the 30 s cutoff scored recall on the rows applied by then: it is not pooled with full-window runs
+            full = [x for x in rs if not x["aborted"]]
+            recall = st.median(x["recall"] for x in full) if full else None
+            cut = len(rs) - len(full)
+            rtxt = f"{recall:.4f}" if full else "n/a"
+            med[arm] = {"recall": recall, "s99": md("s99"), "mem": mem, "sus": sum(x["sustained"] for x in rs) * 2 > len(rs)}
             print(
-                f"| {arm} | {len(rs)} | {md('recall'):.4f} | {md('s50'):.0f} | {md('s99'):.0f} | {md('w99'):.0f} | {md('rows_s'):.1f} | "
+                f"| {arm} | {len(rs)} | {cut} | {rtxt} | {md('s50'):.0f} | {md('s99'):.0f} | {md('w99'):.0f} | {md('rows_s'):.1f} | "
                 f"{sum(x['sustained'] for x in rs)}/{len(rs)} | {mem:.1f} | {md('cpu'):.2f} |"
             )
         # the A/A band: the ratio of the same arm run twice in one claim, per claim; the band is the largest distance from 1 (at least 5 percent)
@@ -84,6 +92,10 @@ def main(root):
             if not ratios:
                 continue
             b = band["s99"]
+            if not aa["s99"]:
+                reading = "no reading (no valid A/A pair, no band)"
+                print(f"| {arm} / tv-sqlite | {', '.join(f'{x:.2f}' for x in ratios)} | {reading} |")
+                continue
             if all(x > 1 + b for x in ratios):
                 reading = "tv-sqlite faster"
             elif all(x < 1 - b for x in ratios):
@@ -91,7 +103,7 @@ def main(root):
             else:
                 reading = "not separated"
             print(f"| {arm} / tv-sqlite | {', '.join(f'{x:.2f}' for x in ratios)} | {reading} (band {b:.1%}) |")
-        holds = {a: v for a, v in med.items() if v["recall"] >= 0.95 and v["sus"] and a != "tv-sqlite-aa"}
+        holds = {a: v for a, v in med.items() if v["recall"] is not None and v["recall"] >= 0.95 and v["sus"] and a != "tv-sqlite-aa"}
         print(f"\nBars (PREREG.md): arms that hold recall >= 0.95 and are sustained in most valid runs: {', '.join(holds) or 'none'}.")
         if CORE in med and holds:
             best99 = min(v["s99"] for v in holds.values())
@@ -101,6 +113,11 @@ def main(root):
                 f"{CORE}: holds={CORE in holds}; search p99 {t['s99'] / best99:.2f}x the best holding arm (bar 1.20x); "
                 f"memory per row {t['mem'] / bestmem:.2f}x the lowest holding arm (bar 1.50x)."
             )
+
+
+    if failures:
+        print("\n### Engine failures\n")
+        print("\n".join(f"- {x}" for x in failures))
 
 
 if __name__ == "__main__":

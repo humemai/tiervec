@@ -753,9 +753,13 @@ mod tests {
 
     /// issue #703: a tail with a large `dim` holds at most one largest chunk more than its rows (the chunks used to double without a limit)
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "millions of atomics, over 19 minutes under Miri; the unsafe read is in the next test"
+    )]
     fn a_tail_wastes_at_most_one_largest_chunk() {
         let dim = 100_000; // the largest chunk is 32 rows of 400 KB
-        let rows: i64 = if cfg!(miri) { 70 } else { 200 }; // 70 rows are three chunks; Miri is slow
+        let rows: i64 = 200;
         let (w, _) = filled(Quant::None, Metric::L2, rows, dim);
         let max = max_chunk(dim);
         assert_eq!(max, 32);

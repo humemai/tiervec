@@ -30,6 +30,11 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        // a buffer that grows past the threshold is a large allocation too
+        let threshold = THRESHOLD.load(Ordering::Relaxed);
+        if new >= threshold && l.size() < threshold {
+            LARGE.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe { System.realloc(p, l, new) }
     }
 }
@@ -69,9 +74,10 @@ fn a_seal_makes_no_copy_of_all_the_vectors_of_its_rows() {
     THRESHOLD.store(usize::MAX, Ordering::Relaxed);
     let large = LARGE.load(Ordering::Relaxed);
     assert_eq!(t.segment_count(), 1);
-    // the segment keeps the vectors in one array of its own (one allocation of this size); a copy for the build would be a second
+    // three buffers of that size are the builder's own array (it grows to the size, one count), its segment and the hand-over; a copy of the rows for
+    // the build was a fourth (measured: 4 before the rows were read in place, 3 after)
     assert!(
-        large <= 1,
+        large <= 3,
         "{large} allocations of {vectors} bytes or more during a seal of {ROWS} rows"
     );
 }

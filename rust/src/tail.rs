@@ -755,7 +755,8 @@ mod tests {
     #[test]
     fn a_tail_wastes_at_most_one_largest_chunk() {
         let dim = 100_000; // the largest chunk is 32 rows of 400 KB
-        let (w, _) = filled(Quant::None, Metric::L2, 200, dim);
+        let rows: i64 = if cfg!(miri) { 70 } else { 200 }; // 70 rows are three chunks; Miri is slow
+        let (w, _) = filled(Quant::None, Metric::L2, rows, dim);
         let max = max_chunk(dim);
         assert_eq!(max, 32);
         assert!(
@@ -764,12 +765,12 @@ mod tests {
         );
         let slots: usize = w.chunks.iter().map(|c| c.cap).sum();
         assert!(
-            (200..200 + max).contains(&slots),
-            "{slots} slots for 200 rows"
+            (rows as usize..rows as usize + max).contains(&slots),
+            "{slots} slots for {rows} rows"
         );
         // the view reads every row through the chunks of that size
         let snap = w.snapshot();
-        assert_eq!(snap.rows(), 200);
+        assert_eq!(snap.rows(), rows as usize);
     }
 
     /// issue #703: the rows of a frozen tail are read where they lie, in the chunks, and equal the copy of `live_rows`

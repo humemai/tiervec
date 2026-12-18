@@ -126,6 +126,22 @@ mod run {
         while !t.await_idle(Duration::from_millis(1000)) {}
         let build_s = t0.elapsed().as_secs_f64();
         std::thread::sleep(Duration::from_secs(2));
+        // SAFETY: `mallinfo2` only reads the counters of the allocator.
+        let mi = unsafe { libc::mallinfo2() };
+        let anon = anon_kb();
+        PEAK_ANON.fetch_max(anon, Ordering::Relaxed);
+        println!(
+            "MEM703 label={label} rows={n} dim={dim} segments={} addSeconds={add_s:.1} buildSeconds={build_s:.1} peakAnonMiB={:.0} addedAnonMiB={:.0} settledAnonMiB={:.0} peakLiveMiB={:.0} settledLiveMiB={:.0} settledFreeMiB={:.0} settledMappedMiB={:.0}",
+            t.segment_count(),
+            PEAK_ANON.load(Ordering::Relaxed) as f64 / 1024.0,
+            added_anon as f64 / 1024.0,
+            anon as f64 / 1024.0,
+            mib(PEAK_LIVE.load(Ordering::Relaxed)),
+            mib(LIVE.load(Ordering::Relaxed)),
+            mi.fordblks as f64 / 1048576.0,
+            mi.hblkhd as f64 / 1048576.0,
+        );
+        // the peaks of the merge are counted from its start, after the line of the build has its own
         if merge {
             let (anon0, live0) = (anon_kb(), LIVE.load(Ordering::Relaxed));
             PEAK_ANON.store(anon0, Ordering::Relaxed);
@@ -146,23 +162,8 @@ mod run {
                 mib(LIVE.load(Ordering::Relaxed)),
             );
         }
-        // SAFETY: `mallinfo2` only reads the counters of the allocator.
-        let mi = unsafe { libc::mallinfo2() };
-        let anon = anon_kb();
-        PEAK_ANON.fetch_max(anon, Ordering::Relaxed);
         stop.store(true, Ordering::Relaxed);
         let _ = sampler.join();
-        println!(
-            "MEM703 label={label} rows={n} dim={dim} segments={} addSeconds={add_s:.1} buildSeconds={build_s:.1} peakAnonMiB={:.0} addedAnonMiB={:.0} settledAnonMiB={:.0} peakLiveMiB={:.0} settledLiveMiB={:.0} settledFreeMiB={:.0} settledMappedMiB={:.0}",
-            t.segment_count(),
-            PEAK_ANON.load(Ordering::Relaxed) as f64 / 1024.0,
-            added_anon as f64 / 1024.0,
-            anon as f64 / 1024.0,
-            mib(PEAK_LIVE.load(Ordering::Relaxed)),
-            mib(LIVE.load(Ordering::Relaxed)),
-            mi.fordblks as f64 / 1048576.0,
-            mi.hblkhd as f64 / 1048576.0,
-        );
         std::process::ExitCode::SUCCESS
     }
 }

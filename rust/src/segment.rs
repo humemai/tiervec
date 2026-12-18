@@ -577,27 +577,6 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
     })
 }
 
-/// Reads a section a chunk at a time and compares its CRC32C, keeping nothing (the vectors of a mapped segment).
-fn check_section<R: Read + Seek>(file: &mut R, path: &Path, s: &Section) -> Result<(), Error> {
-    let mut crc = Crc32c::new();
-    // a chunk is never larger than the section, so that a build of a few rows does not hold a megabyte that its estimate does not count
-    let mut chunk = vec![0u8; (s.length as usize).min(1 << 20)];
-    let mut left = s.length as usize;
-    file.seek(SeekFrom::Start(s.offset))
-        .map_err(Error::io(path))?;
-    while left > 0 {
-        let len = left.min(chunk.len());
-        file.read_exact(&mut chunk[..len])
-            .map_err(Error::io(path))?;
-        crc.update(&chunk[..len]);
-        left -= len;
-    }
-    if crc.value() != s.crc {
-        return Err(Error::corrupt(&section_name(s.id), "CRC32C mismatch"));
-    }
-    Ok(())
-}
-
 /// Reads a section into a typed array, a chunk at a time, and compares its CRC32C.
 fn read_array<R: Read + Seek, T, const W: usize>(
     file: &mut R,
@@ -742,6 +721,26 @@ impl Segment {
             })
     }
 
+    /// Checks the CRC32C of the fp32 vectors against the file's section table. A segment whose vectors are on the heap checked it when it was
+    /// read; a mapped one did not (`open` reads no vector byte, issue #716), so this reads the mapping once. A damaged page is an
+    /// `Error::Corrupt` naming `VEC`.
+    pub(crate) fn verify_vectors(&self) -> Result<(), Error> {
+        let Vectors::Mapped(m) = &self.vectors else {
+            return Ok(());
+        };
+        let Some(s) = self.info.section(VEC) else {
+            return Ok(());
+        };
+        let mut crc = Crc32c::new();
+        for chunk in m.bytes().chunks(1 << 20) {
+            crc.update(chunk);
+        }
+        if crc.value() != s.crc {
+            return Err(Error::corrupt(&section_name(VEC), "CRC32C mismatch"));
+        }
+        Ok(())
+    }
+
     /// whether the fp32 vectors are read from a mapped file
     pub fn is_mapped(&self) -> bool {
         self.vectors.is_mapped()
@@ -803,7 +802,16 @@ impl Segment {
         let mut half: Vec<u16> = Vec::new();
         let vectors = match (&vec_section, section(VEC16)) {
             (Some(s), _) if mapped => {
-                check_section(f, path, s)?;
+                // Only the bounds and the length: the CRC32C of a mapped `VEC` section is not read at open (that would read every vector byte,
+                // issue #716). A merge and `verify` check it (`Segment::verify_vectors`), as Lucene checks the whole checksum of a flat vector
+                // file when it merges and when the user asks. `inspect` has checked that the section lies inside the file and that its length is
+                // its count times its width; the footer and the file length are checked there too.
+                if Some(s.length) != (n as u64 * dim as u64).checked_mul(4) {
+                    return Err(Error::corrupt(
+                        "VEC",
+                        "the length of the section is not rows * dimensions * 4",
+                    ));
+                }
                 Vec::new()
             }
             (Some(s), _) => read_array(f, path, s, f32::from_le_bytes)?,

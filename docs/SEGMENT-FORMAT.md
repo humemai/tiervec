@@ -175,7 +175,7 @@ A segment can carry RaBitQ codes of 1, 2 or 4 bits per dimension ([#74](https://
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
 - The section table is checked: offsets aligned, ascending, inside the file, element width times count equal to the length, the width and count of every known section as expected, all required sections present.
-- `Segment::load` checks the CRC32C of every section and names the section that failed (`Error::Corrupt { section, .. }`), and so does `TieredIndex::open`. `SegmentInfo::inspect(path)` reads the header and the section table without the section CRCs and is meant for inspection.
+- `Segment::load` checks the CRC32C of every section and names the section that failed (`Error::Corrupt { section, .. }`). `TieredIndex::open` does the same for every section that it reads into memory, and for a `VEC` section that it maps it checks the bounds and the length only (the file length and the footer are checked for every segment): the CRC32C of a mapped `VEC` section is checked by a merge or a change of layout that reads the segment, by a checkpoint that copies it into a new file, and by `TieredIndex::verify` ([Mapped vectors](#mapped-vectors)). `SegmentInfo::inspect(path)` reads the header and the section table without the section CRCs and is meant for inspection.
 - The stored id order is checked while it is used (rows in range, ids strictly increasing), and the layer 0 offsets are checked against the edge count.
 - A magic that is not `TVSEG001` is damage. The magic is the same in every version (the version is the major and minor fields after it), so a file that does not start with it is refused with `Error::Corrupt` (section `HEADER`), and the message names the file and the field. `TieredIndex::open` treats such a segment like any other damaged one: see "Open".
 - A CRC32C detects accidental damage. It is not protection against tampering.
@@ -319,7 +319,7 @@ The claim stays a process kill. The recording file system is a model: it shows t
 
 1. `read_latest`: list the manifests, newest first. For each, check magic, version, CRC, that every named file exists with the recorded length and a valid header (for a segment also footer and locator), and that the file has the length that its body says and the tombstone section matches. The first that passes is current. A candidate that fails is skipped; a segment whose first eight bytes are not the magic fails like one with a bad header CRC. If none passes it returns `Error::Corrupt`; an empty directory returns `Error::NoManifest`; a manifest in a newer format returns `Error::Unsupported` at once.
 2. Compare the fingerprint with the configuration: the dimension and the metric, and `M` and `efConstruction` when the configuration holds another value than the library's default. A difference returns `Error::Mismatch`. The SQ8 flag is not compared, because each segment file records its own codes ([#325](https://github.com/humemai/tiervec/issues/325)); the codes-only mode is compared, because it cannot be changed after the index is created.
-3. Read the tail section and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vector_storage` set to `Mapped` the `VEC` section is checksummed and then mapped instead of copied ([Mapped vectors](#mapped-vectors)).
+3. Read the tail section and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vector_storage` set to `Mapped` the `VEC` section is mapped instead of copied, and its bounds and length are checked but not its CRC32C ([Mapped vectors](#mapped-vectors)).
 4. Delete the files that the manifest does not name (orphans of a crashed publish, older generations).
 5. Restore the version counter and the epoch, mark the rows of the tombstone section as hidden, and start the tier with the segments and with the tail rows back in the tail.
 
@@ -339,7 +339,8 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 |---|---|---|
 | fp32 vectors of a segment | one array, `4 * n * dim` bytes in all; the file is one section | the mapped file |
 | Ids, versions, graph, SQ8 codes and parameters | heap | heap |
-| Checks at `open` | every section CRC32C | the same, `VEC` included |
+| Checks at `open` | every section CRC32C | every section CRC32C except `VEC`, which gets its bounds and length checked; `VEC` is checksummed by a merge, a change of layout, a copy into a new file, and `verify` |
+| Bytes read at `open` | the whole file | the file without the vectors |
 | Hits and scores | | the same |
 | A distance to a vector | reads the array | reads the mapping, with no copy |
 
@@ -347,7 +348,9 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 **What it covers.** The segments that `open` reads, and the ones that a tier builds once it has a directory (next section). A segment that was built without a directory is in memory, also after a `checkpoint` has written it; a later `open` maps it. The memory held that `HostEnv` compares with its budget leaves the mapped vectors out.
 
-**Checks.** `open` reads the `VEC` section once to check its CRC32C, so the open still reads every byte. It maps the section only after every check of the segment has passed: a segment that is refused is not mapped. The first searches can have to fault the pages of the mapping in.
+**Checks.** `open` does not read the `VEC` section: it checks that the section lies inside the file, that its length is rows times dimensions times 4, and, as for every segment, the header, the footer, the file length and the CRC32C of every other section. It maps the section only after every check of the segment has passed: a segment that is refused is not mapped. The first searches fault the pages of the mapping in. This is the split that Lucene makes for its flat vector files: a length and footer check at open, the whole checksum when the segment is merged or when the user asks (`checkIntegrity`). Opening a collection of 2,000 rows of 1,536 dimensions no longer reads its 12.3 MB of vectors, and opening 100 million rows of 768 dimensions no longer reads 307 GB ([#716](https://github.com/humemai/tiervec/issues/716)).
+
+What checks the vectors, and when: a merge and a change of layout check the CRC32C of every input before they read it, so a damaged vector is never copied into a new segment that would carry a valid checksum of its own; a checkpoint that writes a mapped segment into a new file checks it first; `TieredIndex::verify()` returns a line for each problem and never fails for a damaged file. A damaged vector page is therefore found by the next merge or by `verify`, not by `open`, and it can no longer make `open` fall back to an older generation. A file that was cut short or whose footer was not written fails the length and footer checks at `open` as before. Pages of the section that never reached the disk are excluded by the order of the writes: the file is flushed before the manifest that names it is renamed into place ([Publish](#publish)), so a generation that `open` accepts names only files that were complete on disk.
 
 **Sections above 2 GiB.** The limit of the format, `n * dim` at most 2^31 - 9, holds for the heap and the mapped reader.
 
@@ -355,7 +358,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 **Deleting a mapped file.** A `checkpoint` or an `open` can retire a segment whose file is still mapped. The file is removed after the last view is gone, so the delete never meets a live mapping on any platform, Windows included.
 
-**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C is checked before the mapping only (at `open`, or right after the build wrote the file), so a later change reaches searches unnoticed, and a page that cannot be loaded (a file that was cut short, a read error of the device) ends the process with a signal. A tier with the heap reader does not depend on its segment files after `open`. Use `Heap` for a directory on a network file system.
+**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C of the vectors is checked by a merge, a change of layout, a copying checkpoint, and `verify`, not at `open`, so a change of the file reaches searches unnoticed until one of those, and a page that cannot be loaded (a file that was cut short, a read error of the device) ends the process with a signal. A tier with the heap reader does not depend on its segment files after `open`. Use `Heap` for a directory on a network file system.
 
 ### Segment files written at build time
 

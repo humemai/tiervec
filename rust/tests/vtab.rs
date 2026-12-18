@@ -85,6 +85,11 @@ fn a_graph_table_answers_as_the_exact_one_does() {
         .map(|s| ids(&c, s).into_iter().collect())
         .collect();
     graph(&c);
+    // a beam of 4092, wider than the 300 rows
+    c.query_row("SELECT vec1_config('nprobe', 0.999)", [], |r| {
+        r.get::<_, f64>(0)
+    })
+    .unwrap();
     for (s, want) in queries.iter().zip(&exact) {
         let got: BTreeSet<i64> = ids(&c, s).into_iter().collect();
         assert_eq!(got.len(), want.len(), "{s}");
@@ -366,12 +371,13 @@ fn the_vec1_names_are_left_to_a_real_vec1() {
     assert_eq!(d, 42.0);
     let d: f64 = c
         .query_row(
-            "SELECT tiervec_l2_distance(vec1_from_json_is_absent(), 1)",
+            "SELECT tiervec_l2_distance(x'0000803f00000040', x'000080400000c040')",
             [],
             |r| r.get(0),
         )
-        .unwrap_or(-1.0);
-    assert_eq!(d, -1.0);
+        .unwrap();
+    // [1, 2] and [4, 6]: 3 * 3 + 4 * 4
+    assert_eq!(d, 25.0);
 }
 
 #[test]

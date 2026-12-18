@@ -444,7 +444,9 @@ fn approximate_modes_recall() {
         let mut hit = 0;
         for (q, t) in queries.iter().zip(truth) {
             let got = ids(c, q, nprobe);
-            hit += got.iter().filter(|g| t.contains(g)).count();
+            let distinct: std::collections::BTreeSet<i64> = got.iter().copied().collect();
+            assert_eq!(distinct.len(), got.len(), "a search returned an id twice");
+            hit += distinct.iter().filter(|g| t.contains(g)).count();
         }
         hit as f64 / (QUERIES * K) as f64
     };

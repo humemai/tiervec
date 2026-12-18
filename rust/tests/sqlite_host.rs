@@ -1463,8 +1463,12 @@ fn create_over_refuses_a_name_whose_vec_table_exists() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB); CREATE TABLE ix_tv_vec (x)")
         .unwrap();
-    let e = SqliteIndex::create_over(&c, "ix", "h", "v", 4, Metric::L2, Config::defaults());
-    assert!(e.is_err());
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    let e = SqliteIndex::create_over(&c, "ix", "h", "v", 4, Metric::L2, cfg)
+        .err()
+        .expect("the name is refused");
+    assert!(e.to_string().contains("ix_tv_vec"), "{e}");
     // nothing of the index was made
     let n: i64 = c
         .query_row(

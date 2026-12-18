@@ -790,7 +790,11 @@ impl Tab {
             .map_err(lib_err)?;
             *self.index.lock().unwrap_or_else(|e| e.into_inner()) = Some((c.generation, ix));
         }
-        self.with_index(c, |ix| ix.seal(&self.conn).map(|_| ()).map_err(lib_err))?;
+        if let Err(e) = self.with_index(c, |ix| ix.seal(&self.conn).map(|_| ()).map_err(lib_err)) {
+            // the statement is rolled back, but the handle in the slot is not: a retry opens the index again
+            *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err(e);
+        }
         // the slot is keyed by the generation that is written to the conf row
         if let Some((g, _)) = self
             .index
@@ -1107,8 +1111,11 @@ impl CreateVTab for Tab {
 
     fn destroy(&self) -> Result<()> {
         // a renamed table has no index tables under its name: nothing of the index to drop
-        if let Ok(c) = self.conf() {
-            self.drop_built(&c)?;
+        match self.conf() {
+            Ok(c) => self.drop_built(&c)?,
+            // the message of `conf` for missing tables
+            Err(Error::ModuleError(_)) => {}
+            Err(e) => return Err(e),
         }
         self.conn.execute_batch(&format!(
             "DROP TABLE IF EXISTS {}; DROP TABLE IF EXISTS {};",
@@ -1504,6 +1511,13 @@ fn cos_distance(a: &[u8], b: &[u8]) -> f64 {
 /// `%.9g` of a float, as `vec1_to_json` prints it
 fn format_g9(x: f32) -> String {
     let x = f64::from(x);
+    // as SQLite's printf prints them
+    if x.is_nan() {
+        return "NaN".to_string();
+    }
+    if x.is_infinite() {
+        return if x < 0.0 { "-Inf" } else { "Inf" }.to_string();
+    }
     if x == 0.0 {
         // SQLite's printf, which `vec1` uses, prints a negative zero as 0
         return "0".to_string();
@@ -1536,7 +1550,9 @@ fn parse_prefix(s: &str) -> Option<(f64, usize)> {
     }
     let rest = &s[i..];
     for word in ["infinity", "inf", "nan"] {
-        if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word) {
+        if rest.len() >= word.len()
+            && rest.as_bytes()[..word.len()].eq_ignore_ascii_case(word.as_bytes())
+        {
             let end = i + word.len();
             return s[start..end].parse::<f64>().ok().map(|x| (x, end));
         }
@@ -1681,6 +1697,12 @@ fn register_functions(conn: &Connection, prefix: &str, shared: &Shared) -> Resul
         })?;
         for n in [1, 2] {
             let shared = Arc::clone(shared);
+            // the setter changes the settings of the connection: not for the code of a schema (a view, a trigger) from an untrusted file
+            let flags = if n == 2 {
+                (flags | FunctionFlags::SQLITE_DIRECTONLY) & !FunctionFlags::SQLITE_INNOCUOUS
+            } else {
+                flags
+            };
             conn.create_scalar_function("vec1_config", n, flags, move |ctx| {
                 config_function(ctx, &shared)
             })?;

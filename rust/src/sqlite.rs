@@ -678,7 +678,7 @@ impl SqliteIndex {
             // the CREATE did (`drop_index` tells the two kinds of index apart by that table)
             if !own_vectors {
                 let taken: bool = conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
                     [format!("{name}_tv_vec")],
                     |r| r.get(0),
                 )?;

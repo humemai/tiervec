@@ -765,6 +765,11 @@ fn run(a: &Args) -> Res<()> {
         }
         let total: u64 = lat.iter().sum();
         let io_b = read_io();
+        if cold && io_b.1 == io_a.1 {
+            die(
+                "a cold setting read 0 bytes from the disk in its timed queries: the eviction did not work here (tmpfs, or a file system that keeps its cache); this result is not valid",
+            );
+        }
         lat.sort_unstable();
         out.line(
             "query",

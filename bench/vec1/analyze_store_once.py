@@ -129,7 +129,18 @@ def main(argv):
         )
         out.append("| arm | warm KiB per query | cold KiB per query | warm over cold | warm state holds |")
         out.append("|---|---|---|---|---|")
-        valid_warm = {}
+        # a warm sweep is valid only when every one of its grid points read at most 5 percent of the bytes that the cold sweep of the same arm, round
+        # and setting read; a failed one is rejected whole and does not enter the equal-recall tables (a median must not hide it)
+        bad_warm = set()
+        for (arm, st, r), g in grid.items():
+            if st != "warm":
+                continue
+            cold = {(d["param"], d["value"]): d["io_read_bytes"] for _, _, d in grid.get((arm, "cold", r), [])}
+            for _, _, d in g:
+                c = cold.get((d["param"], d["value"]))
+                if c is None or d["io_read_bytes"] > WARM_READ_LIMIT * c:
+                    bad_warm.add((arm, r))
+                    break
         for arm in arms:
             per = {}
             for st in STATES:
@@ -141,11 +152,17 @@ def main(argv):
                 ]
                 per[st] = med(v)
             ratio = None if not per["cold"] or per["warm"] is None else per["warm"] / per["cold"]
-            ok = ratio is not None and ratio <= WARM_READ_LIMIT
-            valid_warm[arm] = ok
+            ok = ratio is not None and ratio <= WARM_READ_LIMIT and not any(a == arm for a, _ in bad_warm)
             out.append(
                 f"| {arm} | {fmt(per['warm'], 2)} | {fmt(per['cold'], 2)} | {'n/a' if ratio is None else f'{ratio:.3f}'} | {'yes' if ok else 'NO (cached state not shown)'} |"
             )
+        out.append(
+            "\nWarm sweeps rejected (a grid point read more than 5 percent of the cold bytes, or has no cold twin): "
+            + (", ".join(f"{a} r{r}" for a, r in sorted(bad_warm)) or "none")
+            + "\n"
+        )
+        for a, r in bad_warm:
+            del grid[(a, "warm", r)]
         for st in STATES:
             out.append(f"\n#### {st}: latency against recall over the fixed grid (median over rounds)\n")
             out.append("| arm | setting | recall at 10 | p50 us | p99 us | KiB read per query |")

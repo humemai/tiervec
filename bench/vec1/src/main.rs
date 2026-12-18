@@ -16,6 +16,9 @@
 // the distance loops chunk by 8 on purpose (they auto-vectorize), and the sweep indexes the truth by query number
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
 
+mod churn;
+mod runbook;
+
 use rusqlite::{Connection, params};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -30,24 +33,24 @@ use tiervec::{Config, Metric, Scratch, SearchParams, SqliteIndex};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn die(msg: &str) -> ! {
+pub fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(2)
 }
 
-struct Args(Vec<String>);
+pub struct Args(Vec<String>);
 impl Args {
-    fn get(&self, key: &str) -> Option<String> {
+    pub fn get(&self, key: &str) -> Option<String> {
         self.0
             .windows(2)
             .find(|w| w[0] == format!("--{key}"))
             .map(|w| w[1].clone())
     }
-    fn req(&self, key: &str) -> String {
+    pub fn req(&self, key: &str) -> String {
         self.get(key)
             .unwrap_or_else(|| die(&format!("--{key} is required")))
     }
-    fn num<T: std::str::FromStr>(&self, key: &str, default: Option<T>) -> T {
+    pub fn num<T: std::str::FromStr>(&self, key: &str, default: Option<T>) -> T {
         match self.get(key) {
             Some(v) => v
                 .parse()
@@ -83,7 +86,7 @@ impl Bin {
         buf
     }
 }
-fn floats(bytes: &[u8]) -> Vec<f32> {
+pub fn floats(bytes: &[u8]) -> Vec<f32> {
     bytes
         .chunks_exact(4)
         .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
@@ -125,7 +128,7 @@ fn l2(a: &[f32], b: &[f32]) -> f32 {
     }
     s
 }
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0f32; 8];
     for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
         for i in 0..8 {
@@ -270,7 +273,7 @@ fn truth(a: &Args) -> Res<()> {
 
 // ---- measurement helpers ----
 
-fn proc_kib(key: &str) -> u64 {
+pub fn proc_kib(key: &str) -> u64 {
     fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
@@ -414,7 +417,7 @@ fn open(path: &Path, cache_kib: i64) -> Res<Connection> {
     Ok(c)
 }
 
-fn percentile(sorted: &[u64], p: f64) -> f64 {
+pub fn percentile(sorted: &[u64], p: f64) -> f64 {
     let i = ((sorted.len() as f64 - 1.0) * p).round() as usize;
     sorted[i] as f64 / 1000.0
 }
@@ -812,7 +815,9 @@ fn main() {
         Some("truth") => truth(&a),
         Some("run") => run(&a),
         Some("evict") => evict(Path::new(&a.req("path"))),
-        _ => die("usage: vec1-head-to-head truth|run --key value ..."),
+        Some("write-runbook") => churn::write_runbook_cmd(&a),
+        Some("churn") => churn::run(&a),
+        _ => die("usage: vec1-head-to-head truth|run|write-runbook|churn --key value ..."),
     };
     if let Err(e) = r {
         die(&e.to_string());

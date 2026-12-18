@@ -14,7 +14,7 @@ Arms (all cosine; the runbook's vectors have length 1):
   vec1        SQLite's vec1, one OPQ index trained after the load on the manual's sample, rows quantized against that model afterwards;
               queries are the rerank form of the manual: K=100 candidates, ordered by vec1_cos_distance, 10 returned
   libsql      libSQL's vector index (libsql_vector_idx, metric=cosine), created before the load and maintained by the engine
-sqlite-vec and vec1 run on one SQLite (apsw's, 3.55.0, the SQLite of vec1's release); libSQL is its own library.
+sqlite-vec and vec1 run on one SQLite (apsw's, 3.55.0, the SQLite of vec1's release, the same as the tiervec arm's rusqlite); libSQL is its own library with its own SQLite, named in its ARM line.
 """
 
 import argparse
@@ -266,6 +266,7 @@ class Libsql(Arm):
 
         self.c = libsql.connect(str(work / "libsql.db"))
         self.version = version("libsql")
+        self.sqlite = self.c.execute("SELECT sqlite_version()").fetchone()[0]  # libSQL's own SQLite (3.45.1 in libsql 0.1.11): it cannot load a newer one
         # the same file settings as the two SQLite arms (the libSQL default is a rollback journal with synchronous FULL, which syncs at every commit)
         for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-262144", "mmap_size=0"):
             self.c.execute("PRAGMA " + pragma).fetchall()
@@ -276,7 +277,7 @@ class Libsql(Arm):
         self.loading = False
 
     def describe(self):
-        return f"libsql python {self.version}; libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8') (the documented example form; uncompressed neighbors, the default, took 2.4 GB for 20,000 rows in calibration) created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
+        return f"libsql python {self.version} on its own SQLite {self.sqlite}; libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8') (the documented example form; uncompressed neighbors, the default, took 2.4 GB for 20,000 rows in calibration) created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
 
     def begin_load(self):
         self.loading = True
@@ -365,6 +366,7 @@ def main():
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--vec1-so", default="")
     ap.add_argument("--host-label", default="unlabelled")
+    ap.add_argument("--runbook-sha256", default="", help="the SHA-256 of the runbook, checked by the caller (a runbook of several GB is not read twice)")
     a = ap.parse_args()
     lines = ["AGENT-MEMORY-TIMED format=1 (churn_sqlite.py)"]
     rb = Runbook(a.runbook)
@@ -373,8 +375,8 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     for p in work.glob(f"{a.arm}.db*"):
         p.unlink()
-    sha = __import__("hashlib").sha256(Path(a.runbook).read_bytes()).hexdigest() if os.path.getsize(a.runbook) < 8 << 30 else "not computed"
-    lines.append(f"RUN started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={a.host_label} cpus={os.cpu_count()} python={sys.version.split()[0]}")
+    sha = a.runbook_sha256 or (__import__("hashlib").sha256(Path(a.runbook).read_bytes()).hexdigest() if os.path.getsize(a.runbook) < 8 << 30 else "not computed")
+    lines.append(f"RUN started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={a.host_label} cpus={len(os.sched_getaffinity(0))} python={sys.version.split()[0]}")
     lines.append(f"RUNBOOK sha256={sha} dim={rb.dim}")
     writes = sum(1 for k, _ in ops if k == "w")
     lines.append(f"PLAN operations={len(ops)} writeOperations={writes} liveRowsAtEnd={len(live)} variant={a.arm} loadOps={rb.load_ops}")

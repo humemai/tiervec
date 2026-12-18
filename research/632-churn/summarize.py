@@ -1,6 +1,7 @@
-"""One table from the result files of the timed churn study (humemai/tiervec#632): reads <cell>/result.txt of the cells in a kit folder
-(AgentMemoryTimed and churn_sqlite.py write the same RUNG keys) and prints, per size and mix, the median over the valid runs of every arm, and the
-bars of PREREG.md. Usage: uv run --no-project python -I summarize.py <kit folder>"""
+"""Tables from the result files of the timed churn study (humemai/tiervec#632, #640): reads <claim>/<arm>/result.txt of the timed claims in a kit folder
+(churn_sqlite.py and `vec1-head-to-head churn` write the same RUNG keys) and prints, per data set, size and mix, the median over the valid runs of every arm,
+the paired ratios to `tv-sqlite` per claim (same claim, same minutes, same neighbours), the A/A band, and the bars of PREREG.md. Nothing is typed by hand.
+Usage: uv run --no-project python -I summarize.py <kit folder>"""
 
 import re
 import statistics as st
@@ -8,8 +9,10 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-ARMS = ["tier", "lucene", "arcadedb", "sqlite-vec", "vec1", "libsql"]
-CELL = re.compile(r"^(tier|lucene|arcadedb|sqlite-vec|vec1|libsql)-(wiki-100k|wiki-1m|gen-100k)-(read|write)-r([1-5])$")
+ARMS = ["tv-sqlite", "tv-sqlite-aa", "vec1", "sqlite-vec", "libsql"]
+CORE = "tv-sqlite"
+CLAIM = re.compile(r"^(wiki-100k|wiki-1m|gen-100k)-(read|write)-r([1-5])$")
+MIN_BAND = 0.05  # the A/A band is at least 5 percent
 
 
 def rung(text):
@@ -30,46 +33,72 @@ def rung(text):
         "refused": g("refused"),
         "live": g("liveRows"),
         "rss": g("rssDeltaBytes"),
-        "hwm": g("hwmDeltaBytes"),
         "cpu": g("cpuSecondsPer1000Ops"),
+        "aborted": "abortedAtOp=" in line,
     }
 
 
 def main(root):
-    cells = defaultdict(list)
+    cells = defaultdict(dict)  # (data-size, mix) -> run -> arm -> result
     for d in sorted(Path(root).iterdir()):
-        m = CELL.match(d.name)
-        f = d / "result.txt"
-        if m and f.exists():
-            r = rung(f.read_text())
-            if r and r["refused"] == 0 and r["scored"] > 0:
-                cells[(m[2], m[3], m[1])].append(r)
-    for size, mix in sorted({(k[0], k[1]) for k in cells}):
-        print(f"\n### {size}, {mix} mix\n")
-        print("| arm | runs | recall@10 | search p50 us | search p99 us | write rows/s | sustained | engine MiB per 1000 rows | CPU s per 1000 ops | p50 spread |")
+        m = CLAIM.match(d.name)
+        if not m:
+            continue
+        for arm in ARMS:
+            f = d / arm / "result.txt"
+            if f.exists():
+                r = rung(f.read_text())
+                if r and r["refused"] == 0 and r["scored"] > 0:
+                    cells[(m[1], m[2])].setdefault(int(m[3]), {})[arm] = r
+    for size, mix in sorted(cells):
+        runs = cells[(size, mix)]
+        print(f"\n### {size}, {mix} mix ({len(runs)} claims: r{', r'.join(map(str, sorted(runs)))})\n")
+        print("| arm | runs | recall@10 | search p50 us | search p99 us | write p99 us | write rows/s | sustained | engine MiB per 1000 rows | CPU s per 1000 ops |")
         print("|---|---|---|---|---|---|---|---|---|---|")
         med = {}
         for arm in ARMS:
-            rs = cells.get((size, mix, arm))
+            rs = [r[arm] for r in runs.values() if arm in r]
             if not rs:
                 continue
-            md = lambda k: st.median(r[k] for r in rs)
-            p50s = [r["s50"] for r in rs]
-            spread = (max(p50s) - min(p50s)) / st.median(p50s) if st.median(p50s) else 0
+            md = lambda k: st.median(x[k] for x in rs)
             mem = md("rss") / md("live") * 1000 / 2**20
-            med[arm] = {"recall": md("recall"), "s99": md("s99"), "mem": mem, "sus": all(r["sustained"] for r in rs), "rows_s": md("rows_s")}
+            med[arm] = {"recall": md("recall"), "s99": md("s99"), "mem": mem, "sus": sum(x["sustained"] for x in rs) * 2 > len(rs)}
             print(
-                f"| {arm} | {len(rs)} | {md('recall'):.4f} | {md('s50'):.0f} | {md('s99'):.0f} | {md('rows_s'):.1f} | {sum(r['sustained'] for r in rs)}/{len(rs)} | "
-                f"{mem:.1f} | {md('cpu'):.2f} | {spread:.1%} |"
+                f"| {arm} | {len(rs)} | {md('recall'):.4f} | {md('s50'):.0f} | {md('s99'):.0f} | {md('w99'):.0f} | {md('rows_s'):.1f} | "
+                f"{sum(x['sustained'] for x in rs)}/{len(rs)} | {mem:.1f} | {md('cpu'):.2f} |"
             )
-        holds = {a: v for a, v in med.items() if v["recall"] >= 0.95 and v["sus"]}
-        print(f"\nBars (PREREG.md): arms that hold recall >= 0.95 and sustain the rate: {', '.join(holds) or 'none'}.")
-        if "tier" in med and holds:
+        # the A/A band: the ratio of the same arm run twice in one claim, per claim; the band is the largest distance from 1 (at least 5 percent)
+        aa = {k: [r["tv-sqlite-aa"][k] / r[CORE][k] for r in runs.values() if CORE in r and "tv-sqlite-aa" in r and r[CORE][k] > 0] for k in ("s50", "s99", "cpu")}
+        band = {k: max([MIN_BAND] + [abs(x - 1) for x in v]) for k, v in aa.items()}
+        if aa["s99"]:
+            print("\nA/A (tv-sqlite-aa / tv-sqlite, per claim): " + "; ".join(f"{k} {', '.join(f'{x:.3f}' for x in v)} (band {band[k]:.1%})" for k, v in aa.items()))
+        else:
+            print("\nA/A: no claim with both tv-sqlite and tv-sqlite-aa valid: no time difference can be read.")
+        print("\nPaired ratios to tv-sqlite (search p99; per claim, the claims in run order) and the reading of PREREG.md:\n")
+        print("| arm | ratios | reading |")
+        print("|---|---|---|")
+        for arm in ARMS:
+            if arm in (CORE, "tv-sqlite-aa"):
+                continue
+            ratios = [r[arm]["s99"] / r[CORE]["s99"] for _, r in sorted(runs.items()) if arm in r and CORE in r and r[CORE]["s99"] > 0]
+            if not ratios:
+                continue
+            b = band["s99"]
+            if all(x > 1 + b for x in ratios):
+                reading = "tv-sqlite faster"
+            elif all(x < 1 - b for x in ratios):
+                reading = "tv-sqlite slower"
+            else:
+                reading = "not separated"
+            print(f"| {arm} / tv-sqlite | {', '.join(f'{x:.2f}' for x in ratios)} | {reading} (band {b:.1%}) |")
+        holds = {a: v for a, v in med.items() if v["recall"] >= 0.95 and v["sus"] and a != "tv-sqlite-aa"}
+        print(f"\nBars (PREREG.md): arms that hold recall >= 0.95 and are sustained in most valid runs: {', '.join(holds) or 'none'}.")
+        if CORE in med and holds:
             best99 = min(v["s99"] for v in holds.values())
             bestmem = min(v["mem"] for v in holds.values())
-            t = med["tier"]
+            t = med[CORE]
             print(
-                f"tier: holds={'tier' in holds}; search p99 {t['s99'] / best99:.2f}x the best holding arm (bar 1.20x); "
+                f"{CORE}: holds={CORE in holds}; search p99 {t['s99'] / best99:.2f}x the best holding arm (bar 1.20x); "
                 f"memory per row {t['mem'] / bestmem:.2f}x the lowest holding arm (bar 1.50x)."
             )
 

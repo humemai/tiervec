@@ -389,7 +389,7 @@ impl TieredIndex {
             b.merge_rows.store(visible as u64, Ordering::Release);
         }
         self.maint.merge_reserved.store(extra, Ordering::Release);
-        let _reserved = Reserved(&self.maint.merge_reserved);
+        let reserved = Reserved(&self.maint.merge_reserved);
         // off the lock: the rows that were visible at that moment, in the order of their versions
         // the vectors are read where they lie, one at a time by the build, as Java does (#458)
         // a row of the fp16 copy is widened here, where the build reads it, and held for the build only
@@ -488,6 +488,7 @@ impl TieredIndex {
         drop(rows); // borrows from the inputs
         drop(picked);
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
+        drop(reserved); // before the work lock too: the next merge sets its own
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
         self.count_merge(built_rows, big_merge, started.elapsed());

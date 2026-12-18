@@ -215,8 +215,8 @@ fn a_seal_runs_while_a_merge_runs_and_a_writer_does_not_wait_for_the_merge() {
     for id in 100..140 {
         t.add(id, &vector(id)).unwrap();
     }
-    let w = t.spawn_merge_worker(Duration::from_millis(10));
     t.seal_now().unwrap(); // two segments of 40 rows: one merge of 80 rows, about four seconds
+    let w = t.spawn_merge_worker(Duration::from_millis(10)); // after the seal: a merge that ran first would hold the lock against it
     w.wake();
     until("the merge is running", || t.activity() == 2);
     let before = t.segment_count();
@@ -235,7 +235,10 @@ fn a_seal_runs_while_a_merge_runs_and_a_writer_does_not_wait_for_the_merge() {
     // the writer goes on once the tail is frozen; the segment is published a moment later, still while the merge builds
     until("a seal ran beside the merge", || t.segment_count() > before);
     assert_eq!(t.activity(), 2, "the merge ended before the seal published");
-    until("the merge ends", || t.stats().merges == 1);
+    // the seals beside a merge are counted after the merge has let go of its lock, so both counters are waited for
+    until("the merge and the seals beside it are counted", || {
+        t.stats().merges == 1 && t.stats().seals >= 3
+    });
     // the seals beside the merge are counted, none failed, and every row is still found
     assert!(t.stats().seals >= 3, "seals counted: {}", t.stats().seals);
     assert_eq!(t.health(), tiervec::Health::Ok);

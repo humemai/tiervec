@@ -2,7 +2,9 @@
 
 Does a seal keep memory that it should give back, and how much does the peak of a 1M-row build fall with the changes of the peak branch? Three builds of tiervec, each on 1,000,000 generated unit vectors of 768 floats, `Config::defaults()` with 4 build threads, a checkpoint of the empty tier (the segments of a seal are files), rows added one after another, one `seal_now`, settled with `await_idle`: the setting of the arm of the kit `tiervec-compare-628-20261218a` (claim `d768-1m-r1`: peak 12.1 GiB, 6.09 GiB after the build).
 
-Builds: `before` is main before #717, `with717` is main with it, `new` is the branch of the peak (rows of a seal read where they lie in the frozen tail; the chunks of a tail stop doubling at 16 MiB of vectors). The program is `rust/examples/mem703.rs`; it prints one `MEM703` line: `peakAnonMiB` (largest `RssAnon`, sampled every 20 ms), `settledAnonMiB`, `peakLiveMiB` and `settledLiveMiB` (bytes allocated and not freed, by a counting allocator), `settledFreeMiB` (bytes that glibc keeps free in its arenas, `mallinfo2`), `buildSeconds`.
+Builds: `before` is main before #717 (`d25cc967`), `with717` is main with it (`17d9bf4a`), `new` is the branch of the peak (rows of a seal read where they lie in the frozen tail; the chunks of a tail stop doubling at 16 MiB of vectors). The program is `rust/examples/mem703.rs`; it prints one `MEM703` line: `peakAnonMiB` (largest `RssAnon`, sampled every 20 ms), `settledAnonMiB`, `peakLiveMiB` and `settledLiveMiB` (bytes allocated and not freed, by a counting allocator), `settledFreeMiB` (bytes that glibc keeps free in its arenas, `mallinfo2`), `buildSeconds`.
+
+Cut with `bash research/703-memory/make_kit.sh 20261218a d25cc967 17d9bf4a <head of the peak branch> <folder>`.
 
 Untimed: nothing here is a timing claim (build seconds are read as a size, not as a result). Run as `OUT=<claim> bash ./run_ab.sh` in this folder, in this order:
 

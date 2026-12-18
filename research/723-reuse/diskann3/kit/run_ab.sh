@@ -17,12 +17,40 @@ cd "$HERE"
 OUT="${OUT:?OUT names the claim}"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
-export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" TMPDIR="${TMPDIR:-$HOME/build-scratch/tmp}" DK_ALPHA
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" TMPDIR="${TMPDIR:-$HOME/build-scratch/tmp}" DK_ALPHA DK_CACHE_MIB DK_MMAP_MIB VEC1_SEED
 BIN="$KIT_WORK/target/release/diskann3-sqlite-proto"
 mkdir -p "$OUT" "$KIT_WORK/shared"
 CPUS="${HUMEM_HOST_CPU:-$(nproc)}"; CPUS="${CPUS%%.*}"
 { echo "claim=$OUT pin=$KIT_PIN"; echo "host_cpu=${HUMEM_HOST_CPU:-} host_memory_gb=${HUMEM_HOST_MEMORY_GB:-} nproc=$(nproc)"; date -u +%FT%TZ; uname -r
   grep -m1 'model name' /proc/cpuinfo || true; cat /proc/loadavg; } > "$OUT/env.txt"
+
+# Core type: a timed claim runs on the performance (P) cores only, on every host, and the kit finds them itself (the Worker's core set, if it
+# gives one, is intersected with them). A host with one core type (no /sys/devices/cpu_core) runs on the cores it was given. The set is recorded.
+expand_list() { # "0-3,8" -> one number per line
+  local part
+  for part in ${1//,/ }; do
+    if [[ "$part" == *-* ]]; then seq "${part%-*}" "${part#*-}"; else echo "$part"; fi
+  done
+}
+case "$OUT" in
+  *-100k-*) DK_CACHE_MIB=$KIT_CACHE_MIB_100K ;;
+  *-1m-*) DK_CACHE_MIB=$KIT_CACHE_MIB_1M ;;
+  sweep-exact-*) DK_CACHE_MIB=$KIT_CACHE_MIB_SWEEP ;;
+  *) DK_CACHE_MIB=$KIT_CACHE_MIB_SMALL ;;
+esac
+TS=(); CORE_TYPE=uniform; CPU_SET=$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)
+if [[ "$OUT" =~ ^(smoke|sweep-exact-.*|(dk|dk2|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
+  if [ -r /sys/devices/cpu_core/cpus ]; then
+    CORE_TYPE=P
+    CPU_SET=$(comm -12 <(expand_list "$CPU_SET" | sort) <(expand_list "$(cat /sys/devices/cpu_core/cpus)" | sort) | paste -sd, -)
+    if [ "$(echo "$CPU_SET" | tr ',' '\n' | grep -c .)" -lt 3 ]; then
+      printf 'refused: fewer than 3 performance cores in the allowed set (P cores %s, allowed %s)\n' "$(cat /sys/devices/cpu_core/cpus)" "$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)" | tee "$OUT/REFUSED.txt" >&2
+      exit 4
+    fi
+  fi
+  TS=(taskset -c "$CPU_SET")
+fi
+{ echo "core_type=$CORE_TYPE cpu_set=$CPU_SET"; echo "DK_CACHE_MIB=$DK_CACHE_MIB DK_MMAP_MIB=$DK_MMAP_MIB VEC1_SEED=$VEC1_SEED"; } >> "$OUT/env.txt"
 
 ensure_bin() { # several claims may start at once: one builds under the lock, the others wait and find the binary
   (
@@ -49,7 +77,7 @@ run_stream() { # arm-name size mix metric ops rate truth work-folder extra...
   local a="$1" size="$2" mix="$3" metric="$4" ops="$5" rate="$6" truth="$7" w="$8"; shift 8
   local n; n=$(size_n "$size")
   # shellcheck disable=SC2046
-  "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(fix_of "$a" "$size") --n "$n" --ops "$ops" --mix "$mix" --rate "$rate" --pool "$(pool_of "$size")" \
+  "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(fix_of "$a" "$size") --n "$n" --ops "$ops" --mix "$mix" --rate "$rate" --pool "$(pool_of "$size")" \
     --queries "$KIT_QUERIES" --truth "$truth" --work "$w" --out "$HERE/$OUT/result.jsonl" "$@" 2>&1 | tee -a "$HERE/$OUT/console.txt"
   [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "the program failed" >&2; exit 3; }
 }
@@ -72,7 +100,7 @@ case "$OUT" in
       "$BIN" gen --metric "$metric" --pool "$D" --queries "$KIT_QUERIES" --n 3000 --ops 2000 --mix write --seed 1 --out "$W/truth-$metric.bin"
       for a in dk dk2 tv tvt vec1 vec1a vec1b vec1x scan; do
         # shellcheck disable=SC2046
-        "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(case $a in vec1a) echo --fix 32;; vec1b) echo --fix 64;; esac) --n 3000 --ops 2000 --mix write --rate 0 --pool "$D" \
+        "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(case $a in vec1a) echo --fix 32;; vec1b) echo --fix 64;; esac) --n 3000 --ops 2000 --mix write --rate 0 --pool "$D" \
           --queries "$KIT_QUERIES" --truth "$W/truth-$metric.bin" --work "$W" --out "$OUT/result.jsonl" 2>&1 | tee -a "$OUT/console.txt"
         [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "the program failed: $a $metric" >&2; exit 3; }
       done
@@ -92,7 +120,7 @@ case "$OUT" in
     for n in 10000 25000 50000 100000 200000 400000 800000; do
       "$BIN" gen --metric "$metric" --pool "$KIT_POOL_1M" --queries "$KIT_QUERIES" --n "$n" --ops 10 --mix write --seed 1 --out "$W/truth-$n.bin"
       for arm in scan vec1x; do
-        "$BIN" stream --metric "$metric" --arm "$arm" --n "$n" --ops 10 --mix write --rate 0 --no-ckpt 1 --pool "$KIT_POOL_1M" --queries "$KIT_QUERIES" \
+        "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$arm" --n "$n" --ops 10 --mix write --rate 0 --no-ckpt 1 --pool "$KIT_POOL_1M" --queries "$KIT_QUERIES" \
           --truth "$W/truth-$n.bin" --work "$W" --out "$OUT/result.jsonl" 2>&1 | tee -a "$OUT/console.txt"
         [ "${PIPESTATUS[0]}" -eq 0 ] || exit 3
         rm -f "$W"/*.db "$W"/*.db-wal "$W"/*.db-shm
@@ -110,7 +138,7 @@ case "$OUT" in
     [[ "$OUT" =~ ^tpl-(dk|dk2)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
     arm="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; metric="${BASH_REMATCH[3]}"
     n=$(size_n "$size"); s=$(shared_of "$size" "$metric"); mkdir -p "$s/tpl"
-    "$BIN" stream --metric "$metric" --arm "$arm" --n "$n" --ops 10 --mix write --rate 0 --build-only 1 --pool "$(pool_of "$size")" --queries "$KIT_QUERIES" \
+    "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$arm" --n "$n" --ops 10 --mix write --rate 0 --build-only 1 --pool "$(pool_of "$size")" --queries "$KIT_QUERIES" \
       --work "$W" --template "$s/tpl" --out "$HERE/$OUT/result.jsonl.build" 2>&1 | tee -a "$OUT/console.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] && [ -s "$s/tpl/$arm-$n.base.db" ]
     ;;

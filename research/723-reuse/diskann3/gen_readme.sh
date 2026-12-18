@@ -11,9 +11,11 @@ cd "$(dirname "$0")"
   echo '```'; echo
   echo "### Laptop runs at 100,000 rows (busy laptop, not a result: the program works)"; echo
   uv run --no-project python -I analyze.py results/res100k-a.jsonl results/res100k-b.jsonl | sed 's/^## /#### /'
-  if [ -s results/smoke.jsonl ]; then
-    echo; echo "### Smoke, 3,000 rows, cosine and L2, every option (laptop)"; echo
-    echo '```'; cat results/metriccheck.txt; echo '```'; echo
-    uv run --no-project python -I analyze.py results/smoke.jsonl | sed 's/^## /#### /'
-  fi
+  echo; echo "### Smoke, 3,000 rows, cosine and L2: kit a (before) against kit b (after), laptop, indicative"; echo
+  uv run --no-project python -I compare.py smoke results/smoke-a.jsonl results/smoke-b.jsonl
+  echo; echo "### SQLite page cache and memory map, 100,000 rows, static search (laptop, indicative)"; echo
+  uv run --no-project python -I compare.py cache results/cache-check-laptop.jsonl
+  echo; echo "### Smoke of kit b in full"; echo
+  echo '```'; cat results/metriccheck.txt; echo '```'; echo
+  uv run --no-project python -I analyze.py results/smoke-b.jsonl | sed 's/^## /#### /'
 } > README.md

@@ -3,7 +3,7 @@ The estimates come from the laptop runs of the program (busy laptop, not results
 Usage: python -I make_claims.py out.tsv"""
 import sys
 
-STUDY = "reuse-723-20261218a"
+STUDY = "reuse-723-20261218b"
 RATE = 200
 OPS = {("write", "100k"): 150000, ("read", "100k"): 625000, ("write", "1m"): 600000, ("read", "1m"): 600000}
 ROWS = {"100k": 1e5, "1m": 1e6}
@@ -40,14 +40,17 @@ for metric in ("cos", "l2"):
                 if arm in ("dk", "dk2"):
                     load = 0.2 if size == "100k" else 1.5  # copy of the template
                 hours = ops / RATE / 3600 + load + (0.15 if size == "100k" else 0.8)  # stream + load + checkpoints and probes
-                mem = (RSS100 if size == "100k" else RSS1M)[arm]
+                # the page cache holds the whole database (config.env), so the file is in the memory of the claim
+                mem = (RSS100 if size == "100k" else RSS1M)[arm] + FILE_GB100[arm] * (1 if size == "100k" else 10) * (0.65 if arm == "tvt" or arm == "tv" else 1.0)
                 disk = FILE_GB100[arm] * (1 if size == "100k" else 10) * 1.3
                 after = f"truth-{mix}-{size}-{metric}" + (f",tpl-{arm}-{size}-{metric}" if arm in ("dk", "dk2") else "")
                 add(f"{arm}-{mix}-{size}-{metric}", CPU[arm], round(mem * 1.3 + 0.5, 1), round(disk, 1), hours, True, after,
                     "paced at 200 ops/s; background work (tvt maintain, dk sweep) on its own thread and connection, its CPU counted")
 add("summary", 1, 1, 1, 0.05, False, ",".join(r[1] for r in rows if r[1] not in ("build", "smoke", "tests") and not r[1].startswith(("truth-", "tpl-", "sweep-"))), "tables of every claim folder of the kit (analyze.py)")
 with open(sys.argv[1], "w") as f:
-    f.write("study\tout\tcpu\tmemory_gb\tdisk_gb\test_hours\ttimed\tafter\tnote\n")
+    f.write("study\tout\tcpu\tmemory_gb\tdisk_gb\test_hours\ttimed\tafter\tnote\tcore_type\n")
     for r in rows:
-        f.write("\t".join(str(x) for x in r) + "\n")
+        # timed claims and the smoke run on the performance cores (the kit picks them from sysfs, run_ab.sh); the rest takes any core
+        core = "P" if r[6] == "true" or r[1] == "smoke" else "any"
+        f.write("\t".join(str(x) for x in r) + "\t" + core + "\n")
 print(len(rows), "claims")

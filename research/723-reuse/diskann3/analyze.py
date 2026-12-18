@@ -83,3 +83,14 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
         o = x[k]
         if o["n"]:
             print(f"| {metric} | {n} | {mix} | {arm} | {k} | {o['nbr_reads_per_op']:.1f} | {o['nbr_writes_per_op']:.1f} | {o['vec_reads_per_op']:.1f} | {o['bytes_per_op']/1000:.0f} |")
+
+print("\n## Search latency per tenth of the operations done (service p50 / p99 ms; from the schedule p99 ms), a slow growth shows here, also for a run that stopped\n")
+print("| metric | n | mix | arm | kernel | tenth 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+for (metric, n, mix, arm), rs in sorted(groups.items()):
+    x = rs[0]
+    t = x.get("search_by_tenth")
+    if not t:
+        continue
+    cells = [f"{ms(c['p50_us'])} / {ms(c['p99_us'])} ({ms(c['sched_p99_us'])})" if c["n"] else "-" for c in t]
+    print(f"| {metric} | {n} | {mix} | {arm} | {x.get('kernel', '-')} | " + " | ".join(cells) + " |")

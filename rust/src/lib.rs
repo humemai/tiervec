@@ -101,7 +101,9 @@ pub use rabitq::{Rabitq, RabitqCodes, RabitqQuery, mean as rabitq_mean, rabitq_k
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
 #[cfg(feature = "sqlite")]
-pub use sqlite::{Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex};
+pub use sqlite::{
+    HostPrecision, Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex, encode_fp16,
+};
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;
 pub use tiered::{

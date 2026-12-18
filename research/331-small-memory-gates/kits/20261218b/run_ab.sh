@@ -26,6 +26,9 @@ case "$OUT" in
   build)
     # a build with other flags is a different measurement: refuse them (environment, cargo config of the user, of the source tree)
     for v in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET; do [ -z "${!v:-}" ] || { echo "$v is set: the kit builds with no flags" >&2; exit 2; }; done
+    # a flag variable of one target triple (CARGO_TARGET_<TRIPLE>_RUSTFLAGS, and the linker and runner of a triple) changes the build as much as RUSTFLAGS
+    tv=$(compgen -v | grep -E '^CARGO_TARGET_.*_(RUSTFLAGS|LINKER|RUNNER)$' || true)
+    [ -z "$tv" ] || { echo "$tv is set: the kit builds with no flags" >&2; exit 2; }
     # only the paths that exist (grep exits 2 on a missing one, which pipefail would turn into "no match"); a search that fails is a refusal too
     cfgs=(); for f in "$HOME/.cargo/config.toml" "$HOME/.cargo/config" src/rust/.cargo; do [ -e "$f" ] && cfgs+=("$f"); done
     if [ "${#cfgs[@]}" -gt 0 ]; then

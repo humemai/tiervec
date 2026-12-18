@@ -764,7 +764,14 @@ impl Tab {
     /// as "open the index again".
     fn build(&self, c: &Conf, next: &mut Conf) -> Result<()> {
         let _scope = InStatement::enter();
-        next.generation = c.generation + 1;
+        // a random number and not a counter: a rebuild that is rolled back must not leave a handle under a number that another connection's
+        // committed rebuild then reuses
+        next.generation = loop {
+            let g: i64 = self.conn.query_row("SELECT random()", [], |r| r.get(0))?;
+            if g != c.generation {
+                break g;
+            }
+        };
         if c.built {
             self.with_index(c, |ix| {
                 ix.reset_over(&self.conn, next.dist.metric())

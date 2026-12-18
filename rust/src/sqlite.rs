@@ -674,6 +674,21 @@ impl SqliteIndex {
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
         let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
         ix.instance = atomically(conn, || {
+            // an index over a host column makes no `_tv_vec` table, so a table of that name is not refused by a CREATE: refuse it here, as
+            // the CREATE did (`drop_index` tells the two kinds of index apart by that table)
+            if !own_vectors {
+                let taken: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+                    [format!("{name}_tv_vec")],
+                    |r| r.get(0),
+                )?;
+                if taken {
+                    return Err(Error::Argument(format!(
+                        "a table named `{name}_tv_vec` exists: the index `{name}` would be taken for an index with its own vectors"
+                    ))
+                    .into());
+                }
+            }
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
@@ -920,13 +935,23 @@ impl SqliteIndex {
             for t in [&self.t_img, &self.t_seg, &self.t_del] {
                 conn.execute(&format!("DELETE FROM {t}"), [])?;
             }
-            conn.execute(
+            let changed = conn.execute(
                 &format!(
                     "UPDATE {} SET fingerprint = ?1, metric = ?2, version = version + 1, watermark = ?3, instance = random() WHERE k = 1",
                     self.t_manifest
                 ),
                 params![fingerprint.text, metric_code(metric), i64::MIN],
             )?;
+            if changed != 1 {
+                return Err(Error::Corrupt {
+                    section: "manifest".into(),
+                    message: format!(
+                        "the reset of {} changed {changed} manifest rows, not 1",
+                        self.t_manifest
+                    ),
+                }
+                .into());
+            }
             self.seed_marks(conn)?;
             self.instance_in(conn)
         })?;

@@ -525,8 +525,9 @@ pub struct RabitqQuery {
     qnorm: f32,
     /// `<c, q>`
     cq: f32,
-    /// the multiple of the centroid that was taken from the query (the module text)
-    t: f32,
+    /// the multiple of the centroid that was taken from the query (the module text); f64, because it can pass the range of f32 when the
+    /// centroid is nearly zero
+    t: f64,
 }
 
 impl RabitqQuery {
@@ -535,9 +536,13 @@ impl RabitqQuery {
         let cq = query
             .iter()
             .zip(&rq.centroid)
-            .map(|(a, c)| a * c)
-            .sum::<f32>();
-        let cc = rq.centroid.iter().map(|c| c * c).sum::<f32>();
+            .map(|(a, c)| f64::from(*a) * f64::from(*c))
+            .sum::<f64>();
+        let cc = rq
+            .centroid
+            .iter()
+            .map(|c| f64::from(*c) * f64::from(*c))
+            .sum::<f64>();
         let t = match rq.metric {
             Metric::L2 => 1.0,
             Metric::Dot | Metric::Cosine if cc > 0.0 => cq / cc,
@@ -546,7 +551,7 @@ impl RabitqQuery {
         let qr: Vec<f32> = query
             .iter()
             .zip(&rq.centroid)
-            .map(|(a, c)| a - t * c)
+            .map(|(a, c)| (f64::from(*a) - t * f64::from(*c)) as f32)
             .collect();
         let (mut rotated, mut tmp) = (Vec::new(), Vec::new());
         rq.rot.apply(&qr, &mut rotated, &mut tmp);
@@ -581,7 +586,7 @@ impl RabitqQuery {
             half_sumq: f32::from((1u16 << rq.bits) as u16 - 1) / 2.0 * sumq,
             qq,
             qnorm: qq.sqrt(),
-            cq,
+            cq: cq as f32,
             t,
         }
     }
@@ -670,7 +675,10 @@ impl RabitqCodes {
                 let d2 = f.nr * f.nr + q.qq - 2.0 * f.nr * ip;
                 (-d2, 2.0 * f.nr * f.err * q.qnorm)
             }
-            Metric::Dot | Metric::Cosine => (q.cq + q.t * f.rc + f.nr * ip, f.nr * f.err * q.qnorm),
+            Metric::Dot | Metric::Cosine => (
+                q.cq + (q.t * f64::from(f.rc)) as f32 + f.nr * ip,
+                f.nr * f.err * q.qnorm,
+            ),
         }
     }
 
@@ -1308,6 +1316,21 @@ mod tests {
                     "bits {bits} factor {factor} query scale {scale}: recall {recall:.3}"
                 );
             }
+        }
+    }
+
+    /// A centroid near zero makes the multiple of it that the query gives up larger than an f32 holds; the estimates stay finite.
+    #[test]
+    fn a_centroid_near_zero_keeps_dot_estimates_finite() {
+        let (rq, codes) =
+            Rabitq::encode_rows(&[0.0, 0.0, 2e-22, 0.0], 2, 1, Metric::Dot, 3).unwrap();
+        let q = RabitqQuery::new(&rq, &[1e17, 0.0]);
+        for r in 0..codes.len() {
+            let (score, bound) = codes.estimate(&rq, &q, r);
+            assert!(
+                score.is_finite() && bound.is_finite(),
+                "row {r}: {score} {bound}"
+            );
         }
     }
 

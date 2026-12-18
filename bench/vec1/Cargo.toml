@@ -15,6 +15,9 @@ tiervec = { path = "../../rust", features = ["sqlite-bundled"] }
 rusqlite = "0.44.0"
 # a direct dependency, so that build.rs sees DEP_SQLITE3_INCLUDE (the sqlite3.h of the SQLite that rusqlite links)
 libsqlite3-sys = "0.41.0"
+# the runbook writer (src/runbook.rs): the SHA-256 of a runbook, and fdlibm log and cos as Java's StrictMath has them
+sha2 = "0.11.3"
+libm = "0.2"
 
 [build-dependencies]
 cc = "1.13.0"

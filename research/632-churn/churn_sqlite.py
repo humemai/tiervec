@@ -14,7 +14,7 @@ Arms (all cosine; the runbook's vectors have length 1):
   vec1        SQLite's vec1, one OPQ index trained after the load on the manual's sample, rows quantized against that model afterwards;
               queries are the rerank form of the manual: K=100 candidates, ordered by vec1_cos_distance, 10 returned
   libsql      libSQL's vector index (libsql_vector_idx, metric=cosine), created before the load and maintained by the engine
-sqlite-vec and vec1 run on one SQLite (apsw's, 3.55.0, the SQLite of vec1's release); libSQL is its own library.
+sqlite-vec and vec1 run on one SQLite (apsw's, 3.55.0, the SQLite of vec1's release, the same as the tiervec arm's rusqlite); libSQL is its own library with its own SQLite, named in its ARM line.
 """
 
 import argparse
@@ -266,6 +266,7 @@ class Libsql(Arm):
 
         self.c = libsql.connect(str(work / "libsql.db"))
         self.version = version("libsql")
+        self.sqlite = self.c.execute("SELECT sqlite_version()").fetchone()[0]  # libSQL's own SQLite (3.45.1 in libsql 0.1.11): it cannot load a newer one
         # the same file settings as the two SQLite arms (the libSQL default is a rollback journal with synchronous FULL, which syncs at every commit)
         for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-262144", "mmap_size=0"):
             self.c.execute("PRAGMA " + pragma).fetchall()
@@ -276,7 +277,7 @@ class Libsql(Arm):
         self.loading = False
 
     def describe(self):
-        return f"libsql python {self.version}; libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8') (the documented example form; uncompressed neighbors, the default, took 2.4 GB for 20,000 rows in calibration) created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
+        return f"libsql python {self.version} on its own SQLite {self.sqlite}; libsql_vector_idx(emb, 'metric=cosine', 'compress_neighbors=float8') (the documented example form; uncompressed neighbors, the default, took 2.4 GB for 20,000 rows in calibration) created before the load, other index settings default (LM-DiskANN), WAL + synchronous NORMAL like the SQLite arms; vector_top_k('t_idx', q, 10)"
 
     def begin_load(self):
         self.loading = True
@@ -315,6 +316,17 @@ ARMS = {"sqlite-vec": SqliteVec, "vec1": Vec1, "libsql": Libsql}
 
 
 # ---- measurement ----
+
+
+def file_sha256(path):
+    """the SHA-256 of a file, read in chunks (a runbook is several GB at 1M rows); the kit gives the digest it already checked"""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 24), b""):
+            h.update(blk)
+    return h.hexdigest()
 
 
 def status_kb(key):
@@ -365,6 +377,7 @@ def main():
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--vec1-so", default="")
     ap.add_argument("--host-label", default="unlabelled")
+    ap.add_argument("--runbook-sha256", default="", help="the SHA-256 of the runbook, checked by the caller (a runbook of several GB is not read twice)")
     a = ap.parse_args()
     lines = ["AGENT-MEMORY-TIMED format=1 (churn_sqlite.py)"]
     rb = Runbook(a.runbook)
@@ -373,19 +386,20 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     for p in work.glob(f"{a.arm}.db*"):
         p.unlink()
-    sha = __import__("hashlib").sha256(Path(a.runbook).read_bytes()).hexdigest() if os.path.getsize(a.runbook) < 8 << 30 else "not computed"
-    lines.append(f"RUN started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={a.host_label} cpus={os.cpu_count()} python={sys.version.split()[0]}")
+    sha = a.runbook_sha256 or file_sha256(a.runbook)
+    lines.append(f"RUN started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={a.host_label} cpus={len(os.sched_getaffinity(0))} python={sys.version.split()[0]}")
     lines.append(f"RUNBOOK sha256={sha} dim={rb.dim}")
     writes = sum(1 for k, _ in ops if k == "w")
     lines.append(f"PLAN operations={len(ops)} writeOperations={writes} liveRowsAtEnd={len(live)} variant={a.arm} loadOps={rb.load_ops}")
     warm = rb.load_ops + int((len(ops) - rb.load_ops) * a.warmup)
     if warm >= len(ops):
         raise SystemExit("no operation is left to measure after the load and the warm-up")
+    # the replay's own bookkeeping, preallocated before the baseline like the Rust arm's (a byte per id): not charged to the engine
+    present = bytearray(max(i for k, pl in ops if k == "w" for _, i, _ in pl) + 2)
     gc.collect()
     rss_base = status_kb("VmRSS") * 1024
     Path("/proc/self/clear_refs").write_text("5")
     arm = ARMS[a.arm](work, rb.dim, a)
-    present = set()
     wlat, slat = [], []
     refused = writes_rows = 0
     failure = ""
@@ -396,6 +410,7 @@ def main():
     arm.begin_load()
     start = 0
     load_s = 0.0
+    loaded_rows = 0
     try:
         for idx, (kind, payload) in enumerate(ops):
             if idx < rb.load_ops:
@@ -403,14 +418,15 @@ def main():
                     for k, i, off in payload:
                         if k == 2:
                             arm.delete(i)
-                            present.discard(i)
+                            present[i] = 0
                         else:
-                            arm.put(i, rb.vec(off), i in present)
-                            present.add(i)
+                            arm.put(i, rb.vec(off), present[i])
+                            present[i] = 1
                 continue
             if idx == rb.load_ops:
                 arm.end_load()
                 load_s = time.perf_counter() - t_load
+                loaded_rows = sum(present)
                 gc.collect()
                 gc.disable()
                 start = time.perf_counter_ns() + 20_000_000
@@ -432,10 +448,10 @@ def main():
                     for k, i, off in payload:
                         if k == 2:
                             arm.delete(i)
-                            present.discard(i)
+                            present[i] = 0
                         else:
-                            arm.put(i, rb.vec(off), i in present)
-                            present.add(i)
+                            arm.put(i, rb.vec(off), present[i])
+                            present[i] = 1
             except Exception as e:  # a failed operation ends the run and is reported
                 failed = True
                 refused += 1
@@ -484,7 +500,7 @@ def main():
         backlog = last_late - first_late
         sustained = refused == 0 and aborted < 0 and backlog <= a.backlog_ms * 1_000_000
         lines.append(f"ARM {arm.describe()}")
-        lines.append(f"LOAD seconds={load_s:.1f} rows={len(present)}")
+        lines.append(f"LOAD seconds={load_s:.1f} rows={loaded_rows}")
         lines.append(
             f"RUNG rate={a.rate:.1f} sustained={str(sustained).lower()} operations={measured} achievedOps={measured / seconds:.1f} backlogMs={backlog / 1e6:.1f} "
             f"refused={refused} writeRowsPerSecond={writes_rows / seconds:.1f} writeLatencyUs(p50={pct(wlat, .5) // 1000} p99={pct(wlat, .99) // 1000} "
@@ -494,6 +510,9 @@ def main():
             f"hwmDeltaBytes={hwm - rss_base} recallAt10={recall:.4f} scoredQueries={scored}" + (f" abortedAtOp={aborted - rb.load_ops}" if aborted >= 0 else "") + (f" failure={failure}" if failure else "")
         )
         lines.append(f"SUMMARY status={'OK' if refused == 0 else 'FAILED'} failures={refused}")
+    except Exception as e:  # an engine error in the load, the build or the scoring is a failed result, kept visible
+        refused += 1
+        lines.append(f"SUMMARY status=FAILED failures={refused} error={type(e).__name__}:{str(e)[:200]}".replace(" ", "_"))
     finally:
         arm.close()
     out = Path(a.out)

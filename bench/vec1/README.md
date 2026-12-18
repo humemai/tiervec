@@ -52,3 +52,14 @@ uv run python -I analyze_store_once.py <results>    # latency at equal recall, p
 ```
 
 Cold needs no root: `fsync` and `posix_fadvise(DONTNEED)` on the database file, `PRAGMA shrink_memory` on the connection, before each query and untimed. The proof is `io_read_bytes` of every grid point (`read_bytes` of `/proc/self/io`, what the block layer fetched); a cold sweep that read 0 bytes exits 2. The kit that queues it (README, rounds, decision rule) is `tiervec-store-once-20261218`.
+
+## Churn study (#632, #640)
+
+Two more subcommands of the same binary serve the timed churn study of [research/632-churn](../../research/632-churn/README.md):
+
+```
+vec1-head-to-head write-runbook --out FILE --rows N --dim 768 --mix read|write --seed 1 --turnover 0.1 (--pool DIR | --latent 48)
+vec1-head-to-head churn --arm tv-sqlite --runbook FILE --runbook-sha256 HEX --work DIR --out DIR --rate 200 --window-ops 40000 --score-queries 200 --threads 6
+```
+
+`write-runbook` is the generator of the removed Java `Runbook` (Java's `SplittableRandom`, fdlibm `log` and `cos`, format 2), and writes the same bytes as it: `cargo test` pins one file written by the Java program, and the kit's `PREREG.md` lists the larger comparisons. `churn` replays a runbook into `SqliteIndex::create_over` on a plain table (store-once) with the timing rules of `churn_sqlite.py` (the load unpaced and not measured, operation i of the window at start + i / rate, latency from the scheduled start, one autocommit statement per write, `maintain` after each write operation, recall at 10 against exact search after the window) and prints the same `ARM`, `LOAD`, `RUNG` and `SUMMARY` lines, so `summarize.py` reads it beside the Python arms. The search beam is the library default (`ef` 200, compact `ef` 70), and `--ef` and `--compact-ef` change it for a calibration, not for the study.

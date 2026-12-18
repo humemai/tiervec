@@ -6,9 +6,9 @@
 use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
 use crate::kernel;
-use crate::rabitq::RabitqQuery;
 use crate::mapped::Vectors;
 use crate::prefetch;
+use crate::rabitq::RabitqQuery;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};

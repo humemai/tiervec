@@ -40,6 +40,7 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     ops = med([x["achieved_ops_s"] for x in rs])
     fails = []
     if ab: fails.append("falls behind 200/s")
+    if any(x["violations_deleted_returned"] for x in rs): fails.append("returned deleted rows")
     if rmin is None: fails.append("no checkpoint reached")
     elif rmin < 0.95: fails.append(f"recall {rmin:.3f}")
     if sp99 > 100_000: fails.append("search p99")

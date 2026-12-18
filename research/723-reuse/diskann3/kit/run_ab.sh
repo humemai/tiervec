@@ -17,7 +17,6 @@ cd "$HERE"
 OUT="${OUT:?OUT names the claim}"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
-eval "KIT_VECTORS=$KIT_VECTORS; KIT_WORK=$KIT_WORK; KIT_POOL_100K=$KIT_POOL_100K; KIT_POOL_1M=$KIT_POOL_1M; KIT_QUERIES=$KIT_QUERIES"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" TMPDIR="${TMPDIR:-$HOME/build-scratch/tmp}" DK_ALPHA
 BIN="$KIT_WORK/target/release/diskann3-sqlite-proto"
 mkdir -p "$OUT" "$KIT_WORK/shared"

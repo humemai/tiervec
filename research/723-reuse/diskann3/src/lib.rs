@@ -669,11 +669,12 @@ impl Dk {
             let mut cur = AdjacencyList::new();
             p.get_nbrs(c, id, &mut cur)?;
             let before = cur.len();
-            let keep: Vec<u32> = cur
-                .iter()
-                .copied()
-                .filter(|n| p.exists(c, *n).unwrap_or(false))
-                .collect();
+            let mut keep: Vec<u32> = Vec::with_capacity(cur.len());
+            for n in cur.iter().copied() {
+                if p.exists(c, n)? {
+                    keep.push(n);
+                }
+            }
             if !p.exists(c, id)? {
                 block_on(provider::NeighborAccessorMut::set_neighbors(
                     &mut nb,

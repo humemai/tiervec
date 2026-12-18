@@ -151,8 +151,8 @@ impl DkArm {
                             lo,
                             if hi >= 4_000_000_000 { u32::MAX } else { hi },
                         );
-                        conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
-                        r.map_err(|e| format!("{e:?}"))
+                        r.map_err(|e| format!("{e:?}"))?;
+                        conn.execute_batch("COMMIT").map_err(|e| e.to_string())
                     });
                 if let Err(e) = r {
                     eprintln!("sweep thread: {e}");

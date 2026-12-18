@@ -39,6 +39,9 @@ fn main() {
     if v.len() < 2 {
         die("usage: diskann3-sqlite-proto gen|stream|test|killer --key value ...");
     }
+    if !v.len().is_multiple_of(2) {
+        die("every --key needs a value");
+    }
     let mut kv = Vec::new();
     let mut i = 2;
     while i + 1 < v.len() {

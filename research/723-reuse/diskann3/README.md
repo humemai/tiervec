@@ -59,8 +59,8 @@ lines of Rust in tiervec rust/src: 19916
 stripped release binary, SQLite only: 2452512 bytes
 stripped release binary, SQLite + DiskANN3 adapter (insert, update, delete, search, sweep called): 2747992 bytes
 stripped release binary, SQLite + tiervec SQLite adapter (create_over, seal, maintain, merge_now, search): 3168440 bytes
-lines of the adapter src/lib.rs: 693
-lines of the harness src/{main,data,arms,run,tests}.rs: 1722
+lines of the adapter src/lib.rs: 694
+lines of the harness src/{main,data,arms,run,tests}.rs: 1736
 ```
 
 ### Laptop runs at 100,000 rows (busy laptop, not a result: the program works)

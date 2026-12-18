@@ -45,7 +45,7 @@ for metric in ("cos", "l2"):
                 after = f"truth-{mix}-{size}-{metric}" + (f",tpl-{arm}-{size}-{metric}" if arm in ("dk", "dk2") else "")
                 add(f"{arm}-{mix}-{size}-{metric}", CPU[arm], round(mem * 1.3 + 0.5, 1), round(disk, 1), hours, True, after,
                     "paced at 200 ops/s; background work (tvt maintain, dk sweep) on its own thread and connection, its CPU counted")
-add("summary", 1, 1, 1, 0.05, False, "", "tables of every claim folder of the kit (analyze.py)")
+add("summary", 1, 1, 1, 0.05, False, ",".join(r[1] for r in rows if r[1] not in ("build", "smoke", "tests") and not r[1].startswith(("truth-", "tpl-", "sweep-"))), "tables of every claim folder of the kit (analyze.py)")
 with open(sys.argv[1], "w") as f:
     f.write("study\tout\tcpu\tmemory_gb\tdisk_gb\test_hours\ttimed\tafter\tnote\n")
     for r in rows:

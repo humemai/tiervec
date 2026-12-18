@@ -15,10 +15,11 @@ impl Bin {
         let f = File::open(p)?;
         let mut h = [0u8; 8];
         f.read_exact_at(&mut h, 0)?;
-        Ok(Bin {
-            f,
-            d: u32::from_le_bytes(h[4..8].try_into()?) as usize,
-        })
+        let d = u32::from_le_bytes(h[4..8].try_into()?) as usize;
+        if d == 0 || d > 65_536 {
+            return Err(format!("{p}: implausible dimension {d} in the header").into());
+        }
+        Ok(Bin { f, d })
     }
     pub fn bytes(&self, i: usize) -> Vec<u8> {
         let mut b = vec![0u8; self.d * 4];
@@ -241,6 +242,13 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
 
 pub fn read_truth(path: &str) -> Res<Vec<Vec<Vec<u32>>>> {
     let b = std::fs::read(path)?;
+    if b.is_empty() || b.len() % (NCK * K * 4) != 0 {
+        return Err(format!(
+            "{path}: {} bytes is not a whole number of checkpoints",
+            b.len()
+        )
+        .into());
+    }
     let u: Vec<u32> = b
         .as_chunks::<4>()
         .0

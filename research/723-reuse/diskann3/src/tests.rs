@@ -273,6 +273,9 @@ pub fn test_cmd(a: &Args) -> Res<()> {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         std::thread::sleep(std::time::Duration::from_millis(1500 + (rng >> 33) % 2500));
+        if let Some(st) = ch.try_wait()? {
+            return Err(format!("the writer exited before the kill: {st}").into());
+        }
         ch.kill()?; // SIGKILL
         ch.wait()?;
         let log = std::fs::read_to_string(format!("{kpath}.log"))?;

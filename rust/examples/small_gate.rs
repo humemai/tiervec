@@ -63,7 +63,7 @@ mod gate {
         Batch, Config, Health, Hit, HostEnv, IdVector, Metric, Scratch, SearchParams, TieredIndex,
     };
 
-    use super::gate_common::{Host, Res, Splittable, e, num, read_props, say, status_kb};
+    use super::gate_common::{Host, Res, Splittable, e, num, read_props, say};
 
     const POSTED: &str = "results/331/bars.properties";
     const K: usize = 10;
@@ -253,9 +253,15 @@ mod gate {
     }
 
     fn sample(peak: &AtomicI64) {
-        let anon = status_kb("RssAnon");
-        if anon >= 0 {
-            peak.fetch_max(anon + status_kb("VmSwap").max(0), Ordering::AcqRel);
+        // one reading of the file, so that RssAnon and VmSwap are of the same moment
+        let text = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |key: &str| -> Option<i64> {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')))
+                .and_then(|r| r.trim().trim_end_matches("kB").trim().parse().ok())
+        };
+        if let Some(anon) = field("RssAnon") {
+            peak.fetch_max(anon + field("VmSwap").unwrap_or(0).max(0), Ordering::AcqRel);
         }
     }
 
@@ -444,6 +450,27 @@ mod gate {
                     return Err(format!("the bars file {} has no key {k}", path.display()));
                 }
             }
+            for k in BAR_KEYS {
+                match m[k].parse::<f64>() {
+                    Ok(v) if v.is_finite() => {}
+                    _ => {
+                        return Err(format!(
+                            "the bar {k} of {} is not a finite number: {}",
+                            path.display(),
+                            m[k]
+                        ));
+                    }
+                }
+            }
+            for k in [
+                "mixed.searchesPerSec",
+                "mixed.addsPerSec",
+                "mixed.deletesPerSec",
+            ] {
+                if m[k].parse::<f64>().is_ok_and(|v| v <= 0.0) {
+                    return Err(format!("the bar {k} of {} must be above 0", path.display()));
+                }
+            }
             Ok(Bars(m))
         }
 
@@ -491,6 +518,17 @@ mod gate {
         CHECKS.lock().unwrap().push(c);
     }
 
+    /// the value as the shortest text that reads back as the same number, so that a reader of the file reaches the verdict that the program did
+    fn exact_text(v: f64) -> String {
+        if v.is_nan() {
+            "NaN".into()
+        } else if v == v.round() && v.abs() < 1e15 {
+            format!("{}", v as i64)
+        } else {
+            format!("{v}")
+        }
+    }
+
     fn check(gate: &str, name: &str, value: f64, op: &'static str, bar: f64) {
         let ok = !value.is_nan()
             && if op == "<=" {
@@ -501,9 +539,9 @@ mod gate {
         push(Check {
             gate: gate.into(),
             name: name.into(),
-            value: num(value),
+            value: exact_text(value),
             op,
-            bar: num(bar),
+            bar: exact_text(bar),
             status: if ok { PASS } else { FAIL },
             note: String::new(),
         });
@@ -533,7 +571,7 @@ mod gate {
     }
 
     /// 0 when every check passed, 1 when one failed, 3 when none failed and one did not run or was not measured; writes the files when `dir` is given
-    fn finish(dir: Option<&Path>, verdict_prefix: &str) -> Res<i32> {
+    fn finish(dir: Option<&Path>, harness_error: bool) -> Res<i32> {
         let checks = CHECKS.lock().unwrap();
         let (mut failed, mut missing) = (0, 0);
         let mut tsv = String::from("gate\tcheck\tvalue\top\tbar\tstatus\tnote\n");
@@ -548,7 +586,9 @@ mod gate {
                 _ => missing += 1,
             }
         }
-        let verdict = if failed > 0 {
+        let verdict = if harness_error {
+            "ERROR"
+        } else if failed > 0 {
             "FAIL"
         } else if missing > 0 {
             "INCOMPLETE"
@@ -556,7 +596,7 @@ mod gate {
             "PASS"
         };
         let summary = format!(
-            "SMALLGATE-SUMMARY checks={} failed={failed} notMeasuredOrNotRun={missing} verdict={verdict}{verdict_prefix} data=generated",
+            "SMALLGATE-SUMMARY checks={} failed={failed} notMeasuredOrNotRun={missing} verdict={verdict} data=generated",
             checks.len()
         );
         say(&summary);
@@ -639,7 +679,10 @@ mod gate {
 
     fn idle(t: &TieredIndex, what: &str) -> Res<()> {
         let start = Instant::now();
+        // a host without a timer (`--host-timer false`) is the one that calls `maintain()`; with one it does nothing that the tier did not ask for
+        t.maintain();
         while !t.await_idle(Duration::from_secs(10)) {
+            t.maintain();
             let st = t.stats();
             say(format!(
                 "WAIT {what} seconds={} seals={} merges={} tail={} segments={} failures={} health={:?} lastError={:?}",
@@ -883,6 +926,7 @@ mod gate {
         // gate 4: collections that take writes
         say("PHASE active");
         let mut changed = vec![false; n];
+        let mut written = vec![0usize; n];
         let mut sc = Scratch::new();
         for s in 0..SIZES.len() {
             if per_class[s] == 0 {
@@ -906,6 +950,7 @@ mod gate {
                 }
                 idle(t, "a written tier")?;
                 changed[c] = true;
+                written[c] = extra;
             }
             let after = heap_used();
             let active = idle_avg[s] + (after - before) as f64 / pick.len() as f64;
@@ -1096,7 +1141,7 @@ mod gate {
         } else {
             let secs: u64 = o.num("mixed-seconds", if smoke { "8" } else { "3600" })?;
             say("PHASE mixed");
-            mixed_load(bars, &data, &rows, dim, &cfg, &env, secs)?;
+            mixed_load(bars, &data, &rows, dim, &cfg, &env, &written, secs)?;
         }
         sample(&peak);
         let p_kb = peak.load(Ordering::Acquire);
@@ -1228,13 +1273,14 @@ mod gate {
                     return Ok((g, opened));
                 }
                 drop(g);
+                // this call waits for the open, its own or another thread's: either way its latency holds the open
+                opened = true;
                 let mut w = lock_poisoned(s.lock.write());
                 if w.is_none() {
                     *w = Some(open(&tier_dir(self.data, c), self.cfg, self.env)?);
                     s.open.store(true, Ordering::Release);
                     self.open.fetch_add(1, Ordering::AcqRel);
                     self.opens.fetch_add(1, Ordering::AcqRel);
-                    opened = true;
                 }
             }
         }
@@ -1426,6 +1472,7 @@ mod gate {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mixed_load(
         bars: &Bars,
         data: &Path,
@@ -1433,6 +1480,7 @@ mod gate {
         dim: usize,
         cfg: &Config,
         env: &Arc<dyn HostEnv>,
+        written: &[usize],
         seconds: u64,
     ) -> Res<()> {
         let active = (rows.len() / 10).max(1);
@@ -1451,12 +1499,13 @@ mod gate {
             cfg,
             env,
             slots: (0..rows.len())
-                .map(|_| Slot {
+                .map(|c| Slot {
                     lock: RwLock::new(None),
                     last_use: AtomicU64::new(0),
                     open: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
-                    extra: AtomicU32::new(0),
+                    // the rows that gate 4 added are in the directory: the mixed load adds after them, and does not replace them
+                    extra: AtomicU32::new(written[c] as u32),
                 })
                 .collect(),
             act: perm[..active].to_vec(),
@@ -1483,10 +1532,14 @@ mod gate {
             let un = sc.spawn(|| m.unloader(active as i64));
             let se = sc.spawn(|| m.searcher(s_per, share, end));
             let wr = sc.spawn(|| m.writer(a_per, d_per, share, end));
-            let _ = se.join();
-            let _ = wr.join();
+            let mut joined = vec![("searcher", se.join()), ("writer", wr.join())];
             m.stop.store(true, Ordering::Release);
-            let _ = un.join();
+            joined.push(("unloader", un.join()));
+            for (who, r) in joined {
+                if r.is_err() {
+                    m.fail(format!("the {who} thread of the mixed load panicked"));
+                }
+            }
         });
         for c in 0..rows.len() {
             if let Err(x) = m.unload_one(c, true) {
@@ -1950,13 +2003,13 @@ mod gate {
         }
         let root = root.canonicalize().unwrap_or(root);
         match run_gates(&o, &root, &bars) {
-            Ok(()) => finish(Some(&root), "").unwrap_or_else(|m| {
+            Ok(()) => finish(Some(&root), false).unwrap_or_else(|m| {
                 say(format!("FAIL {m}"));
                 4
             }),
             Err(m) => {
                 say(format!("FAIL harness error: {m}"));
-                let _ = finish(Some(&root), " harness=error");
+                let _ = finish(Some(&root), true);
                 4
             }
         }
@@ -2035,6 +2088,8 @@ mod gate {
             drop(big);
         }
 
+        // the program reads /proc: its smoke test runs on Linux
+        #[cfg(target_os = "linux")]
         #[test]
         fn the_gates_run_at_smoke_scale() {
             let tmp = std::env::temp_dir().join(format!("small-gate-test-{}", std::process::id()));

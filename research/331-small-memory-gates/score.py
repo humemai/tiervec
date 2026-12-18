@@ -65,6 +65,8 @@ def want_rows(ctx, rows_by_name):
     if "mixedLoadOneHour" in rows_by_name:
         names += ["mixedLoadOneHour"]
     else:
+        if not ctx["smoke"]:  # the mix opens collections of both classes (the smoke has no collection of 20,000 rows)
+            names += ["mixedSearchThatOpensP99Ms.small", "mixedSearchThatOpensP99Ms.large"]
         names += ["mixedSearchOpenP50Ms", "mixedSearchOpenP99Ms", "mixedAddP99Ms", "mixedAddMaxMs", "mixedFailedSealsOrMerges", "mixedErrors",
                   "mixedSearchesDoneOfOffered", "mixedAddsDoneOfOffered", "mixedDeletesDoneOfOffered"]
     if "crashSafetyManyCollections" in rows_by_name:

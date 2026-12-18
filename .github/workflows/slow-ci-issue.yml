@@ -75,7 +75,7 @@ jobs:
             if [ -n "$number" ]; then
               gh api --method POST "repos/$REPO/issues/$number/comments" -F body=@"$body" --jq .html_url
             else
-              args=()
+              args=(-f 'assignees[]=tae898')
               IFS=, read -r -a labels <<< "$LABELS"
               for l in "${labels[@]}"; do args+=(-f "labels[]=$l"); done
               gh api --method POST "repos/$REPO/issues" -f title="$title" -F body=@"$body" "${args[@]}" --jq .html_url

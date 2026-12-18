@@ -80,5 +80,5 @@ jobs:
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "Failed again ($WHAT): $RUN_URL"
           else
-            gh issue create --title "$TITLE" --label bug --label area:ci --body "The workflow failed ($WHAT): $RUN_URL. The job log names the file. This issue is opened by the workflow itself and stays the one issue for it while it is open."
+            gh issue create --title "$TITLE" --assignee tae898 --label bug --label area:ci --body "The workflow failed ($WHAT): $RUN_URL. The job log names the file. This issue is opened by the workflow itself and stays the one issue for it while it is open."
           fi

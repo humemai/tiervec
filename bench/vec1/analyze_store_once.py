@@ -16,7 +16,9 @@ from collections import defaultdict
 TARGETS = (0.90, 0.95, 0.99)
 PAIRS = (("tv-over", "tv-own"), ("tv-over", "vec1-opq"), ("tv-own", "vec1-opq"), ("tv-over", "vec1-ivf"))
 STATES = ("warm", "cold")
-WARM_READ_LIMIT = 0.05  # a warm sweep that read more than 5 percent of the bytes per query of the cold one was not cached
+WARM_READ_LIMIT = (
+    0.05  # a warm sweep that read more than 5 percent of the bytes per query of the cold one was not cached
+)
 
 
 def med(xs):
@@ -41,15 +43,21 @@ def load(folder, label):
 
 
 def at_recall(points, target):
-    """p50 at the target recall from (recall, p50) grid points: linear between the neighbours, the point itself on a hit, None when never reached"""
+    """p50 at the target recall from (recall, p50) grid points: the point itself on an exact hit, linear between the two points that bracket the
+    target, None otherwise (never a point of another recall in its place)"""
     pts = sorted(points)
-    for (r0, l0), (r1, l1) in zip(pts, pts[1:]):
-        if r0 <= target <= r1 and r1 > r0:
-            return l0 + (l1 - l0) * (target - r0) / (r1 - r0)
     for r, lat in pts:
-        if r >= target:
+        if r == target:
             return lat
+    for (r0, l0), (r1, l1) in zip(pts, pts[1:]):
+        if r0 < target < r1:
+            return l0 + (l1 - l0) * (target - r0) / (r1 - r0)
     return None
+
+
+def why_none(points, target):
+    """the word for a missing value: the grid starts above the target (a latency below the first point), or never gets there"""
+    return "below grid" if points and min(r for r, _ in points) > target else "not reached"
 
 
 def main(argv):
@@ -71,19 +79,36 @@ def main(argv):
         rs = [d for d in rows if d["label"] == lab]
         arms = sorted({d["arm"] for d in rs})
         first = rs[0]
-        out.append(f"### {lab}, {first['n']:,} rows, {first['dim']} dimensions, {first['metric']}, SQLite {first['sqlite']}\n")
+        out.append(
+            f"### {lab}, {first['n']:,} rows, {first['dim']} dimensions, {first['metric']}, SQLite {first['sqlite']}\n"
+        )
         out.append(
             f"{first['threads']} build threads, {first['nq']} queries, one query thread, SQLite page cache {first['cache_kib'] // 1024} MiB, WAL, mmap off.\n"
         )
         out.append("Build (once per arm in this claim):\n")
-        out.append("| arm | load s | build s | database GiB | raw vectors GiB | peak RSS GiB | cgroup peak GiB | restart cold s | restart warm s |")
+        out.append(
+            "| arm | load s | build s | database GiB | raw vectors GiB | peak RSS GiB | claim cgroup peak so far GiB | restart cold s | restart warm s |"
+        )
         out.append("|---|---|---|---|---|---|---|---|---|")
         for arm in arms:
+
             def one(kind, key, arm=arm, phase="build", state="none"):
-                return med([d.get(key) for d in rs if d["arm"] == arm and d["kind"] == kind and d["phase"] == phase and d["state"] == state])
+                return med(
+                    [
+                        d.get(key)
+                        for d in rs
+                        if d["arm"] == arm and d["kind"] == kind and d["phase"] == phase and d["state"] == state
+                    ]
+                )
 
             def rst(state, arm=arm):
-                return med([d["restart_to_first_query_s"] for d in rs if d["arm"] == arm and d["kind"] == "restart" and d["state"] == state])
+                return med(
+                    [
+                        d["restart_to_first_query_s"]
+                        for d in rs
+                        if d["arm"] == arm and d["kind"] == "restart" and d["state"] == state
+                    ]
+                )
 
             gib = lambda v: None if v is None else v / 2**30  # noqa: E731
             kib = lambda v: None if not v else v / 2**20  # noqa: E731
@@ -99,16 +124,23 @@ def main(argv):
         rounds = sorted({k[2] for k in grid})
         out.append(f"\nRounds with scored rows: {rounds}\n")
         # proof of the cache state: bytes the process read from the disk per query (read_bytes of /proc/self/io)
-        out.append("Cache state proof: bytes read from the disk per query by the timed sweep (/proc/self/io read_bytes, median over rounds and grid points).\n")
+        out.append(
+            "Cache state proof: bytes read from the disk per query by the timed sweep (/proc/self/io read_bytes, median over rounds and grid points).\n"
+        )
         out.append("| arm | warm KiB per query | cold KiB per query | warm over cold | warm state holds |")
         out.append("|---|---|---|---|---|")
         valid_warm = {}
         for arm in arms:
             per = {}
             for st in STATES:
-                v = [d["io_read_bytes"] / d["nq"] / 1024 for k, g in grid.items() if k[0] == arm and k[1] == st for _, _, d in g]
+                v = [
+                    d["io_read_bytes"] / d["nq"] / 1024
+                    for k, g in grid.items()
+                    if k[0] == arm and k[1] == st
+                    for _, _, d in g
+                ]
                 per[st] = med(v)
-            ratio = None if not per["cold"] else (per["warm"] or 0) / per["cold"]
+            ratio = None if not per["cold"] or per["warm"] is None else per["warm"] / per["cold"]
             ok = ratio is not None and ratio <= WARM_READ_LIMIT
             valid_warm[arm] = ok
             out.append(
@@ -135,14 +167,21 @@ def main(argv):
             at = {}
             for arm in arms:
                 for t in TARGETS:
-                    vals = []
+                    vals, why = [], []
                     for r in rounds:
-                        g = grid.get((arm, st, r), [])
-                        vals.append(at_recall([(x[0], x[1]) for x in g], t) if g else None)
+                        g = [(x[0], x[1]) for x in grid.get((arm, st, r), [])]
+                        vals.append(at_recall(g, t) if g else None)
+                        why.append(why_none(g, t) if g else "no sweep")
                     at[(arm, t)] = vals
-                    out.append(f"| {arm} | {t} | " + " | ".join("not reached" if v is None else fmt(v) for v in vals) + f" | {fmt(med(vals))} |")
+                    out.append(
+                        f"| {arm} | {t} | "
+                        + " | ".join(why[i] if v is None else fmt(v) for i, v in enumerate(vals))
+                        + f" | {fmt(med(vals))} |"
+                    )
             out.append(f"\n#### {st}: paired ratio of p50 at equal recall (numerator over denominator, per round)\n")
-            out.append("| pair | recall | " + " | ".join(f"r{r}" for r in rounds) + " | median | lowest | highest | spread |")
+            out.append(
+                "| pair | recall | " + " | ".join(f"r{r}" for r in rounds) + " | median | lowest | highest | spread |"
+            )
             out.append("|---|---|" + "---|" * (len(rounds) + 4))
             for num, den in PAIRS:
                 if num not in arms or den not in arms:
@@ -156,7 +195,11 @@ def main(argv):
                         tail = f"{fmt(m, 3)} | {fmt(min(ok), 3)} | {fmt(max(ok), 3)} | {(max(ok) - min(ok)) / m * 100:.1f}%"
                     else:
                         tail = "n/a | | | "
-                    out.append(f"| {num} / {den} | {t} | " + " | ".join("n/a" if v is None else f"{v:.3f}" for v in rat) + f" | {tail} |")
+                    out.append(
+                        f"| {num} / {den} | {t} | "
+                        + " | ".join("n/a" if v is None else f"{v:.3f}" for v in rat)
+                        + f" | {tail} |"
+                    )
         out.append("")
     print("\n".join(out))
     return 0

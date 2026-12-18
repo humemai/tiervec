@@ -66,7 +66,11 @@ case "$MODE" in
       --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART" \
       --phase "$PHASE" --state "$STATE" ${H2H_SETTINGS:+--settings "$H2H_SETTINGS"}
     chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" -- "$PART"
-    ln -- "$PART" "$FINAL" ;;
+    if ! ln -- "$PART" "$FINAL"; then
+      if [ -e "$FINAL" ]; then echo "$FINAL appeared during the run (another attempt of this cell): this result is not published" >&2
+      else trap - EXIT; echo "could not link $PART to $FINAL (the result folder must allow hard links); the result is kept in $PART" >&2; fi
+      exit 2
+    fi ;;
   evict)
     "$H2H_BIN" evict --path "$H2H_WORK/cells/$DS-$SIZE-${4:?arm}/db.sqlite" ;;
   clean)

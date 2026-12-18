@@ -38,3 +38,17 @@ uv run python -I analyze.py <results>
 ```
 
 `cell.sh` documents its arguments. The size `smoke` is 20,000 rows and 50 queries. The cells of the study are queued from a kit that archives this folder and `rust/` at one commit, with the order of arms rotated per run.
+
+## Store-once kit (warm and cold)
+
+The question of the second kit: is tiervec still fast when the database holds the only full copy of the vectors? It adds the arm `tv-own` (`SqliteIndex::create`: the index keeps its own copy of every vector, the arm to set `tv-over` against) and splits a cell into two steps that the kit interleaves in rounds:
+
+```
+bash cell.sh build wiki 100k tv-own                 # load and build, keep the database in $H2H_WORK/cells/wiki-100k-tv-own
+bash cell.sh search wiki 100k 1 tv-own warm         # round 1, the file read through first: every page cached
+bash cell.sh search wiki 100k 1 tv-own cold         # round 1, before every query the file's pages and SQLite's cache are dropped
+bash cell.sh evict wiki 100k tv-own                 # untimed, between arms
+uv run python -I analyze_store_once.py <results>    # latency at equal recall, per round and paired, and the cache state proof
+```
+
+Cold needs no root: `fsync` and `posix_fadvise(DONTNEED)` on the database file, `PRAGMA shrink_memory` on the connection, before each query and untimed. The proof is `io_read_bytes` of every grid point (`read_bytes` of `/proc/self/io`, what the block layer fetched); a cold sweep that read 0 bytes exits 2. The kit that queues it (README, rounds, decision rule) is `tiervec-store-once-20261218`.

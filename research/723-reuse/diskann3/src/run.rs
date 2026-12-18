@@ -61,6 +61,8 @@ struct Lat {
     us: Vec<u64>,
     /// latency from the scheduled start (service time plus the wait behind late operations)
     sch: Vec<u64>,
+    /// the index (1-based) of each operation in the stream, parallel to `us`
+    at: Vec<u32>,
     bytes: u64,
     cnt: [u64; 3],
     slow: Vec<(u64, usize)>,
@@ -69,11 +71,36 @@ impl Lat {
     fn push(&mut self, us: u64, sch: u64, idx: usize) {
         self.us.push(us);
         self.sch.push(sch);
+        self.at.push(idx as u32);
         self.slow.push((sch, idx));
         if self.slow.len() > 64 {
             self.slow.sort_unstable_by(|a, b| b.cmp(a));
             self.slow.truncate(5);
         }
+    }
+    /// latency of these operations in each tenth of the operations that were done (also when the run stopped early): n, p50 and p99 of the
+    /// service time and of the time from the schedule, so a slow growth shows
+    fn by_tenth(&self, done: usize) -> String {
+        let mut parts = Vec::new();
+        for t in 0..10usize {
+            let (mut us, mut sch) = (Vec::new(), Vec::new());
+            for k in 0..self.at.len() {
+                if (self.at[k] as usize - 1) * 10 / done.max(1) == t {
+                    us.push(self.us[k]);
+                    sch.push(self.sch[k]);
+                }
+            }
+            parts.push(format!(
+                "{{\"tenth\":{},\"n\":{},\"p50_us\":{},\"p99_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{}}}",
+                t + 1,
+                us.len(),
+                pct(&mut us, 0.5),
+                pct(&mut us, 0.99),
+                pct(&mut sch, 0.5),
+                pct(&mut sch, 0.99)
+            ));
+        }
+        format!("[{}]", parts.join(","))
     }
     fn json(&mut self) -> String {
         let n = self.us.len();
@@ -168,6 +195,19 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         let _ = fs::remove_file(format!("{}{e}", db.display()));
     }
     let mut arm = make(&kind, &db, n)?;
+    let (kernel, kernel_ok) = crate::arms::kernel_of(&kind);
+    if !kernel_ok {
+        return Err(format!("{kind} runs on kernel `{kernel}` but this CPU has AVX2 and FMA: refusing to measure a slower build").into());
+    }
+    let cpus_allowed = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.strip_prefix("Cpus_allowed_list:")
+                    .map(|v| v.trim().to_string())
+            })
+        })
+        .unwrap_or_default();
     let load1 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let mut w = Workload::new(seed, n, 5000, &mix);
 
@@ -211,6 +251,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     // the static part: recall and latency per setting at checkpoint 0, and the setting for the stream
     let mut sw = String::new();
     let mut chosen = None;
+    let mut recalls: Vec<(f64, f64)> = Vec::new();
     let (mut best, mut best_r) = (arm.settings()[0], -1.0);
     for s in arm.settings() {
         arm.set(s);
@@ -222,6 +263,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             pct(&mut lat, 0.5),
             pct(&mut lat, 0.99)
         );
+        recalls.push((s, r));
         if r > best_r {
             (best, best_r) = (s, r);
         }
@@ -230,6 +272,15 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         }
     }
     let setting = fixed.or(chosen).unwrap_or(best);
+    if let Some(f) = fixed
+        && !recalls.iter().any(|(s, _)| *s == f)
+    {
+        // a fixed setting outside the list (vec1a, vec1b): measure it, so that `target_met` is a fact and the 10 s of this is untimed
+        arm.set(f);
+        let (r, _) = sweep(arm.as_mut(), &qs, &truth[0])?;
+        recalls.push((f, r));
+    }
+    let target_met = recalls.iter().any(|(s, r)| *s == setting && *r >= target);
     let label = if fixed.is_some() {
         format!("{kind}@{setting}")
     } else {
@@ -336,8 +387,9 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let [s, ad, up, de] = &mut cls;
     let line = format!(
-        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
+        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target_met\":{},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"kernel\":\"{kernel}\",\"cpus_allowed\":\"{cpus_allowed}\",\"mmap_mib\":{},\"cache_mib\":{},\"search_by_tenth\":{},\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
         if crate::arms::is_l2() { "l2" } else { "cos" },
+        target_met,
         w.len(),
         done as f64 / (stream_s - shift.as_secs_f64()).max(1e-9),
         status("VmHWM:"),
@@ -345,6 +397,9 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         status("RssFile:"),
         load1.trim(),
         load2.trim(),
+        crate::arms::mmap_mib(),
+        crate::arms::cache_mib(),
+        s.by_tenth(done),
         s.json(),
         ad.json(),
         up.json(),

@@ -123,6 +123,9 @@ fn run() -> Result<(), String> {
         .map_err(|_| "queries")?;
     let rounds: usize = arg(&args, "--rounds", "7").parse().map_err(|_| "rounds")?;
     let ef: usize = arg(&args, "--ef", "100").parse().map_err(|_| "ef")?;
+    if queries == 0 || rounds == 0 {
+        return Err("--queries and --rounds are at least 1".into());
+    }
     let mode = arg(&args, "--mode", "sq8");
     if mode != "sq8" && mode != "fp32" {
         return Err("--mode is sq8 or fp32".into());
@@ -172,7 +175,8 @@ fn run() -> Result<(), String> {
         }
         Ok((all, t.elapsed().as_secs_f64() * 1e6 / qs.len() as f64))
     };
-    search(&mut on)?; // warm the page cache and the caches
+    search(&mut on)?; // warm the page cache and the caches, and give both scratches their stamp and heap storage
+    search(&mut off)?;
     let (mut t_on, mut t_off) = (Vec::new(), Vec::new());
     let epoch = || {
         std::time::SystemTime::now()

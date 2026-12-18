@@ -30,7 +30,7 @@ case "$OUT" in
     tv=$(compgen -v | grep -E '^CARGO_TARGET_.*_(RUSTFLAGS|LINKER|RUNNER)$' || true)
     [ -z "$tv" ] || { echo "$tv is set: the kit builds with no flags" >&2; exit 2; }
     # only the paths that exist (grep exits 2 on a missing one, which pipefail would turn into "no match"); a search that fails is a refusal too
-    cfgs=(); for f in "$HOME/.cargo/config.toml" "$HOME/.cargo/config" src/rust/.cargo; do [ -e "$f" ] && cfgs+=("$f"); done
+    CH="${CARGO_HOME:-$HOME/.cargo}"; cfgs=(); for f in "$HOME/.cargo/config.toml" "$HOME/.cargo/config" "$CH/config.toml" "$CH/config" src/rust/.cargo; do [ -e "$f" ] && cfgs+=("$f"); done
     if [ "${#cfgs[@]}" -gt 0 ]; then
       rc_grep=0; found=$(grep -rIl -E 'rustflags|target-cpu|\[build\]' "${cfgs[@]}") || rc_grep=$?
       [ "$rc_grep" -le 1 ] || { echo "the search of the cargo configs failed (exit $rc_grep): refused" >&2; exit 2; }

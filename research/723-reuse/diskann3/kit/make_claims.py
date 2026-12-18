@@ -1,0 +1,53 @@
+"""Writes claims.tsv of the kit: one row per claim with the estimate of cpu cores, memory (GB), disk (GB), hours, and the timed flag.
+The estimates come from the laptop runs of the program (busy laptop, not results): peak RSS at 100k per arm, hours = operations / rate + load.
+Usage: python -I make_claims.py out.tsv"""
+import sys
+
+STUDY = "reuse-723-20261218a"
+RATE = 200
+OPS = {("write", "100k"): 150000, ("read", "100k"): 625000, ("write", "1m"): 600000, ("read", "1m"): 600000}
+ROWS = {"100k": 1e5, "1m": 1e6}
+# peak RSS GB at 100k (laptop observation), growth to 1M about 10x the data part plus the process
+RSS100 = {"dk": 0.3, "dk2": 0.3, "tv": 1.6, "tvt": 1.9, "vec1": 0.1, "vec1a": 0.1, "vec1b": 0.1, "vec1x": 0.3, "scan": 0.3}
+RSS1M = {"dk": 1.5, "dk2": 1.5, "tv": 9.0, "tvt": 10.0, "vec1": 0.5, "vec1a": 0.5, "vec1b": 0.5, "vec1x": 3.2, "scan": 3.2}
+CPU = {"dk": 2, "dk2": 2, "tv": 2, "tvt": 3, "vec1": 3, "vec1a": 3, "vec1b": 3, "vec1x": 3, "scan": 2}  # cores: a stream thread, background work, vec1 nthread 2
+# hours to load one template of DiskANN3 (serial inserts, ~19 ms each on a busy laptop) and of the other arms (bulk)
+LOAD_DK = {"100k": 0.5, "1m": 12.0}
+LOAD_OTHER = {"100k": 0.1, "1m": 1.0}
+FILE_GB100 = {"dk": 0.9, "dk2": 1.7, "tv": 1.1, "tvt": 1.2, "vec1": 0.9, "vec1a": 0.9, "vec1b": 0.9, "vec1x": 0.9, "scan": 0.9}
+
+rows = []
+def add(out, cpu, mem, disk, hours, timed, after="", note=""):
+    assert len(out) <= 30, out
+    rows.append((STUDY, out, cpu, mem, disk, round(hours, 2), "true" if timed else "false", after, note))
+
+add("build", 3, 4, 8, 0.4, False, note="cargo build --release --locked of the program, with vec1.c and bundled SQLite")
+add("smoke", 3, 2, 2, 0.3, False, "build", "every option x cosine and L2, 3,000 rows, 2,000 operations; check_smoke.py asserts scored rows for every option")
+add("tests", 2, 2, 2, 0.2, False, "build", "rollback, savepoint, reopen, 12 SIGKILL rounds on 1,500 rows, cosine and L2")
+for metric in ("cos", "l2"):
+    add(f"sweep-exact-{metric}", 2, 4, 6, 1.0, True, "smoke", "exact scan and untrained vec1, 10k to 800k rows: where p99 passes 100 ms")
+    for size in ("100k", "1m"):
+        for mix in ("write", "read"):
+            add(f"truth-{mix}-{size}-{metric}", 4, 3 if size == "100k" else 8, 1 if size == "100k" else 4, 0.1 if size == "100k" else 0.6, False, "smoke",
+                "exact answers of the checkpoints of the stream (shared by every arm of this mix, size, distance)")
+        for arm in ("dk", "dk2"):
+            add(f"tpl-{arm}-{size}-{metric}", 1, 1 if size == "100k" else 3, FILE_GB100[arm] * (1 if size == "100k" else 10), LOAD_DK[size], False, "smoke",
+                "slow serial load of DiskANN3, saved once and copied by the claims of this arm")
+        for mix in ("write", "read"):
+            ops = OPS[(mix, size)]
+            for arm in RSS100:
+                load = LOAD_OTHER[size]
+                if arm in ("dk", "dk2"):
+                    load = 0.2 if size == "100k" else 1.5  # copy of the template
+                hours = ops / RATE / 3600 + load + (0.15 if size == "100k" else 0.8)  # stream + load + checkpoints and probes
+                mem = (RSS100 if size == "100k" else RSS1M)[arm]
+                disk = FILE_GB100[arm] * (1 if size == "100k" else 10) * 1.3
+                after = f"truth-{mix}-{size}-{metric}" + (f",tpl-{arm}-{size}-{metric}" if arm in ("dk", "dk2") else "")
+                add(f"{arm}-{mix}-{size}-{metric}", CPU[arm], round(mem * 1.3 + 0.5, 1), round(disk, 1), hours, True, after,
+                    "paced at 200 ops/s; background work (tvt maintain, dk sweep) on its own thread and connection, its CPU counted")
+add("summary", 1, 1, 1, 0.05, False, "", "tables of every claim folder of the kit (analyze.py)")
+with open(sys.argv[1], "w") as f:
+    f.write("study\tout\tcpu\tmemory_gb\tdisk_gb\test_hours\ttimed\tafter\tnote\n")
+    for r in rows:
+        f.write("\t".join(str(x) for x in r) + "\n")
+print(len(rows), "claims")

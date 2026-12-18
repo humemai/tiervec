@@ -18,7 +18,8 @@
 //! the same check names, bars, gate names, and summary lines as the Java program. Where Java measures the heap, this program measures the
 //! resident set of the process: the check `memory peakAnonGiB` is the peak of `RssAnon` plus `VmSwap` (sampled every 100 ms, like Java) and
 //! `MEM` lines say `kind=rss`; there is no JVM heap, so `heapUsedGiB`, `heapCommittedGiB` and `gcCount` are absent or 0, and `MEM-PEAK` gives
-//! `VmHWM` beside it. Exit code 0: every gate passed; 1: a check failed or was not measured; 2: a wrong option.
+//! `VmHWM` beside it. At the end of the load and at every change of phase (never inside a timed window) an `ALLOC` line gives what the allocator
+//! says (glibc only): the bytes in use, and the freed bytes that it keeps, which are in `RssAnon` too (issue #703). Exit code 0: every gate passed; 1: a check failed or was not measured; 2: a wrong option.
 
 // Unix only (direct I/O, signals), and not under loom or shuttle, which replace the primitives of the library and remove the merge worker.
 #[cfg(all(unix, not(any(loom, shuttle))))]
@@ -137,10 +138,34 @@ mod gate {
         if let Some(p) = line.strip_prefix("PHASE ") {
             *PHASE.lock().unwrap() = p.to_string();
         }
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+        if line.starts_with("PHASE ") || line.starts_with("LOADED ") {
+            alloc_line();
+        }
     }
+
+    /// what the allocator holds beside `RssAnon`: freed memory that it keeps is not a leak (issue #703). It walks the free lists of the allocator,
+    /// so it is called between the timed windows only.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn alloc_line() {
+        let g = 1073741824.0;
+        // SAFETY: mallinfo2 has no precondition; it locks each arena while it reads it
+        let m = unsafe { libc::mallinfo2() };
+        say(format!(
+            "ALLOC kind=glibc phase={} inUseGiB={:.2} keptFreeGiB={:.2} rssAnonGiB={:.2}",
+            phase(),
+            (m.uordblks + m.hblkhd) as f64 / g,
+            m.fordblks as f64 / g,
+            status_kb("RssAnon") as f64 / 1048576.0
+        ));
+    }
+
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    fn alloc_line() {}
 
     fn num(v: f64) -> String {
         if v.is_nan() {

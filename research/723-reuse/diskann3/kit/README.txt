@@ -21,7 +21,7 @@ Claims (claims.tsv has cpu, memory, disk, hours and the timed flag of each; "aft
   <arm>-<mix>-<size>-<metric>   one stream run. The first question of #723: dk-write-100k-cos and dk-read-100k-cos (after truth-* and tpl-dk-100k-cos)
   sweep-exact-<metric>          p50 and p99 of scan and vec1x from 10,000 to 800,000 rows: where an exact scan stops meeting 100 ms
   summary                       tables of every result folder next to the script (analyze.py)
-Sizes: 100k and 1m. The 1m claims need a pool of at least 1,500,000 rows (KIT_POOL_1M, default the 3M prefix of tiervec#338 under the vectors root);
+Sizes: 100k and 1m. The 1m claims need a pool of at least 1,500,000 rows (KIT_POOL_1M, default the 10M prefix of tiervec#338, read by position under the vectors root);
 the program refuses with a message when the pool is too short. A claim of the 1m size and dk or dk2 needs the template: about 12 hours of serial load.
 
 Every claim has its own work folder KIT_WORK/claims/<claim> (removed at the end); shared inputs (truth, templates) are in KIT_WORK/shared/<size>-<metric>.

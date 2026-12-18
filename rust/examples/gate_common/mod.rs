@@ -203,6 +203,13 @@ impl Host {
     }
 }
 
+impl Host {
+    /// the tasks that wait in the timer (each holds what the tier that asked for it put in its closure)
+    pub fn pending_timers(&self) -> usize {
+        self.timer.0.lock().unwrap().len()
+    }
+}
+
 impl HostEnv for Host {
     fn spawn(&self, task: tiervec::Task) {
         let _ = self.tx.lock().unwrap().send(task);

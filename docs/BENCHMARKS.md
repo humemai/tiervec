@@ -531,6 +531,7 @@ What a run shows: a wrong answer, a lost or resurrected row, a rebuild or change
 cargo build --release --locked --example small_gate
 small_gate gate --dim 768 --scale 100 --dir EMPTY_DIR --drop-cache 'sync; uv run --no-project python -I research/331-small-memory-gates/kits/20261218/dropcache.py EMPTY_DIR'
 small_gate gate --smoke --dim 128 --dir EMPTY_DIR
+small_gate gate --dim 768 --scale 100 --data wiki-cohere-768/wikipedia_base_prefix10M.bin --queries wiki-cohere-768/wikipedia_query.bin --dir EMPTY_DIR
 uv run --no-project python -I research/331-small-memory-gates/score.py results/331/bars.properties EMPTY_DIR
 ```
 
@@ -540,7 +541,9 @@ The program is the Rust port of the Java `SmallMemoryGate` (removed with the Jav
 |---|---|
 | `--dim` | 768 or 1,536 (any dimension works) |
 | `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4.5 of 2,000, and 0.5 of 20,000, so the scale must be even. `10` is the 1,000-collection rehearsal (800, 150, 45, 5), `100` the 10,000 of the gate (8,000, 1,500, 450, 50: 2.36 million rows, 7.25 GB raw at 768). The Java program built 4 and 1 per step, 400 of 2,000 rows and 100 of 20,000 (3.26 million rows), which is not the mix of the issue |
-| `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program |
+| `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program. Gate 1 is only `REPORTED` in a smoke: a figure per collection over 11 collections divides the fixed cost of the process by 11 |
+| `--data`, `--queries` | The published vectors, as `.fbin` files (uint32 rows, uint32 dimension, float32 values), the files of the #321 gates. Collection `c` takes one contiguous slice of `--data` in the order of the collections, slices do not overlap, and a file with fewer rows than the mix (2.36 million at `--scale 100`) is refused. Rows that no collection holds (the adds of gates 4 and 8, and everything of gate 11) are held-out rows after the last slice (at least 100,000 must be left, or `--allow-short`, for a smoke). Queries are the rows of `--queries` when it has at least 2,000, else held-out rows from the end of `--data`. Rows are scaled to unit length when read (the index measures by cosine) and read with `pread` row by row, so the file is not in the heap or in the anonymous memory. The result lines say `data=<name>`, the folder of the file or `--data-name`. Without `--data` the vectors are generated and a run that is not a `--smoke` exits 3 (a rehearsal is not the gate) |
+| `--timer-drain-seconds` | After gate 1, wait this long and report the heap per closed collection again (`SMALLGATE-TIMERS-DRAINED`): a diagnosis of what the host's timer holds, not a gate |
 | `--dir` | An empty directory for the collections and the results |
 | `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |
 | `--host-timer` | `true` (default): the host has a timer. `false`: it has none, and the library asks for `maintain()` calls instead |
@@ -572,12 +575,13 @@ What "heap" is. The Java program read the live heap after full collections. This
 
 What the program does not do yet, and what to read with its figures:
 
-- The vectors are generated (clustered unit vectors, seeded), not real embeddings. The result lines say `data=generated`. Memory and latency depend on the rows and the dimension, not on the values; recall on clusters is easier than on real data. The stream of random numbers is not the JVM's (`SplittableRandom.nextGaussian` is not ported), so the rows are the same construction as the Java rows, not the same numbers.
+- Without `--data` the vectors are generated (clustered unit vectors, seeded) and the result lines say `data=generated`; such a run is a rehearsal (exit 3) unless it is a smoke. The gate itself runs with `--data` on the published vectors. Generated rows have the construction of the Java rows, not the same numbers (`SplittableRandom.nextGaussian` is not ported).
+- Gate 1 at the full mix is bounded below by what the host's timer holds: the library asks the timer for a seal by age (60 s), and the task keeps the memory of the tier struct (about 1.6 KB) alive until it runs, also after `close` ([#711](https://github.com/humemai/tiervec/issues/711)). `SMALLGATE-TIMERS` prints the tasks that wait.
 - The mix is the one of the issue (450 collections of 2,000 rows and 50 of 20,000). The Java program built 400 and 100, so its figures at 10,000 collections are for 3.26 million rows, not 2.36 million.
-- Each run is one run of one process. The gate asks for three runs per dimension; the kit [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) has one claim for each, and says in its README how a loaded host affects each gate.
+- Each run is one run of one process. The gate asks for three runs per dimension; the kit [`research/331-small-memory-gates/kits/20261218b`](../research/331-small-memory-gates/kits/20261218b) has one claim for each, and says in its README how a loaded host affects each gate.
 - The unload of gates 6 and 7 times `checkpoint` and `close`; the release of the memory when the tier is dropped afterwards is not timed, as the garbage collection after `close` was not in Java.
 
-The tests of the example (`cargo test --release --locked`, which CI runs) check the mix of the issue, the percentile and the ledger, the counting allocator, and run every gate at the smoke size (11 collections, 2 s of mixed load, 2 kills): the correctness checks must pass, a timing or memory bar may fail on a shared runner. There is no rehearsal workflow yet; the kit in [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) is the run on the benchmark host.
+The tests of the example (`cargo test --release --locked`, which CI runs) check the mix of the issue, the percentile and the ledger, the counting allocator (an allocator of the test's own), the slices and held-out rows of `--data`, and run every gate at the smoke size (11 collections, 2 s of mixed load, 2 kills): the correctness checks must pass, a timing or memory bar may fail on a shared runner. There is no rehearsal workflow yet; the kit in [`research/331-small-memory-gates/kits/20261218b`](../research/331-small-memory-gates/kits/20261218b) is the run on the benchmark host (the kit `20261218` ran generated data and is a first look).
 
 ## Memory per row
 

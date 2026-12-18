@@ -7,7 +7,9 @@
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
-use tiervec::{BuildKind, Config, HostEnv, Metric, Permit, SumOrder, Task, TieredIndex};
+use tiervec::{
+    Batch, BuildKind, Config, HostEnv, IdVector, Metric, Permit, SumOrder, Task, TieredIndex,
+};
 
 /// a host with a timer that keeps its tasks until the test runs them, and runs `spawn` inline
 struct Host {
@@ -69,9 +71,15 @@ fn tier(host: &Arc<Host>, age_ms: i64) -> Arc<TieredIndex> {
 fn a_tier_that_stays_open_is_sealed_by_age_through_the_timer() {
     let host = Host::new();
     let t = tier(&host, 10);
-    for i in 0..4 {
-        t.add(i, &[i as f32, 1.0]).unwrap();
-    }
+    // one batch: a write that comes after the age (a pause of the test thread) could seal the tail in the host's inline task, and the
+    // assertion below would fail with nothing wrong; the commit path of a batch starts no seal
+    let rows: Vec<IdVector> = (0..4)
+        .map(|i| IdVector {
+            id: i,
+            v: vec![i as f32, 1.0],
+        })
+        .collect();
+    t.apply(&Batch::new(rows, vec![])).unwrap();
     assert_eq!(t.segment_count(), 0);
     assert!(
         !host.timers.lock().unwrap().is_empty(),

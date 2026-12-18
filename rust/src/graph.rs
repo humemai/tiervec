@@ -6,6 +6,8 @@
 use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
 use crate::kernel;
+use crate::mapped::Vectors;
+use crate::prefetch;
 use crate::rabitq::RabitqQuery;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
@@ -251,6 +253,9 @@ pub struct Scratch {
     pub(crate) fp32: u64,
     /// the exact scans that the last search of one segment ran (at most one): what a hosted tier counts for `searchesWithParallelScan`
     pub(crate) scans: u32,
+    /// set by `set_prefetch` (a timing switch; the hits are the same): `None` is the automatic choice, `Some(false)` never asks for the rows of
+    /// the neighbors before the walk scores them, `Some(true)` always does, for the rows that the walk reads
+    prefetch: Option<bool>,
 }
 
 impl Scratch {
@@ -262,6 +267,14 @@ impl Scratch {
     /// row that it visits
     pub fn fp32_reads(&self) -> u64 {
         self.fp32
+    }
+
+    /// Forces the prefetch of the walk off (`Some(false)`) or on (`Some(true)`, for SQ8 codes, fp32 rows and fp16 rows at any size), or
+    /// returns to the automatic choice (`None`, the default: see `PREFETCH_MIN_CODE_BYTES`). The hits do not depend on it, only the time; it
+    /// exists to time the walk with and without it (issue #607).
+    #[doc(hidden)]
+    pub fn set_prefetch(&mut self, force: Option<bool>) {
+        self.prefetch = force;
     }
 
     /// asks the context now and starts a new interval; true when it says stop
@@ -325,6 +338,25 @@ impl Scratch {
     }
 }
 
+/// The size of the SQ8 codes of a segment (rows times dimensions, in bytes) from which the walk asks for the rows of the neighbors before it
+/// scores them (issue #607, item 1); below it the walk does not, since the prefetch costs more than it saves when the codes sit in the cache.
+/// Measured on one EX63 P core, one thread, 768 dimensions, a shared host, random rows (`results/607-small`): the SQ8 walk was 0.927 times
+/// as fast with the prefetch at 2,000 rows (1,536,000 bytes of codes, slower) and 1.082 times at 5,000 rows (3,840,000 bytes, faster), and
+/// faster in every larger cell. 2 MiB lies between the two cells; where between them the crossover lies was not measured.
+pub(crate) const PREFETCH_MIN_CODE_BYTES: usize = 2 << 20;
+
+/// which rows the walk of one search asks for ahead of scoring
+#[derive(Clone, Copy, PartialEq)]
+enum Ahead {
+    /// none: the default for fp32 and fp16 walks (they lose or tie at every measured size up to 100,000 rows, win only at 1,000,000 rows,
+    /// the crossover is not measured, and fp16 was not measured), for RaBitQ walks, and for SQ8 walks below `PREFETCH_MIN_CODE_BYTES`
+    No,
+    /// the SQ8 codes and their three factors
+    Codes,
+    /// the rows of the fp32 or fp16 vectors (only when forced on, for timing)
+    Rows,
+}
+
 /// what one search of one segment reads: the segment, the query as the kernels get it, and the rows that may be returned
 struct Search<'a> {
     seg: &'a Segment,
@@ -334,6 +366,8 @@ struct Search<'a> {
     query_sum: f32,
     query_norm: f32,
     q8: bool,
+    /// what the walk asks for ahead of scoring, chosen once for the search
+    ahead: Ahead,
     /// the query of the RaBitQ estimator, when the segment walks on RaBitQ codes (they replace the SQ8 codes for the walk)
     rabitq: Option<RabitqQuery>,
     context: Option<&'a dyn SearchContext>,
@@ -386,6 +420,37 @@ impl Search<'_> {
             Metric::Cosine => 1.0 - (k.dot)(query, &buf),
             Metric::Dot => -(k.dot)(query, &buf),
         })
+    }
+
+    /// Gather first, score second (issue #607): asks the cache for what `distance` reads of the rows of `list` that the walk has not seen,
+    /// so that the loads of the rows overlap instead of following one another. A hosted vector is not here to ask for.
+    #[inline(always)]
+    fn warm(&self, s: &Scratch, list: &[u32]) {
+        if self.ahead == Ahead::No {
+            return;
+        }
+        let dim = self.seg.info.dim;
+        for &x in list {
+            let row = x as usize;
+            if s.stamp[row] == s.walk {
+                continue;
+            }
+            match (self.ahead, self.seg.sq8.as_ref()) {
+                (Ahead::Codes, Some(sq8)) => {
+                    prefetch::range(&sq8.codes, row * dim, dim);
+                    prefetch::range(&sq8.base, row, 1);
+                    prefetch::range(&sq8.delta, row, 1);
+                    prefetch::range(&sq8.norm, row, 1);
+                }
+                _ => {
+                    if let Vectors::Half(h) = &self.seg.vectors {
+                        prefetch::range(h, row * dim, dim);
+                    } else if let Some(f) = self.seg.vectors.as_f32() {
+                        prefetch::range(f, row * dim, dim);
+                    }
+                }
+            }
+        }
     }
 
     /// the distance of the walk: from the SQ8 codes when the graph has them
@@ -447,7 +512,9 @@ impl Search<'_> {
             }
             let c = c as usize;
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            for &x in self.seg.edges0.get(from..to).unwrap_or_default() {
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            self.warm(s, list);
+            for &x in list {
                 let row = x as usize;
                 if s.stamp[row] == s.walk {
                     continue;
@@ -522,7 +589,9 @@ impl Search<'_> {
             s.candidates.pop();
             let c = c as usize;
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            for &x in self.seg.edges0.get(from..to).unwrap_or_default() {
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            self.warm(s, list);
+            for &x in list {
                 let row = x as usize;
                 if s.stamp[row] == s.walk {
                     continue;
@@ -712,6 +781,7 @@ fn prepare<'a>(
         query_sum: kernel::sum(&s.query),
         query_norm: (seg.kernel.dot)(&s.query, &s.query),
         q8: walks_on_codes(seg),
+        ahead: ahead(seg, s.prefetch),
         rabitq: seg
             .rabitq
             .as_ref()
@@ -762,6 +832,21 @@ pub(crate) fn scan_found(
     let found = search.scan(s, params.k, defer);
     s.fp32 = search.fp32.get();
     found
+}
+
+/// what the walk of `seg` asks for ahead: by default the SQ8 codes of a segment of at least `PREFETCH_MIN_CODE_BYTES`, nothing else; a forced
+/// choice (`Scratch::set_prefetch`) overrides the size, and for a forced `true` the rows that the walk reads
+fn ahead(seg: &Segment, force: Option<bool>) -> Ahead {
+    if force == Some(false) || seg.rabitq.is_some() {
+        return Ahead::No;
+    }
+    let codes = seg.sq8.as_ref().filter(|_| walks_on_codes(seg));
+    match (codes, force) {
+        (Some(_), Some(true)) => Ahead::Codes,
+        (Some(c), None) if c.codes.len() >= PREFETCH_MIN_CODE_BYTES => Ahead::Codes,
+        (None, Some(true)) => Ahead::Rows,
+        _ => Ahead::No,
+    }
 }
 
 /// whether a walk of this segment runs on codes (RaBitQ when it has them, else SQ8) and ranks its answers in fp32 afterwards (`SealedGraph.walksOnCodes`)

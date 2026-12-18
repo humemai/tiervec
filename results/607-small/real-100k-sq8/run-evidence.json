@@ -1,0 +1,103 @@
+{
+ "cpu": 1.0,
+ "cpus": null,
+ "cpuset": "0-19",
+ "foreign_cpu_max": 0.217,
+ "foreign_trees": 1,
+ "freq_khz_end": {
+  "0": 5015679,
+  "1": 4979218,
+  "10": 800000,
+  "11": 800000,
+  "12": 800000,
+  "13": 800000,
+  "14": 3330299,
+  "15": 2794322,
+  "16": 4601278,
+  "17": 800000,
+  "18": 800000,
+  "19": 4606276,
+  "2": 4972641,
+  "3": 5022855,
+  "4": 5015753,
+  "5": 800000,
+  "6": 5036858,
+  "7": 5001520,
+  "8": 4602242,
+  "9": 800000
+ },
+ "freq_khz_start": {
+  "0": 4929142,
+  "1": 4973489,
+  "10": 800000,
+  "11": 800000,
+  "12": 800000,
+  "13": 800000,
+  "14": 800000,
+  "15": 800000,
+  "16": 800000,
+  "17": 800000,
+  "18": 800000,
+  "19": 1199947,
+  "2": 5100000,
+  "3": 2831009,
+  "4": 800000,
+  "5": 800000,
+  "6": 800000,
+  "7": 5100000,
+  "8": 1201644,
+  "9": 800000
+ },
+ "gate_max_c": null,
+ "gate_ok": null,
+ "gate_temp_c": null,
+ "gate_wait_s": null,
+ "governor": "powersave",
+ "governor_ok": null,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "job": "prefetch-607-small-20261218@rand-100k-fp32",
+   "overlap_s": 64.513
+  },
+  {
+   "job": "prefetch-607-small-20261218@rand-100k-sq8",
+   "overlap_s": 64.513
+  },
+  {
+   "job": "tiervec-gates-rust-20261218b@d768-10m-bd-r1",
+   "overlap_s": 64.513
+  }
+ ],
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "d958c91f9b0617077550b7089367b11a3e881f11928e36fc9829c0f0f23ccf90",
+ "mem_avail_gb_start": 58.63,
+ "memory_gb": 2.0,
+ "no_turbo": 0,
+ "pkg_c_end": 84.0,
+ "pkg_c_start": 78.0,
+ "power": {
+  "arm": "on",
+  "end": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  },
+  "held": true,
+  "kind": "timed",
+  "posture": null,
+  "start": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  }
+ },
+ "qualification": "none",
+ "sampled_s": 64.513,
+ "throttle_max_ms": 1000,
+ "throttle_ms": 0,
+ "turbo_ok": null
+}

@@ -1,0 +1,20 @@
+built 100000 x 768 in 84 s
+ROUNDS epoch_start 1797586650.144
+ROUND 1 rows 100000 dim 768 mode fp32 off_us 1087.89 on_us 1113.63
+ROUND 2 rows 100000 dim 768 mode fp32 off_us 1092.66 on_us 1109.72
+ROUND 3 rows 100000 dim 768 mode fp32 off_us 1080.23 on_us 1131.58
+ROUND 4 rows 100000 dim 768 mode fp32 off_us 1081.88 on_us 1125.27
+ROUND 5 rows 100000 dim 768 mode fp32 off_us 1089.76 on_us 1113.05
+ROUND 6 rows 100000 dim 768 mode fp32 off_us 1045.06 on_us 1016.46
+ROUND 7 rows 100000 dim 768 mode fp32 off_us 988.86 on_us 1032.31
+ROUND 8 rows 100000 dim 768 mode fp32 off_us 994.40 on_us 1026.76
+ROUND 9 rows 100000 dim 768 mode fp32 off_us 1001.59 on_us 1016.13
+ROUND 10 rows 100000 dim 768 mode fp32 off_us 992.11 on_us 972.19
+ROUND 11 rows 100000 dim 768 mode fp32 off_us 950.80 on_us 962.87
+ROUND 12 rows 100000 dim 768 mode fp32 off_us 949.30 on_us 961.73
+ROUND 13 rows 100000 dim 768 mode fp32 off_us 951.88 on_us 961.58
+ROUND 14 rows 100000 dim 768 mode fp32 off_us 947.72 on_us 961.01
+ROUND 15 rows 100000 dim 768 mode fp32 off_us 951.11 on_us 963.63
+ROUNDS epoch_end 1797586665.481
+SUMMARY rows 100000 dim 768 mode fp32 rounds 15 off_us q1 951.11 med 994.40 q3 1081.88 on_us q1 962.87 med 1016.46 q3 1113.05 ratio_off_over_on q1 0.968 med 0.986 q3 0.987 hits_equal_every_round true
+rows 100000 dim 768 mode fp32 ef 100 queries 500 rounds 15: median us per search, without 994.4, with 1016.5, ratio 0.978; hits equal in every round

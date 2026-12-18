@@ -66,6 +66,7 @@ mod lock;
 mod manifest;
 mod mapped;
 mod pending;
+mod prefetch;
 mod quantkernel;
 mod rabitq;
 mod segment;

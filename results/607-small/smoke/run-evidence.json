@@ -1,0 +1,99 @@
+{
+ "cpu": 1.0,
+ "cpus": null,
+ "cpuset": "0-19",
+ "foreign_cpu_max": 0.228,
+ "foreign_trees": 1,
+ "freq_khz_end": {
+  "0": 5033981,
+  "1": 5054546,
+  "10": 4616706,
+  "11": 4574145,
+  "12": 4601526,
+  "13": 4600296,
+  "14": 1200628,
+  "15": 4594371,
+  "16": 800000,
+  "17": 800000,
+  "18": 1498114,
+  "19": 1495151,
+  "2": 1909234,
+  "3": 800000,
+  "4": 800000,
+  "5": 800000,
+  "6": 5014913,
+  "7": 5027416,
+  "8": 800000,
+  "9": 800000
+ },
+ "freq_khz_start": {
+  "0": 800000,
+  "1": 800000,
+  "10": 800000,
+  "11": 800000,
+  "12": 808594,
+  "13": 800000,
+  "14": 800000,
+  "15": 800000,
+  "16": 800000,
+  "17": 800000,
+  "18": 800000,
+  "19": 800000,
+  "2": 5200000,
+  "3": 800000,
+  "4": 800000,
+  "5": 800000,
+  "6": 3196619,
+  "7": 5200000,
+  "8": 800000,
+  "9": 800000
+ },
+ "gate_max_c": null,
+ "gate_ok": null,
+ "gate_temp_c": null,
+ "gate_wait_s": null,
+ "governor": "powersave",
+ "governor_ok": null,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "job": "tiervec-gates-rust-20261218b@d768-10m-bd-r1",
+   "overlap_s": 62.985
+  },
+  {
+   "job": "tiervec-widths-20261218@wiki768-rabitq1",
+   "overlap_s": 62.985
+  }
+ ],
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "d958c91f9b0617077550b7089367b11a3e881f11928e36fc9829c0f0f23ccf90",
+ "mem_avail_gb_start": 60.84,
+ "memory_gb": 0.5,
+ "no_turbo": 0,
+ "pkg_c_end": 76.0,
+ "pkg_c_start": 66.0,
+ "power": {
+  "arm": "on",
+  "end": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  },
+  "held": true,
+  "kind": "untimed",
+  "posture": null,
+  "start": {
+   "max_perf_pct": 100,
+   "no_turbo": 0,
+   "pl1_uw": 95000000,
+   "pl2_uw": 125000000
+  }
+ },
+ "qualification": "none",
+ "sampled_s": 62.985,
+ "throttle_max_ms": 1000,
+ "throttle_ms": 0,
+ "turbo_ok": null
+}

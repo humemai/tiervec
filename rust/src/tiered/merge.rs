@@ -6,7 +6,7 @@
 //! write lock. A write that hides a row of an input while the build runs is applied to the new segment at the swap (`carryOver`). The inputs
 //! are dropped at the swap; their files are removed by the cleanup of the next checkpoint.
 
-use super::maintain::{C_FAILURES, SEAL};
+use super::maintain::{C_FAILURES, SEAL, clock_ns};
 use super::*;
 use crate::config::MergeMode;
 use std::time::Duration;
@@ -36,8 +36,8 @@ pub(crate) struct Beside {
     sealed: AtomicU64,
     /// the merge has left its build, or a seal beside it failed: no more seals beside it
     over: AtomicBool,
-    /// the seals that ran: rows and time
-    done: Mutex<Vec<(u64, Duration)>>,
+    /// the seals that ran: rows, time and the end of the task (`clock_ns`)
+    done: Mutex<Vec<(u64, Duration, u64)>>,
     failures: AtomicU64,
 }
 
@@ -90,7 +90,7 @@ impl TieredIndex {
         match self.seal_inner(true, true) {
             Ok((Sealed::Ran, rows, _permit)) => {
                 b.sealed.fetch_add(rows, Ordering::AcqRel);
-                lock(&b.done).push((rows, started.elapsed()));
+                lock(&b.done).push((rows, started.elapsed(), clock_ns()));
             }
             Ok(_) | Err(Error::Closed) | Err(Error::BuildRefused { .. }) => {}
             Err(e) => {
@@ -104,8 +104,8 @@ impl TieredIndex {
     /// counts the seals that ran beside a merge, after the merge has let the work lock go
     fn flush_beside(&self, b: &Beside) {
         let done = std::mem::take(&mut *lock(&b.done));
-        for (rows, took) in done {
-            self.count_seal(rows, took);
+        for (rows, took, end) in done {
+            self.count_seal_at(rows, took, end);
         }
         self.bump(C_FAILURES, b.failures.swap(0, Ordering::AcqRel));
     }

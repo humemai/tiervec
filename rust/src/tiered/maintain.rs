@@ -259,7 +259,7 @@ struct TaskLog {
 }
 
 /// the nanoseconds since the first call in this process: the stamps of the task log, as `System.nanoTime()` is the origin of Java's
-fn clock_ns() -> u64 {
+pub(super) fn clock_ns() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
@@ -1256,9 +1256,13 @@ impl TieredIndex {
 
     /// the work of a seal, counted at its swap
     pub(super) fn count_seal(&self, rows: u64, took: Duration) {
-        let c = &self.maint.counters;
         // the end of the task is read before any callback of the sink: a slow sink does not move it
-        let end = clock_ns();
+        self.count_seal_at(rows, took, clock_ns());
+    }
+
+    /// `count_seal` for a seal that ended at `end` (`clock_ns`): a seal beside a merge is counted when the merge is over
+    pub(super) fn count_seal_at(&self, rows: u64, took: Duration, end: u64) {
+        let c = &self.maint.counters;
         let ns = took.as_nanos() as u64;
         self.log_task(1, end, ns, rows);
         self.bump(C_SEALS, 1);

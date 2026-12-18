@@ -250,7 +250,7 @@ fn main() -> Result<(), String> {
     println!("{note}");
 
     let kernel: String;
-    let (anon0, file0) = (status("RssAnon:"), status("RssFile:"));
+    let anon0 = status("RssAnon:");
     let load0 = load_line();
     let tb = Instant::now();
     // the width under test: build the codes, and a closure that returns the best `n` row ids for a query
@@ -316,7 +316,7 @@ fn main() -> Result<(), String> {
             "dataset\twidth\trows\tdim\tqueries\tseed\tkernel\tcpu\tcommit\tbuild_seconds\tcode_bytes_per_row\tanon_bytes_per_row\theld_bytes_per_row\tfile_rss_bytes\tpeak_rss_bytes\thost_cpu\thost_memory_gb\tload_before\tload_after\n{dataset}\t{width}\t{rows}\t{dim}\t{nq}\t{seed}\t{kernel}\t{}\t{commit}\t{build_s:.2}\t{code_row_bytes}\t{anon_per_row:.1}\t{:.1}\t{}\t{hwm}\t{}\t{}\t{load0}\t{load1}\n",
             cpu_model(),
             held as f64 / rows as f64,
-            file1.saturating_sub(file0),
+            file1,
             std::env::var("HUMEM_HOST_CPU").unwrap_or_default(),
             std::env::var("HUMEM_HOST_MEMORY_GB").unwrap_or_default(),
         ),
@@ -328,6 +328,7 @@ fn main() -> Result<(), String> {
 
     let maxn = K * FACTORS[FACTORS.len() - 1];
     let mut hits = [0usize; FACTORS.len()];
+    let mut reranked = [0usize; FACTORS.len()];
     let mut v2 = vec![0.0f32; dim];
     for (q, t) in qs.iter().zip(&tr) {
         let cand: Vec<u32> = if let Some(rq) = &rq_opt {
@@ -356,19 +357,20 @@ fn main() -> Result<(), String> {
                     (score(metric, q, &v2), r)
                 })
                 .collect();
+            reranked[fi] += sc.len();
             sc.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             hits[fi] += sc.iter().take(K).filter(|x| t.contains(&x.1)).count();
         }
     }
     let mut tsv = String::from(
-        "dataset\twidth\tkernel\tfactor\tcandidates\trecall@10\tqueries\tscored_rows\n",
+        "dataset\twidth\tkernel\tfactor\tcandidates\trecall@10\tqueries\treranked_rows\n",
     );
     for (fi, &fac) in FACTORS.iter().enumerate() {
         tsv += &format!(
             "{dataset}\t{width}\t{kernel}\t{fac}\t{}\t{:.4}\t{nq}\t{}\n",
             K * fac,
             hits[fi] as f64 / (nq * K) as f64,
-            nq * K
+            reranked[fi]
         );
     }
     fs::write(out.join("recall.tsv"), &tsv).map_err(|e| e.to_string())?;

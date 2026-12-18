@@ -59,7 +59,7 @@ def want_rows(ctx, rows_by_name):
             continue
         names += [f"idleHeapBytes.rows{r}", f"activeHeapBytes.rows{r}", f"unloadChangedP50Ms.rows{r}", f"unloadChangedP99Ms.rows{r}"]
         names += [f"coldOpenFirstSearchP50Ms.rows{r}"]
-        if rows_by_name.get(f"coldOpenFirstSearchP50Ms.rows{r}", {}).get("status") in ("PASS", "FAIL"):
+        if rows_by_name.get(f"coldOpenFirstSearchP50Ms.rows{r}", {}).get("status") in ("PASS", "FAIL", "REPORTED"):
             names += [f"coldOpenFirstSearchP99Ms.rows{r}"]
         want = min(max(c // 2, 1), 5)
         if c > want:  # a collection that the gate 4 did not write to: unchanged unload, and a recall
@@ -154,7 +154,7 @@ def close(a, b):
 def score(bars, run):
     """returns (verdict_code, lines)"""
     run = Path(run)
-    problems, lines = [], []
+    problems, lines, over = [], [], []
     try:
         ctx = shape((run / "result.txt").read_text())
         rows = list(csv.DictReader((run / "gates.tsv").open(newline=""), delimiter="\t"))
@@ -193,6 +193,13 @@ def score(bars, run):
         if r["op"] != op or not close(got_bar, bar):
             problems.append(f"{name}: the row says {r['op']} {r['bar']}, the bars file gives {op} {bar:g}")
         ok = not math.isnan(value) and (value <= got_bar if r["op"] == "<=" else value >= got_bar)
+        if status == "REPORTED":
+            # a smoke reports its timing bars (a busy host is not a fault of the plumbing); any other run keeps them
+            if not (ctx["smoke"] and (re.search(r"Ms", name) or "DoneOfOffered" in name)):
+                problems.append(f"{name}: a reported figure that has a bar")
+            elif not ok:
+                over.append(f"  smoke, reported only: {name} value={r['value']} {r['op']} {r['bar']} is over its bar")
+            continue
         if (status == "PASS") != ok:
             problems.append(f"{name}: value {r['value']} {r['op']} {r['bar']} is {'a pass' if ok else 'a fail'}, the row says {status}")
     for name in want_rows(ctx, by):
@@ -210,6 +217,7 @@ def score(bars, run):
     for r in rows:
         if r["status"] in ("FAIL", "NOT-MEASURED", "NOT-RUN"):
             lines.append(f"  gate {r['gate']} {r['check']}: {r['status']} value={r['value']} {r['op']} {r['bar']} {r['note']}".rstrip())
+    lines.extend(over)
     for p in problems:
         lines.append(f"  PROBLEM {p}")
     if problems:

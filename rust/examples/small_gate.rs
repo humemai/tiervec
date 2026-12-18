@@ -764,6 +764,9 @@ mod gate {
     }
 
     fn check(gate: &str, name: &str, value: f64, op: &'static str, bar: f64) {
+        // a smoke judges the plumbing (rows, counts, bytes, kills), not the clock of a host that may be busy: its timing bars are reported, with the bar and the
+        // value in the row, and never fail it. A run that is not a smoke keeps every bar.
+        let smoke_timing = SMOKE.load(Ordering::Acquire) && is_timing(name);
         let ok = !value.is_nan()
             && if op == "<=" {
                 value <= bar
@@ -776,9 +779,24 @@ mod gate {
             value: exact_text(value),
             op,
             bar: exact_text(bar),
-            status: if ok { PASS } else { FAIL },
-            note: String::new(),
+            status: if smoke_timing {
+                REPORTED
+            } else if ok {
+                PASS
+            } else {
+                FAIL
+            },
+            note: if smoke_timing {
+                "smoke:_timing_reported_only".into()
+            } else {
+                String::new()
+            },
         });
+    }
+
+    /// a bar of time or of pace (a check of milliseconds, or of operations done of offered)
+    fn is_timing(name: &str) -> bool {
+        name.contains("Ms") || name.contains("DoneOfOffered")
     }
 
     /// a check that passes when value <= bar

@@ -26,7 +26,13 @@ case "$OUT" in
   build)
     # a build with other flags is a different measurement: refuse them (environment, cargo config of the user, of the source tree)
     for v in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET; do [ -z "${!v:-}" ] || { echo "$v is set: the kit builds with no flags" >&2; exit 2; }; done
-    if grep -rIl -E 'rustflags|target-cpu|\[build\]' "$HOME/.cargo/config.toml" "$HOME/.cargo/config" src/rust/.cargo 2>/dev/null | grep -q .; then echo "a cargo config sets build flags: refused" >&2; exit 2; fi
+    # only the paths that exist (grep exits 2 on a missing one, which pipefail would turn into "no match"); a search that fails is a refusal too
+    cfgs=(); for f in "$HOME/.cargo/config.toml" "$HOME/.cargo/config" src/rust/.cargo; do [ -e "$f" ] && cfgs+=("$f"); done
+    if [ "${#cfgs[@]}" -gt 0 ]; then
+      rc_grep=0; found=$(grep -rIl -E 'rustflags|target-cpu|\[build\]' "${cfgs[@]}") || rc_grep=$?
+      [ "$rc_grep" -le 1 ] || { echo "the search of the cargo configs failed (exit $rc_grep): refused" >&2; exit 2; }
+      [ -z "$found" ] || { echo "a cargo config sets build flags: refused ($found)" >&2; exit 2; }
+    fi
     (cd src/rust && CARGO_TARGET_DIR="$GATE_WORK/target" cargo build --release --locked --example small_gate) > "$OUT/cargo.log" 2>&1
     { (cd src/rust && cargo --version && rustc --version); echo "commit $(cat COMMIT)"; sha256sum "$BIN"; } > "$OUT/versions.txt"
     (cd src/rust && rustc --version) | grep -q "rustc $GATE_RUSTUP_TOOLCHAIN" || { echo "rustc is not $GATE_RUSTUP_TOOLCHAIN" >&2; exit 2; }

@@ -372,13 +372,19 @@ mod gate {
                 TAIL_RESERVE.min(rows / 4)
             };
             let held_from = if lens.is_empty() { held_from } else { total };
+            if rows < held_from + tail + 1 {
+                return Err(format!(
+                    "{} holds {rows} rows: no row is left after the {held_from} rows of the collections and {tail} of queries",
+                    data.display()
+                ));
+            }
             if rows < held_from + tail + 100_000 && !allow_short {
                 return Err(format!(
                     "{} holds {rows} rows: after the {held_from} rows of the collections and {tail} of queries, fewer than 100,000 are left to add (--allow-short only for a smoke)",
                     data.display()
                 ));
             }
-            let pool = rows.saturating_sub(held_from + tail).max(1);
+            let pool = rows - held_from - tail;
             Ok(Real {
                 name: name.into(),
                 data: file,
@@ -1083,6 +1089,7 @@ mod gate {
             host.pending_timers()
         ));
         let drain: u64 = o.num("timer-drain-seconds", "0")?;
+        let mut drained = None;
         if drain > 0 {
             // a diagnosis, not a gate: after the tasks of the timer have run, the tiers they pointed at are gone for good
             std::thread::sleep(Duration::from_secs(drain));
@@ -1093,6 +1100,7 @@ mod gate {
                 (heap_closed - heap0) as f64 / n as f64,
                 (after - heap0) as f64 / n as f64
             ));
+            drained = Some(after);
         }
         // the slope over the second half: what one more closed collection leaves behind, without the one-off state of the first that the
         // baseline does not hold
@@ -1124,6 +1132,8 @@ mod gate {
             fds_under(&data)? as f64,
             bars.d("closed.maxOpenFiles"),
         );
+        // gate 5 starts from the heap that the closed collections leave once the diagnosis has waited for the timer (the same value when it did not)
+        let heap_closed = drained.unwrap_or(heap_closed);
 
         // gates 3 and 5: every collection open and idle
         say("PHASE idle");

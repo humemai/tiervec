@@ -272,6 +272,14 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         }
     }
     let setting = fixed.or(chosen).unwrap_or(best);
+    if let Some(f) = fixed
+        && !recalls.iter().any(|(s, _)| *s == f)
+    {
+        // a fixed setting outside the list (vec1a, vec1b): measure it, so that `target_met` is a fact and the 10 s of this is untimed
+        arm.set(f);
+        let (r, _) = sweep(arm.as_mut(), &qs, &truth[0])?;
+        recalls.push((f, r));
+    }
     let target_met = recalls.iter().any(|(s, r)| *s == setting && *r >= target);
     let label = if fixed.is_some() {
         format!("{kind}@{setting}")

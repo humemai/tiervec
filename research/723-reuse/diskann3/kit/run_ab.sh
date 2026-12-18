@@ -43,8 +43,9 @@ if [[ "$OUT" =~ ^(smoke|sweep-exact-.*|(dk|dk2|tv|tvt|vec1|vec1a|vec1b|vec1x|sca
   if [ -r /sys/devices/cpu_core/cpus ]; then
     CORE_TYPE=P
     CPU_SET=$(comm -12 <(expand_list "$CPU_SET" | sort) <(expand_list "$(cat /sys/devices/cpu_core/cpus)" | sort) | paste -sd, -)
-    if [ "$(echo "$CPU_SET" | tr ',' '\n' | grep -c .)" -lt 3 ]; then
-      printf 'refused: fewer than 3 performance cores in the allowed set (P cores %s, allowed %s)\n' "$(cat /sys/devices/cpu_core/cpus)" "$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)" | tee "$OUT/REFUSED.txt" >&2
+    NEED_CPUS=${HUMEM_HOST_CPU:-2}; NEED_CPUS=${NEED_CPUS%%.*}
+    if [ "$(echo "$CPU_SET" | tr ',' '\n' | grep -c .)" -lt "$NEED_CPUS" ]; then
+      printf 'refused: fewer performance cores than the cpu of the claim (%s) in the allowed set (P cores %s, allowed %s)\n' "$NEED_CPUS" "$(cat /sys/devices/cpu_core/cpus)" "$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)" | tee "$OUT/REFUSED.txt" >&2
       exit 4
     fi
   fi

@@ -543,9 +543,11 @@ impl RabitqQuery {
             .iter()
             .map(|c| f64::from(*c) * f64::from(*c))
             .sum::<f64>();
+        // A row keeps `<r, c>` as an f32. Under this limit it can round to 0 while `t` is huge, so the centroid is taken as zero: what stays in
+        // the query is then exact, and a centroid this short has nothing to take out.
         let t = match rq.metric {
             Metric::L2 => 1.0,
-            Metric::Dot | Metric::Cosine if cc > 0.0 => cq / cc,
+            Metric::Dot | Metric::Cosine if cc >= f64::from(f32::MIN_POSITIVE) => cq / cc,
             Metric::Dot | Metric::Cosine => 0.0,
         };
         let qr: Vec<f32> = query
@@ -1094,7 +1096,7 @@ mod tests {
                     let q: Vec<u8> = (0..padded)
                         .map(|_| {
                             if case == 2 {
-                                (1u8 << qbits).wrapping_sub(1)
+                                ((1u16 << qbits) - 1) as u8
                             } else {
                                 (next(&mut s) as u8) & ((1u16 << qbits) - 1) as u8
                             }
@@ -1332,6 +1334,17 @@ mod tests {
                 "row {r}: {score} {bound}"
             );
         }
+    }
+
+    #[test]
+    fn a_centroid_too_short_for_f32_keeps_the_order_of_dot_products() {
+        let p = |e: i32| 2f32.powi(e);
+        let (rq, codes) =
+            Rabitq::encode_rows(&[0.0, 0.0, p(-79), 0.0], 2, 1, Metric::Dot, 3).unwrap();
+        let q = RabitqQuery::new(&rq, &[p(56), 0.0]);
+        let (zero, _) = codes.estimate(&rq, &q, 0);
+        let (long, _) = codes.estimate(&rq, &q, 1);
+        assert!(long > zero, "{long} {zero}"); // the true dot products are 2^-23 and 0
     }
 
     #[test]

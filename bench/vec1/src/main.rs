@@ -3,11 +3,15 @@
 //! `truth`  exact top-k of the first `--nq` queries over the first `--n` base rows (brute force, all cores), written as u32 nq, u32 k, then
 //!          nq*k u32 ids (row index + 1). With `--published <file>` it also compares the first `--k` of each published row with ours.
 //! `run`    one arm on one data set and size: load, build, restart, sweep the search setting. Prints one JSON object per line to `--out`.
+//!          `--phase all` (default) does everything in one process; `--phase build` loads, builds and stops, keeping the database;
+//!          `--phase search --state warm|cold` opens a kept database and sweeps it (cold: every page a query touches comes from the disk).
+//! `evict`  drops the operating system's cached pages of a database file (and its -wal and -shm).
 //!
 //! Arms (all on the one SQLite that rusqlite links, one database file each, WAL, the same cache size):
 //!   vec1-opq   vec1 virtual table, OPQ codes, reranked in SQL against the vector that vec1 keeps (K=100 -> 10)
 //!   vec1-ivf   vec1 virtual table, IVF with no quantizer (full vectors in the index), no rerank
-//!   tv-over    tiervec `create_over` a plain table: SQ8 graph, rescored from the host column
+//!   tv-over    tiervec `create_over` a plain table: SQ8 graph, rescored from the host column (store-once)
+//!   tv-own     tiervec `create`: SQ8 graph, the index keeps its own copy of every vector (`_tv_vec`), the host table does not exist
 //!   tv-codes   tiervec `create_over` with `graph.sq8Only`: SQ8 codes only, no rescore
 // the distance loops chunk by 8 on purpose (they auto-vectorize), and the sweep indexes the truth by query number
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
@@ -16,6 +20,8 @@ use rusqlite::{Connection, params};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -279,6 +285,56 @@ fn proc_kib(key: &str) -> u64 {
 fn reset_peak() {
     let _ = fs::write("/proc/self/clear_refs", "5");
 }
+/// (rchar, read_bytes) of this process from /proc/self/io: read_bytes counts only what the block layer fetched from the disk
+fn read_io() -> (u64, u64) {
+    let s = fs::read_to_string("/proc/self/io").unwrap_or_default();
+    let f = |k: &str| {
+        s.lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+            .unwrap_or(0)
+    };
+    (f("rchar:"), f("read_bytes:"))
+}
+/// peak memory of this process's cgroup (cgroup v2 memory.peak, page cache included), 0 when the file is not there
+fn cgroup_peak_kib() -> u64 {
+    let cg = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let rel = cg.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("");
+    fs::read_to_string(format!("/sys/fs/cgroup{rel}/memory.peak"))
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(0, |b| b / 1024)
+}
+unsafe extern "C" {
+    fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+}
+const POSIX_FADV_DONTNEED: i32 = 4;
+/// Drops the cached pages of the database file, its -wal and its -shm for this host's page cache only (no root, no host-wide drop):
+/// fsync first (DONTNEED skips dirty pages), then posix_fadvise(DONTNEED) on the whole file. A nonzero return is an error.
+fn evict(db: &Path) -> Res<()> {
+    for ext in ["", "-wal", "-shm"] {
+        let p = format!("{}{ext}", db.display());
+        let Ok(f) = File::open(&p) else { continue };
+        f.sync_all()?;
+        // SAFETY: the descriptor is open and owned by `f`; offset 0 and length 0 mean the whole file
+        let rc = unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, POSIX_FADV_DONTNEED) };
+        if rc != 0 {
+            return Err(format!("posix_fadvise({p}) returned {rc}").into());
+        }
+    }
+    Ok(())
+}
+/// Reads the database file once, front to back, so that the operating system holds all of its pages (the cached state).
+fn read_through(db: &Path) -> Res<()> {
+    let mut buf = vec![0u8; 8 << 20];
+    for ext in ["", "-wal"] {
+        let Ok(mut f) = File::open(format!("{}{ext}", db.display())) else {
+            continue;
+        };
+        while f.read(&mut buf)? > 0 {}
+    }
+    Ok(())
+}
 fn file_size(p: &Path) -> u64 {
     fs::metadata(p).map(|m| m.len()).unwrap_or(0)
 }
@@ -369,7 +425,7 @@ const INDEX: &str = "ix";
 fn tv_config(arm: &str, threads: u32) -> Config {
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
-    cfg.graph.sq8_only = arm == "tv-codes";
+    cfg.graph.sq8_only = arm == "tv-codes"; // tv-own and tv-over keep the codes and rescore
     cfg.build_threads = threads;
     cfg
 }
@@ -382,11 +438,26 @@ fn run(a: &Args) -> Res<()> {
     let cache_kib: i64 = a.num("cache-kib", Some(262_144));
     let rep: usize = a.num("rep", Some(1));
     let label = a.req("label");
+    let phase = a.get("phase").unwrap_or_else(|| "all".into());
+    let state = a.get("state").unwrap_or_else(|| "none".into());
+    if !["all", "build", "search"].contains(&phase.as_str())
+        || !["none", "warm", "cold"].contains(&state.as_str())
+    {
+        die("--phase all|build|search, --state none|warm|cold");
+    }
+    if (phase == "search") != (state != "none") {
+        die("--state warm|cold goes with --phase search, and only with it");
+    }
+    let cold = state == "cold";
     let work = PathBuf::from(a.req("work"));
     fs::create_dir_all(&work)?;
     let db = work.join("db.sqlite");
-    for ext in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{ext}", db.display()));
+    if phase != "search" {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{ext}", db.display()));
+        }
+    } else if !db.exists() {
+        die("--phase search needs the database of a build phase in --work");
     }
     let metric = metric_of(&metric_name);
     if base.d != queries.d || n > base.n {
@@ -436,7 +507,7 @@ fn run(a: &Args) -> Res<()> {
             .append(true)
             .open(a.req("out"))?,
         common: format!(
-            "\"label\":{},\"arm\":{},\"n\":{n},\"dim\":{d},\"metric\":{},\"rep\":{rep},\"threads\":{threads},\"nq\":{nq},\"cache_kib\":{cache_kib},\"sqlite\":{},",
+            "\"label\":{},\"arm\":{},\"phase\":\"{phase}\",\"state\":\"{state}\",\"n\":{n},\"dim\":{d},\"metric\":{},\"rep\":{rep},\"threads\":{threads},\"nq\":{nq},\"cache_kib\":{cache_kib},\"sqlite\":{},",
             json_str(&label),
             json_str(&arm),
             json_str(&metric_name),
@@ -444,100 +515,147 @@ fn run(a: &Args) -> Res<()> {
         ),
     };
 
-    // ---- load ----
-    let c = open(&db, cache_kib)?;
-    let t0 = Instant::now();
-    if is_vec1 {
-        c.query_row(
-            "SELECT vec1_config('nthread', ?1)",
-            params![threads as i64],
-            |_| Ok(()),
-        )?;
-        c.execute_batch("CREATE VIRTUAL TABLE v USING vec1(vector)")?;
-    } else {
-        c.execute_batch(&format!(
-            "CREATE TABLE {HOST_TABLE} (id INTEGER PRIMARY KEY, v BLOB NOT NULL)"
-        ))?;
-    }
-    const BATCH: usize = 5000;
-    let mut start = 0;
-    while start < n {
-        let count = BATCH.min(n - start);
-        let rows = base.rows(start, count);
-        let tx = c.unchecked_transaction()?;
-        {
-            let mut st = if is_vec1 {
-                tx.prepare_cached("INSERT INTO v(rowid, vector) VALUES (?1, ?2)")?
-            } else {
-                tx.prepare_cached(&format!("INSERT INTO {HOST_TABLE}(id, v) VALUES (?1, ?2)"))?
-            };
-            for (i, r) in rows.chunks_exact(d * 4).enumerate() {
-                st.execute(params![(start + i + 1) as i64, r])?;
-            }
+    if phase != "search" {
+        // ---- load ----
+        let c = open(&db, cache_kib)?;
+        let t0 = Instant::now();
+        if is_vec1 {
+            c.query_row(
+                "SELECT vec1_config('nthread', ?1)",
+                params![threads as i64],
+                |_| Ok(()),
+            )?;
+            c.execute_batch("CREATE VIRTUAL TABLE v USING vec1(vector)")?;
+        } else if arm != "tv-own" {
+            c.execute_batch(&format!(
+                "CREATE TABLE {HOST_TABLE} (id INTEGER PRIMARY KEY, v BLOB NOT NULL)"
+            ))?;
         }
-        tx.commit()?;
-        start += count;
-    }
-    let load_s = t0.elapsed().as_secs_f64();
-    out.line("load", &format!("\"load_s\":{load_s:.3}"));
-
-    // ---- build ----
-    let t1 = Instant::now();
-    let (mut train_s, mut rebuild_s, mut segments) = (0.0, 0.0, 0usize);
-    let cfg = tv_config(&arm, threads as u32);
-    let ix: Option<SqliteIndex> = if is_vec1 {
-        let (q, cs) = if arm == "vec1-opq" {
-            ("opq", codesize)
+        // tv-own: the index owns the vectors (store twice: the index's own table and the segment), fed through `add`
+        let mut own_ix: Option<SqliteIndex> = if arm == "tv-own" {
+            Some(SqliteIndex::create(
+                &c,
+                INDEX,
+                d,
+                metric,
+                tv_config(&arm, threads as u32),
+            )?)
         } else {
-            ("none", 0)
+            None
         };
-        let json = format!(
-            "{{nbucket:{nbucket}, codesize:{cs}, quantizer:\"{q}\", distance:\"{dist_json}\", nthread:{threads}}}"
-        );
-        let stride = (n / (100 * nbucket)).max(1) as i64;
-        let tt = Instant::now();
-        let model: Vec<u8> = c.query_row(
-            "SELECT vec1_train(vector, ?1) FROM v WHERE rowid % ?2 = 0",
-            params![json, stride],
-            |r| r.get(0),
-        )?;
-        train_s = tt.elapsed().as_secs_f64();
-        let tr = Instant::now();
-        c.execute(
-            "INSERT INTO v(cmd, arg) VALUES ('rebuild', ?1)",
-            params![model],
-        )?;
-        rebuild_s = tr.elapsed().as_secs_f64();
-        None
-    } else {
-        let ix = SqliteIndex::create_over(&c, INDEX, HOST_TABLE, "v", d, metric, cfg.clone())?;
-        while ix.tail_rows(&c)? > 0 {
-            if !ix.seal(&c)? {
-                break;
+        const BATCH: usize = 5000;
+        let mut start = 0;
+        while start < n {
+            let count = BATCH.min(n - start);
+            let rows = base.rows(start, count);
+            let tx = c.unchecked_transaction()?;
+            if let Some(ix) = &own_ix {
+                for (i, r) in rows.chunks_exact(d * 4).enumerate() {
+                    ix.add(&tx, (start + i + 1) as i64, &floats(r))?;
+                }
+            } else {
+                let mut st = if is_vec1 {
+                    tx.prepare_cached("INSERT INTO v(rowid, vector) VALUES (?1, ?2)")?
+                } else {
+                    tx.prepare_cached(&format!("INSERT INTO {HOST_TABLE}(id, v) VALUES (?1, ?2)"))?
+                };
+                for (i, r) in rows.chunks_exact(d * 4).enumerate() {
+                    st.execute(params![(start + i + 1) as i64, r])?;
+                }
             }
+            tx.commit()?;
+            start += count;
         }
-        ix.maintain(&c)?;
-        segments = ix.segment_count(&c)?;
-        Some(ix)
-    };
-    let build_s = t1.elapsed().as_secs_f64();
-    let hwm_build = proc_kib("VmHWM:");
-    out.line(
+        let load_s = t0.elapsed().as_secs_f64();
+        out.line("load", &format!("\"load_s\":{load_s:.3}"));
+
+        // ---- build ----
+        let t1 = Instant::now();
+        let (mut train_s, mut rebuild_s, mut segments) = (0.0, 0.0, 0usize);
+        let cfg = tv_config(&arm, threads as u32);
+        let ix: Option<SqliteIndex> = if is_vec1 {
+            let (q, cs) = if arm == "vec1-opq" {
+                ("opq", codesize)
+            } else {
+                ("none", 0)
+            };
+            let json = format!(
+                "{{nbucket:{nbucket}, codesize:{cs}, quantizer:\"{q}\", distance:\"{dist_json}\", nthread:{threads}}}"
+            );
+            let stride = (n / (100 * nbucket)).max(1) as i64;
+            let tt = Instant::now();
+            let model: Vec<u8> = c.query_row(
+                "SELECT vec1_train(vector, ?1) FROM v WHERE rowid % ?2 = 0",
+                params![json, stride],
+                |r| r.get(0),
+            )?;
+            train_s = tt.elapsed().as_secs_f64();
+            let tr = Instant::now();
+            c.execute(
+                "INSERT INTO v(cmd, arg) VALUES ('rebuild', ?1)",
+                params![model],
+            )?;
+            rebuild_s = tr.elapsed().as_secs_f64();
+            None
+        } else {
+            let ix = match own_ix.take() {
+                Some(ix) => ix,
+                None => {
+                    SqliteIndex::create_over(&c, INDEX, HOST_TABLE, "v", d, metric, cfg.clone())?
+                }
+            };
+            while ix.tail_rows(&c)? > 0 {
+                if !ix.seal(&c)? {
+                    break;
+                }
+            }
+            ix.maintain(&c)?;
+            segments = ix.segment_count(&c)?;
+            Some(ix)
+        };
+        let build_s = t1.elapsed().as_secs_f64();
+        let hwm_build = proc_kib("VmHWM:");
+        out.line(
         "build",
         &format!(
-            "\"build_s\":{build_s:.3},\"train_s\":{train_s:.3},\"rebuild_s\":{rebuild_s:.3},\"segments\":{segments},\"nbucket\":{nbucket},\"codesize\":{codesize},\"hwm_load_build_kib\":{hwm_build},\"rss_after_build_kib\":{}",
+            "\"build_s\":{build_s:.3},\"train_s\":{train_s:.3},\"rebuild_s\":{rebuild_s:.3},\"segments\":{segments},\"nbucket\":{nbucket},\"codesize\":{codesize},\"hwm_load_build_kib\":{hwm_build},\"cgroup_peak_kib\":{},\"rss_after_build_kib\":{}",
+            cgroup_peak_kib(),
             proc_kib("VmRSS:")
         ),
     );
-    drop(ix);
-    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    drop(c);
-    let size = file_size(&db) + file_size(Path::new(&format!("{}-wal", db.display())));
-    let raw = n as u64 * d as u64 * 4;
-    out.line(
-        "size",
-        &format!("\"db_bytes\":{size},\"raw_vectors_bytes\":{raw}"),
-    );
+        drop(ix);
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        drop(c);
+        let size = file_size(&db) + file_size(Path::new(&format!("{}-wal", db.display())));
+        let raw = n as u64 * d as u64 * 4;
+        out.line(
+            "size",
+            &format!("\"db_bytes\":{size},\"raw_vectors_bytes\":{raw}"),
+        );
+    }
+    if phase == "build" {
+        return Ok(());
+    }
+
+    // ---- the cache state of a search phase, before the process opens the file ----
+    let io_prep = read_io();
+    if cold {
+        evict(&db)?;
+    } else if phase == "search" {
+        read_through(&db)?;
+    }
+    if phase == "search" {
+        let io = read_io();
+        out.line(
+            "prep",
+            &format!(
+                "\"db_bytes\":{},\"prep_read_bytes\":{},\"prep_rchar\":{}",
+                file_size(&db),
+                io.1 - io_prep.1,
+                io.0 - io_prep.0
+            ),
+        );
+    }
 
     // ---- restart: a new connection, the model or index loaded by the first query ----
     reset_peak();
@@ -616,13 +734,26 @@ fn run(a: &Args) -> Res<()> {
         None => vec![10.0, 20.0, 40.0, 60.0, 100.0, 150.0, 250.0, 400.0],
     };
     let pname = if is_vec1 { "nprobe" } else { "ef" };
+    // cold: before every query, untimed, the operating system drops the file's pages and SQLite drops its own page cache, so every page
+    // that the query touches is read from the disk (tiervec keeps its graph and codes in the process after the open: for it that is the full vectors)
+    let before_query = |c: &Connection| -> Res<()> {
+        if cold {
+            evict(&db)?;
+            c.execute_batch("PRAGMA shrink_memory")?;
+        }
+        Ok(())
+    };
+    let io_sweep0 = read_io();
     for s in settings {
         for qi in 0..nq.min(100) {
+            before_query(&c)?;
             query_once(qi, s, &mut scratch)?;
         }
+        let io_a = read_io();
         let mut lat: Vec<u64> = Vec::with_capacity(nq);
         let mut found = 0usize;
         for qi in 0..nq {
+            before_query(&c)?;
             let t = Instant::now();
             let ids = query_once(qi, s, &mut scratch)?;
             lat.push(t.elapsed().as_nanos() as u64);
@@ -633,28 +764,39 @@ fn run(a: &Args) -> Res<()> {
                 .count();
         }
         let total: u64 = lat.iter().sum();
+        let io_b = read_io();
         lat.sort_unstable();
         out.line(
             "query",
             &format!(
-                "\"param\":\"{pname}\",\"value\":{s},\"recall_at_10\":{:.5},\"p50_us\":{:.1},\"p99_us\":{:.1},\"mean_us\":{:.1},\"qps_one_thread\":{:.1},\"rss_kib\":{}",
+                "\"param\":\"{pname}\",\"value\":{s},\"recall_at_10\":{:.5},\"p50_us\":{:.1},\"p99_us\":{:.1},\"mean_us\":{:.1},\"qps_one_thread\":{:.1},\"io_read_bytes\":{},\"io_rchar\":{},\"rss_kib\":{}",
                 found as f64 / (nq * k) as f64,
                 percentile(&lat, 0.5),
                 percentile(&lat, 0.99),
                 total as f64 / nq as f64 / 1000.0,
                 nq as f64 / (total as f64 / 1e9),
+                io_b.1 - io_a.1,
+                io_b.0 - io_a.0,
                 proc_kib("VmRSS:")
             ),
         );
     }
+    let io_end = read_io();
     out.line(
         "peak",
         &format!(
-            "\"hwm_query_kib\":{},\"rss_end_kib\":{}",
+            "\"hwm_query_kib\":{},\"cgroup_peak_kib\":{},\"io_sweep_read_bytes\":{},\"rss_end_kib\":{}",
             proc_kib("VmHWM:"),
+            cgroup_peak_kib(),
+            io_end.1 - io_sweep0.1,
             proc_kib("VmRSS:")
         ),
     );
+    if cold && io_end.1 == io_sweep0.1 {
+        die(
+            "the cold sweep read 0 bytes from the disk: the eviction did not work here (tmpfs, or a file system that keeps its cache); this result is not valid",
+        );
+    }
     Ok(())
 }
 
@@ -664,6 +806,7 @@ fn main() {
     let r = match argv.first().map(String::as_str) {
         Some("truth") => truth(&a),
         Some("run") => run(&a),
+        Some("evict") => evict(Path::new(&a.req("path"))),
         _ => die("usage: vec1-head-to-head truth|run --key value ..."),
     };
     if let Err(e) = r {

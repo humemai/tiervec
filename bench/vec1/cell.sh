@@ -2,6 +2,12 @@
 # One step of the tiervec against vec1 head-to-head (humemai/tiervec#502). Called by the kit's run_ab.sh, or by hand:
 #   cell.sh truth <ds> <size>               exact top-10 of the first NQ queries (once per data set and size), checked against the published truth
 #   cell.sh arm <ds> <size> <rep> <arm>     one arm in one process: load, build, restart, sweep; writes JSON lines to its own file $H2H_OUT/<ds>-<size>-<arm>-r<rep>.jsonl
+#   cell.sh build <ds> <size> <arm>         load and build one arm and keep its database in $H2H_WORK/cells/<ds>-<size>-<arm> (writes <ds>-<size>-<arm>-build.jsonl)
+#   cell.sh search <ds> <size> <round> <arm> <state>   sweep the kept database of an arm in one process; state warm (the file read through first) or cold
+#                                           (before every query the page cache of the file and SQLite's own cache are dropped); writes <ds>-<size>-<arm>-<state>-r<round>.jsonl
+#   cell.sh evict <ds> <size> <arm>         drop the operating system's cached pages of a kept database (untimed, between arms)
+#   cell.sh clean <ds> <size> <arm>         remove a kept database
+# arm also: tv-own (tiervec with its own copy of the vectors; the other tiervec arms read the host table).
 # ds: caselaw (1536 dimensions, L2, published truth) or wiki (768 dimensions, cosine: vec1 has no inner product; truth by brute force here).
 # size: 100k, 1m, or smoke (20,000 rows, 50 queries). arm: vec1-opq, vec1-ivf, tv-over, tv-codes (see src/main.rs).
 # Environment: H2H_BIN (the built binary), H2H_DATA (the vectors folder), H2H_WORK (scratch for databases and truth files), H2H_OUT (result folder),
@@ -47,5 +53,23 @@ case "$MODE" in
       exit 2
     fi
     rm -rf -- "${WORKDIR:?}" ;;
+  build|search)
+    if [ "$MODE" = build ]; then ARM="${4:?arm}"; REP=0; STATE=none; PHASE=build; NAME="$DS-$SIZE-$ARM-build"
+    else REP="${4:?round}"; ARM="${5:?arm}"; STATE="${6:?state warm or cold}"; PHASE=search; NAME="$DS-$SIZE-$ARM-$STATE-r$REP"; fi
+    [ -s "$TRUTH" ] || { echo "no truth file $TRUTH: run the truth step first" >&2; exit 2; }
+    WORKDIR="$H2H_WORK/cells/$DS-$SIZE-$ARM"
+    FINAL="$H2H_OUT/$NAME.jsonl"
+    [ -e "$FINAL" ] && { echo "$FINAL exists: move it aside to measure this cell again" >&2; exit 2; }
+    PART=$(mktemp -- "$H2H_OUT/.$NAME.XXXXXX.part")
+    trap 'rm -f -- "$PART"' EXIT
+    "$H2H_BIN" run --arm "$ARM" --label "$DS-$SIZE" --data "$BASE" --queries "$QUERIES" --truth "$TRUTH" --n "$N" --nq "$NQ" --metric "$METRIC" \
+      --threads "$THREADS" --codesize "$CODESIZE" --rep "$REP" --cache-kib "${H2H_CACHE_KIB:-262144}" --work "$WORKDIR" --out "$PART" \
+      --phase "$PHASE" --state "$STATE" ${H2H_SETTINGS:+--settings "$H2H_SETTINGS"}
+    chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" -- "$PART"
+    ln -- "$PART" "$FINAL" ;;
+  evict)
+    "$H2H_BIN" evict --path "$H2H_WORK/cells/$DS-$SIZE-${4:?arm}/db.sqlite" ;;
+  clean)
+    rm -rf -- "${H2H_WORK:?}/cells/$DS-$SIZE-${4:?arm}" ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac

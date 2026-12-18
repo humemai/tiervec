@@ -869,7 +869,8 @@ impl TieredIndex {
             }
         }
         // the budget of the host stands for the permit (`env.memoryBudgetBytes` in `doMerge`)
-        let needed = Self::held_by(w) + extra;
+        // a merge that builds (its permit is held) and a seal beside it are both in the budget
+        let needed = Self::held_by(w) + extra + self.maint.merge_reserved.load(Ordering::Acquire);
         if needed > budget {
             return Err(refuse(needed, budget));
         }
@@ -1160,15 +1161,41 @@ impl TieredIndex {
     /// retry of a frozen tail are always admitted.
     pub(super) fn seal_gated(&self, turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
         let started = std::time::Instant::now();
-        let (rows, cfg, how, _permit) = match self.freeze_gated(automatic)? {
+        let (sealed, rows, permit) = self.seal_inner(automatic, false)?;
+        drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
+        if sealed == Sealed::Ran {
+            self.count_seal(rows, started.elapsed());
+        }
+        drop(permit); // its release is a callback of the host: after the work lock, as it was before the seal was split in two
+        Ok(sealed)
+    }
+
+    /// The seal itself, under the work lock of the caller (or of the merge that lends it, with `beside`: a seal on a thread of a running merge's
+    /// build, on one build thread and without the `activity` of a seal, see `seal_beside`). Returns what happened, the rows sealed and the
+    /// permit of the host: the caller counts the rows and releases the permit once it has let the lock go.
+    pub(super) fn seal_inner(
+        &self,
+        automatic: bool,
+        beside: bool,
+    ) -> Result<(Sealed, u64, Option<Permit>), Error> {
+        let (rows, mut cfg, how, permit) = match self.freeze_gated(automatic)? {
             Frozen::Ready(Some(p)) => p,
-            Frozen::Ready(None) => return Ok(Sealed::Idle),
-            Frozen::NotDue => return Ok(Sealed::NotDue),
-            Frozen::Cut => return Ok(Sealed::Cut),
+            Frozen::Ready(None) => return Ok((Sealed::Idle, 0, None)),
+            Frozen::NotDue => return Ok((Sealed::NotDue, 0, None)),
+            Frozen::Cut => return Ok((Sealed::Cut, 0, None)),
         };
-        let busy = self.busy(1);
-        let parts =
-            self.build_segments(&refs(&rows), &cfg, how, self.seal_rate_per_sec(), false)?; // off the lock
+        let busy = (!beside).then(|| self.busy(1)); // beside a merge the activity stays that of the merge
+        if beside {
+            cfg.build_threads = 1; // the merge has the other cores
+        }
+        let parts = self.build_segments(
+            &refs(&rows),
+            &cfg,
+            how,
+            self.seal_rate_per_sec(),
+            false,
+            None,
+        )?; // off the lock
         // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
         // it does not run for this seal
         if let Some(hook) = self.seal_hook_pair().0 {
@@ -1179,9 +1206,7 @@ impl TieredIndex {
             hook(); // right after the swap, on no write lock
         }
         drop(busy); // before the work lock: once it is free another job may set `activity`, and this drop must not overwrite it
-        drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
-        self.count_seal(rows.len() as u64, started.elapsed());
-        Ok(Sealed::Ran)
+        Ok((Sealed::Ran, rows.len() as u64, Some(permit)))
     }
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
@@ -1296,6 +1321,7 @@ impl TieredIndex {
         how: Layout,
         rate: u32,
         stored: bool,
+        beside: Option<&merge::Beside>,
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
         let mut pace = Pace::new();
@@ -1322,7 +1348,9 @@ impl TieredIndex {
                 stored,
                 threads,
                 &mut pace,
-                &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
+                &|p, th| {
+                    self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
+                },
             )?;
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
@@ -1350,6 +1378,7 @@ impl TieredIndex {
         how: Layout,
         rate: u32,
         threads: usize,
+        beside: Option<&merge::Beside>,
     ) -> Result<Built, Error> {
         let seg = &largest.segment;
         let mut b = GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?;
@@ -1377,7 +1406,7 @@ impl TieredIndex {
             true,
             threads,
             &mut Pace::new(),
-            &|p, th| self.batch_done(p.started, p.inserted, Self::share_of(rate, th)),
+            &|p, th| self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th)),
         )?;
         let built = b.finish();
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
@@ -1456,6 +1485,21 @@ impl TieredIndex {
 
     /// the end of a batch of 32 inserts (or of the last, partial one): stops with [`Error::Closed`] after a `close`, paced or not, then keeps
     /// the cap. One look at the flag per batch, whatever the time, so that the steps of a build are the same in every run (loom replays them).
+    /// the tick of a build (every 32 inserts of a range): a build that a merge runs first gives a seal its turn (`seal_beside`), then it is
+    /// paced and looks at the close flag (`batch_done`)
+    fn tick_of_build(
+        &self,
+        beside: Option<&merge::Beside>,
+        started: std::time::Instant,
+        inserted: u64,
+        rate: u32,
+    ) -> Result<(), Error> {
+        if let Some(b) = beside {
+            self.seal_beside(b);
+        }
+        self.batch_done(started, inserted, rate)
+    }
+
     fn batch_done(
         &self,
         started: std::time::Instant,
@@ -2044,7 +2088,7 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0, false)
+            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0, false, None)
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

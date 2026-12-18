@@ -383,6 +383,7 @@ type Increment = Box<dyn Fn(u64) + Send + Sync>;
 impl Maint {
     /// the tier is closed: the tasks that wait outside it hold nothing of it any more (`TierRef`)
     pub(super) fn release_refs(&self) {
+        std::sync::atomic::fence(Ordering::SeqCst); // pairs with the fence of `bind_metrics`
         for r in [self.me.get(), self.gauge_ref.get()].into_iter().flatten() {
             r.clear();
         }
@@ -1266,6 +1267,13 @@ impl TieredIndex {
                 .gauge_ref
                 .get_or_init(|| TierRef::new(Arc::downgrade(self)))
                 .clone();
+            // a bind that runs after `close`, or beside it, must not leave a populated reference that nothing will empty: `close` stores `closed`
+            // and then looks at the reference, this publishes the reference and then looks at `closed`, and the two fences order the pairs, so at
+            // least one of them sees the other
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if self.closed.load(Ordering::Acquire) {
+                me.clear();
+            }
             for (name, read) in self.gauges() {
                 let me = me.clone();
                 sink.gauge(name, Box::new(move || me.upgrade().map_or(0, |t| read(&t))));

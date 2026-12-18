@@ -160,4 +160,28 @@ fn a_closed_tier_keeps_no_memory_in_the_timer_or_the_gauges() {
     host.gauges.lock().unwrap().shrink_to_fit();
     let left = (live() - base) as f64 / N as f64;
     assert!(left < 64.0, "{left:.0} bytes a tier after the host let go");
+
+    // a sink bound after the tier is closed gets gauges that hold nothing of it either
+    let plain: Arc<dyn HostEnv> = host.clone();
+    let sink = Sink(Arc::clone(&host));
+    let base = live();
+    for _ in 0..N {
+        let t = TieredIndex::create_in_with(
+            4,
+            Metric::L2,
+            cfg.clone(),
+            SumOrder::Scalar,
+            Arc::clone(&plain),
+        )
+        .unwrap()
+        .shared();
+        t.close();
+        assert!(t.bind_metrics(&sink));
+    }
+    host.timers.lock().unwrap().clear();
+    let per_tier = (live() - base) as f64 / N as f64;
+    assert!(
+        per_tier < struct_size / 2.0,
+        "{per_tier:.0} bytes a tier bound after close; the struct is {struct_size:.0}"
+    );
 }

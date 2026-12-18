@@ -580,6 +580,25 @@ fn a_failed_rebuild_or_maintain_leaves_the_index_as_it_was() {
         )
         .unwrap();
         let before = state(&c);
+        let rows = |c: &Connection| -> String {
+            let mut st = c
+                .prepare("SELECT rowid, vec1_to_json(vector), tag FROM t ORDER BY rowid")
+                .unwrap();
+            let v: Vec<String> = st
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{}:{}:{:?}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2)?
+                    ))
+                })
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect();
+            v.join(";")
+        };
+        let rows_before = rows(&c);
         assert_eq!(
             answers(&c, false),
             answers(&c, true),
@@ -602,6 +621,11 @@ fn a_failed_rebuild_or_maintain_leaves_the_index_as_it_was() {
                 "{e:?}: {sql}: state after the failed statement"
             );
             assert_eq!(
+                rows(&c),
+                rows_before,
+                "{e:?}: {sql}: rows after the failed statement"
+            );
+            assert_eq!(
                 answers(&c, false),
                 answers(&c, true),
                 "{e:?}: {sql}: search after the failed statement"
@@ -611,6 +635,7 @@ fn a_failed_rebuild_or_maintain_leaves_the_index_as_it_was() {
         c.execute_batch("DROP TRIGGER boom").unwrap();
         c.execute_batch("COMMIT").unwrap();
         assert_eq!(state(&c), before, "{e:?}: after the commit");
+        assert_eq!(rows(&c), rows_before, "{e:?}: rows after the commit");
         assert_eq!(
             answers(&c, false),
             answers(&c, true),

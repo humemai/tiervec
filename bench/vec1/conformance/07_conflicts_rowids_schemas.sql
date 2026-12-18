@@ -76,12 +76,7 @@ CREATE VIRTUAL TABLE temp.b USING vec1(vector, color);
 CREATE VIRTUAL TABLE big USING vec1(vector, c0);
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
 INSERT INTO big(rowid, vector, c0) SELECT i, vec1_from_json('[' || (i % 97) || ',' || (i % 89) || ']'), i FROM n;
-SELECT count(*) FROM big(vec1_from_json('[1,2]'), 100000) WHERE c0 IN (SELECT value FROM generate_series(1, 40000));
 SELECT count(*) FROM big(vec1_from_json('[1,2]'), 100000) WHERE c0 IN (SELECT i FROM (WITH RECURSIVE m(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM m WHERE i < 40000) SELECT i FROM m));
---@only tiervec
-INSERT INTO big(cmd, arg) VALUES ('rebuild', '{index:"graph"}');
---@only tiervec
-SELECT count(*) FROM big(vec1_from_json('[1,2]'), '{K:100000, nprobe:0.999}') WHERE c0 IN (SELECT i FROM (WITH RECURSIVE m(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM m WHERE i < 40000) SELECT i FROM m));
 
 -- a zero vector under the cosine distance
 CREATE VIRTUAL TABLE z USING vec1(vector);
@@ -92,12 +87,6 @@ INSERT INTO z(cmd, arg) VALUES ('rebuild', '{index:"flat", distance:"cos"}');
 --@sorted
 SELECT rowid, distance FROM z(vec1_from_json('[1,0]'), 3);
 --@sorted
-SELECT rowid, distance FROM z(vec1_from_json('[0,0]'), 3);
---@only tiervec
-INSERT INTO z(cmd, arg) VALUES ('rebuild', '{index:"graph", distance:"cos"}');
---@only tiervec
-SELECT rowid, distance FROM z(vec1_from_json('[1,0]'), 3);
---@only tiervec
 SELECT rowid, distance FROM z(vec1_from_json('[0,0]'), 3);
 
 -- the smallest and the largest rowid

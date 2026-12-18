@@ -4,6 +4,8 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 ## The next release
 
+**Paused since 2026-12-18.** Everything below waits for [#723](https://github.com/humemai/tiervec/issues/723), which tests whether an existing library can replace the index core. If one does, this roadmap is rewritten.
+
 There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. The next one is `0.2.0`. The pass bars are written on the issue before the runs they apply to, and the issue holds the plan and the order of the steps. Today the gates do not pass, and nothing is measured at the gate sizes.
 
 | Requirement | What it means |

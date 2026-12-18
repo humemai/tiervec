@@ -45,6 +45,10 @@ impl<T> Clone for NoWeak<T> {
 
 #[cfg(any(loom, shuttle))]
 impl<T> NoWeak<T> {
+    pub(crate) fn new() -> Self {
+        NoWeak(std::marker::PhantomData)
+    }
+
     pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
         None
     }

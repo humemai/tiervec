@@ -79,3 +79,8 @@ test = true
 # the timed A/B of hardTailFactor (issue #645, examples/churn645.rs)
 [[example]]
 name = "churn645"
+
+# the small-memory gates of issue #331 for the Rust build (examples/small_gate.rs); its tests run every gate at smoke size
+[[example]]
+name = "small_gate"
+test = true

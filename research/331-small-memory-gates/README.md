@@ -20,3 +20,13 @@ As in [`research/README.md`](../README.md#edits), I replaced the home directory 
 ## Kit 20261209: all eleven gates at 10,000 collections
 
 [`kits/20261209/`](kits/20261209) is the kit of the first run of gates 8 (one hour of mixed load) and 11 (SIGKILLs across collections) and of the 10,000-collection scale (`s100-768`, `s100-1536`). Its `src/` is `git archive` of `3d7878c3` ([#473](https://github.com/humemai/tiervec/pull/473)) and is not copied here. `run_ab.sh` takes a `flock` on `$GATE_WORK/.kit.lock` and uses a work folder of its own, so no other kit can share it. The claims run on the mini's whole-host lane after the gate jobs of #321.
+
+## Kit 20261218: the Rust build, all eleven gates
+
+The Java program was removed with the Java build ([#651](https://github.com/humemai/tiervec/issues/651)), so the gate has a Rust program: [`rust/examples/small_gate.rs`](../../rust/examples/small_gate.rs), which shares its host, output, and random-number code with [`scale_gate.rs`](../../rust/examples/scale_gate.rs) (`rust/examples/gate_common/mod.rs`). [`kits/20261218/`](kits/20261218) is its kit: `README.txt` (the question, the gates, the claims with their cpu, memory, and hours, and how a loaded host affects each gate, written before any run), `run_ab.sh` (claims `build`, `smoke`, and `s100-768-r1` to `r3` and `s100-1536-r1` to `r3`), `config.env`, `dropcache.py`, and `assemble.sh`, which builds the folder of the kit from a commit (`src/rust` and `results/331/bars.properties` are `git archive` of it, `SHA256SUMS` covers them). `score.py` reads [`results/331/bars.properties`](../../results/331/bars.properties), works the bar of every check out again from the run's own shape, compares it with the program's rows, and sets the exit code of the claim:
+
+```
+uv run --no-project python -I research/331-small-memory-gates/score.py results/331/bars.properties RUN_DIR
+```
+
+Where it differs from the Java program: the heap is the count of a counting global allocator and not the live heap of a JVM, and the mix is the one of the issue (450 collections of 2,000 rows and 50 of 20,000), where the Java program built 400 and 100. Both are written in `docs/BENCHMARKS.md`, "The small-memory gates". No run of this kit exists yet; the result files of the first runs go to `results/331/runs/`.

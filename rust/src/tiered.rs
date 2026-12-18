@@ -1453,6 +1453,7 @@ impl TieredIndex {
     /// other process can name a segment of the number of a file that the build still removes.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.maint.release_refs();
         let in_build = self.owns_work();
         let _turn = (!in_build).then(|| self.lock_work());
         let mut w = lock(&self.write);

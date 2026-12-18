@@ -191,10 +191,38 @@ struct Backoff {
     retry_at: Option<Instant>,
 }
 
+/// What a task, a timer callback or a gauge that waits outside the tier holds of it. A `Weak<TieredIndex>` is not enough: a weak pointer keeps
+/// the allocation of the whole tier struct (1.6 KB) until the last one is dropped, and a host's timer keeps a task for up to `tail_age_ms`, a
+/// host's registry keeps a gauge for as long as it lives. The weak pointer is therefore in a cell that the tier owns and `close` empties: what
+/// a waiting task holds afterwards is the cell (an `Arc` of a mutex around an empty weak pointer, a few dozen bytes), and the tier struct is
+/// freed with its last strong pointer, whatever waits.
+#[derive(Clone)]
+pub(super) struct TierRef(Arc<SyncMutex<Weak<TieredIndex>>>);
+
+impl TierRef {
+    #[cfg(not(any(loom, shuttle)))]
+    fn new(tier: Weak<TieredIndex>) -> TierRef {
+        TierRef(Arc::new(SyncMutex::new(tier)))
+    }
+
+    /// the tier, if it is alive and not closed
+    pub(super) fn upgrade(&self) -> Option<Arc<TieredIndex>> {
+        lock(&self.0).upgrade()
+    }
+
+    /// lets go of the tier: from now on `upgrade` says `None`
+    fn clear(&self) {
+        // the lock is let go at the end of the statement, so the last weak pointer frees the allocation outside it
+        let _old = std::mem::replace(&mut *lock(&self.0), Weak::new());
+    }
+}
+
 /// the state of the maintenance, in the tier
 pub(super) struct Maint {
     /// the tier as a shared pointer, for the tasks that it submits (set by `TieredIndex::shared`)
-    me: OnceLock<Weak<TieredIndex>>,
+    me: OnceLock<TierRef>,
+    /// the same for the gauges of a metric sink, which can be bound to a tier that is not shared
+    gauge_ref: OnceLock<TierRef>,
     /// the place of the maintenance task: 0 when free, otherwise the number of the submission that holds it (only that submission frees it)
     queued: AtomicU64,
     /// a timer callback is asked for work that an inline wait or the commit path cut (at most one at a time)
@@ -353,10 +381,19 @@ const C_DEFERRALS: usize = 8;
 type Increment = Box<dyn Fn(u64) + Send + Sync>;
 
 impl Maint {
+    /// the tier is closed: the tasks that wait outside it hold nothing of it any more (`TierRef`)
+    pub(super) fn release_refs(&self) {
+        std::sync::atomic::fence(Ordering::SeqCst); // pairs with the fence of `bind_metrics`
+        for r in [self.me.get(), self.gauge_ref.get()].into_iter().flatten() {
+            r.clear();
+        }
+    }
+
     pub(super) fn new() -> Maint {
         clock_ns(); // sets the origin of the task log before any task times itself
         Maint {
             me: OnceLock::new(),
+            gauge_ref: OnceLock::new(),
             queued: AtomicU64::new(0),
             cut_timer: AtomicBool::new(false),
             rejected: AtomicBool::new(false),
@@ -448,7 +485,7 @@ impl TieredIndex {
         let me = Arc::new(self);
         #[cfg(not(any(loom, shuttle)))]
         {
-            let _ = me.maint.me.set(Arc::downgrade(&me));
+            let _ = me.maint.me.set(TierRef::new(Arc::downgrade(&me)));
             // a sink that panics while it registers is ignored, as one that panics in a counter: the tier is made and runs without it
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(sink) = me.env.metrics() {
@@ -1225,12 +1262,21 @@ impl TieredIndex {
     pub fn bind_metrics(self: &Arc<Self>, sink: &dyn crate::host::MetricSink) -> bool {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let counters: Vec<Increment> = COUNTER_NAMES.iter().map(|n| sink.counter(n)).collect();
+            let me = self
+                .maint
+                .gauge_ref
+                .get_or_init(|| TierRef::new(Arc::downgrade(self)))
+                .clone();
+            // a bind that runs after `close`, or beside it, must not leave a populated reference that nothing will empty: `close` stores `closed`
+            // and then looks at the reference, this publishes the reference and then looks at `closed`, and the two fences order the pairs, so at
+            // least one of them sees the other
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if self.closed.load(Ordering::Acquire) {
+                me.clear();
+            }
             for (name, read) in self.gauges() {
-                let weak = Arc::downgrade(self);
-                sink.gauge(
-                    name,
-                    Box::new(move || weak.upgrade().map_or(0, |t| read(&t))),
-                );
+                let me = me.clone();
+                sink.gauge(name, Box::new(move || me.upgrade().map_or(0, |t| read(&t))));
             }
             self.maint.sink.store(Arc::new(counters));
         }))
@@ -1384,7 +1430,7 @@ impl Slot<'_> {
 
 /// The place of an accepted task, owned by the task (`submit`): dropping the task frees the place if the submission still holds it. A task that
 /// ran has freed it already (`maintenance_task`), and then this finds it free or taken by a newer submission, and leaves it.
-struct TaskPlace(Weak<TieredIndex>, u64);
+struct TaskPlace(TierRef, u64);
 
 impl Drop for TaskPlace {
     fn drop(&mut self) {

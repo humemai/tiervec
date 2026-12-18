@@ -3383,6 +3383,11 @@ mod gate {
                 "{result}"
             );
             assert!(result.contains("WINDOW") || result.contains("PACED phase=writes"));
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            for p in ["load", "search", "churn", "writes"] {
+                let want = format!("ALLOC kind=glibc phase={p} inUseGiB=");
+                assert!(result.contains(&want), "{want}\n{result}");
+            }
             if std::env::var_os("SCALE_GATE_KEEP").is_some() {
                 eprintln!("kept {}", dir.display());
             } else {

@@ -1,5 +1,5 @@
 """report.py OUT: one table from the counting attempt of every cell of a claim (SUMMARY lines of the example), and the checks.
-Fails (exit 1) when a cell has no counting attempt, fewer rounds than KIT_ROUNDS, or a SUMMARY line that does not say the hits were equal in every round."""
+Fails (exit 1) when a cell of the claim (smoke or ab, named by the last part of OUT) has no folder, has no counting attempt, fewer rounds than KIT_ROUNDS, or a SUMMARY line that does not say the hits were equal in every round."""
 import os
 import re
 import sys
@@ -9,7 +9,16 @@ rounds_want = int(os.environ.get("KIT_ROUNDS", "15"))
 rows_out = []
 bad = []
 cells = os.path.join(out, "cells")
-for cell in sorted(os.listdir(cells)):
+# the full cell set of the claim (the same lists as run_ab.sh): a hand run on an incomplete folder must not exit 0
+SMOKE = ["rand-2k-sq8", "rand-2k-fp32"]
+AB = ["rand-%s-%s" % (sz, m) for sz in ("2k", "20k", "100k", "1m") for m in ("sq8", "fp32")] + ["real-%s-%s" % (sz, m) for sz in ("100k", "1m") for m in ("sq8", "fp32")]
+expected = {"smoke": SMOKE, "ab": AB}.get(os.path.basename(os.path.normpath(out)), [])
+found = sorted(os.listdir(cells))
+for cell in expected:
+    if cell not in found:
+        rows_out.append((cell, "MISSING: no folder for this cell"))
+        bad.append(cell)
+for cell in found:
     cdir = os.path.join(cells, cell)
     counting = open(os.path.join(cdir, "COUNTING")).read().strip() if os.path.exists(os.path.join(cdir, "COUNTING")) else ""
     if not counting.startswith("attempt-"):

@@ -14,4 +14,4 @@ The study of [#632](https://github.com/humemai/tiervec/issues/632) and [#640](ht
 
 The Rust side is in [bench/vec1](../../bench/vec1/README.md): `vec1-head-to-head write-runbook` (the runbook writer, a port of the removed Java one, byte for byte equal to it on the three runbooks it was checked on) and `vec1-head-to-head churn` (the replay of the tiervec arm). The Java arms of the first version of this kit (Lucene, ArcadeDB, tiervec Java) are gone with the Java removal (#651).
 
-Run (the Worker starts each claim as `OUT=<claim> bash ./run_ab.sh` in the kit folder): `bash make_kit.sh 20261218a <commit> <folder>`, then the claims in the order of `kits/20261218a/README.md`.
+Run (the Worker starts each claim as `OUT=<claim> bash ./run_ab.sh` in the kit folder): `bash make_kit.sh 20261218b <commit> <folder>`, then the claims in the order of `kits/20261218b/README.md`.

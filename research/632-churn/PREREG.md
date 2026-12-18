@@ -1,6 +1,6 @@
 # Pre-registration: timed churn comparison of tiervec's SQLite adapter (humemai/tiervec#632, #640)
 
-Written before any timed claim of the kit `tiervec-churn-20261218`. The kit changes only through a new kit; this file is part of its `SHA256SUMS`. It replaces the pre-registration of the unrun kit `tiervec-churn-20261217a`, whose Java arms are gone (Java was removed from the library, #651); no claim of that kit ever ran. What changed, in one place:
+Written before any timed claim of the kit `tiervec-churn-20261218b` (its first folder, `20261218a`, stopped in the build claim before any run; the only change is where the vec1 build finds the SQLite headers). The kit changes only through a new kit; this file is part of its `SHA256SUMS`. It replaces the pre-registration of the unrun kit `tiervec-churn-20261217a`, whose Java arms are gone (Java was removed from the library, #651); no claim of that kit ever ran. What changed, in one place:
 
 | | Kit 20261217a (never run) | This kit |
 |---|---|---|

@@ -1,4 +1,6 @@
-# tiervec-churn-20261218 (humemai/tiervec#632, #640)
+# tiervec-churn-20261218b (humemai/tiervec#632, #640)
+
+Replaces the kit `20261218a`, which stopped in its `build` claim before any run: it compiled vec1 with the SQLite headers of the host, and the host had none. This kit takes them from the SQLite that the Rust build bundles. Nothing else changed.
 
 Timed churn comparison of tiervec's SQLite adapter (`SqliteIndex`, store-once) against what SQLite users have today: SQLite vec1, sqlite-vec and libSQL's vector index. The rules (questions, arms and settings, workload, reading rule, runs, bars) are in `PREREG.md` of this folder, written before any claim. Nothing is queued by this folder.
 

@@ -7,6 +7,12 @@ fn main() {
     let src = "../../../bench/vec1/vec1/vec1.c";
     println!("cargo:rerun-if-changed={src}");
     println!("cargo:rustc-check-cfg=cfg(vec1_avx2)");
+    // the pin of the kit this program was built for (run_ab.sh sets KIT_PIN): compiled in, so that a result line and a refusal can name it
+    println!("cargo:rerun-if-env-changed=KIT_PIN");
+    println!(
+        "cargo:rustc-env=KIT_PIN_BUILT={}",
+        env::var("KIT_PIN").unwrap_or_else(|_| "dev".into())
+    );
     assert!(Path::new(src).exists(), "vec1.c not found at {src}");
     assert_eq!(
         env::var("CARGO_CFG_TARGET_OS").as_deref(),

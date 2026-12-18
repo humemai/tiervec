@@ -18,7 +18,7 @@ def slowest(r):
 
 groups = defaultdict(list)
 for r in runs:
-    groups[(r.get("metric", "cos"), r["n"], r["mix"], r["arm"])].append(r)
+    groups[(r.get("metric", "cos"), r["n"], r["mix"], r["arm"] + (" max" if r.get("rate") == 0 else ""))].append(r)
 
 def med(xs):
     xs = [x for x in xs if x is not None]
@@ -36,7 +36,7 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     svp50 = med([x['search']['p50_us'] for x in rs]); svp99 = med([x['search']['p99_us'] for x in rs])
     sl = med([slowest(x)[0] for x in rs]); sv = med([slowest(x)[1] for x in rs])
     done = f"{med([x['ops_done'] for x in rs]):.0f}/{r['ops']}"
-    ab = any(x["aborted_at_op"] for x in rs)
+    ab = any(x["aborted_at_op"] for x in rs) and not arm.endswith(" max")
     ops = med([x["achieved_ops_s"] for x in rs])
     fails = []
     if ab: fails.append("falls behind 200/s")
@@ -66,7 +66,7 @@ print("| metric | n | arm | setting | recall@10 | p50 ms | p99 ms |")
 print("|---|---|---|---|---|---|---|")
 seen = set()
 for (metric, n, mix, arm), rs in sorted(groups.items()):
-    base = arm.split("@")[0]
+    base = arm.split("@")[0].split(" ")[0]
     if (metric, n, base) in seen: continue
     seen.add((metric, n, base))
     for s in rs[0]["sweep"]:
@@ -76,7 +76,7 @@ print("\n## Rows touched per operation in the DiskANN3 adapter (counted at the p
 print("| metric | n | mix | arm | op | neighbour-list rows read | neighbour-list rows written | vector reads | bytes written per op (kB) |")
 print("|---|---|---|---|---|---|---|---|---|")
 for (metric, n, mix, arm), rs in sorted(groups.items()):
-    if arm not in ("dk", "dk2"):
+    if arm.split(" ")[0] not in ("dk", "dk2", "dkn"):
         continue
     x = rs[0]
     for k in ("search", "add", "update", "delete"):
@@ -94,3 +94,15 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
         continue
     cells = [f"{ms(c['p50_us'])} / {ms(c['p99_us'])} ({ms(c['sched_p99_us'])})" if c["n"] else "-" for c in t]
     print(f"| {metric} | {n} | {mix} | {arm} | {x.get('kernel', '-')} | " + " | ".join(cells) + " |")
+
+print("\n## Waits of the main thread's writes, apart from the work (ms): for the write gate and SQLite's write lock together; the background thread's holds of the gate\n")
+print("| metric | n | mix | arm | add wait p50 / p99 / max | update wait p50 / p99 / max | delete wait p50 / p99 / max | add work p50 / p99 / max | background: kind, holds, hold p99 / max ms, passes |")
+print("|---|---|---|---|---|---|---|---|---|")
+for (metric, n, mix, arm), rs in sorted(groups.items()):
+    x = rs[0]
+    if "wait_p99_us" not in x["add"]:
+        continue
+    w = lambda k: f"{ms(x[k]['wait_p50_us'])} / {ms(x[k]['wait_p99_us'])} / {ms(x[k]['wait_max_us'])}"
+    bg = x.get("bg")
+    bgs = "-" if not bg else f"{bg['kind']}, {bg.get('holds', 0)}, {ms(bg.get('hold_p99_us', 0))} / {ms(bg.get('hold_max_us', 0))}, {bg.get('passes', '-')}"
+    print(f"| {metric} | {n} | {mix} | {arm} | {w('add')} | {w('update')} | {w('delete')} | {ms(x['add']['work_p50_us'])} / {ms(x['add']['work_p99_us'])} / {ms(x['add']['work_max_us'])} | {bgs} |")

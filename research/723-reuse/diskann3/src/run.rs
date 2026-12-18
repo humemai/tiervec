@@ -63,12 +63,19 @@ struct Lat {
     sch: Vec<u64>,
     /// the index (1-based) of each operation in the stream, parallel to `us`
     at: Vec<u32>,
+    /// the time of each operation that went into waiting for the write gate and for SQLite's write lock (microseconds), and the sums of the two
+    wait: Vec<u64>,
+    wait_gate: u64,
+    wait_lock: u64,
     bytes: u64,
     cnt: [u64; 3],
     slow: Vec<(u64, usize)>,
 }
 impl Lat {
-    fn push(&mut self, us: u64, sch: u64, idx: usize) {
+    fn push(&mut self, us: u64, sch: u64, idx: usize, wg: u64, wl: u64) {
+        self.wait.push(wg + wl);
+        self.wait_gate += wg;
+        self.wait_lock += wl;
         self.us.push(us);
         self.sch.push(sch);
         self.at.push(idx as u32);
@@ -113,6 +120,13 @@ impl Lat {
             self.sch.iter().filter(|x| **x > 100_000).count(),
             self.sch.iter().filter(|x| **x > 1_000_000).count(),
         );
+        // the work of an operation: its service time without the waits
+        let work: Vec<u64> = self
+            .us
+            .iter()
+            .zip(&self.wait)
+            .map(|(u, w)| u.saturating_sub(*w))
+            .collect();
         self.slow.sort_unstable_by(|a, b| b.cmp(a));
         let slow: Vec<String> = self
             .slow
@@ -121,7 +135,7 @@ impl Lat {
             .map(|(u, i)| format!("[{u},{i}]"))
             .collect();
         format!(
-            "{{\"n\":{n},\"mean_us\":{mean:.1},\"p50_us\":{},\"p99_us\":{},\"max_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{},\"sched_max_us\":{},\"over_100ms\":{over100},\"over_1s\":{over1000},\"slowest\":[{}],\"bytes_per_op\":{:.0},\"nbr_reads_per_op\":{:.1},\"nbr_writes_per_op\":{:.1},\"vec_reads_per_op\":{:.1}}}",
+            "{{\"n\":{n},\"mean_us\":{mean:.1},\"p50_us\":{},\"p99_us\":{},\"max_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{},\"sched_max_us\":{},\"over_100ms\":{over100},\"over_1s\":{over1000},\"slowest\":[{}],\"wait_p50_us\":{},\"wait_p99_us\":{},\"wait_max_us\":{},\"wait_gate_sum_us\":{},\"wait_lock_sum_us\":{},\"work_p50_us\":{},\"work_p99_us\":{},\"work_max_us\":{},\"bytes_per_op\":{:.0},\"nbr_reads_per_op\":{:.1},\"nbr_writes_per_op\":{:.1},\"vec_reads_per_op\":{:.1}}}",
             pct(&mut self.us, 0.5),
             pct(&mut self.us, 0.99),
             self.us.iter().max().copied().unwrap_or(0),
@@ -129,6 +143,14 @@ impl Lat {
             pct(&mut self.sch, 0.99),
             self.sch.iter().max().copied().unwrap_or(0),
             slow.join(","),
+            pct(&mut self.wait.clone(), 0.5),
+            pct(&mut self.wait.clone(), 0.99),
+            self.wait.iter().max().copied().unwrap_or(0),
+            self.wait_gate,
+            self.wait_lock,
+            pct(&mut work.clone(), 0.5),
+            pct(&mut work.clone(), 0.99),
+            work.iter().max().copied().unwrap_or(0),
             if n == 0 {
                 0.0
             } else {
@@ -212,9 +234,12 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     let mut w = Workload::new(seed, n, 5000, &mix);
 
     // the slow loads (DiskANN3 inserts one row at a time) are done once and copied: `--template` names the folder of the copies
-    let tpl = a
-        .get("template")
-        .map(|d| Path::new(&d).join(format!("{kind}-{n}.base.db")));
+    let tpl = a.get("template").map(|d| {
+        Path::new(&d).join(format!(
+            "{}-{n}.base.db",
+            if kind == "dkn" { "dk" } else { kind.as_str() }
+        ))
+    });
     let t0 = Instant::now();
     let mut load_s;
     match tpl.as_ref().filter(|p| p.exists()) {
@@ -247,6 +272,15 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let size0 = fsize(&db, "") + fsize(&db, "-wal");
     let hwm_load = status("VmHWM:");
+    // the memory record: RssAnon of the process and the page cache of every connection, read outside the timed operations
+    let memrec = |arm: &dyn Arm| {
+        format!(
+            "{{\"rss_anon_kib\":{},{}}}",
+            status("RssAnon:"),
+            arm.mem_json()
+        )
+    };
+    let mem_load = memrec(arm.as_ref());
 
     // the static part: recall and latency per setting at checkpoint 0, and the setting for the stream
     let mut sw = String::new();
@@ -309,6 +343,10 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             std::thread::sleep(wait);
         }
         let w0 = wchar();
+        let (wg0, wl0) = (
+            crate::arms::WAIT_GATE_US.load(std::sync::atomic::Ordering::Relaxed),
+            crate::arms::WAIT_LOCK_US.load(std::sync::atomic::Ordering::Relaxed),
+        );
         let k0 = diskann3_sqlite_proto::counters();
         let t = Instant::now();
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
@@ -336,7 +374,11 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         } else {
             us
         };
-        cls[c].push(us, sch, i);
+        let (wg, wl) = (
+            crate::arms::WAIT_GATE_US.load(std::sync::atomic::Ordering::Relaxed) - wg0,
+            crate::arms::WAIT_LOCK_US.load(std::sync::atomic::Ordering::Relaxed) - wl0,
+        );
+        cls[c].push(us, sch, i, wg, wl);
         done = i;
         if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
             aborted = i;
@@ -368,11 +410,12 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             let (db_b, wal_b) = (fsize(&db, ""), fsize(&db, "-wal"));
             let _ = write!(
                 ck,
-                "{}{{\"ckpt\":{c},\"op\":{i},\"live\":{live},\"written_over_n\":{:.3},\"recall\":{r:.4},\"idle_p50_us\":{},\"idle_p99_us\":{},\"db_bytes\":{db_b},\"wal_bytes\":{wal_b}}}",
+                "{}{{\"ckpt\":{c},\"op\":{i},\"live\":{live},\"written_over_n\":{:.3},\"recall\":{r:.4},\"idle_p50_us\":{},\"idle_p99_us\":{},\"db_bytes\":{db_b},\"wal_bytes\":{wal_b},\"mem\":{}}}",
                 if ck.is_empty() { "" } else { "," },
                 written as f64 / n as f64,
                 pct(&mut lat, 0.5),
-                pct(&mut lat, 0.99)
+                pct(&mut lat, 0.99),
+                memrec(arm.as_ref())
             );
             rss_max = rss_max.max(status("VmRSS:"));
         }
@@ -384,10 +427,11 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     arm.conn()
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let size_end = fsize(&db, "") + fsize(&db, "-wal");
+    let mem_end = memrec(arm.as_ref());
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let [s, ad, up, de] = &mut cls;
     let line = format!(
-        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target_met\":{},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"kernel\":\"{kernel}\",\"cpus_allowed\":\"{cpus_allowed}\",\"mmap_mib\":{},\"cache_mib\":{},\"search_by_tenth\":{},\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
+        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target_met\":{},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"pin\":\"{}\",\"bg\":{},\"mem_load\":{mem_load},\"mem_end\":{mem_end},\"kernel\":\"{kernel}\",\"cpus_allowed\":\"{cpus_allowed}\",\"mmap_mib\":{},\"cache_mib\":{},\"search_by_tenth\":{},\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
         if crate::arms::is_l2() { "l2" } else { "cos" },
         target_met,
         w.len(),
@@ -397,6 +441,8 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         status("RssFile:"),
         load1.trim(),
         load2.trim(),
+        crate::PIN,
+        arm.bg_json(),
         crate::arms::mmap_mib(),
         crate::arms::cache_mib(),
         s.by_tenth(done),

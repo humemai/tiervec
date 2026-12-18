@@ -11,6 +11,7 @@ bad = []
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
 seen = {}
 kernels = {}
+pins = set()
 for r in rows:
     key = (r["metric"], r["arm"])
     seen[key] = r
@@ -29,6 +30,23 @@ for r in rows:
     elif os.environ.get("EXPECT_AVX2", "1") == "1" and ("scalar" in r["kernel"] or "portable" in r["kernel"]):
         bad.append(f"{key}: kernel {r['kernel']} is below AVX2")
     kernels[(r["metric"], r["arm"])] = r["kernel"]
+    # the program carries the pin of the kit (compiled in, run_ab.sh refuses another)
+    if os.environ.get("KIT_PIN_EXPECT") and r.get("pin") != os.environ["KIT_PIN_EXPECT"]:
+        bad.append(f"{key}: pin {r.get('pin')} is not the pin of the kit {os.environ['KIT_PIN_EXPECT']}")
+    pins.add(r.get("pin"))
+    for k in ("add", "update", "delete"):
+        if "wait_p99_us" not in r[k] or "work_p99_us" not in r[k]:
+            bad.append(f"{key}: no wait and work times in {k}")
+    if r["arm"] in ("dk", "dk2", "dkn", "tvt") and not r.get("bg"):
+        bad.append(f"{key}: no record of the background thread")
+    for mk in ("mem_load", "mem_end"):
+        m = r.get(mk) or {}
+        if not m.get("rss_anon_kib") or m.get("cache_used_main_bytes") is None:
+            bad.append(f"{key}: no memory record {mk} (RssAnon and the page cache of the main connection)")
+    if r["arm"] in ("tv", "tvt") and (r.get("mem_end") or {}).get("tiervec_heap_bytes") is None:
+        bad.append(f"{key}: no tiervec heap bytes in mem_end")
+    if not all("mem" in c for c in r.get("checkpoints", [])):
+        bad.append(f"{key}: a checkpoint has no memory record")
     if not r.get("cpus_allowed"):
         bad.append(f"{key}: the result line records no core set")
     if len(r.get("search_by_tenth", [])) != 10:
@@ -42,13 +60,14 @@ for r in rows:
     if ck and min(c["recall"] for c in ck) < MIN_RECALL:
         bad.append(f"{key}: recall {min(c['recall'] for c in ck):.3f} below {MIN_RECALL} against the truth of its own distance")
 for m in ("cos", "l2"):
-    for arm in ("dk", "dk2", "tv", "tvt", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"):
+    for arm in ("dk", "dk2", "dkn", "tv", "tvt", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"):
         if (m, arm) not in seen:
             bad.append(f"missing result line: {m} {arm}")
 text = open(sys.argv[2]).read()
 mm = re.search(r"mean overlap of the top-10 ([0-9.]+)", text)
 if not mm or float(mm.group(1)) > 0.5:
     bad.append(f"L2 and cosine top-10 are not different enough on vectors of unequal length: {mm and mm.group(1)}")
+print("pin of the program:", ", ".join(sorted(map(str, pins))), "| pin of the kit:", os.environ.get("KIT_PIN_EXPECT", "(not set)"))
 if os.environ.get("EXPECT_AVX2", "1") == "1":
     # one level for all options: on a host with AVX2 and FMA no option may report less (a library may go higher, as diskann-wide does with AVX-512)
     print("kernels:", "; ".join(sorted({f"{a}: {k}" for (m, a), k in kernels.items() if m == "cos"})))

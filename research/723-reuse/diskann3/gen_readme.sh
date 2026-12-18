@@ -15,6 +15,15 @@ cd "$(dirname "$0")"
   uv run --no-project python -I compare.py smoke results/smoke-a.jsonl results/smoke-b.jsonl
   echo; echo "### SQLite page cache and memory map, 100,000 rows, static search (laptop, indicative)"; echo
   uv run --no-project python -I compare.py cache results/cache-check-laptop.jsonl
+  echo; echo "### Smoke, 3,000 rows: write latency of the DiskANN3 and tiervec arms, kit b (before) against kit c (after), laptop, indicative"; echo
+  uv run --no-project python -I compare.py waits results/smoke-b.jsonl results/smoke-c.jsonl
+  echo; echo "### Memory record of the kit c smoke (page cache per connection, RssAnon, tiervec heap)"; echo
+  uv run --no-project python -I compare.py mem results/smoke-c.jsonl
+  echo; echo "### Tests of kit c (console)"; echo
+  echo '```'; cat results/tests-console-c.txt; echo '```'; echo
+  echo "### Smoke of kit c in full"; echo
+  echo '```'; cat results/metriccheck-c.txt; echo '```'; echo
+  uv run --no-project python -I analyze.py results/smoke-c.jsonl | sed 's/^## /#### /'
   echo; echo "### Smoke of kit b in full"; echo
   echo '```'; cat results/metriccheck.txt; echo '```'; echo
   uv run --no-project python -I analyze.py results/smoke-b.jsonl | sed 's/^## /#### /'

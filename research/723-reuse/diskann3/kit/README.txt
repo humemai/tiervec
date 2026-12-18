@@ -1,4 +1,4 @@
-Kit reuse-723-20261218a: the update test of humemai/tiervec#723 (can DiskANN3 replace tiervec's index core?). Written on the laptop, never run at full size:
+Kit reuse-723-20261218c (kit a with the build, core, cache and write-gate fixes; see the README of the crate): the update test of humemai/tiervec#723 (can DiskANN3 replace tiervec's index core?). Written on the laptop, never run at full size:
 the laptop figures in the PR are only a check that the program works.
 
 What is measured: the agent-memory stream (single-row transactions: add, update, delete, search) on 768-d Wikipedia Cohere vectors, paced at 200
@@ -28,3 +28,15 @@ Every claim has its own work folder KIT_WORK/claims/<claim> (removed at the end)
 Results are in <claim>/ next to this script: result.jsonl, console.txt, env.txt. A claim whose "stream done" is short of the operations fell behind 200/s and
 stopped (aborted_at_op); that is a result, not a failure. Background work (tvt maintain, the DiskANN3 sweep of dangling edges) runs on its own thread with its
 own connection and its CPU is counted. Nothing in the kit is timed against other jobs: give the claims of the stream the cores of claims.tsv.
+
+Kit c additions. The write gate: the main thread and the background thread of an arm (the DiskANN3 sweep of dangling edges, tiervec's maintenance in tvt)
+share one in-process writer lease with priority for the main thread; the background thread takes it only when the main thread neither waits nor holds it,
+for one slice of about 2 ms (sized from the measured time of the last slice). tvt: `maintain` is replaced by its own steps from the public calls (seal when
+the tail holds tail_limit rows, then merges while one is due), with each publish under the gate; the build of a segment holds no lock, the publish holds the
+write lock for as long as it takes (recorded as the holds of the gate in the result line, `bg`). Nothing inside tiervec changed. The sweep runs a pass over all
+lists for each 1% of the rows deleted or updated since the last pass; dkn is dk without any sweep. The main connection of every option polls SQLite's lock every
+250 microseconds instead of SQLite's back-off. Every write records its wait (gate and lock) apart from its work.
+max-<arm>-<mix>-100k-<metric>: the same stream unpaced for 20,000 operations, recall at the end, the rate the option sustains (achieved_ops_s).
+A timed claim (and smoke and tests) refuses to run on fewer than 3 PHYSICAL cores of its set, or when another claim of this kit holds one of them (lock files under
+KIT_WORK/core-locks). A set of hyper-threads (cpus 0-3 on a host where 0 and 1 are one core) counts its cores, not its threads. claims.tsv has a wave column (the order).
+The program carries the pin of the kit (KIT_PIN at build) and refuses to run when KIT_PIN_EXPECT differs; every result line has `pin`.

@@ -5,8 +5,9 @@
 # script below. A pull request that already has the maintainer assigned is left alone, and an assignment
 # the API refuses (a bot, a fork pull request) is logged as a warning and never fails the job.
 #
-# `pull_request_target` so a fork's pull request still gets a token that can edit it. Nothing from the pull
-# request head is checked out or run: the job calls the GitHub API only.
+# `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default since 2026-12-02
+# (#571). A pull request from a fork or from Dependabot gets a token that cannot edit it, so it is not assigned and
+# the job logs a warning. Nothing from the pull request head is checked out: the job calls the GitHub API only.
 #
 # REMOVE WHEN: nothing, this stays for as long as the repository has a maintainer to assign.
 name: Assign the maintainer
@@ -14,7 +15,7 @@ name: Assign the maintainer
 on:
   issues:
     types: [opened]
-  pull_request_target:
+  pull_request:
     types: [opened]
 
 permissions:

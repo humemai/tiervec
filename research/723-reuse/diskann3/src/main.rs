@@ -5,10 +5,13 @@
 //! (SQLite's vec1 virtual table, IVF without quantizer, vectors held by the index).
 mod arms;
 mod data;
+mod gate;
 mod run;
 mod tests;
 
 use std::error::Error;
+/// the pin of the kit that this program was built for (`dev` outside a kit)
+pub const PIN: &str = env!("KIT_PIN_BUILT");
 pub type Res<T> = Result<T, Box<dyn Error>>;
 
 pub struct Args(Vec<(String, String)>);
@@ -49,6 +52,14 @@ fn main() {
         i += 2;
     }
     let a = Args(kv);
+    // a kit runs only the program that was built from its own sources
+    if let Ok(want) = std::env::var("KIT_PIN_EXPECT")
+        && want != PIN
+    {
+        die(&format!(
+            "this program carries pin {PIN}, the kit has pin {want}: it was built from other sources"
+        ));
+    }
     match a.get("metric").as_deref() {
         None | Some("cos") => {}
         Some("l2") => arms::L2.store(true, std::sync::atomic::Ordering::Relaxed),
@@ -59,6 +70,7 @@ fn main() {
         "stream" => run::stream_cmd(&a),
         "test" => tests::test_cmd(&a),
         "killer" => tests::killer_cmd(&a),
+        "gatetest" => tests::gate_cmd(&a),
         "metriccheck" => data::metriccheck_cmd(&a),
         _ => die("unknown subcommand"),
     };

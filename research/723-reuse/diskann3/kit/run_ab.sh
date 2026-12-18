@@ -8,7 +8,9 @@
 #   tests                              rollback, savepoint, reopen and SIGKILL tests of DiskANN3 on SQLite (1,500 rows), cosine and L2
 #   truth-<mix>-<size>-<metric>        the exact answers of the stream (shared by the claims of the same mix, size, metric)
 #   tpl-<arm>-<size>-<metric>          the slow load of DiskANN3 (dk, dk2), saved once and copied by the claims that follow
-#   <arm>-<mix>-<size>-<metric>        one run: arm dk dk2 tv tvt vec1 vec1a vec1b vec1x scan; mix read write; size 100k 1m; metric cos l2
+#   <arm>-<mix>-<size>-<metric>        one run: arm dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan; mix read write; size 100k 1m; metric cos l2
+#   max-<arm>-<mix>-100k-<metric>      the same stream unpaced (rate 0) for 20,000 operations, recall at the end: the rate that the option sustains
+#   truth-max-<mix>-100k-<metric>      the exact answers of that 20,000-operation stream
 #   sweep-exact-<metric>               the size at which an exact scan stops meeting the 100 ms search p99 limit
 #   summary                            the tables of every claim folder in this kit (analyze.py)
 set -euo pipefail
@@ -17,6 +19,7 @@ cd "$HERE"
 OUT="${OUT:?OUT names the claim}"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
+export KIT_PIN_EXPECT="$KIT_PIN"  # the program refuses to run when it carries another pin
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" TMPDIR="${TMPDIR:-$HOME/build-scratch/tmp}" DK_ALPHA DK_CACHE_MIB DK_MMAP_MIB VEC1_SEED
 # one target folder per pin: every file of src.tar has the same date (make_kit.sh), so cargo would take a target folder of other sources for up to date
 TARGET="$KIT_WORK/target-$KIT_PIN"
@@ -41,19 +44,29 @@ case "$OUT" in
   *) DK_CACHE_MIB=$KIT_CACHE_MIB_SMALL ;;
 esac
 TS=(); CORE_TYPE=uniform; CPU_SET=$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)
-if [[ "$OUT" =~ ^(smoke|sweep-exact-.*|(dk|dk2|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
+phys_key() { # a cpu number -> the physical core it belongs to (hyper-threads of one core share the key)
+  echo "$(cat "/sys/devices/system/cpu/cpu$1/topology/physical_package_id" 2>/dev/null || echo 0)-$(cat "/sys/devices/system/cpu/cpu$1/topology/core_id" 2>/dev/null || echo "$1")"
+}
+if [[ "$OUT" =~ ^(smoke|tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
   if [ -r /sys/devices/cpu_core/cpus ]; then
     CORE_TYPE=P
     CPU_SET=$(comm -12 <(expand_list "$CPU_SET" | sort) <(expand_list "$(cat /sys/devices/cpu_core/cpus)" | sort) | paste -sd, -)
-    NEED_CPUS=${HUMEM_HOST_CPU:-2}; NEED_CPUS=${NEED_CPUS%%.*}
-    if [ "$(echo "$CPU_SET" | tr ',' '\n' | grep -c .)" -lt "$NEED_CPUS" ]; then
-      printf 'refused: fewer performance cores than the cpu of the claim (%s) in the allowed set (P cores %s, allowed %s)\n' "$NEED_CPUS" "$(cat /sys/devices/cpu_core/cpus)" "$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)" | tee "$OUT/REFUSED.txt" >&2
-      exit 4
-    fi
   fi
+  # a timed claim runs alone on at least 3 PHYSICAL cores (cores, not hyper-threads), and no other claim of this kit shares one of them
+  mapfile -t KEYS < <(for c in $(expand_list "$CPU_SET"); do phys_key "$c"; done | sort -u)
+  if [ "${#KEYS[@]}" -lt 3 ]; then
+    printf 'refused: %s physical cores in the allowed set (cpus %s, core type %s), a timed claim needs 3\n' "${#KEYS[@]}" "$CPU_SET" "$CORE_TYPE" | tee "$OUT/REFUSED.txt" >&2
+    exit 4
+  fi
+  mkdir -p "$KIT_WORK/core-locks"
+  for k in "${KEYS[@]}"; do
+    exec {lockfd}>"$KIT_WORK/core-locks/core-$k"
+    flock -n "$lockfd" || { printf 'refused: another claim of this kit runs on physical core %s (cpus %s)\n' "$k" "$CPU_SET" | tee "$OUT/REFUSED.txt" >&2; exit 4; }
+  done
+  PHYS_CORES=${#KEYS[@]}
   TS=(taskset -c "$CPU_SET")
 fi
-{ echo "core_type=$CORE_TYPE cpu_set=$CPU_SET"; echo "DK_CACHE_MIB=$DK_CACHE_MIB DK_MMAP_MIB=$DK_MMAP_MIB VEC1_SEED=$VEC1_SEED"; } >> "$OUT/env.txt"
+{ echo "core_type=$CORE_TYPE cpu_set=$CPU_SET physical_cores=${PHYS_CORES:-unpinned}"; echo "DK_CACHE_MIB=$DK_CACHE_MIB DK_MMAP_MIB=$DK_MMAP_MIB VEC1_SEED=$VEC1_SEED"; } >> "$OUT/env.txt"
 
 ensure_bin() { # several claims may start at once: one builds under the lock, the others wait and find the binary
   (
@@ -61,7 +74,7 @@ ensure_bin() { # several claims may start at once: one builds under the lock, th
     if [ ! -x "$BIN" ] || [ "$(cat "$KIT_WORK/pin.txt" 2>/dev/null)" != "$KIT_PIN" ]; then
       rm -rf "$KIT_WORK/src"; mkdir -p "$KIT_WORK/src"
       tar -xf "$HERE/src.tar" -C "$KIT_WORK/src"
-      ( cd "$KIT_WORK/src/research/723-reuse/diskann3" && CARGO_TARGET_DIR="$TARGET" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 cargo build --release --locked ) > "$HERE/$OUT/cargo.log" 2>&1
+      ( cd "$KIT_WORK/src/research/723-reuse/diskann3" && CARGO_TARGET_DIR="$TARGET" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) KIT_PIN="$KIT_PIN" nice -n 10 cargo build --release --locked ) > "$HERE/$OUT/cargo.log" 2>&1
       test -x "$BIN"
       echo "$KIT_PIN" > "$KIT_WORK/pin.txt"
     fi
@@ -75,6 +88,7 @@ fix_of() { # arm size -> "--fix P" for vec1a and vec1b
   case "$1" in vec1a) v="KIT_VEC1A_${2^^}"; echo "--fix ${!v}";; vec1b) v="KIT_VEC1B_${2^^}"; echo "--fix ${!v}";; *) echo "";; esac
 }
 arm_of() { case "$1" in vec1a|vec1b) echo vec1;; *) echo "$1";; esac; }
+MAX_OPS=20000
 shared_of() { echo "$KIT_WORK/shared/$2-$1"; } # size metric
 run_stream() { # arm-name size mix metric ops rate truth work-folder extra...
   local a="$1" size="$2" mix="$3" metric="$4" ops="$5" rate="$6" truth="$7" w="$8"; shift 8
@@ -101,7 +115,7 @@ case "$OUT" in
     "$BIN" metriccheck --pool "$D" --queries "$KIT_QUERIES" --n 3000 | tee "$OUT/metriccheck.txt"
     for metric in cos l2; do
       "$BIN" gen --metric "$metric" --pool "$D" --queries "$KIT_QUERIES" --n 3000 --ops 2000 --mix write --seed 1 --out "$W/truth-$metric.bin"
-      for a in dk dk2 tv tvt vec1 vec1a vec1b vec1x scan; do
+      for a in dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan; do
         # shellcheck disable=SC2046
         "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(case $a in vec1a) echo --fix 32;; vec1b) echo --fix 64;; esac) --n 3000 --ops 2000 --mix write --rate 0 --pool "$D" \
           --queries "$KIT_QUERIES" --truth "$W/truth-$metric.bin" --work "$W" --out "$OUT/result.jsonl" 2>&1 | tee -a "$OUT/console.txt"
@@ -116,6 +130,12 @@ case "$OUT" in
       "$BIN" test --metric "$metric" --pool "$KIT_POOL_100K" --work "$W" --n 1500 --kills 12 2>&1 | tee -a "$OUT/console.txt"
       [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "a test failed ($metric)" >&2; exit 3; }
     done
+    # the write gate: no write of the main thread waits long while the sweep runs flat out; and the same test FAILS on the sweep of kit b
+    "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode gated 2>&1 | tee -a "$OUT/console.txt"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "the gate test failed" >&2; exit 3; }
+    if "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode legacy 2>&1 | tee -a "$OUT/console.txt"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+      echo "the gate test passed on the sweep of kit b: it cannot tell the two apart" >&2; exit 3
+    fi
     ;;
   sweep-exact-*)
     metric="${OUT##*-}"
@@ -131,9 +151,10 @@ case "$OUT" in
     done
     ;;
   truth-*)
-    [[ "$OUT" =~ ^truth-(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
-    mix="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; metric="${BASH_REMATCH[3]}"
-    n=$(size_n "$size"); ops=$(ops_of "$mix" "$size"); s=$(shared_of "$size" "$metric"); mkdir -p "$s"
+    [[ "$OUT" =~ ^truth-(max-)?(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
+    mx="${BASH_REMATCH[1]}"; mix="${BASH_REMATCH[2]}"; size="${BASH_REMATCH[3]}"; metric="${BASH_REMATCH[4]}"
+    [ -z "$mx" ] || [ "$size" = 100k ] || { echo "the max claims exist for 100k only" >&2; exit 2; }
+    n=$(size_n "$size"); ops=$(ops_of "$mix" "$size"); [ -z "$mx" ] || ops=$MAX_OPS; s=$(shared_of "$size" "$metric"); mkdir -p "$s"
     "$BIN" gen --metric "$metric" --pool "$(pool_of "$size")" --queries "$KIT_QUERIES" --n "$n" --ops "$ops" --mix "$mix" --seed 1 --out "$s/truth-$mix-$n-$ops.bin" 2>&1 | tee -a "$OUT/console.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] && [ -s "$s/truth-$mix-$n-$ops.bin" ]
     ;;
@@ -146,13 +167,16 @@ case "$OUT" in
     [ "${PIPESTATUS[0]}" -eq 0 ] && [ -s "$s/tpl/$arm-$n.base.db" ]
     ;;
   *)
-    [[ "$OUT" =~ ^(dk|dk2|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
-    arm="${BASH_REMATCH[1]}"; mix="${BASH_REMATCH[2]}"; size="${BASH_REMATCH[3]}"; metric="${BASH_REMATCH[4]}"
-    n=$(size_n "$size"); ops=$(ops_of "$mix" "$size"); s=$(shared_of "$size" "$metric")
+    [[ "$OUT" =~ ^(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
+    mx="${BASH_REMATCH[1]}"; arm="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"; size="${BASH_REMATCH[4]}"; metric="${BASH_REMATCH[5]}"
+    [ -z "$mx" ] || [ "$size" = 100k ] || { echo "the max claims exist for 100k only" >&2; exit 2; }
+    n=$(size_n "$size"); ops=$(ops_of "$mix" "$size"); rate=$KIT_RATE; if [ -n "$mx" ]; then ops=$MAX_OPS; rate=0; fi
+    s=$(shared_of "$size" "$metric")
     truth="$s/truth-$mix-$n-$ops.bin"
-    [ -s "$truth" ] || { echo "the claim truth-$mix-$size-$metric has not run: $truth is missing" >&2; exit 3; }
-    tpl=(); case "$arm" in dk|dk2) [ -s "$s/tpl/$arm-$n.base.db" ] || { echo "the claim tpl-$arm-$size-$metric has not run" >&2; exit 3; }; tpl=(--template "$s/tpl");; esac
-    run_stream "$arm" "$size" "$mix" "$metric" "$ops" "$KIT_RATE" "$truth" "$W" "${tpl[@]}"
+    [ -s "$truth" ] || { echo "the claim truth-${mx}$mix-$size-$metric has not run: $truth is missing" >&2; exit 3; }
+    tpl=(); tarm="$arm"; [ "$arm" != dkn ] || tarm=dk
+    case "$arm" in dk|dk2|dkn) [ -s "$s/tpl/$tarm-$n.base.db" ] || { echo "the claim tpl-$tarm-$size-$metric has not run" >&2; exit 3; }; tpl=(--template "$s/tpl");; esac
+    run_stream "$arm" "$size" "$mix" "$metric" "$ops" "$rate" "$truth" "$W" "${tpl[@]}"
     [ -s "$OUT/result.jsonl" ] || { echo "no result line" >&2; exit 3; }
     ;;
 esac

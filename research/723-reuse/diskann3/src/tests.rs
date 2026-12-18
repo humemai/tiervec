@@ -80,7 +80,7 @@ fn check(
     ))
 }
 
-fn pool_of(id: u32) -> usize {
+pub(crate) fn pool_of(id: u32) -> usize {
     (id as usize * 7919) % 50_000
 }
 fn pool_upd(id: u32, epoch: usize) -> usize {
@@ -409,4 +409,56 @@ pub fn killer_cmd(a: &Args) -> Res<()> {
         c.execute_batch("COMMIT")?;
         writeln!(log, "D")?;
     }
+}
+
+/// `gatetest --pool P --work W [--n 3000] [--ops 300] [--mode gated|legacy] [--bound-us 10000] [--max-bound-us 100000]`: the main thread's writes (an add, an update or a delete
+/// every 5 ms, as a stream of single-row writes) while the sweep of dangling edges runs flat out on its own thread and connection. No more than 1 write in 100 may wait
+/// longer than the bound (p99) for the gate and SQLite's lock together, and none longer than the max bound (rare long holds exist on a busy host and are recorded, their cause is not isolated), and the sweep must have made progress. `legacy` runs the sweep of kit b (slices of
+/// 512 lists, 20 ms sleep, no gate, SQLite's default busy handling on the main connection): the test has to FAIL on it, which shows that it can tell.
+pub fn gate_cmd(a: &Args) -> Res<()> {
+    let bin = Bin::open(&a.req("pool"))?;
+    let n: u32 = a.num("n", Some(3000));
+    let ops: usize = a.num("ops", Some(300));
+    let bound: u64 = a.num("bound-us", Some(10_000));
+    let max_bound: u64 = a.num("max-bound-us", Some(100_000));
+    let legacy = a.get("mode").as_deref() == Some("legacy");
+    let path = fresh(&a.req("work"), "g.db");
+    {
+        let c = open_db(Path::new(&path))?;
+        build(&c, &bin, n)?;
+        // a tenth of the rows deleted by the host, so that the lists hold dangling edges and the sweep has writes to make
+        c.execute_batch("BEGIN")?;
+        for id in (1..=n).step_by(10) {
+            c.execute("DELETE FROM base WHERE id = ?1", [id])?;
+        }
+        c.execute_batch("COMMIT")?;
+    }
+    let r = crate::arms::gate_test(Path::new(&path), &bin, legacy, ops, n)?;
+    let line = format!(
+        "{} writes, max wait {} us, p99 {} us, p99 bound {bound} us, max bound {max_bound} us; sweep: {} slices, {} lists, {} passes (the hold of the gate: p99 {} us, max {} us)",
+        r.waits.len(),
+        r.max,
+        r.p99,
+        r.slices,
+        r.lists,
+        r.passes,
+        r.hold_p99,
+        r.hold_max
+    );
+    if r.p99 > bound || r.max > max_bound {
+        println!(
+            "FAIL gate {}: {line}",
+            if legacy { "legacy" } else { "gated" }
+        );
+        return Err("writes of the main thread waited longer than the bound".into());
+    }
+    if r.slices < 10 {
+        println!("FAIL gate: the sweep starved ({line})");
+        return Err("the sweep made no progress".into());
+    }
+    println!(
+        "PASS gate {}: {line}",
+        if legacy { "legacy" } else { "gated" }
+    );
+    Ok(())
 }

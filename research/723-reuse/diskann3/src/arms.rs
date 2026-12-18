@@ -3,12 +3,14 @@
 //! the write (as in bench/vec1/src/churn.rs).
 use crate::Res;
 use crate::data::{Bin, K};
+use crate::gate::Gate;
 use diskann_vector::distance::Metric as DMetric;
 use diskann3_sqlite_proto::{Dk, Settings};
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use tiervec::{Config, Metric, Scratch, SearchParams, SqliteIndex};
 
@@ -39,6 +41,16 @@ pub fn cache_mib() -> u64 {
 }
 pub fn mmap_mib() -> u64 {
     env_mib("DK_MMAP_MIB", 0)
+}
+/// Time the main thread waited, summed since the start, for the stream to read per operation: for the write gate, and for SQLite's write lock
+/// (the time of `BEGIN IMMEDIATE`, which a busy handler stretches when another connection holds the lock).
+pub static WAIT_GATE_US: AtomicU64 = AtomicU64::new(0);
+pub static WAIT_LOCK_US: AtomicU64 = AtomicU64::new(0);
+/// The busy handler of the main connection of every option: poll the lock every 250 microseconds for up to 60 s, instead of SQLite's default
+/// back-off (sleeps of up to 100 ms), so that a thread that waits for a short write lock is not starved by a thread that takes it again at once.
+fn fast_busy(n: i32) -> bool {
+    std::thread::sleep(std::time::Duration::from_micros(250));
+    n < 240_000
 }
 pub fn open_db(p: &Path) -> Res<Connection> {
     let c = Connection::open(p)?;
@@ -101,7 +113,7 @@ pub static VEC1_AVX2: AtomicBool = AtomicBool::new(false);
 /// The kernel name per option, for the result line: the level class `avx2+` means AVX2 with FMA or above.
 pub fn kernel_of(kind: &str) -> (String, bool) {
     let (name, ok) = match kind {
-        "dk" | "dk2" | "scan" => {
+        "dk" | "dk2" | "dkn" | "scan" => {
             let l = diskann_level();
             (format!("diskann-wide {l}"), l == "V3" || l == "V4")
         }
@@ -156,6 +168,38 @@ pub fn bytes_of(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+/// The bytes of SQLite's page cache that a connection holds now (`SQLITE_DBSTATUS_CACHE_USED`).
+pub fn cache_used(c: &Connection) -> u64 {
+    let (mut cur, mut hi) = (0i32, 0i32);
+    // SAFETY: the handle is open and owned by `c`; the two out-values are local integers
+    unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            c.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &mut cur,
+            &mut hi,
+            0,
+        );
+    }
+    cur.max(0) as u64
+}
+/// Members of the memory record: the page cache of the main connection and of the background connection (`null` when there is none), and for
+/// the tiervec arms the bytes tiervec reports as held (`tiervec::heap_total`, which the library already exposes).
+fn mem_members(main: &Connection, bg: Option<&AtomicU64>, tv: bool) -> String {
+    format!(
+        "\"cache_used_main_bytes\":{},\"cache_used_background_bytes\":{},\"tiervec_heap_bytes\":{}",
+        cache_used(main),
+        bg.map_or("null".to_string(), |b| b
+            .load(Ordering::Relaxed)
+            .to_string()),
+        if tv {
+            tiervec::heap_total().to_string()
+        } else {
+            "null".to_string()
+        }
+    )
+}
+
 pub trait Arm {
     fn load(&mut self, bin: &Bin, rows: &[(u32, usize)]) -> Res<()>;
     /// attach to a database that `load` made earlier (a copy of its file)
@@ -168,6 +212,14 @@ pub trait Arm {
     fn delete(&mut self, id: u32) -> Res<()>;
     /// the host connection, for the `ANALYZE`-free checkpointing and file sizes
     fn conn(&self) -> &Connection;
+    /// what the background thread did, as JSON members for the result line (`null` when the option has none)
+    fn bg_json(&self) -> String {
+        "null".into()
+    }
+    /// members of the memory record, read by the stream outside the timed operations
+    fn mem_json(&self) -> String {
+        mem_members(self.conn(), None, false)
+    }
     /// start the work that runs beside the operations on its own thread and connection (the stream calls it once, before the first operation)
     fn start_background(&mut self) -> Res<()> {
         Ok(())
@@ -175,18 +227,25 @@ pub trait Arm {
 }
 
 pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
-    let c = open_db(db)?;
+    let mut c = open_db(db)?;
+    c.busy_handler(Some(fast_busy))?;
     Ok(match kind {
-        "dk" | "dk2" => Box::new(DkArm {
+        "dk" | "dk2" | "dkn" => Box::new(DkArm {
             own: kind == "dk2",
+            sweep: kind != "dkn",
             c,
             dk: None,
             l: 100,
             db: db.to_path_buf(),
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
+            gate: Gate::new(),
+            changed: Arc::new(AtomicU64::new(0)),
+            sw: Arc::new(Sweep::default()),
         }),
         "tv" | "tvt" => Box::new(TvArm {
+            gate: Gate::new(),
+            bg_cache: Arc::new(AtomicU64::new(0)),
             c,
             ix: None,
             ef: 80,
@@ -209,12 +268,14 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
             })
         }
         "scan" => Box::new(ScanArm { c, dim: 768 }),
-        _ => return Err("arm is dk, dk2, tv, vec1, vec1x or scan".into()),
+        _ => return Err("arm is dk, dk2, dkn, tv, tvt, vec1, vec1x or scan".into()),
     })
 }
 
 fn tx<T>(c: &Connection, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    let t = std::time::Instant::now();
     c.execute_batch("BEGIN IMMEDIATE")?;
+    WAIT_LOCK_US.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
     match f() {
         Ok(v) => {
             c.execute_batch("COMMIT")?;
@@ -233,51 +294,136 @@ fn ann<T>(r: Result<T, diskann::ANNError>) -> Res<T> {
 // ---- DiskANN3 over SQLite ----
 pub struct DkArm {
     pub own: bool,
+    /// `dkn`: no sweep at all (the upper bound of DiskANN3: dangling edges are never dropped)
+    sweep: bool,
     pub c: Connection,
     pub dk: Option<Dk>,
     pub l: usize,
     db: PathBuf,
-    /// the background sweep (`drop_deleted_neighbors` over all lists, in slices) on its own thread and connection; off with `DK_SWEEP=0`
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    gate: Arc<Gate>,
+    /// rows deleted or updated by the main thread: the sweep starts a pass for each 1% of the rows
+    changed: Arc<AtomicU64>,
+    sw: Arc<Sweep>,
+}
+/// What the sweep thread did.
+#[derive(Default)]
+pub struct Sweep {
+    pub passes: AtomicU64,
+    pub slices: AtomicU64,
+    pub lists: AtomicU64,
+    /// the page cache held by the sweep thread's connection, written by that thread (bytes)
+    pub cache: AtomicU64,
+    pub err: Mutex<Option<String>>,
+}
+/// The sweep of dangling edges (`sweep_range`, in slices, each slice one write transaction on this thread's own connection) under the write gate:
+/// a slice starts only when the main thread neither waits nor holds the gate, and its size is adapted so that a slice takes about `TARGET_US`
+/// (lists are swept in chunks of 8 until the hold has used the target). A pass over all the
+/// lists starts when the main thread has deleted or updated 1% of the rows since the last pass started (`flat_out`: always, for the test).
+pub fn run_sweeper(
+    dk: Dk,
+    conn: Connection,
+    gate: Arc<Gate>,
+    stop: Arc<AtomicBool>,
+    changed: Arc<AtomicU64>,
+    flat_out: bool,
+    sw: Arc<Sweep>,
+) {
+    const TARGET_US: u128 = 2000;
+    const CHUNK: u32 = 8;
+    let fail = |e: String, conn: &Connection| {
+        eprintln!("sweep thread: {e}");
+        let _ = conn.execute_batch("ROLLBACK");
+        *sw.err.lock().unwrap() = Some(e);
+    };
+    let (mut last, mut rows, mut rows_at) = (
+        changed.load(Ordering::Relaxed),
+        0u64,
+        None::<std::time::Instant>,
+    );
+    while !stop.load(Ordering::Acquire) {
+        sw.cache.store(cache_used(&conn), Ordering::Relaxed);
+        let now = changed.load(Ordering::Relaxed);
+        if !flat_out {
+            if now == last {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            if rows_at.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                rows = conn
+                    .query_row("SELECT COUNT(*) FROM base", [], |r| {
+                        r.get::<_, i64>(0).map(|v| v as u64)
+                    })
+                    .unwrap_or(0);
+                rows_at = Some(std::time::Instant::now());
+            }
+            if now - last < (rows / 100).max(1) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+        }
+        let max: u32 = conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM base", [], |r| r.get(0))
+            .unwrap_or(0);
+        let mut lo = 0u32;
+        while lo <= max && !stop.load(Ordering::Acquire) {
+            let Some(g) = gate.try_bg() else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            };
+            let mut hi = lo;
+            let t = std::time::Instant::now();
+            let r = conn
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    // the slice is measured, not counted: lists go in small chunks until the hold has used the target (the cost of a list varies
+                    // a lot, so a count would be wrong for the next region), then the slice commits and gives the gate back
+                    loop {
+                        let next = hi.saturating_add(CHUNK);
+                        dk.sweep_range(&conn, hi, next)
+                            .map_err(|e| format!("{e:?}"))?;
+                        hi = next;
+                        if hi > max || t.elapsed().as_micros() >= TARGET_US {
+                            break;
+                        }
+                    }
+                    conn.execute_batch("COMMIT").map_err(|e| e.to_string())
+                });
+            drop(g);
+            if let Err(e) = r {
+                fail(e, &conn);
+                return;
+            }
+            sw.slices.fetch_add(1, Ordering::Relaxed);
+            sw.lists
+                .fetch_add(hi.saturating_sub(lo) as u64, Ordering::Relaxed);
+            lo = hi;
+            if !flat_out {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        last = now;
+        sw.passes.fetch_add(1, Ordering::Relaxed);
+    }
 }
 impl DkArm {
     fn start_sweep(&mut self) -> Res<()> {
-        if std::env::var("DK_SWEEP").as_deref() == Ok("0") {
+        if !self.sweep || std::env::var("DK_SWEEP").as_deref() == Ok("0") {
             return Ok(());
         }
         let dk = self.dk.clone().ok_or("no index")?;
         let conn = open_db(&self.db)?;
         conn.execute_batch("PRAGMA busy_timeout=60000")?;
-        let stop = self.stop.clone();
+        let (gate, stop, changed, sw) = (
+            self.gate.clone(),
+            self.stop.clone(),
+            self.changed.clone(),
+            self.sw.clone(),
+        );
         self.worker = Some(std::thread::spawn(move || {
-            let mut lo = 0u32;
-            while !stop.load(Ordering::Acquire) {
-                let hi = lo.saturating_add(512);
-                let r = conn
-                    .execute_batch("BEGIN IMMEDIATE")
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| {
-                        let r = dk.sweep_range(
-                            &conn,
-                            lo,
-                            if hi >= 4_000_000_000 { u32::MAX } else { hi },
-                        );
-                        r.map_err(|e| format!("{e:?}"))?;
-                        conn.execute_batch("COMMIT").map_err(|e| e.to_string())
-                    });
-                if let Err(e) = r {
-                    eprintln!("sweep thread: {e}");
-                    let _ = conn.execute_batch("ROLLBACK");
-                    return;
-                }
-                // the id space of the host table is dense from 1: wrap round after the largest id
-                let max: u32 = conn
-                    .query_row("SELECT COALESCE(MAX(id), 0) FROM base", [], |r| r.get(0))
-                    .unwrap_or(0);
-                lo = if hi > max { 0 } else { hi };
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            run_sweeper(dk, conn, gate, stop, changed, false, sw)
         }));
         Ok(())
     }
@@ -349,15 +495,42 @@ impl Arm for DkArm {
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
         let dk = self.dk.as_ref().unwrap();
+        let g = self.gate.main();
+        WAIT_GATE_US.fetch_add(g.waited_us, Ordering::Relaxed);
         tx(&self.c, || ann(dk.insert(&self.c, id, v)))
     }
     fn update(&mut self, id: u32, v: &[f32]) -> Res<()> {
         let dk = self.dk.as_ref().unwrap();
+        let g = self.gate.main();
+        WAIT_GATE_US.fetch_add(g.waited_us, Ordering::Relaxed);
+        self.changed.fetch_add(1, Ordering::Relaxed);
         tx(&self.c, || ann(dk.update(&self.c, id, v)))
     }
     fn delete(&mut self, id: u32) -> Res<()> {
         let dk = self.dk.as_ref().unwrap();
+        let g = self.gate.main();
+        WAIT_GATE_US.fetch_add(g.waited_us, Ordering::Relaxed);
+        self.changed.fetch_add(1, Ordering::Relaxed);
         tx(&self.c, || ann(dk.delete(&self.c, id)))
+    }
+    fn mem_json(&self) -> String {
+        mem_members(&self.c, self.sweep.then_some(&self.sw.cache), false)
+    }
+    fn bg_json(&self) -> String {
+        format!(
+            "{{\"kind\":\"{}\",{},\"passes\":{},\"slices\":{},\"lists\":{},\"error\":{}}}",
+            if self.sweep { "sweep" } else { "none" },
+            self.gate.json(),
+            self.sw.passes.load(Ordering::Relaxed),
+            self.sw.slices.load(Ordering::Relaxed),
+            self.sw.lists.load(Ordering::Relaxed),
+            self.sw
+                .err
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or("null".to_string(), |e| format!("{e:?}"))
+        )
     }
     fn conn(&self) -> &Connection {
         &self.c
@@ -366,6 +539,10 @@ impl Arm for DkArm {
 
 // ---- tiervec's SQLite adapter, store-once, defaults ----
 pub struct TvArm {
+    /// `tvt` only: the publishes of the maintenance thread go through the gate (see `start_worker`)
+    gate: Arc<Gate>,
+    /// the page cache held by the maintenance thread's connection, written by that thread (bytes)
+    bg_cache: Arc<AtomicU64>,
     c: Connection,
     ix: Option<Arc<SqliteIndex>>,
     ef: usize,
@@ -385,9 +562,45 @@ impl TvArm {
         let conn = open_db(&self.db)?;
         conn.execute_batch("PRAGMA busy_timeout=60000")?;
         let stop = self.stop.clone();
+        let gate = self.gate.clone();
+        let bg_cache = self.bg_cache.clone();
+        let tail_limit = Config::defaults().tail_limit as usize;
         self.worker = Some(std::thread::spawn(move || {
+            // `SqliteIndex::maintain` is `seal` when the tail holds `tail_limit` rows, then `merge` while one is due, and `seal` and `merge` are
+            // `prepare_*` (no write lock: it builds from a snapshot) and `publish*` (the write lock, for the publish only). The same steps are
+            // made here from the public calls, with each publish under the gate and nothing inside tiervec changed.
+            let under_gate = |f: &mut dyn FnMut() -> Res<bool>| -> Res<Option<bool>> {
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    if let Some(g) = gate.try_bg() {
+                        let r = f();
+                        drop(g);
+                        return r.map(Some);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+            let step = |conn: &Connection| -> Res<()> {
+                if ix.tail_rows(conn)? >= tail_limit
+                    && let Some(plan) = ix.prepare_seal(conn)?
+                {
+                    under_gate(&mut || Ok(ix.publish(conn, &plan)?))?;
+                }
+                for _ in 0..=ix.segment_count(conn)? {
+                    let Some(plan) = ix.prepare_merge(conn, false)? else {
+                        break;
+                    };
+                    if under_gate(&mut || Ok(ix.publish_merge(conn, &plan)?))? != Some(true) {
+                        break;
+                    }
+                }
+                Ok(())
+            };
             while !stop.load(Ordering::Acquire) {
-                if let Err(e) = ix.maintain(&conn) {
+                bg_cache.store(cache_used(&conn), Ordering::Relaxed);
+                if let Err(e) = step(&conn) {
                     eprintln!("maintenance thread: {e}");
                     return;
                 }
@@ -395,6 +608,15 @@ impl TvArm {
             }
         }));
         Ok(())
+    }
+    /// the main thread's turn at the gate (a no-op for `tv`, whose maintenance runs inline on this thread)
+    fn gate_main(&self) -> Option<crate::gate::MainGuard<'_>> {
+        if !self.thread {
+            return None;
+        }
+        let g = self.gate.main();
+        WAIT_GATE_US.fetch_add(g.waited_us, Ordering::Relaxed);
+        Some(g)
     }
     fn after_write(&self) -> Res<()> {
         if !self.thread {
@@ -470,6 +692,7 @@ impl Arm for TvArm {
         Ok(h.iter().map(|h| h.id as u32).collect())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
+        let g = self.gate_main();
         tx(&self.c, || {
             Ok(self
                 .c
@@ -477,9 +700,11 @@ impl Arm for TvArm {
                 .execute(params![id, bytes_of(v)])
                 .map(|_| ())?)
         })?;
+        drop(g);
         self.after_write()
     }
     fn update(&mut self, id: u32, v: &[f32]) -> Res<()> {
+        let g = self.gate_main();
         tx(&self.c, || {
             Ok(self
                 .c
@@ -487,9 +712,11 @@ impl Arm for TvArm {
                 .execute(params![id, bytes_of(v)])
                 .map(|_| ())?)
         })?;
+        drop(g);
         self.after_write()
     }
     fn delete(&mut self, id: u32) -> Res<()> {
+        let g = self.gate_main();
         tx(&self.c, || {
             Ok(self
                 .c
@@ -497,7 +724,18 @@ impl Arm for TvArm {
                 .execute(params![id])
                 .map(|_| ())?)
         })?;
+        drop(g);
         self.after_write()
+    }
+    fn mem_json(&self) -> String {
+        mem_members(&self.c, self.thread.then_some(&*self.bg_cache), true)
+    }
+    fn bg_json(&self) -> String {
+        if self.thread {
+            format!("{{\"kind\":\"maintain\",{}}}", self.gate.json())
+        } else {
+            "null".into()
+        }
     }
     fn conn(&self) -> &Connection {
         &self.c
@@ -719,4 +957,129 @@ impl Arm for ScanArm {
     fn conn(&self) -> &Connection {
         &self.c
     }
+}
+
+/// The result of `gate_test`.
+pub struct GateOut {
+    pub waits: Vec<u64>,
+    pub max: u64,
+    pub p99: u64,
+    pub slices: u64,
+    pub lists: u64,
+    pub passes: u64,
+    pub hold_p99: u64,
+    pub hold_max: u64,
+}
+/// The sweep of kit b, kept only so that the gate test can show that it fails on it: slices of 512 lists, a 20 ms sleep, no gate, always on.
+fn legacy_sweeper(dk: Dk, conn: Connection, stop: Arc<AtomicBool>, sw: Arc<Sweep>) {
+    let mut lo = 0u32;
+    while !stop.load(Ordering::Acquire) {
+        let hi = lo.saturating_add(512);
+        let r = conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                dk.sweep_range(&conn, lo, hi)
+                    .map_err(|e| format!("{e:?}"))?;
+                conn.execute_batch("COMMIT").map_err(|e| e.to_string())
+            });
+        if let Err(e) = r {
+            let _ = conn.execute_batch("ROLLBACK");
+            *sw.err.lock().unwrap() = Some(e);
+            return;
+        }
+        sw.slices.fetch_add(1, Ordering::Relaxed);
+        sw.lists.fetch_add(512, Ordering::Relaxed);
+        let max: u32 = conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM base", [], |r| r.get(0))
+            .unwrap_or(0);
+        lo = if hi > max { 0 } else { hi };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+/// A DiskANN3 arm over the database `db` (built by the test), a sweep thread that runs flat out, and `ops` single-row writes of the main thread, one
+/// every 5 ms. Returns how long each write waited for the gate and the lock, apart from its work.
+pub fn gate_test(db: &Path, bin: &Bin, legacy: bool, ops: usize, n: u32) -> Res<GateOut> {
+    let mut c = open_db(db)?;
+    if legacy {
+        c.busy_timeout(std::time::Duration::from_secs(5))?; // rusqlite's default: SQLite's back-off
+    } else {
+        c.busy_handler(Some(fast_busy))?;
+    }
+    let mut arm = DkArm {
+        own: false,
+        sweep: false,
+        c,
+        dk: None,
+        l: 40,
+        db: db.to_path_buf(),
+        stop: Arc::new(AtomicBool::new(false)),
+        worker: None,
+        gate: Gate::new(),
+        changed: Arc::new(AtomicU64::new(0)),
+        sw: Arc::new(Sweep::default()),
+    };
+    arm.reopen()?;
+    let dk = arm.dk.clone().ok_or("no index")?;
+    let conn = open_db(db)?;
+    conn.execute_batch("PRAGMA busy_timeout=60000")?;
+    let (gate, stop, changed, sw) = (
+        arm.gate.clone(),
+        arm.stop.clone(),
+        arm.changed.clone(),
+        arm.sw.clone(),
+    );
+    let bg = std::thread::spawn(move || {
+        if legacy {
+            legacy_sweeper(dk, conn, stop, sw)
+        } else {
+            run_sweeper(dk, conn, gate, stop, changed, true, sw)
+        }
+    });
+    let mut waits = Vec::new();
+    let third = (ops / 3).max(1) as u32;
+    for i in 0..ops {
+        let k = (i / 3) as u32 % third;
+        let (g0, l0) = (
+            WAIT_GATE_US.load(Ordering::Relaxed),
+            WAIT_LOCK_US.load(Ordering::Relaxed),
+        );
+        match i % 3 {
+            0 => {
+                let id = n + 1 + k;
+                arm.add(id, &bin.row(crate::tests::pool_of(id)))?
+            }
+            1 => {
+                let id = 2 + k * 10;
+                arm.update(id, &bin.row(crate::tests::pool_of(id) + 1))?
+            }
+            _ => arm.delete(n / 2 + 1 + k * 10 % (n / 2))?,
+        }
+        waits.push(
+            WAIT_GATE_US.load(Ordering::Relaxed) - g0 + WAIT_LOCK_US.load(Ordering::Relaxed) - l0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    arm.stop.store(true, Ordering::Release);
+    let _ = bg.join();
+    let mut sorted = waits.clone();
+    sorted.sort_unstable();
+    let g = arm.gate.json();
+    let field = |k: &str| -> u64 {
+        g.split(&format!("\"{k}\":"))
+            .nth(1)
+            .and_then(|r| r.split(',').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    Ok(GateOut {
+        max: sorted.last().copied().unwrap_or(0),
+        p99: sorted[((sorted.len().max(1) - 1) as f64 * 0.99).round() as usize],
+        waits,
+        slices: arm.sw.slices.load(Ordering::Relaxed),
+        lists: arm.sw.lists.load(Ordering::Relaxed),
+        passes: arm.sw.passes.load(Ordering::Relaxed),
+        hold_p99: field("hold_p99_us"),
+        hold_max: field("hold_max_us"),
+    })
 }

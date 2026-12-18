@@ -42,7 +42,7 @@ Need 1 is a preference, so its cell says whether the vector is stored once and t
 | DiskANN Rust (documents only) | [partly][dk-provider] | [partly][dk-delete] | [nf][dk-nf] | [partly][dk-async] | [nf][dk-nf] | [partly][dk-filter] | [partly][dk-churn] |
 | Qdrant Edge | [no][qe-doc] | [nf][qe-doc] | [nf][qe-doc] | [yes][qe-doc] | [nf][qe-doc] | [nf][qe-doc] | [partly][qe-doc] |
 | zvec | [no][zv-readme] | [nf][zv-nf] | [no][zv-789] | [yes][zv-readme] | [nf][zv-nf] | [partly][zv-readme] | [partly][zv-readme] |
-| turbovec | [partly][tv-readme] | [yes][tv-readme] | [no][tv-readme] | [yes][tv-readme] | [nf][tv-readme] | [partly][tv-readme] | [yes][tv-readme] |
+| turbovec | [partly][tv-readme] | [partly][tv-readme] | [no][tv-readme] | [yes][tv-readme] | [nf][tv-readme] | [partly][tv-readme] | [yes][tv-readme] |
 | Intel SVS | [no][svs-dyn] | [partly][svs-dyn] | [no][svs-dyn] | [yes][svs-dyn] | [partly][svs-bench] | [nf][svs-dyn] | [partly][svs-lic] |
 | SQLite `vec1` as it is | [partly][v1-copy] | [partly][v1-drift] | [yes][v1-xsync] | [yes][v1-copy] | [nf][v1-nf] | [partly][v1-filter] | [partly][v1-prov] |
 | USearch | [partly][us-copy] | [partly][us-copy] | [no][us-copy] | [yes][us-copy] | [nf][us-copy] | [nf][us-copy] | [partly][us-copy] |
@@ -58,7 +58,7 @@ Notes that change the meaning of a cell:
 - **Lance.** The index stores quantized codes and the original vectors stay in the data files, so the vector is in the index only as a code. But the table is Lance's, not the host's.
 - **DiskANN** row is from documents and the code layout only, as agreed. Need 3 is "nf" because the library leaves storage and transactions to the provider.
 - **Qdrant Edge.** Every cell points to the one documentation page I could read, which says little: it is in beta, in process, and owns its vector storage. Updates, durability, and license are not stated there.
-- **turbovec.** An exact scan over 2-bit or 4-bit codes, so "visible at once" holds and there is no graph to degrade. It writes its own file (atomic rename, incremental sync). The README does not say whether originals are kept; I read it as codes only.
+- **turbovec.** An exact scan over 2-bit or 4-bit codes, so "visible at once" holds and there is no graph to degrade, but recall against the original vectors is limited by the codes (its README reports a recall@1 of 0.572 on GloVe at 2 bits), and I found no figure for churn. It writes its own file (atomic rename, incremental sync). The README does not say whether originals are kept; I read it as codes only.
 - **Intel SVS.** The open source part leaves out the LVQ and LeanVec compression, which is proprietary and Intel-only.
 - **vec1** row: the cells rest on [VEC1-INTERNALS.md](VEC1-INTERNALS.md), which I read from `vec1.c` of SQLite 3.54.1. Need 2 is "partly": rows are in the base table at once and in the index at commit, but there is no drift handling and no recall figure after many writes. Need 3 is "yes": index rows are ordinary shadow-table rows written in `xSync`, savepoint, and release.
 - **USearch** (v2.26.6, read on 2026-12-17): the index holds a copy of every vector; `save`, `load`, and read-only `view` are whole-file, so need 3 fails whatever the element type.

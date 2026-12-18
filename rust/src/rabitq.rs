@@ -11,12 +11,17 @@
 //! 64 coordinates, and a permutation, four times; `O(D log 64)`, no matrix is stored). The code of `B` bits per dimension is the integer
 //! `u` in `0..2^B`: the sign of `o'` is the top bit, and the magnitude is quantized to the `B - 1` bits below it at the scale that maximizes the
 //! cosine of the code with `o'` (the exact event sweep of the library, so no table of constants). The code value is `x_bar = u - (2^B - 1) / 2`,
-//! and `kappa = <x_bar, o'>`. For a query `q`, with `qr = q - c` and `q' = P qr`:
+//! and `kappa = <x_bar, o'>`. For a query `q`, with `qr = q - t c` and `q' = P qr` (`t` is 1 for L2; for a dot product see below):
 //!
 //! ```text
 //! <r / nr, qr> ~ <x_bar, q'> / kappa        (unbiased; the error is of order |qr| * sqrt((|x_bar|^2 / kappa^2 - 1) / (D - 1)))
-//! L2 distance^2  = nr^2 + |qr|^2 - 2 nr <r / nr, qr>        dot product = <c, q> + <r, c> + nr <r / nr, qr>
+//! L2 distance^2  = nr^2 + |qr|^2 - 2 nr <r / nr, qr>        dot product = <c, q> + t <r, c> + nr <r / nr, qr>
 //! ```
+//!
+//! A dot product is exact in `t` for every `t`, because `<r, c>` is stored, so `t` is free. It is `<q, c> / <c, c>`, which makes `|qr|`, and with
+//! it the error, the smallest: the error follows the part of the query that the centroid does not carry. With `t = 1` it follows `|q - c|`,
+//! which is mostly the centroid when the rows are longer than the queries (inner-product data that is not normalized), and the codes then
+//! rank almost at random.
 //!
 //! The error bound is `1.9` (the `kConstEpsilon` of the library) times that error order, so a bound holds for about 94 in 100 pairs of a row and a
 //! query at one bit and for more at more bits (a probabilistic bound, as in the library, not a certain one). The library scales its 1-bit
@@ -520,20 +525,39 @@ pub struct RabitqQuery {
     qnorm: f32,
     /// `<c, q>`
     cq: f32,
+    /// the multiple of the centroid that was taken from the query (the module text); f64, because it can pass the range of f32 when the
+    /// centroid is nearly zero
+    t: f64,
 }
 
 impl RabitqQuery {
     pub fn new(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
         let d = rq.padded;
-        let qr: Vec<f32> = query.iter().zip(&rq.centroid).map(|(a, c)| a - c).collect();
-        let (mut rotated, mut tmp) = (Vec::new(), Vec::new());
-        rq.rot.apply(&qr, &mut rotated, &mut tmp);
-        let qq = qr.iter().map(|x| x * x).sum::<f32>();
         let cq = query
             .iter()
             .zip(&rq.centroid)
-            .map(|(a, c)| a * c)
-            .sum::<f32>();
+            .map(|(a, c)| f64::from(*a) * f64::from(*c))
+            .sum::<f64>();
+        let cc = rq
+            .centroid
+            .iter()
+            .map(|c| f64::from(*c) * f64::from(*c))
+            .sum::<f64>();
+        // A row keeps `<r, c>` as an f32. Under this limit it can round to 0 while `t` is huge, so the centroid is taken as zero: what stays in
+        // the query is then exact, and a centroid this short has nothing to take out.
+        let t = match rq.metric {
+            Metric::L2 => 1.0,
+            Metric::Dot | Metric::Cosine if cc >= f64::from(f32::MIN_POSITIVE) => cq / cc,
+            Metric::Dot | Metric::Cosine => 0.0,
+        };
+        let qr: Vec<f32> = query
+            .iter()
+            .zip(&rq.centroid)
+            .map(|(a, c)| (f64::from(*a) - t * f64::from(*c)) as f32)
+            .collect();
+        let (mut rotated, mut tmp) = (Vec::new(), Vec::new());
+        rq.rot.apply(&qr, &mut rotated, &mut tmp);
+        let qq = qr.iter().map(|x| x * x).sum::<f32>();
         let sumq = rotated.iter().sum::<f32>();
         let (lo, hi) = rotated
             .iter()
@@ -564,7 +588,8 @@ impl RabitqQuery {
             half_sumq: f32::from((1u16 << rq.bits) as u16 - 1) / 2.0 * sumq,
             qq,
             qnorm: qq.sqrt(),
-            cq,
+            cq: cq as f32,
+            t,
         }
     }
 }
@@ -652,7 +677,10 @@ impl RabitqCodes {
                 let d2 = f.nr * f.nr + q.qq - 2.0 * f.nr * ip;
                 (-d2, 2.0 * f.nr * f.err * q.qnorm)
             }
-            Metric::Dot | Metric::Cosine => (q.cq + f.rc + f.nr * ip, f.nr * f.err * q.qnorm),
+            Metric::Dot | Metric::Cosine => (
+                q.cq + (q.t * f64::from(f.rc)) as f32 + f.nr * ip,
+                f.nr * f.err * q.qnorm,
+            ),
         }
     }
 
@@ -1068,7 +1096,7 @@ mod tests {
                     let q: Vec<u8> = (0..padded)
                         .map(|_| {
                             if case == 2 {
-                                (1u8 << qbits).wrapping_sub(1)
+                                ((1u16 << qbits) - 1) as u8
                             } else {
                                 (next(&mut s) as u8) & ((1u16 << qbits) - 1) as u8
                             }
@@ -1242,6 +1270,81 @@ mod tests {
                 "bits {bits} factor {factor}: recall {recall:.3}"
             );
         }
+    }
+
+    /// Inner-product data that is not normalized: long rows with a common part, and queries a sixteenth of their length. The codes must rank as
+    /// well for a short query as for a long one (a dot product only scales with the query), so the centroid may not add its length to the error.
+    #[test]
+    fn a_short_query_ranks_long_rows_by_dot_product() {
+        let (n, dim, nq, k) = (2000, 128, 30, 10);
+        let v = data(n + nq, dim, 33);
+        let (rows, queries) = v.split_at(n * dim);
+        let mut s = 34u64;
+        let common: Vec<f32> = (0..dim).map(|_| 3.0 * gauss(&mut s)).collect();
+        let rows: Vec<f32> = rows
+            .chunks_exact(dim)
+            .flat_map(|r| r.iter().zip(&common).map(|(x, c)| x + c))
+            .collect();
+        let c = mean(&rows, dim);
+        let exact = |q: &[f32], r: usize| -> f32 {
+            rows[r * dim..(r + 1) * dim]
+                .iter()
+                .zip(q)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+        };
+        for (bits, factor, want) in [(1usize, 10usize, 0.85), (2, 5, 0.93), (4, 3, 0.97)] {
+            let rq = Rabitq::new(dim, bits, Metric::Dot, Some(&c), 9).unwrap();
+            let mut codes = RabitqCodes::new();
+            for row in rows.chunks_exact(dim) {
+                codes.push(&rq, row);
+            }
+            for scale in [1.0f32, 1.0 / 16.0] {
+                let mut hit = 0;
+                for q in queries.chunks_exact(dim) {
+                    let q: Vec<f32> = q.iter().map(|x| x * scale).collect();
+                    let mut truth: Vec<(u32, f32)> =
+                        (0..n).map(|r| (r as u32, exact(&q, r))).collect();
+                    truth.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let picked = codes.top(&rq, &RabitqQuery::new(&rq, &q), k * factor);
+                    hit += truth[..k]
+                        .iter()
+                        .filter(|t| picked.iter().any(|p| p.0 == t.0))
+                        .count();
+                }
+                let recall = hit as f64 / (nq * k) as f64;
+                assert!(
+                    recall >= want,
+                    "bits {bits} factor {factor} query scale {scale}: recall {recall:.3}"
+                );
+            }
+        }
+    }
+
+    /// A centroid near zero makes the multiple of it that the query gives up larger than an f32 holds; the estimates stay finite.
+    #[test]
+    fn a_centroid_near_zero_keeps_dot_estimates_finite() {
+        let (rq, codes) =
+            Rabitq::encode_rows(&[0.0, 0.0, 2e-22, 0.0], 2, 1, Metric::Dot, 3).unwrap();
+        let q = RabitqQuery::new(&rq, &[1e17, 0.0]);
+        for r in 0..codes.len() {
+            let (score, bound) = codes.estimate(&rq, &q, r);
+            assert!(
+                score.is_finite() && bound.is_finite(),
+                "row {r}: {score} {bound}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_centroid_too_short_for_f32_keeps_the_order_of_dot_products() {
+        let p = |e: i32| 2f32.powi(e);
+        let (rq, codes) =
+            Rabitq::encode_rows(&[0.0, 0.0, p(-79), 0.0], 2, 1, Metric::Dot, 3).unwrap();
+        let q = RabitqQuery::new(&rq, &[p(56), 0.0]);
+        let (zero, _) = codes.estimate(&rq, &q, 0);
+        let (long, _) = codes.estimate(&rq, &q, 1);
+        assert!(long > zero, "{long} {zero}"); // the true dot products are 2^-23 and 0
     }
 
     #[test]

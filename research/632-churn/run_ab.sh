@@ -41,7 +41,13 @@ case "$OUT" in
     # vec1 as shipped in SQLite 3.55.0 (src/bench/vec1/vec1/PIN names its SHA-256), as a loadable extension, the build line of its own header
     want="$(sed -n 's/^vec1_sha256=//p' src/bench/vec1/vec1/PIN)"
     [ "$(sha256sum src/bench/vec1/vec1/vec1.c | cut -d' ' -f1)" = "$want" ] || { echo "vec1.c differs from vec1/PIN" >&2; exit 2; }
-    gcc -O3 -DNDEBUG -mavx2 -mfma src/bench/vec1/vec1/vec1.c -shared -fPIC -o "$CHURN_WORK/vec1.so" -lm
+    # sqlite3.h and sqlite3ext.h come from the SQLite that libsqlite3-sys bundles (bench/vec1/build.rs checks its version against vec1/PIN), not from the host: a host without the
+    # development package of SQLite has none
+    inc="$(cd src/bench/vec1 && cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu 2>> "$HERE/$OUT/cargo.log" \
+      | uv run --no-project python -I -c 'import json, os, sys
+print(*[os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == "libsqlite3-sys"])')/sqlite3"
+    [ -s "$inc/sqlite3.h" ] && [ -s "$inc/sqlite3ext.h" ] || { echo "no SQLite headers in $inc" >&2; exit 2; }
+    gcc -O3 -DNDEBUG -mavx2 -mfma -I "$inc" src/bench/vec1/vec1/vec1.c -shared -fPIC -o "$CHURN_WORK/vec1.so" -lm
     "${PYRUN[@]}" python -I -c 'import numpy, apsw, sqlite_vec, libsql; print("python deps ok", numpy.__version__, "apsw", apsw.apsw_version(), "sqlite", apsw.sqlite_lib_version())' > "$OUT/versions.txt"
     { (cd src/bench/vec1 && cargo --version); gcc --version | head -1; "$BIN" 2>&1 | head -1 || true; } >> "$OUT/versions.txt"
     exit 0 ;;

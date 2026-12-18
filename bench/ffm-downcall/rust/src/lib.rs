@@ -18,6 +18,9 @@ pub fn gen_floats(seed: u64, out: &mut [f32]) {
     }
 }
 
+/// The return code of `ffm_rerank` for arguments the kernel cannot score correctly.
+pub const FFM_BAD_ARGS: c_int = -1;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ffm_empty() -> c_int {
     0
@@ -27,6 +30,9 @@ pub extern "C" fn ffm_empty() -> c_int {
 ///
 /// # Safety
 /// `q` has `dim` floats, `vecs` has `n * dim` floats, `out_ids` and `out_scores` have room for `k` entries.
+///
+/// Returns `FFM_BAD_ARGS` (-1) without touching any buffer when `dim` is 0 or not a multiple of 8 (the kernel works in blocks of 8 and would drop the
+/// tail coordinates, so the scores would be wrong) or when `k` is 0 (the selection would index an empty list). The check is outside the measured loop.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffm_rerank(
     q: *const f32,
@@ -37,6 +43,9 @@ pub unsafe extern "C" fn ffm_rerank(
     out_ids: *mut i64,
     out_scores: *mut f32,
 ) -> c_int {
+    if dim == 0 || !dim.is_multiple_of(8) || k == 0 {
+        return FFM_BAD_ARGS;
+    }
     // SAFETY: as documented
     let (q, v, ids, sc) = unsafe {
         (
@@ -72,4 +81,73 @@ pub fn rerank(q: &[f32], v: &[f32], dim: usize, ids: &mut [i64], sc: &mut [f32])
         sc[j] = t.0;
     }
     top.len() as c_int
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(dim: usize, n: usize, k: usize) -> (c_int, Vec<i64>, Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut q = vec![0f32; dim];
+        let mut v = vec![0f32; n * dim];
+        gen_floats(1, &mut q);
+        gen_floats(2, &mut v);
+        let mut ids = vec![-7i64; k.max(1)];
+        let mut sc = vec![-7f32; k.max(1)];
+        // SAFETY: the buffers have the documented sizes (k.max(1) entries out)
+        let rc = unsafe {
+            ffm_rerank(
+                q.as_ptr(),
+                dim,
+                v.as_ptr(),
+                n,
+                k,
+                ids.as_mut_ptr(),
+                sc.as_mut_ptr(),
+            )
+        };
+        (rc, ids, sc, q, v)
+    }
+
+    #[test]
+    fn dim_not_a_multiple_of_8_is_refused_and_writes_nothing() {
+        for dim in [1, 7, 9, 12, 100, 770] {
+            let (rc, ids, sc, _, _) = call(dim, 20, 5);
+            assert_eq!(rc, FFM_BAD_ARGS, "dim {dim}");
+            assert!(
+                ids.iter().all(|&i| i == -7) && sc.iter().all(|&s| s == -7.0),
+                "dim {dim} wrote output"
+            );
+        }
+    }
+
+    #[test]
+    fn dim_zero_is_refused() {
+        assert_eq!(call(0, 4, 2).0, FFM_BAD_ARGS);
+    }
+
+    #[test]
+    fn k_zero_is_refused_instead_of_panicking() {
+        let (rc, ids, ..) = call(16, 10, 0);
+        assert_eq!(rc, FFM_BAD_ARGS);
+        assert_eq!(ids[0], -7);
+    }
+
+    #[test]
+    fn multiples_of_8_still_score_exactly() {
+        for dim in [8, 16, 768] {
+            let (rc, ids, sc, q, v) = call(dim, 30, 5);
+            assert_eq!(rc, 5);
+            let mut want: Vec<(f32, i64)> = v
+                .chunks_exact(dim)
+                .enumerate()
+                .map(|(i, r)| (r.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>(), i as i64))
+                .collect();
+            want.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for j in 0..5 {
+                assert_eq!(ids[j], want[j].1, "dim {dim} rank {j}");
+                assert!((sc[j] - want[j].0).abs() < 1e-4, "dim {dim} rank {j}");
+            }
+        }
+    }
 }

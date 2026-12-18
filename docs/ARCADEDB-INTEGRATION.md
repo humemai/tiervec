@@ -23,7 +23,7 @@ The only extra bytes on disk are the index itself (codes plus links), as with an
 
 - One native call per index operation (a search, an insert batch, a merge), never one per distance: a native call costs about as much as one distance.
 - The C interface today has handles for the flat index (`tv_flat_*`), the IVF index (`tv_ivf_*`) and the tiered index (`tv_tier_*`), status codes, and a last-error call (`tv_last_error`). Panics are caught at the boundary. It does not yet have the entry points that the split above needs (build from a batch of vectors, hand back codes and links, search on codes, rescore a candidate batch): they are part of the prototype.
-- ArcadeDB compiles for Java 21, where FFM is a preview. FFM is final from JDK 22, so the bridge is JNI unless ArcadeDB moves to JDK 25. GraalVM Native Image supports FFM downcalls by default from GraalVM 25 on Linux, Windows x64, and macOS and Linux AArch64.
+- The bridge is FFM only, with no JNI ([#649](https://github.com/humemai/tiervec/issues/649)). FFM is final from JDK 22, and ArcadeDB compiles for Java 21, so the tiervec index is optional: it needs Java 22 or newer, and ArcadeDB on Java 21 keeps its own vector index. ArcadeDB's Docker images already run Java 25, and a Java 25 minimum is tracked in [ArcadeData/arcadedb#4537](https://github.com/ArcadeData/arcadedb/issues/4537). GraalVM Native Image supports FFM downcalls by default from GraalVM 25 on Linux, Windows x64, and macOS and Linux AArch64.
 
 ## Packaging
 
@@ -74,8 +74,7 @@ Rust reaches the CPU's int8 dot product (AVX-VNNI, Arm `sdot`) and F16C. Java's 
 Before any API is fixed:
 
 1. The cost of one FFM downcall per search and per rerank batch, on HotSpot and on native image, against the search time at 1M rows, so the call boundary is sized.
-2. The same for JNI on Java 21.
-3. Build and merge throughput through the boundary, on one host.
+2. Build and merge throughput through the boundary, on one host.
 
 ## What stays true from the earlier reading of ArcadeDB
 

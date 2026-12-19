@@ -3,7 +3,12 @@ The estimates come from the laptop runs of the program (busy laptop, not results
 Usage: python -I make_claims.py out.tsv"""
 import sys
 
+# `make_claims.py out.tsv STUDY tv735 [cache-tests]` writes the claims of the kit of tiervec#735: the tiervec arm at 100,000 rows, both mixes, both
+# distances, and what it needs. Three runs of one claim are three queueings of the same name, one after another (they share a work folder).
 STUDY = "reuse-723-20261218c"
+TV735 = len(sys.argv) > 3 and sys.argv[3] == "tv735"
+if len(sys.argv) > 2:
+    STUDY = sys.argv[2]
 RATE = 200
 OPS = {("write", "100k"): 150000, ("read", "100k"): 625000, ("write", "1m"): 600000, ("read", "1m"): 600000}
 ROWS = {"100k": 1e5, "1m": 1e6}
@@ -21,6 +26,31 @@ def add(out, cpu, mem, disk, hours, timed, after="", note="", wave=0):
     assert len(out) <= 30, out
     rows.append((STUDY, out, cpu, mem, disk, round(hours, 2), "true" if timed else "false", after, note, wave))
 
+if TV735:
+    add("build", 3, 4, 8, 0.4, False, wave=1, note="cargo build --release --locked of the program, with vec1.c and bundled SQLite")
+    add("smoke", 3, 2, 2, 0.2, False, "build", "tv and tvt, cosine and L2, 3,000 rows, 2,000 operations; check_smoke.py asserts scored rows, kernels, the pin and the waits", 2)
+    if len(sys.argv) > 4 and sys.argv[4] == "cache-tests":
+        add("cache-tests", 3, 3, 2, 0.3, False, "build", "tests of what a search keeps: rollback, savepoint, other connection and process, older snapshot, drop, reopen, random stream against a cold handle", 2)
+    names = []
+    for metric in ("cos", "l2"):
+        for mix in ("write", "read"):
+            add(f"truth-{mix}-100k-{metric}", 4, 3, 1, 0.1, False, "smoke", "exact answers of the checkpoints of the stream", 3)
+            add(f"truth-max-{mix}-100k-{metric}", 4, 3, 1, 0.1, False, "smoke", "exact answers of the 20,000-operation stream of the max claims", 3)
+    for metric in ("cos", "l2"):
+        for mix in ("write", "read"):
+            hours = OPS[(mix, "100k")] / RATE / 3600 + LOAD_OTHER["100k"] + 0.15
+            add(f"tvt-{mix}-100k-{metric}", 3, 4.0, 1.6, hours, True, f"truth-{mix}-100k-{metric}",
+                "paced at 200 ops/s; tiervec SQLite adapter, maintenance on its own thread and connection under the write gate, its CPU counted", 5)
+            add(f"max-tvt-{mix}-100k-{metric}", 3, 4.0, 1.6, 0.15 + (0.25 if mix == "write" else 0.2), True, f"truth-max-{mix}-100k-{metric}",
+                "the stream unpaced (rate 0), 20,000 operations, recall at the end: the rate this option sustains", 4)
+    add("summary", 1, 1, 1, 0.05, False, ",".join(r[1] for r in rows if r[1].startswith(("tvt-", "max-tvt-"))), "tables of every claim folder of the kit (analyze.py)", 8)
+    with open(sys.argv[1], "w") as f:
+        f.write("study\tout\tcpu\tmemory_gb\tdisk_gb\test_hours\ttimed\tafter\tnote\twave\tcore_type\n")
+        for r in rows:
+            core = "P" if r[6] == "true" or r[1] in ("smoke", "cache-tests") else "any"
+            f.write("\t".join(str(x) for x in r) + "\t" + core + "\n")
+    print(len(rows), "claims")
+    sys.exit(0)
 add("build", 3, 4, 8, 0.4, False, wave=1, note="cargo build --release --locked of the program, with vec1.c and bundled SQLite")
 add("smoke", 3, 2, 2, 0.4, False, "build", "every option x cosine and L2, 3,000 rows, 2,000 operations; check_smoke.py asserts scored rows, kernels, the pin and the waits of every option", 2)
 add("tests", 3, 2, 2, 0.3, False, "build", "rollback, savepoint, reopen, 12 SIGKILL rounds on 1,500 rows, cosine and L2; the write gate test (passes on the gate, must fail on the sweep of kit b)", 2)

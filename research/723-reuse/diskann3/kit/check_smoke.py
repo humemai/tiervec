@@ -60,7 +60,10 @@ for r in rows:
     if ck and min(c["recall"] for c in ck) < MIN_RECALL:
         bad.append(f"{key}: recall {min(c['recall'] for c in ck):.3f} below {MIN_RECALL} against the truth of its own distance")
 for m in ("cos", "l2"):
-    for arm in ("dk", "dk2", "dkn", "tv", "tvt", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"):
+    # a kit that smokes some options only names them in SMOKE_ARMS (kit 735: tv and tvt)
+    named = os.environ.get("SMOKE_ARMS", "").split()
+    wanted = [{"vec1a": "vec1@32", "vec1b": "vec1@64"}.get(x, x) for x in named] or ["dk", "dk2", "dkn", "tv", "tvt", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"]
+    for arm in wanted:
         if (m, arm) not in seen:
             bad.append(f"missing result line: {m} {arm}")
 text = open(sys.argv[2]).read()

@@ -21,5 +21,9 @@ libsqlite3-sys = "0.41.0"
 [profile.release]
 debug = "line-tables-only"
 
+# the time of the parts of a tiervec search in the result line of tv and tvt (tiervec#735)
+[features]
+profile = ["tiervec/search-profile"]
+
 [build-dependencies]
 cc = "1.13.0"

@@ -331,6 +331,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     let (mut rss_max, mut ck) = (status("VmRSS:"), String::new());
     let step = (ops / 10).max(1);
     arm.start_background()?;
+    arm.profile_reset();
     let (t1, cpu0, wc0) = (Instant::now(), cpu_s(), wchar());
     let (mut aborted, mut done) = (0usize, 0usize);
     let mut shift = std::time::Duration::ZERO; // untimed work (probes, checkpoints) moves the schedule
@@ -356,6 +357,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
             Op::Search(qi) => {
                 let r = arm.search(&qs[qi])?;
+                arm.profile_commit();
                 viol += r.iter().filter(|id| !w.map.contains_key(id)).count() as u64;
                 (0, None)
             }
@@ -443,7 +445,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let [s, ad, up, de] = &mut cls;
     let line = format!(
-        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target_met\":{},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"pin\":\"{}\",\"bg\":{},\"mem_load\":{mem_load},\"mem_end\":{mem_end},\"kernel\":\"{kernel}\",\"cpus_allowed\":\"{cpus_allowed}\",\"mmap_mib\":{},\"cache_mib\":{},\"search_by_tenth\":{},\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
+        "{{\"arm\":\"{label}\",\"metric\":\"{}\",\"kind\":\"{kind}\",\"aborted_at_op\":{aborted},\"ops_done\":{done},\"cpu_s_per_1000_ops\":{cpu_per_1k:.2},\"bytes_written_per_changed_row\":{bytes_per_write:.0},\"mix\":\"{mix}\",\"rate\":{rate},\"n\":{n},\"ops\":{ops},\"seed\":{seed},\"rep\":{rep},\"setting\":{setting},\"target_met\":{},\"target\":{target},\"load_s\":{load_s:.2},\"size_after_load\":{size0},\"size_end\":{size_end},\"live_end\":{},\"stream_s\":{stream_s:.1},\"achieved_ops_s\":{:.1},\"violations_deleted_returned\":{viol},\"probe_checked\":{checked},\"probe_not_found\":{notfound},\"vmhwm_load_kib\":{hwm_load},\"vmhwm_end_kib\":{},\"rss_max_stream_kib\":{rss_max},\"rss_anon_end_kib\":{},\"rss_file_end_kib\":{},\"loadavg_start\":\"{}\",\"loadavg_end\":\"{}\",\"sweep\":[{sw}],\"checkpoints\":[{ck}],\"pin\":\"{}\",\"bg\":{},\"mem_load\":{mem_load},\"mem_end\":{mem_end},\"kernel\":\"{kernel}\",\"cpus_allowed\":\"{cpus_allowed}\",\"mmap_mib\":{},\"cache_mib\":{},\"search_by_tenth\":{},\"profile\":{},\"search\":{},\"add\":{},\"update\":{},\"delete\":{}}}",
         if crate::arms::is_l2() { "l2" } else { "cos" },
         target_met,
         w.len(),
@@ -458,6 +460,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         crate::arms::mmap_mib(),
         crate::arms::cache_mib(),
         s.by_tenth(done),
+        arm.profile_json(),
         s.json(),
         ad.json(),
         up.json(),

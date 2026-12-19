@@ -11,7 +11,7 @@
 //!
 //! | table | holds |
 //! |---|---|
-//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), and in host-column mode the host table and column and the `watermark` |
+//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every change of what a search reads replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
 //! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
 //! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
@@ -29,6 +29,16 @@
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
 //! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops a trigger of one of those names only when its stored SQL equals the text that `create_over` generates for the manifest's host table, column and key, and refuses (dropping nothing) when a trigger of such a name is anything else. Nothing else is written per row. A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
+//!
+//! # What a search keeps
+//!
+//! A handle keeps what the last search read: the tail as a flat index and the rows of each segment that a mark hides, at most `tail_limit` rows, with
+//! the tag of the snapshot they were read in (the manifest's `instance` and `stamp` and the schema cookie). A search reads the tag first, in its own
+//! snapshot, and takes what was kept only when the tag is equal. The `stamp` is replaced by a random number in the transaction of every change that a
+//! search could see: a write to the host table (the triggers), `add` and `delete`, a seal and a merge. A rollback, also to a savepoint, takes the new stamp
+//! back with the change, and the old one cannot come back with other contents. So a search sees the changes of its own open transaction, nothing of a rolled
+//! back one, the commits of other connections and processes, and an older snapshot sees its own state; with another tag than the kept one it reads again.
+//! The connections that share a handle must read the same columns (see below). An index made before the stamp keeps nothing.
 //!
 //! # Columns that a connection must read
 //!
@@ -50,6 +60,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::limits::Limit;
@@ -68,6 +79,123 @@ use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
 use crate::writer::built_image_with;
+
+/// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
+/// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
+#[cfg(feature = "search-profile")]
+pub mod profile {
+    use std::cell::Cell;
+    use std::sync::Mutex;
+    pub const PARTS: [&str; 9] = [
+        "begin",
+        "probe",
+        "tail_read",
+        "segments",
+        "hidden",
+        "flat_build",
+        "flat_scan",
+        "graph",
+        "end",
+    ];
+    // the parts in nanoseconds, then the total, then the SQLite page cache misses of the search
+    type Rec = [u64; 11];
+    thread_local!(static CUR: Cell<Rec> = const { Cell::new([0; 11]) });
+    static LOG: Mutex<Vec<Rec>> = Mutex::new(Vec::new());
+    pub fn add(part: usize, ns: u64) {
+        CUR.with(|c| {
+            let mut r = c.get();
+            r[part] += ns;
+            c.set(r);
+        });
+    }
+    /// the page cache misses that the harness counted for the search that just ended
+    pub fn add_misses(n: u64) {
+        add(10, n)
+    }
+    thread_local!(static START: Cell<Option<std::time::Instant>> = const { Cell::new(None) });
+    pub fn start() {
+        CUR.with(|c| c.set([0; 11]));
+        START.with(|s| s.set(Some(std::time::Instant::now())));
+    }
+    /// the time from the start of the search to now, as the part `begin` (the scope that opens the snapshot)
+    pub fn mark_begin() {
+        if let Some(t) = START.with(|s| s.get()) {
+            add(0, t.elapsed().as_nanos() as u64);
+        }
+    }
+    /// the total of the search; the part `end` is what the other parts leave
+    pub fn finish() {
+        let Some(t) = START.with(|s| s.take()) else {
+            return;
+        };
+        CUR.with(|c| {
+            let mut r = c.get();
+            r[9] = t.elapsed().as_nanos() as u64;
+            r[8] = r[9].saturating_sub(r[..8].iter().sum::<u64>());
+            c.set(r);
+        });
+    }
+    /// moves the record of the search to the log; the harness calls it after `add_misses`
+    pub fn commit() {
+        CUR.with(|c| {
+            let r = c.replace([0; 11]);
+            LOG.lock().unwrap().push(r);
+        });
+    }
+    pub fn report() -> String {
+        let mut log = LOG.lock().unwrap().clone();
+        if log.is_empty() {
+            return "null".into();
+        }
+        log.sort_by_key(|r| r[9]);
+        let n = log.len();
+        let mean = |rows: &[Rec]| -> String {
+            let k = rows.len().max(1) as f64;
+            let mut o = String::new();
+            for (i, name) in PARTS.iter().enumerate() {
+                o += &format!(
+                    "\"{name}_us\":{:.1},",
+                    rows.iter().map(|r| r[i]).sum::<u64>() as f64 / k / 1e3
+                );
+            }
+            o += &format!(
+                "\"total_us\":{:.1},\"misses\":{:.2},\"n\":{}",
+                rows.iter().map(|r| r[9]).sum::<u64>() as f64 / k / 1e3,
+                rows.iter().map(|r| r[10]).sum::<u64>() as f64 / k,
+                rows.len()
+            );
+            o
+        };
+        let p50 = &log[..n / 2 + 1];
+        let tail = &log[n - (n / 100).max(1)..];
+        let all = &log[..];
+        format!(
+            "{{\"p50_and_below\":{{{}}},\"slowest_1pct\":{{{}}},\"all\":{{{}}}}}",
+            mean(p50),
+            mean(tail),
+            mean(all)
+        )
+    }
+    pub fn reset() {
+        LOG.lock().unwrap().clear();
+    }
+}
+/// times `$e` as part `$i` of the search under the feature `search-profile`; without it, `$e`
+macro_rules! prof {
+    ($i:expr, $e:expr) => {{
+        #[cfg(feature = "search-profile")]
+        {
+            let t = std::time::Instant::now();
+            let r = $e;
+            profile::add($i, t.elapsed().as_nanos() as u64);
+            r
+        }
+        #[cfg(not(feature = "search-profile"))]
+        {
+            $e
+        }
+    }};
+}
 
 /// Why a call of the adapter failed: the library, or SQLite.
 #[derive(Debug)]
@@ -240,8 +368,9 @@ fn push_vector(out: &mut Vec<f32>, bytes: &[u8], dim: usize, prec: HostPrecision
     Ok(())
 }
 
-fn vector_of(bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<Vec<f32>> {
-    let want = dim * prec.bytes_per_dim();
+/// Widens one stored vector into a buffer of `dim` floats that the caller reuses
+fn vector_into(bytes: &[u8], prec: HostPrecision, out: &mut [f32]) -> Result<()> {
+    let want = out.len() * prec.bytes_per_dim();
     if bytes.len() != want {
         return Err(Error::corrupt(
             "VEC",
@@ -249,9 +378,8 @@ fn vector_of(bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<Vec<f32>> 
         )
         .into());
     }
-    let mut v = vec![0.0f32; dim];
-    prec.widen(bytes, &mut v);
-    Ok(v)
+    prec.widen(bytes, out);
+    Ok(())
 }
 
 /// Ends the adapter's own savepoint (or the transaction that it opened on an idle connection) unless it was released: when the body failed,
@@ -523,7 +651,28 @@ pub struct SqliteIndex {
     host: Option<Host>,
     /// the `instance` of the manifest when this handle was made: a merge refuses a database whose index was dropped and made again since
     instance: i64,
+    /// the manifest has the column `stamp` and the triggers bump it: a search may keep what it read (see `Tag`). False for an index that
+    /// was made before the stamp: it reads the tail again at every search
+    stamped: bool,
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
+    /// what the last search of a stamped index read, with the tag of the snapshot it read it in (see `search`)
+    kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
+    /// how many searches read a snapshot instead of taking the kept one (for the tests)
+    snapshot_reads: AtomicU64,
+}
+
+/// What names the state of the index in a snapshot: its `instance` (a drop and create makes another), the schema cookie of the database,
+/// and its `stamp`, a random number
+/// that every change of the host table, every `add` and `delete`, and every publish of a seal or a merge replaces, in the transaction that
+/// makes the change. A rollback (also to a savepoint) takes the new stamp back with the change, so two snapshots with the same tag hold the same
+/// tail, the same marks and the same segments, whatever connection or process made them, and a counter that repeated after a rollback
+/// could not tell them apart (as `ver` of the tail rows in own-vector mode).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Tag {
+    instance: i64,
+    stamp: i64,
+    /// the schema cookie: a change of the host table that no write notes (a dropped table, a dropped column) moves it
+    schema: i64,
 }
 
 /// the name of a table or a column, quoted, when it is letters, digits and underscores and does not start with a digit
@@ -550,7 +699,14 @@ fn table_names(name: &str) -> Result<[String; 5]> {
 /// The `CREATE TRIGGER` text of one trigger of an index over a host column, as SQLite stores it in `sqlite_master.sql` (no schema in front
 /// of the name). `create_over` runs it (with `"main".` in front of the name) and `drop_index` compares the stored text with it: a trigger
 /// is the index's own when the two are equal.
-fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -> Result<String> {
+fn trigger_sql(
+    name: &str,
+    suffix: &str,
+    table: &str,
+    column: &str,
+    key: &str,
+    stamped: bool,
+) -> Result<String> {
     let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
     let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
     let [t_manifest, _, _, t_del, _] = table_names(name)?;
@@ -569,6 +725,13 @@ fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -
     };
     let (new_id, old_id) = (format!("new.{quoted_key}"), format!("old.{quoted_key}"));
     let (unnote_old, unnote_new, note_new) = (unnote(&old_id), unnote(&new_id), note(&new_id));
+    // every change of the host table gets a new `stamp` in the manifest, in the same transaction (see `Tag`); an index made before the
+    // stamp has the triggers without it
+    let bump = if stamped {
+        format!(" UPDATE {m_local} SET stamp = random() WHERE k = 1;")
+    } else {
+        String::new()
+    };
     let sql = match suffix {
         "ins" => format!(
             "CREATE TRIGGER \"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
@@ -577,16 +740,16 @@ fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -
         ),
         "upd" => format!(
             "CREATE TRIGGER \"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new} END;",
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new}{bump} END;",
             mark(&old_id),
             mark(&new_id)
         ),
         "del" => format!(
-            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old} END;",
+            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old}{bump} END;",
             mark(&old_id)
         ),
         _ => format!(
-            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new} END;"
+            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new}{bump} END;"
         ),
     };
     // SQLite stores the statement without its closing `;`
@@ -667,7 +830,10 @@ impl SqliteIndex {
             order,
             host,
             instance: 0,
+            stamped: true,
             cache: Mutex::new(HashMap::new()),
+            kept: Mutex::new(None),
+            snapshot_reads: AtomicU64::new(0),
         })
     }
 
@@ -695,7 +861,7 @@ impl SqliteIndex {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
-                    instance INTEGER NOT NULL, host_prec TEXT);
+                    instance INTEGER NOT NULL, host_prec TEXT, stamp INTEGER NOT NULL);
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL);
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
@@ -711,7 +877,7 @@ impl SqliteIndex {
             ))?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random(), NULL)",
+                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random(), NULL, random())",
                     ix.t_manifest
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
@@ -890,7 +1056,7 @@ impl SqliteIndex {
                 [],
             )?;
             for suffix in TRIGGER_SUFFIXES {
-                let sql = trigger_sql(name, suffix, table, column, &key)?;
+                let sql = trigger_sql(name, suffix, table, column, &key, true)?;
                 // the stored text drops the schema: the same text is what `drop_index` compares with
                 conn.execute_batch(&sql.replacen(
                     "CREATE TRIGGER ",
@@ -1028,6 +1194,7 @@ impl SqliteIndex {
         };
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, host)?;
         ix.instance = instance;
+        ix.stamped = columns.contains("stamp");
         Ok(ix)
     }
 
@@ -1075,6 +1242,8 @@ impl SqliteIndex {
                 if names.is_empty() || names.iter().any(Option::is_none) {
                     conflict("the column names of the manifest cannot be read")?;
                 }
+                // an index made before the stamp has the triggers without the bump of it
+                let stamped = names.iter().flatten().any(|n| n == "stamp");
                 // a manifest of the layout before host columns has no such columns: it is an own-vector index
                 let has_host_columns = names
                     .iter()
@@ -1133,7 +1302,7 @@ impl SqliteIndex {
                 if let Some((t, c, k)) = host {
                     for suffix in TRIGGER_SUFFIXES {
                         let trigger = format!("{made_as}_tv_{suffix}");
-                        let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
+                        let want = trigger_sql(&made_as, suffix, &t, &c, &k, stamped)?;
                         match trigger_row(conn, &trigger)? {
                             None => {}
                             Some((_, Some(sql))) if sql == want => ours.push(trigger),
@@ -1271,7 +1440,7 @@ impl SqliteIndex {
             if let Some(seg) = old.filter(|&s| s > 0) {
                 self.hide(conn, seg, id)?;
             }
-            Ok(())
+            self.touch(conn)
         })
     }
 
@@ -1293,10 +1462,36 @@ impl SqliteIndex {
                     if seg > 0 {
                         self.hide(conn, seg, id)?;
                     }
+                    self.touch(conn)?;
                     Ok(true)
                 }
             }
         })
+    }
+
+    /// Gives the manifest a new stamp, in the caller's transaction (see `Tag`); a no-op for an index that has none. EVERY path that writes
+    /// something a search reads (the tail, the marks, the segments, the images) must call this or put `stamp_clause()` in its manifest update,
+    /// or a search takes a stale kept snapshot. `rust/tests/sqlite_search_cache.rs` runs every public write entry against a cold handle.
+    fn touch(&self, conn: &Connection) -> Result<()> {
+        if self.stamped {
+            conn.execute(
+                &format!(
+                    "UPDATE {} SET stamp = random() WHERE k = 1",
+                    self.t_manifest
+                ),
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// the clause that a publish adds to its update of the manifest: a new stamp
+    fn stamp_clause(&self) -> &'static str {
+        if self.stamped {
+            ", stamp = random()"
+        } else {
+            ""
+        }
     }
 
     /// the vectors of an index over a host column are written to the host table, not through the index
@@ -1537,8 +1732,9 @@ impl SqliteIndex {
             }
             let seg: i64 = conn.query_row(
                 &format!(
-                    "UPDATE {} SET next_seg = next_seg + 1, version = version + 1 WHERE k = 1 RETURNING next_seg - 1",
-                    self.t_manifest
+                    "UPDATE {} SET next_seg = next_seg + 1, version = version + 1{} WHERE k = 1 RETURNING next_seg - 1",
+                    self.t_manifest,
+                    self.stamp_clause()
                 ),
                 [],
                 |r| r.get(0),
@@ -1831,6 +2027,8 @@ impl SqliteIndex {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>> {
+        #[cfg(feature = "search-profile")]
+        profile::start();
         params.check(query, self.dim)?;
         if params.k == 0 {
             return Ok(Vec::new());
@@ -1860,95 +2058,176 @@ impl SqliteIndex {
         let lists = if self.external() {
             // the rescore reads the host rows, so the whole search stays in the snapshot
             reading(conn, || {
-                let snap = self.read_snapshot(conn, &params, scratch)?;
-                self.answer(snap, query, &params, ef, scratch, host_rows.as_ref())
+                let snap = self.snapshot(conn, &params, scratch)?;
+                self.answer(&snap, query, &params, ef, scratch, host_rows.as_ref())
             })?
         } else {
             // everything that the walk needs is read first and the savepoint is released: the walk and the filter callbacks run with no
             // read lock held
-            let snap = reading(conn, || self.read_snapshot(conn, &params, scratch))?;
-            self.answer(snap, query, &params, ef, scratch, None)?
+            let snap = reading(conn, || self.snapshot(conn, &params, scratch))?;
+            self.answer(&snap, query, &params, ef, scratch, None)?
         };
+        #[cfg(feature = "search-profile")]
+        profile::finish();
         Ok(merge(lists, params.k))
     }
 }
 
 /// what a search reads of one snapshot: the tail rows, the segments, and the rows of each segment that a mark hides
 struct Snapshot {
-    tail: Vec<(i64, Vec<f32>)>,
+    /// the tail as a flat index, the rows scanned exactly; `None` when it is empty
+    tail: Option<FlatIndex>,
+    /// the rows of the tail
+    tail_rows: usize,
     segments: Loaded,
     hidden: Vec<(Vec<u64>, usize)>,
 }
 
 impl SqliteIndex {
+    /// how many searches of this handle read the tail, the marks and the segments, and did not take what the last one kept: a test of
+    /// the cache reads it
+    #[doc(hidden)]
+    pub fn snapshot_reads(&self) -> u64 {
+        self.snapshot_reads.load(Ordering::Relaxed)
+    }
+
+    /// the tag of the snapshot of the connection (read first, in the savepoint of the search)
+    fn tag(&self, conn: &Connection) -> Result<Tag> {
+        let schema: i64 = conn
+            .prepare_cached("PRAGMA main.schema_version")?
+            .query_row([], |r| r.get(0))?;
+        Ok(conn.query_row(
+            &format!(
+                "SELECT instance, stamp FROM {} WHERE k = 1",
+                self.t_manifest
+            ),
+            [],
+            |r| {
+                Ok(Tag {
+                    instance: r.get(0)?,
+                    stamp: r.get(1)?,
+                    schema,
+                })
+            },
+        )?)
+    }
+
+    /// What a search reads of the connection's snapshot: the one that the last search of this handle read when the tag says that nothing it
+    /// read has changed since, else read again (and kept, unless the tail holds more than `tail_limit` rows, so that what the handle keeps
+    /// is at most that many vectors). A tag is read in the snapshot that the rest is read in, so a search sees its own transaction's
+    /// changes, nothing of a rollback, the commits of other connections and processes, and an older snapshot's own state: a snapshot
+    /// with another tag than the kept one reads again and replaces it. Only a search that wants the tail (`Freshness::Fresh`) keeps or uses one.
+    fn snapshot(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Arc<Snapshot>> {
+        if !self.stamped || params.freshness != Freshness::Fresh {
+            self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
+        }
+        // a host whose authorizer denies the pragma (or anything else the tag reads) gets the answer of an index without a kept snapshot: read,
+        // keep nothing. A real database error comes back from the read.
+        let Ok(tag) = self.tag(conn) else {
+            self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
+        };
+        if let Some((kept, snap)) = self.kept.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+            && *kept == tag
+        {
+            return Ok(Arc::clone(snap));
+        }
+        self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
+        let snap = Arc::new(self.read_snapshot(conn, params, scratch)?);
+        if snap.tail_rows <= self.cfg.tail_limit as usize {
+            *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((tag, Arc::clone(&snap)));
+        }
+        Ok(snap)
+    }
+
     fn read_snapshot(
         &self,
         conn: &Connection,
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Snapshot> {
-        let mut tail = Vec::new();
+        #[cfg(feature = "search-profile")]
+        profile::mark_begin();
+        let mut tail: Option<FlatIndex> = None;
+        let mut tail_rows = 0;
         // the tail first, as the view of a tier does
         // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column), unless a
         // `seg = -1` mark exists. The mark is a hint, not a fact: the backfill and the insert trigger run under the caller's authorizer, and a
         // masked read is NULL, so a row that holds a vector may be marked. The marked rows that the probe left out are therefore confirmed
         // against the column, and one that holds a vector is a tail row. A connection that denies the column cannot load a tail anyway: its marks stand.
-        let tail_possible = match &self.host {
-            Some(Host {
-                table: t,
-                id: k,
-                col: c,
-                ..
-            }) if self.cfg.graph.sq8_only => {
-                let fresh_rows = format!(
-                    "({k} > (SELECT watermark FROM {m} WHERE k = 1) OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
-                    m = self.t_manifest,
-                    d = self.t_del
-                );
-                let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
-                let unmarked = exists(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND NOT EXISTS (SELECT 1 FROM {d} WHERE seg = -1 AND id = {t}.{k}))",
-                    d = self.t_del
-                ))?;
-                if unmarked
-                    || !exists(format!(
-                        "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = -1)",
-                        self.t_del
-                    ))?
-                {
-                    unmarked
-                } else {
-                    match exists(format!(
-                        "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {c} IS NOT NULL)"
-                    )) {
-                        Ok(b) => b,
-                        Err(rusqlite::Error::SqliteFailure(e, _))
-                            if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
-                        {
-                            false
+        let tail_possible = prof!(
+            1,
+            match &self.host {
+                Some(Host {
+                    table: t,
+                    id: k,
+                    col: c,
+                    ..
+                }) if self.cfg.graph.sq8_only => {
+                    let fresh_rows = format!(
+                        "({k} > (SELECT watermark FROM {m} WHERE k = 1) OR {k} IN (SELECT id FROM {d} WHERE seg = 0))",
+                        m = self.t_manifest,
+                        d = self.t_del
+                    );
+                    let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+                    let unmarked = exists(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND NOT EXISTS (SELECT 1 FROM {d} WHERE seg = -1 AND id = {t}.{k}))",
+                        d = self.t_del
+                    ))?;
+                    if unmarked
+                        || !exists(format!(
+                            "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = -1)",
+                            self.t_del
+                        ))?
+                    {
+                        unmarked
+                    } else {
+                        match exists(format!(
+                            "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND {c} IS NOT NULL)"
+                        )) {
+                            Ok(b) => b,
+                            Err(rusqlite::Error::SqliteFailure(e, _))
+                                if e.code
+                                    == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+                            {
+                                false
+                            }
+                            Err(e) => return Err(e.into()),
                         }
-                        Err(e) => return Err(e.into()),
                     }
                 }
+                _ => true,
             }
-            _ => true,
-        };
+        );
         if params.freshness == Freshness::Fresh && tail_possible {
+            #[cfg(feature = "search-profile")]
+            let t = std::time::Instant::now();
             let (id, v, from) = self.tail_part();
             let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
             let mut it = st.query([])?;
+            let flat = FlatIndex::new(self.dim, self.metric)?;
+            let mut v = vec![0.0f32; self.dim];
             while let Some(r) = it.next()? {
                 if scratch.poll_before(params.context, 1) {
                     return Err(cancelled(Vec::new(), params).into());
                 }
-                tail.push((
-                    r.get(0)?,
-                    vector_of(&r.get::<_, Vec<u8>>(1)?, self.dim, self.host_precision())?,
-                ));
+                let blob = r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
+                vector_into(blob, self.host_precision(), &mut v)?;
+                flat.add(r.get(0)?, &v)?;
+                tail_rows += 1;
             }
+            tail = (tail_rows > 0).then_some(flat);
+            #[cfg(feature = "search-profile")]
+            profile::add(2, t.elapsed().as_nanos() as u64);
         }
         let ctx = params.context;
-        let Some(segments) = self.segments(conn, &mut || scratch.poll_now(ctx))? else {
+        let Some(segments) = prof!(3, self.segments(conn, &mut || scratch.poll_now(ctx)))? else {
             return Err(cancelled(Vec::new(), params).into());
         };
         let mut hidden = Vec::with_capacity(segments.len());
@@ -1956,10 +2235,11 @@ impl SqliteIndex {
             if scratch.poll_now(params.context) {
                 return Err(cancelled(Vec::new(), params).into());
             }
-            hidden.push(self.hidden_bits(conn, *id, segment)?);
+            hidden.push(prof!(4, self.hidden_bits(conn, *id, segment))?);
         }
         Ok(Snapshot {
             tail,
+            tail_rows,
             segments,
             hidden,
         })
@@ -1968,7 +2248,7 @@ impl SqliteIndex {
     /// the lists of the tail and of the segments for a query: the exact scan of the tail, then the walks (with the host rescore, if any)
     fn answer(
         &self,
-        snap: Snapshot,
+        snap: &Snapshot,
         query: &[f32],
         params: &SearchParams<'_>,
         ef: usize,
@@ -1976,15 +2256,14 @@ impl SqliteIndex {
         host_rows: Option<&HostRows<'_>>,
     ) -> Result<Vec<Vec<Hit>>> {
         let mut lists = Vec::new();
-        if !snap.tail.is_empty() {
-            let tail = FlatIndex::new(self.dim, self.metric)?;
-            for (id, v) in &snap.tail {
-                tail.add(*id, v)?;
-            }
+        if let Some(tail) = &snap.tail {
             let ctx = params.context;
-            match tail.search_polled(query, params.k, params.filter, &mut || {
-                scratch.poll_before(ctx, 1)
-            })? {
+            match prof!(
+                6,
+                tail.search_polled(query, params.k, params.filter, &mut || {
+                    scratch.poll_before(ctx, 1)
+                })
+            )? {
                 Some(hits) => lists.push(hits),
                 None => return Err(cancelled(lists, params).into()),
             }
@@ -2004,7 +2283,10 @@ impl SqliteIndex {
                 ef,
             })
             .collect();
-        search_sources(&sources, query, params, ef, scratch, &mut lists);
+        prof!(
+            7,
+            search_sources(&sources, query, params, ef, scratch, &mut lists)
+        );
         if let Some(e) = host_rows.and_then(|h| h.error.take()) {
             return Err(e.into());
         }
@@ -2440,8 +2722,9 @@ impl SqliteIndex {
             let made = plan.outputs.len() as i64;
             let first_seg: i64 = conn.query_row(
                 &format!(
-                    "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1 WHERE k = 1 RETURNING next_seg - ?1",
-                    self.t_manifest
+                    "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1{} WHERE k = 1 RETURNING next_seg - ?1",
+                    self.t_manifest,
+                    self.stamp_clause()
                 ),
                 [made.max(1)],
                 |r| r.get(0),

@@ -103,6 +103,8 @@ pub use quantkernel::build_kernel_name;
 pub use rabitq::{Rabitq, RabitqCodes, RabitqQuery, mean as rabitq_mean, rabitq_kernel_name};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
+#[cfg(feature = "search-profile")]
+pub use sqlite::profile;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{
     HostPrecision, Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex, encode_fp16,

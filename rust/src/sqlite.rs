@@ -605,6 +605,41 @@ const SCAN_CHECK_ROWS: usize = 256;
 /// how far the page cache may grow while a scan runs before the pages that it brought in are given back
 const SCAN_STEP_BYTES: u64 = 8 << 20;
 
+/// Called every `SCAN_CHECK_ROWS` rows of a scan: when the page cache has grown by more than `SCAN_STEP_BYTES` since `base`, the clean pages
+/// that the scan brought in are given back and `base` is taken again.
+fn scan_step(conn: &Connection, base: &mut u64) {
+    if cache_used(conn).saturating_sub(*base) > SCAN_STEP_BYTES {
+        let _ = conn.release_memory();
+        *base = cache_used(conn);
+    }
+}
+
+/// Rows of a build that make it large: the build holds them in its own array, and the page cache, which holds the pages of the same rows
+/// (the scan brought them in, or the host's own writes did), is not left to hold them a second time beside the build (issue #734: with the
+/// cache of the host at 0.5 GB, the 1.07 GB peak of the first seal of 100,000 rows of 768 floats).
+const BIG_BUILD_BYTES: usize = 64 << 20;
+
+/// After the scan of a seal or a merge, before its build: gives the clean pages of the page cache back to SQLite, and the freed memory
+/// to the system, when the scan made the cache grow by more than `SCAN_RELEASE_BYTES` or read `BIG_BUILD_BYTES` of rows. A smaller build on
+/// a connection that had its pages cached already keeps its working set. The pages are read again from the file by what needs them.
+fn release_after_scan(conn: &Connection, cache_before: u64, scanned_bytes: usize) {
+    if cache_used(conn).saturating_sub(cache_before) > SCAN_RELEASE_BYTES
+        || scanned_bytes >= BIG_BUILD_BYTES
+    {
+        let _ = conn.release_memory();
+        crate::trim::give_back_freed();
+    }
+}
+
+/// Before the array of the rows of a large build is made (`BIG_BUILD_BYTES` and over): gives the clean pages of the page cache back to SQLite
+/// and the freed memory to the system, so that the cache does not sit beside the array. What the scan then reads is given back in steps.
+fn release_for_array(conn: &Connection, array_bytes: usize) {
+    if array_bytes >= BIG_BUILD_BYTES {
+        let _ = conn.release_memory();
+        crate::trim::give_back_freed();
+    }
+}
+
 /// the bytes that SQLite's page cache of the connection holds now (`SQLITE_DBSTATUS_CACHE_USED`)
 fn cache_used(conn: &Connection) -> u64 {
     let (mut current, mut high) = (0i32, 0i32);
@@ -1567,10 +1602,14 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
+        let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
             self.read_tail(conn)
         })?;
+        // as in a merge: the page cache is not left to hold a second copy of the rows beside the build (issue #734)
+        let scanned = read.as_ref().map_or(0, |t| t.stored.len() * 4);
+        release_after_scan(conn, cache_before, scanned);
         let Some(Tail {
             version,
             instance,
@@ -1643,8 +1682,15 @@ impl SqliteIndex {
                 id: k,
                 ..
             }) => format!(
+                // the rows after the watermark, and the rows at or before it that carry a mark: two probes of an index each, not a scan of the
+                // host table that looks at every row to see whether a mark hides it (the scan read the whole table through the page cache
+                // for a tail of a few rows, issue #734)
                 "SELECT h.{k}, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.{k}
-                 WHERE h.{c} IS NOT NULL AND (h.{k} > ?1 OR d.id IS NOT NULL) ORDER BY h.{k}",
+                 WHERE h.{c} IS NOT NULL AND h.{k} > ?1
+                 UNION ALL
+                 SELECT h.{k}, d.ver, h.{c} FROM {d} d JOIN {t} h ON h.{k} = d.id
+                 WHERE d.seg = 0 AND d.id <= ?1 AND h.{c} IS NOT NULL
+                 ORDER BY 1",
                 d = self.t_del
             ),
             None => format!(
@@ -1662,6 +1708,9 @@ impl SqliteIndex {
             }
             .max(0) as usize
         };
+        // a large tail: the page cache is let go of before the array of the rows is made, so that the cache and the array are not held
+        // together (issue #734); the scan below then brings in a few megabytes at a time
+        release_for_array(conn, count * self.dim * 4);
         let mut rows = Vec::with_capacity(count);
         let mut hashes = Vec::with_capacity(count);
         let mut stored: Vec<f32> = Vec::new();
@@ -1678,7 +1727,15 @@ impl SqliteIndex {
             } else {
                 st.query([])?
             };
+            // the query may read many more host rows than it returns (a host row is looked at to see whether a mark hides it), so the
+            // page cache is looked at by the rows that the scan has stepped over, not by the ones that it has kept
+            let mut cache_base = cache_used(conn);
+            let mut stepped = 0usize;
             while let Some(r) = it.next()? {
+                if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
+                    scan_step(conn, &mut cache_base);
+                }
+                stepped += 1;
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 let bytes = blob_of(r.get_ref(2)?)?;
                 hashes.push(hash_of(bytes));
@@ -2455,11 +2512,9 @@ impl SqliteIndex {
         // A merge reads every live row of its inputs through the connection's page cache: on a connection that has not got them, the scan
         // fills the cache with a copy of the host's vectors, which the build below then holds beside the rows it has read (issue #734: 0.3 GB
         // at 100,000 rows of 768 floats). The clean pages that the scan brought in are given back at once; a connection that had them cached
-        // already (the cache did not grow) keeps its working set.
-        if cache_used(conn).saturating_sub(cache_before) > SCAN_RELEASE_BYTES {
-            let _ = conn.release_memory();
-            crate::trim::give_back_freed();
-        }
+        // already keeps them unless the rows are large (see `release_after_scan`).
+        let scanned = read.as_ref().map_or(0, |m| m.stored.len() * 4);
+        release_after_scan(conn, cache_before, scanned);
         let Some(read) = read else {
             return Ok(None);
         };
@@ -2618,6 +2673,8 @@ impl SqliteIndex {
             }
         }
         rows.sort_by_key(|r| r.0);
+        // as in a seal: the page cache is let go of before the array of the rows is made
+        release_for_array(conn, rows.len() * self.dim * 4);
         let mut stored: Vec<f32> = Vec::new();
         stored
             .try_reserve_exact(rows.len() * self.dim)
@@ -2641,12 +2698,8 @@ impl SqliteIndex {
         // 100,000 rows of 768 floats). The pages that the scan brought in are clean, so releasing them loses no write.
         let mut cache_base = cache_used(conn);
         for (n, &(id, _)) in rows.iter().enumerate() {
-            if n % SCAN_CHECK_ROWS == 0 {
-                let now = cache_used(conn);
-                if now.saturating_sub(cache_base) > SCAN_STEP_BYTES {
-                    let _ = conn.release_memory();
-                    cache_base = cache_used(conn);
-                }
+            if n.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
             }
             let at = stored.len();
             if read_vector_into(&mut read, id, &mut stored, self.dim, prec)? != Some(true) {

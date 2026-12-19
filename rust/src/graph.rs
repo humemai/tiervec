@@ -273,7 +273,8 @@ impl Scratch {
     }
 
     /// the distances that every search on this scratch has computed so far, on SQ8 codes and in fp32: the work of one search is the
-    /// difference of the readings before and after it. It does not depend on the clock, so it can be compared between machines.
+    /// difference of the readings before and after it. It does not depend on the clock, so it can be compared between machines. It counts the
+    /// distances of the sealed segments (the walk and the rescore), not those of the exact scan of a tail.
     pub fn distance_work(&self) -> u64 {
         self.work
     }

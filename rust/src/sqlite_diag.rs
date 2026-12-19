@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Other variables: `DIAG_NORM=1` (normalise every vector first), `DIAG_EFS=20,40,80,160`, `DIAG_FRESH=1,5,10` (checkpoints that also
-//! build a fresh index), `DIAG_CKPTS=10`, `DIAG_SEED=1`, `DIAG_DIM_CAP` (use the first dims only).
+//! build a fresh index), `DIAG_CKPTS=10`, `DIAG_SEED=1`, `DIAG_NQ=100` (queries), `DIAG_THREADS=2` (build threads of the fresh builds).
+//! The work of a search counts the distances of the segments (walk and rescore), not the exact scan of the tail.
 
 use super::*;
 use crate::graph::{self, Found};

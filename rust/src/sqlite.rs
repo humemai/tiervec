@@ -2904,6 +2904,6 @@ impl SqliteIndex {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "sqlite_diag.rs"]
 mod diag;

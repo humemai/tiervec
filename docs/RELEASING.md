@@ -18,7 +18,7 @@ The next release, `0.2.0`, is cut only when the release gates of [#321](https://
 - A tag on the commit of `main` that carries the release version.
 - A section in [CHANGELOG.md](../CHANGELOG.md) with the version and the date.
 - A GitHub release whose notes are that section.
-- A documentation version `<version>` with the alias `latest` at <https://docs.humem.ai/tiervec/>. The tag push publishes it (workflow `deploy-docs.yml`). A push to `main` publishes only `dev`.
+- A documentation version `<version>` with the alias `latest` at <https://docs.humem.ai/tiervec/>. The tag push publishes it (workflow `deploy-docs.yml`). A push to `main` publishes nothing.
 - The crate `tiervec` on crates.io (workflow `release-crate.yml`), the wheels and the sdist on PyPI as `tiervec`, and the Node packages on npm as `tiervec` (workflow `release-bindings.yml`). Each publish job waits for the maintainer's approval.
 
 ## The changelog

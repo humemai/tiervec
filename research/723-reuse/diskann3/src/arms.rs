@@ -242,6 +242,8 @@ pub trait Arm {
         "null".into()
     }
     fn profile_reset(&self) {}
+    /// moves the record of the search that just returned to the log (the stream calls it after a timed search only)
+    fn profile_commit(&self) {}
     /// start the work that runs beside the operations on its own thread and connection (the stream calls it once, before the first operation)
     fn start_background(&mut self) -> Res<()> {
         Ok(())
@@ -716,7 +718,6 @@ impl Arm for TvArm {
         #[cfg(feature = "profile")]
         {
             tiervec::profile::add_misses(cache_misses(&self.c) - misses);
-            tiervec::profile::commit();
         }
         Ok(h.iter().map(|h| h.id as u32).collect())
     }
@@ -768,6 +769,10 @@ impl Arm for TvArm {
     fn profile_reset(&self) {
         #[cfg(feature = "profile")]
         tiervec::profile::reset();
+    }
+    fn profile_commit(&self) {
+        #[cfg(feature = "profile")]
+        tiervec::profile::commit();
     }
     fn bg_json(&self) -> String {
         if self.thread {

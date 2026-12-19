@@ -394,7 +394,12 @@ fn a_dropped_and_made_again_index_is_not_answered_from_what_was_kept() {
     );
     let reads = fresh.snapshot_reads();
     c.execute_batch("DROP TABLE h").unwrap();
-    let _ = fresh.search(&c, &q, &SearchParams::new(10, 40), &mut Scratch::new());
+    assert!(
+        fresh
+            .search(&c, &q, &SearchParams::new(10, 40), &mut Scratch::new())
+            .is_err(),
+        "the first search after the drop fails"
+    );
     assert_eq!(
         fresh.snapshot_reads(),
         reads + 1,
@@ -695,4 +700,25 @@ fn stream(seed: u64, own: bool) {
         a.execute_batch("ROLLBACK").unwrap();
     }
     assert!(ix.snapshot_reads() > 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_host_that_denies_pragma_still_gets_fresh_answers() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut c = Connection::open_in_memory().unwrap();
+    let cfg = config(100);
+    let ix = loaded(&c, &cfg);
+    let q = vector(5);
+    let want = ids_scores(&search(&ix, &c, &q));
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Pragma { .. } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    assert_eq!(ids_scores(&search(&ix, &c, &q)), want);
+    let reads = ix.snapshot_reads();
+    put(&c, 61, 61);
+    assert!(has(&search(&ix, &c, &vector(61)), 61));
+    assert_eq!(ix.snapshot_reads(), reads + 1);
 }

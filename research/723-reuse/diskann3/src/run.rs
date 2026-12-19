@@ -357,6 +357,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
             Op::Search(qi) => {
                 let r = arm.search(&qs[qi])?;
+                arm.profile_commit();
                 viol += r.iter().filter(|id| !w.map.contains_key(id)).count() as u64;
                 (0, None)
             }

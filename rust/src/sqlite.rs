@@ -114,6 +114,7 @@ pub mod profile {
     }
     thread_local!(static START: Cell<Option<std::time::Instant>> = const { Cell::new(None) });
     pub fn start() {
+        CUR.with(|c| c.set([0; 11]));
         START.with(|s| s.set(Some(std::time::Instant::now())));
     }
     /// the time from the start of the search to now, as the part `begin` (the scope that opens the snapshot)
@@ -367,13 +368,7 @@ fn push_vector(out: &mut Vec<f32>, bytes: &[u8], dim: usize, prec: HostPrecision
     Ok(())
 }
 
-fn vector_of(bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<Vec<f32>> {
-    let mut v = vec![0.0f32; dim];
-    vector_into(bytes, prec, &mut v)?;
-    Ok(v)
-}
-
-/// `vector_of` into a buffer of `dim` floats that the caller reuses
+/// Widens one stored vector into a buffer of `dim` floats that the caller reuses
 fn vector_into(bytes: &[u8], prec: HostPrecision, out: &mut [f32]) -> Result<()> {
     let want = out.len() * prec.bytes_per_dim();
     if bytes.len() != want {
@@ -2132,7 +2127,12 @@ impl SqliteIndex {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
         }
-        let tag = self.tag(conn)?;
+        // a host whose authorizer denies the pragma (or anything else the tag reads) gets the answer of an index without a kept snapshot: read,
+        // keep nothing. A real database error comes back from the read.
+        let Ok(tag) = self.tag(conn) else {
+            self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
+        };
         if let Some((kept, snap)) = self.kept.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
             && *kept == tag
         {

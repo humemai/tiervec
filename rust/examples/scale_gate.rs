@@ -5,11 +5,11 @@
 //! ```text
 //! cargo build --release --locked --example scale_gate
 //! scale_gate gate --data BASE.bin --queries Q.bin [--truth GT] --metric dot|l2|cosine --n N --memory-budget-gb G \
-//!     --only-run 1 --dir EMPTY_DIR --host-label NAME --repo REPO_ROOT [--gates FILE] [--threads T]
+//!     --only-run 1 --dir EMPTY_DIR --host-label NAME --repo REPO_ROOT [--gates FILE] [--threads T] [--merge-fan F]
 //! ```
 //!
 //! `gate` runs on the library's defaults, with only the memory budget and the thread count given as a host gives them: every other option of
-//! the Java `study` mode (`--set`, `-D`) is refused, and `gen` and `study` are not ported. The gates file is `results/321/gates.properties`
+//! the Java `study` mode (`--set`, `-D`) is refused (`--merge-fan F`, for the study of #704, sets only the group size of the merge; 0 is the default), and `gen` and `study` are not ported. The gates file is `results/321/gates.properties`
 //! under `--repo`, as in Java. `--data` and `--queries` are `.fbin` files of big-ann-benchmarks (uint32 rows, uint32 dimension, float32 values,
 //! also a downloaded prefix, read up to its last whole row), several separated by commas, `part@r` skipping the first `r` rows; they are read
 //! with direct I/O where the file system allows it. The multi-vector file of Caselaw and the prepared sets (`RealData`) are not read.
@@ -105,7 +105,7 @@ mod gate {
     /// ids per exact search of the check of the whole index
     const SCAN: usize = 1 << 16;
     const PHASES: [&str; 3] = ["seal", "merge", "checkpoint"];
-    const OPTIONS: [&str; 16] = [
+    const OPTIONS: [&str; 17] = [
         "data",
         "queries",
         "truth",
@@ -122,6 +122,7 @@ mod gate {
         "attempt",
         "only-run",
         "in-flight",
+        "merge-fan",
     ];
 
     // ------------------------------------------------------------------------------------------------ output
@@ -1071,6 +1072,11 @@ mod gate {
             let t: usize = s.o["threads"].parse().map_err(e)?;
             if t > 0 {
                 s.config.build_threads = t as u32;
+            }
+            // a study of the merge rule (#704) sets the group size of the merge; 0 is the library default, which every gate run uses
+            let fan: u32 = s.o["merge-fan"].parse().map_err(e)?;
+            if fan > 0 {
+                s.config.merge_fan = fan;
             }
             s.threads = if t > 0 {
                 t
@@ -2471,7 +2477,13 @@ mod gate {
                 s.gates_file.display(),
                 pairs(&s.gates)
             ));
-            self.out.line("TUNING none");
+            // a study option (--merge-fan, #704) is a tuning: the run is not a gate run on the library's defaults
+            let fan = s.config.merge_fan;
+            if s.o["merge-fan"] == "0" {
+                self.out.line("TUNING none");
+            } else {
+                self.out.line(&format!("TUNING mergeFan={fan}"));
+            }
             for run in first..=last {
                 self.run = run;
                 let run_dir = dir.join(format!("run-{run}"));
@@ -2860,7 +2872,9 @@ mod gate {
             .iter()
             .map(|k| {
                 let d = match *k {
-                    "n" | "threads" | "attempt" | "only-run" | "memory-budget-gb" => "0",
+                    "n" | "threads" | "attempt" | "only-run" | "memory-budget-gb" | "merge-fan" => {
+                        "0"
+                    }
                     "mode" => "gate",
                     "repo" => ".",
                     "in-flight" => "false",

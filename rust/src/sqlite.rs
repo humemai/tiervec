@@ -66,7 +66,7 @@ use crate::kernel::{Kernel, SumOrder};
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
-use crate::view::stored_form;
+use crate::view::normalize;
 use crate::writer::built_image_with;
 
 /// Why a call of the adapter failed: the library, or SQLite.
@@ -221,6 +221,23 @@ pub fn encode_fp16(v: &[f32]) -> std::result::Result<Vec<u8>, Error> {
         out.extend_from_slice(&h.to_le_bytes());
     }
     Ok(out)
+}
+
+/// Appends the `dim` floats of a stored vector to `out`: the rows of a seal or a merge are read into one array, not one buffer a row
+/// (issue #734: a buffer a row is freed into the arenas of the allocator in pieces that it keeps).
+fn push_vector(out: &mut Vec<f32>, bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<()> {
+    let want = dim * prec.bytes_per_dim();
+    if bytes.len() != want {
+        return Err(Error::corrupt(
+            "VEC",
+            format!("a stored vector has {} bytes, not {want}", bytes.len()),
+        )
+        .into());
+    }
+    let at = out.len();
+    out.resize(at + dim, 0.0);
+    prec.widen(bytes, &mut out[at..]);
+    Ok(())
 }
 
 fn vector_of(bytes: &[u8], dim: usize, prec: HostPrecision) -> Result<Vec<f32>> {
@@ -425,7 +442,57 @@ struct Tail {
     watermark: i64,
     rows: Vec<(i64, i64)>,
     hashes: Vec<u64>,
-    stored: Vec<Vec<f32>>,
+    /// the rows in stored form, `dim` floats each, one array
+    stored: Vec<f32>,
+}
+
+/// Reads the vector of row `id` through `st` (one column) and appends it to `out`: `None` when there is no such row, `Some(false)` when the
+/// value is not a BLOB of the size of a vector, `Some(true)` when it was appended.
+fn read_vector_into(
+    st: &mut rusqlite::Statement<'_>,
+    id: i64,
+    out: &mut Vec<f32>,
+    dim: usize,
+    prec: HostPrecision,
+) -> Result<Option<bool>> {
+    let mut rows = st.query([id])?;
+    let Some(r) = rows.next()? else {
+        return Ok(None);
+    };
+    match r.get_ref(0)? {
+        rusqlite::types::ValueRef::Blob(b) if b.len() == dim * prec.bytes_per_dim() => {
+            push_vector(out, b, dim, prec)?;
+            Ok(Some(true))
+        }
+        _ => Ok(Some(false)),
+    }
+}
+
+/// the growth of a connection's page cache in one scan, from which the pages that the scan brought in are given back
+const SCAN_RELEASE_BYTES: u64 = 32 << 20;
+
+/// the bytes that SQLite's page cache of the connection holds now (`SQLITE_DBSTATUS_CACHE_USED`)
+fn cache_used(conn: &Connection) -> u64 {
+    let (mut current, mut high) = (0i32, 0i32);
+    // SAFETY: the handle is open and owned by `conn` for the whole call, and the two out-values are local integers
+    unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &mut current,
+            &mut high,
+            0,
+        );
+    }
+    current.max(0) as u64
+}
+
+/// the bytes of a BLOB value, borrowed from the statement (no copy)
+fn blob_of(v: rusqlite::types::ValueRef<'_>) -> Result<&[u8]> {
+    v.as_blob().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Null, Box::new(e))
+            .into()
+    })
 }
 
 /// a hash of the bytes of a vector, to tell later whether a row still holds what a plan read (within one process)
@@ -1316,12 +1383,12 @@ impl SqliteIndex {
         };
         let graph = self.cfg.graph;
         let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
-        builder.add_many(
-            rows.len(),
-            &|i| (rows[i].0, stored[i].as_slice()),
-            // as the seal of a tier does (`seal_now` passes false): the build normalizes a stored row once more, so the graph is the one that
-            // the in-memory tier builds from the same rows
-            false,
+        let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+        // as the seal of a tier does (`seal_now` passes false): the build normalizes a stored row once more, so the graph is the one that
+        // the in-memory tier builds from the same rows. The builder takes the array of the rows and keeps it: the rows are held once
+        builder.add_many_owned(
+            &ids,
+            stored,
             self.cfg.build_threads as usize,
             &mut Pace::new(),
             &|_, _| {
@@ -1339,6 +1406,7 @@ impl SqliteIndex {
             &vers,
             self.external(),
         );
+        crate::trim::give_back_freed();
         let new_watermark = rows
             .iter()
             .map(|r| r.0)
@@ -1383,9 +1451,25 @@ impl SqliteIndex {
                 self.t_vec
             ),
         };
-        let mut rows = Vec::new();
-        let mut hashes = Vec::new();
-        let mut stored: Vec<Vec<f32>> = Vec::new();
+        // the rows are counted first, in the same snapshot, so that the array of the rows is made to its size at once
+        let count: usize = {
+            let mut st = conn.prepare(&format!("SELECT count(*) FROM ({sql})"))?;
+            if self.host.is_some() {
+                st.query_row([watermark], |r| r.get::<_, i64>(0))?
+            } else {
+                st.query_row([], |r| r.get::<_, i64>(0))?
+            }
+            .max(0) as usize
+        };
+        let mut rows = Vec::with_capacity(count);
+        let mut hashes = Vec::with_capacity(count);
+        let mut stored: Vec<f32> = Vec::new();
+        stored.try_reserve_exact(count * self.dim).map_err(|_| {
+            Error::Argument(format!(
+                "a tail of {count} rows of {} floats does not fit in memory",
+                self.dim
+            ))
+        })?;
         {
             let mut st = conn.prepare(&sql)?;
             let mut it = if self.host.is_some() {
@@ -1395,10 +1479,11 @@ impl SqliteIndex {
             };
             while let Some(r) = it.next()? {
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
-                let bytes = r.get::<_, Vec<u8>>(2)?;
-                hashes.push(hash_of(&bytes));
-                let v = vector_of(&bytes, self.dim, self.host_precision())?;
-                stored.push(stored_form(&self.kernel, self.metric, &v));
+                let bytes = blob_of(r.get_ref(2)?)?;
+                hashes.push(hash_of(bytes));
+                let at = stored.len();
+                push_vector(&mut stored, bytes, self.dim, self.host_precision())?;
+                normalize(&self.kernel, self.metric, &mut stored[at..]);
             }
         }
         if rows.is_empty() {
@@ -2010,8 +2095,10 @@ struct MergeRead {
     /// the segments that the pick took, with their `uid` and hidden rows
     inputs: Vec<(i64, i64)>,
     seen: Vec<Vec<u64>>,
-    /// `(id, ver, vector)` of the live rows of the inputs, by id
-    rows: Vec<(i64, i64, Vec<f32>)>,
+    /// `(id, ver)` of the live rows of the inputs, by id
+    rows: Vec<(i64, i64)>,
+    /// their vectors in stored form, `dim` floats each, in the order of `rows`, one array
+    stored: Vec<f32>,
 }
 
 /// What [`SqliteIndex::maintain`] did.
@@ -2072,36 +2159,57 @@ impl SqliteIndex {
             )
             .into());
         }
-        let Some(read) = reading(conn, || {
+        let cache_before = cache_used(conn);
+        let read = reading(conn, || {
             self.check_instance(conn)?;
             self.read_merge(conn, force)
-        })?
-        else {
+        })?;
+        // A merge reads every live row of its inputs through the connection's page cache: on a connection that has not got them, the scan
+        // fills the cache with a copy of the host's vectors, which the build below then holds beside the rows it has read (issue #734: 0.3 GB
+        // at 100,000 rows of 768 floats). The clean pages that the scan brought in are given back at once; a connection that had them cached
+        // already (the cache did not grow) keeps its working set.
+        if cache_used(conn).saturating_sub(cache_before) > SCAN_RELEASE_BYTES {
+            let _ = conn.release_memory();
+            crate::trim::give_back_freed();
+        }
+        let Some(read) = read else {
             return Ok(None);
         };
-        let MergeRead { inputs, seen, rows } = read;
+        let MergeRead {
+            inputs,
+            seen,
+            rows,
+            mut stored,
+        } = read;
         let cap = self.row_cap();
         let graph = self.cfg.graph;
         let mut outputs = Vec::new();
         // balanced pieces: the fewest segments that the cap allows, of nearly equal size, in the order of the ids
         let pieces = rows.len().div_ceil(cap);
-        for piece in 0..pieces {
+        // the pieces are cut from the end of the array, so that the rows are held once: the last piece is split off, and the first one is
+        // what is left. The outputs are put back in the order of the ids
+        for piece in (0..pieces).rev() {
             let (from, to) = (
                 rows.len() * piece / pieces,
                 rows.len() * (piece + 1) / pieces,
             );
             let part = &rows[from..to];
+            let vectors = if from == 0 {
+                std::mem::take(&mut stored)
+            } else {
+                let last = stored.split_off(from * self.dim);
+                // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
+                // before the build, or the rows of this piece would be held twice
+                stored.shrink_to_fit();
+                last
+            };
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
-            let stored: Vec<Vec<f32>> = part
-                .iter()
-                .map(|r| stored_form(&self.kernel, self.metric, &r.2))
-                .collect();
-            // the rows go in by id, as in a seal, with the stored form passed as a raw row (`false`), so a merge of the rows of a seal
-            // gives the graph of that seal
-            builder.add_many(
-                part.len(),
-                &|i| (part[i].0, stored[i].as_slice()),
-                false,
+            // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives the graph
+            // of that seal; the builder keeps the array
+            let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
+            builder.add_many_owned(
+                &ids,
+                vectors,
                 self.cfg.build_threads as usize,
                 &mut Pace::new(),
                 &|_, _| Ok(()),
@@ -2116,10 +2224,12 @@ impl SqliteIndex {
                 self.external(),
             );
             outputs.push(MergeOut {
-                rows: part.iter().map(|r| (r.0, r.1)).collect(),
+                rows: part.to_vec(),
                 image,
             });
         }
+        outputs.reverse();
+        crate::trim::give_back_freed();
         Ok(Some(MergePlan {
             source: self.t_vec.clone(),
             instance: self.instance,
@@ -2187,66 +2297,76 @@ impl SqliteIndex {
         };
         let mut inputs = Vec::new();
         let mut seen = Vec::new();
-        let mut rows: Vec<(i64, i64, Vec<f32>)> = Vec::new();
+        let mut rows: Vec<(i64, i64)> = Vec::new();
         for &i in &idx {
             let seg = segments[i].0;
             inputs.push((seg, uids[&seg]));
             seen.push(hidden[i].0.clone());
         }
+        // which rows are live first, then their vectors in the order of the ids, one point read each, into one array
         match &self.host {
             None => {
                 let mut st = conn.prepare(&format!(
-                    "SELECT id, ver, v FROM {} WHERE seg = ?1",
+                    "SELECT id, ver FROM {} WHERE seg = ?1",
                     self.t_vec
                 ))?;
                 for &(seg, _) in &inputs {
                     let mut it = st.query([seg])?;
                     while let Some(r) = it.next()? {
-                        rows.push((
-                            r.get(0)?,
-                            r.get(1)?,
-                            vector_of(&r.get::<_, Vec<u8>>(2)?, self.dim, HostPrecision::F32)?,
-                        ));
+                        rows.push((r.get(0)?, r.get(1)?));
                     }
                 }
             }
-            Some(h) => {
-                let mut read = conn.prepare(&format!(
-                    "SELECT {} FROM {} WHERE {} = ?1",
-                    h.col, h.table, h.id
-                ))?;
+            Some(_) => {
                 for (&i, bits) in idx.iter().zip(&seen) {
                     let segment = &segments[i].1;
                     for (row, &id) in segment.ids.iter().enumerate() {
-                        if bits[row >> 6] >> (row & 63) & 1 == 1 {
-                            continue;
-                        }
-                        // a row that the host changed or deleted has a mark and was skipped above (a write to NULL is such a change: its trigger
-                        // marks it). A row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
-                        // dropped: the plan is refused, because the publish would delete the only segment that holds it
-                        let bytes: Option<Option<Vec<u8>>> =
-                            read.query_row([id], |r| r.get(0)).optional()?;
-                        match bytes
-                            .flatten()
-                            .filter(|b| b.len() == self.dim * self.host_precision().bytes_per_dim())
-                        {
-                            Some(b) => {
-                                rows.push((id, 0, vector_of(&b, self.dim, self.host_precision())?))
-                            }
-                            None => {
-                                return Err(Error::Argument(format!(
-                                    "the host row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
-                                    self.dim
-                                ))
-                                .into());
-                            }
+                        // a row that the host changed or deleted has a mark and is skipped (a write to NULL is such a change: its trigger marks it)
+                        if bits[row >> 6] >> (row & 63) & 1 == 0 {
+                            rows.push((id, 0));
                         }
                     }
                 }
             }
         }
         rows.sort_by_key(|r| r.0);
-        Ok(Some(MergeRead { inputs, seen, rows }))
+        let mut stored: Vec<f32> = Vec::new();
+        stored
+            .try_reserve_exact(rows.len() * self.dim)
+            .map_err(|_| {
+                Error::Argument(format!(
+                    "a merge of {} rows of {} floats does not fit in memory",
+                    rows.len(),
+                    self.dim
+                ))
+            })?;
+        let prec = match &self.host {
+            None => HostPrecision::F32,
+            Some(_) => self.host_precision(),
+        };
+        let mut read = conn.prepare(&match &self.host {
+            None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
+            Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
+        })?;
+        for &(id, _) in &rows {
+            let at = stored.len();
+            if read_vector_into(&mut read, id, &mut stored, self.dim, prec)? != Some(true) {
+                // host-column mode: a row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
+                // dropped: the plan is refused, because the publish would delete the only segment that holds it
+                return Err(Error::Argument(format!(
+                    "the row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
+                    self.dim
+                ))
+                .into());
+            }
+            normalize(&self.kernel, self.metric, &mut stored[at..]);
+        }
+        Ok(Some(MergeRead {
+            inputs,
+            seen,
+            rows,
+            stored,
+        }))
     }
 
     /// Publishes a merge in one savepoint: the new segments replace the inputs, whose rows of `<name>_tv_del` go with them. False, with

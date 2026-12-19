@@ -73,7 +73,7 @@ The Rust CI (`rust.yml`) runs on Linux x86-64 and arm64, and the directory lock 
 
 ## Documentation
 
-The pages below are published at <https://docs.humem.ai/tiervec/>. The default version is `latest`, the newest release (`0.1.1`). The version `dev` follows `main` and has changes that are not released yet. The site is built from the Markdown files of this repository ([how to build it](CONTRIBUTING.md#build-the-documentation)). tiervec is a research project as much as a library, so both parts are documented.
+The pages below are published at <https://docs.humem.ai/tiervec/>. The default version is `latest`, the newest release (`0.1.1`). The site has released versions only. The site is built from the Markdown files of this repository ([how to build it](CONTRIBUTING.md#build-the-documentation)). tiervec is a research project as much as a library, so both parts are documented.
 
 **The software**
 

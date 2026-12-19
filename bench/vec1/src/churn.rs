@@ -15,6 +15,9 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tiervec::{Config, Metric, Scratch, SearchParams, SqliteIndex};
 
@@ -75,9 +78,20 @@ fn cpu_seconds() -> f64 {
     ts.sec as f64 + ts.nsec as f64 * 1e-9
 }
 
+/// the thread of `--maintain thread` and the first error it met
+struct Worker {
+    stop: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
+    handle: JoinHandle<()>,
+}
+
 struct TvArm {
     c: Connection,
-    ix: Option<SqliteIndex>,
+    ix: Option<Arc<SqliteIndex>>,
+    /// `--maintain thread`: the seals and merges run on this thread, on its own connection, and the op thread never calls `maintain`
+    worker: Option<Worker>,
+    db: PathBuf,
+    cache_kib: i64,
     cfg: Config,
     ef: usize,
     compact_ef: usize,
@@ -95,6 +109,9 @@ impl TvArm {
         Ok(TvArm {
             c,
             ix: None,
+            worker: None,
+            db: db.to_path_buf(),
+            cache_kib,
             cfg,
             ef,
             compact_ef,
@@ -137,7 +154,7 @@ impl TvArm {
         }
         ix.maintain(&self.c)?;
         let segments = ix.segment_count(&self.c)?;
-        self.ix = Some(ix);
+        self.ix = Some(Arc::new(ix));
         Ok(format!("[built over N={}: segments={segments}]", self.n))
     }
     fn put(&mut self, id: i64, v: &[f32], exists: bool) -> Res<()> {
@@ -160,10 +177,51 @@ impl TvArm {
         self.after()
     }
     fn maintain(&mut self) -> Res<()> {
+        if let Some(w) = &self.worker {
+            if let Some(e) = w.failure.lock().unwrap().clone() {
+                return Err(format!("maintenance thread: {e}").into());
+            }
+            return Ok(());
+        }
         if let Some(ix) = &self.ix {
             ix.maintain(&self.c)?;
         }
         Ok(())
+    }
+    /// `--maintain thread`: seals and merges move to their own thread and connection (the adapter builds from a read snapshot and holds
+    /// the write lock only for each publish), so a build of seconds delays no search and no write
+    fn start_maintenance(&mut self) -> Res<()> {
+        let ix = self.ix.clone().ok_or("no index to maintain")?;
+        let conn = Connection::open(&self.db)?;
+        conn.execute_batch(&format!(
+            "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-{}; PRAGMA mmap_size=0; PRAGMA busy_timeout=60000",
+            self.cache_kib
+        ))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let failure = Arc::new(Mutex::new(None));
+        let (s, f) = (stop.clone(), failure.clone());
+        let handle = std::thread::spawn(move || {
+            while !s.load(AtomicOrdering::Acquire) {
+                if let Err(e) = ix.maintain(&conn) {
+                    *f.lock().unwrap() = Some(e.to_string().replace(' ', "_"));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        self.worker = Some(Worker {
+            stop,
+            failure,
+            handle,
+        });
+        Ok(())
+    }
+    /// ends the maintenance thread (after the window, before the untimed scoring)
+    fn stop_maintenance(&mut self) {
+        if let Some(w) = self.worker.take() {
+            w.stop.store(true, AtomicOrdering::Release);
+            let _ = w.handle.join();
+        }
     }
     fn search(&mut self, q: &[f32]) -> Res<Vec<i64>> {
         let ix = self.ix.as_ref().ok_or("search before the load ended")?;
@@ -302,6 +360,11 @@ fn run_inner(a: &Args) -> Res<()> {
     let score_queries: usize = a.num("score-queries", Some(0));
     let threads: u32 = a.num("threads", Some(6));
     let cache_kib: i64 = a.num("cache-kib", Some(262_144));
+    // inline: `maintain` after each write operation, in its latency (the shipped call of a single-threaded host); thread: on its own thread and connection
+    let maintain = a.get("maintain").unwrap_or_else(|| "inline".into());
+    if maintain != "inline" && maintain != "thread" {
+        die("--maintain is inline or thread");
+    }
     let host_label = a.get("host-label").unwrap_or_else(|| "unlabelled".into());
     let rb_path = PathBuf::from(a.req("runbook"));
     let sha = a
@@ -381,6 +444,9 @@ fn run_inner(a: &Args) -> Res<()> {
     let built = arm.end_load(dim)?;
     let loaded_rows = present.iter().filter(|p| **p).count();
     let load_s = t_load.elapsed().as_secs_f64();
+    if maintain == "thread" {
+        arm.start_maintenance()?;
+    }
     let start = Instant::now() + Duration::from_millis(20);
     let mut last_idx = 0usize;
     let mut applied = 0usize;
@@ -461,6 +527,7 @@ fn run_inner(a: &Args) -> Res<()> {
         }
     }
     let _ = last_idx;
+    arm.stop_maintenance();
     let cpu1 = cpu_seconds();
     let seconds = match (win_start, win_end) {
         (Some(s), Some(e)) => e.saturating_duration_since(s).as_secs_f64().max(1e-9),
@@ -503,10 +570,15 @@ fn run_inner(a: &Args) -> Res<()> {
     let sustained = refused == 0 && aborted.is_none() && backlog <= backlog_ms * 1_000_000;
     lines.push(format!(
         "ARM tiervec SqliteIndex (rust, this checkout) create_over (store-once) on SQLite {} (rusqlite bundled); plain table base(id INTEGER PRIMARY KEY, v BLOB), cosine, graph.sq8; \
-         search ef={ef} compactEf={compact_ef} k={K}; config {}; build_threads={threads}; one autocommit statement per write, maintain after each write operation (inside the write latency); \
+         search ef={ef} compactEf={compact_ef} k={K}; config {}; build_threads={threads}; one autocommit statement per write, {}; \
          WAL + synchronous NORMAL + {} KiB page cache (the other SQLite arms: 262144). {built}",
         rusqlite::version(),
         cfg.to_map().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
+        if maintain == "thread" {
+            "maintain on its own thread and connection (seals and merges are not in an operation's latency)"
+        } else {
+            "maintain after each write operation (inside the write latency)"
+        },
         cache_kib
     ));
     lines.push(format!("LOAD seconds={load_s:.1} rows={}", loaded_rows));

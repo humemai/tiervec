@@ -498,7 +498,7 @@ Differences from `ScaleGate`, all stated in the result file:
 - Memory is the resident set of the process, not a JVM heap. The check `memory peakAnonGiB` is the peak of `RssAnon` plus `VmSwap` sampled every 100 ms (the same rule as Java), `MEM` lines say `kind=rss`, and `MEM-PEAK` adds `VmHWM`. There is no heap cap, so the library budget and the claim's memory limit are the only caps. `gcCount` and `gcMs` of the `WINDOW` lines are 0.
 - A process that runs out of memory is killed, so `memory outOfMemory` is 0 when the run reaches its end, and the killed child shows as a failed `harness` row of the driver, as in Java.
 - Only `gate` is ported (`gen` and `study` are not), and the inputs are `.fbin` files (the multi-vector Caselaw file and prepared sets are not read). `SplittableRandom` is reimplemented, so the churn order and the crash writer's choices equal Java's for the same seed.
-- The defaults are the crate's own (`Config::defaults()`), which equal the Java defaults after #627 (`compactEfSearch` 70 then; 128 since #736); the `CONFIG` line prints them.
+- The defaults are the crate's own (`Config::defaults()`), which equal the Java defaults after #627 (`compactEfSearch` 70 then; 80 since #736); the `CONFIG` line prints them.
 
 The tiny-scale test (`cargo test --release --example scale_gate`) runs every phase on 2,600 rows of 16 dimensions, including real `SIGKILL`s of the writer, and checks that the correctness checks pass.
 

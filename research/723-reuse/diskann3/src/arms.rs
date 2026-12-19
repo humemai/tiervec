@@ -728,7 +728,7 @@ impl Arm for TvArm {
     fn search(&mut self, q: &[f32]) -> Res<Vec<u32>> {
         let ix = self.ix.as_ref().unwrap();
         let params = if self.lib_default && self.named {
-            // the library's own parameters (graph.efSearch 200) with compactEfSearch named by --fix: 70 is the old default, 128 the new one
+            // the library's own parameters (graph.efSearch 200) with compactEfSearch named by --fix: 70 is the old default, 80 the new one
             ix.default_params(K).compact_ef(self.ef)
         } else if self.lib_default {
             ix.default_params(K)

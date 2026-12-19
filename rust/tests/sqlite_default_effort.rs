@@ -15,7 +15,7 @@ const CLUSTERS: u64 = 30;
 const START: i64 = 6000;
 const ROUNDS: usize = 6;
 const CHANGES: usize = 1200;
-const QUERIES: usize = 60;
+const QUERIES: usize = 400; // with 60 the error of one round is about 0.01, more than the margin over 0.95
 
 /// a small seeded generator (xorshift64*), so the stream does not depend on a crate
 struct Rng(u64);

@@ -599,6 +599,12 @@ fn read_vector_into(
 /// the growth of a connection's page cache in one scan, from which the pages that the scan brought in are given back
 const SCAN_RELEASE_BYTES: u64 = 32 << 20;
 
+/// how many rows a scan reads between two looks at the page cache
+const SCAN_CHECK_ROWS: usize = 256;
+
+/// how far the page cache may grow while a scan runs before the pages that it brought in are given back
+const SCAN_STEP_BYTES: u64 = 8 << 20;
+
 /// the bytes that SQLite's page cache of the connection holds now (`SQLITE_DBSTATUS_CACHE_USED`)
 fn cache_used(conn: &Connection) -> u64 {
     let (mut current, mut high) = (0i32, 0i32);
@@ -2630,7 +2636,18 @@ impl SqliteIndex {
             None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
             Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
         })?;
-        for &(id, _) in &rows {
+        // the page cache grows by the pages of the rows that are read: given back as the scan goes, or it holds a copy of the host's vectors
+        // beside the array, up to the whole table, at the moment that the array is the largest (issue #734: 0.57 GB of the 1.25 GB peak at
+        // 100,000 rows of 768 floats). The pages that the scan brought in are clean, so releasing them loses no write.
+        let mut cache_base = cache_used(conn);
+        for (n, &(id, _)) in rows.iter().enumerate() {
+            if n % SCAN_CHECK_ROWS == 0 {
+                let now = cache_used(conn);
+                if now.saturating_sub(cache_base) > SCAN_STEP_BYTES {
+                    let _ = conn.release_memory();
+                    cache_base = cache_used(conn);
+                }
+            }
             let at = stored.len();
             if read_vector_into(&mut read, id, &mut stored, self.dim, prec)? != Some(true) {
                 // host-column mode: a row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not

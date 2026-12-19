@@ -72,9 +72,9 @@ elif mode == "tail735":
             g = p[grp]
             print(f"| {mix} | {metric} | {which} | {g['n']} | {label} | {g['total_us']:.0f} | {g['tail_read_us']:.0f} | {g['flat_build_us']:.0f} | {g['hidden_us']:.0f} | {g['segments_us']:.0f} | {g['graph_us']:.0f} | {g['flat_scan_us']:.0f} | {g['begin_us'] + g['end_us']:.0f} | {g['misses']:.1f} |")
     print()
-    print("Load of one core by the searches: searches per second times the mean time of a search (all searches), at the rate of the mix (200 operations per second).")
+    print("Demand on one core by the searches: searches per second times the mean elapsed time of a search (all searches, waits included), at the rate of the mix (200 operations per second).")
     print()
-    print("| mix | metric | build | searches per second | mean time of a search ms | load of one core |")
+    print("| mix | metric | build | searches per second | mean time of a search ms | demand on one core (elapsed time) |")
     print("|---|---|---|---|---|---|")
     share = {"read": 0.8, "write": 0.11}
     for (mix, metric, which), r in sorted(lines.items()):
@@ -84,6 +84,14 @@ elif mode == "tail735":
         per_s = 200 * share[mix]
         mean = p["all"]["total_us"] / 1000
         print(f"| {mix} | {metric} | {which} | {per_s:.0f} | {mean:.2f} | {per_s * mean / 1000:.2f} |")
+elif mode == "write735":
+    # the cost of the extra manifest update per host write (tiervec#735): the work time of add, update and delete, build A (argv 2) against build B (argv 3),
+    # one result line each; the work time has the waits for the gate and the lock taken out
+    x, y = rows(sys.argv[2])[0], rows(sys.argv[3])[0]
+    print("| class | n A | n B | work p50 us A | B | work p99 us A | B | bytes written per changed row A | B |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for c in ("add", "update", "delete"):
+        print(f"| {c} | {x[c]['n']} | {y[c]['n']} | {x[c]['work_p50_us']} | {y[c]['work_p50_us']} | {x[c]['work_p99_us']} | {y[c]['work_p99_us']} | {x[c]['bytes_per_op']} | {y[c]['bytes_per_op']} |")
 elif mode == "mem":
     # the memory record of kit c: SQLite page cache of every connection, RssAnon, and tiervec's own heap bytes
     mib = lambda v: "-" if v is None else f"{v / 1048576:.1f}"

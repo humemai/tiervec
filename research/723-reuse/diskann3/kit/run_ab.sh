@@ -47,7 +47,7 @@ TS=(); CORE_TYPE=uniform; CPU_SET=$(awk '/^Cpus_allowed_list:/{print $2}' /proc/
 phys_key() { # a cpu number -> the physical core it belongs to (hyper-threads of one core share the key)
   echo "$(cat "/sys/devices/system/cpu/cpu$1/topology/physical_package_id" 2>/dev/null || echo 0)-$(cat "/sys/devices/system/cpu/cpu$1/topology/core_id" 2>/dev/null || echo "$1")"
 }
-if [[ "$OUT" =~ ^(smoke|tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
+if [[ "$OUT" =~ ^(smoke|tests|cache-tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
   if [ -r /sys/devices/cpu_core/cpus ]; then
     CORE_TYPE=P
     CPU_SET=$(comm -12 <(expand_list "$CPU_SET" | sort) <(expand_list "$(cat /sys/devices/cpu_core/cpus)" | sort) | paste -sd, -)
@@ -140,7 +140,7 @@ case "$OUT" in
     ;;
   cache-tests)
     # kit 735: the tests of what a search keeps (rust/tests/sqlite_search_cache.rs), on the sources of this kit
-    ( cd "$KIT_WORK/src/rust" && TMPDIR="$W" CARGO_TARGET_DIR="$TARGET-tests" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 \
+    ( cd "$KIT_WORK/src/rust" && TMPDIR="$W" CARGO_TARGET_DIR="$TARGET-tests" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 "${TS[@]}" \
         cargo test --release --locked --features sqlite-bundled --test sqlite_search_cache ) 2>&1 | tee -a "$OUT/console.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "a cache test failed" >&2; exit 3; }
     ;;

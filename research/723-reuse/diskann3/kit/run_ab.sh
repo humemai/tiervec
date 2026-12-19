@@ -58,9 +58,10 @@ if [[ "$OUT" =~ ^(smoke|tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1
     printf 'refused: %s physical cores in the allowed set (cpus %s, core type %s), a timed claim needs 3\n' "${#KEYS[@]}" "$CPU_SET" "$CORE_TYPE" | tee "$OUT/REFUSED.txt" >&2
     exit 4
   fi
-  mkdir -p "$KIT_WORK/core-locks"
+  LOCKS="${KIT_LOCKS:-$KIT_WORK/core-locks}" # one folder for the kits that may run side by side (kit 735: the A and the B kit)
+  mkdir -p "$LOCKS"
   for k in "${KEYS[@]}"; do
-    exec {lockfd}>"$KIT_WORK/core-locks/core-$k"
+    exec {lockfd}>"$LOCKS/core-$k"
     flock -n "$lockfd" || { printf 'refused: another claim of this kit runs on physical core %s (cpus %s)\n' "$k" "$CPU_SET" | tee "$OUT/REFUSED.txt" >&2; exit 4; }
   done
   PHYS_CORES=${#KEYS[@]}
@@ -115,7 +116,7 @@ case "$OUT" in
     "$BIN" metriccheck --pool "$D" --queries "$KIT_QUERIES" --n 3000 | tee "$OUT/metriccheck.txt"
     for metric in cos l2; do
       "$BIN" gen --metric "$metric" --pool "$D" --queries "$KIT_QUERIES" --n 3000 --ops 2000 --mix write --seed 1 --out "$W/truth-$metric.bin"
-      for a in dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan; do
+      for a in ${SMOKE_ARMS:-dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan}; do
         # shellcheck disable=SC2046
         "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(case $a in vec1a) echo --fix 32;; vec1b) echo --fix 64;; esac) --n 3000 --ops 2000 --mix write --rate 0 --pool "$D" \
           --queries "$KIT_QUERIES" --truth "$W/truth-$metric.bin" --work "$W" --out "$OUT/result.jsonl" 2>&1 | tee -a "$OUT/console.txt"
@@ -136,6 +137,12 @@ case "$OUT" in
     if "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode legacy 2>&1 | tee -a "$OUT/console.txt"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
       echo "the gate test passed on the sweep of kit b: it cannot tell the two apart" >&2; exit 3
     fi
+    ;;
+  cache-tests)
+    # kit 735: the tests of what a search keeps (rust/tests/sqlite_search_cache.rs), on the sources of this kit
+    ( cd "$KIT_WORK/src/rust" && TMPDIR="$W" CARGO_TARGET_DIR="$TARGET-tests" CARGO_BUILD_JOBS=$(( CPUS < 3 ? CPUS : 3 )) nice -n 10 \
+        cargo test --release --locked --features sqlite-bundled --test sqlite_search_cache ) 2>&1 | tee -a "$OUT/console.txt"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "a cache test failed" >&2; exit 3; }
     ;;
   sweep-exact-*)
     metric="${OUT##*-}"

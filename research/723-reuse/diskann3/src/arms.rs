@@ -168,6 +168,23 @@ pub fn bytes_of(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+/// The page cache misses of a connection since it was opened (`SQLITE_DBSTATUS_CACHE_MISS`: a page that was read from the file or the WAL).
+#[cfg(feature = "profile")]
+fn cache_misses(c: &Connection) -> u64 {
+    let (mut cur, mut hi) = (0i32, 0i32);
+    // SAFETY: the handle is open and owned by `c`; the two out-values are local integers
+    unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            c.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+            &mut cur,
+            &mut hi,
+            0,
+        );
+    }
+    cur.max(0) as u64
+}
+
 /// The bytes of SQLite's page cache that a connection holds now (`SQLITE_DBSTATUS_CACHE_USED`).
 pub fn cache_used(c: &Connection) -> u64 {
     let (mut cur, mut hi) = (0i32, 0i32);
@@ -220,6 +237,11 @@ pub trait Arm {
     fn mem_json(&self) -> String {
         mem_members(self.conn(), None, false)
     }
+    /// the time of the parts of a search (feature `profile`), as JSON for the result line, and the call that clears it
+    fn profile_json(&self) -> String {
+        "null".into()
+    }
+    fn profile_reset(&self) {}
     /// start the work that runs beside the operations on its own thread and connection (the stream calls it once, before the first operation)
     fn start_background(&mut self) -> Res<()> {
         Ok(())
@@ -683,12 +705,19 @@ impl Arm for TvArm {
         self.ef = s as usize;
     }
     fn search(&mut self, q: &[f32]) -> Res<Vec<u32>> {
+        #[cfg(feature = "profile")]
+        let misses = cache_misses(&self.c);
         let h = self.ix.as_ref().unwrap().search(
             &self.c,
             q,
             &SearchParams::new(K, self.ef).compact_ef(self.ef),
             &mut self.sc,
         )?;
+        #[cfg(feature = "profile")]
+        {
+            tiervec::profile::add_misses(cache_misses(&self.c) - misses);
+            tiervec::profile::commit();
+        }
         Ok(h.iter().map(|h| h.id as u32).collect())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
@@ -729,6 +758,16 @@ impl Arm for TvArm {
     }
     fn mem_json(&self) -> String {
         mem_members(&self.c, self.thread.then_some(&*self.bg_cache), true)
+    }
+    fn profile_json(&self) -> String {
+        #[cfg(feature = "profile")]
+        return tiervec::profile::report();
+        #[cfg(not(feature = "profile"))]
+        "null".into()
+    }
+    fn profile_reset(&self) {
+        #[cfg(feature = "profile")]
+        tiervec::profile::reset();
     }
     fn bg_json(&self) -> String {
         if self.thread {

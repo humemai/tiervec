@@ -206,17 +206,22 @@ fn round_half_up(x: f32) -> i32 {
 /// the tail normalized already).
 pub(crate) fn graph_form(metric: Metric, v: &[f32]) -> Vec<f32> {
     let mut out = v.to_vec();
+    graph_form_in_place(metric, &mut out);
+    out
+}
+
+/// `graph_form` in place
+pub(crate) fn graph_form_in_place(metric: Metric, v: &mut [f32]) {
     if metric == Metric::Cosine {
         let mut n = 0.0f64;
-        for &x in v {
+        for &x in v.iter() {
             n += f64::from(x) * f64::from(x);
         }
         if n > 0.0 {
             let inv = (1.0 / n.sqrt()) as f32;
-            out.iter_mut().for_each(|x| *x *= inv);
+            v.iter_mut().for_each(|x| *x *= inv);
         }
     }
-    out
 }
 
 /// The SQ8 codes of a vector and the three numbers of its row (`GraphIndex.quantize`).
@@ -607,13 +612,20 @@ impl GraphBuilder {
     /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number, its layer, and the
     /// row of the same id that it replaces (`GraphIndex.add`: the old row is deleted once the new one is in).
     fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize, Option<u32>) {
+        self.vectors.extend_from_slice(&stored);
+        let at = self.ids.len();
+        self.prepare_row_meta(id, at)
+    }
+
+    /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level, lists and id map entry
+    fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize, Option<u32>) {
         let o = self.ids.len() as u32;
         self.ids.push(id);
-        self.vectors.extend_from_slice(&stored);
         if self.p.sq8 {
             let at = self.codes.len();
             self.codes.resize(at + self.dim, 0);
-            let (b, d, n) = quantize(&stored, &mut self.codes[at..]);
+            let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
+            let (b, d, n) = quantize(row, &mut self.codes[at..]);
             self.qbase.push(b);
             self.qdelta.push(d);
             self.qnorm.push(n);
@@ -622,7 +634,8 @@ impl GraphBuilder {
             }
         }
         if self.precision == BuildPrecision::Fp16 {
-            self.half.extend(stored.iter().map(|&x| f32_to_f16(x)));
+            let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
+            self.half.extend(row.iter().map(|&x| f32_to_f16(x)));
         }
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
@@ -672,6 +685,62 @@ impl GraphBuilder {
             todo.push((o, level));
             replaced.extend(old);
         }
+        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+    }
+
+    /// `add_many` for a builder that is empty, taking the rows as one array that it keeps: `vectors` holds `ids.len()` rows of `dim` floats, in
+    /// the stored form of the caller, and is made the graph form in place (what `add_many` does to a copy with `stored` false). No second
+    /// copy of the rows is made, so a seal or a merge holds the rows once (issue #734). The graph is the one that `add_many` builds from the
+    /// same rows, because the rows go in in the same order with the same levels.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn add_many_owned(
+        &mut self,
+        ids: &[i64],
+        mut vectors: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        if !self.ids.is_empty() || vectors.len() != n * self.dim {
+            return Err(Error::Argument(
+                "add_many_owned takes an empty builder and one array of dim floats a row".into(),
+            ));
+        }
+        for row in vectors.chunks_exact_mut(self.dim.max(1)) {
+            graph_form_in_place(self.metric, row);
+        }
+        self.vectors = vectors;
+        self.ids.reserve_exact(n);
+        if self.p.sq8 {
+            self.codes.reserve_exact(n * self.dim);
+            self.qbase.reserve_exact(n);
+            self.qdelta.reserve_exact(n);
+            self.qnorm.reserve_exact(n);
+        }
+        if self.precision == BuildPrecision::Fp16 {
+            self.half.reserve_exact(n * self.dim);
+        }
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        let mut replaced = Vec::new();
+        for (i, &id) in ids.iter().enumerate() {
+            let (o, level, old) = self.prepare_row_meta(id, i);
+            todo.push((o, level));
+            replaced.extend(old);
+        }
+        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+    }
+
+    /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
+    fn insert_prepared(
+        &mut self,
+        n: usize,
+        todo: Vec<(u32, usize)>,
+        replaced: Vec<u32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
         let th = threads.clamp(1, n / 256 + 1);
         let result = if th == 1 {
             let mut work = std::mem::replace(&mut self.work, Work::new());

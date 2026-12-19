@@ -294,13 +294,18 @@ pub(crate) fn built_image(
 
 /// the bytes of the file of a segment that a build made, with the vectors left out when `external` (they stay in the host, issue #577)
 pub(crate) fn built_image_with(
-    built: Built,
+    mut built: Built,
     dim: usize,
     metric: Metric,
     params: GraphParams,
     vers: &[i64],
     external: bool,
 ) -> Vec<u8> {
+    // a segment with external vectors holds links and codes only: the rows of the build are let go before the image is made, so the build
+    // arrays and the image are not held together (issue #734)
+    if external {
+        built.vectors = Vec::new();
+    }
     let by_id = rows_by_id(&built.ids);
     let rabitq = (params.rabitq_bits != 0 && !external)
         .then(|| {

@@ -281,6 +281,10 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         )
     };
     let mem_load = memrec(arm.as_ref());
+    let sampler = crate::memprobe::start();
+    if sampler.is_some() {
+        eprintln!("MEMPROBE {}", crate::memprobe::report("load", false));
+    }
 
     // the static part: recall and latency per setting at checkpoint 0, and the setting for the stream
     let mut sw = String::new();
@@ -428,6 +432,14 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let size_end = fsize(&db, "") + fsize(&db, "-wal");
     let mem_end = memrec(arm.as_ref());
+    let probe_end = if std::env::var("TV_MEMPROBE").is_ok() {
+        let r = crate::memprobe::report("end", true);
+        eprintln!("MEMPROBE {r}");
+        r
+    } else {
+        String::new()
+    };
+    let _ = &probe_end;
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let [s, ad, up, de] = &mut cls;
     let line = format!(

@@ -6,6 +6,7 @@
 mod arms;
 mod data;
 mod gate;
+mod memprobe;
 mod run;
 mod tests;
 

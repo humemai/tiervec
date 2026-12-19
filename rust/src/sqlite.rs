@@ -2197,7 +2197,11 @@ impl SqliteIndex {
             let vectors = if from == 0 {
                 std::mem::take(&mut stored)
             } else {
-                stored.split_off(from * self.dim)
+                let last = stored.split_off(from * self.dim);
+                // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
+                // before the build, or the rows of this piece would be held twice
+                stored.shrink_to_fit();
+                last
             };
             let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
             // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives the graph

@@ -251,6 +251,9 @@ pub struct Scratch {
     poll_stopped: bool,
     /// the rows whose fp32 vector the last search, scan or rescore on this scratch read, one per distance in fp32 (`Sc.fp32` of Java)
     pub(crate) fp32: u64,
+    /// every distance that searches on this scratch have computed since it was made, on codes or in fp32 (the work of a search is the
+    /// difference of two readings)
+    work: u64,
     /// the exact scans that the last search of one segment ran (at most one): what a hosted tier counts for `searchesWithParallelScan`
     pub(crate) scans: u32,
     /// set by `set_prefetch` (a timing switch; the hits are the same): `None` is the automatic choice, `Some(false)` never asks for the rows of
@@ -267,6 +270,13 @@ impl Scratch {
     /// row that it visits
     pub fn fp32_reads(&self) -> u64 {
         self.fp32
+    }
+
+    /// the distances that every search on this scratch has computed so far, on SQ8 codes and in fp32: the work of one search is the
+    /// difference of the readings before and after it. It does not depend on the clock, so it can be compared between machines. It counts the
+    /// distances of the sealed segments (the walk and the rescore), not those of the exact scan of a tail.
+    pub fn distance_work(&self) -> u64 {
+        self.work
     }
 
     /// Forces the prefetch of the walk off (`Some(false)`) or on (`Some(true)`, for SQ8 codes, fp32 rows and fp16 rows at any size), or
@@ -374,6 +384,8 @@ struct Search<'a> {
     vectors: Option<&'a dyn VectorSource>,
     /// the fp32 distances of this search, handed to the scratch when the search ends
     fp32: std::cell::Cell<u64>,
+    /// the distances of this search that were scored on codes (the fp32 ones are in `fp32`)
+    walked: std::cell::Cell<u64>,
     /// the row widened from the fp16 copy, reused by every distance of this search
     buf: std::cell::RefCell<Vec<f32>>,
 }
@@ -456,6 +468,7 @@ impl Search<'_> {
     /// the distance of the walk: from the SQ8 codes when the graph has them
     fn distance(&self, query: &[f32], row: usize) -> f32 {
         if let (Some(r), Some(q)) = (self.seg.rabitq.as_ref(), self.rabitq.as_ref()) {
+            self.walked.set(self.walked.get() + 1);
             let (score, _) = r.codes.estimate(&r.rq, q, row);
             return match self.seg.info.metric {
                 Metric::L2 | Metric::Dot => -score,
@@ -465,6 +478,7 @@ impl Search<'_> {
         let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.q8) else {
             return self.exact(query, row);
         };
+        self.walked.set(self.walked.get() + 1);
         let dim = self.seg.info.dim;
         let codes = &sq8.codes[row * dim..(row + 1) * dim];
         let dv = sq8.base[row] * self.query_sum
@@ -789,6 +803,7 @@ fn prepare<'a>(
         context,
         vectors,
         fp32: std::cell::Cell::new(0),
+        walked: std::cell::Cell::new(0),
         buf: std::cell::RefCell::new(Vec::new()),
     }
 }
@@ -831,6 +846,7 @@ pub(crate) fn scan_found(
     );
     let found = search.scan(s, params.k, defer);
     s.fp32 = search.fp32.get();
+    s.work += search.fp32.get() + search.walked.get();
     found
 }
 
@@ -870,6 +886,7 @@ pub(crate) fn rescore(
     s.out.extend(rows.iter().map(|&row| (0.0, row)));
     let hits = search.collect(s, rows.len(), true);
     s.fp32 = search.fp32.get();
+    s.work += search.fp32.get() + search.walked.get();
     hits
 }
 
@@ -915,6 +932,7 @@ pub(crate) fn search_found(
     );
     let found = search_with(&search, seg, params, ef, s, defer);
     s.fp32 = search.fp32.get();
+    s.work += search.fp32.get() + search.walked.get();
     found
 }
 

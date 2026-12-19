@@ -171,6 +171,11 @@ fn recall(got: &[Vec<u32>], truth: &[Vec<u32>]) -> f64 {
     hit as f64 / (got.len() * K) as f64
 }
 fn sweep(arm: &mut dyn Arm, qs: &[Vec<f32>], truth: &[Vec<u32>]) -> Res<(f64, Vec<u64>)> {
+    sweep_work(arm, qs, truth).map(|(r, l, _)| (r, l))
+}
+/// `sweep`, and the distances that one search computed (mean of the three passes)
+fn sweep_work(arm: &mut dyn Arm, qs: &[Vec<f32>], truth: &[Vec<u32>]) -> Res<(f64, Vec<u64>, f64)> {
+    let w0 = arm.work();
     let mut lat = Vec::new();
     let mut got = Vec::new();
     for pass in 0..3 {
@@ -184,7 +189,8 @@ fn sweep(arm: &mut dyn Arm, qs: &[Vec<f32>], truth: &[Vec<u32>]) -> Res<(f64, Ve
             got.push(r);
         }
     }
-    Ok((recall(&got, truth), lat))
+    let work = (arm.work() - w0) as f64 / (3 * NCK) as f64;
+    Ok((recall(&got, truth), lat, work))
 }
 
 pub fn stream_cmd(a: &Args) -> Res<()> {
@@ -411,14 +417,15 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         }
         if i % step == 0 && a.get("no-ckpt").is_none() {
             let c = i / step;
-            let (r, mut lat) = sweep(arm.as_mut(), &qs, &truth[c])?;
+            let (r, mut lat, work) = sweep_work(arm.as_mut(), &qs, &truth[c])?;
             let live = w.len();
             let (db_b, wal_b) = (fsize(&db, ""), fsize(&db, "-wal"));
             let _ = write!(
                 ck,
-                "{}{{\"ckpt\":{c},\"op\":{i},\"live\":{live},\"written_over_n\":{:.3},\"recall\":{r:.4},\"idle_p50_us\":{},\"idle_p99_us\":{},\"db_bytes\":{db_b},\"wal_bytes\":{wal_b},\"mem\":{}}}",
+                "{}{{\"ckpt\":{c},\"op\":{i},\"live\":{live},\"written_over_n\":{:.3},\"recall\":{r:.4},\"work_per_search\":{work:.0},\"shape\":{},\"idle_p50_us\":{},\"idle_p99_us\":{},\"db_bytes\":{db_b},\"wal_bytes\":{wal_b},\"mem\":{}}}",
                 if ck.is_empty() { "" } else { "," },
                 written as f64 / n as f64,
+                arm.shape(),
                 pct(&mut lat, 0.5),
                 pct(&mut lat, 0.99),
                 memrec(arm.as_ref())

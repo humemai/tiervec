@@ -1389,6 +1389,14 @@ impl SqliteIndex {
         self.metric
     }
 
+    /// The parameters of a search that names no effort: `k`, the beam `graph.efSearch` of the segments that walk on fp32, and
+    /// `compactEfSearch` for the segments that walk on SQ8 codes and for the rows that are rescored in fp32 (the same as
+    /// `TieredIndex::default_params`). The configuration is the one that this handle was made or opened with.
+    pub fn default_params(&self, k: usize) -> SearchParams<'static> {
+        SearchParams::new(k, self.cfg.graph.ef_search as usize)
+            .compact_ef(self.cfg.compact_ef_search as usize)
+    }
+
     /// the live vectors, the rows of the open transaction included
     pub fn len(&self, conn: &Connection) -> Result<usize> {
         let sql = match &self.host {
@@ -2965,3 +2973,7 @@ impl SqliteIndex {
         Ok(done)
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "sqlite_diag.rs"]
+mod diag;

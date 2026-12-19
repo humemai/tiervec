@@ -4,7 +4,7 @@
 //! Two things: a publish on an idle connection in WAL mode must not fail with `SQLITE_BUSY_SNAPSHOT` when another connection commits
 //! between its first read and its first write (departure 2 of the design page), and a rollback of the host's transaction must leave the
 //! index exactly as it was before the `BEGIN` (the matrix at the end).
-#![cfg(feature = "sqlite")]
+#![cfg(feature = "sqlite-bundled")]
 
 use std::path::PathBuf;
 use std::sync::Arc;

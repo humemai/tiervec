@@ -1455,3 +1455,27 @@ fn the_codes_only_setting_is_fixed_when_the_index_is_made() {
         );
     }
 }
+
+/// an index over a host column makes no `_tv_vec` table, so a table of that name is refused when the index is made (as the CREATE of it
+/// was before), and `drop_index` can still tell the two kinds of index apart
+#[test]
+fn create_over_refuses_a_name_whose_vec_table_exists() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB); CREATE TABLE ix_tv_vec (x)")
+        .unwrap();
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    let e = SqliteIndex::create_over(&c, "ix", "h", "v", 4, Metric::L2, cfg)
+        .err()
+        .expect("the name is refused");
+    assert!(e.to_string().contains("ix_tv_vec"), "{e}");
+    // nothing of the index was made
+    let n: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'ix\\_tv\\_%' ESCAPE '\\' AND name <> 'ix_tv_vec'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}

@@ -101,6 +101,20 @@ jobs:
           cargo test --release --locked -p tiervec --features sqlite-bundled --test sqlite --test sqlite_host --test sqlite_host_fp16 --test sqlite_merge --test sqlite_txn
           cargo test --release --locked -p tiervec --features sqlite-bundled,kill-points --test sqlite_crash
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled
+      # The SQL of vec1 on the adapter (#500): the module behind the feature `vtab`, the SQL-level crash tests, and the loadable extension, which the
+      # conformance suite of bench/vec1 loads beside vec1 0.8 itself (docs/SQLITE-EXTENSION.md).
+      - name: vec1 SQL on tiervec
+        working-directory: rust
+        run: |
+          cargo clippy -p tiervec --all-targets --features sqlite-bundled,vtab --locked -- -D warnings
+          cargo clippy -p tiervec --all-targets --features sqlite-bundled,vtab,kill-points --locked -- -D warnings
+          cargo test --release --locked -p tiervec --features sqlite-bundled,vtab --test vtab --test vtab_crash
+          cargo test --release --locked -p tiervec --features sqlite-bundled,vtab,kill-points --test vtab_crash
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled,vtab
+          cargo build --release --locked -p tiervec-sqlite
+          cd ../bench/vec1
+          rustup toolchain install
+          TIERVEC_EXT_LIB="$GITHUB_WORKSPACE/rust/target/release/libtiervec_sqlite.so" cargo test --locked --test conformance -- --nocapture
       # Phase 7 (#418). The Python binding: a wheel with maturin (abi3, one wheel for every Python from 3.11), installed into a fresh environment on the
       # oldest and the newest supported Python, and the tests of rust/py/tests, which include the directories of conformance/.
       - name: Set up uv

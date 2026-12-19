@@ -506,7 +506,10 @@ checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
+ "prettyplease",
+ "quote",
  "sqlite-wasm-rs",
+ "syn 3.0.10",
  "vcpkg",
 ]
 
@@ -684,6 +687,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "prettyplease"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1250,6 +1263,14 @@ name = "tiervec-py"
 version = "0.0.0"
 dependencies = [
  "pyo3",
+ "tiervec",
+]
+
+[[package]]
+name = "tiervec-sqlite"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
  "tiervec",
 ]
 

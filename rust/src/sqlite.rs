@@ -297,6 +297,35 @@ macro_rules! kill_point {
     ($($name:tt)*) => {};
 }
 
+thread_local! {
+    static IN_STATEMENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks the calls that a virtual table (`src/vtab.rs`) makes while one of its own statements runs. SQLite refuses `SAVEPOINT` and `BEGIN`
+/// while a statement is in progress, and the statement already is the scope: its read snapshot lasts until it ends. A statement of one row has
+/// no statement journal, so a failure in the middle is not undone by SQLite: the module heals the index itself (`Tab::heal` in `vtab.rs`). So while a guard is alive on this thread `atomically` and `reading` run
+/// their body as it is; the body that `atomically_unless` runs, if it refuses (`Ok(false)`), is an error there, since a refusal may come after a write.
+#[cfg_attr(not(feature = "vtab"), allow(dead_code))]
+pub(crate) struct InStatement;
+
+#[cfg_attr(not(feature = "vtab"), allow(dead_code))]
+impl InStatement {
+    pub(crate) fn enter() -> InStatement {
+        IN_STATEMENT.with(|n| n.set(n.get() + 1));
+        InStatement
+    }
+}
+
+impl Drop for InStatement {
+    fn drop(&mut self) {
+        IN_STATEMENT.with(|n| n.set(n.get() - 1));
+    }
+}
+
+fn in_statement() -> bool {
+    IN_STATEMENT.with(|n| n.get() > 0)
+}
+
 /// Opens the scope of a call: on an idle connection a transaction of its own, inside the host's transaction a nested savepoint. A call
 /// that writes (`write`) begins with `BEGIN IMMEDIATE` on an idle connection and takes the write lock at once. A deferred `SAVEPOINT`
 /// would start as a read transaction, and in WAL mode the first write of a transaction that read before, after another connection
@@ -352,6 +381,9 @@ fn reading<T>(conn: &Connection, body: impl FnOnce() -> Result<T>) -> Result<T> 
 }
 
 fn scoped<T>(conn: &Connection, write: bool, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    if in_statement() {
+        return body();
+    }
     let (mut guard, immediate) = begin_scope(conn, write)?;
     let value = match body() {
         Ok(v) => v,
@@ -367,6 +399,18 @@ fn scoped<T>(conn: &Connection, write: bool, body: impl FnOnce() -> Result<T>) -
 /// `atomically` for a body that may refuse: when it returns false, its writes are rolled back, not released. A rollback that fails is an
 /// error, never `Ok(false)`, which means that nothing changed.
 fn atomically_unless(conn: &Connection, body: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    if in_statement() {
+        // a statement of a virtual table has no savepoint to roll back to, so a refusal that may come after a write cannot be an `Ok(false)`:
+        // it is an error, which rolls back the statement that runs the call
+        return match body()? {
+            true => Ok(true),
+            false => Err(Error::Argument(
+                "the index refused the change inside a statement: the statement is rolled back"
+                    .into(),
+            )
+            .into()),
+        };
+    }
     let (mut guard, immediate) = begin_scope(conn, true)?;
     match body() {
         Ok(true) => {}
@@ -618,6 +662,20 @@ impl SqliteIndex {
         metric: Metric,
         cfg: Config,
     ) -> Result<SqliteIndex> {
+        SqliteIndex::create_tables(conn, name, dim, metric, cfg, true)
+    }
+
+    /// `create`, with or without the table of own vectors (`<name>_tv_vec`): an index over a host column makes none, so that no `DROP
+    /// TABLE` is needed to make it, and SQLite refuses a `DROP TABLE` while a statement is running (the virtual table of #500 makes the
+    /// index inside the statement of a command).
+    fn create_tables(
+        conn: &Connection,
+        name: &str,
+        dim: usize,
+        metric: Metric,
+        cfg: Config,
+        own_vectors: bool,
+    ) -> Result<SqliteIndex> {
         cfg.validate()?;
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
@@ -625,6 +683,21 @@ impl SqliteIndex {
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
         let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
         ix.instance = atomically(conn, || {
+            // an index over a host column makes no `_tv_vec` table, so a table of that name is not refused by a CREATE: refuse it here, as
+            // the CREATE did (`drop_index` tells the two kinds of index apart by that table)
+            if !own_vectors {
+                let taken: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
+                    [format!("{name}_tv_vec")],
+                    |r| r.get(0),
+                )?;
+                if taken {
+                    return Err(Error::Argument(format!(
+                        "a table named `{name}_tv_vec` exists: the index `{name}` would be taken for an index with its own vectors"
+                    ))
+                    .into());
+                }
+            }
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
@@ -632,15 +705,22 @@ impl SqliteIndex {
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL);
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
-                 CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
-                 CREATE INDEX {vi} ON {vl} (seg);",
+                 {vec}",
                 m = ix.t_manifest,
                 s = ix.t_seg,
                 i = ix.t_img,
                 d = ix.t_del,
-                v = ix.t_vec,
-                vl = local(&ix.t_vec),
-                vi = vec_seg_index,
+                vec = if own_vectors {
+                    format!(
+                        "CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
+                 CREATE INDEX {vi} ON {vl} (seg);",
+                        v = ix.t_vec,
+                        vl = local(&ix.t_vec),
+                        vi = vec_seg_index,
+                    )
+                } else {
+                    String::new()
+                },
             ))?;
             conn.execute(
                 &format!(
@@ -730,10 +810,8 @@ impl SqliteIndex {
                     .into());
                 }
             }
-            let ix = SqliteIndex::create(conn, name, dim, metric, cfg)?;
-            let ix = SqliteIndex { host: None, ..ix };
-            // the vector table of own-vector mode is not used here
-            conn.execute_batch(&format!("DROP TABLE {}", ix.t_vec))?;
+            // the vector table of own-vector mode is not made: this index reads the host column
+            let ix = SqliteIndex::create_tables(conn, name, dim, metric, cfg, false)?;
             // the schema is read, not guessed from a statement: a double-quoted name that does not exist is a string on a SQLite that
             // allows that, and passes a prepare
             let (mut has_column, mut keys, mut alias, mut key) = (false, 0, false, String::new());
@@ -806,22 +884,7 @@ impl SqliteIndex {
                 // no segment yet: every host row is above the watermark, whatever its id
                 params![table, column, key, i64::MIN, precision.stored()],
             )?;
-            // a row with the lowest possible id is not above the initial watermark: it gets a mark, which puts it in the tail
-            conn.execute(
-                &format!(
-                    "INSERT INTO {} (seg, id, ver) SELECT 0, {quoted_key}, random() FROM \"main\".{quoted_table} WHERE {quoted_key} = ?1",
-                    ix.t_del
-                ),
-                [i64::MIN],
-            )?;
-            // the host rows with no vector are noted with `seg = -1`, so that the tail probe of a search can leave them out without naming the column
-            conn.execute(
-                &format!(
-                    "INSERT INTO {} (seg, id) SELECT -1, {quoted_key} FROM \"main\".{quoted_table} WHERE {quoted_column} IS NULL",
-                    ix.t_del
-                ),
-                [],
-            )?;
+            ix.seed_marks(conn)?;
             for suffix in TRIGGER_SUFFIXES {
                 let sql = trigger_sql(name, suffix, table, column, &key)?;
                 // the stored text drops the schema: the same text is what `drop_index` compares with
@@ -833,6 +896,78 @@ impl SqliteIndex {
             }
             Ok(ix)
         })
+    }
+
+    /// the marks of an index with no segment: every host row is above the watermark (`i64::MIN`) and so in the tail
+    fn seed_marks(&self, conn: &Connection) -> Result<()> {
+        let Some(Host {
+            table,
+            col,
+            id: key,
+            ..
+        }) = &self.host
+        else {
+            return Ok(());
+        };
+        // a row with the lowest possible id is not above the initial watermark: it gets a mark, which puts it in the tail
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (seg, id, ver) SELECT 0, {key}, random() FROM {table} WHERE {key} = ?1",
+                self.t_del
+            ),
+            [i64::MIN],
+        )?;
+        // the host rows with no vector are noted with `seg = -1`, so that the tail probe of a search can leave them out without naming the column
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (seg, id) SELECT -1, {key} FROM {table} WHERE {col} IS NULL",
+                self.t_del
+            ),
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Makes the index of a host column empty again, with the distance `metric`, in place: the segments, their images and the marks go and
+    /// every host row is in the tail, as just after `create_over`. The triggers and the tables stay (no `DROP TABLE`, which SQLite refuses
+    /// while a statement runs) and the `instance` changes, so a plan or a handle of the old index is refused; this handle is the one to
+    /// use afterwards. A seal then builds the index again from the host rows, which is `rebuild` of `vec1` (#500).
+    pub fn reset_over(&mut self, conn: &Connection, metric: Metric) -> Result<()> {
+        if self.host.is_none() {
+            return Err(
+                Error::Argument("`reset_over` is for an index over a host column".into()).into(),
+            );
+        }
+        let fingerprint = self.cfg.fingerprint(self.dim, metric)?;
+        let instance = atomically(conn, || {
+            self.check_instance(conn)?;
+            for t in [&self.t_img, &self.t_seg, &self.t_del] {
+                conn.execute(&format!("DELETE FROM {t}"), [])?;
+            }
+            let changed = conn.execute(
+                &format!(
+                    "UPDATE {} SET fingerprint = ?1, metric = ?2, version = version + 1, watermark = ?3, instance = random() WHERE k = 1",
+                    self.t_manifest
+                ),
+                params![fingerprint.text, metric_code(metric), i64::MIN],
+            )?;
+            if changed != 1 {
+                return Err(Error::Corrupt {
+                    section: "manifest".into(),
+                    message: format!(
+                        "the reset of {} changed {changed} manifest rows, not 1",
+                        self.t_manifest
+                    ),
+                }
+                .into());
+            }
+            self.seed_marks(conn)?;
+            self.instance_in(conn)
+        })?;
+        self.metric = metric;
+        self.instance = instance;
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        Ok(())
     }
 
     /// Opens an index that exists. `cfg` must describe the same graph as the one that made it (`Error::Mismatch` otherwise), as `open` of the

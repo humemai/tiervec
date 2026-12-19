@@ -17,7 +17,7 @@ include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 # The workspace: this crate (the core), and the layers over it (docs/RUST-WRITE-PATH-DESIGN.md, "Bindings and layout"). A bare `cargo test` in
 # this directory builds the members of `default-members`; the Python extension needs a Python to link against and is built by maturin.
 [workspace]
-members = [".", "c", "py", "node"]
+members = [".", "c", "py", "node", "sqlite-ext"]
 default-members = [".", "c"]
 # the fuzz crate has its own workspace (fuzz/Cargo.toml) and needs a nightly compiler
 exclude = ["fuzz"]
@@ -35,6 +35,9 @@ default = []
 sqlite = ["dep:rusqlite", "rusqlite/limits"]
 # `hooks`: the tests deny a statement with an authorizer, to check that a failed cleanup is reported
 sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
+# the SQL of SQLite's vec1 on tiervec (src/vtab.rs, issue #500): a virtual table module, `register(&Connection)`. The loadable extension is the
+# member sqlite-ext, which is not in default-members: its `loadable_extension` build of rusqlite cannot share a build with `sqlite-bundled`
+vtab = ["sqlite", "rusqlite/vtab", "rusqlite/functions"]
 # tests only: named kill points inside a publish (src/sqlite.rs, `kill_point!`); no host enables it
 kill-points = ["sqlite"]
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it

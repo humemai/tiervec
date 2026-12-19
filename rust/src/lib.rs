@@ -77,6 +77,8 @@ mod sync;
 mod tail;
 mod tiered;
 mod view;
+#[cfg(feature = "vtab")]
+pub mod vtab;
 mod writer;
 
 pub use config::{

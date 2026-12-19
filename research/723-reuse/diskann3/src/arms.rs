@@ -711,27 +711,33 @@ impl Arm for TvArm {
     }
     fn shape(&self) -> String {
         // the segments (rows) and the rows of each that a delete or an update hid, and the rows of the tail
+        // one read transaction, so that the segments, the marks and the tail are of one snapshot
         let rows = || -> Res<String> {
-            let mut st = self.c.prepare("SELECT id, n FROM ix_tv_seg ORDER BY id")?;
-            let segs: Vec<(i64, i64)> = st
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            let mut hide = self
-                .c
-                .prepare("SELECT COUNT(*) FROM ix_tv_del WHERE seg = ?1")?;
-            let mut out = String::new();
-            for (id, n) in segs {
-                let hidden: i64 = hide.query_row([id], |r| r.get(0))?;
-                out.push_str(&format!(
-                    "{}[{id},{n},{hidden}]",
-                    if out.is_empty() { "" } else { "," }
-                ));
-            }
-            let marks: i64 = hide.query_row([0], |r| r.get(0))?;
-            let tail = self.ix.as_ref().unwrap().tail_rows(&self.c)?;
-            Ok(format!(
-                "{{\"segments\":[{out}],\"marks_all\":{marks},\"tail\":{tail}}}"
-            ))
+            self.c.execute_batch("BEGIN")?;
+            let r = (|| -> Res<String> {
+                let mut st = self.c.prepare("SELECT id, n FROM ix_tv_seg ORDER BY id")?;
+                let segs: Vec<(i64, i64)> = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                let mut hide = self
+                    .c
+                    .prepare("SELECT COUNT(*) FROM ix_tv_del WHERE seg = ?1")?;
+                let mut out = String::new();
+                for (id, n) in segs {
+                    let hidden: i64 = hide.query_row([id], |r| r.get(0))?;
+                    out.push_str(&format!(
+                        "{}[{id},{n},{hidden}]",
+                        if out.is_empty() { "" } else { "," }
+                    ));
+                }
+                let marks: i64 = hide.query_row([0], |r| r.get(0))?;
+                let tail = self.ix.as_ref().unwrap().tail_rows(&self.c)?;
+                Ok(format!(
+                    "{{\"segments\":[{out}],\"marks_all\":{marks},\"tail\":{tail}}}"
+                ))
+            })();
+            let _ = self.c.execute_batch("COMMIT");
+            r
         };
         rows().unwrap_or_else(|_| "null".into())
     }

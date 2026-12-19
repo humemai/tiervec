@@ -585,7 +585,7 @@ pub struct TvArm {
     thread: bool,
     /// `tvd`: the search takes the settings that the library carries (`graph.efSearch` and `compactEfSearch`) and no effort is picked
     lib_default: bool,
-    /// `tvd` with a beam named by `--fix`
+    /// `tvd` with a compact beam named by `--fix`
     named: bool,
     db: PathBuf,
     stop: Arc<AtomicBool>,
@@ -722,12 +722,15 @@ impl Arm for TvArm {
     }
     fn set(&mut self, s: f64) {
         self.ef = s as usize;
-        // `tvd` with `--fix N`: the library's way of searching (beam and rescore count N) with a named beam, to test a default
+        // `tvd` with `--fix N`: the library's parameters with compactEfSearch N (the beam of the walk on codes and the rows rescored), to test a default
         self.named = self.lib_default && s > 0.0;
     }
     fn search(&mut self, q: &[f32]) -> Res<Vec<u32>> {
         let ix = self.ix.as_ref().unwrap();
-        let params = if self.lib_default && !self.named {
+        let params = if self.lib_default && self.named {
+            // the library's own parameters (graph.efSearch 200) with compactEfSearch named by --fix: 70 is the old default, 128 the new one
+            ix.default_params(K).compact_ef(self.ef)
+        } else if self.lib_default {
             ix.default_params(K)
         } else {
             SearchParams::new(K, self.ef).compact_ef(self.ef)

@@ -4,7 +4,7 @@
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod imp {
     use std::io::Write;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
     struct MallInfo2 {
@@ -29,7 +29,8 @@ mod imp {
         ) -> *mut std::ffi::c_void;
         fn fclose(fp: *mut std::ffi::c_void) -> i32;
     }
-    static STOP: AtomicBool = AtomicBool::new(false);
+    /// the samples are kept in memory and written when the end is reported, so the probe adds no write to the I/O counters of the stream
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     fn status(k: &str) -> u64 {
         std::fs::read_to_string("/proc/self/status")
             .ok()
@@ -42,15 +43,14 @@ mod imp {
     }
     pub fn start() -> Option<std::thread::JoinHandle<()>> {
         let path = std::env::var("TV_MEMPROBE").ok()?;
-        let mut f = std::fs::File::create(&path).ok()?;
+        std::fs::File::create(&path).ok()?;
         Some(std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let mut peak = 0u64;
-            while !STOP.load(Ordering::Relaxed) {
+            loop {
                 let anon = status("RssAnon:");
                 let m = unsafe { mallinfo2() };
-                let _ = writeln!(
-                    f,
+                let line = format!(
                     "{{\"t\":{:.2},\"anon_kib\":{anon},\"arena\":{},\"inuse\":{},\"free\":{},\"mmapped\":{},\"keepcost\":{},\"heap_total\":{},\"peak\":{}}}",
                     t0.elapsed().as_secs_f64(),
                     m.arena,
@@ -61,12 +61,20 @@ mod imp {
                     tiervec::heap_total(),
                     (anon > peak) as u8
                 );
+                LINES.lock().unwrap_or_else(|p| p.into_inner()).push(line);
                 peak = peak.max(anon);
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }))
     }
     pub fn report(label: &str, trim: bool) -> String {
+        if let (true, Ok(p)) = (trim, std::env::var("TV_MEMPROBE"))
+            && let Ok(mut f) = std::fs::File::create(p)
+        {
+            for l in LINES.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+                let _ = writeln!(f, "{l}");
+            }
+        }
         let before = status("RssAnon:");
         let m = unsafe { mallinfo2() };
         let sq = unsafe { rusqlite::ffi::sqlite3_memory_used() };
@@ -89,9 +97,6 @@ mod imp {
             m.arena, m.uordblks, m.fordblks, m.hblkhd, m.keepcost
         )
     }
-    pub fn stop() {
-        STOP.store(true, Ordering::Relaxed);
-    }
 }
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 mod imp {
@@ -101,6 +106,5 @@ mod imp {
     pub fn report(_: &str, _: bool) -> String {
         "null".into()
     }
-    pub fn stop() {}
 }
 pub use imp::*;

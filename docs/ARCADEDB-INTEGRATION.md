@@ -27,13 +27,13 @@ The only extra bytes on disk are the index itself (codes plus links), as with an
 
 ## Packaging
 
-One JAR carries a native library per platform, as sqlite-jdbc and zstd-jni do. The platforms are the seven that `release-bindings.yml` already builds for the Python and Node packages: Linux x86-64 and aarch64 (glibc and musl), macOS arm64 and x86-64, and Windows x64. The C library joins that build matrix. The JVM loads the library for its platform at start, and the native-image build links it beside the binary.
+One JAR carries a native library per platform, as sqlite-jdbc and zstd-jni do. The platforms are the six that `release-bindings.yml` already builds for the Python and Node packages: Linux x86-64 and aarch64 (glibc and musl), macOS arm64, and Windows x64. The C library joins that build matrix. The JVM loads the library for its platform at start, and the native-image build links it beside the binary.
 
 Each library carries the portable kernels and the SIMD ones, picked at run time from the CPU (see [QUANTIZATION.md](QUANTIZATION.md)), so one library per platform covers old and new CPUs. No build is tied to one CPU.
 
 ### Resource layout
 
-The workflow `native-library.yml` builds `rust/c` for the seven platforms and uploads one artifact per platform (`native-<platform>`); merged, they are the resource tree of the JAR. The header is the artifact `tiervec-header` (`rust/c/include/tiervec.h`). No build sets `target-cpu`.
+The workflow `native-library.yml` builds `rust/c` for the six platforms and uploads one artifact per platform (`native-<platform>`); merged, they are the resource tree of the JAR. The header is the artifact `tiervec-header` (`rust/c/include/tiervec.h`). No build sets `target-cpu`.
 
 | Platform folder | Library file | Built on | Linked against |
 |---|---|---|---|
@@ -42,7 +42,6 @@ The workflow `native-library.yml` builds `rust/c` for the seven platforms and up
 | `native/linux-x86_64-musl/` | `libtiervec.so` | `ubuntu-latest` | musl, dynamic (`-C target-feature=-crt-static`) |
 | `native/linux-aarch64-musl/` | `libtiervec.so` | `ubuntu-24.04-arm` | musl, dynamic |
 | `native/macos-aarch64/` | `libtiervec.dylib` | `macos-15` | system |
-| `native/macos-x86_64/` | `libtiervec.dylib` | `macos-15-intel` | system |
 | `native/windows-x86_64/` | `tiervec.dll` | `windows-latest` | MSVC runtime |
 
 Every job checks the library it built: each `tv_` function of the header is exported, and a flat index adds 100 vectors and finds one, through ctypes (`rust/c/tests/smoke.py`; on Alpine for the musl platforms) and, except on musl, through the Java loader on JDK 25 (`java-ffm/`). The JAR job itself (collect the artifacts, write the JAR, run the loader test from the JAR) is the rest of [#652](https://github.com/humemai/tiervec/issues/652).

@@ -69,7 +69,7 @@ The CI workflow is `.github/workflows/rust.yml`. The Python bindings are in `rus
 
 ## Platform support
 
-The Rust CI (`rust.yml`) runs on Linux x86-64 and arm64, and the directory lock tests on Linux, macOS and Windows. Other platforms are best effort (macOS on Intel has no CI job). Windows on ARM is out until the toolchain around it supports it. AVX-512 and SVE are not used ([#52](https://github.com/humemai/tiervec/issues/52)).
+The Rust CI (`rust.yml`) runs on Linux x86-64 and arm64, and the directory lock tests on Linux, macOS and Windows. Other platforms are best effort (macOS on Intel has no package and no CI job). Windows on ARM is out until the toolchain around it supports it. AVX-512 and SVE are not used ([#52](https://github.com/humemai/tiervec/issues/52)).
 
 ## Documentation
 

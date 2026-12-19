@@ -602,6 +602,9 @@ impl TvArm {
         let stop = self.stop.clone();
         let gate = self.gate.clone();
         let bg_cache = self.bg_cache.clone();
+        if let Some(dir) = self.db.parent() {
+            self.gate.probe_disk(dir, self.stop.clone());
+        }
         let tail_limit = Config::defaults().tail_limit as usize;
         self.worker = Some(std::thread::spawn(move || {
             // `SqliteIndex::maintain` is `seal` when the tail holds `tail_limit` rows, then `merge` while one is due, and `seal` and `merge` are
@@ -620,17 +623,37 @@ impl TvArm {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             };
+            // a publish inside the transaction that the host would open (`publish*` may run inside one), so that the body and the commit, which
+            // runs SQLite's checkpoint after it, are timed apart; the work is the same as `maintain`'s
+            let timed = |conn: &Connection, f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
+                conn.execute_batch("BEGIN IMMEDIATE")?;
+                let t = std::time::Instant::now();
+                let ok = match f() {
+                    Ok(ok) => ok,
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(e);
+                    }
+                };
+                let body = t.elapsed().as_micros() as u64;
+                let t = std::time::Instant::now();
+                conn.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" })?;
+                gate.note(body, t.elapsed().as_micros() as u64);
+                Ok(ok)
+            };
             let step = |conn: &Connection| -> Res<()> {
                 if ix.tail_rows(conn)? >= tail_limit
                     && let Some(plan) = ix.prepare_seal(conn)?
                 {
-                    under_gate(&mut || Ok(ix.publish(conn, &plan)?))?;
+                    under_gate(&mut || timed(conn, &mut || Ok(ix.publish(conn, &plan)?)))?;
                 }
                 for _ in 0..=ix.segment_count(conn)? {
                     let Some(plan) = ix.prepare_merge(conn, false)? else {
                         break;
                     };
-                    if under_gate(&mut || Ok(ix.publish_merge(conn, &plan)?))? != Some(true) {
+                    if under_gate(&mut || timed(conn, &mut || Ok(ix.publish_merge(conn, &plan)?)))?
+                        != Some(true)
+                    {
                         break;
                     }
                 }

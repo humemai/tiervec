@@ -623,37 +623,31 @@ impl TvArm {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             };
-            // a publish inside the transaction that the host would open (`publish*` may run inside one), so that the body and the commit, which
-            // runs SQLite's checkpoint after it, are timed apart; the work is the same as `maintain`'s
-            let timed = |conn: &Connection, f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
-                conn.execute_batch("BEGIN IMMEDIATE")?;
+            // the publish is timed as one call (it owns its transaction, `BEGIN IMMEDIATE` to `COMMIT`, and holds no checkpoint: the image was
+            // staged before, and the WAL is checkpointed after the gate is given back); the second number of a hold is 0
+            let timed = |_conn: &Connection, f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
                 let t = std::time::Instant::now();
-                let ok = match f() {
-                    Ok(ok) => ok,
-                    Err(e) => {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        return Err(e);
-                    }
-                };
-                let body = t.elapsed().as_micros() as u64;
-                let t = std::time::Instant::now();
-                conn.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" })?;
-                gate.note(body, t.elapsed().as_micros() as u64);
+                let ok = f()?;
+                gate.note(t.elapsed().as_micros() as u64, 0);
                 Ok(ok)
             };
             let step = |conn: &Connection| -> Res<()> {
                 if ix.tail_rows(conn)? >= tail_limit
-                    && let Some(plan) = ix.prepare_seal(conn)?
+                    && let Some(mut plan) = ix.prepare_seal(conn)?
                 {
+                    ix.stage_seal(conn, &mut plan)?;
                     under_gate(&mut || timed(conn, &mut || Ok(ix.publish(conn, &plan)?)))?;
+                    ix.checkpoint_wal(conn)?;
                 }
                 for _ in 0..=ix.segment_count(conn)? {
-                    let Some(plan) = ix.prepare_merge(conn, false)? else {
+                    let Some(mut plan) = ix.prepare_merge(conn, false)? else {
                         break;
                     };
-                    if under_gate(&mut || timed(conn, &mut || Ok(ix.publish_merge(conn, &plan)?)))?
-                        != Some(true)
-                    {
+                    ix.stage_merge(conn, &mut plan)?;
+                    let swapped =
+                        under_gate(&mut || timed(conn, &mut || Ok(ix.publish_merge(conn, &plan)?)))?;
+                    ix.checkpoint_wal(conn)?;
+                    if swapped != Some(true) {
                         break;
                     }
                 }

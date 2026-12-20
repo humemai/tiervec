@@ -16,6 +16,20 @@ fn read(path: &str, rows: usize) -> (usize, Vec<f32>) {
         let mut h = vec![0u8; hlen as usize];
         f.read_exact(&mut h).expect("npy header");
         let text = String::from_utf8_lossy(&h).to_string();
+        assert!(
+            head[6] == 1,
+            "{path}: only .npy version 1 is read (this file is version {}.{})",
+            head[6],
+            head[7]
+        );
+        assert!(
+            text.contains("'descr': '<f4'"),
+            "{path}: only little-endian float32 ('<f4') is read; header: {text}"
+        );
+        assert!(
+            text.contains("'fortran_order': False"),
+            "{path}: only C order is read (fortran_order must be False); header: {text}"
+        );
         let shape = text
             .split("'shape': (")
             .nth(1)

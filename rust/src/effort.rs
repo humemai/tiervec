@@ -27,9 +27,10 @@ pub const EFFORTS: [usize; 7] = [80, 120, 160, 240, 320, 480, 640];
 /// new query. That difference goes both ways (the estimate was above the recall of real queries on some data and below it on other data), so
 /// the margin is a measured choice and not a bound (`docs/DESIGN.md`, "Measured effort").
 pub const TARGET: f64 = 0.98;
-/// The rows of the sample. A recall estimate from `n` rows with 10 neighbours each has a standard deviation of at most
-/// `sqrt(p (1 - p) / (10 n))`, 0.0031 at `p` 0.98 and `n` 200 (0.0044 at 100): small beside the 0.03 margin of `TARGET`. The measurement costs
-/// time in proportion to `n`, and 100 rows took 0.4% to 2.3% of a build.
+/// The rows of the sample. If the 10 neighbours of every row were independent hits, the standard deviation of a recall estimate from `n` rows
+/// would be `sqrt(p (1 - p) / (10 n))`, 0.0031 at `p` 0.98 and `n` 200 (0.0044 at 100). They are not independent (the 10 neighbours of one
+/// query are found or missed together), so this is a scale and not an upper bound, and the spread was not measured. The measurement costs time
+/// in proportion to `n`, and 100 rows took 0.4% to 2.3% of a build.
 pub const SAMPLE: usize = 200;
 const K: usize = 10;
 
@@ -78,6 +79,8 @@ impl Rows for BuildRows<'_> {
     fn row<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
         buf.resize(self.seg.info.dim, 0.0);
         self.copy(row, buf);
+        // a search normalizes the row that a host gives it (`Search::hosted`); the exact scan scores the same numbers
+        crate::view::normalize(&self.seg.kernel, self.seg.info.metric, buf);
         buf
     }
 }
@@ -206,7 +209,11 @@ fn recall_at(
                             source.map(|x| x as &dyn VectorSource),
                             &mut s,
                         );
-                        hit += ids.iter().filter(|id| truth[qi].contains(id)).count();
+                        // None: a real search would scan here, and the exact answer is all of the truth
+                        hit += match ids {
+                            Some(ids) => ids.iter().filter(|id| truth[qi].contains(id)).count(),
+                            None => truth[qi].len(),
+                        };
                     }
                     hit
                 })
@@ -330,25 +337,61 @@ pub(crate) fn measured_image(
     bytes
 }
 
+/// whether a relayout to compact measures `seg` (a segment of fp32 rows that holds no number yet and is walked on SQ8 codes, not RaBitQ), which
+/// `relayout_bytes` counts in the permit
+pub(crate) fn relayout_measured(seg: &Segment, rabitq_bits: u8) -> bool {
+    let i = &seg.info;
+    i.n >= MEASURE_MIN_ROWS
+        && !i.fp16
+        && !i.sq8_only
+        && !i.external
+        && i.measured_effort == 0
+        && rabitq_bits == 0
+}
+
+/// the rows of the segment that a relayout starts from, as the exact scan and as the host column of the rescore
+struct OrigRows<'a>(&'a Segment);
+
+impl Rows for OrigRows<'_> {
+    fn row<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
+        self.0.row_into(row, buf)
+    }
+}
+
+impl VectorSource for OrigRows<'_> {
+    fn row(&self, id: i64, out: &mut [f32]) -> bool {
+        match self.0.row_of(id) {
+            Some(r) => {
+                let mut buf = Vec::new();
+                out.copy_from_slice(self.0.row_into(r, &mut buf));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// A segment that turns compact without a graph build (`relayout_now`) gets codes that its file lacked, and so walks on codes for the first time.
 /// If its footer holds no measured effort, it is measured here, on the image that is about to be written, and the number goes into that image.
-/// A segment that is too small, holds an effort already, is walked on RaBitQ codes, or keeps its vectors outside is returned as it came.
+/// A segment that `relayout_measured` refuses is returned as it came.
 pub(crate) fn measure_relayout(
     mut bytes: Vec<u8>,
+    orig: &Segment,
     rabitq_bits: u8,
     order: SumOrder,
     threads: usize,
 ) -> Vec<u8> {
-    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<relayout segment>"), order, false)
+    if !relayout_measured(orig, rabitq_bits) {
+        return bytes;
+    }
+    // the image is read without its rows (what is still copied: codes and links, `layout::relayout_bytes`); the rescore and the exact scan
+    // read the rows of `orig`, which is alive anyway
+    let Ok(seg) = Segment::from_image_without_rows(&bytes, Path::new("<relayout segment>"), order)
     else {
         return bytes;
     };
-    let i = &seg.info;
-    if i.n < MEASURE_MIN_ROWS || !i.sq8 || i.measured_effort != 0 || i.external || rabitq_bits != 0
-    {
-        return bytes;
-    }
-    let chosen = measure(&seg, &OwnRows(&seg), None, threads, false).chosen;
+    let rows = OrigRows(orig);
+    let chosen = measure(&seg, &rows, Some(&rows), threads, false).chosen;
     drop(seg);
     set_effort(&mut bytes, chosen as u32);
     bytes
@@ -634,15 +677,53 @@ mod tests {
         assert_eq!(heap.info.measured_effort, 0);
         let plain = heap.to_image_with(Some(&heap.quantized()), true);
         assert_eq!(effort_of_image(&plain, false), 0);
-        let bytes = measure_relayout(plain.clone(), 0, SumOrder::Scalar, 2);
+        let bytes = measure_relayout(plain.clone(), &heap, 0, SumOrder::Scalar, 2);
         let e = effort_of_image(&bytes, false);
         assert!(EFFORTS.contains(&(e as usize)), "effort {e}");
         // the number is the one that the measurement of this segment on its codes gives, and measuring again changes nothing
-        let seg = Segment::from_image(plain, Path::new("<compact>"), SumOrder::Scalar).unwrap();
+        let seg =
+            Segment::from_image(plain.clone(), Path::new("<compact>"), SumOrder::Scalar).unwrap();
         assert_eq!(chosen_for(&seg, 2) as u32, e);
-        assert!(measure_relayout(bytes.clone(), 0, SumOrder::Scalar, 2) == bytes);
+        assert!(measure_relayout(bytes.clone(), &heap, 0, SumOrder::Scalar, 2) == bytes);
         // too few rows, or RaBitQ codes: returned as they came
-        assert!(measure_relayout(bytes.clone(), 1, SumOrder::Scalar, 2) == bytes);
+        assert!(measure_relayout(plain.clone(), &heap, 1, SumOrder::Scalar, 2) == plain);
+        assert!(relayout_measured(&heap, 0) && !relayout_measured(&heap, 1));
+    }
+
+    /// the exact scan scores the rows that a build kept as a search scores them: a cosine search normalizes a row that a host gives it, so
+    /// the scan does too (fp16 rows that are not unit length)
+    #[test]
+    fn the_exact_scan_normalizes_the_kept_rows_of_a_cosine_build() {
+        let v = rows(3000);
+        let (b, p) = built(&v, Metric::Cosine);
+        let vers = vec![0i64; 3000];
+        let seg =
+            crate::writer::segment_of(b, DIM, Metric::Cosine, p, &vers, SumOrder::Scalar).unwrap();
+        let half: Vec<u16> = v
+            .iter()
+            .map(|&x| crate::segment::f32_to_f16(3.0 * x))
+            .collect();
+        let kept = Kept::Half(half.clone());
+        let rows = BuildRows {
+            seg: &seg,
+            kept: &kept,
+        };
+        let mut buf = Vec::new();
+        for r in [0usize, 1234, 2999] {
+            let got = Rows::row(&rows, r, &mut buf).to_vec();
+            let norm: f32 = got.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "row {r} has norm {norm}");
+            let mut want: Vec<f32> = half[r * DIM..(r + 1) * DIM]
+                .iter()
+                .map(|&w| f16_to_f32(w))
+                .collect();
+            crate::view::normalize(&seg.kernel, Metric::Cosine, &mut want);
+            assert_eq!(got, want);
+            // the host column as a search reads it stays as it was given: the search normalizes it itself
+            let mut raw = vec![0.0; DIM];
+            assert!(VectorSource::row(&rows, seg.ids[r], &mut raw));
+            assert!((raw.iter().map(|x| x * x).sum::<f32>().sqrt() - 1.0).abs() > 0.5);
+        }
     }
 
     #[test]

@@ -913,10 +913,46 @@ pub(crate) fn rescore(
     hits
 }
 
+/// The entry of a walk that leaves out the entry point `left_out`, and the level at which its descent starts: the highest level at which the
+/// entry point has a neighbor, and the nearest (by `distance`) of its neighbors there; else the nearest on layer 0, with no descent. A neighbor at
+/// level `l` has level `l` or more, so its upper lists exist from `l` down; a row of a lower level could not start the descent at the top.
+fn replacement_entry(
+    seg: &Segment,
+    left_out: usize,
+    distance: &dyn Fn(usize) -> f32,
+) -> (usize, usize) {
+    let nearest = |list: &[u32]| {
+        list.iter()
+            .map(|&x| x as usize)
+            .filter(|&x| x != left_out)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+    };
+    let base = usize::try_from(seg.up_idx[left_out]).ok();
+    for level in (1..=seg.info.max_level).rev() {
+        let list = base
+            .and_then(|b| Some((*seg.up_off.get(b + level - 1)?, *seg.up_off.get(b + level)?)))
+            .map(|(from, to)| {
+                seg.up_edges
+                    .get(from as usize..to as usize)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        if let Some(x) = nearest(list) {
+            return (x, level);
+        }
+    }
+    let lower = seg
+        .edges0
+        .get(seg.off0[left_out] as usize..seg.off0[left_out + 1] as usize)
+        .unwrap_or_default();
+    (nearest(lower).unwrap_or(usize::from(left_out == 0)), 0)
+}
+
 /// The walk of a search of `seg` for the row `left_out`, as if that row had never been added (the leave-one-out walk of `effort.rs`): the row
 /// is marked as visited before the walk starts, so its links are never followed and it is never returned, and when it is the entry point
 /// the descent starts at the nearest of its own neighbors on the top layer. Everything else is `search_with`: the same distances on codes, the
-/// same beam, the same rescore (from the segment's vectors, or from `vectors` for a segment that has none). Returns the ids, best first.
+/// same beam, the same rescore (from the segment's vectors, or from `vectors` for a segment that has none). Returns the ids, best first, or
+/// `None` where a real search would end in the exact scan (fewer than k hits, rows unseen), whose answer is the exact one.
 pub(crate) fn search_leaving_out(
     seg: &Segment,
     query: &[f32],
@@ -925,42 +961,19 @@ pub(crate) fn search_leaving_out(
     ef: usize,
     vectors: Option<&dyn VectorSource>,
     s: &mut Scratch,
-) -> Vec<i64> {
+) -> Option<Vec<i64>> {
     let n = seg.info.n;
     if k == 0 || n < 2 {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let search = prepare(seg, query, None, None, None, vectors, s);
     let mut current = seg.info.entry_row;
+    let mut start = seg.info.max_level;
     if current == left_out {
-        let top = seg.info.max_level;
-        let base = usize::try_from(seg.up_idx[current]).ok();
-        let upper = base
-            .and_then(|b| Some((*seg.up_off.get(b + top - 1)?, *seg.up_off.get(b + top)?)))
-            .filter(|_| top >= 1)
-            .map(|(from, to)| {
-                seg.up_edges
-                    .get(from as usize..to as usize)
-                    .unwrap_or_default()
-            });
-        let lower = seg
-            .edges0
-            .get(seg.off0[current] as usize..seg.off0[current + 1] as usize)
-            .unwrap_or_default();
-        current = upper
-            .into_iter()
-            .chain(std::iter::once(lower))
-            .flatten()
-            .map(|&x| x as usize)
-            .filter(|&x| x != left_out)
-            .min_by(|&a, &b| {
-                let (da, db) = (search.distance(&s.query, a), search.distance(&s.query, b));
-                da.total_cmp(&db)
-            })
-            .unwrap_or(usize::from(left_out == 0));
+        (current, start) = replacement_entry(seg, left_out, &|row| search.distance(&s.query, row));
     }
     let mut current_distance = search.distance(&s.query, current);
-    for level in (1..=seg.info.max_level).rev() {
+    for level in (1..=start).rev() {
         loop {
             let mut moved = false;
             let Ok(base) = usize::try_from(seg.up_idx[current]) else {
@@ -994,11 +1007,16 @@ pub(crate) fn search_leaving_out(
     }
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
-    search.beam(s, current, current_distance, ef.max(k), 0);
+    let (seen, _) = search.beam(s, current, current_distance, ef.max(k), 0);
     let hits = search.collect(s, k, search.q8);
     s.fp32 = search.fp32.get();
     s.work += search.fp32.get() + search.walked.get();
-    hits.into_iter().map(|h| h.id).collect()
+    // as `search_with`: fewer than k hits from a walk that has not seen every row (the left-out row is never seen) is answered by the exact
+    // scan, so the search is right and the caller counts it as fully found
+    if hits.len() < k && seen + 1 < n {
+        return None;
+    }
+    Some(hits.into_iter().map(|h| h.id).collect())
 }
 
 /// `SealedGraph.search`: down the upper layers, then a beam on layer 0, and an exact scan where the walk cannot be trusted. The caller has
@@ -1231,6 +1249,65 @@ mod tests {
         out
     }
 
+    /// the entry point has no neighbor on its top level (it is alone there, or its list is empty): the replacement is a row of a lower
+    /// level, and the descent starts at that level, not at the top (where it would read the offsets of another row)
+    #[test]
+    fn a_replacement_entry_starts_the_descent_at_a_level_that_it_has() {
+        let seg = small_segment(Metric::L2);
+        let entry = seg.info.entry_row;
+        let top = seg.info.max_level;
+        assert!(top >= 1, "the segment has upper levels");
+        let d = |row: usize| (row as f32 * 0.37).sin();
+        // empty the entry's lists on its top level, whatever they held
+        let mut cut = Segment::from_image_ref(
+            &seg.to_image(),
+            std::path::Path::new("<copy>"),
+            crate::kernel::SumOrder::Scalar,
+            false,
+        )
+        .unwrap();
+        let base = cut.up_idx[entry] as usize;
+        cut.up_off[base + top] = cut.up_off[base + top - 1];
+        let (row, start) = replacement_entry(&cut, entry, &d);
+        assert!(start < top, "start {start}, top {top}");
+        assert_ne!(row, entry);
+        assert!(
+            cut.level[row] as usize >= start,
+            "row of level {} starts at {start}",
+            cut.level[row]
+        );
+        // the search with it returns ten hits and not the left-out row
+        let q = cut.row_vector(entry).into_owned();
+        let got = search_leaving_out(&cut, &q, entry, 10, 80, None, &mut Scratch::new())
+            .expect("a walk of ten hits");
+        assert_eq!(got.len(), 10);
+        assert!(!got.contains(&cut.ids[entry]));
+        // and whatever the entry's neighbors, the replacement's level is never above its own
+        let (row, start) = replacement_entry(&seg, entry, &d);
+        assert!(seg.level[row] as usize >= start);
+    }
+
+    /// a walk with fewer than k hits that has not seen every row is answered by the exact scan in a real search: the left-out walk says so
+    #[test]
+    fn a_walk_that_ends_short_is_the_exact_scan_in_the_left_out_walk_too() {
+        let seg = small_segment(Metric::L2);
+        let mut cut = Segment::from_image_ref(
+            &seg.to_image(),
+            std::path::Path::new("<copy>"),
+            crate::kernel::SumOrder::Scalar,
+            false,
+        )
+        .unwrap();
+        cut.off0 = vec![0u32; cut.info.n + 1];
+        cut.edges0 = Vec::new();
+        let q = cut.row_vector(5).into_owned();
+        let mut s = Scratch::new();
+        assert_eq!(search_leaving_out(&cut, &q, 5, 10, 80, None, &mut s), None);
+        // a connected graph answers
+        let q = seg.row_vector(5).into_owned();
+        assert!(search_leaving_out(&seg, &q, 5, 10, 80, None, &mut s).is_some());
+    }
+
     #[test]
     fn a_left_out_row_is_never_returned_and_its_links_are_never_followed() {
         for metric in [Metric::L2, Metric::Cosine] {
@@ -1240,7 +1317,7 @@ mod tests {
             for &row in &rows {
                 let q = seg.row_vector(row).into_owned();
                 for ef in [10, 80, 400] {
-                    let got = search_leaving_out(&seg, &q, row, 10, ef, None, &mut s);
+                    let got = search_leaving_out(&seg, &q, row, 10, ef, None, &mut s).unwrap();
                     assert_eq!(got.len(), 10, "{metric:?} row {row} ef {ef}");
                     assert!(
                         !got.contains(&seg.ids[row]),
@@ -1252,7 +1329,7 @@ mod tests {
                 if row != seg.info.entry_row {
                     let cut = without_links_to(&seg, row);
                     let want = search(&cut, &q, &SearchParams::new(10, 80), 80, None, &mut s);
-                    let got = search_leaving_out(&seg, &q, row, 10, 80, None, &mut s);
+                    let got = search_leaving_out(&seg, &q, row, 10, 80, None, &mut s).unwrap();
                     assert_eq!(
                         got,
                         want.iter().map(|h| h.id).collect::<Vec<_>>(),

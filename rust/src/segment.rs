@@ -694,7 +694,7 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, false, false)
+        Segment::read_from(&mut file, path, order, false, false, false)
     }
 
     /// Loads a segment file with its fp32 vectors mapped from the file, not read into memory (`vectorStorage MAPPED`). Every section is
@@ -703,7 +703,7 @@ impl Segment {
     pub(crate) fn load_mapped(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, true, false)
+        Segment::read_from(&mut file, path, order, true, false, false)
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
@@ -756,7 +756,17 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, false)
+        Segment::read_from(&mut Cursor::new(image), path, order, false, false, false)
+    }
+
+    /// `from_image_ref` without reading the rows: the segment is as one with external vectors, and a search of it needs a `VectorSource`
+    /// (`effort::measure_relayout` rescores from the segment that the image was made of, and holds no second copy of the rows)
+    pub(crate) fn from_image_without_rows(
+        image: &[u8],
+        path: &Path,
+        order: SumOrder,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(&mut Cursor::new(image), path, order, false, false, true)
     }
 
     /// `from_image` over borrowed bytes (a build that measures its segment keeps the bytes to patch them), with external vectors when `hosted`
@@ -766,7 +776,7 @@ impl Segment {
         order: SumOrder,
         hosted: bool,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, hosted)
+        Segment::read_from(&mut Cursor::new(image), path, order, false, hosted, false)
     }
 
     /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
@@ -777,7 +787,7 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, true)
+        Segment::read_from(&mut Cursor::new(image), path, order, false, true, false)
     }
 
     fn read_from<R: Read + Seek>(
@@ -786,8 +796,9 @@ impl Segment {
         order: SumOrder,
         mapped: bool,
         hosted: bool,
+        skip_vectors: bool,
     ) -> Result<Segment, Error> {
-        let info = inspect(file, path)?;
+        let mut info = inspect(file, path)?;
         if info.external && !hosted {
             return Err(Error::Unsupported(format!(
                 "{} holds a segment with external vectors (the host keeps them), which only a host that supplies a VectorSource can read",
@@ -813,8 +824,15 @@ impl Segment {
         let vec_section = section(VEC).copied();
         let vec_offset = vec_section.map_or(0, |s| s.offset);
         let mapped = mapped && vec_section.is_some();
+        // `skip_vectors`: the rows are not read, and the segment is as one with external vectors (a caller that supplies them)
+        info.external |= skip_vectors;
+        let (vec_section, vec16_section) = if skip_vectors {
+            (None, None)
+        } else {
+            (vec_section, section(VEC16).copied())
+        };
         let mut half: Vec<u16> = Vec::new();
-        let vectors = match (&vec_section, section(VEC16)) {
+        let vectors = match (&vec_section, vec16_section.as_ref()) {
             (Some(s), _) if mapped => {
                 // Only the bounds and the length: the CRC32C of a mapped `VEC` section is not read at open (that would read every vector byte,
                 // issue #716). A merge and `verify` check it (`Segment::verify_vectors`), as Lucene checks the whole checksum of a flat vector
@@ -833,7 +851,7 @@ impl Segment {
                 half = read_array(f, path, s, u16::from_le_bytes)?;
                 Vec::new()
             }
-            (None, None) if info.external || info.sq8_only => Vec::new(),
+            (None, None) if info.external || info.sq8_only || skip_vectors => Vec::new(),
             (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
@@ -910,7 +928,7 @@ impl Segment {
                 n * dim,
                 info.file_length,
             )?)
-        } else if info.external {
+        } else if info.external || skip_vectors {
             Vectors::External
         } else if info.sq8_only {
             Vectors::Codes

@@ -31,8 +31,8 @@ AIM = 0.95
 def table() -> str:
     rows = [json.loads(line) for line in DATA.read_text().splitlines() if line.strip()]
     out = [
-        "| data | rows | metric | beam chosen | estimate at it | real recall at it | estimate minus real | real recall at 80 |",
-        "|---|---:|---|---:|---:|---:|---:|---:|",
+        "| data | rows | queries | metric | beam chosen | estimate at it | real recall at it | estimate minus real | real recall at 80 |",
+        "|---|---:|---:|---|---:|---:|---:|---:|---:|",
     ]
     low = 1.0
     for r in rows:
@@ -41,7 +41,7 @@ def table() -> str:
         low = min(low, held[chosen])
         name = r["base"].split("_")[0].split(".")[0]
         out.append(
-            f"| {name} | {r['rows']:,} | {r['metric']} | {chosen} | {loo[chosen]:.3f} | {held[chosen]:.4f} | "
+            f"| {name} | {r['rows']:,} | {r['queries']:,} | {r['metric']} | {chosen} | {loo[chosen]:.3f} | {held[chosen]:.4f} | "
             f"{loo[chosen] - held[chosen]:+.3f} | {held[80]:.4f} |"
         )
     out.append("")

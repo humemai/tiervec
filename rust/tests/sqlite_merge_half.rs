@@ -3,7 +3,7 @@
 #![cfg(feature = "sqlite")]
 
 use rusqlite::Connection;
-use tiervec::{Config, Metric, Scratch, SearchParams, SqliteIndex};
+use tiervec::{BuildPrecision, Config, Metric, Scratch, SearchParams, SqliteIndex};
 
 const DIM: usize = 64;
 
@@ -28,6 +28,8 @@ fn run(metric: Metric, scale: f32) -> (usize, u64) {
         .unwrap();
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
+    // the merge on fp16 rows is the one that names `Fp16` (the default reads the 8-bit codes, issue #747)
+    cfg.graph.build_precision = Some(BuildPrecision::Fp16);
     cfg.build_threads = 1;
     let ix = SqliteIndex::create_over(&c, "v", "h", "v", DIM, metric, cfg).unwrap();
     for b in 0..3i64 {

@@ -291,7 +291,7 @@ impl GraphBuilder {
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
-            precision: p.build_precision,
+            precision: p.build_precision.unwrap_or_default(),
             qk: QuantKernel::detect(),
             half: Vec::new(),
             qsum: Vec::new(),
@@ -2007,7 +2007,7 @@ mod tests {
                 BuildPrecision::Sq8Sym,
             ] {
                 let mut p = base;
-                p.build_precision = precision;
+                p.build_precision = Some(precision);
                 let got = built_with(metric, &p, 400);
                 assert_eq!(got.vectors, want.vectors, "{precision:?} {metric:?}");
                 assert_eq!(
@@ -2035,7 +2035,7 @@ mod tests {
     fn the_sq8_precisions_refuse_a_graph_without_codes() {
         for precision in [BuildPrecision::Sq8, BuildPrecision::Sq8Sym] {
             let mut p = GraphParams::defaults();
-            p.build_precision = precision;
+            p.build_precision = Some(precision);
             assert!(GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).is_err());
         }
     }
@@ -2045,7 +2045,7 @@ mod tests {
     fn the_symmetric_distance_is_that_of_the_decoded_rows() {
         let mut p = GraphParams::defaults();
         p.sq8 = true;
-        p.build_precision = BuildPrecision::Sq8Sym;
+        p.build_precision = Some(BuildPrecision::Sq8Sym);
         let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
         for i in 0..20 {
             b.add(i, &vec_of(i as u64)).unwrap();
@@ -2067,7 +2067,7 @@ mod tests {
                 let n = 600usize;
                 let mut p = GraphParams::defaults();
                 p.sq8 = true;
-                p.build_precision = BuildPrecision::Fp16;
+                p.build_precision = Some(BuildPrecision::Fp16);
                 let ids: Vec<i64> = (0..n as i64).collect();
                 let mut rows: Vec<f32> = (0..n as u64).flat_map(vec_of).collect();
                 let make = || {

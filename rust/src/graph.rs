@@ -966,6 +966,52 @@ pub(crate) fn search_leaving_out(
     if k == 0 || n < 2 {
         return Some(Vec::new());
     }
+    let (search, seen) = walk_leaving_out(seg, query, left_out, k, ef, vectors, s);
+    let hits = search.collect(s, k, search.q8);
+    s.fp32 = search.fp32.get();
+    s.work += search.fp32.get() + search.walked.get();
+    // as `search_with`: fewer than k hits from a walk that has not seen every row (the left-out row is never seen) is answered by the exact
+    // scan, so the search is right and the caller counts it as fully found
+    if hits.len() < k && seen + 1 < n {
+        return None;
+    }
+    Some(hits.into_iter().map(|h| h.id).collect())
+}
+
+/// The rows that `search_leaving_out` rescores in fp32, which is every row of the beam (`collect` rescores all of `out`), without rescoring
+/// them (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
+/// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. `None` where `search_leaving_out`
+/// has `None`.
+pub(crate) fn candidates_leaving_out(
+    seg: &Segment,
+    query: &[f32],
+    left_out: usize,
+    k: usize,
+    ef: usize,
+    s: &mut Scratch,
+) -> Option<Vec<u32>> {
+    let n = seg.info.n;
+    if k == 0 || n < 2 {
+        return Some(Vec::new());
+    }
+    let (_, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, s);
+    if s.out.len() < k && seen + 1 < n {
+        return None;
+    }
+    Some(s.out.iter().map(|&(_, row)| row).collect())
+}
+
+/// the walk of `search_leaving_out` up to the beam's end: the candidates are in `s.out`, and the number of rows that the walk saw is returned
+fn walk_leaving_out<'a>(
+    seg: &'a Segment,
+    query: &[f32],
+    left_out: usize,
+    k: usize,
+    ef: usize,
+    vectors: Option<&'a dyn VectorSource>,
+    s: &mut Scratch,
+) -> (Search<'a>, usize) {
+    let n = seg.info.n;
     let search = prepare(seg, query, None, None, None, vectors, s);
     let mut current = seg.info.entry_row;
     let mut start = seg.info.max_level;
@@ -1008,15 +1054,7 @@ pub(crate) fn search_leaving_out(
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
     let (seen, _) = search.beam(s, current, current_distance, ef.max(k), 0);
-    let hits = search.collect(s, k, search.q8);
-    s.fp32 = search.fp32.get();
-    s.work += search.fp32.get() + search.walked.get();
-    // as `search_with`: fewer than k hits from a walk that has not seen every row (the left-out row is never seen) is answered by the exact
-    // scan, so the search is right and the caller counts it as fully found
-    if hits.len() < k && seen + 1 < n {
-        return None;
-    }
-    Some(hits.into_iter().map(|h| h.id).collect())
+    (search, seen)
 }
 
 /// `SealedGraph.search`: down the upper layers, then a beam on layer 0, and an exact scan where the walk cannot be trusted. The caller has

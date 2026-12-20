@@ -308,7 +308,7 @@ fn script() -> Lines {
         fp16: true,
         sq8_only: false,
         rabitq_bits: 0,
-        build_precision: Default::default(),
+        build_precision: None,
     };
     odd.tail_limit = 5;
     odd.small_limit = 1000;

@@ -43,7 +43,7 @@ pub enum VectorStorage {
 /// fingerprint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BuildPrecision {
-    /// the fp32 vectors, as before (the default)
+    /// the fp32 vectors, as before (what an in-memory tier reads when `GraphParams::build_precision` is `None`)
     #[default]
     Fp32,
     /// a copy rounded to fp16, widened per distance (F16C where the CPU has it)
@@ -74,8 +74,9 @@ pub struct GraphParams {
     /// RaBitQ estimates instead of the SQ8 codes, with the rerank from the full vectors as for SQ8 (`graph.codes` = `rabitq1`, `rabitq2`,
     /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
     pub rabitq_bits: u8,
-    /// the vectors that construction reads (not stored, not in the fingerprint)
-    pub build_precision: BuildPrecision,
+    /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
+    /// the SQLite adapter reads the SQ8 codes of both sides (`Sq8Sym`) when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
+    pub build_precision: Option<BuildPrecision>,
 }
 
 impl GraphParams {
@@ -94,7 +95,7 @@ impl GraphParams {
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
-            build_precision: BuildPrecision::Fp32,
+            build_precision: None,
         }
     }
 
@@ -130,7 +131,7 @@ impl GraphParams {
     pub fn check_build_precision(&self) -> Result<(), String> {
         if matches!(
             self.build_precision,
-            BuildPrecision::Sq8 | BuildPrecision::Sq8Sym
+            Some(BuildPrecision::Sq8 | BuildPrecision::Sq8Sym)
         ) && !self.sq8
         {
             return Err("construction from SQ8 codes needs graph.sq8".into());
@@ -476,7 +477,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
                 ));
             }
         },
-        build_precision: BuildPrecision::Fp32,
+        build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {
         "NONE" => Quant::None,

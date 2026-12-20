@@ -1,4 +1,4 @@
-Kit reuse-723-20261218c (kit a with the build, core, cache and write-gate fixes; see the README of the crate): the update test of humemai/tiervec#723 (can DiskANN3 replace tiervec's index core?). Written on the laptop, never run at full size:
+Kit reuse-723-20261220e (kit c with tiervec's fixes of #734, #735 and #736, and the arm tvd): the update test of humemai/tiervec#723 (can DiskANN3 replace tiervec's index core?). Written on the laptop, never run at full size:
 the laptop figures in the PR are only a check that the program works.
 
 What is measured: the agent-memory stream (single-row transactions: add, update, delete, search) on 768-d Wikipedia Cohere vectors, paced at 200
@@ -7,8 +7,8 @@ p99 and slowest, bytes written per changed row, CPU per 1,000 operations over al
 row found right after its add. Distances: cosine (main) and L2 (every claim exists for both; each is scored against the exact answers of its own distance).
 
 Options (the arm in the claim name): dk (DiskANN3 on SQLite, vectors read from the host table, stored once), dk2 (the same with its own vector table:
-a second copy on disk), tv (tiervec SQLite adapter, maintain inline after each commit), tvt (the same, maintain on its own thread and connection: the main
-tiervec arm), vec1 (SQLite vec1, IVF, nprobe the least with recall 0.95 after load), vec1a and vec1b (two fixed higher nprobe), vec1x (vec1 untrained: exact
+a second copy on disk), tv (tiervec SQLite adapter, maintain inline after each commit), tvt (the same, maintain on its own thread and connection; the test picks
+the search effort), tvd (tvt with the library's default search effort: the main tiervec arm since kit e), vec1 (SQLite vec1, IVF, nprobe the least with recall 0.95 after load), vec1a and vec1b (two fixed higher nprobe), vec1x (vec1 untrained: exact
 scan), scan (exact scan of the host table in Rust). vec1 is the SQLite extension on the same on-disk database; there is no in-memory vec1 arm.
 
 Claims (claims.tsv has cpu, memory, disk, hours and the timed flag of each; "after" lists what must have finished):

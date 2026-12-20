@@ -8,7 +8,7 @@
 #   tests                              rollback, savepoint, reopen and SIGKILL tests of DiskANN3 on SQLite (1,500 rows), cosine and L2
 #   truth-<mix>-<size>-<metric>        the exact answers of the stream (shared by the claims of the same mix, size, metric)
 #   tpl-<arm>-<size>-<metric>          the slow load of DiskANN3 (dk, dk2), saved once and copied by the claims that follow
-#   <arm>-<mix>-<size>-<metric>        one run: arm dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan; mix read write; size 100k 1m; metric cos l2
+#   <arm>-<mix>-<size>-<metric>        one run: arm dk dk2 dkn tv tvt tvd vec1 vec1a vec1b vec1x scan; mix read write; size 100k 1m; metric cos l2
 #   max-<arm>-<mix>-100k-<metric>      the same stream unpaced (rate 0) for 20,000 operations, recall at the end: the rate that the option sustains
 #   truth-max-<mix>-100k-<metric>      the exact answers of that 20,000-operation stream
 #   sweep-exact-<metric>               the size at which an exact scan stops meeting the 100 ms search p99 limit
@@ -47,7 +47,7 @@ TS=(); CORE_TYPE=uniform; CPU_SET=$(awk '/^Cpus_allowed_list:/{print $2}' /proc/
 phys_key() { # a cpu number -> the physical core it belongs to (hyper-threads of one core share the key)
   echo "$(cat "/sys/devices/system/cpu/cpu$1/topology/physical_package_id" 2>/dev/null || echo 0)-$(cat "/sys/devices/system/cpu/cpu$1/topology/core_id" 2>/dev/null || echo "$1")"
 }
-if [[ "$OUT" =~ ^(smoke|tests|cache-tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
+if [[ "$OUT" =~ ^(smoke|tests|cache-tests|sweep-exact-.*|(max-)?(dk|dk2|dkn|tv|tvt|tvd|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-.*)$ ]]; then
   if [ -r /sys/devices/cpu_core/cpus ]; then
     CORE_TYPE=P
     CPU_SET=$(comm -12 <(expand_list "$CPU_SET" | sort) <(expand_list "$(cat /sys/devices/cpu_core/cpus)" | sort) | paste -sd, -)
@@ -116,7 +116,7 @@ case "$OUT" in
     "$BIN" metriccheck --pool "$D" --queries "$KIT_QUERIES" --n 3000 | tee "$OUT/metriccheck.txt"
     for metric in cos l2; do
       "$BIN" gen --metric "$metric" --pool "$D" --queries "$KIT_QUERIES" --n 3000 --ops 2000 --mix write --seed 1 --out "$W/truth-$metric.bin"
-      for a in ${SMOKE_ARMS:-dk dk2 dkn tv tvt vec1 vec1a vec1b vec1x scan}; do
+      for a in ${SMOKE_ARMS:-dk dk2 dkn tv tvt tvd vec1 vec1a vec1b vec1x scan}; do
         # shellcheck disable=SC2046
         "${TS[@]}" "$BIN" stream --metric "$metric" --arm "$(arm_of "$a")" $(case $a in vec1a) echo --fix 32;; vec1b) echo --fix 64;; esac) --n 3000 --ops 2000 --mix write --rate 0 --pool "$D" \
           --queries "$KIT_QUERIES" --truth "$W/truth-$metric.bin" --work "$W" --out "$OUT/result.jsonl" 2>&1 | tee -a "$OUT/console.txt"
@@ -174,7 +174,7 @@ case "$OUT" in
     [ "${PIPESTATUS[0]}" -eq 0 ] && [ -s "$s/tpl/$arm-$n.base.db" ]
     ;;
   *)
-    [[ "$OUT" =~ ^(max-)?(dk|dk2|dkn|tv|tvt|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
+    [[ "$OUT" =~ ^(max-)?(dk|dk2|dkn|tv|tvt|tvd|vec1|vec1a|vec1b|vec1x|scan)-(read|write)-(100k|1m)-(cos|l2)$ ]] || { echo "unknown claim $OUT" >&2; exit 2; }
     mx="${BASH_REMATCH[1]}"; arm="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"; size="${BASH_REMATCH[4]}"; metric="${BASH_REMATCH[5]}"
     [ -z "$mx" ] || [ "$size" = 100k ] || { echo "the max claims exist for 100k only" >&2; exit 2; }
     n=$(size_n "$size"); ops=$(ops_of "$mix" "$size"); rate=$KIT_RATE; if [ -n "$mx" ]; then ops=$MAX_OPS; rate=0; fi

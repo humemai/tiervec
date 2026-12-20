@@ -12,6 +12,7 @@ use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
 use crate::error::Error;
+#[cfg(test)]
 use crate::kernel::SumOrder;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
@@ -58,6 +59,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) max_level: usize,
     /// the vectors are the host's: no `VEC` and no `VEC16` (`vectors` is not written), footer flag bit 2, minor version 2
     pub(crate) external: bool,
+    /// the measured effort of the footer (offset 60), 0 for none (`effort.rs`)
+    pub(crate) effort: u32,
 }
 
 pub(crate) fn metric_code(m: Metric) -> u8 {
@@ -243,7 +246,7 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
     footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
-    footer.extend_from_slice(&0u32.to_le_bytes());
+    footer.extend_from_slice(&p.effort.to_le_bytes());
     for &(id, flags, width, count, offset, length, crc) in &img.sections {
         footer.extend_from_slice(&id.to_le_bytes());
         footer.extend_from_slice(&flags.to_le_bytes());
@@ -269,6 +272,7 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
 }
 
 /// the segment that a build made, with the version of each row: the bytes of its file, read back by the reader that reads files
+#[cfg(test)]
 pub(crate) fn segment_of(
     built: Built,
     dim: usize,
@@ -282,6 +286,7 @@ pub(crate) fn segment_of(
 }
 
 /// the bytes of the file of a segment that a build made
+#[cfg(test)]
 pub(crate) fn built_image(
     built: Built,
     dim: usize,
@@ -332,6 +337,7 @@ pub(crate) fn built_image_with(
         entry_row: built.entry_row,
         max_level: built.max_level,
         external,
+        effort: 0,
     })
 }
 
@@ -410,6 +416,7 @@ impl Segment {
             entry_row: i.entry_row,
             max_level: i.max_level,
             external: i.external,
+            effort: i.measured_effort,
         })
     }
 

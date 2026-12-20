@@ -129,7 +129,7 @@ use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
-use crate::writer::built_image_with;
+use crate::effort::measured_image;
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
 /// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
@@ -1587,7 +1587,7 @@ impl SqliteIndex {
     /// `TieredIndex::default_params`). The configuration is the one that this handle was made or opened with.
     pub fn default_params(&self, k: usize) -> SearchParams<'static> {
         SearchParams::new(k, self.cfg.graph.ef_search as usize)
-            .compact_ef(self.cfg.compact_ef_search as usize)
+            .compact_floor(self.cfg.compact_ef_search as usize)
     }
 
     /// the live vectors, the rows of the open transaction included
@@ -1644,6 +1644,22 @@ impl SqliteIndex {
                 format!("FROM {} WHERE seg = 0", self.t_vec),
             ),
         }
+    }
+
+    /// per segment, oldest first, its rows and the effort that its build measured (0 for none): a test hook
+    #[doc(hidden)]
+    pub fn segments_measured(&self, conn: &Connection) -> Result<Vec<(usize, u32)>> {
+        let ids: Vec<i64> = conn
+            .prepare(&format!("SELECT id FROM {} ORDER BY id", self.t_seg))?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut out = Vec::new();
+        for id in ids {
+            let image = self.read_image(conn, id)?;
+            let seg = Segment::from_hosted_image(image, std::path::Path::new("<segment>"), self.order)?;
+            out.push((seg.info().n, seg.info().measured_effort));
+        }
+        Ok(out)
     }
 
     pub fn segment_count(&self, conn: &Connection) -> Result<usize> {
@@ -1839,13 +1855,15 @@ impl SqliteIndex {
         )?;
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
-        let image = built_image_with(
+        let image = measured_image(
             builder.finish(),
             self.dim,
             self.metric,
             graph,
             &vers,
             self.external(),
+            self.order,
+            self.cfg.build_threads as usize,
         );
         crate::trim::give_back_freed();
         let new_watermark = rows
@@ -3468,13 +3486,15 @@ impl SqliteIndex {
                 }
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
-            let image = built_image_with(
+            let image = measured_image(
                 builder.finish(),
                 self.dim,
                 self.metric,
                 graph,
                 &vers,
                 self.external(),
+                self.order,
+                threads,
             );
             outputs.push(MergeOut {
                 rows: part.to_vec(),

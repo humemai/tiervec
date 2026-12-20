@@ -200,6 +200,9 @@ pub struct SegmentInfo {
     pub ef_construction: u32,
     /// a default for searches that the writer recorded; the searches of this crate take `ef` from the caller
     pub ef_search: u32,
+    /// the beam that the build measured for a search of this graph on its codes that names none (footer offset 60, which older files keep at
+    /// 0), or 0 when none was measured: a segment under `MEASURE_MIN_ROWS` rows, a walk on fp32 or RaBitQ, or a file of an older version
+    pub measured_effort: u32,
     pub alpha: f32,
     pub seed: i64,
     /// the graph walks the SQ8 codes
@@ -562,6 +565,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         m: le_u32(&f, 8),
         ef_construction: le_u32(&f, 12),
         ef_search: le_u32(&f, 16),
+        measured_effort: le_u32(&f, 60),
         alpha: f32::from_bits(le_u32(&f, 20)),
         seed: le_u64(&f, 24) as i64,
         ver_min: le_u64(&f, 32) as i64,
@@ -753,6 +757,16 @@ impl Segment {
         order: SumOrder,
     ) -> Result<Segment, Error> {
         Segment::read_from(&mut Cursor::new(image), path, order, false, false)
+    }
+
+    /// `from_image` over borrowed bytes (a build that measures its segment keeps the bytes to patch them), with external vectors when `hosted`
+    pub(crate) fn from_image_ref(
+        image: &[u8],
+        path: &Path,
+        order: SumOrder,
+        hosted: bool,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(&mut Cursor::new(image), path, order, false, hosted)
     }
 
     /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
@@ -1007,7 +1021,7 @@ impl Segment {
         }
         // a segment that walks on codes takes the compact beam when the call names one
         let ef = if graph::walks_on_codes(self) {
-            params.ef_compact.unwrap_or(params.ef)
+            params.beam_of(self)
         } else {
             params.ef
         };

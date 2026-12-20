@@ -119,6 +119,7 @@ use crate::build::{GraphBuilder, Pace, graph_form_in_place, quantize};
 use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::context::Freshness;
+use crate::effort::measured_image;
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -129,7 +130,6 @@ use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
-use crate::effort::measured_image;
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
 /// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
@@ -1656,7 +1656,8 @@ impl SqliteIndex {
         let mut out = Vec::new();
         for id in ids {
             let image = self.read_image(conn, id)?;
-            let seg = Segment::from_hosted_image(image, std::path::Path::new("<segment>"), self.order)?;
+            let seg =
+                Segment::from_hosted_image(image, std::path::Path::new("<segment>"), self.order)?;
             out.push((seg.info().n, seg.info().measured_effort));
         }
         Ok(out)

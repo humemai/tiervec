@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace};
 use crate::config::{Config, GraphParams, VectorStorage};
+use crate::effort::measured_image;
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -34,7 +35,6 @@ use crate::sync::{
 };
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, SearchStats, View, stored_form};
-use crate::effort::measured_image;
 use layout::Layout;
 pub use maintain::{Health, SegmentLayout, Stats, Work};
 use maintain::{Maint, Turn};
@@ -1362,11 +1362,17 @@ impl TieredIndex {
             let built = builder.finish();
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
             let bytes = measured_image(
-                built, self.dim, self.metric, graph, &vers, false, self.order, threads,
+                built,
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                false,
+                self.order,
+                threads,
             );
             let Some(spill) = &spill else {
-                let segment =
-                    Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
+                let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
                 out.push((segment, None));
                 continue;
             };
@@ -1429,7 +1435,14 @@ impl TieredIndex {
             None
         };
         let bytes = measured_image(
-            built, self.dim, self.metric, params, &by_row, false, self.order, threads,
+            built,
+            self.dim,
+            self.metric,
+            params,
+            &by_row,
+            false,
+            self.order,
+            threads,
         );
         let Some(spill) = &spill else {
             let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
@@ -1579,7 +1592,9 @@ mod tests {
         let mut v = |id: i64| -> Vec<f32> {
             (0..dim)
                 .map(|j| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + id as u64 + j as u64);
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407 + id as u64 + j as u64);
                     (state >> 40) as f32 / (1u64 << 24) as f32
                 })
                 .collect()
@@ -1592,14 +1607,26 @@ mod tests {
             t.add(id, &v(id)).unwrap();
         }
         assert!(t.seal_now().unwrap());
-        assert_eq!(t.segments_measured(), [(30_000, 0), (30_000, 0)], "below the least rows nothing is measured");
+        assert_eq!(
+            t.segments_measured(),
+            [(30_000, 0), (30_000, 0)],
+            "below the least rows nothing is measured"
+        );
         assert!(t.merge_now().unwrap());
         let seen = t.segments_measured();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, 60_000);
-        assert!(crate::effort::EFFORTS.contains(&(seen[0].1 as usize)), "{seen:?}");
+        assert!(
+            crate::effort::EFFORTS.contains(&(seen[0].1 as usize)),
+            "{seen:?}"
+        );
         let w = lock(&t.write);
-        let mut copy = Segment::from_image(w.segs[0].segment.to_image(), Path::new("<copy>"), SumOrder::Scalar).unwrap();
+        let mut copy = Segment::from_image(
+            w.segs[0].segment.to_image(),
+            Path::new("<copy>"),
+            SumOrder::Scalar,
+        )
+        .unwrap();
         copy.info.measured_effort = 0;
         assert_eq!(crate::effort::chosen_for(&copy, 2) as u32, seen[0].1);
     }

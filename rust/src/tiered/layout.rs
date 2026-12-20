@@ -329,7 +329,13 @@ impl TieredIndex {
                     &computed
                 }
             };
-            let bytes = seg.to_image_with(Some(codes), true);
+            // codes that the file lacked: the segment walks on them from now, so its effort is measured on the image (`effort.rs`)
+            let bytes = crate::effort::measure_relayout(
+                seg.to_image_with(Some(codes), true),
+                cfg.graph.rabitq_bits,
+                self.order,
+                cfg.build_threads as usize,
+            );
             self.spill_image(&spill, &bytes)?
         } else {
             let computed;

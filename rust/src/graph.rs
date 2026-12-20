@@ -938,7 +938,11 @@ pub(crate) fn search_leaving_out(
         let upper = base
             .and_then(|b| Some((*seg.up_off.get(b + top - 1)?, *seg.up_off.get(b + top)?)))
             .filter(|_| top >= 1)
-            .map(|(from, to)| seg.up_edges.get(from as usize..to as usize).unwrap_or_default());
+            .map(|(from, to)| {
+                seg.up_edges
+                    .get(from as usize..to as usize)
+                    .unwrap_or_default()
+            });
         let lower = seg
             .edges0
             .get(seg.off0[current] as usize..seg.off0[current + 1] as usize)
@@ -1156,16 +1160,26 @@ mod tests {
         let (n, dim) = (3000usize, 12usize);
         let mut state = 7u64;
         let mut next = move || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((state >> 33) as f32 / (1u64 << 31) as f32) - 0.5
         };
         let v: Vec<f32> = (0..n * dim).map(|_| next()).collect();
         let mut p = GraphParams::defaults();
         p.sq8 = true;
         let mut b = GraphBuilder::new(dim, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
-        b.add_many(n, &|i| (i as i64, &v[i * dim..(i + 1) * dim]), false, 1, &mut Pace::new(), &|_, _| Ok(()))
-            .unwrap();
-        crate::writer::segment_of(b.finish(), dim, metric, p, &vec![0; n], SumOrder::Scalar).unwrap()
+        b.add_many(
+            n,
+            &|i| (i as i64, &v[i * dim..(i + 1) * dim]),
+            false,
+            1,
+            &mut Pace::new(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
+        crate::writer::segment_of(b.finish(), dim, metric, p, &vec![0; n], SumOrder::Scalar)
+            .unwrap()
     }
 
     /// a copy of the segment in which no list leads to `row` (and `row`'s own lists are empty): the segment as it would be had the row been
@@ -1181,7 +1195,11 @@ mod tests {
         let (mut off0, mut edges0) = (vec![0u32], Vec::new());
         for r in 0..out.info.n {
             if r != row {
-                edges0.extend(seg.edges0[seg.off0[r] as usize..seg.off0[r + 1] as usize].iter().filter(|&&x| x as usize != row));
+                edges0.extend(
+                    seg.edges0[seg.off0[r] as usize..seg.off0[r + 1] as usize]
+                        .iter()
+                        .filter(|&&x| x as usize != row),
+                );
             }
             off0.push(edges0.len() as u32);
         }
@@ -1194,9 +1212,16 @@ mod tests {
             };
             for l in 1..=seg.level[r] as usize {
                 up_off.push(up_edges.len() as u32);
-                let (from, to) = (seg.up_off[base + l - 1] as usize, seg.up_off[base + l] as usize);
+                let (from, to) = (
+                    seg.up_off[base + l - 1] as usize,
+                    seg.up_off[base + l] as usize,
+                );
                 if r != row {
-                    up_edges.extend(seg.up_edges[from..to].iter().filter(|&&x| x as usize != row));
+                    up_edges.extend(
+                        seg.up_edges[from..to]
+                            .iter()
+                            .filter(|&&x| x as usize != row),
+                    );
                 }
             }
             up_off.push(up_edges.len() as u32);
@@ -1217,7 +1242,10 @@ mod tests {
                 for ef in [10, 80, 400] {
                     let got = search_leaving_out(&seg, &q, row, 10, ef, None, &mut s);
                     assert_eq!(got.len(), 10, "{metric:?} row {row} ef {ef}");
-                    assert!(!got.contains(&seg.ids[row]), "{metric:?} row {row} ef {ef}: the row came back");
+                    assert!(
+                        !got.contains(&seg.ids[row]),
+                        "{metric:?} row {row} ef {ef}: the row came back"
+                    );
                 }
                 // the same answer as a plain search of a graph that no list leads to the row in (so the walk never expands it, whatever it
                 // links to): not for the entry point, where the plain search would start from the row
@@ -1225,7 +1253,11 @@ mod tests {
                     let cut = without_links_to(&seg, row);
                     let want = search(&cut, &q, &SearchParams::new(10, 80), 80, None, &mut s);
                     let got = search_leaving_out(&seg, &q, row, 10, 80, None, &mut s);
-                    assert_eq!(got, want.iter().map(|h| h.id).collect::<Vec<_>>(), "{metric:?} row {row}");
+                    assert_eq!(
+                        got,
+                        want.iter().map(|h| h.id).collect::<Vec<_>>(),
+                        "{metric:?} row {row}"
+                    );
                 }
             }
         }

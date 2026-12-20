@@ -16,8 +16,16 @@ fn read(path: &str, rows: usize) -> (usize, Vec<f32>) {
         let mut h = vec![0u8; hlen as usize];
         f.read_exact(&mut h).expect("npy header");
         let text = String::from_utf8_lossy(&h).to_string();
-        let shape = text.split("'shape': (").nth(1).expect("shape").split(')').next().expect("shape");
-        let mut it = shape.split(',').map(|x| x.trim().parse::<usize>().expect("number"));
+        let shape = text
+            .split("'shape': (")
+            .nth(1)
+            .expect("shape")
+            .split(')')
+            .next()
+            .expect("shape");
+        let mut it = shape
+            .split(',')
+            .map(|x| x.trim().parse::<usize>().expect("number"));
         let (n, d) = (it.next().expect("n"), it.next().expect("d"));
         (10 + hlen, d, n)
     } else {
@@ -29,13 +37,23 @@ fn read(path: &str, rows: usize) -> (usize, Vec<f32>) {
     f.seek(SeekFrom::Start(offset)).expect("seek");
     let mut bytes = vec![0u8; n * dim * 4];
     f.read_exact(&mut bytes).expect("read rows");
-    let v = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let v = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
     (dim, v)
 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let (base, n, qpath, nq) = (&a[1], a[2].parse::<usize>().expect("n"), &a[3], a[4].parse::<usize>().expect("nq"));
+    let (base, n, qpath, nq) = (
+        &a[1],
+        a[2].parse::<usize>().expect("n"),
+        &a[3],
+        a[4].parse::<usize>().expect("nq"),
+    );
     let metric = match a[5].as_str() {
         "cosine" => Metric::Cosine,
         "l2" => Metric::L2,
@@ -47,7 +65,12 @@ fn main() {
     let (qdim, queries) = read(qpath, nq);
     assert_eq!(dim, qdim);
     let p = probe(dim, metric, &vectors, &queries, threads, external).expect("probe");
-    let list = |v: &[(usize, f64)]| v.iter().map(|(e, r)| format!("[{e},{r:.4}]")).collect::<Vec<_>>().join(",");
+    let list = |v: &[(usize, f64)]| {
+        v.iter()
+            .map(|(e, r)| format!("[{e},{r:.4}]"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     println!(
         "{{\"base\":\"{}\",\"rows\":{},\"dim\":{},\"metric\":\"{}\",\"external\":{},\"queries\":{},\"loo\":[{}],\"held\":[{}],\"chosen\":{},\"build_secs\":{:.1},\"measure_secs\":{:.2}}}",
         base.rsplit('/').next().unwrap_or(base),

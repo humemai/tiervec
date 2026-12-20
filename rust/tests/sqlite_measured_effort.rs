@@ -15,7 +15,9 @@ fn fill(c: &Connection, from: i64, to: i64) {
         for id in from..to {
             let blob: Vec<u8> = (0..DIM)
                 .flat_map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     ((state >> 40) as f32 / (1u64 << 24) as f32).to_le_bytes()
                 })
                 .collect();
@@ -26,7 +28,8 @@ fn fill(c: &Connection, from: i64, to: i64) {
 }
 
 fn index(c: &Connection, tail_limit: u32) -> SqliteIndex {
-    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)").unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
     cfg.build_threads = 2;
@@ -43,7 +46,10 @@ fn a_segment_below_the_least_rows_is_not_measured() {
     while ix.tail_rows(&c).unwrap() > 0 {
         assert!(ix.seal(&c).unwrap());
     }
-    assert_eq!(ix.segments_measured(&c).unwrap(), [(MEASURE_MIN_ROWS - 1, 0)]);
+    assert_eq!(
+        ix.segments_measured(&c).unwrap(),
+        [(MEASURE_MIN_ROWS - 1, 0)]
+    );
 }
 
 #[test]
@@ -66,7 +72,12 @@ fn a_seal_and_a_merge_keep_the_effort_of_their_own_segment() {
     // the default search uses it, a named one does not; both answer
     let mut s = Scratch::new();
     let q = vec![0.5f32; DIM];
-    assert_eq!(ix.search(&c, &q, &ix.default_params(10), &mut s).unwrap().len(), 10);
+    assert_eq!(
+        ix.search(&c, &q, &ix.default_params(10), &mut s)
+            .unwrap()
+            .len(),
+        10
+    );
     let named = SearchParams::new(10, 200).compact_ef(80);
     assert_eq!(ix.search(&c, &q, &named, &mut s).unwrap().len(), 10);
 }

@@ -121,6 +121,38 @@ When the active tail reaches `tailLimit` vectors, or its first vector is older t
 
 A vector is always in the frozen tail, in the segment, or in both for an instant, and the dedupe resolves the overlap, so it is never missing. Below `smallLimit` live vectors no graph is built at all and every search is an exact scan.
 
+### Measured effort
+
+The default beam of 80 is enough at 100,000 rows and too low for some data at 1,000,000 (issue #746: recall@10 0.932 at 1,000,000 rows, 768 dimensions, cosine). So a graph segment of at least 50,000 rows that walks on SQ8 codes (not RaBitQ, not fp32) measures the beam it needs when it is built, and keeps it in its footer (offset 60, [SEGMENT-FORMAT.md](SEGMENT-FORMAT.md)). A search that names no effort walks such a segment with `max(compactEfSearch, measured beam)`; a search that names its `ef` is not changed, and a segment without a number (smaller, older file) uses `compactEfSearch` as before.
+
+The measurement: 200 rows of the segment, chosen as a function of the segment's seed and size, are the queries. Each is walked as if it had never been added (it is marked visited before the walk and never returned), on the codes with the rescore of a real search, at the beams 80, 120, 160, 240, 320, 480 and 640 in turn. The exact top 10 of each (a scan over all rows without the query itself) is the answer. The first beam whose mean recall@10 is at least 0.98 is kept, else 640. The aim of a search is 0.95; the target is higher because the estimate is not the recall of real queries (below). Nothing depends on the clock or on the number of threads, so the same rows and seed give the same bytes.
+
+Why 200 rows: the standard deviation of a recall estimate from `n` rows with 10 neighbours each is at most `sqrt(p (1 - p) / (10 n))`, 0.0031 at `p` 0.98 and `n` 200 (0.0044 at 100), small beside the 0.03 between the target and the aim. A larger sample does not remove the gap between stored rows and real queries, which is a difference in kind and not of noise.
+
+Cost: with 100 rows the measurement took 0.5 to 1.9 s per segment against builds of 33 to 254 s (0.4% to 2.3%); it is in proportion to the number of rows sampled, so 200 rows cost about twice that (not measured again).
+
+A segment that turns compact without a graph build (`relayout_now`) gets codes and is measured on the image it writes when it has no number. A segment that comes back to the heap keeps its number.
+
+The estimate is not always pessimistic. Experiment of issue #746, 9 data sets (`results/effort-746/exp.ndjson`; the table is printed by `uv run scripts/effort_table.py`): at beam 80 the estimate is above the recall of 2000 separate queries on Wikipedia embeddings with cosine (100,000 rows: 0.990 against 0.9646; 500,000 rows: 0.974 against 0.9492), and below it on the others. With a target of 0.96 the Wikipedia 500,000 row set would have kept 80 and real queries would have got 0.9492, under the aim; that is why the target is 0.98. The table was made with a sample of 100 rows and the target chosen from it afterwards, so it is not a validation of 0.98 on data that was not looked at.
+
+<!-- effort-table:begin -->
+| data | rows | metric | beam chosen | estimate at it | real recall at it | estimate minus real | real recall at 80 |
+|---|---:|---|---:|---:|---:|---:|---:|
+| sift | 200,000 | l2 | 80 | 0.980 | 0.9894 | -0.009 | 0.9894 |
+| sift | 1,000,000 | l2 | 120 | 0.980 | 0.9856 | -0.006 | 0.9707 |
+| sift | 1,000,000 | cosine | 120 | 0.980 | 0.9860 | -0.006 | 0.9717 |
+| wikipedia | 100,000 | cosine | 80 | 0.990 | 0.9646 | +0.025 | 0.9646 |
+| wikipedia | 100,000 | l2 | 80 | 0.980 | 0.9828 | -0.003 | 0.9828 |
+| wikipedia | 500,000 | cosine | 160 | 0.987 | 0.9778 | +0.009 | 0.9492 |
+| wikipedia | 500,000 | l2 | 160 | 0.983 | 1.0000 | -0.017 | 0.9698 |
+| caselaw | 200,000 | cosine | 320 | 0.986 | 0.9897 | -0.004 | 0.9730 |
+| caselaw | 200,000 | l2 | 240 | 0.982 | 0.9893 | -0.007 | 0.9737 |
+
+Lowest real recall at the chosen beam: 0.9646 (aim 0.95). Estimate above real recall: 2 of 9 data sets at beam 80.
+<!-- effort-table:end -->
+
+The deciding test of the issue (1,000,000 rows, 768 dimensions, cosine, default settings) has not been run with this change; the issue is not solved until it has.
+
 ### Atomic swap of the segment list
 
 The segment list, the active tail, and the frozen tail live in one immutable view, together with a version: every write up to it is in the view, and none later. A seal or a merge builds its result off to the side and publishes a new view with a single atomic swap, and so does every write (see Batches). A search reads one view (`TieredIndex::view`) and answers from it alone, so a search that started before a swap still sees everything it needs. No view is tracked or released: a view lives while a search holds it, and it is freed with what only it names, such as a frozen tail after its seal and the inputs of a merge. A search writes nothing that another search reads.
@@ -261,7 +293,7 @@ The tests compare a SIMD form with the portable form (`rust/src/kernel.rs` and t
 | `hardTailFactor` | 4 | Back pressure: writers wait when the active tail holds this factor times `max(tailLimit, smallLimit)` vectors. |
 | `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
 | `graph` | `GraphParams::defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 200 (the search beam of a segment that keeps fp32 in memory), `alpha` 1.0, `sq8` false, `seed` 42, `outsideDraws` 0 (off, see [The outside slot](#the-outside-slot)). |
-| `compactEfSearch` | 80 | The search beam of a segment that walks on SQ8 codes (the compact layout), and the number of candidates that the tier rescores for them in fp32. A compact segment needs a shorter beam than an in-memory fp32 segment: the tier walks every compact segment with the whole beam and rescores the best of all of them once, so the beam of 100 that a heap segment needs cost 5.8 ms where 1.97 ms was before and failed the pace of the writes at 1,000,000 rows and 1,536 dimensions (issue #321). It is 80 since issue #736 (see the changelog; it was 70 since issue #627, and 60 before it): at 10,000,000 rows and 768 dimensions the gate's recall after the load sat on the bar at 60 (0.9499 to 0.9521 over three runs). A search that names its `ef` uses it in every segment. |
+| `compactEfSearch` | 80 | The search beam of a segment that walks on SQ8 codes (the compact layout), and the number of candidates that the tier rescores for them in fp32. A compact segment needs a shorter beam than an in-memory fp32 segment: the tier walks every compact segment with the whole beam and rescores the best of all of them once, so the beam of 100 that a heap segment needs cost 5.8 ms where 1.97 ms was before and failed the pace of the writes at 1,000,000 rows and 1,536 dimensions (issue #321). A segment of at least 50,000 rows measures the beam it needs when it is built, and a search that names none uses the larger of this number and that one (see "Measured effort"). It is 80 since issue #736 (see the changelog; it was 70 since issue #627, and 60 before it): at 10,000,000 rows and 768 dimensions the gate's recall after the load sat on the bar at 60 (0.9499 to 0.9521 over three runs). A search that names its `ef` uses it in every segment. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |
 | `maxSegmentRows` | 0 | Optional override of the most rows of a segment that a seal, a merge, or a rebuild builds. 0 means automatic, from the dimension, the graph parameters, and the memory budget. See [Segment size](#segment-size). |
 | `splitBeam` | true | When true and more than one segment is searched, segment `s` gets the beam `max(k, ceil(ef * rows(s) / rows of all searched segments))` instead of the full `ef`. A segment that walks on SQ8 codes always gets the full `ef`: its candidates go to one shared rescoring list of `ef` in fp32, so the beam costs code distances only, and a split beam lost recall (1,536 dimensions, 1,000,000 rows in 6 segments: 0.92 with the split, [#321](https://github.com/humemai/tiervec/issues/321)). |

@@ -118,7 +118,7 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only"), bits 4 to 7 are the width of the RaBitQ codes (0, 1, 2 or 4; see "RaBitQ codes") |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry (64 in this version) |
-| 60 | 4 | reserved |
+| 60 | 4 | measured effort: the search beam that the build found this graph needs on its SQ8 codes (see "Measured effort" in DESIGN.md), or 0 when none was measured (a segment under 50,000 rows, a walk on fp32 or RaBitQ codes, and every file that an older library wrote). Older readers ignore it (it was reserved and written as 0); the footer CRC covers it. A file with 0 here is byte for byte what it was before |
 
 A section entry is: id u16, flags u16, element width u32, element count u64, offset u64, length u64, CRC32C u32, reserved u32. The CRC covers exactly the section bytes.
 

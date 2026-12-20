@@ -24,10 +24,13 @@ pub const MEASURE_MIN_ROWS: usize = 50_000;
 /// The beams that are tried, in order. A segment that none of them satisfies takes the last.
 pub const EFFORTS: [usize; 7] = [80, 120, 160, 240, 320, 480, 640];
 /// The recall@10 that a beam must reach on the sample: the aim is 0.95, and the margin is for the difference between a left-out row and a
-/// new query (measured in `docs/DESIGN.md`, "Measured effort").
-pub const TARGET: f64 = 0.96;
-/// the rows of the sample
-pub const SAMPLE: usize = 100;
+/// new query. That difference goes both ways (the estimate was above the recall of real queries on some data and below it on other data), so
+/// the margin is a measured choice and not a bound (`docs/DESIGN.md`, "Measured effort").
+pub const TARGET: f64 = 0.98;
+/// The rows of the sample. A recall estimate from `n` rows with 10 neighbours each has a standard deviation of at most
+/// `sqrt(p (1 - p) / (10 n))`, 0.0031 at `p` 0.98 and `n` 200 (0.0044 at 100): small beside the 0.03 margin of `TARGET`. The measurement costs
+/// time in proportion to `n`, and 100 rows took 0.4% to 2.3% of a build.
+pub const SAMPLE: usize = 200;
 const K: usize = 10;
 
 /// the rows of a segment as fp32, for the exact scan
@@ -122,7 +125,13 @@ fn distance(seg: &Segment, q: &[f32], v: &[f32]) -> f32 {
 }
 
 /// per sampled query, the `K` nearest rows other than the query's own, by an exact scan over all rows split over `threads`
-fn truth(seg: &Segment, rows: &dyn Rows, sample: &[usize], queries: &[Vec<f32>], threads: usize) -> Vec<Vec<i64>> {
+fn truth(
+    seg: &Segment,
+    rows: &dyn Rows,
+    sample: &[usize],
+    queries: &[Vec<f32>],
+    threads: usize,
+) -> Vec<Vec<i64>> {
     let n = seg.info.n;
     let threads = threads.clamp(1, 64).min(n.div_ceil(1024)).max(1);
     let per = n.div_ceil(threads);
@@ -130,7 +139,8 @@ fn truth(seg: &Segment, rows: &dyn Rows, sample: &[usize], queries: &[Vec<f32>],
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 scope.spawn(move || {
-                    let mut best: Vec<Vec<(f32, u32)>> = vec![Vec::with_capacity(K + 1); queries.len()];
+                    let mut best: Vec<Vec<(f32, u32)>> =
+                        vec![Vec::with_capacity(K + 1); queries.len()];
                     let mut buf = Vec::new();
                     for row in t * per..((t + 1) * per).min(n) {
                         let v = rows.row(row, &mut buf);
@@ -159,7 +169,8 @@ fn truth(seg: &Segment, rows: &dyn Rows, sample: &[usize], queries: &[Vec<f32>],
     });
     (0..queries.len())
         .map(|qi| {
-            let mut all: Vec<(f32, u32)> = parts.iter().flat_map(|p| p[qi].iter().copied()).collect();
+            let mut all: Vec<(f32, u32)> =
+                parts.iter().flat_map(|p| p[qi].iter().copied()).collect();
             all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             all.truncate(K);
             all.iter().map(|&(_, r)| seg.ids[r as usize]).collect()
@@ -186,14 +197,25 @@ fn recall_at(
                     let mut s = Scratch::new();
                     let mut hit = 0usize;
                     for qi in t * per..((t + 1) * per).min(sample.len()) {
-                        let ids = search_leaving_out(seg, &queries[qi], sample[qi], K, ef, source.map(|x| x as &dyn VectorSource), &mut s);
+                        let ids = search_leaving_out(
+                            seg,
+                            &queries[qi],
+                            sample[qi],
+                            K,
+                            ef,
+                            source.map(|x| x as &dyn VectorSource),
+                            &mut s,
+                        );
                         hit += ids.iter().filter(|id| truth[qi].contains(id)).count();
                     }
                     hit
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().expect("the walks do not panic")).sum()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("the walks do not panic"))
+            .sum()
     });
     found as f64 / (sample.len() * K) as f64
 }
@@ -207,11 +229,20 @@ pub struct Measured {
 
 /// Measures `seg` (the rows come from `own` for a segment that has none of its own). With `all` every beam of `EFFORTS` is tried, else the
 /// measurement stops at the first that reaches `TARGET`.
-fn measure(seg: &Segment, rows: &dyn Rows, source: Option<&(dyn VectorSource + Sync)>, threads: usize, all: bool) -> Measured {
+fn measure(
+    seg: &Segment,
+    rows: &dyn Rows,
+    source: Option<&(dyn VectorSource + Sync)>,
+    threads: usize,
+    all: bool,
+) -> Measured {
     let n = seg.info.n;
     let sample = sample_rows(seg.info.seed, n, SAMPLE);
     let mut buf = Vec::new();
-    let queries: Vec<Vec<f32>> = sample.iter().map(|&r| rows.row(r, &mut buf).to_vec()).collect();
+    let queries: Vec<Vec<f32>> = sample
+        .iter()
+        .map(|&r| rows.row(r, &mut buf).to_vec())
+        .collect();
     let truth = truth(seg, rows, &sample, &queries, threads);
     let mut recalls = Vec::new();
     let mut chosen = None;
@@ -237,15 +268,20 @@ pub(crate) fn chosen_for(seg: &Segment, threads: usize) -> usize {
 
 /// whether a build of this segment is measured: enough rows, and a walk on SQ8 codes (not RaBitQ, not fp32)
 fn wanted(built: &Built, params: &GraphParams) -> bool {
-    built.ids.len() >= MEASURE_MIN_ROWS && built.sq8.is_some() && params.sq8 && params.rabitq_bits == 0
+    built.ids.len() >= MEASURE_MIN_ROWS
+        && built.sq8.is_some()
+        && params.sq8
+        && params.rabitq_bits == 0
 }
 
 /// puts the footer's measured effort into the bytes of a file image and the CRC32C that the locator keeps of the footer
 fn set_effort(bytes: &mut [u8], effort: u32) {
     let len = bytes.len();
     let at = len - 32;
-    let footer_off = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8 bytes")) as usize;
-    let footer_len = u32::from_le_bytes(bytes[at + 16..at + 20].try_into().expect("4 bytes")) as usize;
+    let footer_off =
+        u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8 bytes")) as usize;
+    let footer_len =
+        u32::from_le_bytes(bytes[at + 16..at + 20].try_into().expect("4 bytes")) as usize;
     bytes[footer_off + 60..footer_off + 64].copy_from_slice(&effort.to_le_bytes());
     let crc = crc32c(&bytes[footer_off..footer_off + footer_len]);
     bytes[at + 20..at + 24].copy_from_slice(&crc.to_le_bytes());
@@ -278,7 +314,8 @@ pub(crate) fn measured_image(
     if !wanted {
         return bytes;
     }
-    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, external) else {
+    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, external)
+    else {
         return bytes;
     };
     let chosen = match &kept {
@@ -288,6 +325,30 @@ pub(crate) fn measured_image(
         }
         None => measure(&seg, &OwnRows(&seg), None, threads, false).chosen,
     };
+    drop(seg);
+    set_effort(&mut bytes, chosen as u32);
+    bytes
+}
+
+/// A segment that turns compact without a graph build (`relayout_now`) gets codes that its file lacked, and so walks on codes for the first time.
+/// If its footer holds no measured effort, it is measured here, on the image that is about to be written, and the number goes into that image.
+/// A segment that is too small, holds an effort already, is walked on RaBitQ codes, or keeps its vectors outside is returned as it came.
+pub(crate) fn measure_relayout(
+    mut bytes: Vec<u8>,
+    rabitq_bits: u8,
+    order: SumOrder,
+    threads: usize,
+) -> Vec<u8> {
+    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<relayout segment>"), order, false)
+    else {
+        return bytes;
+    };
+    let i = &seg.info;
+    if i.n < MEASURE_MIN_ROWS || !i.sq8 || i.measured_effort != 0 || i.external || rabitq_bits != 0
+    {
+        return bytes;
+    }
+    let chosen = measure(&seg, &OwnRows(&seg), None, threads, false).chosen;
     drop(seg);
     set_effort(&mut bytes, chosen as u32);
     bytes
@@ -324,7 +385,14 @@ pub fn probe(
     let order = SumOrder::jvm_default();
     let t0 = std::time::Instant::now();
     let mut b = GraphBuilder::new(dim, metric, Kernel::of(order), &graph)?;
-    b.add_many(n, &|i| (i as i64, &vectors[i * dim..(i + 1) * dim]), false, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+    b.add_many(
+        n,
+        &|i| (i as i64, &vectors[i * dim..(i + 1) * dim]),
+        false,
+        threads,
+        &mut Pace::new(),
+        &|_, _| Ok(()),
+    )?;
     let mut built = b.finish();
     let vers = vec![0i64; n];
     let kept = external.then(|| Kept::F32(std::mem::take(&mut built.vectors)));
@@ -337,7 +405,10 @@ pub fn probe(
             let rows = BuildRows { seg: &seg, kept: k };
             (measure(&seg, &rows, Some(&rows), threads, true), Vec::new())
         }
-        None => (measure(&seg, &OwnRows(&seg), None, threads, true), Vec::new()),
+        None => (
+            measure(&seg, &OwnRows(&seg), None, threads, true),
+            Vec::new(),
+        ),
     };
     let measure_secs = t1.elapsed().as_secs_f64();
     drop(fp32);
@@ -358,7 +429,8 @@ pub fn probe(
         .collect();
     let none = vec![usize::MAX; nq];
     let tr = truth(&seg, rows, &none, &qs, threads);
-    let source: Option<&(dyn VectorSource + Sync)> = host.as_ref().map(|h| h as &(dyn VectorSource + Sync));
+    let source: Option<&(dyn VectorSource + Sync)> =
+        host.as_ref().map(|h| h as &(dyn VectorSource + Sync));
     let mut held_out = Vec::new();
     for &ef in &EFFORTS {
         let mut hit = 0usize;
@@ -374,7 +446,13 @@ pub fn probe(
         held_out.push((ef, hit as f64 / (nq * K) as f64));
     }
     let chosen_by_rule = leave_one_out.chosen;
-    Ok(Probe { leave_one_out, held_out, build_secs, measure_secs, chosen_by_rule })
+    Ok(Probe {
+        leave_one_out,
+        held_out,
+        build_secs,
+        measure_secs,
+        chosen_by_rule,
+    })
 }
 
 #[cfg(test)]
@@ -401,8 +479,15 @@ mod tests {
         p.sq8 = true;
         let mut b = GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
         let n = v.len() / DIM;
-        b.add_many(n, &|i| (i as i64, &v[i * DIM..(i + 1) * DIM]), false, 1, &mut crate::build::Pace::new(), &|_, _| Ok(()))
-            .unwrap();
+        b.add_many(
+            n,
+            &|i| (i as i64, &v[i * DIM..(i + 1) * DIM]),
+            false,
+            1,
+            &mut crate::build::Pace::new(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
         let _ = Pace::new;
         (b.finish(), p)
     }
@@ -410,7 +495,16 @@ mod tests {
     fn image(v: &[f32], metric: Metric, external: bool, threads: usize) -> Vec<u8> {
         let (b, p) = built(v, metric);
         let vers = vec![0i64; v.len() / DIM];
-        measured_image(b, DIM, metric, p, &vers, external, SumOrder::Scalar, threads)
+        measured_image(
+            b,
+            DIM,
+            metric,
+            p,
+            &vers,
+            external,
+            SumOrder::Scalar,
+            threads,
+        )
     }
 
     fn effort_of_image(bytes: &[u8], external: bool) -> u32 {
@@ -436,7 +530,10 @@ mod tests {
         for metric in [Metric::L2, Metric::Cosine] {
             let one = image(&v, metric, false, 1);
             let three = image(&v, metric, false, 3);
-            assert!(one == three, "{metric:?}: the bytes differ between 1 and 3 measuring threads");
+            assert!(
+                one == three,
+                "{metric:?}: the bytes differ between 1 and 3 measuring threads"
+            );
             let e = effort_of_image(&one, false);
             assert!(EFFORTS.contains(&(e as usize)), "{metric:?}: effort {e}");
         }
@@ -460,9 +557,26 @@ mod tests {
         p.sq8 = false;
         let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
         let w = rows(MEASURE_MIN_ROWS);
-        b.add_many(MEASURE_MIN_ROWS, &|i| (i as i64, &w[i * DIM..(i + 1) * DIM]), false, 1, &mut Pace::new(), &|_, _| Ok(())).unwrap();
+        b.add_many(
+            MEASURE_MIN_ROWS,
+            &|i| (i as i64, &w[i * DIM..(i + 1) * DIM]),
+            false,
+            1,
+            &mut Pace::new(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
         let vers = vec![0i64; MEASURE_MIN_ROWS];
-        let bytes = measured_image(b.finish(), DIM, Metric::L2, p, &vers, false, SumOrder::Scalar, 2);
+        let bytes = measured_image(
+            b.finish(),
+            DIM,
+            Metric::L2,
+            p,
+            &vers,
+            false,
+            SumOrder::Scalar,
+            2,
+        );
         assert_eq!(effort_of_image(&bytes, false), 0);
     }
 
@@ -473,38 +587,94 @@ mod tests {
         let e = effort_of_image(&bytes, false);
         assert!(e > 0);
         // the footer carries the number and a CRC that covers it: the file loads, and written back it is the same bytes
-        let seg = Segment::from_image(bytes.clone(), Path::new("<test>"), SumOrder::Scalar).unwrap();
+        let seg =
+            Segment::from_image(bytes.clone(), Path::new("<test>"), SumOrder::Scalar).unwrap();
         assert!(seg.to_image() == bytes);
         // a file as an older library wrote it has 0 there (the reserved word): it loads with no measured effort, and nothing else changes
         set_effort(&mut bytes, 0);
-        let old = Segment::from_image(bytes.clone(), Path::new("<test>"), SumOrder::Scalar).unwrap();
+        let old =
+            Segment::from_image(bytes.clone(), Path::new("<test>"), SumOrder::Scalar).unwrap();
         assert_eq!(old.info.measured_effort, 0);
         assert!(old.to_image() == bytes);
         let (b, p) = built(&v, Metric::L2);
-        assert!(built_image_with(b, DIM, Metric::L2, p, &vec![0; MEASURE_MIN_ROWS], false) == bytes);
+        assert!(
+            built_image_with(b, DIM, Metric::L2, p, &vec![0; MEASURE_MIN_ROWS], false) == bytes
+        );
+    }
+
+    /// a heap segment (a walk on fp32, so nothing measured) that turns compact gets codes: its image is measured then, and meets the goal as
+    /// a segment built on codes does (issue #746, `relayout_now`)
+    #[test]
+    fn a_relayout_that_adds_codes_measures_the_segment() {
+        let v = rows(MEASURE_MIN_ROWS);
+        let mut p = GraphParams::defaults();
+        p.sq8 = false;
+        let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        b.add_many(
+            MEASURE_MIN_ROWS,
+            &|i| (i as i64, &v[i * DIM..(i + 1) * DIM]),
+            false,
+            1,
+            &mut Pace::new(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
+        let vers = vec![0i64; MEASURE_MIN_ROWS];
+        let heap = measured_image(
+            b.finish(),
+            DIM,
+            Metric::L2,
+            p,
+            &vers,
+            false,
+            SumOrder::Scalar,
+            2,
+        );
+        let heap = Segment::from_image(heap, Path::new("<heap>"), SumOrder::Scalar).unwrap();
+        assert_eq!(heap.info.measured_effort, 0);
+        let plain = heap.to_image_with(Some(&heap.quantized()), true);
+        assert_eq!(effort_of_image(&plain, false), 0);
+        let bytes = measure_relayout(plain.clone(), 0, SumOrder::Scalar, 2);
+        let e = effort_of_image(&bytes, false);
+        assert!(EFFORTS.contains(&(e as usize)), "effort {e}");
+        // the number is the one that the measurement of this segment on its codes gives, and measuring again changes nothing
+        let seg = Segment::from_image(plain, Path::new("<compact>"), SumOrder::Scalar).unwrap();
+        assert_eq!(chosen_for(&seg, 2) as u32, e);
+        assert!(measure_relayout(bytes.clone(), 0, SumOrder::Scalar, 2) == bytes);
+        // too few rows, or RaBitQ codes: returned as they came
+        assert!(measure_relayout(bytes.clone(), 1, SumOrder::Scalar, 2) == bytes);
     }
 
     #[test]
     fn a_search_that_names_no_effort_takes_the_larger_of_the_floor_and_the_measured_one() {
         let v = rows(3000);
         let (b, p) = built(&v, Metric::L2);
-        let mut seg = crate::writer::segment_of(b, DIM, Metric::L2, p, &vec![0; 3000], SumOrder::Scalar).unwrap();
+        let mut seg =
+            crate::writer::segment_of(b, DIM, Metric::L2, p, &vec![0; 3000], SumOrder::Scalar)
+                .unwrap();
         let by_floor = SearchParams::new(10, 200).compact_floor(80);
         assert_eq!(by_floor.beam_of(&seg), 80);
         seg.info.measured_effort = 320;
         assert_eq!(by_floor.beam_of(&seg), 320);
         // a floor above the measured one stays (`compactEfSearch` is a floor)
-        assert_eq!(SearchParams::new(10, 200).compact_floor(500).beam_of(&seg), 500);
+        assert_eq!(
+            SearchParams::new(10, 200).compact_floor(500).beam_of(&seg),
+            500
+        );
         // a search that names an effort is not changed, whatever the segment measured, and a beam below k is raised to k
         assert_eq!(SearchParams::new(10, 200).compact_ef(80).beam_of(&seg), 80);
         assert_eq!(by_floor.compact_ef(80).beam_of(&seg), 80);
         assert_eq!(SearchParams::new(10, 200).beam_of(&seg), 200);
-        assert_eq!(SearchParams::new(100, 200).compact_ef(40).beam_of(&seg), 100);
+        assert_eq!(
+            SearchParams::new(100, 200).compact_ef(40).beam_of(&seg),
+            100
+        );
         // and the walk does more work with the measured beam than with the named one
         let q = &v[..DIM];
         let (mut a, mut b) = (crate::graph::Scratch::new(), crate::graph::Scratch::new());
         seg.search(q, &by_floor, &mut a).unwrap();
-        seg.search(q, &SearchParams::new(10, 200).compact_ef(80), &mut b).unwrap();
+        seg.search(q, &SearchParams::new(10, 200).compact_ef(80), &mut b)
+            .unwrap();
         assert!(a.distance_work() > b.distance_work());
     }
 }

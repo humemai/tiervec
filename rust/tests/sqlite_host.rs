@@ -660,8 +660,9 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
         put(&c, i, &vector(i as u64));
         assert!(ix.seal(&c).unwrap());
     }
+    // the row `seg = -2` is the token of the marks (issue #742), not a mark
     let marks: i64 = c
-        .query_row("SELECT count(*) FROM x_tv_del", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM x_tv_del WHERE seg <> -2", [], |r| r.get(0))
         .unwrap();
     assert_eq!(marks, 0, "no older segment holds any of these ids");
     // an update still hides the old copy in every segment that has it
@@ -669,7 +670,7 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
     assert!(ix.seal(&c).unwrap());
     // the older segment that held id 3 (the 5th, after the one of id 1000 and the ids 0, 1, 2) has its tombstone, and no other one has any
     let tombstones: Vec<(i64, i64)> = c
-        .prepare("SELECT seg, id FROM x_tv_del ORDER BY seg, id")
+        .prepare("SELECT seg, id FROM x_tv_del WHERE seg <> -2 ORDER BY seg, id")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()

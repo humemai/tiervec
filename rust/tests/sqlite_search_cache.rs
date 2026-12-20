@@ -656,7 +656,7 @@ fn stream(seed: u64, own: bool) {
                 next_seed += 1;
                 write(&b, &maint, rng.below(3), id, next_seed);
                 // every public entry that writes the segments or the marks, as the host's maintenance thread calls them
-                match rng.below(6) {
+                match rng.below(7) {
                     0 => {
                         maint.seal(&b).unwrap();
                     }
@@ -676,6 +676,10 @@ fn stream(seed: u64, own: bool) {
                             maint.publish_merge(&b, &plan).unwrap();
                         }
                     }
+                    // the marks of deleted rows become marks on the segments (issue #742)
+                    5 => {
+                        maint.settle(&b).unwrap();
+                    }
                     _ => {}
                 }
             }
@@ -688,6 +692,15 @@ fn stream(seed: u64, own: bool) {
             cold(&a, "ix", cfg.clone(), &q),
             "{why}: the writing connection"
         );
+        if !own {
+            // no hit is a row that the host table no longer has
+            for h in search(&ix, &a, &q) {
+                let n: i64 = a
+                    .query_row("SELECT count(*) FROM h WHERE id = ?1", [h.id], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(n, 1, "{why}: hit {} is not a live row", h.id);
+            }
+        }
         if !in_txn {
             assert_eq!(
                 ids_scores(&search(&on_b, &b, &q)),

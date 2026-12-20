@@ -287,7 +287,7 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
             named: false,
             db: db.to_path_buf(),
             stop: Arc::new(AtomicBool::new(false)),
-            worker: None,
+            workers: Vec::new(),
         }),
         "vec1" => {
             register_vec1(&c)?;
@@ -589,79 +589,94 @@ pub struct TvArm {
     named: bool,
     db: PathBuf,
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    /// `tvt`: the seal thread and the merge thread
+    workers: Vec<JoinHandle<()>>,
 }
 impl TvArm {
     fn start_worker(&mut self) -> Res<()> {
         if !self.thread {
             return Ok(());
         }
-        let ix = self.ix.clone().ok_or("no index")?;
-        let conn = open_db(&self.db)?;
-        conn.execute_batch("PRAGMA busy_timeout=60000")?;
         let stop = self.stop.clone();
         let gate = self.gate.clone();
         let bg_cache = self.bg_cache.clone();
         if let Some(dir) = self.db.parent() {
             self.gate.probe_disk(dir, self.stop.clone());
         }
-        let tail_limit = Config::defaults().tail_limit as usize;
-        self.worker = Some(std::thread::spawn(move || {
-            // `SqliteIndex::maintain` is `seal` when the tail holds `tail_limit` rows, then `merge` while one is due, and `seal` and `merge` are
-            // `prepare_*` (no write lock: it builds from a snapshot) and `publish*` (the write lock, for the publish only). The same steps are
-            // made here from the public calls, with each publish under the gate and nothing inside tiervec changed.
-            let under_gate = |f: &mut dyn FnMut() -> Res<bool>| -> Res<Option<bool>> {
-                loop {
-                    if stop.load(Ordering::Acquire) {
-                        return Ok(None);
+        // Two threads, each with its own connection, as a host runs them (issue #742): one seals (and settles the marks of deleted rows), one
+        // merges. `SqliteIndex::maintain` is the same steps on one thread, so a seal waits for a large merge to build; here a seal publishes while the
+        // merge builds. `seal` and `merge` are `prepare_*` (no write lock: it builds from a snapshot) and `publish*` (the write lock, for the publish
+        // only), with each publish under the gate, which lets one background publish run at a time, and nothing inside tiervec changed. The
+        // merge thread plans again after each merge, so the small segments that arrived during a large merge are merged afterwards.
+        for role in ["seal", "merge"] {
+            let ix = self.ix.clone().ok_or("no index")?;
+            let conn = open_db(&self.db)?;
+            conn.execute_batch("PRAGMA busy_timeout=60000")?;
+            let (stop, gate, bg_cache) = (stop.clone(), gate.clone(), bg_cache.clone());
+            let tail_limit = Config::defaults().tail_limit as usize;
+            self.workers.push(std::thread::spawn(move || {
+                let under_gate = |f: &mut dyn FnMut() -> Res<bool>| -> Res<Option<bool>> {
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            return Ok(None);
+                        }
+                        if let Some(g) = gate.try_bg() {
+                            let r = f();
+                            drop(g);
+                            return r.map(Some);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
                     }
-                    if let Some(g) = gate.try_bg() {
-                        let r = f();
-                        drop(g);
-                        return r.map(Some);
+                };
+                // the publish is timed as one call (it owns its transaction, `BEGIN IMMEDIATE` to `COMMIT`, and holds no checkpoint: the image was
+                // staged before, and the WAL is checkpointed after the gate is given back); the second number of a hold is 0
+                let timed = |f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
+                    let t = std::time::Instant::now();
+                    let ok = f()?;
+                    gate.note(t.elapsed().as_micros() as u64, 0);
+                    Ok(ok)
+                };
+                let step = |conn: &Connection| -> Res<()> {
+                    if role == "seal" {
+                        if ix.tail_rows(conn)? >= tail_limit
+                            && let Some(mut plan) = ix.prepare_seal(conn)?
+                        {
+                            ix.stage_seal(conn, &mut plan)?;
+                            under_gate(&mut || timed(&mut || Ok(ix.publish(conn, &plan)?)))?;
+                            ix.checkpoint_wal(conn)?;
+                        }
+                        if ix.settle_due(conn)? {
+                            under_gate(&mut || timed(&mut || Ok(ix.settle(conn)?)))?;
+                        }
+                        return Ok(());
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            };
-            // the publish is timed as one call (it owns its transaction, `BEGIN IMMEDIATE` to `COMMIT`, and holds no checkpoint: the image was
-            // staged before, and the WAL is checkpointed after the gate is given back); the second number of a hold is 0
-            let timed = |_conn: &Connection, f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
-                let t = std::time::Instant::now();
-                let ok = f()?;
-                gate.note(t.elapsed().as_micros() as u64, 0);
-                Ok(ok)
-            };
-            let step = |conn: &Connection| -> Res<()> {
-                if ix.tail_rows(conn)? >= tail_limit
-                    && let Some(mut plan) = ix.prepare_seal(conn)?
-                {
-                    ix.stage_seal(conn, &mut plan)?;
-                    under_gate(&mut || timed(conn, &mut || Ok(ix.publish(conn, &plan)?)))?;
-                    ix.checkpoint_wal(conn)?;
-                }
-                for _ in 0..=ix.segment_count(conn)? {
-                    let Some(mut plan) = ix.prepare_merge(conn, false)? else {
-                        break;
-                    };
-                    ix.stage_merge(conn, &mut plan)?;
-                    let swapped =
-                        under_gate(&mut || timed(conn, &mut || Ok(ix.publish_merge(conn, &plan)?)))?;
-                    ix.checkpoint_wal(conn)?;
-                    if swapped != Some(true) {
-                        break;
+                    for _ in 0..=ix.segment_count(conn)? {
+                        let Some(mut plan) = ix.prepare_merge(conn, false)? else {
+                            break;
+                        };
+                        ix.stage_merge(conn, &mut plan)?;
+                        let swapped = under_gate(&mut || {
+                            timed(&mut || Ok(ix.publish_merge(conn, &plan)?))
+                        })?;
+                        ix.checkpoint_wal(conn)?;
+                        if swapped != Some(true) {
+                            break;
+                        }
                     }
+                    Ok(())
+                };
+                while !stop.load(Ordering::Acquire) {
+                    if role == "seal" {
+                        bg_cache.store(cache_used(&conn), Ordering::Relaxed);
+                    }
+                    if let Err(e) = step(&conn) {
+                        eprintln!("maintenance thread ({role}): {e}");
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                Ok(())
-            };
-            while !stop.load(Ordering::Acquire) {
-                bg_cache.store(cache_used(&conn), Ordering::Relaxed);
-                if let Err(e) = step(&conn) {
-                    eprintln!("maintenance thread: {e}");
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }));
+            }));
+        }
         Ok(())
     }
     /// the main thread's turn at the gate (a no-op for `tv`, whose maintenance runs inline on this thread)
@@ -683,7 +698,7 @@ impl TvArm {
 impl Drop for TvArm {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(h) = self.worker.take() {
+        for h in self.workers.drain(..) {
             let _ = h.join();
         }
     }

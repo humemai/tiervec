@@ -281,6 +281,8 @@ mod steps {
                 assert!(ix.stage_seal(&c, &mut plan).unwrap());
                 assert!(ix.publish(&c, &plan).unwrap());
             }
+            // the settle publish (issue #742): the marks of deleted rows become marks on the segments
+            "settle" => assert!(ix.settle(&c).unwrap()),
             "stage_merge" => {
                 let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
                 assert!(ix.stage_merge(&c, &mut plan).unwrap());
@@ -329,8 +331,14 @@ mod steps {
                     .collect::<Vec<_>>()
             ));
         }
+        // the marks that hide a deleted row in every segment (host-column mode), which a settle turns into marks on the segments
+        let marks0: i64 = c
+            .query_row("SELECT count(*) FROM v_tv_del WHERE seg = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         format!(
-            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} {}",
+            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} marks0 {marks0} {}",
             ix.len(&c).unwrap(),
             ix.tail_rows(&c).unwrap(),
             answers.join(";")
@@ -376,20 +384,30 @@ mod steps {
     }
 
     /// the steps of a publish that the kill covers; `image_part.N` runs on while the image has an N-th part
-    fn points(op: &str) -> Vec<String> {
-        let kind = if op == "merge" { "merge" } else { "seal" };
-        let fixed: &[&str] = if kind == "merge" {
-            &[
+    fn points(op: &str, host: bool) -> Vec<String> {
+        let kind = match op {
+            "merge" => "merge",
+            "settle" => "settle",
+            _ => "seal",
+        };
+        let fixed: &[&str] = match kind {
+            "merge" => &[
                 "bumped",
                 "inputs_removed",
                 "segment_row.0",
                 "rows_moved",
+                "marks_settled",
                 "end",
-            ]
-        } else {
-            &["bumped", "segment_row", "end"]
+            ],
+            "settle" => &["end"],
+            // host-column mode only: the point is not on the path of an index over its own vectors
+            _ => &["bumped", "segment_row", "marks_settled", "end"],
         };
-        let mut v: Vec<String> = fixed.iter().map(|p| format!("{kind}.{p}")).collect();
+        let mut v: Vec<String> = fixed
+            .iter()
+            .filter(|p| host || **p != "marks_settled")
+            .map(|p| format!("{kind}.{p}"))
+            .collect();
         v.extend((0..4).map(|k| format!("{kind}.image_part.{k}")));
         v
     }
@@ -408,7 +426,7 @@ mod steps {
                 setup(&path, host);
                 let before = state(&path, host);
                 let mut killed = 0;
-                for point in points(op) {
+                for point in points(op, host) {
                     let reached = kill_at(&path, host, op, &point);
                     if !point.contains("image_part") {
                         assert!(reached, "{op} (host {host}) never reached {point}");
@@ -434,6 +452,37 @@ mod steps {
         assert!(covered.iter().any(|p| p.contains("seal.image_part.1")));
         assert!(covered.iter().any(|p| p.contains("merge.image_part.1")));
         println!("steps covered: {}", covered.join(" "));
+    }
+
+    /// a kill inside a settle (issue #742) leaves the state before the call; a settle that runs to its end changes the marks and nothing a
+    /// search returns
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_in_a_settle_leaves_the_state_before_the_call() {
+        let path =
+            std::env::temp_dir().join(format!("tiervec-sqlite-settle-{}.db", std::process::id()));
+        clean(&path);
+        setup(&path, true);
+        let before = state(&path, true);
+        let point = "settle.end";
+        assert!(kill_at(&path, true, "settle", point), "{point} not reached");
+        assert_eq!(state(&path, true), before, "killed at {point}");
+        assert!(!kill_at(&path, true, "settle", "none"));
+        let after = state(&path, true);
+        assert_ne!(after, before);
+        assert!(after.contains("marks0 0"), "{after}");
+        // answers are the same bits as before
+        let strip = |s: &str| {
+            s.split_once("marks0 ")
+                .unwrap()
+                .1
+                .split_once(' ')
+                .unwrap()
+                .1
+                .to_string()
+        };
+        assert_eq!(strip(&after), strip(&before));
+        clean(&path);
     }
 
     /// what a reader of the reopened database sees of the index (not the rows that no segment names): `state` without the part and id counters

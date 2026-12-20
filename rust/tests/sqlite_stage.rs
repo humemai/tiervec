@@ -493,6 +493,21 @@ fn a_seal_hands_its_segment_to_the_handle_too() {
 }
 
 #[test]
+fn a_handed_segment_is_taken_only_under_its_own_uid() {
+    let db = Db::new("handover-uid");
+    let (c, ix) = three_segments(&db);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    let reads = ix.image_reads();
+    // another segment under the same id has another uid: the image in the database is the one to read
+    c.execute_batch("UPDATE v_tv_seg SET uid = uid + 1")
+        .unwrap();
+    assert_eq!(nearest(&ix, &c, 450), 450);
+    assert_eq!(ix.image_reads(), reads + 1);
+}
+
+#[test]
 fn a_merge_that_the_host_rolls_back_leaves_no_wrong_segment() {
     let db = Db::new("handover-rollback");
     let (c, ix) = three_segments(&db);

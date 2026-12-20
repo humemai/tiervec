@@ -662,7 +662,9 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
     }
     // the row `seg = -2` is the token of the marks (issue #742), not a mark
     let marks: i64 = c
-        .query_row("SELECT count(*) FROM x_tv_del WHERE seg <> -2", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM x_tv_del WHERE seg <> -2", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(marks, 0, "no older segment holds any of these ids");
     // an update still hides the old copy in every segment that has it

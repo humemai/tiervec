@@ -655,9 +655,8 @@ impl TvArm {
                             break;
                         };
                         ix.stage_merge(conn, &mut plan)?;
-                        let swapped = under_gate(&mut || {
-                            timed(&mut || Ok(ix.publish_merge(conn, &plan)?))
-                        })?;
+                        let swapped =
+                            under_gate(&mut || timed(&mut || Ok(ix.publish_merge(conn, &plan)?)))?;
                         ix.checkpoint_wal(conn)?;
                         if swapped != Some(true) {
                             break;

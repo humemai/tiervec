@@ -5,7 +5,7 @@ import sys
 
 # `make_claims.py out.tsv STUDY tv735 [cache-tests]` writes the claims of the kit of tiervec#735: the tiervec arm at 100,000 rows, both mixes, both
 # distances, and what it needs. Three runs of one claim are three queueings of the same name, one after another (they share a work folder).
-STUDY = "reuse-723-20261218c"
+STUDY = "reuse-723-20261220e"
 TV735 = len(sys.argv) > 3 and sys.argv[3] == "tv735"
 if len(sys.argv) > 2:
     STUDY = sys.argv[2]
@@ -13,13 +13,13 @@ RATE = 200
 OPS = {("write", "100k"): 150000, ("read", "100k"): 625000, ("write", "1m"): 600000, ("read", "1m"): 600000}
 ROWS = {"100k": 1e5, "1m": 1e6}
 # peak RSS GB at 100k (laptop observation), growth to 1M about 10x the data part plus the process
-RSS100 = {"dk": 0.3, "dk2": 0.3, "dkn": 0.3, "tv": 1.6, "tvt": 1.9, "vec1": 0.1, "vec1a": 0.1, "vec1b": 0.1, "vec1x": 0.3, "scan": 0.3}
-RSS1M = {"dk": 1.5, "dk2": 1.5, "dkn": 1.5, "tv": 9.0, "tvt": 10.0, "vec1": 0.5, "vec1a": 0.5, "vec1b": 0.5, "vec1x": 3.2, "scan": 3.2}
-CPU = {"dk": 3, "dk2": 3, "dkn": 3, "tv": 3, "tvt": 3, "vec1": 3, "vec1a": 3, "vec1b": 3, "vec1x": 3, "scan": 3}  # every timed claim needs 3 physical cores (run_ab.sh refuses fewer): a stream thread, background work, vec1 nthread 2
+RSS100 = {"dk": 0.3, "dk2": 0.3, "dkn": 0.3, "tv": 1.6, "tvt": 1.9, "tvd": 1.9, "vec1": 0.1, "vec1a": 0.1, "vec1b": 0.1, "vec1x": 0.3, "scan": 0.3}
+RSS1M = {"dk": 1.5, "dk2": 1.5, "dkn": 1.5, "tv": 9.0, "tvt": 10.0, "tvd": 10.0, "vec1": 0.5, "vec1a": 0.5, "vec1b": 0.5, "vec1x": 3.2, "scan": 3.2}
+CPU = {"dk": 3, "dk2": 3, "dkn": 3, "tv": 3, "tvt": 3, "tvd": 3, "vec1": 3, "vec1a": 3, "vec1b": 3, "vec1x": 3, "scan": 3}  # every timed claim needs 3 physical cores (run_ab.sh refuses fewer): a stream thread, background work, vec1 nthread 2
 # hours to load one template of DiskANN3 (serial inserts, ~19 ms each on a busy laptop) and of the other arms (bulk)
 LOAD_DK = {"100k": 0.5, "1m": 12.0}
 LOAD_OTHER = {"100k": 0.1, "1m": 1.0}
-FILE_GB100 = {"dk": 0.9, "dk2": 1.7, "dkn": 0.9, "tv": 1.1, "tvt": 1.2, "vec1": 0.9, "vec1a": 0.9, "vec1b": 0.9, "vec1x": 0.9, "scan": 0.9}
+FILE_GB100 = {"dk": 0.9, "dk2": 1.7, "dkn": 0.9, "tv": 1.1, "tvt": 1.2, "tvd": 1.2, "vec1": 0.9, "vec1a": 0.9, "vec1b": 0.9, "vec1x": 0.9, "scan": 0.9}
 
 rows = []
 def add(out, cpu, mem, disk, hours, timed, after="", note="", wave=0):
@@ -73,7 +73,7 @@ for metric in ("cos", "l2"):
                     load = 0.2 if size == "100k" else 1.5  # copy of the template
                 hours = ops / RATE / 3600 + load + (0.15 if size == "100k" else 0.8)  # stream + load + checkpoints and probes
                 # the page cache holds the whole database (config.env), so the file is in the memory of the claim
-                mem = (RSS100 if size == "100k" else RSS1M)[arm] + FILE_GB100[arm] * (1 if size == "100k" else 10) * (0.65 if arm == "tvt" or arm == "tv" else 1.0)
+                mem = (RSS100 if size == "100k" else RSS1M)[arm] + FILE_GB100[arm] * (1 if size == "100k" else 10) * (0.65 if arm in ("tv", "tvt", "tvd") else 1.0)
                 disk = FILE_GB100[arm] * (1 if size == "100k" else 10) * 1.3
                 tpl = {"dk": "dk", "dk2": "dk2", "dkn": "dk"}.get(arm)
                 after = f"truth-{mix}-{size}-{metric}" + (f",tpl-{tpl}-{size}-{metric}" if tpl else "")

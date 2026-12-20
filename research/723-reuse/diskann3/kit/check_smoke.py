@@ -37,13 +37,13 @@ for r in rows:
     for k in ("add", "update", "delete"):
         if "wait_p99_us" not in r[k] or "work_p99_us" not in r[k]:
             bad.append(f"{key}: no wait and work times in {k}")
-    if r["arm"] in ("dk", "dk2", "dkn", "tvt") and not r.get("bg"):
+    if r["arm"] in ("dk", "dk2", "dkn", "tvt", "tvd") and not r.get("bg"):
         bad.append(f"{key}: no record of the background thread")
     for mk in ("mem_load", "mem_end"):
         m = r.get(mk) or {}
         if not m.get("rss_anon_kib") or m.get("cache_used_main_bytes") is None:
             bad.append(f"{key}: no memory record {mk} (RssAnon and the page cache of the main connection)")
-    if r["arm"] in ("tv", "tvt") and (r.get("mem_end") or {}).get("tiervec_heap_bytes") is None:
+    if r["arm"] in ("tv", "tvt", "tvd") and (r.get("mem_end") or {}).get("tiervec_heap_bytes") is None:
         bad.append(f"{key}: no tiervec heap bytes in mem_end")
     if not all("mem" in c for c in r.get("checkpoints", [])):
         bad.append(f"{key}: a checkpoint has no memory record")
@@ -62,7 +62,7 @@ for r in rows:
 for m in ("cos", "l2"):
     # a kit that smokes some options only names them in SMOKE_ARMS (kit 735: tv and tvt)
     named = os.environ.get("SMOKE_ARMS", "").split()
-    wanted = [{"vec1a": "vec1@32", "vec1b": "vec1@64"}.get(x, x) for x in named] or ["dk", "dk2", "dkn", "tv", "tvt", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"]
+    wanted = [{"vec1a": "vec1@32", "vec1b": "vec1@64"}.get(x, x) for x in named] or ["dk", "dk2", "dkn", "tv", "tvt", "tvd", "vec1", "vec1@32", "vec1@64", "vec1x", "scan"]
     for arm in wanted:
         if (m, arm) not in seen:
             bad.append(f"missing result line: {m} {arm}")

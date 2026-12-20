@@ -286,11 +286,14 @@ impl<'a> NoAutoCheckpoint<'a> {
         if !conn.is_autocommit() {
             return Ok(None);
         }
-        let pages: i64 = conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
-        if pages <= 0 {
+        // a host whose authorizer denies the pragma keeps its setting: the publish goes on
+        let Ok(pages) = conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get::<_, i64>(0))
+        else {
+            return Ok(None);
+        };
+        if pages <= 0 || conn.execute_batch("PRAGMA wal_autocheckpoint = 0").is_err() {
             return Ok(None);
         }
-        conn.execute_batch("PRAGMA wal_autocheckpoint = 0")?;
         Ok(Some(Self { conn, pages }))
     }
 }
@@ -1870,7 +1873,9 @@ impl SqliteIndex {
                     if !self.staged_intact(conn, staged)? {
                         return Ok(false);
                     }
-                    self.bump_version(conn)?;
+                    if !self.bump_version(conn)? {
+                        return Ok(false);
+                    }
                     staged.seg
                 }
                 None => conn.query_row(
@@ -2049,7 +2054,7 @@ impl SqliteIndex {
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
     fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], step: &str) -> Result<()> {
-        self.write_parts(conn, seg, image, PART_BYTES, step)
+        self.write_parts(conn, seg, image, PART_BYTES, false, step)
             .map(|_| ())
     }
 
@@ -2061,17 +2066,37 @@ impl SqliteIndex {
         seg: i64,
         image: &[u8],
         cap: usize,
+        staging: bool,
         _step: &str,
     ) -> Result<i64> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = cap.min(limit / 2);
-        let mut st = conn.prepare_cached(&format!(
-            "INSERT INTO {} (seg, part, bytes) VALUES (?1, ?2, ?3)",
-            self.t_img
-        ))?;
+        // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
+        // same name must not get the bytes of an old plan
+        let mut st = conn.prepare_cached(&if staging {
+            format!(
+                "INSERT INTO {i} (seg, part, bytes) SELECT ?1, ?2, ?3 WHERE (SELECT instance FROM {m} WHERE k = 1) = ?4",
+                i = self.t_img,
+                m = self.t_manifest
+            )
+        } else {
+            format!(
+                "INSERT INTO {} (seg, part, bytes) VALUES (?1, ?2, ?3)",
+                self.t_img
+            )
+        })?;
         let mut parts = 0;
         for (k, bytes) in image.chunks(part).enumerate() {
-            st.execute(params![seg, k as i64, bytes])?;
+            if staging {
+                if st.execute(params![seg, k as i64, bytes, self.instance])? != 1 {
+                    return Err(Error::Argument(
+                        "this handle belongs to an index that was dropped and made again: open the index again".into(),
+                    )
+                    .into());
+                }
+            } else {
+                st.execute(params![seg, k as i64, bytes])?;
+            }
             kill_point!("{_step}.image_part.{k}");
             parts += 1;
         }
@@ -2079,16 +2104,16 @@ impl SqliteIndex {
     }
 
     /// the version of the manifest moves by one (the part of the bump that a publish of a staged image does; the ids were taken at the staging)
-    fn bump_version(&self, conn: &Connection) -> Result<()> {
-        conn.execute(
+    fn bump_version(&self, conn: &Connection) -> Result<bool> {
+        // a statement that a host trigger turned into a no-op changed no row: the publish is refused
+        Ok(conn.execute(
             &format!(
                 "UPDATE {} SET version = version + 1{} WHERE k = 1",
                 self.t_manifest,
                 self.stamp_clause()
             ),
             [],
-        )?;
-        Ok(())
+        )? == 1)
     }
 
     /// whether the staged image is all in the database: the rows and their total length (the length of a value is read from its header,
@@ -2102,7 +2127,7 @@ impl SqliteIndex {
             [staged.seg],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok(parts == staged.parts && bytes == staged.bytes)
+        Ok(parts > 0 && parts == staged.parts && bytes == staged.bytes)
     }
 
     /// Takes `n` segment ids in a write transaction of its own and returns the first. Nothing a search reads changes (no `version`, no
@@ -2124,11 +2149,12 @@ impl SqliteIndex {
     /// publish is refused (`staged_intact`), so the caller plans again. Four parts a statement, each a transaction of its own.
     fn drop_unnamed_images(&self, conn: &Connection, below: i64) -> Result<()> {
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg < ?1 LIMIT 4)",
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
             i = self.t_img,
-            s = self.t_seg
+            s = self.t_seg,
+            m = self.t_manifest
         );
-        while conn.execute(&sql, [below])? > 0 {}
+        while conn.execute(&sql, params![below, self.instance])? > 0 {}
         Ok(())
     }
 
@@ -2155,7 +2181,7 @@ impl SqliteIndex {
         let seg = self.reserve_ids(conn, 1)?;
         self.drop_unnamed_images(conn, seg)?;
         kill_point!("stage.reserved");
-        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, "stage")?;
+        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, "stage")?;
         kill_point!("stage.done");
         plan.staged = Some(Staged {
             seg,
@@ -2185,14 +2211,20 @@ impl SqliteIndex {
         let first = self.reserve_ids(conn, plan.outputs.len() as i64)?;
         self.drop_unnamed_images(conn, first)?;
         kill_point!("stage.reserved");
-        for (k, out) in plan.outputs.iter_mut().enumerate() {
+        // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
+        // stage an output whose image is gone
+        let mut staged = Vec::with_capacity(plan.outputs.len());
+        for (k, out) in plan.outputs.iter().enumerate() {
             let seg = first + k as i64;
-            let parts = self.write_parts(conn, seg, &out.image, STAGE_BYTES, "stage")?;
-            out.staged = Some(Staged {
+            let parts = self.write_parts(conn, seg, &out.image, STAGE_BYTES, true, "stage")?;
+            staged.push(Staged {
                 seg,
                 parts,
                 bytes: out.image.len() as i64,
             });
+        }
+        for (out, st) in plan.outputs.iter_mut().zip(staged) {
+            out.staged = Some(st);
             out.image = Vec::new();
         }
         kill_point!("stage.done");
@@ -3246,7 +3278,9 @@ impl SqliteIndex {
                             return Ok(false);
                         }
                     }
-                    self.bump_version(conn)?;
+                    if !self.bump_version(conn)? {
+                        return Ok(false);
+                    }
                     first
                 }
                 // an output that was staged under other ids than the rest (a staging that failed half way): stale, plan again
@@ -3436,7 +3470,9 @@ impl SqliteIndex {
             }
             done.merged += 1;
         }
-        self.checkpoint_wal(conn)?;
+        if done.sealed + done.merged > 0 {
+            self.checkpoint_wal(conn)?;
+        }
         Ok(done)
     }
 }

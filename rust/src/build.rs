@@ -250,6 +250,13 @@ pub(crate) fn quantize(v: &[f32], codes: &mut [i8]) -> (f32, f32, f32) {
     (base, delta, nn as f32)
 }
 
+/// a row held fixed while its distances to other rows are taken (`GraphBuilder::node_probe`)
+struct NodeProbe {
+    a: u32,
+    /// the row widened, under `Fp16` only
+    f: Vec<f32>,
+}
+
 impl GraphBuilder {
     pub(crate) fn new(
         dim: usize,
@@ -434,9 +441,34 @@ impl GraphBuilder {
                 buf.clear();
                 buf.resize(self.dim, 0.0);
                 self.decode(a, &mut buf);
-                let (sumq, qq) = self.sum_and_norm(&buf);
+                // the fp16 distance reads neither the sum nor the norm of the decoded row
+                let (sumq, qq) = if self.precision == BuildPrecision::Fp16 {
+                    (0.0, 0.0)
+                } else {
+                    self.sum_and_norm(&buf)
+                };
                 self.dist_decoded(&buf, sumq, qq, b)
             }),
+        }
+    }
+
+    /// row `a` as the fixed side of many distances (`dist_from`): under `Fp16` it is widened once, the fp16 kernel then reads each other row
+    /// as words and widens it in the register (issue #734); the other precisions read the rows themselves
+    fn node_probe(&self, a: u32) -> NodeProbe {
+        let mut f = Vec::new();
+        if self.precision == BuildPrecision::Fp16 {
+            f.resize(self.dim, 0.0);
+            self.decode(a, &mut f);
+        }
+        NodeProbe { a, f }
+    }
+
+    /// `dist_nodes(p.a, b)`
+    fn dist_from(&self, p: &NodeProbe, b: u32) -> f32 {
+        if self.precision == BuildPrecision::Fp16 {
+            self.dist_decoded(&p.f, 0.0, 0.0, b)
+        } else {
+            self.dist_nodes(p.a, b)
         }
     }
 
@@ -1104,8 +1136,9 @@ impl GraphBuilder {
             let c = work.cn[i];
             let mut ok = true;
             let mut later = two;
+            let from_c = self.node_probe(c);
             for j in 0..m {
-                let d = self.dist_nodes(c, work.sel[j]);
+                let d = self.dist_from(&from_c, work.sel[j]);
                 if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
                     ok = false;
                     later = false;
@@ -1130,8 +1163,9 @@ impl GraphBuilder {
             if work.later[i] {
                 let c = work.cn[i];
                 let mut ok = true;
+                let from_c = self.node_probe(c);
                 for j in first..m {
-                    let d = self.dist_nodes(c, work.sel[j]);
+                    let d = self.dist_from(&from_c, work.sel[j]);
                     if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
                         ok = false;
                         break;
@@ -1190,9 +1224,10 @@ impl GraphBuilder {
         }
         work.cn.clear();
         work.cd.clear();
+        let from_x = self.node_probe(x);
         for i in 0..=cur.len() {
             let v = if i < cur.len() { cur[i] } else { o };
-            let d = self.dist_nodes(x, v);
+            let d = self.dist_from(&from_x, v);
             // insertion sort, ascending, a new entry after the equal ones
             let mut j = work.cn.len();
             work.cn.push(v);
@@ -1462,8 +1497,9 @@ impl GraphBuilder {
             }
         }
         let n = work.cn.len();
+        let from_x = self.node_probe(x);
         for i in 0..n {
-            let d = self.dist_nodes(x, work.cn[i]);
+            let d = self.dist_from(&from_x, work.cn[i]);
             work.cd.push(d);
         }
         // insertion sort, ascending, stable
@@ -1628,6 +1664,7 @@ mod tests {
     //! #465: the in-degree of a row that a deleted row links to must not count that edge when `consolidate` repairs the orphans.
     use super::*;
     use crate::kernel::SumOrder;
+    use crate::quantkernel::QuantKernel;
     use crate::writer::segment_of;
 
     const DIM: usize = 8;
@@ -1961,6 +1998,67 @@ mod tests {
             let exact: f32 = vx.iter().zip(&vy).map(|(a, c)| (a - c) * (a - c)).sum();
             let got = b.dist_nodes(x, y);
             assert!((got - exact).abs() < 0.02, "{x} {y}: {got} against {exact}");
+        }
+    }
+
+    /// `add_many_half` builds the graph that `add_many_owned` builds on `BuildPrecision::Fp16` from the same rows, with the kernels that this CPU
+    /// runs and with the portable ones (issue #734)
+    #[test]
+    fn the_fp16_rows_of_a_merge_build_the_graph_of_the_fp16_build() {
+        for portable in [false, true] {
+            for metric in [Metric::L2, Metric::Cosine] {
+                let n = 600usize;
+                let mut p = GraphParams::defaults();
+                p.sq8 = true;
+                p.build_precision = BuildPrecision::Fp16;
+                let ids: Vec<i64> = (0..n as i64).collect();
+                let mut rows: Vec<f32> = (0..n as u64).flat_map(vec_of).collect();
+                let make = || {
+                    let mut b =
+                        GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+                    if portable {
+                        b.qk = QuantKernel::portable();
+                    }
+                    b
+                };
+                let mut whole = make();
+                whole
+                    .add_many_owned(&ids, rows.clone(), 1, &mut Pace::new(), &|_, _| Ok(()))
+                    .unwrap();
+                // what the merge scan makes of each row: the graph form, its codes, its fp16 copy
+                let (mut half, mut codes) = (Vec::new(), Vec::new());
+                let (mut base, mut delta, mut norm) = (Vec::new(), Vec::new(), Vec::new());
+                for row in rows.as_chunks_mut::<DIM>().0 {
+                    graph_form_in_place(metric, row);
+                    let at = codes.len();
+                    codes.resize(at + DIM, 0);
+                    let (b, d, nn) = quantize(row, &mut codes[at..]);
+                    base.push(b);
+                    delta.push(d);
+                    norm.push(nn);
+                    half.extend(row.iter().map(|&x| f32_to_f16(x)));
+                }
+                let mut by_half = make();
+                by_half
+                    .add_many_half(
+                        &ids,
+                        half,
+                        codes,
+                        base,
+                        delta,
+                        norm,
+                        1,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )
+                    .unwrap();
+                let (a, b) = (whole.finish(), by_half.finish());
+                assert_eq!(a.off0, b.off0, "portable {portable} {metric:?}");
+                assert_eq!(a.edges0, b.edges0, "portable {portable} {metric:?}");
+                assert_eq!(a.level, b.level);
+                assert_eq!(a.entry_row, b.entry_row);
+                assert!(a.sq8.as_ref().unwrap().codes == b.sq8.as_ref().unwrap().codes);
+            }
         }
     }
 }

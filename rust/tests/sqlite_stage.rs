@@ -342,6 +342,41 @@ fn three_segments(db: &Db) -> (Connection, SqliteIndex) {
 }
 
 #[test]
+fn an_error_of_the_image_cleanup_leaves_the_merge_published_and_the_next_staging_reports_it() {
+    let db = Db::new("merge-clean-error");
+    let (c, ix) = three_segments(&db);
+    let inputs = segment_ids(&c);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    // a delete of an image row fails (stands for a full disk or an I/O error)
+    c.execute_batch(
+        "CREATE TEMP TRIGGER no_img_delete BEFORE DELETE ON v_tv_img BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .unwrap();
+    // the merge committed: the cleanup after it does not turn that into an error
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    assert_eq!(segment_ids(&c).len(), 1);
+    assert!(image_rows(&c, &inputs) > 0);
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    // the next staging runs into the same error and returns it
+    for i in 900..960 {
+        ix.add(&c, i, &vector(i as u64)).unwrap();
+    }
+    let mut seal = ix.prepare_seal(&c).unwrap().unwrap();
+    let err = ix.stage_seal(&c, &mut seal).unwrap_err();
+    assert!(err.to_string().contains("disk full"), "{err}");
+    // once the error is gone the next staging deletes what was left
+    c.execute_batch("DROP TRIGGER no_img_delete").unwrap();
+    let mut seal = ix.prepare_seal(&c).unwrap().unwrap();
+    assert!(ix.stage_seal(&c, &mut seal).unwrap());
+    assert_eq!(image_rows(&c, &inputs), 0);
+    assert!(ix.publish(&c, &seal).unwrap());
+    assert_eq!(unnamed(&c), 0);
+}
+
+#[test]
 fn the_publish_of_a_merge_does_not_delete_the_images_of_its_inputs_and_the_staging_does() {
     let db = Db::new("merge-keeps");
     let (c, ix) = three_segments(&db);

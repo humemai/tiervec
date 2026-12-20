@@ -2307,28 +2307,27 @@ impl SqliteIndex {
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
     fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], step: &str) -> Result<()> {
-        self.write_parts(conn, seg, image, PART_BYTES, false, &mut 0, step)
+        self.write_parts(conn, seg, image, PART_BYTES, None, step)
             .map(|_| ())
     }
 
     /// The parts of `write_image`, each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
-    /// `since_checkpoint` counts the staged bytes since the last checkpoint of the staging (see `STAGE_CHECKPOINT_BYTES`). `step` names the
-    /// kill points of the tests.
+    /// `staging` is `Some` for a staged image (written only while the manifest still has this handle's instance), holding the staged bytes
+    /// since the last checkpoint of the staging (see `STAGE_CHECKPOINT_BYTES`). `step` names the kill points of the tests.
     fn write_parts(
         &self,
         conn: &Connection,
         seg: i64,
         image: &[u8],
         cap: usize,
-        staging: bool,
-        since_checkpoint: &mut usize,
+        mut staging: Option<&mut usize>,
         _step: &str,
     ) -> Result<i64> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = cap.min(limit / 2);
         // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
         // same name must not get the bytes of an old plan
-        let mut st = conn.prepare_cached(&if staging {
+        let mut st = conn.prepare_cached(&if staging.is_some() {
             format!(
                 "INSERT INTO {i} (seg, part, bytes) SELECT ?1, ?2, ?3 WHERE (SELECT instance FROM {m} WHERE k = 1) = ?4",
                 i = self.t_img,
@@ -2342,7 +2341,7 @@ impl SqliteIndex {
         })?;
         let mut parts = 0;
         for (k, bytes) in image.chunks(part).enumerate() {
-            if staging {
+            if staging.is_some() {
                 if st.execute(params![seg, k as i64, bytes, self.instance])? != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
@@ -2356,7 +2355,7 @@ impl SqliteIndex {
             parts += 1;
             // the staged parts stay in the WAL until a checkpoint: a PASSIVE one every `STAGE_CHECKPOINT_BYTES`, so that the WAL does not
             // grow to the size of the image and a commit of the host never has to flush all of it (issue #745)
-            if staging {
+            if let Some(since_checkpoint) = staging.as_deref_mut() {
                 *since_checkpoint += bytes.len();
                 if *since_checkpoint >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
                     self.checkpoint_wal(conn)?;
@@ -2470,7 +2469,7 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
-        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, &mut 0, "stage")?;
+        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, Some(&mut 0), "stage")?;
         kill_point!("stage.done");
         plan.staged = Some(Staged {
             seg,
@@ -2512,8 +2511,7 @@ impl SqliteIndex {
                 seg,
                 &out.image,
                 STAGE_BYTES,
-                true,
-                &mut since_checkpoint,
+                Some(&mut since_checkpoint),
                 "stage",
             )?;
             staged.push(Staged {
@@ -2587,8 +2585,11 @@ impl SqliteIndex {
 
     /// Deletes the image rows of the segments `ids`, which a merge has taken out of `<name>_tv_seg`: four parts a statement, each a
     /// transaction of its own, so that a writer of the host gets the lock between them (issue #745). Only rows that no segment names are
-    /// deleted, so a segment that is back (a rolled back publish) keeps its image. Call it on an idle connection. A failure is left for the
-    /// next staging, which deletes every image that no segment names below its ids.
+    /// deleted, so a segment that is back (a rolled back publish) keeps its image. Call it on an idle connection. The cleanup is best
+    /// effort and ends quietly on any error (a lock held by another writer, a full disk, an I/O error): the merge has committed and must
+    /// not be reported as failed. No error is hidden by this and no image is left for good: the next staging runs `drop_unnamed_images`,
+    /// which deletes the same rows (every image that no segment names below its ids) and returns its errors (`begin_stage` uses `?`),
+    /// and nothing grows before a staging.
     fn drop_images(&self, conn: &Connection, ids: &[i64]) {
         if ids.is_empty() {
             return;
@@ -3751,6 +3752,10 @@ impl SqliteIndex {
     /// and no retry of the same plan helps: open the index again and call `prepare_merge`. A caller that retries only on `Ok(false)` must treat
     /// the `Err` as such a mismatch. It also fails, naming the column, when an SQLite authorizer hides a column that the merge depends on
     /// (see `# Columns that a connection must read`).
+    ///
+    /// Cleanup: after the commit, on an idle connection, the images of the inputs are deleted in small transactions (inside the host's
+    /// transaction nothing is deleted). That cleanup never changes the result: an error in it is not returned, and the next staging
+    /// deletes what is left and reports its own errors.
     pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
         if plan.source != self.t_vec {
             return Err(Error::Argument(format!(

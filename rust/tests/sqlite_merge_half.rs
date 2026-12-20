@@ -83,6 +83,10 @@ fn a_merge_reads_fp16_when_the_rows_fit_and_fp32_when_they_do_not() {
             "{metric:?} at 1e6: {found} of {total}"
         );
         // rows whose values are mostly under the fp16 range: the norm would not survive, so fp32 (L2; cosine is scaled up to unit length)
+        // values near 1e-23: their squares vanish in fp32, but the norm is not kept by fp16 all the same
+        if metric == Metric::L2 {
+            assert_eq!(run(metric, 1.0e-23).1, 0, "L2 at 1e-23");
+        }
         let (found, halves) = run(metric, 1.0e-7);
         assert_eq!(
             halves,

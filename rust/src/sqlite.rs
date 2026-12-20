@@ -3157,10 +3157,9 @@ impl SqliteIndex {
             }
             h.half.extend(row.iter().map(|&x| f32_to_f16(x)));
             (qk.widen_f16)(&h.half[from..], &mut back);
-            let (before, after) = (
-                (self.kernel.dot)(&row, &row),
-                (self.kernel.dot)(&back, &back),
-            );
+            // in f64: the squares of values near 1e-23 vanish in fp32, and a row whose norm fp16 loses must not look as if it kept it
+            let squares = |v: &[f32]| v.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
+            let (before, after) = (squares(&row), squares(&back));
             if (before - after).abs() > 1e-3 * before {
                 return Ok(None);
             }

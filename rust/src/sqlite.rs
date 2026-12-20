@@ -2102,6 +2102,13 @@ impl SqliteIndex {
         else {
             return Ok(Vec::new());
         };
+        // a masked key makes every row look gone, and the mark of an updated row would go with its new vector
+        require_readable(
+            conn,
+            t,
+            k,
+            "a call that cannot read the key of the host rows would drop the marks of rows that still exist",
+        )?;
         let mut st = conn.prepare(&format!(
             "SELECT tv_mark.id FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_mark.id)",
             d = self.t_del
@@ -2136,7 +2143,21 @@ impl SqliteIndex {
     /// Whether `tail_limit` marks of deleted host rows have piled up, so that a [`SqliteIndex::settle`] is due (what `maintain` asks). A host
     /// that runs its own seal and merge steps asks it where it asks whether the tail is full.
     pub fn settle_due(&self, conn: &Connection) -> Result<bool> {
-        Ok(self.host.is_some() && self.gone_marks(conn)?.len() >= self.cfg.tail_limit as usize)
+        if self.host.is_none() {
+            return Ok(false);
+        }
+        // the marks are counted first (a range of the primary key, at most `tail_limit` of them): the host rows are looked up only when enough
+        // marks are there, so a poll of an index with little to do stays cheap
+        let limit = self.cfg.tail_limit as usize;
+        let marks: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM (SELECT 1 FROM {} WHERE seg = 0 LIMIT ?1)",
+                self.t_del
+            ),
+            [limit as i64],
+            |r| r.get(0),
+        )?;
+        Ok(marks as usize >= limit && self.gone_marks(conn)?.len() >= limit)
     }
 
     /// Host-column mode: turns the `seg = 0` marks of host rows that are gone into marks on the segments that hold a copy, in one short
@@ -2823,6 +2844,9 @@ impl SqliteIndex {
         };
         let mut hidden = Vec::with_capacity(segments.len());
         if self.host.is_some() && self.stamped {
+            if scratch.poll_now(params.context) {
+                return Err(cancelled(Vec::new(), params).into());
+            }
             hidden = prof!(4, self.hidden_all(conn, &segments))?;
         } else {
             for (id, segment) in &segments {

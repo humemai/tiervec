@@ -489,3 +489,41 @@ fn a_database_without_the_token_row_still_answers() {
     assert!(reopened.seal(&c).unwrap());
     exact(&reopened, &c, &cfg, 200, "token made again");
 }
+
+/// A connection whose authorizer masks the key of the host table reads every row as gone: a settle or a publish that went on would drop the
+/// mark of an updated row, and its new vector would be in no segment and not in the tail.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_masked_host_key_refuses_the_settle_and_the_publish() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let db = Db::new("masked");
+    let mut c = db.open();
+    let cfg = config(1000);
+    let (ix, deleted) = with_deletes(&c, &cfg);
+    let seg0 = marks(&c, "seg = 0");
+    let mut plan = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
+    ix.stage_seal(&c, &mut plan).unwrap();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "h",
+            column_name: "id",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let settled = ix.settle(&c);
+    let published = ix.publish(&c, &plan);
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(settled.is_err(), "a settle ran over a masked key");
+    assert!(published.is_err(), "a seal was published over a masked key");
+    assert_eq!(marks(&c, "seg = 0"), seg0, "a mark was dropped");
+    assert_eq!(search(&ix, &c, &vector(9_030), 1)[0].id, 30);
+    exact(&ix, &c, &cfg, 100, "after the refusals");
+    // with the key readable again, the deleted rows settle and the updated row stays
+    assert!(ix.settle(&c).unwrap());
+    assert!(marks(&c, "seg = 0") < seg0, "the settle settled nothing");
+    assert_eq!(search(&ix, &c, &vector(9_030), 1)[0].id, 30);
+    gone(&ix, &c, &deleted, "settled");
+    exact(&ix, &c, &cfg, 200, "settled");
+}

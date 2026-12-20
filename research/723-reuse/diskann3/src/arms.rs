@@ -575,7 +575,7 @@ impl Arm for DkArm {
 pub struct TvArm {
     /// `tvt` only: the publishes of the maintenance thread go through the gate (see `start_worker`)
     gate: Arc<Gate>,
-    /// the page cache held by the maintenance thread's connection, written by that thread (bytes)
+    /// the page cache held by the connections of the two maintenance threads, each adding its own part (bytes)
     bg_cache: Arc<AtomicU64>,
     c: Connection,
     ix: Option<Arc<SqliteIndex>>,
@@ -665,16 +665,20 @@ impl TvArm {
                     }
                     Ok(())
                 };
+                // `bg_cache` is the sum over both connections: each thread adds the change of its own part (the sum wraps back, so a smaller
+                // part subtracts) and takes its part out when its connection closes
+                let mut mine = 0u64;
                 while !stop.load(Ordering::Acquire) {
-                    if role == "seal" {
-                        bg_cache.store(cache_used(&conn), Ordering::Relaxed);
-                    }
+                    let now = cache_used(&conn);
+                    bg_cache.fetch_add(now.wrapping_sub(mine), Ordering::Relaxed);
+                    mine = now;
                     if let Err(e) = step(&conn) {
                         eprintln!("maintenance thread ({role}): {e}");
-                        return;
+                        break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
+                bg_cache.fetch_sub(mine, Ordering::Relaxed);
             }));
         }
         Ok(())

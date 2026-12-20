@@ -619,7 +619,6 @@ impl GraphBuilder {
 
     /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level, lists and id map entry
     fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize, Option<u32>) {
-        let o = self.ids.len() as u32;
         self.ids.push(id);
         if self.p.sq8 {
             let at = self.codes.len();
@@ -637,6 +636,12 @@ impl GraphBuilder {
             let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
             self.half.extend(row.iter().map(|&x| f32_to_f16(x)));
         }
+        self.register_row(id)
+    }
+
+    /// the part of a row's registration that does not read its vector: its layer, an empty list for each layer, its id map entry
+    fn register_row(&mut self, id: i64) -> (u32, usize, Option<u32>) {
+        let o = self.ids.len() as u32 - 1;
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
         self.indeg.push(AtomicI32::new(0));
@@ -725,6 +730,56 @@ impl GraphBuilder {
         let mut replaced = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
             let (o, level, old) = self.prepare_row_meta(id, i);
+            todo.push((o, level));
+            replaced.extend(old);
+        }
+        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+    }
+
+    /// `add_many_owned` for a builder of `BuildPrecision::Fp16` over a segment with external vectors (issue #734): the rows come as the fp16
+    /// copy that construction reads and the SQ8 codes of their fp32 graph form, both made by the caller while it read the rows, so no array of
+    /// fp32 rows exists. The graph is the one that a build of `BuildPrecision::Fp16` makes from the same rows, in the same order with the
+    /// same levels; the codes are those that `add_many_owned` makes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_many_half(
+        &mut self,
+        ids: &[i64],
+        half: Vec<u16>,
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        let d = self.dim;
+        if !self.ids.is_empty()
+            || self.precision != BuildPrecision::Fp16
+            || !self.p.sq8
+            || half.len() != n * d
+            || codes.len() != n * d
+            || base.len() != n
+            || delta.len() != n
+            || norm.len() != n
+        {
+            return Err(Error::Argument(
+                "add_many_half takes an empty fp16 builder with codes, and the rows of ids as fp16 and as codes".into(),
+            ));
+        }
+        self.half = half;
+        self.codes = codes;
+        self.qbase = base;
+        self.qdelta = delta;
+        self.qnorm = norm;
+        self.ids.reserve_exact(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        let mut replaced = Vec::new();
+        for &id in ids {
+            self.ids.push(id);
+            let (o, level, old) = self.register_row(id);
             todo.push((o, level));
             replaced.extend(old);
         }

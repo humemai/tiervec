@@ -81,7 +81,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::build::{GraphBuilder, Pace};
+use crate::build::{GraphBuilder, Pace, graph_form_in_place, quantize};
+use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::context::Freshness;
 use crate::error::Error;
@@ -89,7 +90,8 @@ use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
-use crate::segment::{Metric, Segment};
+use crate::quantkernel::QuantKernel;
+use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
@@ -2402,6 +2404,12 @@ struct Snapshot {
 }
 
 impl SqliteIndex {
+    /// how many merges of this process have read their rows as fp16 (the other ones read an fp32 array): a test of the fallback reads it
+    #[doc(hidden)]
+    pub fn half_merge_reads() -> u64 {
+        HALF_MERGE_READS.load(Ordering::Relaxed)
+    }
+
     /// how many searches of this handle read the tail, the marks and the segments, and did not take what the last one kept: a test of
     /// the cache reads it
     #[doc(hidden)]
@@ -2709,8 +2717,44 @@ struct MergeRead {
     seen: Vec<Vec<u64>>,
     /// `(id, ver)` of the live rows of the inputs, by id
     rows: Vec<(i64, i64)>,
-    /// their vectors in stored form, `dim` floats each, in the order of `rows`, one array
-    stored: Vec<f32>,
+    /// their vectors, in the order of `rows`, one array
+    stored: MergeRows,
+}
+
+/// how many merges of this process have read their rows as fp16 (a test reads it)
+static HALF_MERGE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// the vectors of a merge: in stored form, `dim` floats each, or (the segment holds codes only and the rows fit fp16) as what the build
+/// reads, so that no array of fp32 rows exists
+enum MergeRows {
+    F32(Vec<f32>),
+    Half(HalfRows),
+}
+
+/// the rows of a merge as fp16 (`dim` values each), with the SQ8 codes (`dim` each) and the three numbers of each row, made from the fp32
+/// graph form of the row while it was read
+struct HalfRows {
+    half: Vec<u16>,
+    codes: Vec<i8>,
+    base: Vec<f32>,
+    delta: Vec<f32>,
+    norm: Vec<f32>,
+}
+
+impl HalfRows {
+    /// the rows from `from` on, split off; the room of the rest is given back at once (see `prepare_merge`)
+    fn split_off(&mut self, from: usize, dim: usize) -> HalfRows {
+        let last = HalfRows {
+            half: self.half.split_off(from * dim),
+            codes: self.codes.split_off(from * dim),
+            base: self.base.split_off(from),
+            delta: self.delta.split_off(from),
+            norm: self.norm.split_off(from),
+        };
+        self.half.shrink_to_fit();
+        self.codes.shrink_to_fit();
+        last
+    }
 }
 
 /// What [`SqliteIndex::maintain`] did.
@@ -2780,7 +2824,7 @@ impl SqliteIndex {
         // fills the cache with a copy of the host's vectors, which the build below then holds beside the rows it has read (issue #734: 0.3 GB
         // at 100,000 rows of 768 floats). The clean pages that the scan brought in are given back at once; a connection that had them cached
         // already keeps them unless the rows are large (see `release_after_scan`).
-        let scanned = read.as_ref().map_or(0, |m| m.stored.len() * 4);
+        let scanned = read.as_ref().map_or(0, |m| m.rows.len() * self.dim * 4);
         release_after_scan(conn, cache_before, scanned);
         let Some(read) = read else {
             return Ok(None);
@@ -2804,26 +2848,58 @@ impl SqliteIndex {
                 rows.len() * (piece + 1) / pieces,
             );
             let part = &rows[from..to];
-            let vectors = if from == 0 {
-                std::mem::take(&mut stored)
-            } else {
-                let last = stored.split_off(from * self.dim);
-                // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
-                // before the build, or the rows of this piece would be held twice
-                stored.shrink_to_fit();
-                last
-            };
-            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
-            // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives the graph
-            // of that seal; the builder keeps the array
             let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
-            builder.add_many_owned(
-                &ids,
-                vectors,
-                self.cfg.build_threads as usize,
-                &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?;
+            let threads = self.cfg.build_threads as usize;
+            let mut builder;
+            match &mut stored {
+                MergeRows::F32(stored) => {
+                    let vectors = if from == 0 {
+                        std::mem::take(stored)
+                    } else {
+                        let last = stored.split_off(from * self.dim);
+                        // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
+                        // before the build, or the rows of this piece would be held twice
+                        stored.shrink_to_fit();
+                        last
+                    };
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+                    // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives
+                    // the graph of that seal; the builder keeps the array
+                    builder
+                        .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+                }
+                MergeRows::Half(rows_half) => {
+                    let h = if from == 0 {
+                        std::mem::replace(
+                            rows_half,
+                            HalfRows {
+                                half: Vec::new(),
+                                codes: Vec::new(),
+                                base: Vec::new(),
+                                delta: Vec::new(),
+                                norm: Vec::new(),
+                            },
+                        )
+                    } else {
+                        rows_half.split_off(from, self.dim)
+                    };
+                    // the graph is built on the fp16 copy of the rows (`BuildPrecision::Fp16`); the image keeps the parameters of the index
+                    let mut build = graph;
+                    build.build_precision = BuildPrecision::Fp16;
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &build)?;
+                    builder.add_many_half(
+                        &ids,
+                        h.half,
+                        h.codes,
+                        h.base,
+                        h.delta,
+                        h.norm,
+                        threads,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )?;
+                }
+            }
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
             let image = built_image_with(
                 builder.finish(),
@@ -2943,6 +3019,60 @@ impl SqliteIndex {
         rows.sort_by_key(|r| r.0);
         // as in a seal: the page cache is let go of before the array of the rows is made
         release_for_array(conn, rows.len() * self.dim * 4);
+        let prec = match &self.host {
+            None => HostPrecision::F32,
+            Some(_) => self.host_precision(),
+        };
+        let mut read = conn.prepare(&match &self.host {
+            None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
+            Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
+        })?;
+        // A segment with external vectors keeps links and codes only, and construction on the fp16 copy of the rows is a build precision of
+        // the format (`BuildPrecision::Fp16`): the rows are held as fp16 (half the bytes) and never as one array of fp32. A row that fp16
+        // cannot hold, or holds with a different norm, sends the whole merge to the fp32 array.
+        let half_ok = self.external()
+            && self.cfg.graph.sq8
+            && matches!(
+                self.cfg.graph.build_precision,
+                BuildPrecision::Fp32 | BuildPrecision::Fp16
+            );
+        let stored = match if half_ok {
+            self.scan_half(conn, &mut read, &rows, prec)?
+        } else {
+            None
+        } {
+            Some(h) => {
+                HALF_MERGE_READS.fetch_add(1, Ordering::Relaxed);
+                MergeRows::Half(h)
+            }
+            None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
+        };
+        Ok(Some(MergeRead {
+            inputs,
+            seen,
+            rows,
+            stored,
+        }))
+    }
+
+    /// an error for a row of a merge that has no readable vector and no mark: the plan is refused, because the publish would delete the
+    /// only segment that holds it
+    fn unreadable(&self, id: i64) -> SqliteError {
+        Error::Argument(format!(
+            "the row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
+            self.dim
+        ))
+        .into()
+    }
+
+    /// the vectors of `rows` in stored form, one array of fp32
+    fn scan_f32(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+    ) -> Result<Vec<f32>> {
         let mut stored: Vec<f32> = Vec::new();
         stored
             .try_reserve_exact(rows.len() * self.dim)
@@ -2953,14 +3083,6 @@ impl SqliteIndex {
                     self.dim
                 ))
             })?;
-        let prec = match &self.host {
-            None => HostPrecision::F32,
-            Some(_) => self.host_precision(),
-        };
-        let mut read = conn.prepare(&match &self.host {
-            None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
-            Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
-        })?;
         // the page cache grows by the pages of the rows that are read: given back as the scan goes, or it holds a copy of the host's vectors
         // beside the array, up to the whole table, at the moment that the array is the largest (issue #734: 0.57 GB of the 1.25 GB peak at
         // 100,000 rows of 768 floats). The pages that the scan brought in are clean, so releasing them loses no write.
@@ -2970,23 +3092,80 @@ impl SqliteIndex {
                 scan_step(conn, &mut cache_base);
             }
             let at = stored.len();
-            if read_vector_into(&mut read, id, &mut stored, self.dim, prec)? != Some(true) {
+            if read_vector_into(read, id, &mut stored, self.dim, prec)? != Some(true) {
                 // host-column mode: a row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
                 // dropped: the plan is refused, because the publish would delete the only segment that holds it
-                return Err(Error::Argument(format!(
-                    "the row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
-                    self.dim
-                ))
-                .into());
+                return Err(self.unreadable(id));
             }
             normalize(&self.kernel, self.metric, &mut stored[at..]);
         }
-        Ok(Some(MergeRead {
-            inputs,
-            seen,
-            rows,
-            stored,
-        }))
+        Ok(stored)
+    }
+
+    /// the rows as `HalfRows`; `None` when a row does not fit fp16 (a value of 65,504 or more in magnitude, a value that is not finite, or a
+    /// norm that the fp16 copy changes by more than 0.1 %: a row whose values are mostly below the fp16 range)
+    fn scan_half(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+    ) -> Result<Option<HalfRows>> {
+        let n = rows.len();
+        let dim = self.dim;
+        let mut h = HalfRows {
+            half: Vec::new(),
+            codes: vec![0; 0],
+            base: Vec::new(),
+            delta: Vec::new(),
+            norm: Vec::new(),
+        };
+        let too_big = || {
+            Error::Argument(format!(
+                "a merge of {n} rows of {dim} floats does not fit in memory"
+            ))
+        };
+        h.half.try_reserve_exact(n * dim).map_err(|_| too_big())?;
+        h.codes.try_reserve_exact(n * dim).map_err(|_| too_big())?;
+        h.base.reserve_exact(n);
+        h.delta.reserve_exact(n);
+        h.norm.reserve_exact(n);
+        let qk = QuantKernel::detect();
+        let mut row: Vec<f32> = Vec::with_capacity(dim);
+        let mut back = vec![0f32; dim];
+        let mut cache_base = cache_used(conn);
+        for (k, &(id, _)) in rows.iter().enumerate() {
+            if k.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
+            row.clear();
+            if read_vector_into(read, id, &mut row, dim, prec)? != Some(true) {
+                return Err(self.unreadable(id));
+            }
+            // the stored form, then the graph form, as `add_many_owned` takes the rows: the codes are those of that build
+            normalize(&self.kernel, self.metric, &mut row);
+            graph_form_in_place(self.metric, &mut row);
+            let at = h.codes.len();
+            h.codes.resize(at + dim, 0);
+            let (b, d, nn) = quantize(&row, &mut h.codes[at..]);
+            h.base.push(b);
+            h.delta.push(d);
+            h.norm.push(nn);
+            let from = h.half.len();
+            if row.iter().any(|x| !x.is_finite() || x.abs() >= 65_504.0) {
+                return Ok(None);
+            }
+            h.half.extend(row.iter().map(|&x| f32_to_f16(x)));
+            (qk.widen_f16)(&h.half[from..], &mut back);
+            let (before, after) = (
+                (self.kernel.dot)(&row, &row),
+                (self.kernel.dot)(&back, &back),
+            );
+            if (before - after).abs() > 1e-3 * before {
+                return Ok(None);
+            }
+        }
+        Ok(Some(h))
     }
 
     /// Publishes a merge in one savepoint: the new segments replace the inputs, whose rows of `<name>_tv_del` go with them. False, with

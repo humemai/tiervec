@@ -821,6 +821,54 @@ impl GraphBuilder {
         self.insert_prepared(n, todo, replaced, threads, pace, tick)
     }
 
+    /// `add_many_owned` for a builder of `BuildPrecision::Sq8Sym` over a segment with external vectors (issue #747): the rows come as the SQ8
+    /// codes of their fp32 graph form, made by the caller while it read the rows, so no array of fp32 rows (and no fp16 copy) exists. The graph
+    /// is the one that `add_many_owned` builds on `Sq8Sym` from the same rows, in the same order with the same levels, and the codes are the
+    /// ones it makes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_many_codes(
+        &mut self,
+        ids: &[i64],
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        let d = self.dim;
+        if !self.ids.is_empty()
+            || self.precision != BuildPrecision::Sq8Sym
+            || !self.p.sq8
+            || codes.len() != n * d
+            || base.len() != n
+            || delta.len() != n
+            || norm.len() != n
+        {
+            return Err(Error::Argument(
+                "add_many_codes takes an empty Sq8Sym builder and the rows of ids as codes".into(),
+            ));
+        }
+        self.qsum = codes.chunks_exact(d.max(1)).map(code_sum).collect();
+        self.codes = codes;
+        self.qbase = base;
+        self.qdelta = delta;
+        self.qnorm = norm;
+        self.ids.reserve_exact(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        let mut replaced = Vec::new();
+        for &id in ids {
+            self.ids.push(id);
+            let (o, level, old) = self.register_row(id);
+            todo.push((o, level));
+            replaced.extend(old);
+        }
+        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+    }
+
     /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
     fn insert_prepared(
         &mut self,

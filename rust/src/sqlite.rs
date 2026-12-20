@@ -723,8 +723,10 @@ struct Tail {
     watermark: i64,
     rows: Vec<(i64, i64)>,
     hashes: Vec<u64>,
-    /// the rows in stored form, `dim` floats each, one array
+    /// the rows in stored form, `dim` floats each, one array (empty when `codes` is set)
     stored: Vec<f32>,
+    /// a build on the 8-bit codes over host rows (issue #747): the codes of the rows, made while they were read, instead of `stored`
+    codes: Option<HalfRows>,
 }
 
 /// Reads the vector of row `id` through `st` (one column) and appends it to `out`: `None` when there is no such row, `Some(false)` when the
@@ -1075,6 +1077,54 @@ impl SqliteIndex {
     /// where a segment holds codes and nothing else
     fn external(&self) -> bool {
         self.host.is_some() && !self.cfg.graph.sq8_only
+    }
+
+    /// The parameters that a seal or a merge builds its graph with (issue #747). The graph is picked on the 8-bit codes of both sides
+    /// (`BuildPrecision::Sq8Sym`) when the index has codes, unless the configuration names a precision of its own: `Fp32`, the default of
+    /// `GraphParams`, is read as "not named". The codes, the links and the file are the same kind of thing for every precision, so nothing
+    /// that is stored changes; the image keeps the parameters of the index.
+    fn build_graph(&self) -> crate::config::GraphParams {
+        let mut g = self.cfg.graph;
+        if g.sq8 && g.build_precision == BuildPrecision::Fp32 {
+            g.build_precision = BuildPrecision::Sq8Sym;
+        }
+        g
+    }
+
+    /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (host rows, `Sq8Sym`)
+    fn codes_on_read(&self) -> bool {
+        self.external()
+            && self.cfg.graph.sq8
+            && self.build_graph().build_precision == BuildPrecision::Sq8Sym
+    }
+
+    /// the row, in the stored form that `normalize` made, put in graph form and its codes appended to `h` (the rows of `add_many_owned`)
+    fn push_code_row(&self, h: &mut HalfRows, row: &mut [f32]) {
+        graph_form_in_place(self.metric, row);
+        let at = h.codes.len();
+        h.codes.resize(at + self.dim, 0);
+        let (b, d, nn) = quantize(row, &mut h.codes[at..]);
+        h.base.push(b);
+        h.delta.push(d);
+        h.norm.push(nn);
+    }
+
+    /// an empty `HalfRows` for `n` rows of codes, with room made at once
+    fn code_rows(&self, n: usize) -> Result<HalfRows> {
+        let mut h = HalfRows {
+            half: Vec::new(),
+            codes: Vec::new(),
+            base: Vec::with_capacity(n),
+            delta: Vec::with_capacity(n),
+            norm: Vec::with_capacity(n),
+        };
+        h.codes.try_reserve_exact(n * self.dim).map_err(|_| {
+            Error::Argument(format!(
+                "{n} rows of {} values do not fit in memory",
+                self.dim
+            ))
+        })?;
+        Ok(h)
     }
 
     /// Makes the tables of a new index, in one savepoint, and refuses a name that has an index already.
@@ -1826,7 +1876,7 @@ impl SqliteIndex {
             self.read_tail(conn)
         })?;
         // as in a merge: the page cache is not left to hold a second copy of the rows beside the build (issue #734)
-        let scanned = read.as_ref().map_or(0, |t| t.stored.len() * 4);
+        let scanned = read.as_ref().map_or(0, |t| t.rows.len() * self.dim * 4);
         release_after_scan(conn, cache_before, scanned);
         let Some(Tail {
             version,
@@ -1835,25 +1885,35 @@ impl SqliteIndex {
             rows,
             hashes,
             stored,
+            codes,
         }) = read
         else {
             return Ok(None);
         };
         let graph = self.cfg.graph;
-        let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+        let mut builder =
+            GraphBuilder::new(self.dim, self.metric, self.kernel, &self.build_graph())?;
         let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
         // as the seal of a tier does (`seal_now` passes false): the build normalizes a stored row once more, so the graph is the one that
         // the in-memory tier builds from the same rows. The builder takes the array of the rows and keeps it: the rows are held once
-        builder.add_many_owned(
-            &ids,
-            stored,
-            self.cfg.build_threads as usize,
-            &mut Pace::new(),
-            &|_, _| {
-                during_build();
-                Ok(())
-            },
-        )?;
+        let tick = |_: &Pace, _: usize| {
+            during_build();
+            Ok(())
+        };
+        let threads = self.cfg.build_threads as usize;
+        match codes {
+            Some(h) => builder.add_many_codes(
+                &ids,
+                h.codes,
+                h.base,
+                h.delta,
+                h.norm,
+                threads,
+                &mut Pace::new(),
+                &tick,
+            )?,
+            None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick)?,
+        }
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
         let image = measured_image(
@@ -1932,16 +1992,28 @@ impl SqliteIndex {
         };
         // a large tail: the page cache is let go of before the array of the rows is made, so that the cache and the array are not held
         // together (issue #734); the scan below then brings in a few megabytes at a time
-        release_for_array(conn, count * self.dim * 4);
+        let on_codes = self.codes_on_read();
+        release_for_array(
+            conn,
+            count * self.dim * if on_codes { 1 } else { 4 },
+        );
         let mut rows = Vec::with_capacity(count);
         let mut hashes = Vec::with_capacity(count);
         let mut stored: Vec<f32> = Vec::new();
-        stored.try_reserve_exact(count * self.dim).map_err(|_| {
-            Error::Argument(format!(
-                "a tail of {count} rows of {} floats does not fit in memory",
-                self.dim
-            ))
-        })?;
+        let mut codes = None;
+        let mut one: Vec<f32> = Vec::new();
+        if on_codes {
+            // host rows on the 8-bit codes (issue #747): each row is read, normalized, turned into codes and dropped
+            codes = Some(self.code_rows(count)?);
+            one.reserve_exact(self.dim);
+        } else {
+            stored.try_reserve_exact(count * self.dim).map_err(|_| {
+                Error::Argument(format!(
+                    "a tail of {count} rows of {} floats does not fit in memory",
+                    self.dim
+                ))
+            })?;
+        }
         {
             let mut st = conn.prepare(&sql)?;
             let mut it = if self.host.is_some() {
@@ -1961,6 +2033,13 @@ impl SqliteIndex {
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 let bytes = blob_of(r.get_ref(2)?)?;
                 hashes.push(hash_of(bytes));
+                if let Some(h) = codes.as_mut() {
+                    one.clear();
+                    push_vector(&mut one, bytes, self.dim, self.host_precision())?;
+                    normalize(&self.kernel, self.metric, &mut one);
+                    self.push_code_row(h, &mut one);
+                    continue;
+                }
                 let at = stored.len();
                 push_vector(&mut stored, bytes, self.dim, self.host_precision())?;
                 normalize(&self.kernel, self.metric, &mut stored[at..]);
@@ -1976,6 +2055,7 @@ impl SqliteIndex {
             rows,
             hashes,
             stored,
+            codes,
         }))
     }
 
@@ -3312,6 +3392,8 @@ static HALF_MERGE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// reads, so that no array of fp32 rows exists
 enum MergeRows {
     F32(Vec<f32>),
+    /// the 8-bit codes of the rows only (host rows built on `Sq8Sym`, issue #747): `half` is empty
+    Codes(HalfRows),
     Half(HalfRows),
 }
 
@@ -3329,7 +3411,11 @@ impl HalfRows {
     /// the rows from `from` on, split off; the room of the rest is given back at once (see `prepare_merge`)
     fn split_off(&mut self, from: usize, dim: usize) -> HalfRows {
         let last = HalfRows {
-            half: self.half.split_off(from * dim),
+            half: if self.half.is_empty() {
+                Vec::new()
+            } else {
+                self.half.split_off(from * dim)
+            },
             codes: self.codes.split_off(from * dim),
             base: self.base.split_off(from),
             delta: self.delta.split_off(from),
@@ -3423,6 +3509,8 @@ impl SqliteIndex {
         } = read;
         let cap = self.row_cap();
         let graph = self.cfg.graph;
+        // the graph reads the 8-bit codes when the index has them (issue #747); the image keeps the parameters of the index
+        let built_with = self.build_graph();
         let mut outputs = Vec::new();
         // balanced pieces: the fewest segments that the cap allows, of nearly equal size, in the order of the ids
         let pieces = rows.len().div_ceil(cap);
@@ -3448,11 +3536,29 @@ impl SqliteIndex {
                         stored.shrink_to_fit();
                         last
                     };
-                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &built_with)?;
                     // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives
                     // the graph of that seal; the builder keeps the array
                     builder
                         .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+                }
+                MergeRows::Codes(rows_codes) => {
+                    let h = if from == 0 {
+                        std::mem::replace(rows_codes, self.code_rows(0)?)
+                    } else {
+                        rows_codes.split_off(from, self.dim)
+                    };
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &built_with)?;
+                    builder.add_many_codes(
+                        &ids,
+                        h.codes,
+                        h.base,
+                        h.delta,
+                        h.norm,
+                        threads,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )?;
                 }
                 MergeRows::Half(rows_half) => {
                     let h = if from == 0 {
@@ -3621,20 +3727,21 @@ impl SqliteIndex {
         // cannot hold, or holds with a different norm, sends the whole merge to the fp32 array.
         let half_ok = self.external()
             && self.cfg.graph.sq8
-            && matches!(
-                self.cfg.graph.build_precision,
-                BuildPrecision::Fp32 | BuildPrecision::Fp16
-            );
-        let stored = match if half_ok {
-            self.scan_half(conn, &mut read, &rows, prec)?
+            && self.cfg.graph.build_precision == BuildPrecision::Fp16;
+        let stored = if self.codes_on_read() {
+            self.scan_codes(conn, &mut read, &rows, prec)?
         } else {
-            None
-        } {
-            Some(h) => {
-                HALF_MERGE_READS.fetch_add(1, Ordering::Relaxed);
-                MergeRows::Half(h)
+            match if half_ok {
+                self.scan_half(conn, &mut read, &rows, prec)?
+            } else {
+                None
+            } {
+                Some(h) => {
+                    HALF_MERGE_READS.fetch_add(1, Ordering::Relaxed);
+                    MergeRows::Half(h)
+                }
+                None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
             }
-            None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
         };
         Ok(Some(MergeRead {
             inputs,
@@ -3689,6 +3796,32 @@ impl SqliteIndex {
             normalize(&self.kernel, self.metric, &mut stored[at..]);
         }
         Ok(stored)
+    }
+
+    /// the rows of a merge as 8-bit codes, one row read, normalized, quantized and dropped at a time (issue #747): the codes are those that
+    /// `add_many_owned` makes from the same rows, and no array of fp32 rows exists
+    fn scan_codes(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+    ) -> Result<MergeRows> {
+        let mut h = self.code_rows(rows.len())?;
+        let mut row: Vec<f32> = Vec::with_capacity(self.dim);
+        let mut cache_base = cache_used(conn);
+        for (k, &(id, _)) in rows.iter().enumerate() {
+            if k.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
+            row.clear();
+            if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
+                return Err(self.unreadable(id));
+            }
+            normalize(&self.kernel, self.metric, &mut row);
+            self.push_code_row(&mut h, &mut row);
+        }
+        Ok(MergeRows::Codes(h))
     }
 
     /// the rows as `HalfRows`; `None` when a row does not fit fp16 (a value of 65,504 or more in magnitude, a value that is not finite, or a

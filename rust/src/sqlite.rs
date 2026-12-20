@@ -66,14 +66,35 @@
 //! no row of `<name>_tv_seg` names yet. A search reads images only of the segments in `<name>_tv_seg`, so staged rows are invisible. The
 //! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
 //! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
-//! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken. The staging also checkpoints the WAL
+//! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken and no plan of the same
+//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints the WAL
 //! (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) and turns the automatic checkpoint off for its own length and for the length of a publish
 //! that owns its transaction, so no publish or host commit pays for an image's WAL pages. `maintain` does all of this. The format is the
 //! one of released versions (the parts of an image are only smaller). In own-vector mode the publish still rewrites the `seg` of every
 //! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
+//!
+//! # The marks stay few (issue #742)
+//!
+//! Over a host column a `seg = 0` mark means "this id changed since the last seal": the tail reads the host row, and every segment hides the
+//! id. A seal and a merge keep these marks to what changed since: a mark of an updated row is absorbed by the new segment (older copies get a
+//! mark of their own segment), and a mark of a host row that is gone becomes a mark on each segment that holds a copy, and goes
+//! (`settle_gone`). The row is read in the publish, under the write lock, so a key that is inserted again keeps its mark (its insert wrote one,
+//! and the tail reads the new row), and a plan that was built earlier hides its own copy of a row that is gone by the same rules as before
+//! (`gone` of a seal, `newly` of a merge). A workload of deletes only fills no tail and so seals nothing: [`SqliteIndex::settle`] is a publish
+//! that only turns these marks into marks on the segments (no `version`, no `stamp`: nothing a search returns changes), and `maintain` calls
+//! it when [`SqliteIndex::settle_due`] says `tail_limit` of them have piled up. Rows whose host vector reads NULL keep a `seg = 0` mark, as
+//! before, until the row changes or goes.
+//!
+//! The marks with `seg > 0` change only in a publish, a merge or a settle, and each of them writes a new random token (the row `seg = -2` of
+//! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by
+//! the `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a
+//! search that has to read its snapshot again reads the marks with `seg = 0` once and applies them to a copy of the kept bits. An index over its
+//! own vectors writes its marks at every `add` and `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a
+//! merge builds (`publish_merge` carries over what the seal hid), so a host runs the seal on one connection and thread and the merge on another,
+//! each publish a short write; [`SqliteIndex::maintain`] does both on the calling thread, one after the other.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -271,6 +292,39 @@ struct Staged {
     seg: i64,
     parts: i64,
     bytes: i64,
+    /// keeps the image from the cleanup of another staging of this handle, for as long as the plan lives
+    _live: Arc<LiveStage>,
+}
+
+/// The ids whose images a plan of this handle is staging or holds staged. A host may run the seal on one thread and the merge on another, and
+/// each staging deletes the images that no segment names: without this list the seal would delete the image of the merge that is being
+/// staged, whose publish is then refused, and with a steady stream of seals a large merge would never finish (issue #742).
+type LiveStages = Arc<Mutex<BTreeSet<i64>>>;
+
+struct LiveStage {
+    ids: std::ops::Range<i64>,
+    all: LiveStages,
+}
+
+impl LiveStage {
+    fn new(all: &LiveStages, ids: std::ops::Range<i64>) -> Arc<LiveStage> {
+        all.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(ids.clone());
+        Arc::new(LiveStage {
+            ids,
+            all: Arc::clone(all),
+        })
+    }
+}
+
+impl Drop for LiveStage {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|p| p.into_inner());
+        for id in self.ids.clone() {
+            all.remove(&id);
+        }
+    }
 }
 
 /// Turns the automatic checkpoint of the connection off for the length of a scope and puts the setting back. SQLite runs that checkpoint in
@@ -764,7 +818,34 @@ pub struct SqliteIndex {
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
     snapshot_reads: AtomicU64,
+    /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
+    /// `MarksKey`); a search that has to read the snapshot again reads only the marks with `seg = 0` and applies them to a copy
+    kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
+    /// how many rows of `<name>_tv_del` the snapshot reads of this handle read (for the tests)
+    marks_read: AtomicU64,
+    /// the ids of the staged images that plans of this handle hold (see `LiveStages`)
+    live_stages: LiveStages,
+    /// held while a staging takes its ids and enters them in `live_stages`, so that a later staging, whose ids are higher, sees them there
+    stage_order: Mutex<()>,
 }
+
+/// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
+type MarkBits = HashMap<i64, Vec<u64>>;
+
+/// What names the marks with `seg > 0` of a snapshot (host-column mode, where only a publish writes them): the `instance`, the random
+/// token that every publish, every merge and every [`SqliteIndex::settle`] replaces (the row `seg = MARKS_TOKEN` of `<name>_tv_del`), and the
+/// `(id, uid)` of every segment, which also moves when a publish of an older release (that knows no token) changes them. A rollback takes
+/// the new token back with the marks, and a random number does not come back with other marks, as a counter could.
+#[derive(Clone, PartialEq, Eq)]
+struct MarksKey {
+    instance: i64,
+    token: Option<i64>,
+    segments: Vec<(i64, i64)>,
+}
+
+/// the `seg` of the row of `<name>_tv_del` that holds the token of the marks in its `ver` (no segment has a negative id; `-1` is the hint
+/// of a vector that read as NULL). A release that does not know the row never reads it: its queries name `seg = 0`, `seg = -1` or a segment
+const MARKS_TOKEN: i64 = -2;
 
 /// What names the state of the index in a snapshot: its `instance` (a drop and create makes another), the schema cookie of the database,
 /// and its `stamp`, a random number
@@ -939,6 +1020,10 @@ impl SqliteIndex {
             cache: Mutex::new(HashMap::new()),
             kept: Mutex::new(None),
             snapshot_reads: AtomicU64::new(0),
+            kept_marks: Mutex::new(None),
+            marks_read: AtomicU64::new(0),
+            live_stages: LiveStages::default(),
+            stage_order: Mutex::new(()),
         })
     }
 
@@ -1846,6 +1931,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.warm_segments(conn)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
@@ -1891,6 +1977,8 @@ impl SqliteIndex {
             kill_point!("seal.bumped");
             if self.host.is_some() {
                 self.absorb_marks(conn, plan)?;
+                self.new_marks_token(conn)?;
+                kill_point!("seal.marks_settled");
             }
             // a planned row that the host no longer has (an insert that was rolled back) is not in the segment's answer
             for &id in &gone {
@@ -2019,7 +2107,8 @@ impl SqliteIndex {
             .map(|r| r.0)
             .collect();
         // the older images are read only when a row needs a mark on them: an append-only seal does not load them under the write lock
-        if !moved.is_empty() {
+        let gone = self.gone_marks(conn)?;
+        if !moved.is_empty() || !gone.is_empty() {
             let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
             for id in moved {
                 // only a segment that holds a copy needs the mark
@@ -2029,6 +2118,7 @@ impl SqliteIndex {
                     }
                 }
             }
+            self.settle_gone(conn, &old_segments, &gone)?;
         }
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
@@ -2041,6 +2131,115 @@ impl SqliteIndex {
             }
         }
         Ok(())
+    }
+
+    /// Host-column mode: the ids of the `seg = 0` marks whose host row is gone. The existence of the row is tested, not its vector: a
+    /// vector column that an authorizer masks must not make every mark look free. Both tables have an alias that no table name can take (an
+    /// alias hides the table name in its scope), so a host table named like the outer table cannot capture the correlated reference.
+    fn gone_marks(&self, conn: &Connection) -> Result<Vec<i64>> {
+        let Some(Host {
+            table: t, id: k, ..
+        }) = &self.host
+        else {
+            return Ok(Vec::new());
+        };
+        // a masked key makes every row look gone, and the mark of an updated row would go with its new vector
+        require_readable(
+            conn,
+            t,
+            k,
+            "a call that cannot read the key of the host rows would drop the marks of rows that still exist",
+        )?;
+        let mut st = conn.prepare(&format!(
+            "SELECT tv_mark.id FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_mark.id)",
+            d = self.t_del
+        ))?;
+        Ok(st
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Host-column mode, at a publish, a merge or a settle: a `seg = 0` mark of a host row that is gone becomes a mark on each of `segments`
+    /// that holds a copy of the id, and the `seg = 0` mark goes, so that the marks with `seg = 0` hold only what changed since the last
+    /// seal and the history of deletes costs a search nothing. The write lock is held and the host row is read as it is now: if the key was
+    /// inserted again, its row exists and the mark stays (the tail reads it, and the insert wrote its own mark); if it is gone, no later
+    /// state of the plan can bring a copy back. A copy in the segment that this call publishes is hidden by the caller (`gone` of a seal,
+    /// `newly` of a merge).
+    fn settle_gone(&self, conn: &Connection, segments: &Loaded, gone: &[i64]) -> Result<()> {
+        let mut drop = conn.prepare(&format!(
+            "DELETE FROM {} WHERE seg = 0 AND id = ?1",
+            self.t_del
+        ))?;
+        for &id in gone {
+            for (s, segment) in segments {
+                if segment.row_of(id).is_some() {
+                    self.hide(conn, *s, id)?;
+                }
+            }
+            drop.execute([id])?;
+        }
+        Ok(())
+    }
+
+    /// Reads the segments into the handle before a publish or a settle takes the write lock, when there are marks to settle: the settle asks
+    /// each segment whether it holds the id, and a handle that has not searched yet would read every image while all writers wait. The
+    /// transaction reads the segments that it sees again (a segment that arrived in between is read there).
+    fn warm_segments(&self, conn: &Connection) -> Result<()> {
+        if self.host.is_some() && conn.is_autocommit() {
+            reading(conn, || {
+                self.check_instance(conn)?;
+                if !self.gone_marks(conn)?.is_empty() {
+                    self.segments(conn, &mut || false)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether `tail_limit` marks of deleted host rows have piled up, so that a [`SqliteIndex::settle`] is due (what `maintain` asks). A host
+    /// that runs its own seal and merge steps asks it where it asks whether the tail is full.
+    pub fn settle_due(&self, conn: &Connection) -> Result<bool> {
+        if self.host.is_none() {
+            return Ok(false);
+        }
+        // the marks are counted first (a range of the primary key, at most `tail_limit` of them): the host rows are looked up only when enough
+        // marks are there, so a poll of an index with little to do stays cheap
+        let limit = self.cfg.tail_limit as usize;
+        let marks: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM (SELECT 1 FROM {} WHERE seg = 0 LIMIT ?1)",
+                self.t_del
+            ),
+            [limit as i64],
+            |r| r.get(0),
+        )?;
+        Ok(marks as usize >= limit && self.gone_marks(conn)?.len() >= limit)
+    }
+
+    /// Host-column mode: turns the `seg = 0` marks of host rows that are gone into marks on the segments that hold a copy, in one short
+    /// publish that seals nothing (a workload of deletes only fills no tail, so no seal is due, and the marks would stay until a merge took
+    /// the segment that holds the copy). `maintain` calls it when `tail_limit` of them have piled up. It changes no row that a search
+    /// returns, so it replaces no `stamp` and moves no `version` (a plan of a seal or a merge that is being built stays valid), and gives
+    /// the marks a new token. True when it changed anything. An index over its own vectors has no such marks: false.
+    pub fn settle(&self, conn: &Connection) -> Result<bool> {
+        if self.host.is_none() {
+            return Ok(false);
+        }
+        self.warm_segments(conn)?;
+        let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
+        atomically_unless(conn, || {
+            self.check_instance(conn)?;
+            let gone = self.gone_marks(conn)?;
+            if gone.is_empty() {
+                return Ok(false);
+            }
+            let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+            self.settle_gone(conn, &segments, &gone)?;
+            self.new_marks_token(conn)?;
+            kill_point!("settle.end");
+            Ok(true)
+        })
     }
 
     /// Seals the tail into a segment (`prepare_seal` and `publish`, on this connection). False when the tail is empty.
@@ -2144,12 +2343,38 @@ impl SqliteIndex {
         )?)
     }
 
+    /// Takes `n` ids for a staging, enters them in `live_stages`, and deletes the images that nothing can still be waiting for. Returns the first id
+    /// and what keeps the ids entered.
+    fn begin_stage(&self, conn: &Connection, n: i64) -> Result<(i64, Arc<LiveStage>)> {
+        let (first, held, live) = {
+            let _order = self.stage_order.lock().unwrap_or_else(|p| p.into_inner());
+            let first = self.reserve_ids(conn, n)?;
+            let live: Vec<i64> = self
+                .live_stages
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .copied()
+                .collect();
+            (
+                first,
+                LiveStage::new(&self.live_stages, first..first + n),
+                live,
+            )
+        };
+        self.drop_unnamed_images(conn, first, &live)?;
+        Ok((first, held))
+    }
+
     /// Deletes staged images that no segment names and that no publish can still be waiting for: the ones under an id below `below`, the ids just
-    /// taken (a plan that was killed, refused or dropped). A staging that is still in progress under an older id loses its rows and its
-    /// publish is refused (`staged_intact`), so the caller plans again. Four parts a statement, each a transaction of its own.
-    fn drop_unnamed_images(&self, conn: &Connection, below: i64) -> Result<()> {
+    /// taken (a plan that was killed, refused or dropped). `live` are the ids that other plans of this handle hold: they stay. A staging of
+    /// another handle that is still in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller
+    /// plans again. Four parts a statement, each a transaction of its own.
+    fn drop_unnamed_images(&self, conn: &Connection, below: i64, live: &[i64]) -> Result<()> {
+        let live: Vec<String> = live.iter().map(i64::to_string).collect();
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg NOT IN ({live}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            live = live.join(","),
             i = self.t_img,
             s = self.t_seg,
             m = self.t_manifest
@@ -2178,8 +2403,7 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let seg = self.reserve_ids(conn, 1)?;
-        self.drop_unnamed_images(conn, seg)?;
+        let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
         let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, "stage")?;
         kill_point!("stage.done");
@@ -2187,6 +2411,7 @@ impl SqliteIndex {
             seg,
             parts,
             bytes: plan.image.len() as i64,
+            _live: live,
         });
         plan.image = Vec::new();
         drop(guard);
@@ -2208,8 +2433,7 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let first = self.reserve_ids(conn, plan.outputs.len() as i64)?;
-        self.drop_unnamed_images(conn, first)?;
+        let (first, live) = self.begin_stage(conn, plan.outputs.len() as i64)?;
         kill_point!("stage.reserved");
         // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
         // stage an output whose image is gone
@@ -2221,6 +2445,7 @@ impl SqliteIndex {
                 seg,
                 parts,
                 bytes: out.image.len() as i64,
+                _live: Arc::clone(&live),
             });
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
@@ -2360,6 +2585,7 @@ impl SqliteIndex {
         ))?;
         let mut it = st.query([seg])?;
         while let Some(r) = it.next()? {
+            self.marks_read.fetch_add(1, Ordering::Relaxed);
             if let Some(row) = segment.row_of(r.get(0)?) {
                 if bits[row >> 6] >> (row & 63) & 1 == 0 {
                     count += 1;
@@ -2368,6 +2594,126 @@ impl SqliteIndex {
             }
         }
         Ok((bits, count))
+    }
+
+    /// The key under which the marks with `seg > 0` are kept (host-column mode), read in the snapshot of the connection. None when an
+    /// authorizer of the connection denies or masks the token: a search needs only `seg` and `id` of the marks, so it then reads all of them
+    fn marks_key(&self, conn: &Connection) -> Result<Option<MarksKey>> {
+        let token: Option<Option<i64>> = match conn
+            .query_row(
+                &format!("SELECT ver FROM {} WHERE seg = ?1 AND id = 0", self.t_del),
+                [MARKS_TOKEN],
+                |r| r.get(0),
+            )
+            .optional()
+        {
+            Ok(Some(None)) => return Ok(None),
+            Ok(token) => token,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut st = conn.prepare(&format!(
+            "SELECT id, uid FROM {} ORDER BY id DESC",
+            self.t_seg
+        ))?;
+        let segments = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(Some(MarksKey {
+            instance: self.instance_in(conn)?,
+            token: token.flatten(),
+            segments,
+        }))
+    }
+
+    /// Gives the marks a new token (host-column mode), in the transaction of every call that writes or removes a mark with `seg > 0`: a
+    /// publish, a merge, a settle. The kept hidden rows of the segments are then read again by the next search.
+    fn new_marks_token(&self, conn: &Connection) -> Result<()> {
+        if self.host.is_some() {
+            let written = conn.execute(
+                &format!(
+                    "INSERT INTO {} (seg, id, ver) VALUES (?1, 0, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
+                    self.t_del
+                ),
+                [MARKS_TOKEN],
+            )?;
+            // a host trigger that ignores the write would leave the old token, and a search would keep bits that the publish made stale
+            if written != 1 {
+                return Err(Error::Argument(format!(
+                    "the token of the marks was not stored (a trigger of the host on `{}` ignored it): the change is refused",
+                    self.t_del
+                ))
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The hidden rows of every segment, as `hidden_bits` gives them, for a search of a stamped index over a host column. The marks with
+    /// `seg > 0` change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is
+    /// another one; the marks with `seg = 0` (what changed since the last seal) are read once, and applied to a copy of the kept bits.
+    fn hidden_all(&self, conn: &Connection, segments: &Loaded) -> Result<Vec<(Vec<u64>, usize)>> {
+        let Some(key) = self.marks_key(conn)? else {
+            return segments
+                .iter()
+                .map(|(id, segment)| self.hidden_bits(conn, *id, segment))
+                .collect();
+        };
+        let kept = {
+            let k = self.kept_marks.lock().unwrap_or_else(|p| p.into_inner());
+            k.as_ref()
+                .filter(|(have, _)| *have == key)
+                .map(|(_, b)| Arc::clone(b))
+        };
+        let base = match kept {
+            Some(b) => b,
+            None => {
+                let mut bits: MarkBits = segments
+                    .iter()
+                    .map(|(id, s)| (*id, vec![0u64; s.info().n.div_ceil(64)]))
+                    .collect();
+                let mut st =
+                    conn.prepare(&format!("SELECT seg, id FROM {} WHERE seg > 0", self.t_del))?;
+                let mut it = st.query([])?;
+                while let Some(r) = it.next()? {
+                    self.marks_read.fetch_add(1, Ordering::Relaxed);
+                    let seg: i64 = r.get(0)?;
+                    if let Some((_, segment)) = segments.iter().find(|(s, _)| *s == seg)
+                        && let Some(row) = segment.row_of(r.get(1)?)
+                    {
+                        bits.get_mut(&seg).unwrap()[row >> 6] |= 1 << (row & 63);
+                    }
+                }
+                let bits = Arc::new(bits);
+                *self.kept_marks.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some((key, Arc::clone(&bits)));
+                bits
+            }
+        };
+        let changed: Vec<i64> = {
+            let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seg = 0", self.t_del))?;
+            st.query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        self.marks_read
+            .fetch_add(changed.len() as u64, Ordering::Relaxed);
+        Ok(segments
+            .iter()
+            .map(|(id, segment)| {
+                let mut bits = base[id].clone();
+                for &c in &changed {
+                    if let Some(row) = segment.row_of(c) {
+                        bits[row >> 6] |= 1 << (row & 63);
+                    }
+                }
+                let count = bits.iter().map(|w| w.count_ones() as usize).sum();
+                (bits, count)
+            })
+            .collect())
     }
 
     /// The top `k` of the segments and the tail, best first. The tail is scanned exactly, so a row is found at once, in the transaction that
@@ -2447,6 +2793,14 @@ impl SqliteIndex {
     #[doc(hidden)]
     pub fn snapshot_reads(&self) -> u64 {
         self.snapshot_reads.load(Ordering::Relaxed)
+    }
+
+    /// how many rows of `<name>_tv_del` the snapshots of this handle have read (the marks with `seg > 0` of a segment, the marks with
+    /// `seg = 0` once for the hidden rows): a test of the cost of a search after a change
+    /// reads it
+    #[doc(hidden)]
+    pub fn marks_read(&self) -> u64 {
+        self.marks_read.load(Ordering::Relaxed)
     }
 
     /// the tag of the snapshot of the connection (read first, in the savepoint of the search)
@@ -2589,11 +2943,18 @@ impl SqliteIndex {
             return Err(cancelled(Vec::new(), params).into());
         };
         let mut hidden = Vec::with_capacity(segments.len());
-        for (id, segment) in &segments {
+        if self.host.is_some() && self.stamped {
             if scratch.poll_now(params.context) {
                 return Err(cancelled(Vec::new(), params).into());
             }
-            hidden.push(prof!(4, self.hidden_bits(conn, *id, segment))?);
+            hidden = prof!(4, self.hidden_all(conn, &segments))?;
+        } else {
+            for (id, segment) in &segments {
+                if scratch.poll_now(params.context) {
+                    return Err(cancelled(Vec::new(), params).into());
+                }
+                hidden.push(prof!(4, self.hidden_bits(conn, *id, segment))?);
+            }
         }
         Ok(Snapshot {
             tail,
@@ -2796,6 +3157,8 @@ pub struct Maintained {
     pub sealed: usize,
     /// merges published
     pub merged: usize,
+    /// settles published (host-column mode: the marks of deleted rows turned into marks on the segments, see [`SqliteIndex::settle`])
+    pub settled: usize,
 }
 
 impl SqliteIndex {
@@ -3368,56 +3731,19 @@ impl SqliteIndex {
                 }
             }
             if self.host.is_some() {
-                self.reclaim_marks(conn, &segments, &plan.inputs, &planned)?;
+                // the segments that stay (the new ones are covered by `newly`)
+                let remaining: Loaded = segments
+                    .iter()
+                    .filter(|(s, _)| !plan.inputs.iter().any(|i| i.0 == *s))
+                    .map(|(s, g)| (*s, Arc::clone(g)))
+                    .collect();
+                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?)?;
+                self.new_marks_token(conn)?;
+                kill_point!("merge.marks_settled");
             }
             kill_point!("merge.end");
             Ok(true)
         })
-    }
-
-    /// Host-column mode, at the end of a merge swap: drops the `seg = 0` marks that nothing needs any more. A mark hides an id in every
-    /// segment, and is needed while a segment still holds a copy of the id or the host row is still there (the tail reads it). Once the host
-    /// row is gone and the merge removed the last segment copy, the mark only costs: `hidden_bits` reads every mark for every segment, so
-    /// the search work would grow with the history of deletes. `segments` are the segments as read before the swap, `inputs` those that the
-    /// swap removed, `planned` the ids of the new segments (a copy there keeps its mark until a later merge).
-    fn reclaim_marks(
-        &self,
-        conn: &Connection,
-        segments: &Loaded,
-        inputs: &[(i64, i64)],
-        planned: &HashMap<i64, i64>,
-    ) -> Result<()> {
-        let Some(Host {
-            table: t, id: k, ..
-        }) = &self.host
-        else {
-            return Ok(());
-        };
-        // the existence of the row is tested, not its vector: a vector column that an authorizer masks must not make every mark look free.
-        // Both tables have an alias that no table name can take (an alias hides the table name in its scope), so a host table named like
-        // the outer table cannot capture the correlated reference
-        let candidates: Vec<i64> = {
-            let mut st = conn.prepare(&format!(
-                "SELECT tv_mark.id FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_mark.id)",
-                d = self.t_del
-            ))?;
-            st.query_map([], |r| r.get(0))?
-                .collect::<std::result::Result<_, _>>()?
-        };
-        let mut drop = conn.prepare(&format!(
-            "DELETE FROM {} WHERE seg = 0 AND id = ?1",
-            self.t_del
-        ))?;
-        for id in candidates {
-            let kept = planned.contains_key(&id)
-                || segments.iter().any(|(s, segment)| {
-                    !inputs.iter().any(|i| i.0 == *s) && segment.row_of(id).is_some()
-                });
-            if !kept {
-                drop.execute([id])?;
-            }
-        }
-        Ok(())
     }
 
     /// One merge, if one is due by the rules of the settings (`prepare_merge` and `publish_merge`, on this connection). False when none was
@@ -3470,7 +3796,12 @@ impl SqliteIndex {
             }
             done.merged += 1;
         }
-        if done.sealed + done.merged > 0 {
+        // a workload of deletes only fills no tail and seals nothing: the marks of the deleted rows are settled when `tail_limit` of them
+        // have piled up, as the tail is sealed when it holds that many rows
+        if self.settle_due(conn)? && self.settle(conn)? {
+            done.settled += 1;
+        }
+        if done.sealed + done.merged + done.settled > 0 {
             self.checkpoint_wal(conn)?;
         }
         Ok(done)

@@ -112,12 +112,14 @@ fn check(path: &PathBuf, reported: i64) -> i64 {
     let live = expected(steps);
     let segments = ix.segment_count(&c).unwrap();
     let images: i64 = c
-        .query_row("SELECT count(DISTINCT seg) FROM v_tv_img", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(DISTINCT seg) FROM v_tv_img WHERE seg IN (SELECT id FROM v_tv_seg)",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(
-        segments as i64, images,
-        "a segment row without an image, or an image without a row"
-    );
+    // an image that no segment names is a staged one that a kill left (`maintain` stages before it publishes): it is never read
+    assert_eq!(segments as i64, images, "a segment row without an image");
     let mut found = 0;
     for &id in &live {
         let hits = ix
@@ -273,6 +275,17 @@ mod steps {
                 tx.commit().unwrap();
             }
             "merge" => assert!(ix.merge_now(&c).unwrap()),
+            // the staged publish (issue #735): the image is written first, in small transactions, then the publish flips the metadata
+            "stage_seal" => {
+                let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+                assert!(ix.stage_seal(&c, &mut plan).unwrap());
+                assert!(ix.publish(&c, &plan).unwrap());
+            }
+            "stage_merge" => {
+                let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+                assert!(ix.stage_merge(&c, &mut plan).unwrap());
+                assert!(ix.publish_merge(&c, &plan).unwrap());
+            }
             other => panic!("{other}"),
         }
     }
@@ -421,5 +434,123 @@ mod steps {
         assert!(covered.iter().any(|p| p.contains("seal.image_part.1")));
         assert!(covered.iter().any(|p| p.contains("merge.image_part.1")));
         println!("steps covered: {}", covered.join(" "));
+    }
+
+    /// what a reader of the reopened database sees of the index (not the rows that no segment names): `state` without the part and id counters
+    fn visible(path: &PathBuf, host: bool) -> String {
+        let c = open_small(path);
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        let segments = ix.segment_count(&c).unwrap();
+        // every segment has its whole image, and no part of a segment is missing: the parts of a named segment count from 0 without a gap
+        let named: i64 = c
+            .query_row(
+                "SELECT count(DISTINCT seg) FROM v_tv_img WHERE seg IN (SELECT id FROM v_tv_seg)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(segments as i64, named, "a segment without an image");
+        let gaps: i64 = c
+            .query_row(
+                "SELECT count(*) FROM (SELECT seg FROM v_tv_img GROUP BY seg HAVING max(part) + 1 <> count(*))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gaps, 0, "an image with a missing part");
+        let mut answers = Vec::new();
+        for q in 0..100u64 {
+            let hits = ix
+                .search(
+                    &c,
+                    &vector(q),
+                    &SearchParams::new(5, 200),
+                    &mut Scratch::new(),
+                )
+                .unwrap();
+            answers.push(format!(
+                "{:?}",
+                hits.iter()
+                    .map(|h| (h.id, h.score.to_bits()))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        format!(
+            "len {} segments {segments} tail {} {}",
+            ix.len(&c).unwrap(),
+            ix.tail_rows(&c).unwrap(),
+            answers.join(";")
+        )
+    }
+
+    /// the rows of images that no segment names
+    fn unnamed(path: &PathBuf) -> i64 {
+        open_small(path)
+            .query_row(
+                "SELECT count(*) FROM v_tv_img WHERE seg NOT IN (SELECT id FROM v_tv_seg)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_between_the_staging_and_the_publish_leaves_unnamed_rows_and_no_visible_change() {
+        let mut leftovers = 0;
+        for host in [false, true] {
+            for op in ["stage_seal", "stage_merge"] {
+                let path = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-stage-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&path);
+                setup(&path, host);
+                let before = visible(&path, host);
+                assert_eq!(unnamed(&path), 0);
+                let kind = if op == "stage_merge" { "merge" } else { "seal" };
+                let mut points: Vec<String> = ["stage.reserved", "stage.done"]
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect();
+                points.extend((0..4).map(|k| format!("stage.image_part.{k}")));
+                // the publish itself, after a complete staging: the kill leaves the staged rows and the old state
+                points.push(format!("{kind}.bumped"));
+                points.push(format!(
+                    "{kind}.segment_row{}",
+                    if kind == "merge" { ".0" } else { "" }
+                ));
+                let mut reached_any = 0;
+                for point in points {
+                    let reached = kill_at(&path, host, op, &point);
+                    if !point.contains("image_part") {
+                        assert!(reached, "{op} (host {host}) never reached {point}");
+                    }
+                    if reached {
+                        reached_any += 1;
+                        if point != "stage.reserved" {
+                            leftovers += 1;
+                            assert!(unnamed(&path) > 0, "{op} killed at {point}: no staged rows");
+                        }
+                    }
+                    assert_eq!(
+                        visible(&path, host),
+                        before,
+                        "{op} (host {host}) killed at {point}"
+                    );
+                }
+                assert!(reached_any >= 4);
+                // the call that runs to its end publishes, and deletes the rows that the kills left (their ids are below the new segment)
+                assert!(!kill_at(&path, host, op, "none"));
+                assert_ne!(visible(&path, host), before, "{op} (host {host})");
+                assert_eq!(unnamed(&path), 0, "{op} (host {host}): rows left behind");
+                clean(&path);
+            }
+        }
+        assert!(leftovers > 0);
     }
 }

@@ -18,12 +18,21 @@ struct Stats {
     holds: Vec<u64>,
     /// tries of the background thread that found the main thread waiting or inside
     refused: u64,
+    /// one entry per hold: (start in microseconds since the gate was made, hold, part before the commit, the commit with its checkpoint)
+    detail: Vec<(u64, u64, u64, u64)>,
+    /// the stalls of the disk probe (see `Gate::probe_disk`): (start in microseconds since the gate was made, the time of a small durable write)
+    stalls: Vec<(u64, u64)>,
+    disk_max_us: u64,
+    disk_samples: u64,
 }
 #[derive(Default)]
 pub struct Gate {
     st: Mutex<State>,
     cv: Condvar,
     stats: Mutex<Stats>,
+    born: Option<Instant>,
+    /// the parts of the hold in progress, set by `note` before the guard is dropped
+    parts: Mutex<(u64, u64)>,
 }
 pub struct MainGuard<'a> {
     gate: &'a Gate,
@@ -37,7 +46,60 @@ pub struct BgGuard<'a> {
 
 impl Gate {
     pub fn new() -> Arc<Gate> {
-        Arc::new(Gate::default())
+        Arc::new(Gate {
+            born: Some(Instant::now()),
+            ..Gate::default()
+        })
+    }
+    fn since_birth_us(&self, t: Instant) -> u64 {
+        self.born
+            .map_or(0, |b| t.saturating_duration_since(b).as_micros() as u64)
+    }
+    /// the background thread tells how the hold in progress divides: the part before the commit, and the commit (which holds the checkpoint
+    /// that SQLite runs after it)
+    pub fn note(&self, body_us: u64, commit_us: u64) {
+        *self.parts.lock().unwrap() = (body_us, commit_us);
+    }
+    /// A probe of the disk of the database, to tell a stall of the disk from work of ours: every 50 ms it writes 4 KiB to a file next to the
+    /// database and syncs it, and the time of the call is recorded. A call over 100 ms is kept with its time, so a long hold can be matched to
+    /// a stall of the disk at that moment (same clock as the holds).
+    pub fn probe_disk(
+        self: &Arc<Gate>,
+        dir: &std::path::Path,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let gate = self.clone();
+        let path = dir.join("disk-probe.tmp");
+        std::thread::spawn(move || {
+            let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+            else {
+                return;
+            };
+            let buf = [7u8; 4096];
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let t = Instant::now();
+                let ok = f.seek(SeekFrom::Start(0)).is_ok()
+                    && f.write_all(&buf).is_ok()
+                    && f.sync_data().is_ok();
+                let us = t.elapsed().as_micros() as u64;
+                if ok {
+                    let mut st = gate.stats.lock().unwrap();
+                    st.disk_samples += 1;
+                    st.disk_max_us = st.disk_max_us.max(us);
+                    if us > 100_000 && st.stalls.len() < 40 {
+                        let at = gate.since_birth_us(t);
+                        st.stalls.push((at, us));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = std::fs::remove_file(&path);
+        })
     }
     /// the main thread enters: it waits for a background hold that is in progress (bounded by the slice), never for another main thread
     pub fn main(&self) -> MainGuard<'_> {
@@ -63,6 +125,7 @@ impl Gate {
             return None;
         }
         s.bg_in = true;
+        *self.parts.lock().unwrap() = (0, 0);
         Some(BgGuard {
             gate: self,
             t0: Instant::now(),
@@ -81,12 +144,28 @@ impl Gate {
                 st.holds[((n - 1) as f64 * p).round() as usize]
             }
         };
+        let mut top = st.detail.clone();
+        top.sort_unstable_by_key(|d| std::cmp::Reverse(d.1));
+        let top: Vec<String> = top
+            .iter()
+            .take(6)
+            .map(|d| format!("[{},{},{},{}]", d.0, d.1, d.2, d.3))
+            .collect();
+        let stalls: Vec<String> = st
+            .stalls
+            .iter()
+            .map(|d| format!("[{},{}]", d.0, d.1))
+            .collect();
         format!(
-            "\"holds\":{n},\"hold_p50_us\":{},\"hold_p99_us\":{},\"hold_max_us\":{},\"hold_total_us\":{},\"refused_tries\":{refused}",
+            "\"holds\":{n},\"hold_p50_us\":{},\"hold_p99_us\":{},\"hold_max_us\":{},\"hold_total_us\":{},\"refused_tries\":{refused},\"hold_top_at_us_hold_body_commit\":[{}],\"disk_probe_samples\":{},\"disk_probe_max_us\":{},\"disk_stalls_at_us_dur\":[{}]",
             at(0.5),
             at(0.99),
             st.holds.last().copied().unwrap_or(0),
-            st.holds.iter().sum::<u64>()
+            st.holds.iter().sum::<u64>(),
+            top.join(","),
+            st.disk_samples,
+            st.disk_max_us,
+            stalls.join(",")
         )
     }
 }
@@ -99,7 +178,12 @@ impl Drop for MainGuard<'_> {
 impl Drop for BgGuard<'_> {
     fn drop(&mut self) {
         let us = self.t0.elapsed().as_micros() as u64;
-        self.gate.stats.lock().unwrap().holds.push(us);
+        let (body, commit) = *self.gate.parts.lock().unwrap();
+        let at = self.gate.since_birth_us(self.t0);
+        let mut st = self.gate.stats.lock().unwrap();
+        st.holds.push(us);
+        st.detail.push((at, us, body, commit));
+        drop(st);
         self.gate.st.lock().unwrap().bg_in = false;
         self.gate.cv.notify_all();
     }

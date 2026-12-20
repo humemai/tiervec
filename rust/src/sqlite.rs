@@ -56,6 +56,21 @@
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest
 //! `version` is no longer the one that the plan read.
+//!
+//! # The publish holds the write lock for a short time (issue #735)
+//!
+//! A segment image is large (a merge makes images of tens of megabytes), and a write transaction that carries it holds the write lock for as
+//! long as it takes SQLite to write those pages to the WAL, and the commit that crosses `wal_autocheckpoint` pages then checkpoints them.
+//! [`SqliteIndex::stage_seal`] and [`SqliteIndex::stage_merge`] therefore write the image first, outside a publish, in write transactions of
+//! at most `STAGE_BYTES` (1 MiB) each, under segment ids that they take from the manifest (`next_seg`, in a transaction of its own) and that
+//! no row of `<name>_tv_seg` names yet. A search reads images only of the segments in `<name>_tv_seg`, so staged rows are invisible. The
+//! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
+//! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
+//! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken. The staging also checkpoints the WAL
+//! (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) and turns the automatic checkpoint off for its own length and for the length of a publish
+//! that owns its transaction, so no publish or host commit pays for an image's WAL pages. `maintain` does all of this. The format is the
+//! one of released versions (the parts of an image are only smaller). In own-vector mode the publish still rewrites the `seg` of every
+//! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -66,7 +81,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::build::{GraphBuilder, Pace};
+use crate::build::{GraphBuilder, Pace, graph_form_in_place, quantize};
+use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::context::Freshness;
 use crate::error::Error;
@@ -74,7 +90,8 @@ use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
-use crate::segment::{Metric, Segment};
+use crate::quantkernel::QuantKernel;
+use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
@@ -243,6 +260,51 @@ type Result<T> = std::result::Result<T, SqliteError>;
 
 /// the most bytes in one part of a segment image (a lower `SQLITE_LIMIT_LENGTH` makes the parts smaller)
 const PART_BYTES: usize = 256 << 20;
+
+/// the most bytes in one part of a staged image, and so in one write transaction of the staging (issue #735): a writer of the host waits for
+/// at most one such transaction, never for the whole image
+const STAGE_BYTES: usize = 1 << 20;
+
+/// A segment image that `stage_seal` or `stage_merge` has already written to `<name>_tv_img` under a segment id that nothing names yet: the
+/// publish checks that the rows are all there and only flips the metadata.
+struct Staged {
+    seg: i64,
+    parts: i64,
+    bytes: i64,
+}
+
+/// Turns the automatic checkpoint of the connection off for the length of a scope and puts the setting back. SQLite runs that checkpoint in
+/// the commit that crosses `wal_autocheckpoint` pages, on the committing thread; the publish and the staging must not carry the WAL writes of
+/// a whole image (issue #735): `SqliteIndex::checkpoint_wal` does that, outside them.
+struct NoAutoCheckpoint<'a> {
+    conn: &'a Connection,
+    pages: i64,
+}
+
+impl<'a> NoAutoCheckpoint<'a> {
+    fn new(conn: &'a Connection) -> Result<Option<Self>> {
+        if !conn.is_autocommit() {
+            return Ok(None);
+        }
+        // a host whose authorizer denies the pragma keeps its setting: the publish goes on
+        let Ok(pages) = conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get::<_, i64>(0))
+        else {
+            return Ok(None);
+        };
+        if pages <= 0 || conn.execute_batch("PRAGMA wal_autocheckpoint = 0").is_err() {
+            return Ok(None);
+        }
+        Ok(Some(Self { conn, pages }))
+    }
+}
+
+impl Drop for NoAutoCheckpoint<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .conn
+            .execute_batch(&format!("PRAGMA wal_autocheckpoint = {}", self.pages));
+    }
+}
 
 fn metric_code(m: Metric) -> i64 {
     match m {
@@ -543,6 +605,8 @@ pub struct SealPlan {
     watermark: i64,
     new_watermark: i64,
     image: Vec<u8>,
+    /// set by `stage_seal`: the image is in the database already and `image` is empty
+    staged: Option<Staged>,
 }
 
 impl SealPlan {
@@ -598,6 +662,47 @@ fn read_vector_into(
 
 /// the growth of a connection's page cache in one scan, from which the pages that the scan brought in are given back
 const SCAN_RELEASE_BYTES: u64 = 32 << 20;
+
+/// how many rows a scan reads between two looks at the page cache
+const SCAN_CHECK_ROWS: usize = 256;
+
+/// how far the page cache may grow while a scan runs before the pages that it brought in are given back
+const SCAN_STEP_BYTES: u64 = 8 << 20;
+
+/// Called every `SCAN_CHECK_ROWS` rows of a scan: when the page cache has grown by more than `SCAN_STEP_BYTES` since `base`, the clean pages
+/// that the scan brought in are given back and `base` is taken again.
+fn scan_step(conn: &Connection, base: &mut u64) {
+    if cache_used(conn).saturating_sub(*base) > SCAN_STEP_BYTES {
+        let _ = conn.release_memory();
+        *base = cache_used(conn);
+    }
+}
+
+/// Rows of a build that make it large: the build holds them in its own array, and the page cache, which holds the pages of the same rows
+/// (the scan brought them in, or the host's own writes did), is not left to hold them a second time beside the build (issue #734: with the
+/// cache of the host at 0.5 GB, the 1.07 GB peak of the first seal of 100,000 rows of 768 floats).
+const BIG_BUILD_BYTES: usize = 64 << 20;
+
+/// After the scan of a seal or a merge, before its build: gives the clean pages of the page cache back to SQLite, and the freed memory
+/// to the system, when the scan made the cache grow by more than `SCAN_RELEASE_BYTES` or read `BIG_BUILD_BYTES` of rows. A smaller build on
+/// a connection that had its pages cached already keeps its working set. The pages are read again from the file by what needs them.
+fn release_after_scan(conn: &Connection, cache_before: u64, scanned_bytes: usize) {
+    if cache_used(conn).saturating_sub(cache_before) > SCAN_RELEASE_BYTES
+        || scanned_bytes >= BIG_BUILD_BYTES
+    {
+        let _ = conn.release_memory();
+        crate::trim::give_back_freed();
+    }
+}
+
+/// Before the array of the rows of a large build is made (`BIG_BUILD_BYTES` and over): gives the clean pages of the page cache back to SQLite
+/// and the freed memory to the system, so that the cache does not sit beside the array. What the scan then reads is given back in steps.
+fn release_for_array(conn: &Connection, array_bytes: usize) {
+    if array_bytes >= BIG_BUILD_BYTES {
+        let _ = conn.release_memory();
+        crate::trim::give_back_freed();
+    }
+}
 
 /// the bytes that SQLite's page cache of the connection holds now (`SQLITE_DBSTATUS_CACHE_USED`)
 fn cache_used(conn: &Connection) -> u64 {
@@ -1348,6 +1453,14 @@ impl SqliteIndex {
         self.metric
     }
 
+    /// The parameters of a search that names no effort: `k`, the beam `graph.efSearch` of the segments that walk on fp32, and
+    /// `compactEfSearch` for the segments that walk on SQ8 codes and for the rows that are rescored in fp32 (the same as
+    /// `TieredIndex::default_params`). The configuration is the one that this handle was made or opened with.
+    pub fn default_params(&self, k: usize) -> SearchParams<'static> {
+        SearchParams::new(k, self.cfg.graph.ef_search as usize)
+            .compact_ef(self.cfg.compact_ef_search as usize)
+    }
+
     /// the live vectors, the rows of the open transaction included
     pub fn len(&self, conn: &Connection) -> Result<usize> {
         let sql = match &self.host {
@@ -1561,10 +1674,14 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
+        let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
             self.read_tail(conn)
         })?;
+        // as in a merge: the page cache is not left to hold a second copy of the rows beside the build (issue #734)
+        let scanned = read.as_ref().map_or(0, |t| t.stored.len() * 4);
+        release_after_scan(conn, cache_before, scanned);
         let Some(Tail {
             version,
             instance,
@@ -1617,6 +1734,7 @@ impl SqliteIndex {
             watermark,
             new_watermark,
             image,
+            staged: None,
         }))
     }
 
@@ -1637,8 +1755,15 @@ impl SqliteIndex {
                 id: k,
                 ..
             }) => format!(
+                // the rows after the watermark, and the rows at or before it that carry a mark: two probes of an index each, not a scan of the
+                // host table that looks at every row to see whether a mark hides it (the scan read the whole table through the page cache
+                // for a tail of a few rows, issue #734)
                 "SELECT h.{k}, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.{k}
-                 WHERE h.{c} IS NOT NULL AND (h.{k} > ?1 OR d.id IS NOT NULL) ORDER BY h.{k}",
+                 WHERE h.{c} IS NOT NULL AND h.{k} > ?1
+                 UNION ALL
+                 SELECT h.{k}, d.ver, h.{c} FROM {d} d JOIN {t} h ON h.{k} = d.id
+                 WHERE d.seg = 0 AND d.id <= ?1 AND h.{c} IS NOT NULL
+                 ORDER BY 1",
                 d = self.t_del
             ),
             None => format!(
@@ -1656,6 +1781,9 @@ impl SqliteIndex {
             }
             .max(0) as usize
         };
+        // a large tail: the page cache is let go of before the array of the rows is made, so that the cache and the array are not held
+        // together (issue #734); the scan below then brings in a few megabytes at a time
+        release_for_array(conn, count * self.dim * 4);
         let mut rows = Vec::with_capacity(count);
         let mut hashes = Vec::with_capacity(count);
         let mut stored: Vec<f32> = Vec::new();
@@ -1672,7 +1800,15 @@ impl SqliteIndex {
             } else {
                 st.query([])?
             };
+            // the query may read many more host rows than it returns (a host row is looked at to see whether a mark hides it), so the
+            // page cache is looked at by the rows that the scan has stepped over, not by the ones that it has kept
+            let mut cache_base = cache_used(conn);
+            let mut stepped = 0usize;
             while let Some(r) = it.next()? {
+                if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
+                    scan_step(conn, &mut cache_base);
+                }
+                stepped += 1;
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 let bytes = blob_of(r.get_ref(2)?)?;
                 hashes.push(hash_of(bytes));
@@ -1710,6 +1846,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
@@ -1730,15 +1867,27 @@ impl SqliteIndex {
                 }
                 gone = self.refresh_changed(conn, plan)?;
             }
-            let seg: i64 = conn.query_row(
-                &format!(
-                    "UPDATE {} SET next_seg = next_seg + 1, version = version + 1{} WHERE k = 1 RETURNING next_seg - 1",
-                    self.t_manifest,
-                    self.stamp_clause()
-                ),
-                [],
-                |r| r.get(0),
-            )?;
+            let seg: i64 = match &plan.staged {
+                Some(staged) => {
+                    // the image was written before this transaction: it must all be there (a cleanup of another handle may have taken it)
+                    if !self.staged_intact(conn, staged)? {
+                        return Ok(false);
+                    }
+                    if !self.bump_version(conn)? {
+                        return Ok(false);
+                    }
+                    staged.seg
+                }
+                None => conn.query_row(
+                    &format!(
+                        "UPDATE {} SET next_seg = next_seg + 1, version = version + 1{} WHERE k = 1 RETURNING next_seg - 1",
+                        self.t_manifest,
+                        self.stamp_clause()
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?,
+            };
             kill_point!("seal.bumped");
             if self.host.is_some() {
                 self.absorb_marks(conn, plan)?;
@@ -1759,7 +1908,9 @@ impl SqliteIndex {
                 return Ok(false);
             }
             kill_point!("seal.segment_row");
-            self.write_image(conn, seg, &plan.image, "seal")?;
+            if plan.staged.is_none() {
+                self.write_image(conn, seg, &plan.image, "seal")?;
+            }
             if self.host.is_some() {
                 let moved = conn.execute(
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
@@ -1902,29 +2053,230 @@ impl SqliteIndex {
 
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
-    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], _step: &str) -> Result<()> {
+    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], step: &str) -> Result<()> {
+        self.write_parts(conn, seg, image, PART_BYTES, false, step)
+            .map(|_| ())
+    }
+
+    /// The parts of `write_image`, each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
+    /// `step` names the kill points of the tests.
+    fn write_parts(
+        &self,
+        conn: &Connection,
+        seg: i64,
+        image: &[u8],
+        cap: usize,
+        staging: bool,
+        _step: &str,
+    ) -> Result<i64> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
-        let part = PART_BYTES.min(limit / 2);
-        let mut st = conn.prepare_cached(&format!(
-            "INSERT INTO {} (seg, part, bytes) VALUES (?1, ?2, ?3)",
-            self.t_img
-        ))?;
+        let part = cap.min(limit / 2);
+        // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
+        // same name must not get the bytes of an old plan
+        let mut st = conn.prepare_cached(&if staging {
+            format!(
+                "INSERT INTO {i} (seg, part, bytes) SELECT ?1, ?2, ?3 WHERE (SELECT instance FROM {m} WHERE k = 1) = ?4",
+                i = self.t_img,
+                m = self.t_manifest
+            )
+        } else {
+            format!(
+                "INSERT INTO {} (seg, part, bytes) VALUES (?1, ?2, ?3)",
+                self.t_img
+            )
+        })?;
+        let mut parts = 0;
         for (k, bytes) in image.chunks(part).enumerate() {
-            st.execute(params![seg, k as i64, bytes])?;
+            if staging {
+                if st.execute(params![seg, k as i64, bytes, self.instance])? != 1 {
+                    return Err(Error::Argument(
+                        "this handle belongs to an index that was dropped and made again: open the index again".into(),
+                    )
+                    .into());
+                }
+            } else {
+                st.execute(params![seg, k as i64, bytes])?;
+            }
             kill_point!("{_step}.image_part.{k}");
+            parts += 1;
+        }
+        Ok(parts)
+    }
+
+    /// the version of the manifest moves by one (the part of the bump that a publish of a staged image does; the ids were taken at the staging)
+    fn bump_version(&self, conn: &Connection) -> Result<bool> {
+        // a statement that a host trigger turned into a no-op changed no row: the publish is refused
+        Ok(conn.execute(
+            &format!(
+                "UPDATE {} SET version = version + 1{} WHERE k = 1",
+                self.t_manifest,
+                self.stamp_clause()
+            ),
+            [],
+        )? == 1)
+    }
+
+    /// whether the staged image is all in the database: the rows and their total length (the length of a value is read from its header,
+    /// so this reads no image bytes)
+    fn staged_intact(&self, conn: &Connection, staged: &Staged) -> Result<bool> {
+        let (parts, bytes): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT count(*), coalesce(sum(length(bytes)), 0) FROM {} WHERE seg = ?1",
+                self.t_img
+            ),
+            [staged.seg],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(parts > 0 && parts == staged.parts && bytes == staged.bytes)
+    }
+
+    /// Takes `n` segment ids in a write transaction of its own and returns the first. Nothing a search reads changes (no `version`, no
+    /// `stamp`), and the ids stay taken whatever becomes of the plan that holds them.
+    fn reserve_ids(&self, conn: &Connection, n: i64) -> Result<i64> {
+        self.check_instance(conn)?;
+        Ok(conn.query_row(
+            &format!(
+                "UPDATE {} SET next_seg = next_seg + ?1 WHERE k = 1 RETURNING next_seg - ?1",
+                self.t_manifest
+            ),
+            [n],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Deletes staged images that no segment names and that no publish can still be waiting for: the ones under an id below `below`, the ids just
+    /// taken (a plan that was killed, refused or dropped). A staging that is still in progress under an older id loses its rows and its
+    /// publish is refused (`staged_intact`), so the caller plans again. Four parts a statement, each a transaction of its own.
+    fn drop_unnamed_images(&self, conn: &Connection, below: i64) -> Result<()> {
+        let sql = format!(
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            i = self.t_img,
+            s = self.t_seg,
+            m = self.t_manifest
+        );
+        while conn.execute(&sql, params![below, self.instance])? > 0 {}
+        Ok(())
+    }
+
+    /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
+    /// transaction carries no image bytes (issue #735). The ids are taken first; a kill or a refused publish leaves rows that no segment
+    /// names, which the next staging deletes, and a search never reads them. Then the WAL is checkpointed (PASSIVE) here, so that neither the
+    /// publish nor a commit of the host pays for it. The plan then holds no image bytes in memory.
+    ///
+    /// Returns false, with nothing done, when the connection is inside a transaction (the staging would join it and be rolled back with
+    /// it): `publish` then writes the image itself, as before. Call it outside a transaction.
+    pub fn stage_seal(&self, conn: &Connection, plan: &mut SealPlan) -> Result<bool> {
+        if plan.source != self.t_vec || plan.instance != self.instance {
+            return Err(
+                Error::Argument("this plan was not built by this index handle".into()).into(),
+            );
+        }
+        if plan.staged.is_some() {
+            return Ok(true);
+        }
+        if !conn.is_autocommit() {
+            return Ok(false);
+        }
+        let guard = NoAutoCheckpoint::new(conn)?;
+        let seg = self.reserve_ids(conn, 1)?;
+        self.drop_unnamed_images(conn, seg)?;
+        kill_point!("stage.reserved");
+        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, "stage")?;
+        kill_point!("stage.done");
+        plan.staged = Some(Staged {
+            seg,
+            parts,
+            bytes: plan.image.len() as i64,
+        });
+        plan.image = Vec::new();
+        drop(guard);
+        self.checkpoint_wal(conn)?;
+        Ok(true)
+    }
+
+    /// `stage_seal` for the segments of a merge plan (ids taken together, so they are consecutive).
+    pub fn stage_merge(&self, conn: &Connection, plan: &mut MergePlan) -> Result<bool> {
+        if plan.source != self.t_vec || plan.instance != self.instance {
+            return Err(
+                Error::Argument("this plan was not built by this index handle".into()).into(),
+            );
+        }
+        if plan.outputs.is_empty() || plan.outputs.iter().all(|o| o.staged.is_some()) {
+            return Ok(!plan.outputs.is_empty());
+        }
+        if !conn.is_autocommit() {
+            return Ok(false);
+        }
+        let guard = NoAutoCheckpoint::new(conn)?;
+        let first = self.reserve_ids(conn, plan.outputs.len() as i64)?;
+        self.drop_unnamed_images(conn, first)?;
+        kill_point!("stage.reserved");
+        // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
+        // stage an output whose image is gone
+        let mut staged = Vec::with_capacity(plan.outputs.len());
+        for (k, out) in plan.outputs.iter().enumerate() {
+            let seg = first + k as i64;
+            let parts = self.write_parts(conn, seg, &out.image, STAGE_BYTES, true, "stage")?;
+            staged.push(Staged {
+                seg,
+                parts,
+                bytes: out.image.len() as i64,
+            });
+        }
+        for (out, st) in plan.outputs.iter_mut().zip(staged) {
+            out.staged = Some(st);
+            out.image = Vec::new();
+        }
+        kill_point!("stage.done");
+        drop(guard);
+        self.checkpoint_wal(conn)?;
+        Ok(true)
+    }
+
+    /// Moves the write-ahead log into the database file without blocking a reader or a writer (`wal_checkpoint(PASSIVE)`), when the
+    /// connection is outside a transaction. `maintain` and the staging call it; a host that runs `publish` itself calls it after the
+    /// publish, on its background connection, because `publish` turns the automatic checkpoint off for its own length (issue #735).
+    pub fn checkpoint_wal(&self, conn: &Connection) -> Result<()> {
+        if conn.is_autocommit() {
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
         }
         Ok(())
     }
 
     /// The image of segment `seg`: its parts in order. A one-part image is returned as read, with no copy.
     fn read_image(&self, conn: &Connection, seg: i64) -> Result<Vec<u8>> {
+        // the total length first (read from the value headers), so that the image is allocated once: parts of a staged image are small, and
+        // growing a vector by them would hold up to twice the image at once
+        let total: i64 = conn.query_row(
+            &format!(
+                "SELECT coalesce(sum(length(bytes)), 0) FROM {} WHERE seg = ?1",
+                self.t_img
+            ),
+            [seg],
+            |r| r.get(0),
+        )?;
         let mut st = conn.prepare_cached(&format!(
             "SELECT bytes FROM {} WHERE seg = ?1 ORDER BY part",
             self.t_img
         ))?;
         let mut rows = st.query([seg])?;
         let mut image: Vec<u8> = match rows.next()? {
-            Some(r) => r.get(0)?,
+            Some(r) => {
+                let first = r.get_ref(0)?.as_blob().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Null,
+                        Box::new(e),
+                    )
+                })?;
+                if first.len() as i64 == total {
+                    first.to_vec()
+                } else {
+                    let mut v = Vec::with_capacity(total.max(0) as usize);
+                    v.extend_from_slice(first);
+                    v
+                }
+            }
             None => {
                 return Err(
                     Error::corrupt("VEC", format!("segment {seg} has no image rows")).into(),
@@ -2084,6 +2436,12 @@ struct Snapshot {
 }
 
 impl SqliteIndex {
+    /// how many merges of this process have read their rows as fp16 (the other ones read an fp32 array): a test of the fallback reads it
+    #[doc(hidden)]
+    pub fn half_merge_reads() -> u64 {
+        HALF_MERGE_READS.load(Ordering::Relaxed)
+    }
+
     /// how many searches of this handle read the tail, the marks and the segments, and did not take what the last one kept: a test of
     /// the cache reads it
     #[doc(hidden)]
@@ -2339,6 +2697,8 @@ struct MergeOut {
     /// `(id, ver)` of each row of the image, in row order (host-column mode: `ver` 0)
     rows: Vec<(i64, i64)>,
     image: Vec<u8>,
+    /// set by `stage_merge`: the image is in the database already and `image` is empty
+    staged: Option<Staged>,
 }
 
 /// What `prepare_merge` built: the live rows of the segments that the rules picked, as one segment image, or several when the rows do not
@@ -2356,6 +2716,16 @@ pub struct MergePlan {
 }
 
 impl MergePlan {
+    /// the id of the first output when every output is staged under consecutive ids (`stage_merge`)
+    fn staged_first(&self) -> Option<i64> {
+        let first = self.outputs.first()?.staged.as_ref()?.seg;
+        self.outputs
+            .iter()
+            .enumerate()
+            .all(|(k, o)| o.staged.as_ref().is_some_and(|s| s.seg == first + k as i64))
+            .then_some(first)
+    }
+
     /// the rows that the merged segments hold
     pub fn rows(&self) -> usize {
         self.outputs.iter().map(|o| o.rows.len()).sum()
@@ -2379,8 +2749,44 @@ struct MergeRead {
     seen: Vec<Vec<u64>>,
     /// `(id, ver)` of the live rows of the inputs, by id
     rows: Vec<(i64, i64)>,
-    /// their vectors in stored form, `dim` floats each, in the order of `rows`, one array
-    stored: Vec<f32>,
+    /// their vectors, in the order of `rows`, one array
+    stored: MergeRows,
+}
+
+/// how many merges of this process have read their rows as fp16 (a test reads it)
+static HALF_MERGE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// the vectors of a merge: in stored form, `dim` floats each, or (the segment holds codes only and the rows fit fp16) as what the build
+/// reads, so that no array of fp32 rows exists
+enum MergeRows {
+    F32(Vec<f32>),
+    Half(HalfRows),
+}
+
+/// the rows of a merge as fp16 (`dim` values each), with the SQ8 codes (`dim` each) and the three numbers of each row, made from the fp32
+/// graph form of the row while it was read
+struct HalfRows {
+    half: Vec<u16>,
+    codes: Vec<i8>,
+    base: Vec<f32>,
+    delta: Vec<f32>,
+    norm: Vec<f32>,
+}
+
+impl HalfRows {
+    /// the rows from `from` on, split off; the room of the rest is given back at once (see `prepare_merge`)
+    fn split_off(&mut self, from: usize, dim: usize) -> HalfRows {
+        let last = HalfRows {
+            half: self.half.split_off(from * dim),
+            codes: self.codes.split_off(from * dim),
+            base: self.base.split_off(from),
+            delta: self.delta.split_off(from),
+            norm: self.norm.split_off(from),
+        };
+        self.half.shrink_to_fit();
+        self.codes.shrink_to_fit();
+        last
+    }
 }
 
 /// What [`SqliteIndex::maintain`] did.
@@ -2449,11 +2855,9 @@ impl SqliteIndex {
         // A merge reads every live row of its inputs through the connection's page cache: on a connection that has not got them, the scan
         // fills the cache with a copy of the host's vectors, which the build below then holds beside the rows it has read (issue #734: 0.3 GB
         // at 100,000 rows of 768 floats). The clean pages that the scan brought in are given back at once; a connection that had them cached
-        // already (the cache did not grow) keeps its working set.
-        if cache_used(conn).saturating_sub(cache_before) > SCAN_RELEASE_BYTES {
-            let _ = conn.release_memory();
-            crate::trim::give_back_freed();
-        }
+        // already keeps them unless the rows are large (see `release_after_scan`).
+        let scanned = read.as_ref().map_or(0, |m| m.rows.len() * self.dim * 4);
+        release_after_scan(conn, cache_before, scanned);
         let Some(read) = read else {
             return Ok(None);
         };
@@ -2476,26 +2880,58 @@ impl SqliteIndex {
                 rows.len() * (piece + 1) / pieces,
             );
             let part = &rows[from..to];
-            let vectors = if from == 0 {
-                std::mem::take(&mut stored)
-            } else {
-                let last = stored.split_off(from * self.dim);
-                // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
-                // before the build, or the rows of this piece would be held twice
-                stored.shrink_to_fit();
-                last
-            };
-            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
-            // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives the graph
-            // of that seal; the builder keeps the array
             let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
-            builder.add_many_owned(
-                &ids,
-                vectors,
-                self.cfg.build_threads as usize,
-                &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?;
+            let threads = self.cfg.build_threads as usize;
+            let mut builder;
+            match &mut stored {
+                MergeRows::F32(stored) => {
+                    let vectors = if from == 0 {
+                        std::mem::take(stored)
+                    } else {
+                        let last = stored.split_off(from * self.dim);
+                        // `split_off` copies the piece out and keeps the capacity of the array: the room of the piece is given back here,
+                        // before the build, or the rows of this piece would be held twice
+                        stored.shrink_to_fit();
+                        last
+                    };
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+                    // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives
+                    // the graph of that seal; the builder keeps the array
+                    builder
+                        .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+                }
+                MergeRows::Half(rows_half) => {
+                    let h = if from == 0 {
+                        std::mem::replace(
+                            rows_half,
+                            HalfRows {
+                                half: Vec::new(),
+                                codes: Vec::new(),
+                                base: Vec::new(),
+                                delta: Vec::new(),
+                                norm: Vec::new(),
+                            },
+                        )
+                    } else {
+                        rows_half.split_off(from, self.dim)
+                    };
+                    // the graph is built on the fp16 copy of the rows (`BuildPrecision::Fp16`); the image keeps the parameters of the index
+                    let mut build = graph;
+                    build.build_precision = BuildPrecision::Fp16;
+                    builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &build)?;
+                    builder.add_many_half(
+                        &ids,
+                        h.half,
+                        h.codes,
+                        h.base,
+                        h.delta,
+                        h.norm,
+                        threads,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )?;
+                }
+            }
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
             let image = built_image_with(
                 builder.finish(),
@@ -2508,6 +2944,7 @@ impl SqliteIndex {
             outputs.push(MergeOut {
                 rows: part.to_vec(),
                 image,
+                staged: None,
             });
         }
         outputs.reverse();
@@ -2612,6 +3049,62 @@ impl SqliteIndex {
             }
         }
         rows.sort_by_key(|r| r.0);
+        // as in a seal: the page cache is let go of before the array of the rows is made
+        release_for_array(conn, rows.len() * self.dim * 4);
+        let prec = match &self.host {
+            None => HostPrecision::F32,
+            Some(_) => self.host_precision(),
+        };
+        let mut read = conn.prepare(&match &self.host {
+            None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
+            Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
+        })?;
+        // A segment with external vectors keeps links and codes only, and construction on the fp16 copy of the rows is a build precision of
+        // the format (`BuildPrecision::Fp16`): the rows are held as fp16 (half the bytes) and never as one array of fp32. A row that fp16
+        // cannot hold, or holds with a different norm, sends the whole merge to the fp32 array.
+        let half_ok = self.external()
+            && self.cfg.graph.sq8
+            && matches!(
+                self.cfg.graph.build_precision,
+                BuildPrecision::Fp32 | BuildPrecision::Fp16
+            );
+        let stored = match if half_ok {
+            self.scan_half(conn, &mut read, &rows, prec)?
+        } else {
+            None
+        } {
+            Some(h) => {
+                HALF_MERGE_READS.fetch_add(1, Ordering::Relaxed);
+                MergeRows::Half(h)
+            }
+            None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
+        };
+        Ok(Some(MergeRead {
+            inputs,
+            seen,
+            rows,
+            stored,
+        }))
+    }
+
+    /// an error for a row of a merge that has no readable vector and no mark: the plan is refused, because the publish would delete the
+    /// only segment that holds it
+    fn unreadable(&self, id: i64) -> SqliteError {
+        Error::Argument(format!(
+            "the row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
+            self.dim
+        ))
+        .into()
+    }
+
+    /// the vectors of `rows` in stored form, one array of fp32
+    fn scan_f32(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+    ) -> Result<Vec<f32>> {
         let mut stored: Vec<f32> = Vec::new();
         stored
             .try_reserve_exact(rows.len() * self.dim)
@@ -2622,33 +3115,88 @@ impl SqliteIndex {
                     self.dim
                 ))
             })?;
-        let prec = match &self.host {
-            None => HostPrecision::F32,
-            Some(_) => self.host_precision(),
-        };
-        let mut read = conn.prepare(&match &self.host {
-            None => format!("SELECT v FROM {} WHERE id = ?1", self.t_vec),
-            Some(h) => format!("SELECT {} FROM {} WHERE {} = ?1", h.col, h.table, h.id),
-        })?;
-        for &(id, _) in &rows {
+        // the page cache grows by the pages of the rows that are read: given back as the scan goes, or it holds a copy of the host's vectors
+        // beside the array, up to the whole table, at the moment that the array is the largest (issue #734: 0.57 GB of the 1.25 GB peak at
+        // 100,000 rows of 768 floats). The pages that the scan brought in are clean, so releasing them loses no write.
+        let mut cache_base = cache_used(conn);
+        for (n, &(id, _)) in rows.iter().enumerate() {
+            if n.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
             let at = stored.len();
-            if read_vector_into(&mut read, id, &mut stored, self.dim, prec)? != Some(true) {
+            if read_vector_into(read, id, &mut stored, self.dim, prec)? != Some(true) {
                 // host-column mode: a row with no mark whose vector cannot be read (an authorizer hides the column, a short blob) is not
                 // dropped: the plan is refused, because the publish would delete the only segment that holds it
-                return Err(Error::Argument(format!(
-                    "the row {id} has no readable vector of {} floats and no mark: the merge is refused so that its segment is kept",
-                    self.dim
-                ))
-                .into());
+                return Err(self.unreadable(id));
             }
             normalize(&self.kernel, self.metric, &mut stored[at..]);
         }
-        Ok(Some(MergeRead {
-            inputs,
-            seen,
-            rows,
-            stored,
-        }))
+        Ok(stored)
+    }
+
+    /// the rows as `HalfRows`; `None` when a row does not fit fp16 (a value of 65,504 or more in magnitude, a value that is not finite, or a
+    /// norm that the fp16 copy changes by more than 0.1 %: a row whose values are mostly below the fp16 range)
+    fn scan_half(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+    ) -> Result<Option<HalfRows>> {
+        let n = rows.len();
+        let dim = self.dim;
+        let mut h = HalfRows {
+            half: Vec::new(),
+            codes: vec![0; 0],
+            base: Vec::new(),
+            delta: Vec::new(),
+            norm: Vec::new(),
+        };
+        let too_big = || {
+            Error::Argument(format!(
+                "a merge of {n} rows of {dim} floats does not fit in memory"
+            ))
+        };
+        h.half.try_reserve_exact(n * dim).map_err(|_| too_big())?;
+        h.codes.try_reserve_exact(n * dim).map_err(|_| too_big())?;
+        h.base.reserve_exact(n);
+        h.delta.reserve_exact(n);
+        h.norm.reserve_exact(n);
+        let qk = QuantKernel::detect();
+        let mut row: Vec<f32> = Vec::with_capacity(dim);
+        let mut back = vec![0f32; dim];
+        let mut cache_base = cache_used(conn);
+        for (k, &(id, _)) in rows.iter().enumerate() {
+            if k.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
+            row.clear();
+            if read_vector_into(read, id, &mut row, dim, prec)? != Some(true) {
+                return Err(self.unreadable(id));
+            }
+            // the stored form, then the graph form, as `add_many_owned` takes the rows: the codes are those of that build
+            normalize(&self.kernel, self.metric, &mut row);
+            graph_form_in_place(self.metric, &mut row);
+            let at = h.codes.len();
+            h.codes.resize(at + dim, 0);
+            let (b, d, nn) = quantize(&row, &mut h.codes[at..]);
+            h.base.push(b);
+            h.delta.push(d);
+            h.norm.push(nn);
+            let from = h.half.len();
+            if row.iter().any(|x| !x.is_finite() || x.abs() >= 65_504.0) {
+                return Ok(None);
+            }
+            h.half.extend(row.iter().map(|&x| f32_to_f16(x)));
+            (qk.widen_f16)(&h.half[from..], &mut back);
+            // in f64: the squares of values near 1e-23 vanish in fp32, and a row whose norm fp16 loses must not look as if it kept it
+            let squares = |v: &[f32]| v.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
+            let (before, after) = (squares(&row), squares(&back));
+            if (before - after).abs() > 1e-3 * before {
+                return Ok(None);
+            }
+        }
+        Ok(Some(h))
     }
 
     /// Publishes a merge in one savepoint: the new segments replace the inputs, whose rows of `<name>_tv_del` go with them. False, with
@@ -2682,6 +3230,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
@@ -2720,15 +3269,32 @@ impl SqliteIndex {
                 }
             }
             let made = plan.outputs.len() as i64;
-            let first_seg: i64 = conn.query_row(
-                &format!(
-                    "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1{} WHERE k = 1 RETURNING next_seg - ?1",
-                    self.t_manifest,
-                    self.stamp_clause()
-                ),
-                [made.max(1)],
-                |r| r.get(0),
-            )?;
+            let first_seg: i64 = match plan.staged_first() {
+                Some(first) => {
+                    for out in &plan.outputs {
+                        if let Some(staged) = &out.staged
+                            && !self.staged_intact(conn, staged)?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    if !self.bump_version(conn)? {
+                        return Ok(false);
+                    }
+                    first
+                }
+                // an output that was staged under other ids than the rest (a staging that failed half way): stale, plan again
+                None if plan.outputs.iter().any(|o| o.staged.is_some()) => return Ok(false),
+                None => conn.query_row(
+                    &format!(
+                        "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1{} WHERE k = 1 RETURNING next_seg - ?1",
+                        self.t_manifest,
+                        self.stamp_clause()
+                    ),
+                    [made.max(1)],
+                    |r| r.get(0),
+                )?,
+            };
             kill_point!("merge.bumped");
             let list = plan
                 .inputs
@@ -2767,7 +3333,9 @@ impl SqliteIndex {
                     return Ok(false);
                 }
                 kill_point!("merge.segment_row.{k}");
-                self.write_image(conn, new_seg, &out.image, "merge")?;
+                if out.staged.is_none() {
+                    self.write_image(conn, new_seg, &out.image, "merge")?;
+                }
                 for &(id, ver) in &out.rows {
                     planned.insert(id, new_seg);
                     if self.host.is_none() {
@@ -2882,16 +3450,33 @@ impl SqliteIndex {
             .into());
         }
         let mut done = Maintained::default();
-        if self.tail_rows(conn)? >= self.cfg.tail_limit as usize && self.seal(conn)? {
-            done.sealed += 1;
+        // each publish is staged first (the image is written in small transactions) and the WAL is checkpointed outside the publish
+        if self.tail_rows(conn)? >= self.cfg.tail_limit as usize
+            && let Some(mut plan) = self.prepare_seal(conn)?
+        {
+            self.stage_seal(conn, &mut plan)?;
+            if self.publish(conn, &plan)? {
+                done.sealed += 1;
+            }
         }
         // every merge removes at least one segment or a hidden row, so the loop ends; the bound keeps a host that churns from looping here
         for _ in 0..=self.segment_count(conn)? {
-            if !self.merge(conn)? {
+            let Some(mut plan) = self.prepare_merge(conn, false)? else {
+                break;
+            };
+            self.stage_merge(conn, &mut plan)?;
+            if !self.publish_merge(conn, &plan)? {
                 break;
             }
             done.merged += 1;
         }
+        if done.sealed + done.merged > 0 {
+            self.checkpoint_wal(conn)?;
+        }
         Ok(done)
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "sqlite_diag.rs"]
+mod diag;

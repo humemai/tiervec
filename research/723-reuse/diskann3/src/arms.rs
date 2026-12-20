@@ -117,7 +117,7 @@ pub fn kernel_of(kind: &str) -> (String, bool) {
             let l = diskann_level();
             (format!("diskann-wide {l}"), l == "V3" || l == "V4")
         }
-        "tv" | "tvt" => {
+        "tv" | "tvt" | "tvd" => {
             let n = tiervec::build_kernel_name(
                 tiervec::BuildPrecision::Fp32,
                 tiervec::SumOrder::jvm_default(),
@@ -244,6 +244,14 @@ pub trait Arm {
     fn profile_reset(&self) {}
     /// moves the record of the search that just returned to the log (the stream calls it after a timed search only)
     fn profile_commit(&self) {}
+    /// the distances that this arm's searches have computed so far, on codes and in fp32 (0 when the arm does not count them)
+    fn work(&self) -> u64 {
+        0
+    }
+    /// the segments of the index and their hidden rows, as a JSON value (`null` when the arm has none)
+    fn shape(&self) -> String {
+        "null".into()
+    }
     /// start the work that runs beside the operations on its own thread and connection (the stream calls it once, before the first operation)
     fn start_background(&mut self) -> Res<()> {
         Ok(())
@@ -267,14 +275,16 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
             changed: Arc::new(AtomicU64::new(0)),
             sw: Arc::new(Sweep::default()),
         }),
-        "tv" | "tvt" => Box::new(TvArm {
+        "tv" | "tvt" | "tvd" => Box::new(TvArm {
             gate: Gate::new(),
             bg_cache: Arc::new(AtomicU64::new(0)),
             c,
             ix: None,
             ef: 80,
             sc: Scratch::new(),
-            thread: kind == "tvt",
+            thread: kind != "tv",
+            lib_default: kind == "tvd",
+            named: false,
             db: db.to_path_buf(),
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
@@ -292,7 +302,7 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
             })
         }
         "scan" => Box::new(ScanArm { c, dim: 768 }),
-        _ => return Err("arm is dk, dk2, dkn, tv, tvt, vec1, vec1x or scan".into()),
+        _ => return Err("arm is dk, dk2, dkn, tv, tvt, tvd, vec1, vec1x or scan".into()),
     })
 }
 
@@ -573,6 +583,10 @@ pub struct TvArm {
     sc: Scratch,
     /// `tvt`: seals and merges run on their own thread and connection (as bench/vec1 `--maintain thread`); `tv`: after each commit, inline
     thread: bool,
+    /// `tvd`: the search takes the settings that the library carries (`graph.efSearch` and `compactEfSearch`) and no effort is picked
+    lib_default: bool,
+    /// `tvd` with a compact beam named by `--fix`
+    named: bool,
     db: PathBuf,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -588,6 +602,9 @@ impl TvArm {
         let stop = self.stop.clone();
         let gate = self.gate.clone();
         let bg_cache = self.bg_cache.clone();
+        if let Some(dir) = self.db.parent() {
+            self.gate.probe_disk(dir, self.stop.clone());
+        }
         let tail_limit = Config::defaults().tail_limit as usize;
         self.worker = Some(std::thread::spawn(move || {
             // `SqliteIndex::maintain` is `seal` when the tail holds `tail_limit` rows, then `merge` while one is due, and `seal` and `merge` are
@@ -606,17 +623,31 @@ impl TvArm {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             };
+            // the publish is timed as one call (it owns its transaction, `BEGIN IMMEDIATE` to `COMMIT`, and holds no checkpoint: the image was
+            // staged before, and the WAL is checkpointed after the gate is given back); the second number of a hold is 0
+            let timed = |_conn: &Connection, f: &mut dyn FnMut() -> Res<bool>| -> Res<bool> {
+                let t = std::time::Instant::now();
+                let ok = f()?;
+                gate.note(t.elapsed().as_micros() as u64, 0);
+                Ok(ok)
+            };
             let step = |conn: &Connection| -> Res<()> {
                 if ix.tail_rows(conn)? >= tail_limit
-                    && let Some(plan) = ix.prepare_seal(conn)?
+                    && let Some(mut plan) = ix.prepare_seal(conn)?
                 {
-                    under_gate(&mut || Ok(ix.publish(conn, &plan)?))?;
+                    ix.stage_seal(conn, &mut plan)?;
+                    under_gate(&mut || timed(conn, &mut || Ok(ix.publish(conn, &plan)?)))?;
+                    ix.checkpoint_wal(conn)?;
                 }
                 for _ in 0..=ix.segment_count(conn)? {
-                    let Some(plan) = ix.prepare_merge(conn, false)? else {
+                    let Some(mut plan) = ix.prepare_merge(conn, false)? else {
                         break;
                     };
-                    if under_gate(&mut || Ok(ix.publish_merge(conn, &plan)?))? != Some(true) {
+                    ix.stage_merge(conn, &mut plan)?;
+                    let swapped =
+                        under_gate(&mut || timed(conn, &mut || Ok(ix.publish_merge(conn, &plan)?)))?;
+                    ix.checkpoint_wal(conn)?;
+                    if swapped != Some(true) {
                         break;
                     }
                 }
@@ -701,25 +732,69 @@ impl Arm for TvArm {
         self.start_worker()
     }
     fn settings(&self) -> Vec<f64> {
+        if self.lib_default {
+            return vec![0.0];
+        }
         vec![20.0, 40.0, 80.0, 160.0, 320.0]
     }
     fn set(&mut self, s: f64) {
         self.ef = s as usize;
+        // `tvd` with `--fix N`: the library's parameters with compactEfSearch N (the beam of the walk on codes and the rows rescored), to test a default
+        self.named = self.lib_default && s > 0.0;
     }
     fn search(&mut self, q: &[f32]) -> Res<Vec<u32>> {
+        let ix = self.ix.as_ref().unwrap();
+        let params = if self.lib_default && self.named {
+            // the library's own parameters (graph.efSearch 200) with compactEfSearch named by --fix: 70 is the old default, 80 the new one
+            ix.default_params(K).compact_ef(self.ef)
+        } else if self.lib_default {
+            ix.default_params(K)
+        } else {
+            SearchParams::new(K, self.ef).compact_ef(self.ef)
+        };
         #[cfg(feature = "profile")]
         let misses = cache_misses(&self.c);
-        let h = self.ix.as_ref().unwrap().search(
-            &self.c,
-            q,
-            &SearchParams::new(K, self.ef).compact_ef(self.ef),
-            &mut self.sc,
-        )?;
+        let h = ix.search(&self.c, q, &params, &mut self.sc)?;
         #[cfg(feature = "profile")]
         {
             tiervec::profile::add_misses(cache_misses(&self.c) - misses);
         }
         Ok(h.iter().map(|h| h.id as u32).collect())
+    }
+    fn work(&self) -> u64 {
+        self.sc.distance_work()
+    }
+    fn shape(&self) -> String {
+        // the segments (rows) and the rows of each that a delete or an update hid, and the rows of the tail
+        // one read transaction, so that the segments, the marks and the tail are of one snapshot
+        let rows = || -> Res<String> {
+            self.c.execute_batch("BEGIN")?;
+            let r = (|| -> Res<String> {
+                let mut st = self.c.prepare("SELECT id, n FROM ix_tv_seg ORDER BY id")?;
+                let segs: Vec<(i64, i64)> = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                let mut hide = self
+                    .c
+                    .prepare("SELECT COUNT(*) FROM ix_tv_del WHERE seg = ?1")?;
+                let mut out = String::new();
+                for (id, n) in segs {
+                    let hidden: i64 = hide.query_row([id], |r| r.get(0))?;
+                    out.push_str(&format!(
+                        "{}[{id},{n},{hidden}]",
+                        if out.is_empty() { "" } else { "," }
+                    ));
+                }
+                let marks: i64 = hide.query_row([0], |r| r.get(0))?;
+                let tail = self.ix.as_ref().unwrap().tail_rows(&self.c)?;
+                Ok(format!(
+                    "{{\"segments\":[{out}],\"marks_all\":{marks},\"tail\":{tail}}}"
+                ))
+            })();
+            let _ = self.c.execute_batch("COMMIT");
+            r
+        };
+        rows().unwrap_or_else(|_| "null".into())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
         let g = self.gate_main();

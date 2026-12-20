@@ -14,6 +14,8 @@ use tiervec::{Config, Metric, SqliteIndex};
 
 const DIM: usize = 768;
 const HALF: usize = 3_000;
+/// rows of each of the two segments of the scan test: the table (2 x this x 3 KB) is much larger than the step of the release
+const SCAN_HALF: usize = 6_000;
 
 static NOW: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -73,15 +75,23 @@ fn peak_over<T>(step: impl FnOnce() -> T) -> (usize, T) {
 }
 
 fn fill(c: &Connection, from: usize, to: usize) {
-    let mut st = c.prepare("INSERT INTO h (id, v) VALUES (?1, ?2)").unwrap();
-    for id in from..to {
-        st.execute(rusqlite::params![id as i64, vector(id as u64)])
-            .unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    {
+        let mut st = c.prepare("INSERT INTO h (id, v) VALUES (?1, ?2)").unwrap();
+        for id in from..to {
+            st.execute(rusqlite::params![id as i64, vector(id as u64)])
+                .unwrap();
+        }
     }
+    tx.commit().unwrap();
 }
+
+// the SQLite high-water mark is the process's: the two tests run one after the other
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn a_seal_and_a_merge_hold_the_rows_of_their_segment_once() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
     cfg.graph.m = 12;
@@ -123,5 +133,79 @@ fn a_seal_and_a_merge_hold_the_rows_of_their_segment_once() {
         merge <= bound(2 * HALF),
         "a merge held {merge} bytes more, its rows are {}",
         2 * raw
+    );
+}
+
+/// Issue #734, second part: the scan of a merge (and of a seal) reads the rows through the connection's page cache. On a connection that has
+/// not got them and whose cache may hold the whole table, the pages of the scan were kept until the scan ended, beside the array of the
+/// rows (0.57 GB of a 1.25 GB peak at 100,000 rows of 768 floats). The scans give their clean pages back as they go, so the cache grows
+/// by a few megabytes, not by the table. The test reads SQLite's own high-water mark of the memory that it has allocated (the page cache
+/// included) for the plan of the merge; the seal is printed, not asserted (its count query reads the whole host table once, before the array).
+#[test]
+fn the_scan_of_a_merge_does_not_keep_the_table_in_the_page_cache() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join(format!("tiervec-scan-{}.db", std::process::id()));
+    let files = |p: &std::path::Path| {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut f = p.to_path_buf().into_os_string();
+            f.push(suffix);
+            let _ = std::fs::remove_file(f);
+        }
+    };
+    files(&path);
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    cfg.graph.m = 12;
+    cfg.graph.ef_construction = 60;
+    cfg.build_threads = 1;
+    {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        fill(&c, 0, SCAN_HALF);
+        let ix =
+            SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, cfg.clone()).unwrap();
+        assert!(ix.seal(&c).unwrap());
+        // the second half is the tail that the seal below reads
+        fill(&c, SCAN_HALF, 2 * SCAN_HALF);
+    }
+    let table = 2 * SCAN_HALF * DIM * 4;
+    // a new connection: its cache is cold, and it may grow to four times the table
+    let c = Connection::open(&path).unwrap();
+    c.pragma_update(None, "cache_size", -((table * 4 / 1024) as i64))
+        .unwrap();
+    let ix = SqliteIndex::open(&c, "ix", cfg).unwrap();
+    // the most that SQLite's memory grew over its start while `step` ran
+    let grew_in = |step: &mut dyn FnMut()| -> usize {
+        // SAFETY: the calls take no pointer
+        let now = unsafe {
+            rusqlite::ffi::sqlite3_memory_highwater(1);
+            rusqlite::ffi::sqlite3_memory_used()
+        };
+        step();
+        // SAFETY: as above
+        let high = unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) };
+        (high - now).max(0) as usize
+    };
+    let mut seal = None;
+    let grew_seal = grew_in(&mut || seal = Some(ix.prepare_seal(&c).unwrap().unwrap()));
+    assert!(ix.publish(&c, &seal.unwrap()).unwrap());
+    let mut merge = None;
+    let grew_merge = grew_in(&mut || merge = Some(ix.prepare_merge(&c, false).unwrap().unwrap()));
+    assert!(ix.publish_merge(&c, &merge.unwrap()).unwrap());
+    println!(
+        "table {table}: SQLite memory grew by {grew_seal} at most during the plan of the seal ({:.2} of the rows read) and by {grew_merge} during the plan of the merge ({:.2} of the table)",
+        grew_seal as f64 / (table / 2) as f64,
+        grew_merge as f64 / table as f64
+    );
+    drop(ix);
+    drop(c);
+    files(&path);
+    assert!(
+        grew_merge <= table / 2,
+        "the scan of a merge brought {grew_merge} bytes into the page cache, the table is {table}"
     );
 }

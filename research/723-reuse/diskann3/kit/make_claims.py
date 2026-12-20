@@ -5,7 +5,7 @@ import sys
 
 # `make_claims.py out.tsv STUDY tv735 [cache-tests]` writes the claims of the kit of tiervec#735: the tiervec arm at 100,000 rows, both mixes, both
 # distances, and what it needs. Three runs of one claim are three queueings of the same name, one after another (they share a work folder).
-STUDY = "reuse-723-20261220e"
+STUDY = "reuse-723-20261220f"
 TV735 = len(sys.argv) > 3 and sys.argv[3] == "tv735"
 if len(sys.argv) > 2:
     STUDY = sys.argv[2]

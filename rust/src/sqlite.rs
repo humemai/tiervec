@@ -66,7 +66,8 @@
 //! no row of `<name>_tv_seg` names yet. A search reads images only of the segments in `<name>_tv_seg`, so staged rows are invisible. The
 //! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
 //! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
-//! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken. The staging also checkpoints the WAL
+//! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken and no plan of the same
+//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints the WAL
 //! (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) and turns the automatic checkpoint off for its own length and for the length of a publish
 //! that owns its transaction, so no publish or host commit pays for an image's WAL pages. `maintain` does all of this. The format is the
 //! one of released versions (the parts of an image are only smaller). In own-vector mode the publish still rewrites the `seg` of every
@@ -93,7 +94,7 @@
 //! each publish a short write; [`SqliteIndex::maintain`] does both on the calling thread, one after the other.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -291,6 +292,39 @@ struct Staged {
     seg: i64,
     parts: i64,
     bytes: i64,
+    /// keeps the image from the cleanup of another staging of this handle, for as long as the plan lives
+    _live: Arc<LiveStage>,
+}
+
+/// The ids whose images a plan of this handle is staging or holds staged. A host may run the seal on one thread and the merge on another, and
+/// each staging deletes the images that no segment names: without this list the seal would delete the image of the merge that is being
+/// staged, whose publish is then refused, and with a steady stream of seals a large merge would never finish (issue #742).
+type LiveStages = Arc<Mutex<BTreeSet<i64>>>;
+
+struct LiveStage {
+    ids: std::ops::Range<i64>,
+    all: LiveStages,
+}
+
+impl LiveStage {
+    fn new(all: &LiveStages, ids: std::ops::Range<i64>) -> Arc<LiveStage> {
+        all.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(ids.clone());
+        Arc::new(LiveStage {
+            ids,
+            all: Arc::clone(all),
+        })
+    }
+}
+
+impl Drop for LiveStage {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|p| p.into_inner());
+        for id in self.ids.clone() {
+            all.remove(&id);
+        }
+    }
 }
 
 /// Turns the automatic checkpoint of the connection off for the length of a scope and puts the setting back. SQLite runs that checkpoint in
@@ -789,6 +823,10 @@ pub struct SqliteIndex {
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
     /// how many rows of `<name>_tv_del` the snapshot reads of this handle read (for the tests)
     marks_read: AtomicU64,
+    /// the ids of the staged images that plans of this handle hold (see `LiveStages`)
+    live_stages: LiveStages,
+    /// held while a staging takes its ids and enters them in `live_stages`, so that a later staging, whose ids are higher, sees them there
+    stage_order: Mutex<()>,
 }
 
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
@@ -984,6 +1022,8 @@ impl SqliteIndex {
             snapshot_reads: AtomicU64::new(0),
             kept_marks: Mutex::new(None),
             marks_read: AtomicU64::new(0),
+            live_stages: LiveStages::default(),
+            stage_order: Mutex::new(()),
         })
     }
 
@@ -1891,6 +1931,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.warm_segments(conn)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
@@ -2140,6 +2181,22 @@ impl SqliteIndex {
         Ok(())
     }
 
+    /// Reads the segments into the handle before a publish or a settle takes the write lock, when there are marks to settle: the settle asks
+    /// each segment whether it holds the id, and a handle that has not searched yet would read every image while all writers wait. The
+    /// transaction reads the segments that it sees again (a segment that arrived in between is read there).
+    fn warm_segments(&self, conn: &Connection) -> Result<()> {
+        if self.host.is_some() && conn.is_autocommit() {
+            reading(conn, || {
+                self.check_instance(conn)?;
+                if !self.gone_marks(conn)?.is_empty() {
+                    self.segments(conn, &mut || false)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     /// Whether `tail_limit` marks of deleted host rows have piled up, so that a [`SqliteIndex::settle`] is due (what `maintain` asks). A host
     /// that runs its own seal and merge steps asks it where it asks whether the tail is full.
     pub fn settle_due(&self, conn: &Connection) -> Result<bool> {
@@ -2169,6 +2226,7 @@ impl SqliteIndex {
         if self.host.is_none() {
             return Ok(false);
         }
+        self.warm_segments(conn)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
@@ -2285,12 +2343,38 @@ impl SqliteIndex {
         )?)
     }
 
+    /// Takes `n` ids for a staging, enters them in `live_stages`, and deletes the images that nothing can still be waiting for. Returns the first id
+    /// and what keeps the ids entered.
+    fn begin_stage(&self, conn: &Connection, n: i64) -> Result<(i64, Arc<LiveStage>)> {
+        let (first, held, live) = {
+            let _order = self.stage_order.lock().unwrap_or_else(|p| p.into_inner());
+            let first = self.reserve_ids(conn, n)?;
+            let live: Vec<i64> = self
+                .live_stages
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .copied()
+                .collect();
+            (
+                first,
+                LiveStage::new(&self.live_stages, first..first + n),
+                live,
+            )
+        };
+        self.drop_unnamed_images(conn, first, &live)?;
+        Ok((first, held))
+    }
+
     /// Deletes staged images that no segment names and that no publish can still be waiting for: the ones under an id below `below`, the ids just
-    /// taken (a plan that was killed, refused or dropped). A staging that is still in progress under an older id loses its rows and its
-    /// publish is refused (`staged_intact`), so the caller plans again. Four parts a statement, each a transaction of its own.
-    fn drop_unnamed_images(&self, conn: &Connection, below: i64) -> Result<()> {
+    /// taken (a plan that was killed, refused or dropped). `live` are the ids that other plans of this handle hold: they stay. A staging of
+    /// another handle that is still in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller
+    /// plans again. Four parts a statement, each a transaction of its own.
+    fn drop_unnamed_images(&self, conn: &Connection, below: i64, live: &[i64]) -> Result<()> {
+        let live: Vec<String> = live.iter().map(i64::to_string).collect();
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg NOT IN ({live}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            live = live.join(","),
             i = self.t_img,
             s = self.t_seg,
             m = self.t_manifest
@@ -2319,8 +2403,7 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let seg = self.reserve_ids(conn, 1)?;
-        self.drop_unnamed_images(conn, seg)?;
+        let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
         let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, "stage")?;
         kill_point!("stage.done");
@@ -2328,6 +2411,7 @@ impl SqliteIndex {
             seg,
             parts,
             bytes: plan.image.len() as i64,
+            _live: live,
         });
         plan.image = Vec::new();
         drop(guard);
@@ -2349,8 +2433,7 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let first = self.reserve_ids(conn, plan.outputs.len() as i64)?;
-        self.drop_unnamed_images(conn, first)?;
+        let (first, live) = self.begin_stage(conn, plan.outputs.len() as i64)?;
         kill_point!("stage.reserved");
         // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
         // stage an output whose image is gone
@@ -2362,6 +2445,7 @@ impl SqliteIndex {
                 seg,
                 parts,
                 bytes: out.image.len() as i64,
+                _live: Arc::clone(&live),
             });
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
@@ -2512,15 +2596,26 @@ impl SqliteIndex {
         Ok((bits, count))
     }
 
-    /// the key under which the marks with `seg > 0` are kept (host-column mode), read in the snapshot of the connection
-    fn marks_key(&self, conn: &Connection) -> Result<MarksKey> {
-        let token = conn
+    /// The key under which the marks with `seg > 0` are kept (host-column mode), read in the snapshot of the connection. None when an
+    /// authorizer of the connection denies or masks the token: a search needs only `seg` and `id` of the marks, so it then reads all of them
+    fn marks_key(&self, conn: &Connection) -> Result<Option<MarksKey>> {
+        let token: Option<Option<i64>> = match conn
             .query_row(
                 &format!("SELECT ver FROM {} WHERE seg = ?1 AND id = 0", self.t_del),
                 [MARKS_TOKEN],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+        {
+            Ok(Some(None)) => return Ok(None),
+            Ok(token) => token,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
         let mut st = conn.prepare(&format!(
             "SELECT id, uid FROM {} ORDER BY id DESC",
             self.t_seg
@@ -2528,11 +2623,11 @@ impl SqliteIndex {
         let segments = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        Ok(MarksKey {
+        Ok(Some(MarksKey {
             instance: self.instance_in(conn)?,
-            token,
+            token: token.flatten(),
             segments,
-        })
+        }))
     }
 
     /// Gives the marks a new token (host-column mode), in the transaction of every call that writes or removes a mark with `seg > 0`: a
@@ -2562,7 +2657,12 @@ impl SqliteIndex {
     /// `seg > 0` change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is
     /// another one; the marks with `seg = 0` (what changed since the last seal) are read once, and applied to a copy of the kept bits.
     fn hidden_all(&self, conn: &Connection, segments: &Loaded) -> Result<Vec<(Vec<u64>, usize)>> {
-        let key = self.marks_key(conn)?;
+        let Some(key) = self.marks_key(conn)? else {
+            return segments
+                .iter()
+                .map(|(id, segment)| self.hidden_bits(conn, *id, segment))
+                .collect();
+        };
         let kept = {
             let k = self.kept_marks.lock().unwrap_or_else(|p| p.into_inner());
             k.as_ref()

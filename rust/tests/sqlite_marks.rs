@@ -527,3 +527,79 @@ fn a_masked_host_key_refuses_the_settle_and_the_publish() {
     gone(&ix, &c, &deleted, "settled");
     exact(&ix, &c, &cfg, 200, "settled");
 }
+
+/// The seal and the merge of a host run on two threads: the staging of a seal deletes what earlier stagings left, but not the image of the
+/// merge that is staged and waits for its publish. What a dropped plan left is deleted.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_staged_merge_survives_the_staging_of_a_seal() {
+    let db = Db::new("staged");
+    let c = db.open();
+    let cfg = config(1000);
+    let ix = loaded(&c, &cfg, 400);
+    for i in 400..500 {
+        put(&c, i, i as u64);
+    }
+    assert!(ix.seal(&c).unwrap());
+    let images = |c: &Connection| -> i64 {
+        c.query_row("SELECT count(DISTINCT seg) FROM ix_tv_img", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let mut merge = ix.prepare_merge(&c, true).unwrap().expect("a merge is due");
+    assert!(ix.stage_merge(&c, &mut merge).unwrap());
+    for i in 600..620 {
+        put(&c, i, i as u64);
+    }
+    let mut seal = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
+    assert!(ix.stage_seal(&c, &mut seal).unwrap());
+    assert!(ix.publish(&c, &seal).unwrap(), "the seal was refused");
+    assert!(
+        ix.publish_merge(&c, &merge).unwrap(),
+        "the staging of the seal took the image of the merge"
+    );
+    drop((seal, merge));
+    exact(&ix, &c, &cfg, 70, "both published");
+    assert_eq!(images(&c), ix.segment_count(&c).unwrap() as i64);
+    // a plan that is staged and dropped: the next staging deletes its image
+    put(&c, 700, 700);
+    let mut dropped = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
+    assert!(ix.stage_seal(&c, &mut dropped).unwrap());
+    assert_eq!(images(&c), ix.segment_count(&c).unwrap() as i64 + 1);
+    drop(dropped);
+    let mut plan = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
+    assert!(ix.stage_seal(&c, &mut plan).unwrap());
+    assert!(ix.publish(&c, &plan).unwrap());
+    assert_eq!(images(&c), ix.segment_count(&c).unwrap() as i64);
+    exact(&ix, &c, &cfg, 80, "after the dropped plan");
+}
+
+/// A connection that may read only `seg` and `id` of the marks still searches, and sees what is hidden.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_search_needs_no_right_to_read_the_token() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let db = Db::new("rights");
+    let mut c = db.open();
+    let cfg = config(1000);
+    let (ix, deleted) = with_deletes(&c, &cfg);
+    for denied in [Authorization::Deny, Authorization::Ignore] {
+        // a write, so that the search reads its snapshot again
+        put(&c, 31, 9_031);
+        c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "ix_tv_del",
+                column_name: "ver",
+            } => denied,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        gone(&ix, &c, &deleted, "the token is not readable");
+        let top = search(&ix, &c, &vector(9_031), 1)[0].id;
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        assert_eq!(top, 31);
+        assert!(ix.settle(&c).is_ok());
+    }
+}

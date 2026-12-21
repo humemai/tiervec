@@ -2,9 +2,15 @@
 
 The order of work follows the bar of the next release. Each item is a GitHub issue with a problem statement and a statement of when it is done. The list has no dates of its own (see [Milestones](#milestones)). What exists today is in [STATUS.md](STATUS.md), and the architecture is in [DESIGN.md](DESIGN.md).
 
+## The core bake-off at 1M
+
+Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, I compare the best existing vector index libraries and their code widths on one harness at 1,000,000 vectors, read their implementations, port the best pieces into the tiervec core, and continue on one core. 10M is only the confirmation run of the winner. The order is a feasibility check of every tier 1 candidate, then the runs, then the port. The candidates, the harness, and the limits are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
+
+Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. Not paused: the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723) and the milestone `Ready for HumemDB`. If the update test meets its limits, tiervec replaces `vec1` in HumemDB through the SQLite adapter, which is separate from the core.
+
 ## The next release
 
-**Paused since 2026-12-18.** Everything below waits for [#723](https://github.com/humemai/tiervec/issues/723), which tests whether an existing library can replace the index core. If one does, this roadmap is rewritten.
+**Waits for the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)), decided 2026-12-21.** It was paused on 2026-12-18 for [#723](https://github.com/humemai/tiervec/issues/723), which tests whether an existing library can replace the index core. The bake-off picks the core, and this roadmap is rewritten if the winner changes it.
 
 There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. The next one is `0.2.0`. The pass bars are written on the issue before the runs they apply to, and the issue holds the plan and the order of the steps. Today the gates do not pass, and nothing is measured at the gate sizes.
 
@@ -149,7 +155,7 @@ Tracked, not scheduled.
 
 ## Milestones
 
-`0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper` and `JOSS submission` keep their themes, and their open issues are parked too. `integration and upkeep` keeps its theme, holds the adapters and the speed comparisons, and its open issues are not parked. `100M tier` holds the work for the next scale target and is not parked either ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)).
+`Core bake-off at 1M` comes first ([#752](https://github.com/humemai/tiervec/issues/752)): the milestones `0.2.0 release gates`, `100M tier`, `integration and upkeep`, `after 0.2.0`, and `paper` wait for it, while `Ready for HumemDB` continues. `0.2.0 release gates` holds the gates and what they need. `after 0.2.0` holds the parked work on the index. `paper` and `JOSS submission` keep their themes, and their open issues are parked too. `integration and upkeep` keeps its theme, holds the adapters and the speed comparisons, and its open issues are not parked. `100M tier` holds the work for the next scale target and is not parked either ([list](https://github.com/humemai/tiervec/milestones)). No milestone has a due date that this project set for itself. The dates that come from outside are the JOSS submission, not before 2027-05-08 because JOSS asks for six months of public history ([#69](https://github.com/humemai/tiervec/issues/69)), with the arXiv preprint of the systems paper at the same time ([#79](https://github.com/humemai/tiervec/issues/79)).
 
 ## How to read measurements
 

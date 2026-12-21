@@ -4,6 +4,8 @@ Experimental. The crate is in `rust/` ([rust/README.md](../rust/README.md)). The
 
 **Work is paused since 2026-12-18.** [#723](https://github.com/humemai/tiervec/issues/723) tests whether an existing library can replace the index core: DiskANN3, `vec1`, tiervec, and comparing every vector without an index run the same workload of constant adds, updates, and deletes inside SQLite. Until that is answered there is no other work on the core, and no release.
 
+**Next step.** The core bake-off at 1,000,000 vectors comes first ([#752](https://github.com/humemai/tiervec/issues/752), decided 2026-12-21). The 0.2.0 release, the adapters other than SQLite, the 10M and 100M gates, and the paper wait for it.
+
 **Next release.** There is no further release until the Rust build passes the gates of [#321](https://github.com/humemai/tiervec/issues/321): the published large sizes of two real data sets (10,000,000 rows of Cohere Wikipedia at 768 dimensions, all 7,414,023 vectors of the Caselaw single-vector set at 1,536 dimensions), one large shared memory and thousands of small ones, on default settings. They are not run on Rust yet ([what does not exist yet](#what-does-not-exist-yet)), and the work is listed in [ROADMAP.md](ROADMAP.md#the-next-release).
 
 ## What exists

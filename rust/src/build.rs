@@ -291,7 +291,7 @@ impl GraphBuilder {
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
-            precision: p.build_precision,
+            precision: p.build_precision.unwrap_or_default(),
             qk: QuantKernel::detect(),
             half: Vec::new(),
             qsum: Vec::new(),
@@ -805,6 +805,54 @@ impl GraphBuilder {
             ));
         }
         self.half = half;
+        self.codes = codes;
+        self.qbase = base;
+        self.qdelta = delta;
+        self.qnorm = norm;
+        self.ids.reserve_exact(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        let mut replaced = Vec::new();
+        for &id in ids {
+            self.ids.push(id);
+            let (o, level, old) = self.register_row(id);
+            todo.push((o, level));
+            replaced.extend(old);
+        }
+        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+    }
+
+    /// `add_many_owned` for a builder of `BuildPrecision::Sq8Sym` over a segment with external vectors (issue #747): the rows come as the SQ8
+    /// codes of their fp32 graph form, made by the caller while it read the rows, so no array of fp32 rows (and no fp16 copy) exists. The graph
+    /// is the one that `add_many_owned` builds on `Sq8Sym` from the same rows, in the same order with the same levels, and the codes are the
+    /// ones it makes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_many_codes(
+        &mut self,
+        ids: &[i64],
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        let d = self.dim;
+        if !self.ids.is_empty()
+            || self.precision != BuildPrecision::Sq8Sym
+            || !self.p.sq8
+            || codes.len() != n * d
+            || base.len() != n
+            || delta.len() != n
+            || norm.len() != n
+        {
+            return Err(Error::Argument(
+                "add_many_codes takes an empty Sq8Sym builder and the rows of ids as codes".into(),
+            ));
+        }
+        self.qsum = codes.chunks_exact(d.max(1)).map(code_sum).collect();
         self.codes = codes;
         self.qbase = base;
         self.qdelta = delta;
@@ -1959,7 +2007,7 @@ mod tests {
                 BuildPrecision::Sq8Sym,
             ] {
                 let mut p = base;
-                p.build_precision = precision;
+                p.build_precision = Some(precision);
                 let got = built_with(metric, &p, 400);
                 assert_eq!(got.vectors, want.vectors, "{precision:?} {metric:?}");
                 assert_eq!(
@@ -1987,7 +2035,7 @@ mod tests {
     fn the_sq8_precisions_refuse_a_graph_without_codes() {
         for precision in [BuildPrecision::Sq8, BuildPrecision::Sq8Sym] {
             let mut p = GraphParams::defaults();
-            p.build_precision = precision;
+            p.build_precision = Some(precision);
             assert!(GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).is_err());
         }
     }
@@ -1997,7 +2045,7 @@ mod tests {
     fn the_symmetric_distance_is_that_of_the_decoded_rows() {
         let mut p = GraphParams::defaults();
         p.sq8 = true;
-        p.build_precision = BuildPrecision::Sq8Sym;
+        p.build_precision = Some(BuildPrecision::Sq8Sym);
         let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
         for i in 0..20 {
             b.add(i, &vec_of(i as u64)).unwrap();
@@ -2019,7 +2067,7 @@ mod tests {
                 let n = 600usize;
                 let mut p = GraphParams::defaults();
                 p.sq8 = true;
-                p.build_precision = BuildPrecision::Fp16;
+                p.build_precision = Some(BuildPrecision::Fp16);
                 let ids: Vec<i64> = (0..n as i64).collect();
                 let mut rows: Vec<f32> = (0..n as u64).flat_map(vec_of).collect();
                 let make = || {

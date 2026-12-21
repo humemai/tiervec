@@ -292,7 +292,7 @@ mod driver {
         cfg.build_threads = 1;
         cfg.graph.sq8 = rabitq_bits == 0;
         cfg.graph.rabitq_bits = rabitq_bits;
-        cfg.graph.build_precision = precision;
+        cfg.graph.build_precision = Some(precision);
 
         let _ = fs::write("/proc/self/clear_refs", "5"); // the peak of the resident set starts here
         let before = status("VmRSS:");

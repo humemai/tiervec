@@ -399,7 +399,7 @@ impl Segment {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                build_precision: Default::default(),
+                build_precision: None,
             },
             ids: &self.ids,
             vers: self.versions.as_deref(),
@@ -545,7 +545,7 @@ mod tests {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                build_precision: Default::default(),
+                build_precision: None,
             };
             let mut b =
                 GraphBuilder::new(i.dim, i.metric, Kernel::of(SumOrder::Scalar), &params).unwrap();

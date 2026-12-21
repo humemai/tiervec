@@ -12,8 +12,8 @@
 use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
-use crate::graph::{Scratch, search_leaving_out};
-use crate::kernel::SumOrder;
+use crate::graph::{Scratch, candidates_leaving_out, search_leaving_out};
+use crate::kernel::{Kernel, SumOrder};
 use crate::segment::{Metric, Segment, f16_to_f32};
 use crate::source::VectorSource;
 use crate::writer::built_image_with;
@@ -118,13 +118,22 @@ fn sample_rows(seed: i64, n: usize, count: usize) -> Vec<usize> {
     rows
 }
 
-fn distance(seg: &Segment, q: &[f32], v: &[f32]) -> f32 {
-    let k = &seg.kernel;
-    match seg.info.metric {
+fn distance(k: &Kernel, metric: Metric, q: &[f32], v: &[f32]) -> f32 {
+    match metric {
         Metric::L2 => (k.l2)(q, v),
         Metric::Cosine => 1.0 - (k.dot)(q, v),
         Metric::Dot => -(k.dot)(q, v),
     }
+}
+
+/// puts row `row` at distance `d` into the `K` nearest so far (`list`, ordered by distance and then row)
+fn offer(list: &mut Vec<(f32, u32)>, d: f32, row: u32) {
+    if list.len() == K && d >= list[K - 1].0 {
+        return;
+    }
+    let at = list.partition_point(|&(x, r)| (x, r) < (d, row));
+    list.insert(at, (d, row));
+    list.truncate(K);
 }
 
 /// per sampled query, the `K` nearest rows other than the query's own, by an exact scan over all rows split over `threads`
@@ -151,14 +160,8 @@ fn truth(
                             if sample[qi] == row {
                                 continue;
                             }
-                            let d = distance(seg, q, v);
-                            let list = &mut best[qi];
-                            if list.len() == K && d >= list[K - 1].0 {
-                                continue;
-                            }
-                            let at = list.partition_point(|&(x, r)| (x, r) < (d, row as u32));
-                            list.insert(at, (d, row as u32));
-                            list.truncate(K);
+                            let d = distance(&seg.kernel, seg.info.metric, q, v);
+                            offer(&mut best[qi], d, row as u32);
                         }
                     }
                     best
@@ -191,31 +194,41 @@ fn recall_at(
     source: Option<&(dyn VectorSource + Sync)>,
     threads: usize,
 ) -> f64 {
-    let threads = threads.clamp(1, 16).min(sample.len()).max(1);
-    let per = sample.len().div_ceil(threads);
+    recall_over(sample.len(), threads, |qi, s| {
+        let ids = search_leaving_out(
+            seg,
+            &queries[qi],
+            sample[qi],
+            K,
+            ef,
+            source.map(|x| x as &dyn VectorSource),
+            s,
+        );
+        // None: a real search would scan here, and the exact answer is all of the truth
+        match ids {
+            Some(ids) => ids.iter().filter(|id| truth[qi].contains(id)).count(),
+            None => truth[qi].len(),
+        }
+    })
+}
+
+/// the mean over `count` queries of `hits(query, scratch) / K`, the queries split over `threads` threads
+fn recall_over(
+    count: usize,
+    threads: usize,
+    hits: impl Fn(usize, &mut Scratch) -> usize + Sync,
+) -> f64 {
+    let threads = threads.clamp(1, 16).min(count).max(1);
+    let per = count.div_ceil(threads);
+    let hits = &hits;
     let found: usize = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 scope.spawn(move || {
                     let mut s = Scratch::new();
-                    let mut hit = 0usize;
-                    for qi in t * per..((t + 1) * per).min(sample.len()) {
-                        let ids = search_leaving_out(
-                            seg,
-                            &queries[qi],
-                            sample[qi],
-                            K,
-                            ef,
-                            source.map(|x| x as &dyn VectorSource),
-                            &mut s,
-                        );
-                        // None: a real search would scan here, and the exact answer is all of the truth
-                        hit += match ids {
-                            Some(ids) => ids.iter().filter(|id| truth[qi].contains(id)).count(),
-                            None => truth[qi].len(),
-                        };
-                    }
-                    hit
+                    (t * per..((t + 1) * per).min(count))
+                        .map(|qi| hits(qi, &mut s))
+                        .sum::<usize>()
                 })
             })
             .collect();
@@ -224,7 +237,7 @@ fn recall_at(
             .map(|h| h.join().expect("the walks do not panic"))
             .sum()
     });
-    found as f64 / (sample.len() * K) as f64
+    found as f64 / (count * K) as f64
 }
 
 /// What a measurement found: the recall at every beam that was tried and the beam that was chosen.
@@ -251,10 +264,17 @@ fn measure(
         .map(|&r| rows.row(r, &mut buf).to_vec())
         .collect();
     let truth = truth(seg, rows, &sample, &queries, threads);
+    pick(all, |ef| {
+        recall_at(seg, &sample, &queries, &truth, ef, source, threads)
+    })
+}
+
+/// the recall at each beam of `EFFORTS` (`recall`), up to the first that reaches `TARGET` (or every one with `all`), and the beam chosen
+fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
     let mut recalls = Vec::new();
     let mut chosen = None;
     for &ef in &EFFORTS {
-        let r = recall_at(seg, &sample, &queries, &truth, ef, source, threads);
+        let r = recall(ef);
         recalls.push((ef, r));
         if chosen.is_none() && r >= TARGET {
             chosen = Some(ef);
@@ -265,6 +285,138 @@ fn measure(
     }
     let chosen = chosen.unwrap_or(EFFORTS[EFFORTS.len() - 1]);
     Measured { recalls, chosen }
+}
+
+/// The sampled rows of a segment of `n` rows that a build on codes measures: their positions in the order of the build (the row numbers of the
+/// segment), a function of the seed and `n` alone, so that the caller knows them before it reads a row. `None` below `MEASURE_MIN_ROWS`.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+pub(crate) fn sample_of(seed: i64, n: usize) -> Option<Vec<usize>> {
+    (n >= MEASURE_MIN_ROWS).then(|| sample_rows(seed, n, SAMPLE))
+}
+
+/// The exact top `K` of the sampled rows of a build on codes (issue #747), collected while the rows go by, because the build holds no full
+/// vectors for the scan of `truth` afterwards. Memory: the queries, the lists, and one block of rows. The rows are pushed in the form that
+/// `BuildRows::row` gives (the form of the graph, normalized again), so the distances are those of the scan over the kept rows, and the lists
+/// are filled in the same order and by the same rule (`offer`), so the answer is the same.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+pub(crate) struct Exact {
+    sample: Vec<usize>,
+    queries: Vec<Vec<f32>>,
+    best: Vec<Vec<(f32, u32)>>,
+    kernel: Kernel,
+    metric: Metric,
+    dim: usize,
+    threads: usize,
+    /// the row number of the first row of `block`
+    next: usize,
+    block: Vec<f32>,
+}
+
+/// the rows that are scored together
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+const BLOCK_ROWS: usize = 1024;
+
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+impl Exact {
+    /// `queries` are the sampled rows (`sample`, from `sample_of`) in the form that `push` takes
+    pub(crate) fn new(
+        sample: Vec<usize>,
+        queries: Vec<Vec<f32>>,
+        kernel: Kernel,
+        metric: Metric,
+        threads: usize,
+    ) -> Exact {
+        let dim = queries.first().map_or(0, Vec::len);
+        Exact {
+            best: vec![Vec::with_capacity(K + 1); queries.len()],
+            sample,
+            queries,
+            kernel,
+            metric,
+            dim,
+            threads: threads.max(1),
+            next: 0,
+            block: Vec::new(),
+        }
+    }
+
+    /// the next row of the segment
+    pub(crate) fn push(&mut self, row: &[f32]) {
+        self.block.extend_from_slice(row);
+        if self.block.len() >= BLOCK_ROWS * self.dim {
+            self.flush();
+        }
+    }
+
+    /// scores the rows of the block against every query, the queries split over up to `threads` threads (each query sees the rows in order)
+    fn flush(&mut self) {
+        if self.dim == 0 || self.block.is_empty() {
+            return;
+        }
+        let per = self
+            .queries
+            .len()
+            .div_ceil(self.threads.min(self.queries.len()).max(1));
+        let (block, first, dim) = (&self.block, self.next, self.dim);
+        let (kernel, metric) = (&self.kernel, self.metric);
+        let (sample, queries) = (&self.sample, &self.queries);
+        std::thread::scope(|scope| {
+            for (c, best) in self.best.chunks_mut(per.max(1)).enumerate() {
+                scope.spawn(move || {
+                    for (j, list) in best.iter_mut().enumerate() {
+                        let qi = c * per + j;
+                        for (i, v) in block.chunks_exact(dim).enumerate() {
+                            if sample[qi] == first + i {
+                                continue;
+                            }
+                            offer(
+                                list,
+                                distance(kernel, metric, &queries[qi], v),
+                                (first + i) as u32,
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        self.next += self.block.len() / dim;
+        self.block.clear();
+    }
+
+    /// the rows of the exact top `K` of each sampled query, in the order of `truth`
+    fn finish(&mut self) -> Vec<Vec<u32>> {
+        self.flush();
+        std::mem::take(&mut self.best)
+            .into_iter()
+            .map(|mut all| {
+                all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                all.truncate(K);
+                all.into_iter().map(|(_, r)| r).collect()
+            })
+            .collect()
+    }
+}
+
+/// `measure` for a segment whose build kept no rows: the exact top 10 came from the scan of the build (`Exact`), and the walks are not
+/// rescored: a row of the exact top 10 that is among the rows that a search would rescore ends in its answer, so the recall of a beam is the
+/// share of the exact top 10 that is among the candidates of the walk (`graph::candidates_leaving_out`).
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> Measured {
+    let top = exact.finish();
+    let (sample, queries) = (&exact.sample, &exact.queries);
+    pick(all, |ef| {
+        recall_over(sample.len(), threads, |qi, s| match candidates_leaving_out(
+            seg,
+            &queries[qi],
+            sample[qi],
+            K,
+            ef,
+            s,
+        ) {
+            Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
+            None => top[qi].len(),
+        })
+    })
 }
 
 /// the effort that the measurement chooses for a segment that holds its own vectors (a test compares it with the footer's)
@@ -332,6 +484,96 @@ pub(crate) fn measured_image(
         }
         None => measure(&seg, &OwnRows(&seg), None, threads, false).chosen,
     };
+    drop(seg);
+    set_effort(&mut bytes, chosen as u32);
+    bytes
+}
+
+/// Reads row `position` of a build on codes from the host, in graph form (normalized for cosine as the build does), into the buffer; false
+/// when the row cannot be read. It is called after the read transaction of the build has ended, one row at a time.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+pub(crate) type ReadRow<'a> = &'a mut dyn FnMut(usize, &mut Vec<f32>) -> bool;
+
+/// The exact top 10 of the sampled rows of a build on codes, scored after the build and outside the read transaction that made the codes
+/// (issue #747): the rows are read from the host again, one at a time, and each is checked against the codes that the build holds, so a row
+/// that changed between the two reads is found and the build is not measured (it keeps the default effort). Memory: the queries, the lists
+/// and one block of rows, and no array of the rows.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+fn exact_of(
+    built: &Built,
+    dim: usize,
+    metric: Metric,
+    params: &GraphParams,
+    order: SumOrder,
+    threads: usize,
+    read: ReadRow<'_>,
+) -> Option<Exact> {
+    let n = built.ids.len();
+    let sample = sample_of(params.seed, n)?;
+    let sq8 = built.sq8.as_ref()?;
+    let kernel = Kernel::of(order);
+    let mut codes = vec![0i8; dim];
+    let mut row = Vec::with_capacity(dim);
+    // the row as the build quantized it, and then in the form of the exact scan
+    let mut next = |at: usize, row: &mut Vec<f32>| -> Option<()> {
+        row.clear();
+        if !read(at, row) || row.len() != dim {
+            return None;
+        }
+        let (b, d, nn) = crate::build::quantize(row, &mut codes);
+        let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
+            && b.to_bits() == sq8.base[at].to_bits()
+            && d.to_bits() == sq8.delta[at].to_bits()
+            && nn.to_bits() == sq8.norm[at].to_bits();
+        if !same {
+            return None;
+        }
+        crate::view::normalize(&kernel, metric, row);
+        Some(())
+    };
+    let mut queries = Vec::with_capacity(sample.len());
+    for &p in &sample {
+        next(p, &mut row)?;
+        queries.push(row.clone());
+    }
+    let mut exact = Exact::new(sample, queries, kernel, metric, threads);
+    for at in 0..n {
+        next(at, &mut row)?;
+        exact.push(&row);
+    }
+    Some(exact)
+}
+
+/// `built_image_with` for a build on codes over external vectors (issue #747), with the measured effort in its footer when the build is
+/// measured (see `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the image is written without any, and the
+/// walk of the measurement reads the codes and the links of the segment alone. Without `read`, or when a row cannot be read or has changed,
+/// the segment is not measured.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measured_image_on_codes(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+    order: SumOrder,
+    threads: usize,
+    read: Option<ReadRow<'_>>,
+) -> Vec<u8> {
+    let exact = match read {
+        Some(read) if wanted(&built, &params) => {
+            exact_of(&built, dim, metric, &params, order, threads, read)
+        }
+        _ => None,
+    };
+    let mut bytes = built_image_with(built, dim, metric, params, vers, true);
+    let Some(exact) = exact else {
+        return bytes;
+    };
+    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, true) else {
+        return bytes;
+    };
+    let chosen = measure_codes(&seg, exact, threads, false).chosen;
     drop(seg);
     set_effort(&mut bytes, chosen as u32);
     bytes
@@ -757,5 +999,226 @@ mod tests {
         seg.search(q, &SearchParams::new(10, 200).compact_ef(80), &mut b)
             .unwrap();
         assert!(a.distance_work() > b.distance_work());
+    }
+
+    /// a build on codes over external vectors (`Sq8Sym`, the adapter's way) and the rows as the adapter hands them to `Exact`: the stored form
+    /// (`normalize`), then the graph form and `normalize` again, which is what `BuildRows::row` gives for the kept rows
+    fn on_codes(v: &[f32], metric: Metric) -> (Vec<u8>, Kept, Vec<f32>) {
+        let n = v.len() / DIM;
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        p.build_precision = Some(crate::config::BuildPrecision::Sq8Sym);
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let mut stored = v.to_vec();
+        let mut again = Vec::new();
+        for row in stored.as_chunks_mut::<DIM>().0 {
+            crate::view::normalize(&kernel, metric, row);
+            let mut r = row.to_vec();
+            crate::build::graph_form_in_place(metric, &mut r);
+            crate::view::normalize(&kernel, metric, &mut r);
+            again.extend(r);
+        }
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let mut b = GraphBuilder::new(DIM, metric, kernel, &p).unwrap();
+        b.add_many_owned(&ids, stored, 1, &mut Pace::new(), &|_, _| Ok(()))
+            .unwrap();
+        let mut built = b.finish();
+        let kept = Kept::F32(std::mem::take(&mut built.vectors));
+        let bytes = built_image_with(built, DIM, metric, p, &vec![0; n], true);
+        (bytes, kept, again)
+    }
+
+    /// issue #747: the exact top 10 collected while the rows go by, and the recall of the candidates of the walk, are those of the scan over
+    /// the kept rows and the rescored walk: the same effort and the same recall at every beam, whatever the number of threads of the scan
+    #[test]
+    fn a_measurement_on_codes_is_the_one_on_the_kept_rows() {
+        let n = 3000;
+        for metric in [Metric::L2, Metric::Cosine] {
+            let v = rows(n);
+            let (bytes, kept, again) = on_codes(&v, metric);
+            let seg = Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                .unwrap();
+            let held = BuildRows {
+                seg: &seg,
+                kept: &kept,
+            };
+            // the rows that the adapter hands over are the rows of `BuildRows`, to the bit
+            let mut buf = Vec::new();
+            for r in 0..n {
+                assert_eq!(
+                    Rows::row(&held, r, &mut buf),
+                    &again[r * DIM..(r + 1) * DIM]
+                );
+            }
+            let want = measure(&seg, &held, Some(&held), 1, true);
+            let sample = sample_rows(seg.info.seed, n, SAMPLE);
+            for threads in [1, 3] {
+                let queries: Vec<Vec<f32>> = sample
+                    .iter()
+                    .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                    .collect();
+                let mut exact = Exact::new(sample.clone(), queries, seg.kernel, metric, threads);
+                for row in again.as_chunks::<DIM>().0 {
+                    exact.push(row);
+                }
+                let got = measure_codes(&seg, exact, threads, true);
+                assert_eq!(got.recalls, want.recalls, "{metric:?} {threads} threads");
+                assert_eq!(got.chosen, want.chosen);
+            }
+        }
+    }
+
+    /// a row with an infinite value (an unsampled one: as a query it makes NaN of every distance), or a zero vector (sampled or not) (under cosine too), goes through the scan as before: the same
+    /// answer as the scan over the kept rows. A value that is not a number makes every distance of its row NaN, whose order the rescore of a
+    /// walk and the sort of the exact scan do not agree on, so there the two measurements are not compared (next test)
+    #[test]
+    fn rows_that_are_not_finite_or_are_zero_go_through_the_scan_as_before() {
+        let n = 2000;
+        for metric in [Metric::L2, Metric::Cosine] {
+            let mut v = rows(n);
+            let sample = sample_rows(42, n, SAMPLE);
+            let plain: Vec<usize> = (0..n).filter(|r| !sample.contains(r)).collect();
+            v[plain[13] * DIM..(plain[13] + 1) * DIM].fill(0.0);
+            if metric == Metric::L2 {
+                // under cosine an infinite value makes a NaN row (its norm is infinite), and a sampled zero query is at one distance from
+                // every row, where the order of ties differs between a rescore and the scan: both are the NaN and tie cases, not compared
+                v[plain[7] * DIM + 2] = f32::INFINITY;
+                v[plain[11] * DIM + 4] = f32::NEG_INFINITY;
+                v[sample[9] * DIM..(sample[9] + 1) * DIM].fill(0.0);
+            }
+            let (bytes, kept, again) = on_codes(&v, metric);
+            let seg = Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                .unwrap();
+            let held = BuildRows {
+                seg: &seg,
+                kept: &kept,
+            };
+            let want = measure(&seg, &held, Some(&held), 1, true);
+            let queries: Vec<Vec<f32>> = sample
+                .iter()
+                .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                .collect();
+            let mut exact = Exact::new(sample.clone(), queries, seg.kernel, metric, 1);
+            for row in again.as_chunks::<DIM>().0 {
+                exact.push(row);
+            }
+            let got = measure_codes(&seg, exact, 1, true);
+            assert_eq!(got.recalls, want.recalls, "{metric:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_does_not_stop_the_measurement() {
+        let n = 2000;
+        for metric in [Metric::L2, Metric::Cosine] {
+            let mut v = rows(n);
+            let sample = sample_rows(42, n, SAMPLE);
+            v[sample[3] * DIM] = f32::NAN;
+            v[(sample[4] + 1) * DIM + 1] = f32::NAN;
+            let (bytes, kept, again) = on_codes(&v, metric);
+            let seg = Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                .unwrap();
+            let held = BuildRows {
+                seg: &seg,
+                kept: &kept,
+            };
+            let _ = measure(&seg, &held, Some(&held), 2, true);
+            let queries: Vec<Vec<f32>> = sample
+                .iter()
+                .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                .collect();
+            let mut exact = Exact::new(sample.clone(), queries, seg.kernel, metric, 2);
+            for row in again.as_chunks::<DIM>().0 {
+                exact.push(row);
+            }
+            let got = measure_codes(&seg, exact, 2, true);
+            assert!(got.recalls.iter().all(|r| (0.0..=1.0).contains(&r.1)));
+        }
+    }
+
+    /// the two measurements on rows at equal distances (issue #747, review): every row one of 40 identical vectors, and a mix of identical
+    /// clusters and distinct rows
+    #[test]
+    fn a_measurement_on_codes_agrees_with_the_kept_rows_where_distances_tie() {
+        let n = 2000;
+        let base = rows(40);
+        for metric in [Metric::L2, Metric::Cosine] {
+            for distinct in [0usize, 700] {
+                let fresh = rows(n);
+                let mut v = Vec::with_capacity(n * DIM);
+                for i in 0..n {
+                    let src = if i < distinct {
+                        &fresh[i * DIM..(i + 1) * DIM]
+                    } else {
+                        &base[(i % 40) * DIM..(i % 40 + 1) * DIM]
+                    };
+                    v.extend_from_slice(src);
+                }
+                let (bytes, kept, again) = on_codes(&v, metric);
+                let seg =
+                    Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                        .unwrap();
+                let held = BuildRows {
+                    seg: &seg,
+                    kept: &kept,
+                };
+                let want = measure(&seg, &held, Some(&held), 1, true);
+                let sample = sample_rows(seg.info.seed, n, SAMPLE);
+                let queries: Vec<Vec<f32>> = sample
+                    .iter()
+                    .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                    .collect();
+                let mut exact = Exact::new(sample, queries, seg.kernel, metric, 1);
+                for row in again.as_chunks::<DIM>().0 {
+                    exact.push(row);
+                }
+                let got = measure_codes(&seg, exact, 1, true);
+                // Rows at one distance are the same answer to a query. The scan over kept rows counts the walk's final top 10 against the
+                // ten that the row number picks among them, so it counts a tied row that the walk returned instead as a miss (0.2 against 0.99
+                // with 40 identical vectors). The codes only count the candidates against the same ten, which is never more than the rows
+                // at the right distance that the walk found, so it is at least the kept-row figure and not above the real recall.
+                for (a, b) in got.recalls.iter().zip(&want.recalls) {
+                    assert!(a.1 >= b.1, "{metric:?} {distinct} distinct: {a:?} {b:?}");
+                    assert!(a.1 <= 1.0);
+                }
+                if distinct == 0 {
+                    assert!(got.recalls.iter().all(|r| r.1 > 0.9), "{:?}", got.recalls);
+                }
+            }
+        }
+    }
+
+    /// the rows are read again after the build, and a row that is not the one that the build quantized, or that cannot be read, stops the
+    /// measurement
+    #[test]
+    fn rows_that_changed_since_the_build_are_not_measured() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let metric = Metric::L2;
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        p.build_precision = Some(crate::config::BuildPrecision::Sq8Sym);
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let mut b = GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        b.add_many_owned(&ids, v.clone(), 2, &mut Pace::new(), &|_, _| Ok(()))
+            .unwrap();
+        let built = b.finish();
+        let read_of = |changed: Option<usize>, gone: Option<usize>| {
+            let v = &v;
+            move |at: usize, out: &mut Vec<f32>| {
+                out.extend_from_slice(&v[at * DIM..(at + 1) * DIM]);
+                if changed == Some(at) {
+                    out[0] += 0.25;
+                }
+                gone != Some(at)
+            }
+        };
+        let run = |changed, gone| {
+            let mut read = read_of(changed, gone);
+            exact_of(&built, DIM, metric, &p, SumOrder::Scalar, 2, &mut read)
+        };
+        assert!(run(None, None).is_some());
+        assert!(run(Some(n - 1), None).is_none());
+        assert!(run(None, Some(n / 2)).is_none());
     }
 }

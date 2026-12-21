@@ -235,9 +235,21 @@ fn rows_that_are_not_finite_or_not_there_behave_as_before() {
                 hits.iter().all(|h| !h.is_empty()),
                 "{metric:?} {precision:?}"
             );
-            // a row that is gone from the host (no mark) and one that is short stop the merge
+            // a row that is gone from the host (no mark) and one that is short (no mark) refuse the merge, and a short one in the tail the seal
             host(&c, &rows[..50], 600);
             assert!(ix.seal(&c).unwrap());
+            // the host's triggers are dropped, so that a change of the host table leaves no mark and the merge has to read the row
+            let triggers: Vec<String> = c
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(!triggers.is_empty());
+            for t in triggers {
+                c.execute_batch(&format!("DROP TRIGGER \"{t}\"")).unwrap();
+            }
             c.execute("DELETE FROM h WHERE id = 5", []).unwrap();
             errors.push(ix.prepare_merge(&c, true).err().map(|e| e.to_string()));
             c.execute("INSERT INTO h (id, v) VALUES (5, x'0000')", [])
@@ -248,10 +260,7 @@ fn rows_that_are_not_finite_or_not_there_behave_as_before() {
                 .unwrap();
             errors.push(ix.seal(&c).err().map(|e| e.to_string()));
         }
-        assert!(
-            errors[2].is_some() && errors[5].is_some(),
-            "{metric:?}: {errors:?}"
-        );
+        assert!(errors.iter().all(Option::is_some), "{metric:?}: {errors:?}");
         assert_eq!(errors[..3], errors[3..], "{metric:?}");
     }
 }

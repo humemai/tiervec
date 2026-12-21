@@ -982,6 +982,7 @@ pub(crate) fn search_leaving_out(
 /// them (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
 /// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. `None` where `search_leaving_out`
 /// has `None`.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) fn candidates_leaving_out(
     seg: &Segment,
     query: &[f32],

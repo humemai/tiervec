@@ -289,6 +289,7 @@ fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
 
 /// The sampled rows of a segment of `n` rows that a build on codes measures: their positions in the order of the build (the row numbers of the
 /// segment), a function of the seed and `n` alone, so that the caller knows them before it reads a row. `None` below `MEASURE_MIN_ROWS`.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) fn sample_of(seed: i64, n: usize) -> Option<Vec<usize>> {
     (n >= MEASURE_MIN_ROWS).then(|| sample_rows(seed, n, SAMPLE))
 }
@@ -297,6 +298,7 @@ pub(crate) fn sample_of(seed: i64, n: usize) -> Option<Vec<usize>> {
 /// vectors for the scan of `truth` afterwards. Memory: the queries, the lists, and one block of rows. The rows are pushed in the form that
 /// `BuildRows::row` gives (the form of the graph, normalized again), so the distances are those of the scan over the kept rows, and the lists
 /// are filled in the same order and by the same rule (`offer`), so the answer is the same.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) struct Exact {
     sample: Vec<usize>,
     queries: Vec<Vec<f32>>,
@@ -311,8 +313,10 @@ pub(crate) struct Exact {
 }
 
 /// the rows that are scored together
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 const BLOCK_ROWS: usize = 1024;
 
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 impl Exact {
     /// `queries` are the sampled rows (`sample`, from `sample_of`) in the form that `push` takes
     pub(crate) fn new(
@@ -396,6 +400,7 @@ impl Exact {
 /// `measure` for a segment whose build kept no rows: the exact top 10 came from the scan of the build (`Exact`), and the walks are not
 /// rescored: a row of the exact top 10 that is among the rows that a search would rescore ends in its answer, so the recall of a beam is the
 /// share of the exact top 10 that is among the candidates of the walk (`graph::candidates_leaving_out`).
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> Measured {
     let top = exact.finish();
     let (sample, queries) = (&exact.sample, &exact.queries);
@@ -486,12 +491,14 @@ pub(crate) fn measured_image(
 
 /// Reads row `position` of a build on codes from the host, in graph form (normalized for cosine as the build does), into the buffer; false
 /// when the row cannot be read. It is called after the read transaction of the build has ended, one row at a time.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) type ReadRow<'a> = &'a mut dyn FnMut(usize, &mut Vec<f32>) -> bool;
 
 /// The exact top 10 of the sampled rows of a build on codes, scored after the build and outside the read transaction that made the codes
 /// (issue #747): the rows are read from the host again, one at a time, and each is checked against the codes that the build holds, so a row
 /// that changed between the two reads is found and the build is not measured (it keeps the default effort). Memory: the queries, the lists
 /// and one block of rows, and no array of the rows.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 fn exact_of(
     built: &Built,
     dim: usize,
@@ -541,6 +548,7 @@ fn exact_of(
 /// measured (see `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the image is written without any, and the
 /// walk of the measurement reads the codes and the links of the segment alone. Without `read`, or when a row cannot be read or has changed,
 /// the segment is not measured.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn measured_image_on_codes(
     built: Built,

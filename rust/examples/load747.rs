@@ -96,14 +96,15 @@ fn bytes_of(v: &[f32]) -> Vec<u8> {
 }
 
 /// `VmHWM` (the peak resident set) in bytes
-fn hwm() -> u64 {
+fn hwm() -> Result<u64, String> {
     fs::read_to_string("/proc/self/status")
-        .unwrap_or_default()
+        .map_err(|e| format!("cannot read /proc/self/status: {e}"))?
         .lines()
         .find_map(|l| l.strip_prefix("VmHWM:"))
         .and_then(|r| r.trim().strip_suffix("kB"))
         .and_then(|n| n.trim().parse::<u64>().ok())
-        .map_or(0, |k| k * 1024)
+        .map(|k| k * 1024)
+        .ok_or_else(|| "no VmHWM line in /proc/self/status".to_string())
 }
 
 fn run() -> Result<(), String> {
@@ -140,7 +141,7 @@ fn run() -> Result<(), String> {
     let dir = o
         .get("dir")
         .cloned()
-        .unwrap_or_else(|| "/home/tk/build-scratch/tmp/tv747".into());
+        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let db = format!("{dir}/load747-{arm}-{}.db", std::process::id());
     let unit = metric == Metric::Cosine;
@@ -217,8 +218,9 @@ fn run() -> Result<(), String> {
         .collect();
     drop(data);
     // the peak of the resident set starts here, at what the process holds now
-    let _ = fs::write("/proc/self/clear_refs", "5");
-    let start = hwm();
+    fs::write("/proc/self/clear_refs", "5")
+        .map_err(|e| format!("the peak of the resident set could not be reset: {e}"))?;
+    let start = hwm()?;
     let t = Instant::now();
     let ok = if op == "merge" {
         ix.merge_now(&conn).map_err(|e| e.to_string())?
@@ -227,7 +229,7 @@ fn run() -> Result<(), String> {
     };
     println!("T_BUILD {:.3}", t.elapsed().as_secs_f64());
     println!("DONE {ok}");
-    println!("VMHWM_BYTES {}", hwm());
+    println!("VMHWM_BYTES {}", hwm()?);
     println!("VMHWM_AT_START_BYTES {start}");
     println!(
         "SEGMENTS {}",

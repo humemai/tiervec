@@ -237,6 +237,10 @@ pub(crate) fn search_sources<'a>(
     let small = graph::small_by_hint(params.filter, ef);
     // `compactEfSearch`: a segment that walks on codes walks with its own beam, and the tier rescores that many rows in fp32
     let efc = params.ef_compact.unwrap_or(params.ef).max(params.k);
+    // a search that names no effort walks each segment on codes with the larger of that floor and the beam that the segment's build measured
+    // (`SearchParams::beam_of`), and the tier rescores as many rows as the widest of those walks: a segment that holds nearly all the rows
+    // gets nearly all of its own measured beam, and the beam is not shared out by rows as `split_beam` does for fp32 walks
+    let mut efr = efc;
     // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
     // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
     let mut pending: Vec<Pending<'_>> = Vec::new();
@@ -257,7 +261,9 @@ pub(crate) fn search_sources<'a>(
             let found = if small {
                 graph::scan_found(segment, query, params, hidden, scratch, true)
             } else {
-                graph::search_found(segment, query, params, efc, hidden, scratch, true)
+                let beam = params.beam_of(segment);
+                efr = efr.max(beam);
+                graph::search_found(segment, query, params, beam, hidden, scratch, true)
             };
             out.fp32 += scratch.fp32;
             out.scans += scratch.scans;
@@ -300,7 +306,7 @@ pub(crate) fn search_sources<'a>(
     out.fp32 += rescore_once(
         &pending,
         query,
-        efc,
+        efr,
         params.context,
         params.vectors,
         lists,

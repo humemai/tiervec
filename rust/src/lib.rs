@@ -53,6 +53,7 @@ mod build;
 mod config;
 mod context;
 mod crc32c;
+mod effort;
 mod error;
 mod flat;
 mod fs;
@@ -86,6 +87,7 @@ pub use config::{
     VectorStorage,
 };
 pub use context::{Freshness, POLL_INTERVAL, SearchContext, SearchResult};
+pub use effort::{EFFORTS, MEASURE_MIN_ROWS, Measured, Probe, SAMPLE, TARGET, probe};
 pub use error::Error;
 pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};

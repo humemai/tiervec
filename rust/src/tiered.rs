@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace};
 use crate::config::{Config, GraphParams, VectorStorage};
+use crate::effort::measured_image;
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -34,7 +35,6 @@ use crate::sync::{
 };
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, SearchStats, View, stored_form};
-use crate::writer::{built_image, segment_of};
 use layout::Layout;
 pub use maintain::{Health, SegmentLayout, Stats, Work};
 use maintain::{Maint, Turn};
@@ -900,6 +900,16 @@ impl TieredIndex {
             .collect()
     }
 
+    /// per segment, oldest first, the rows and the effort that its build measured, 0 for none (a test hook, as `segments_mapped`)
+    #[doc(hidden)]
+    pub fn segments_measured(&self) -> Vec<(usize, u32)> {
+        lock(&self.write)
+            .segs
+            .iter()
+            .map(|p| (p.segment.info().n, p.segment.info().measured_effort))
+            .collect()
+    }
+
     /// per segment, oldest first, whether it holds SQ8 codes (a test hook, as `segments_mapped`)
     pub fn segments_sq8(&self) -> Vec<bool> {
         lock(&self.write)
@@ -919,7 +929,7 @@ impl TieredIndex {
     pub fn default_params(&self, k: usize) -> SearchParams<'static> {
         let w = lock(&self.write);
         SearchParams::new(k, w.cfg.graph.ef_search as usize)
-            .compact_ef(w.cfg.compact_ef_search as usize)
+            .compact_floor(w.cfg.compact_ef_search as usize)
     }
 
     pub fn config(&self) -> Config {
@@ -1350,12 +1360,22 @@ impl TieredIndex {
             )?;
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
             let built = builder.finish();
+            // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
+            let bytes = measured_image(
+                built,
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                false,
+                self.order,
+                threads,
+            );
             let Some(spill) = &spill else {
-                let segment = segment_of(built, self.dim, self.metric, graph, &vers, self.order)?;
+                let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
                 out.push((segment, None));
                 continue;
             };
-            let bytes = built_image(built, self.dim, self.metric, graph, &vers);
             out.push(self.spill_image(spill, &bytes)?);
         }
         Ok(out)
@@ -1414,11 +1434,20 @@ impl TieredIndex {
         } else {
             None
         };
+        let bytes = measured_image(
+            built,
+            self.dim,
+            self.metric,
+            params,
+            &by_row,
+            false,
+            self.order,
+            threads,
+        );
         let Some(spill) = &spill else {
-            let segment = segment_of(built, self.dim, self.metric, params, &by_row, self.order)?;
+            let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
             return Ok((segment, None));
         };
-        let bytes = built_image(built, self.dim, self.metric, params, &by_row);
         self.spill_image(spill, &bytes)
     }
 
@@ -1545,6 +1574,61 @@ mod tests {
 
     fn cfg() -> Config {
         Config::defaults()
+    }
+
+    /// issue #746: a segment of at least `MEASURE_MIN_ROWS` rows that walks on codes keeps the effort that its build measured, one below it
+    /// keeps none, and after a merge the number is the one of the new segment (the measurement of its rows), not of an input
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_seal_and_a_merge_measure_their_own_segment() {
+        let dim = 8usize;
+        let mut c = cfg();
+        c.graph.sq8 = true;
+        c.build_threads = 2;
+        c.tail_limit = 200_000;
+        c.vector_storage = VectorStorage::Heap;
+        let t = TieredIndex::create_with(dim, Metric::L2, c, SumOrder::Scalar).unwrap();
+        let mut state = 5u64;
+        let mut v = |id: i64| -> Vec<f32> {
+            (0..dim)
+                .map(|j| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407 + id as u64 + j as u64);
+                    (state >> 40) as f32 / (1u64 << 24) as f32
+                })
+                .collect()
+        };
+        for id in 0..30_000i64 {
+            t.add(id, &v(id)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        for id in 30_000..60_000i64 {
+            t.add(id, &v(id)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        assert_eq!(
+            t.segments_measured(),
+            [(30_000, 0), (30_000, 0)],
+            "below the least rows nothing is measured"
+        );
+        assert!(t.merge_now().unwrap());
+        let seen = t.segments_measured();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, 60_000);
+        assert!(
+            crate::effort::EFFORTS.contains(&(seen[0].1 as usize)),
+            "{seen:?}"
+        );
+        let w = lock(&t.write);
+        let mut copy = Segment::from_image(
+            w.segs[0].segment.to_image(),
+            Path::new("<copy>"),
+            SumOrder::Scalar,
+        )
+        .unwrap();
+        copy.info.measured_effort = 0;
+        assert_eq!(crate::effort::chosen_for(&copy, 2) as u32, seen[0].1);
     }
 
     /// a merge is charged the fp32 rows that it widens from fp16 segments (`4 * dim` a row), a seal and an fp32 tier are not

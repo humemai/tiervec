@@ -25,6 +25,9 @@ const MAX_LEVEL: usize = 15;
 pub(crate) struct Built {
     pub(crate) ids: Vec<i64>,
     pub(crate) vectors: Vec<f32>,
+    /// the fp16 copy that a build on fp16 rows (`add_many_half`) read, which holds the rows when `vectors` is empty (the measurement of
+    /// `effort.rs` reads it); empty for every other build
+    pub(crate) half: Vec<u16>,
     pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
     pub(crate) edges0: Vec<u32>,
@@ -1609,6 +1612,11 @@ impl GraphBuilder {
             }
             _ => (0, 0),
         };
+        let half = if self.n_dead == 0 {
+            std::mem::take(&mut self.half)
+        } else {
+            Vec::new()
+        };
         let (ids, vectors, sq8) = if self.n_dead == 0 {
             let sq8 = self.p.sq8.then_some(Sq8 {
                 codes: self.codes,
@@ -1646,6 +1654,7 @@ impl GraphBuilder {
         Built {
             ids,
             vectors,
+            half,
             level,
             off0,
             edges0,

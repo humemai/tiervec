@@ -97,8 +97,17 @@ pub(super) fn relayout_bytes(
     compact: bool,
     fp16: bool,
     on_heap: Layout,
+    measured: bool,
 ) -> u64 {
+    // a measured conversion reads the new image back without its rows: the codes and their parameters, and the rest of the image (the links
+    // and the ids; the rows are `4 * dim` a row of it) are held once more while the walks run
+    let measuring = if compact && measured {
+        n * (dim + 12) + image.saturating_sub(4 * n * dim)
+    } else {
+        0
+    };
     image
+        + measuring
         + n * if compact {
             dim + 12 + if fp16 { 2 * dim } else { 0 }
         } else {
@@ -310,6 +319,7 @@ impl TieredIndex {
                 compact,
                 part.segment.info().fp16,
                 Layout::on_heap(&w.cfg),
+                compact && crate::effort::relayout_measured(&part.segment, w.cfg.graph.rabitq_bits),
             );
             let Some(permit) = self.env.acquire_build(BuildKind::Merge, bytes) else {
                 return Ok(Some(false)); // the host refuses for now: the next round asks again
@@ -329,7 +339,14 @@ impl TieredIndex {
                     &computed
                 }
             };
-            let bytes = seg.to_image_with(Some(codes), true);
+            // codes that the file lacked: the segment walks on them from now, so its effort is measured on the image (`effort.rs`)
+            let bytes = crate::effort::measure_relayout(
+                seg.to_image_with(Some(codes), true),
+                seg,
+                cfg.graph.rabitq_bits,
+                self.order,
+                cfg.build_threads as usize,
+            );
             self.spill_image(&spill, &bytes)?
         } else {
             let computed;
@@ -525,19 +542,37 @@ mod tests {
         assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
     }
 
+    /// a relayout that measures the segment (issue #746) reads the new image back without its rows: the codes and their parameters, and the
+    /// links and ids of the image, are held once more; a relayout that does not measure, or one back to the heap, is not charged for it
+    #[test]
+    fn a_measured_relayout_is_charged_the_codes_and_links_that_it_reads_back() {
+        let (n, dim) = (500_000u64, 768u64);
+        let image = n * 4 * dim + 40_000_000; // the rows, and 40 MB of links and ids
+        let heap = Layout::compact(false, false);
+        let plain = relayout_bytes(image, n, dim, true, false, heap, false);
+        let measured = relayout_bytes(image, n, dim, true, false, heap, true);
+        assert_eq!(measured - plain, n * (dim + 12) + 40_000_000);
+        // the rows of the image are not charged a second time
+        assert!(measured - plain < n * 4 * dim);
+        assert_eq!(
+            relayout_bytes(image, n, dim, false, false, heap, true),
+            relayout_bytes(image, n, dim, false, false, heap, false)
+        );
+    }
+
     #[test]
     fn a_compact_relayout_of_the_fp16_copy_is_charged_its_new_half_array() {
         let (image, n, dim) = (1_000_000u64, 500u64, 768u64);
         let heap = Layout::compact(false, false);
         // fp32: mapped on reload, no new array; fp16: never mapped, so 2 * dim a row more
-        let fp32 = relayout_bytes(image, n, dim, true, false, heap);
-        let fp16 = relayout_bytes(image, n, dim, true, true, heap);
+        let fp32 = relayout_bytes(image, n, dim, true, false, heap, false);
+        let fp16 = relayout_bytes(image, n, dim, true, true, heap, false);
         assert_eq!(fp32, image + n * (dim + 12));
         assert_eq!(fp16, fp32 + n * 2 * dim);
         // back to the heap is unchanged by the copy
         assert_eq!(
-            relayout_bytes(image, n, dim, false, true, heap),
-            relayout_bytes(image, n, dim, false, false, heap)
+            relayout_bytes(image, n, dim, false, true, heap, false),
+            relayout_bytes(image, n, dim, false, false, heap, false)
         );
     }
 }

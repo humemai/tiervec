@@ -2,7 +2,7 @@
 
 Research note of 2026-12-18 for [#723](https://github.com/humemai/tiervec/issues/723). **A recommendation, not a decision.** It reads documents and code only: nothing was built or run, and no third-party code was executed. The hands-on test of DiskANN on SQLite is a separate step of #723 and is not covered here.
 
-It builds on the [host-integrated index survey](https://github.com/humemai/tiervec/blob/main/research/host-integrated-index-survey-20261217.md) of 2026-12-17, the [Rust ecosystem page](https://github.com/humemai/tiervec/blob/main/research/71-rust-pilot/ECOSYSTEM.md), [Related work](RELATED-WORK.md), and [#607](https://github.com/humemai/tiervec/issues/607). It does not repeat their tables. It adds what they lacked: the 2025 and 2026 projects, the seven needs of #723 for each serious candidate, and evidence on long streams of updates and deletes, which is what agent memory does all day.
+It builds on the [host-integrated index survey](https://github.com/humemai/tiervec/blob/main/research/host-integrated-index-survey-20261217.md) of 2026-12-17, the [Rust ecosystem page](https://github.com/humemai/tiervec/blob/main/research/71-rust-pilot/ECOSYSTEM.md), and [#607](https://github.com/humemai/tiervec/issues/607). It does not repeat their tables. It adds what they lacked: the 2025 and 2026 projects, the seven needs of #723 for each serious candidate, and evidence on long streams of updates and deletes, which is what agent memory does all day.
 
 ## Answer
 

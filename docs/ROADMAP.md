@@ -93,7 +93,7 @@ These issues are open and wait. Each has a condition under which it is taken up 
 | [#297](https://github.com/humemai/tiervec/issues/297) | Seal by age: a slow writer above smallLimit gets a new segment of about 5 rows a minute and 14 to 38 times the graph work | Revisit if a user reports the slow-writer case, or a gate run shows small segments from the seal by age. |
 | [#315](https://github.com/humemai/tiervec/issues/315) | Outside slot (S22, S23): add it as an opt-in setting, since it passed on real embeddings | Revisit when the recall gate after replaces and deletes misses because rows are cut off, or when the 0.2.0 gates pass. |
 
-The research behind the order of the parked work on agent memory is in [RELATED-WORK.md](RELATED-WORK.md), [RESEARCH-2026-11-30.md](RESEARCH-2026-11-30.md), and its [credibility check](CREDIBILITY-2026-11-30.md), and [AGENT-MEMORY-BENCHMARK.md](AGENT-MEMORY-BENCHMARK.md) defines the benchmark against other designs. A result that favors another design changes the design, breaking changes included.
+[AGENT-MEMORY-BENCHMARK.md](AGENT-MEMORY-BENCHMARK.md) defines the benchmark against other designs. A result that favors another design changes the design, breaking changes included.
 
 ## Decisions in force
 

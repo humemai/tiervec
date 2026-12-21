@@ -67,11 +67,24 @@
 //! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
 //! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
 //! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken and no plan of the same
-//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints the WAL
-//! (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) and turns the automatic checkpoint off for its own length and for the length of a publish
-//! that owns its transaction, so no publish or host commit pays for an image's WAL pages. `maintain` does all of this. The format is the
-//! one of released versions (the parts of an image are only smaller). In own-vector mode the publish still rewrites the `seg` of every
+//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints
+//! the WAL (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) after every 32 MiB of image and at its end, and turns the automatic checkpoint off for its own
+//! length and for the length of a publish that owns its transaction, so the WAL never holds much of an image and no publish or host commit pays for
+//! an image's WAL pages. `maintain` does all of this. The format is the one of released versions (the parts of an image are only smaller).
+//! In own-vector mode the publish still rewrites the `seg` of every
 //! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
+//!
+//! A merge removes its inputs the same way (issue #745): the publish takes the input rows out of `<name>_tv_seg` and `<name>_tv_del` and deletes
+//! no image row, because SQLite walks every page of a large image to free it, which held the write lock for most of a second at 1,000,000
+//! vectors. The images of the inputs then are rows that no segment names, like a staged image that nobody published, and old versions of the
+//! library never read them. `publish_merge` deletes them, four parts a transaction, after its own transaction has committed and only when the
+//! connection is idle (so every host gets it, not only `maintain`); the write lock is free between two transactions. Inside the host's
+//! transaction nothing is deleted (a rollback brings the segments back), and a crash between the publish and the cleanup leaves rows that the next
+//! staging deletes by its id rule. The merge also hands the new segment to the handle: the staging parses the image that the plan has in memory
+//! into a segment (a seal's staging too), and the publish keeps it with its `uid` where `segments` finds it, so the first search after the
+//! publish reads no image from the database. It is held apart from the cache, which a search on an older snapshot trims, it is taken only for
+//! the same `(id, uid)` (a rolled back publish leaves an entry that nothing matches), and the next publish of the same kind replaces what no
+//! search has taken. Other handles and processes read the image from the database as before.
 //!
 //! # The marks stay few (issue #742)
 //!
@@ -96,7 +109,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::limits::Limit;
@@ -285,6 +298,26 @@ const PART_BYTES: usize = 256 << 20;
 /// the most bytes in one part of a staged image, and so in one write transaction of the staging (issue #735): a writer of the host waits for
 /// at most one such transaction, never for the whole image
 const STAGE_BYTES: usize = 1 << 20;
+
+/// the bytes of a staged image after which the staging checkpoints the WAL (`PASSIVE`, on the staging's own connection): the WAL then
+/// never holds much more than this of the image, and the checkpoint that a commit of the host runs later has little to flush (issue #745).
+/// 32 MiB is about the size where one checkpoint is a fraction of a second on a laptop SSD and the number of checkpoints of a 1 GB image is
+/// still small. A test lowers it through `set_stage_checkpoint_bytes`.
+static STAGE_CHECKPOINT_BYTES: AtomicUsize = AtomicUsize::new(32 << 20);
+
+/// the most segments of one kind of publish (seal, merge) that are kept for a search to take (see `Handed`): the outputs of the newest publish
+const HANDED_MAX: usize = 16;
+
+/// Segments that a publish of this handle hands to the next search that reads them (issue #745): the plan has built the segment in memory
+/// for its staging, and a search that took it from the database would read the whole image back. An entry is `(id, uid, segment)`, and a
+/// search takes it only when its snapshot lists the same `(id, uid)`, so an entry of a publish that the host rolled back (its `uid` is gone)
+/// is never used. It is held here and not in `cache`, because a search on an older snapshot drops from `cache` what its own snapshot does not
+/// list. A search that takes an entry removes it; the next publish of the same kind replaces what is left.
+#[derive(Default)]
+struct Handed {
+    merge: Vec<(i64, i64, Arc<Segment>)>,
+    seal: Vec<(i64, i64, Arc<Segment>)>,
+}
 
 /// A segment image that `stage_seal` or `stage_merge` has already written to `<name>_tv_img` under a segment id that nothing names yet: the
 /// publish checks that the rows are all there and only flips the metadata.
@@ -661,6 +694,8 @@ pub struct SealPlan {
     image: Vec<u8>,
     /// set by `stage_seal`: the image is in the database already and `image` is empty
     staged: Option<Staged>,
+    /// set by `stage_seal`: the segment that the image makes, which the publish hands to the handle (issue #745)
+    segment: Option<Arc<Segment>>,
 }
 
 impl SealPlan {
@@ -827,6 +862,12 @@ pub struct SqliteIndex {
     live_stages: LiveStages,
     /// held while a staging takes its ids and enters them in `live_stages`, so that a later staging, whose ids are higher, sees them there
     stage_order: Mutex<()>,
+    /// segments that the last publishes handed over (see `Handed`)
+    handed: Mutex<Handed>,
+    /// how many segment images this handle has read from the database (a test of the handover reads it)
+    image_reads: AtomicU64,
+    /// the longest statement of a cleanup of images, in nanoseconds (a test and the measurement read it)
+    cleanup_longest_ns: AtomicU64,
 }
 
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
@@ -1024,6 +1065,9 @@ impl SqliteIndex {
             marks_read: AtomicU64::new(0),
             live_stages: LiveStages::default(),
             stage_order: Mutex::new(()),
+            handed: Mutex::new(Handed::default()),
+            image_reads: AtomicU64::new(0),
+            cleanup_longest_ns: AtomicU64::new(0),
         })
     }
 
@@ -1820,6 +1864,7 @@ impl SqliteIndex {
             new_watermark,
             image,
             staged: None,
+            segment: None,
         }))
     }
 
@@ -1933,7 +1978,8 @@ impl SqliteIndex {
         }
         self.warm_segments(conn)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
-        atomically_unless(conn, || {
+        let mut made: Option<(i64, i64)> = None;
+        let published = atomically_unless(conn, || {
             self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
             if self.manifest_version(conn)? != (plan.version, plan.instance) {
@@ -1985,16 +2031,20 @@ impl SqliteIndex {
                 self.hide(conn, seg, id)?;
             }
             // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
-            let inserted = conn.execute(
-                &format!(
-                    "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2)",
-                    self.t_seg
-                ),
-                params![seg, plan.rows.len() as i64],
-            )?;
-            if inserted != 1 {
+            let uid: Option<i64> = conn
+                .query_row(
+                    &format!(
+                        "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2) RETURNING uid",
+                        self.t_seg
+                    ),
+                    params![seg, plan.rows.len() as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(uid) = uid else {
                 return Ok(false);
-            }
+            };
+            made = Some((seg, uid));
             kill_point!("seal.segment_row");
             if plan.staged.is_none() {
                 self.write_image(conn, seg, &plan.image, "seal")?;
@@ -2019,7 +2069,11 @@ impl SqliteIndex {
             }
             kill_point!("seal.end");
             Ok(true)
-        })
+        })?;
+        if published && let (Some((id, uid)), Some(segment)) = (made, &plan.segment) {
+            self.hand_over(false, vec![(id, uid, Arc::clone(segment))]);
+        }
+        Ok(published)
     }
 
     /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
@@ -2253,26 +2307,27 @@ impl SqliteIndex {
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
     fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], step: &str) -> Result<()> {
-        self.write_parts(conn, seg, image, PART_BYTES, false, step)
+        self.write_parts(conn, seg, image, PART_BYTES, None, step)
             .map(|_| ())
     }
 
     /// The parts of `write_image`, each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
-    /// `step` names the kill points of the tests.
+    /// `staging` is `Some` for a staged image (written only while the manifest still has this handle's instance), holding the staged bytes
+    /// since the last checkpoint of the staging (see `STAGE_CHECKPOINT_BYTES`). `step` names the kill points of the tests.
     fn write_parts(
         &self,
         conn: &Connection,
         seg: i64,
         image: &[u8],
         cap: usize,
-        staging: bool,
+        mut staging: Option<&mut usize>,
         _step: &str,
     ) -> Result<i64> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = cap.min(limit / 2);
         // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
         // same name must not get the bytes of an old plan
-        let mut st = conn.prepare_cached(&if staging {
+        let mut st = conn.prepare_cached(&if staging.is_some() {
             format!(
                 "INSERT INTO {i} (seg, part, bytes) SELECT ?1, ?2, ?3 WHERE (SELECT instance FROM {m} WHERE k = 1) = ?4",
                 i = self.t_img,
@@ -2286,7 +2341,7 @@ impl SqliteIndex {
         })?;
         let mut parts = 0;
         for (k, bytes) in image.chunks(part).enumerate() {
-            if staging {
+            if staging.is_some() {
                 if st.execute(params![seg, k as i64, bytes, self.instance])? != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
@@ -2298,6 +2353,15 @@ impl SqliteIndex {
             }
             kill_point!("{_step}.image_part.{k}");
             parts += 1;
+            // the staged parts stay in the WAL until a checkpoint: a PASSIVE one every `STAGE_CHECKPOINT_BYTES`, so that the WAL does not
+            // grow to the size of the image and a commit of the host never has to flush all of it (issue #745)
+            if let Some(since_checkpoint) = staging.as_deref_mut() {
+                *since_checkpoint += bytes.len();
+                if *since_checkpoint >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
+                    self.checkpoint_wal(conn)?;
+                    *since_checkpoint = 0;
+                }
+            }
         }
         Ok(parts)
     }
@@ -2405,7 +2469,7 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
-        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, true, "stage")?;
+        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, Some(&mut 0), "stage")?;
         kill_point!("stage.done");
         plan.staged = Some(Staged {
             seg,
@@ -2413,7 +2477,8 @@ impl SqliteIndex {
             bytes: plan.image.len() as i64,
             _live: live,
         });
-        plan.image = Vec::new();
+        // the segment is built from the image that the plan has in memory, which the publish hands to the handle (issue #745)
+        plan.segment = self.parse_image(seg, std::mem::take(&mut plan.image)).ok();
         drop(guard);
         self.checkpoint_wal(conn)?;
         Ok(true)
@@ -2438,9 +2503,17 @@ impl SqliteIndex {
         // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
         // stage an output whose image is gone
         let mut staged = Vec::with_capacity(plan.outputs.len());
+        let mut since_checkpoint = 0;
         for (k, out) in plan.outputs.iter().enumerate() {
             let seg = first + k as i64;
-            let parts = self.write_parts(conn, seg, &out.image, STAGE_BYTES, true, "stage")?;
+            let parts = self.write_parts(
+                conn,
+                seg,
+                &out.image,
+                STAGE_BYTES,
+                Some(&mut since_checkpoint),
+                "stage",
+            )?;
             staged.push(Staged {
                 seg,
                 parts,
@@ -2449,13 +2522,117 @@ impl SqliteIndex {
             });
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
+            // one output at a time: the image is parsed and freed before the next one is, so no more than one image and one segment of
+            // the new ones are held beside each other (issue #745)
+            out.segment = self
+                .parse_image(st.seg, std::mem::take(&mut out.image))
+                .ok();
             out.staged = Some(st);
-            out.image = Vec::new();
         }
         kill_point!("stage.done");
         drop(guard);
         self.checkpoint_wal(conn)?;
         Ok(true)
+    }
+
+    /// The segment that the image of segment `id` makes, checked against the mode of the index.
+    fn parse_image(&self, id: i64, image: Vec<u8>) -> Result<Arc<Segment>> {
+        let s = Arc::new(Segment::from_hosted_image(
+            image,
+            std::path::Path::new(&format!("<segment {id} of the database>")),
+            self.order,
+        )?);
+        if s.info().external != self.external() || s.info().sq8_only != self.cfg.graph.sq8_only {
+            return Err(Error::corrupt(
+                "VEC",
+                format!("segment {id} does not match the mode of the index (own vectors, the host column or codes only)"),
+            )
+            .into());
+        }
+        Ok(s)
+    }
+
+    /// The segment that a publish handed over for `(id, uid)`, removed from the hand-over list (see `Handed`).
+    fn take_handed(&self, id: i64, uid: i64) -> Option<Arc<Segment>> {
+        let mut handed = self.handed.lock().unwrap_or_else(|p| p.into_inner());
+        let Handed { merge, seal } = &mut *handed;
+        for list in [merge, seal] {
+            if let Some(k) = list.iter().position(|e| e.0 == id && e.1 == uid) {
+                return Some(list.swap_remove(k).2);
+            }
+        }
+        None
+    }
+
+    /// Hands the segments of a publish that has committed (or is part of the host's open transaction) to the handle: `made` are
+    /// `(id, uid, segment)`. What an earlier publish of the same kind left untaken is dropped, so at most one publish's segments are held per
+    /// kind. A segment that a search has already read from the database (it is in `cache` under that `uid`) is not kept twice.
+    fn hand_over(&self, merge: bool, made: Vec<(i64, i64, Arc<Segment>)>) {
+        let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let mut handed = self.handed.lock().unwrap_or_else(|p| p.into_inner());
+        let list = if merge {
+            &mut handed.merge
+        } else {
+            &mut handed.seal
+        };
+        list.clear();
+        list.extend(
+            made.into_iter()
+                .filter(|(id, uid, _)| cache.get(id).is_none_or(|c| c.0 != *uid))
+                .take(HANDED_MAX),
+        );
+    }
+
+    /// Deletes the image rows of the segments `ids`, which a merge has taken out of `<name>_tv_seg`: four parts a statement, each a
+    /// transaction of its own, so that a writer of the host gets the lock between them (issue #745). Only rows that no segment names are
+    /// deleted, so a segment that is back (a rolled back publish) keeps its image. Call it on an idle connection. The cleanup is best
+    /// effort and ends quietly on any error (a lock held by another writer, a full disk, an I/O error): the merge has committed and must
+    /// not be reported as failed. No error is hidden by this and no image is left for good: the next staging runs `drop_unnamed_images`,
+    /// which deletes the same rows (every image that no segment names below its ids) and returns its errors (`begin_stage` uses `?`),
+    /// and nothing grows before a staging.
+    fn drop_images(&self, conn: &Connection, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg IN ({list}) AND seg NOT IN (SELECT id FROM {s}) LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?1",
+            i = self.t_img,
+            s = self.t_seg,
+            m = self.t_manifest
+        );
+        let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
+        loop {
+            let start = std::time::Instant::now();
+            let n = match conn.execute(&sql, params![self.instance]) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            self.cleanup_longest_ns
+                .fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if n == 0 {
+                break;
+            }
+        }
+    }
+
+    /// sets the bytes of staged image after which the staging checkpoints the WAL (a test lowers it; the default is 32 MiB). It is
+    /// process-wide.
+    #[doc(hidden)]
+    pub fn set_stage_checkpoint_bytes(bytes: usize) {
+        STAGE_CHECKPOINT_BYTES.store(bytes, Ordering::Relaxed);
+    }
+
+    /// how many segment images this handle has read from the database: a test of the handover of a new segment reads it
+    #[doc(hidden)]
+    pub fn image_reads(&self) -> u64 {
+        self.image_reads.load(Ordering::Relaxed)
+    }
+
+    /// the longest statement of a cleanup of images, in nanoseconds, since the last call (a test and the measurement read it)
+    #[doc(hidden)]
+    pub fn take_cleanup_longest_ns(&self) -> u64 {
+        self.cleanup_longest_ns.swap(0, Ordering::Relaxed)
     }
 
     /// Moves the write-ahead log into the database file without blocking a reader or a writer (`wal_checkpoint(PASSIVE)`), when the
@@ -2545,21 +2722,14 @@ impl SqliteIndex {
                     if stop() {
                         return Ok(None);
                     }
-                    let image = self.read_image(conn, id)?;
-                    let s = Arc::new(Segment::from_hosted_image(
-                        image,
-                        std::path::Path::new(&format!("<segment {id} of the database>")),
-                        self.order,
-                    )?);
-                    if s.info().external != self.external()
-                        || s.info().sq8_only != self.cfg.graph.sq8_only
-                    {
-                        return Err(Error::corrupt(
-                            "VEC",
-                            format!("segment {id} does not match the mode of the index (own vectors, the host column or codes only)"),
-                        )
-                        .into());
-                    }
+                    let s = match self.take_handed(id, uid) {
+                        Some(s) => s,
+                        None => {
+                            self.image_reads.fetch_add(1, Ordering::Relaxed);
+                            let image = self.read_image(conn, id)?;
+                            self.parse_image(id, image)?
+                        }
+                    };
                     cache.insert(id, (uid, Arc::clone(&s)));
                     s
                 }
@@ -3060,6 +3230,8 @@ struct MergeOut {
     image: Vec<u8>,
     /// set by `stage_merge`: the image is in the database already and `image` is empty
     staged: Option<Staged>,
+    /// set by `stage_merge`: the segment that the image makes, which the publish hands to the handle (issue #745)
+    segment: Option<Arc<Segment>>,
 }
 
 /// What `prepare_merge` built: the live rows of the segments that the rules picked, as one segment image, or several when the rows do not
@@ -3308,6 +3480,7 @@ impl SqliteIndex {
                 rows: part.to_vec(),
                 image,
                 staged: None,
+                segment: None,
             });
         }
         outputs.reverse();
@@ -3579,6 +3752,10 @@ impl SqliteIndex {
     /// and no retry of the same plan helps: open the index again and call `prepare_merge`. A caller that retries only on `Ok(false)` must treat
     /// the `Err` as such a mismatch. It also fails, naming the column, when an SQLite authorizer hides a column that the merge depends on
     /// (see `# Columns that a connection must read`).
+    ///
+    /// Cleanup: after the commit, on an idle connection, the images of the inputs are deleted in small transactions (inside the host's
+    /// transaction nothing is deleted). That cleanup never changes the result: an error in it is not returned, and the next staging
+    /// deletes what is left and reports its own errors.
     pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
         if plan.source != self.t_vec {
             return Err(Error::Argument(format!(
@@ -3593,8 +3770,10 @@ impl SqliteIndex {
             )
             .into());
         }
-        let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
-        atomically_unless(conn, || {
+        let no_checkpoint = NoAutoCheckpoint::new(conn)?;
+        // `(id, uid, segment)` of the outputs that carry their segment: handed to the handle when the publish has succeeded
+        let mut handoff: Vec<(i64, i64, Arc<Segment>)> = Vec::new();
+        let published = atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
             for &(id, uid) in &plan.inputs {
@@ -3672,40 +3851,43 @@ impl SqliteIndex {
             if removed != plan.inputs.len() {
                 return Ok(false);
             }
-            conn.execute(
-                &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_img),
-                [],
-            )?;
+            // the images of the inputs stay: no segment names them now, so they are rows like a staged image that nobody published, and
+            // `drop_images` deletes them in small transactions after the commit (issue #745). Freeing the pages of a large image here held the
+            // write lock for as long as SQLite takes to walk them
             conn.execute(
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
                 [],
             )?;
             kill_point!("merge.inputs_removed");
-            let mut planned: HashMap<i64, i64> = HashMap::new();
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;
-                let inserted = conn.execute(
-                    &format!(
-                        "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2)",
-                        self.t_seg
-                    ),
-                    params![new_seg, out.rows.len() as i64],
-                )?;
+                let uid: Option<i64> = conn
+                    .query_row(
+                        &format!(
+                            "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2) RETURNING uid",
+                            self.t_seg
+                        ),
+                        params![new_seg, out.rows.len() as i64],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 // a host trigger that ignores the insert would leave the rows in no segment once the inputs are gone
-                if inserted != 1 {
+                let Some(uid) = uid else {
                     return Ok(false);
+                };
+                if let Some(segment) = &out.segment {
+                    handoff.push((new_seg, uid, Arc::clone(segment)));
                 }
                 kill_point!("merge.segment_row.{k}");
                 if out.staged.is_none() {
                     self.write_image(conn, new_seg, &out.image, "merge")?;
                 }
-                for &(id, ver) in &out.rows {
-                    planned.insert(id, new_seg);
-                    if self.host.is_none() {
-                        let mut take = conn.prepare_cached(&format!(
-                            "UPDATE {} SET seg = ?1 WHERE id = ?2 AND ver = ?3 AND seg IN ({list})",
-                            self.t_vec
-                        ))?;
+                if self.host.is_none() {
+                    let mut take = conn.prepare_cached(&format!(
+                        "UPDATE {} SET seg = ?1 WHERE id = ?2 AND ver = ?3 AND seg IN ({list})",
+                        self.t_vec
+                    ))?;
+                    for &(id, ver) in &out.rows {
                         // a vector that was written or deleted since the plan read it is not the one of the segment: its copy there is hidden
                         if take.execute(params![new_seg, id, ver])? == 0 {
                             self.hide(conn, new_seg, id)?;
@@ -3725,9 +3907,14 @@ impl SqliteIndex {
                     return Ok(false);
                 }
             }
+            // the rows of an output are in the order of their ids, so a copy that a write hid since the plan is found by a search of the
+            // rows, not by a map of all of them (issue #745: a map of a million rows was built here, under the write lock)
             for id in newly {
-                if let Some(&new_seg) = planned.get(&id) {
-                    self.hide(conn, new_seg, id)?;
+                for (k, out) in plan.outputs.iter().enumerate() {
+                    if out.rows.binary_search_by_key(&id, |r| r.0).is_ok() {
+                        self.hide(conn, first_seg + k as i64, id)?;
+                        break;
+                    }
                 }
             }
             if self.host.is_some() {
@@ -3743,7 +3930,22 @@ impl SqliteIndex {
             }
             kill_point!("merge.end");
             Ok(true)
-        })
+        })?;
+        drop(no_checkpoint);
+        if !published {
+            return Ok(false);
+        }
+        if !handoff.is_empty() {
+            self.hand_over(true, handoff);
+        }
+        kill_point!("merge.published");
+        // on an idle connection the inputs' images are deleted now, in small transactions; inside the host's transaction nothing is
+        // deleted (a rollback would bring the segments back), and the next staging does it
+        if conn.is_autocommit() {
+            let ids: Vec<i64> = plan.inputs.iter().map(|i| i.0).collect();
+            self.drop_images(conn, &ids);
+        }
+        Ok(true)
     }
 
     /// One merge, if one is due by the rules of the settings (`prepare_merge` and `publish_merge`, on this connection). False when none was

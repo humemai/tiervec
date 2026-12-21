@@ -547,6 +547,46 @@ mod steps {
             .unwrap()
     }
 
+    /// a kill after the commit of a merge and before the cleanup of its input images (issue #745): the merge is published and correct,
+    /// the images of the inputs are rows that no segment names, and the next staging deletes them
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_between_the_merge_and_the_cleanup_of_its_images_leaves_a_correct_index() {
+        for host in [false, true] {
+            for op in ["merge", "stage_merge"] {
+                let path = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-cleanup-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&path);
+                setup(&path, host);
+                let before = visible(&path, host);
+                assert!(
+                    kill_at(&path, host, op, "merge.published"),
+                    "{op} (host {host}) never reached the point"
+                );
+                let killed = visible(&path, host);
+                assert_ne!(killed, before, "the merge was committed");
+                assert!(unnamed(&path) > 0, "{op} (host {host}): no image left");
+                // the same call without a kill gives the same answers
+                let twin = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-cleanup-twin-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&twin);
+                setup(&twin, host);
+                assert!(!kill_at(&twin, host, op, "none"));
+                assert_eq!(visible(&twin, host), killed, "{op} (host {host})");
+                assert_eq!(unnamed(&twin), 0);
+                // the next staging deletes what the kill left
+                assert!(!kill_at(&path, host, "stage_seal", "none"));
+                assert_eq!(unnamed(&path), 0, "{op} (host {host}): rows left behind");
+                clean(&path);
+                clean(&twin);
+            }
+        }
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "starts a process")]
     fn a_kill_between_the_staging_and_the_publish_leaves_unnamed_rows_and_no_visible_change() {

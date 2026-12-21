@@ -98,7 +98,7 @@ jobs:
         run: |
           cargo clippy -p tiervec --all-targets --features sqlite-bundled --locked -- -D warnings
           cargo clippy -p tiervec --all-targets --features sqlite-bundled,kill-points --locked -- -D warnings
-          cargo test --release --locked -p tiervec --features sqlite-bundled --test sqlite --test sqlite_host --test sqlite_host_fp16 --test sqlite_merge --test sqlite_txn --test sqlite_memory --test sqlite_search_cache --test sqlite_default_effort --test sqlite_marks
+          cargo test --release --locked -p tiervec --features sqlite-bundled --test sqlite --test sqlite_host --test sqlite_host_fp16 --test sqlite_merge --test sqlite_stage --test sqlite_txn --test sqlite_memory --test sqlite_search_cache --test sqlite_default_effort --test sqlite_marks
           cargo test --release --locked -p tiervec --features sqlite-bundled,kill-points --test sqlite_crash
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled
       # Phase 7 (#418). The Python binding: a wheel with maturin (abi3, one wheel for every Python from 3.11), installed into a fresh environment on the

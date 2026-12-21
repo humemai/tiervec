@@ -303,3 +303,259 @@ fn a_merge_plan_is_staged_and_published_with_its_outputs_named_by_the_staged_ids
         assert_eq!(nearest(&ix, &c, i), i);
     }
 }
+
+// ---- the merge publish and its cleanup (issue #745) -----------------------------------------------------------------------------------
+
+/// the number of image rows under the ids that `ids` names
+fn image_rows(c: &Connection, ids: &[i64]) -> i64 {
+    let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+    c.query_row(
+        &format!(
+            "SELECT count(*) FROM v_tv_img WHERE seg IN ({})",
+            list.join(",")
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn segment_ids(c: &Connection) -> Vec<i64> {
+    let mut st = c.prepare("SELECT id FROM v_tv_seg ORDER BY id").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// three sealed segments of 300 rows (own vectors)
+fn three_segments(db: &Db) -> (Connection, SqliteIndex) {
+    let c = db.open();
+    let ix = SqliteIndex::create(&c, "v", DIM, Metric::L2, config()).unwrap();
+    for b in 0..3i64 {
+        for i in b * 300..b * 300 + 300 {
+            ix.add(&c, i, &vector(i as u64)).unwrap();
+        }
+        assert!(ix.seal(&c).unwrap());
+    }
+    (c, ix)
+}
+
+#[test]
+fn an_error_of_the_image_cleanup_leaves_the_merge_published_and_the_next_staging_reports_it() {
+    let db = Db::new("merge-clean-error");
+    let (c, ix) = three_segments(&db);
+    let inputs = segment_ids(&c);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    // a delete of an image row fails (stands for a full disk or an I/O error)
+    c.execute_batch(
+        "CREATE TEMP TRIGGER no_img_delete BEFORE DELETE ON v_tv_img BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .unwrap();
+    // the merge committed: the cleanup after it does not turn that into an error
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    assert_eq!(segment_ids(&c).len(), 1);
+    assert!(image_rows(&c, &inputs) > 0);
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    // the next staging runs into the same error and returns it
+    for i in 900..960 {
+        ix.add(&c, i, &vector(i as u64)).unwrap();
+    }
+    let mut seal = ix.prepare_seal(&c).unwrap().unwrap();
+    let err = ix.stage_seal(&c, &mut seal).unwrap_err();
+    assert!(err.to_string().contains("disk full"), "{err}");
+    // once the error is gone the next staging deletes what was left
+    c.execute_batch("DROP TRIGGER no_img_delete").unwrap();
+    let mut seal = ix.prepare_seal(&c).unwrap().unwrap();
+    assert!(ix.stage_seal(&c, &mut seal).unwrap());
+    assert_eq!(image_rows(&c, &inputs), 0);
+    assert!(ix.publish(&c, &seal).unwrap());
+    assert_eq!(unnamed(&c), 0);
+}
+
+#[test]
+fn the_publish_of_a_merge_does_not_delete_the_images_of_its_inputs_and_the_staging_does() {
+    let db = Db::new("merge-keeps");
+    let (c, ix) = three_segments(&db);
+    let inputs = segment_ids(&c);
+    assert!(image_rows(&c, &inputs) > 0);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    // the host owns the transaction: the publish deletes nothing, before or after the commit
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    assert_eq!(segment_ids(&c).len(), 1);
+    assert!(
+        image_rows(&c, &inputs) > 0,
+        "the publish deleted the images of its inputs inside its transaction"
+    );
+    c.execute_batch("COMMIT").unwrap();
+    assert!(
+        image_rows(&c, &inputs) > 0,
+        "nothing deletes them at a commit"
+    );
+    // a search does not read them, and answers from the new segment
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    // the next staging (here a seal's) deletes them
+    for i in 900..960 {
+        ix.add(&c, i, &vector(i as u64)).unwrap();
+    }
+    let mut seal = ix.prepare_seal(&c).unwrap().unwrap();
+    assert!(ix.stage_seal(&c, &mut seal).unwrap());
+    assert_eq!(image_rows(&c, &inputs), 0);
+    assert!(ix.publish(&c, &seal).unwrap());
+    assert_eq!(unnamed(&c), 0);
+}
+
+#[test]
+fn a_merge_on_an_idle_connection_deletes_the_images_of_its_inputs_in_small_transactions() {
+    let db = Db::new("merge-cleans");
+    let (c, ix) = three_segments(&db);
+    let inputs = segment_ids(&c);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    let _ = ix.take_cleanup_longest_ns();
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    assert_eq!(image_rows(&c, &inputs), 0);
+    assert_eq!(unnamed(&c), 0);
+    assert!(ix.take_cleanup_longest_ns() > 0, "the cleanup ran");
+    // `maintain` does the same
+    let mut cfg = config();
+    cfg.max_segments = 2;
+    cfg.merge_fan = 2;
+    let db3 = Db::new("merge-cleans-maintain2");
+    let c3 = db3.open();
+    let ix3 = SqliteIndex::create(&c3, "v", DIM, Metric::L2, cfg).unwrap();
+    for b in 0..3i64 {
+        for i in b * 300..b * 300 + 300 {
+            ix3.add(&c3, i, &vector(i as u64)).unwrap();
+        }
+        assert!(ix3.seal(&c3).unwrap());
+    }
+    let before = segment_ids(&c3);
+    assert!(ix3.maintain(&c3).unwrap().merged > 0);
+    assert_eq!(image_rows(&c3, &before), 0);
+    assert_eq!(unnamed(&c3), 0);
+}
+
+#[test]
+fn the_first_search_after_a_merge_reads_no_image_from_the_database() {
+    let db = Db::new("handover");
+    let (c, ix) = three_segments(&db);
+    // the inputs are cached
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    // a reader on the snapshot before the merge
+    let old = db.open();
+    old.execute_batch("BEGIN").unwrap();
+    let before: i64 = old
+        .query_row("SELECT count(*) FROM v_tv_seg", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(before, 3);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    let reads = ix.image_reads();
+    // a search on the older snapshot in between: it sees the three inputs and drops from the cache what it does not list
+    assert_eq!(nearest(&ix, &old, 450), 450);
+    old.execute_batch("COMMIT").unwrap();
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    assert_eq!(
+        ix.image_reads(),
+        reads,
+        "a search read an image of the new segment from the database"
+    );
+    // another handle reads from the database, as before
+    let other = db.open();
+    let ix2 = SqliteIndex::open(&other, "v", config()).unwrap();
+    assert_eq!(nearest(&ix2, &other, 450), 450);
+    assert_eq!(ix2.image_reads(), 1);
+}
+
+#[test]
+fn a_seal_hands_its_segment_to_the_handle_too() {
+    let db = Db::new("handover-seal");
+    let (c, ix) = filled(&db, 0, 500);
+    let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+    assert!(ix.stage_seal(&c, &mut plan).unwrap());
+    assert!(ix.publish(&c, &plan).unwrap());
+    let reads = ix.image_reads();
+    assert_eq!(nearest(&ix, &c, 17), 17);
+    assert_eq!(ix.image_reads(), reads);
+}
+
+#[test]
+fn a_handed_segment_is_taken_only_under_its_own_uid() {
+    let db = Db::new("handover-uid");
+    let (c, ix) = three_segments(&db);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    let reads = ix.image_reads();
+    // another segment under the same id has another uid: the image in the database is the one to read
+    c.execute_batch("UPDATE v_tv_seg SET uid = uid + 1")
+        .unwrap();
+    assert_eq!(nearest(&ix, &c, 450), 450);
+    assert_eq!(ix.image_reads(), reads + 1);
+}
+
+#[test]
+fn a_merge_that_the_host_rolls_back_leaves_no_wrong_segment() {
+    let db = Db::new("handover-rollback");
+    let (c, ix) = three_segments(&db);
+    let inputs = segment_ids(&c);
+    let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut plan).unwrap());
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    // inside the transaction the new segment answers
+    assert_eq!(nearest(&ix, &c, 450), 450);
+    c.execute_batch("ROLLBACK").unwrap();
+    // the plan of the rolled back publish is given up: its staged image is deleted by the next staging
+    drop(plan);
+    assert_eq!(segment_ids(&c), inputs);
+    assert!(image_rows(&c, &inputs) > 0);
+    for i in [0, 450, 899] {
+        assert_eq!(nearest(&ix, &c, i), i);
+    }
+    // a row of the first segment is deleted, then the merge is made again: the answers are those of the live rows
+    assert!(ix.delete(&c, 10).unwrap());
+    let mut again = ix.prepare_merge(&c, true).unwrap().unwrap();
+    assert!(ix.stage_merge(&c, &mut again).unwrap());
+    assert!(ix.publish_merge(&c, &again).unwrap());
+    let reads = ix.image_reads();
+    assert_eq!(nearest(&ix, &c, 450), 450);
+    assert_ne!(nearest(&ix, &c, 10), 10, "a deleted row came back");
+    assert_eq!(ix.image_reads(), reads);
+    assert_eq!(ix.len(&c).unwrap(), 899);
+    assert_eq!(unnamed(&c), 0);
+}
+
+#[test]
+fn the_staging_checkpoints_as_it_goes_so_the_wal_stays_bounded() {
+    // the checkpoint falls after a part of the image (1 MiB), so the image is several parts
+    SqliteIndex::set_stage_checkpoint_bytes(1 << 20);
+    let db = Db::new("wal-bounded");
+    let (c, ix) = hosted(&db, 40_000);
+    let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+    // no reader is open on the database
+    let wal = wal_after(&db, &c, || assert!(ix.stage_seal(&c, &mut plan).unwrap()));
+    let image: i64 = c
+        .query_row("SELECT sum(length(bytes)) FROM v_tv_img", [], |r| r.get(0))
+        .unwrap();
+    assert!(image > 6 << 20, "image of {image} bytes");
+    assert!(
+        (wal as i64) * 3 < image,
+        "the WAL holds {wal} bytes after the staging of an image of {image} bytes"
+    );
+    assert!(ix.publish(&c, &plan).unwrap());
+    assert_eq!(nearest(&ix, &c, 5), 5);
+}

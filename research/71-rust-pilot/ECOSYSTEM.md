@@ -2,13 +2,13 @@
 
 > **Superseded on 2026-12-08.** The recommendations below to stop after the timing run and not to start the write path are replaced by the owner's decision on [#71](https://github.com/humemai/tiervec/issues/71#issuecomment-7510186062): the Rust build aims at full parity with the Java build, and the port does not wait for a host or for the 0.2.0 gates. The research text is kept as written on 2026-11-30. The design that follows from the decision is in [RUST-WRITE-PATH-DESIGN.md](../../docs/RUST-WRITE-PATH-DESIGN.md).
 
-Research for [#71](https://github.com/humemai/tiervec/issues/71), written on 2026-11-30 against `main` at `7a57832`. It adds what [RELATED-WORK.md](../../docs/RELATED-WORK.md) does not cover: what a Rust build would compete with, reuse, or serve. It decides nothing.
+Research for [#71](https://github.com/humemai/tiervec/issues/71), written on 2026-11-30 against `main` at `7a57832`. It covers what a Rust build would compete with, reuse, or serve. It decides nothing.
 
 Marks: **(read)** means read in the code, documentation, or issues of the project. **(claim)** is a project's statement about itself, not checked here. **(inferred)** is a conclusion drawn here. **(tested)** was run here. No third-party library was run, so nothing below measures another project's speed or safety.
 
 ## Answer
 
-- A general Rust vector library named tiervec would add little. Maintained projects that Rust can use already cover each of its parts, and some Rust databases have taken them up. (inferred) The projects differ in depth: USearch, DiskANN3, and LanceDB have no flag in the [credibility check](../../docs/CREDIBILITY-2026-11-30.md), hnsw_rs, hannoy, and arroy rest on one or two main authors, turbovec and the Qdrant Edge crate are under a year old, and `sqlite-vec` has one main author and no commit since 2026-05-18 (changed 2026-11-30, credibility check).
+- A general Rust vector library named tiervec would add little. Maintained projects that Rust can use already cover each of its parts, and some Rust databases have taken them up. (inferred) The projects differ in depth: USearch, DiskANN3, and LanceDB have no flag, hnsw_rs, hannoy, and arroy rest on one or two main authors, turbovec and the Qdrant Edge crate are under a year old, and `sqlite-vec` has one main author and no commit since 2026-05-18 (changed 2026-11-30).
 - No one has asked for a Rust build. The one named Rust host, HumemDB, recommends SQLite's `vec1` first and says not to port the write path now. (read)
 - What stays particular to tiervec is a contract, not an algorithm: a write is seen at once, a batch appears as a unit, a reused id is handled, the index is rebuilt from the host's rows, and the host owns threads and memory. No project read here documents all of these together, and no user was found who asks a Rust library for all of them. (inferred)
 - Recommended shape: keep the pilot as a second reader that checks the file format, run its timing comparison, and stop there. Reopen the write path when a host commits and a measurement on the agent-memory workload shows that existing libraries are not enough. (inferred)
@@ -121,7 +121,7 @@ The [README](https://github.com/unum-cloud/USearch#readme) on `main` describes 3
 
 ### Older Rust and C++ libraries
 
-(read) The author of hnsw_rs answered a [question about delete](https://github.com/jean-pierreBoth/hnswlib-rs/issues/11) in 2023 with "Not possible, at least now", and no delete function was found in `hnsw.rs`. Its dump [truncates the target files in place](https://github.com/jean-pierreBoth/hnswlib-rs/blob/3669dc6ecee50f9cb4faa46b4439042fce30aa80/src/hnswio.rs#L197). instant-distance is archived. hnswlib marks deletes and can reuse a slot ([related work](../../docs/RELATED-WORK.md#deletes-and-updates-in-graphs)), and [Voyager](https://github.com/spotify/voyager#readme) wraps it for Python and Java (claim). The base class of Faiss [refuses `remove_ids`](https://github.com/facebookresearch/faiss/blob/b14b3d693161c7b1cbc5f2e398c8234b42b04c8b/faiss/Index.cpp#L68), and no override was found in `IndexHNSW.h`. The newest `faiss` crate is from 2025-11-15, no commit has followed, and a binding keeps the C++ build (inferred).
+(read) The author of hnsw_rs answered a [question about delete](https://github.com/jean-pierreBoth/hnswlib-rs/issues/11) in 2023 with "Not possible, at least now", and no delete function was found in `hnsw.rs`. Its dump [truncates the target files in place](https://github.com/jean-pierreBoth/hnswlib-rs/blob/3669dc6ecee50f9cb4faa46b4439042fce30aa80/src/hnswio.rs#L197). instant-distance is archived. hnswlib marks deletes and can reuse a slot, and [Voyager](https://github.com/spotify/voyager#readme) wraps it for Python and Java (claim). The base class of Faiss [refuses `remove_ids`](https://github.com/facebookresearch/faiss/blob/b14b3d693161c7b1cbc5f2e398c8234b42b04c8b/faiss/Index.cpp#L68), and no override was found in `IndexHNSW.h`. The newest `faiss` crate is from 2025-11-15, no commit has followed, and a binding keeps the C++ build (inferred).
 
 ### arroy and hannoy
 
@@ -151,7 +151,7 @@ An application with one shard per data source reported that "`wal/` only ever gr
 
 ### turbovec
 
-[turbovec](https://github.com/RyanCodrai/turbovec#readme), a Rust and Python library from 2026, is a flat index with 2 or 4 bits per dimension after [TurboQuant](https://arxiv.org/abs/2504.19874). It states no training, removal in microseconds, an id allow list, and a `sync` that is "crash-safe at any byte". It says that it scans every vector and is not a graph index. All of this is its claim, from one person's repository created in March 2026, and the TurboQuant comparison it builds on is disputed ([related work](../../docs/RELATED-WORK.md#quantization-and-memory-per-vector)) (changed 2026-11-30, credibility check). For one user's memories a compressed scan may be the whole answer (inferred).
+[turbovec](https://github.com/RyanCodrai/turbovec#readme), a Rust and Python library from 2026, is a flat index with 2 or 4 bits per dimension after [TurboQuant](https://arxiv.org/abs/2504.19874). It states no training, removal in microseconds, an id allow list, and a `sync` that is "crash-safe at any byte". It says that it scans every vector and is not a graph index. All of this is its claim, from one person's repository created in March 2026, and the TurboQuant comparison it builds on is disputed (changed 2026-11-30). For one user's memories a compressed scan may be the whole answer (inferred).
 
 ### SQLite extensions
 
@@ -163,7 +163,7 @@ DuckDB's [VSS extension](https://github.com/duckdb/duckdb-vss#readme) calls itse
 
 ## Many small collections and memory per vector
 
-- tiervec measured one tier per collection against one shared filtered tier: faster, and 4.5 times the heap at 10,000 collections of 20 rows ([related work](../../docs/RELATED-WORK.md#small-collections-and-many-collections)). That figure is older than [#239](https://github.com/humemai/tiervec/pull/239), which made a tier smaller.
+- tiervec measured one tier per collection against one shared filtered tier: faster, and 4.5 times the heap at 10,000 collections of 20 rows. That figure is older than [#239](https://github.com/humemai/tiervec/pull/239), which made a tier smaller.
 - Qdrant Edge: each shard builds [its own search thread pool and, by default, 32 MiB log segments](https://github.com/qdrant/qdrant/blob/23065a0bf6857c3e5da45f6c8939cc746cc0580e/lib/edge/src/edge_shard/mod.rs#L60) (read).
 - zvec: a collection [opens a RocksDB instance per text and scalar index](https://github.com/alibaba/zvec/issues/580) (read in a user's report).
 - arroy and hannoy: many indexes inside one LMDB environment (read). `vec1`: partition keys are future work (read).
@@ -312,7 +312,7 @@ Effort is a judgement from the size and the risk of the work, not an estimate of
 
 - There is no user. The one candidate recommends another path.
 - The closest alternatives are maintained and moving: DiskANN3, Qdrant Edge, zvec, and `vec1`. Several are young (turbovec is from 2026, Qdrant Edge is in beta, zvec and `vec1` are below 1.0), so a choice made today is likely to look different in a year.
-- The open questions of the Java library, filtered search, memory per vector, and graphs under deletes ([related work](../../docs/RELATED-WORK.md#verdict)), would come along into a port. Answering them once is cheaper.
+- The open questions of the Java library, filtered search, memory per vector, and graphs under deletes, would come along into a port. Answering them once is cheaper.
 - The main argument for Rust in #71 is host coverage, and no uncovered host has asked. No speed or memory figure for the pilot exists yet.
 - Each binding adds release work on every platform.
 
@@ -334,7 +334,6 @@ Recommendations only.
 | C, Python, Node.js, WebAssembly | Nothing until a user asks, then one binding |
 | Package names | Free today. Nothing is ready to publish, so leave them |
 | GPU | Stays a non-goal |
-| Related work page | Add DiskANN3, Qdrant Edge, zvec, USearch, and turbovec to its table in a later change |
 
 Open decisions:
 

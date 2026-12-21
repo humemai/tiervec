@@ -129,7 +129,7 @@ One bounded experiment would test the verdict at low cost: implement DiskANN's p
 
 ## Sources
 
-Read on 2026-12-17, at the commits of shallow clones: duckdb/duckdb-vss `0583923`, pgvector/pgvector `0deb5b5` (tag 1.0.0 is the newest tag), timescale/pgvectorscale `45cf139`, VectorChord (now `supervc-stack/VectorChord`, formerly `tensorchord/VectorChord`) `0768657`, asg017/sqlite-vec `04d28bd`, unum-cloud/USearch `v2.26.6` and `main` `6c0fe56`, nmslib/hnswlib `ca42672`, VectorDB-NTU/RaBitQ-Library `68724b3`, microsoft/DiskANN `main` (0.64.0), facebookresearch/faiss `d0d21a3`, apache/lucene (`lucene104` codec files), lance-format/lance and qdrant/qdrant (file listings and the quantization sources named above). The existing survey is [71-rust-pilot/ECOSYSTEM.md](71-rust-pilot/ECOSYSTEM.md) and the credibility check is [docs/CREDIBILITY-2026-11-30.md](../docs/CREDIBILITY-2026-11-30.md).
+Read on 2026-12-17, at the commits of shallow clones: duckdb/duckdb-vss `0583923`, pgvector/pgvector `0deb5b5` (tag 1.0.0 is the newest tag), timescale/pgvectorscale `45cf139`, VectorChord (now `supervc-stack/VectorChord`, formerly `tensorchord/VectorChord`) `0768657`, asg017/sqlite-vec `04d28bd`, unum-cloud/USearch `v2.26.6` and `main` `6c0fe56`, nmslib/hnswlib `ca42672`, VectorDB-NTU/RaBitQ-Library `68724b3`, microsoft/DiskANN `main` (0.64.0), facebookresearch/faiss `d0d21a3`, apache/lucene (`lucene104` codec files), lance-format/lance and qdrant/qdrant (file listings and the quantization sources named above). The existing survey is [71-rust-pilot/ECOSYSTEM.md](71-rust-pilot/ECOSYSTEM.md).
 
 | Project | Stars | License (GitHub) | Created | Release or tag |
 |---|---|---|---|---|

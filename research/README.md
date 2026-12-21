@@ -15,7 +15,6 @@ Paths in these records that name `src/`, `pom.xml` or `target/` were written bef
 | [`338-vector-manifest/`](338-vector-manifest) | [#338](https://github.com/humemai/tiervec/issues/338) | The kit of the untimed derivation of exact answers for the first 3,000,000 Cohere Wikipedia rows (harness copy, pins, checksums). |
 | [`host-integrated-index-survey-20261217.md`](host-integrated-index-survey-20261217.md) | [#649](https://github.com/humemai/tiervec/issues/649) | A survey, read from code and documentation, of vector indexes that live inside a host database (VectorChord, pgvectorscale, pgvector, sqlite-vec, `vec1`, DuckDB vss, and others) and of embeddable libraries (USearch, FAISS, hnswlib, DiskANN, RaBitQ), with a verdict on adapting one instead of keeping tiervec. |
 | [`earlier-studies/`](earlier-studies) | [#104](https://github.com/humemai/tiervec/issues/104), [#106](https://github.com/humemai/tiervec/issues/106) | The one-day experiment that the sources of this repository come from, the exact-scan against graph studies, and two measurements of the imported tier, with their rules, scripts, and reports. |
-| [`255-credibility/`](255-credibility) | [#255](https://github.com/humemai/tiervec/issues/255) | The settings, the judgements, the scripts that collect and print the facts, and the raw results behind [docs/CREDIBILITY-2026-11-30.md](../docs/CREDIBILITY-2026-11-30.md). |
 
 To print the tables of #106 from the published result files, run this from the repository root:
 

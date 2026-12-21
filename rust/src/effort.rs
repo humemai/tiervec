@@ -484,10 +484,63 @@ pub(crate) fn measured_image(
     bytes
 }
 
+/// Reads row `position` of a build on codes from the host, in graph form (normalized for cosine as the build does), into the buffer; false
+/// when the row cannot be read. It is called after the read transaction of the build has ended, one row at a time.
+pub(crate) type ReadRow<'a> = &'a mut dyn FnMut(usize, &mut Vec<f32>) -> bool;
+
+/// The exact top 10 of the sampled rows of a build on codes, scored after the build and outside the read transaction that made the codes
+/// (issue #747): the rows are read from the host again, one at a time, and each is checked against the codes that the build holds, so a row
+/// that changed between the two reads is found and the build is not measured (it keeps the default effort). Memory: the queries, the lists
+/// and one block of rows, and no array of the rows.
+fn exact_of(
+    built: &Built,
+    dim: usize,
+    metric: Metric,
+    params: &GraphParams,
+    order: SumOrder,
+    threads: usize,
+    read: ReadRow<'_>,
+) -> Option<Exact> {
+    let n = built.ids.len();
+    let sample = sample_of(params.seed, n)?;
+    let sq8 = built.sq8.as_ref()?;
+    let kernel = Kernel::of(order);
+    let mut codes = vec![0i8; dim];
+    let mut row = Vec::with_capacity(dim);
+    // the row as the build quantized it, and then in the form of the exact scan
+    let mut next = |at: usize, row: &mut Vec<f32>| -> Option<()> {
+        row.clear();
+        if !read(at, row) || row.len() != dim {
+            return None;
+        }
+        let (b, d, nn) = crate::build::quantize(row, &mut codes);
+        let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
+            && b.to_bits() == sq8.base[at].to_bits()
+            && d.to_bits() == sq8.delta[at].to_bits()
+            && nn.to_bits() == sq8.norm[at].to_bits();
+        if !same {
+            return None;
+        }
+        crate::view::normalize(&kernel, metric, row);
+        Some(())
+    };
+    let mut queries = Vec::with_capacity(sample.len());
+    for &p in &sample {
+        next(p, &mut row)?;
+        queries.push(row.clone());
+    }
+    let mut exact = Exact::new(sample, queries, kernel, metric, threads);
+    for at in 0..n {
+        next(at, &mut row)?;
+        exact.push(&row);
+    }
+    Some(exact)
+}
+
 /// `built_image_with` for a build on codes over external vectors (issue #747), with the measured effort in its footer when the build is
-/// measured (see `wanted`) and `exact` holds the top 10 of its sample. The build kept no rows: the image is written without any, and the
-/// measurement reads the codes and the links of the segment alone. A build whose sample is not the segment's (`exact` of another size) is
-/// not measured.
+/// measured (see `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the image is written without any, and the
+/// walk of the measurement reads the codes and the links of the segment alone. Without `read`, or when a row cannot be read or has changed,
+/// the segment is not measured.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn measured_image_on_codes(
     built: Built,
@@ -497,13 +550,16 @@ pub(crate) fn measured_image_on_codes(
     vers: &[i64],
     order: SumOrder,
     threads: usize,
-    exact: Option<Exact>,
+    read: Option<ReadRow<'_>>,
 ) -> Vec<u8> {
-    let wanted = wanted(&built, &params);
-    let n = built.ids.len();
+    let exact = match read {
+        Some(read) if wanted(&built, &params) => {
+            exact_of(&built, dim, metric, &params, order, threads, read)
+        }
+        _ => None,
+    };
     let mut bytes = built_image_with(built, dim, metric, params, vers, true);
-    let Some(exact) = exact.filter(|e| wanted && e.sample == sample_rows(params.seed, n, SAMPLE))
-    else {
+    let Some(exact) = exact else {
         return bytes;
     };
     let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, true) else {
@@ -1070,5 +1126,91 @@ mod tests {
             let got = measure_codes(&seg, exact, 2, true);
             assert!(got.recalls.iter().all(|r| (0.0..=1.0).contains(&r.1)));
         }
+    }
+
+    /// the two measurements on rows at equal distances (issue #747, review): every row one of 40 identical vectors, and a mix of identical
+    /// clusters and distinct rows
+    #[test]
+    fn a_measurement_on_codes_agrees_with_the_kept_rows_where_distances_tie() {
+        let n = 2000;
+        let base = rows(40);
+        for metric in [Metric::L2, Metric::Cosine] {
+            for distinct in [0usize, 700] {
+                let fresh = rows(n);
+                let mut v = Vec::with_capacity(n * DIM);
+                for i in 0..n {
+                    let src = if i < distinct {
+                        &fresh[i * DIM..(i + 1) * DIM]
+                    } else {
+                        &base[(i % 40) * DIM..(i % 40 + 1) * DIM]
+                    };
+                    v.extend_from_slice(src);
+                }
+                let (bytes, kept, again) = on_codes(&v, metric);
+                let seg =
+                    Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                        .unwrap();
+                let held = BuildRows {
+                    seg: &seg,
+                    kept: &kept,
+                };
+                let want = measure(&seg, &held, Some(&held), 1, true);
+                let sample = sample_rows(seg.info.seed, n, SAMPLE);
+                let queries: Vec<Vec<f32>> = sample
+                    .iter()
+                    .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                    .collect();
+                let mut exact = Exact::new(sample, queries, seg.kernel, metric, 1);
+                for row in again.as_chunks::<DIM>().0 {
+                    exact.push(row);
+                }
+                let got = measure_codes(&seg, exact, 1, true);
+                // Rows at one distance are the same answer to a query. The scan over kept rows counts the walk's final top 10 against the
+                // ten that the row number picks among them, so it counts a tied row that the walk returned instead as a miss (0.2 against 0.99
+                // with 40 identical vectors). The codes only count the candidates against the same ten, which is never more than the rows
+                // at the right distance that the walk found, so it is at least the kept-row figure and not above the real recall.
+                for (a, b) in got.recalls.iter().zip(&want.recalls) {
+                    assert!(a.1 >= b.1, "{metric:?} {distinct} distinct: {a:?} {b:?}");
+                    assert!(a.1 <= 1.0);
+                }
+                if distinct == 0 {
+                    assert!(got.recalls.iter().all(|r| r.1 > 0.9), "{:?}", got.recalls);
+                }
+            }
+        }
+    }
+
+    /// the rows are read again after the build, and a row that is not the one that the build quantized, or that cannot be read, stops the
+    /// measurement
+    #[test]
+    fn rows_that_changed_since_the_build_are_not_measured() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let metric = Metric::L2;
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        p.build_precision = Some(crate::config::BuildPrecision::Sq8Sym);
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let mut b = GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        b.add_many_owned(&ids, v.clone(), 2, &mut Pace::new(), &|_, _| Ok(()))
+            .unwrap();
+        let built = b.finish();
+        let read_of = |changed: Option<usize>, gone: Option<usize>| {
+            let v = &v;
+            move |at: usize, out: &mut Vec<f32>| {
+                out.extend_from_slice(&v[at * DIM..(at + 1) * DIM]);
+                if changed == Some(at) {
+                    out[0] += 0.25;
+                }
+                gone != Some(at)
+            }
+        };
+        let run = |changed, gone| {
+            let mut read = read_of(changed, gone);
+            exact_of(&built, DIM, metric, &p, SumOrder::Scalar, 2, &mut read)
+        };
+        assert!(run(None, None).is_some());
+        assert!(run(Some(n - 1), None).is_none());
+        assert!(run(None, Some(n / 2)).is_none());
     }
 }

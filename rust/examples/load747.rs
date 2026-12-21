@@ -1,10 +1,11 @@
 //! The first load of a host column into the SQLite adapter (issue #747): build time, peak memory (`VmHWM`) and recall of the segment that the
 //! load makes, for the build before the change (`--arm before`: `build_precision` is named `Fp32`, so the rows are held as fp32) and after it
-//! (`--arm after`: `build_precision` is `None`, so the graph is built from the 8-bit codes). The data are clustered vectors from a fixed seed,
+//! (`--arm after`: `build_precision` is `None`, so the graph is built from the 8-bit codes); `--arm fp16` names `Fp16`, the build that a merge made
+//! before the change. The data are clustered vectors from a fixed seed,
 //! written to the host table first (in a file under `--dir`); the peak is counted from after that and the exact answers of the queries.
 //!
 //! ```text
-//! cargo run --release --features sqlite-bundled --example load747 -- --arm before|after [--rows 20000] [--dim 128]
+//! cargo run --release --features sqlite-bundled --example load747 -- --arm before|fp16|after [--rows 20000] [--dim 128]
 //!     [--metric cosine|l2] [--op seal|merge] [--threads T] [--efs 80,160,320] [--dir DIR]
 //! ```
 //!
@@ -111,11 +112,13 @@ fn run() -> Result<(), String> {
     let arm = o
         .get("arm")
         .map(String::as_str)
-        .ok_or("--arm before|after is required")?;
+        .ok_or("--arm before|fp16|after is required")?;
     let precision = match arm {
         "before" => Some(BuildPrecision::Fp32),
+        // the merge of host rows before #747 read them as fp16 (#734): the old default of `--op merge`
+        "fp16" => Some(BuildPrecision::Fp16),
         "after" => None,
-        _ => return Err("--arm is before or after".into()),
+        _ => return Err("--arm is before, fp16 or after".into()),
     };
     let rows: usize = num(&o, "rows", 20_000)?;
     let dim: usize = num(&o, "dim", 128)?;

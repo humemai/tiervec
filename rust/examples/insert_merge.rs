@@ -3,6 +3,8 @@
 //! peak anonymous memory during a merge, and the segments. One JSON line per event.
 //!
 //! Arguments: `pool.bin queries.bin codes(sq8|rabitq4) mode(rebuild|insert) seed merges limit db-file out.jsonl`
+//! Environment: `ROWS`, the rows at the start (100,000), and `SEED_SPAN`, the rows of the pool kept for each seed (three times `ROWS`); a
+//! merge that takes the largest segment uses about 0.1 times `ROWS` new pool rows.
 //! (`sq8`: an index over a host column, whose segments hold codes and links; `rabitq4`: an index over its own vectors). The pool and
 //! query files are `u32 n, u32 d`, then `n * d` little-endian f32.
 
@@ -17,12 +19,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rusqlite::{Connection, params};
 use tiervec::{Config, MergeMode, Metric, Scratch, SearchParams, SqliteIndex, distances};
 
-const INITIAL: usize = 100_000;
-const STEP: usize = 3000;
 const QUERIES: usize = 200;
-/// a merge that makes at least this many rows took the largest segment
-const BIG: usize = 50_000;
-const SEED_SPAN: usize = 300_000;
+
+/// a positive whole number from the environment
+fn setting(name: &str, default: usize) -> usize {
+    match std::env::var(name) {
+        Ok(v) => match v.parse() {
+            Ok(n) if n > 0 => n,
+            _ => panic!("{name}={v} is not a positive whole number"),
+        },
+        Err(_) => default,
+    }
+}
 
 struct Pool {
     file: File,
@@ -341,7 +349,11 @@ fn main() {
         })
         .collect();
     let dim = pool.dim;
-    let base_row = (seed as usize - 1) * SEED_SPAN;
+    let initial = setting("ROWS", 100_000);
+    let seed_span = setting("SEED_SPAN", 3 * initial);
+    // changes between two calls of the merge policy, and the rows from which a merge took the largest segment
+    let (step, large) = ((initial * 3 / 100).max(1), initial / 2);
+    let base_row = (seed as usize - 1) * seed_span;
 
     let host = codes == "sq8";
     let mut cfg = Config::defaults();
@@ -381,7 +393,7 @@ fn main() {
     };
     let (mut next_row, mut next_id) = (base_row, 0i64);
     w.conn.execute_batch("BEGIN").unwrap();
-    for _ in 0..INITIAL {
+    for _ in 0..initial {
         w.put(next_id, &pool.bytes(next_row, 1));
         live.put(next_id, next_row);
         next_id += 1;
@@ -412,7 +424,7 @@ fn main() {
     while big < merges {
         w.conn.execute_batch("BEGIN").unwrap();
         // 35 % adds, 30 % updates, 35 % deletes: the number of live rows stays near the initial one
-        for _ in 0..STEP {
+        for _ in 0..step {
             let what = rng.next() % 100;
             if what < 35 {
                 w.put(next_id, &pool.bytes(next_row, 1));
@@ -432,9 +444,9 @@ fn main() {
             }
         }
         w.conn.execute_batch("COMMIT").unwrap();
-        changes += STEP;
+        changes += step;
         assert!(
-            next_row <= base_row + SEED_SPAN,
+            next_row <= base_row + seed_span,
             "the pool span of the seed is used up"
         );
         w.seal();
@@ -473,7 +485,7 @@ fn main() {
                 .unwrap();
             merge_no += 1;
             let rows = plan.rows();
-            let is_big = rows >= BIG;
+            let is_big = rows >= large;
             let stats = plan.inserted().map_or("null".to_string(), |s| {
                 format!(
                     "{{\"kept\":{},\"dropped\":{},\"added\":{},\"churn\":{}}}",

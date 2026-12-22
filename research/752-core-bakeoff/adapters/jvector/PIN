@@ -1,0 +1,16 @@
+# Pins of the JVector adapter: fetch.sh downloads these and checks the hashes. Nothing is vendored. The jars besides jvector are its compile
+# dependencies in the 4.1.0-rc.2 pom (snakeyaml, used by the benchmark tooling, is left out) and arpack_combined_all, which netlib needs.
+JVECTOR_VERSION=4.1.0-rc.2
+JVECTOR_SOURCE_COMMIT=0761a9d0ac38568f5f66ad54698e32cf037470d7
+JARS="
+io/github/jbellis/jvector/4.1.0-rc.2/jvector-4.1.0-rc.2.jar:f3c6a44b506f52e4f8e670cea37dee59000e69e4
+org/apache/commons/commons-math3/3.6.1/commons-math3-3.6.1.jar:e4ba98f1d4b3c80ec46392f25e094a6a2e58fcbf
+org/agrona/agrona/1.20.0/agrona-1.20.0.jar:00580b67864f7739bf7778162f418ada69fa3037
+org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar:0172931663a09a1fa515567af5fbef00897d3c04
+dev/ludovic/netlib/blas/3.0.3/blas-3.0.3.jar:75e57a8d2cb98dace74ba8f6d37dddba47e7eb0c
+dev/ludovic/netlib/lapack/3.0.3/lapack-3.0.3.jar:26d94304fc8f4423d453aa4e820bc0fe7d2991f9
+net/sourceforge/f2j/arpack_combined_all/0.1/arpack_combined_all-0.1.jar:225619a060b42605b4d9fd4af11815664abf26eb
+"
+TEMURIN_RELEASE=jdk-25.0.5.1+2
+TEMURIN_FILE=OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+TEMURIN_SHA256=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0

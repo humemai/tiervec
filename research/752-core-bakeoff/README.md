@@ -10,6 +10,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
 | Adapter, Java via JNI: Lucene (and the shared JVM bridge for later Java adapters) | [`adapters/lucene`](adapters/lucene), [`adapters/jvm-bridge`](adapters/jvm-bridge) |
+| Adapter, Java via JNI: JVector | [`adapters/jvector`](adapters/jvector) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | FAISS, C++ (seven index kinds by `params`) | [`adapters/faiss`](adapters/faiss) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
@@ -131,7 +132,7 @@ The test is only as good as its power to fail: mutants of the hnswlib adapter (a
 7. `bakeoff conformance` until it passes (every line `PASS`). Then `run_check.sh` with the new adapter at 100,000 vectors, and read `meets_limits`, `violations_deleted_returned` (must be 0) and `probe_not_found` in the result line.
 8. Add a row to the table below and a short description of the adapter's choices (as the header of `adapters/hnswlib/adapter.cpp` does).
 
-### What a JVM adapter does (Lucene is built; JVector can reuse the bridge)
+### What a JVM adapter does (Lucene and JVector are built)
 
 The shared C half is [`adapters/jvm-bridge`](adapters/jvm-bridge) (its README has the contract of the Java shim); the Lucene shim is [`adapters/lucene`](adapters/lucene). The description below is the original plan, which the bridge follows except where the Lucene section says otherwise.
 
@@ -282,7 +283,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | usearch | C++ header API (`index_dense_t`) with NumKong SIMD kernels (run-time dispatch); `adapters/usearch` (done); 2.26.6 pinned, not `main` (the 3.0 rewrite cannot delete) | Apache-2.0 | one HNSW graph; `dtype` f32, f16, i8 (i8 is cosine only and drops the length); native delete (slot on a free list, next add re-links it), no update of a live key (driver removes and adds); `compact` only reorders slots, `isolate` is `isolate_after_removes`; the bulk build is serial because concurrent adds strand nodes (usearch#735, open); two more recall losses on slot reuse are known upstream (see the adapter header) |
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |
-| JVector | Java, JVM in the process (see above), Maven jar | Apache-2.0 | DiskANN-style graph with PQ and NVQ codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; on-disk graph for the save |
+| JVector | Java, JVM in the process, Maven jars; `adapters/jvector` (done, 14 of 14) | Apache-2.0 | DiskANN-style graph with a hierarchy, walking float32, PQ or ASH codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; no update call (a new ordinal plus a delete) |
 | ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
 | Intel SVS | C++ templates with CMake, needs AVX2 or AVX-512 | Apache-2.0 | `DynamicVamana` takes adds and deletes with a `consolidate` step (`bk_maintain`); LVQ and LeanVec codes; check which of the compression pieces are in the open-source tree |
 | NGT | C++ with CMake; it has a C API (`Capi.h`) | Apache-2.0 | ONNG supports insert and remove; the quantized graph (QG) is built once and does not take updates: it may fit only as a static point |

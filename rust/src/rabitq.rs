@@ -659,6 +659,13 @@ impl RabitqCodes {
         self.factors.len() - 1
     }
 
+    /// asks the cache for the code and the factors of `row` (issue #722); a hint, it reads no byte
+    pub(crate) fn prefetch(&self, rq: &Rabitq, row: usize) {
+        let cb = rq.code_bytes();
+        crate::prefetch::range(&self.codes, row * cb, cb);
+        crate::prefetch::range(&self.factors, row, 1);
+    }
+
     /// The estimate for one row and its error: `(score, bound)`. The score is higher for a nearer row (`-distance^2` for L2, the dot product
     /// otherwise, as the exact kernels of tiervec); the true score is within `bound` of it for most rows (see the module text).
     pub fn estimate(&self, rq: &Rabitq, q: &RabitqQuery, row: usize) -> (f32, f32) {

@@ -386,12 +386,14 @@ pub(crate) const PREFETCH_MIN_CODE_BYTES: usize = 2 << 20;
 #[derive(Clone, Copy, PartialEq)]
 enum Ahead {
     /// none: the default for fp32 and fp16 walks (they lose or tie at every measured size up to 100,000 rows, win only at 1,000,000 rows,
-    /// the crossover is not measured, and fp16 was not measured), for RaBitQ walks, and for SQ8 walks below `PREFETCH_MIN_CODE_BYTES`
+    /// the crossover is not measured, and fp16 was not measured), and for SQ8 and RaBitQ walks below `PREFETCH_MIN_CODE_BYTES`
     No,
     /// the SQ8 codes and their three factors
     Codes,
     /// the rows of the fp32 or fp16 vectors (only when forced on, for timing)
     Rows,
+    /// the RaBitQ code and the factors of a row
+    Rabitq,
 }
 
 /// what one search of one segment reads: the segment, the query as the kernels get it, and the rows that may be returned
@@ -461,26 +463,25 @@ impl Search<'_> {
         })
     }
 
-    /// Gather first, score second (issue #607): asks the cache for what `distance` reads of the rows of `list` that the walk has not seen,
-    /// so that the loads of the rows overlap instead of following one another. A hosted vector is not here to ask for.
+    /// Asks the cache for everything that `distance` reads of `rows` (issue #607, #722): every cache line of each row, and for the SQ8 codes their
+    /// three factors. The walk asks for the next group of four rows while it scores the one before, so the loads of a group overlap with the
+    /// scoring of the group before it. A hosted vector is not here to ask for.
     #[inline(always)]
-    fn warm(&self, s: &Scratch, list: &[u32]) {
+    fn warm(&self, rows: &[u32]) {
         if self.ahead == Ahead::No {
             return;
         }
         let dim = self.seg.info.dim;
-        for &x in list {
+        for &x in rows {
             let row = x as usize;
-            if s.stamp[row] == s.walk {
-                continue;
-            }
-            match (self.ahead, self.seg.sq8.as_ref()) {
-                (Ahead::Codes, Some(sq8)) => {
+            match (self.ahead, self.seg.sq8.as_ref(), self.seg.rabitq.as_ref()) {
+                (Ahead::Codes, Some(sq8), _) => {
                     prefetch::range(&sq8.codes, row * dim, dim);
                     prefetch::range(&sq8.base, row, 1);
                     prefetch::range(&sq8.delta, row, 1);
                     prefetch::range(&sq8.norm, row, 1);
                 }
+                (Ahead::Rabitq, _, Some(r)) => r.codes.prefetch(&r.rq, row),
                 _ => {
                     if let Vectors::Half(h) = &self.seg.vectors {
                         prefetch::range(h, row * dim, dim);
@@ -562,7 +563,10 @@ impl Search<'_> {
     fn score_rows(&self, query: &[f32], rows: &[u32], out: &mut Vec<f32>) {
         out.clear();
         let (quads, rest) = rows.as_chunks::<4>();
-        for g in quads {
+        // the next group is asked for while the one before is scored
+        self.warm(&rows[..rows.len().min(4)]);
+        for (i, g) in quads.iter().enumerate() {
+            self.warm(&rows[(4 * i + 4).min(rows.len())..(4 * i + 8).min(rows.len())]);
             out.extend(self.distance4(query, g.map(|x| x as usize)));
         }
         for &x in rest {
@@ -625,7 +629,6 @@ impl Search<'_> {
             let c = c as usize;
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
-            self.warm(s, list);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -700,7 +703,6 @@ impl Search<'_> {
             let c = c as usize;
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
-            self.warm(s, list);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -980,8 +982,17 @@ pub(crate) fn scan_found(
 /// what the walk of `seg` asks for ahead: by default the SQ8 codes of a segment of at least `PREFETCH_MIN_CODE_BYTES`, nothing else; a forced
 /// choice (`Scratch::set_prefetch`) overrides the size, and for a forced `true` the rows that the walk reads
 fn ahead(seg: &Segment, force: Option<bool>) -> Ahead {
-    if force == Some(false) || seg.rabitq.is_some() {
+    if force == Some(false) {
         return Ahead::No;
+    }
+    if let Some(r) = seg.rabitq.as_ref() {
+        // RaBitQ codes follow the size rule of the SQ8 codes (the rule was measured for SQ8 in issue #607; for RaBitQ the same bytes of codes
+        // are the one number that is known, issue #722)
+        return match force {
+            Some(true) => Ahead::Rabitq,
+            None if r.codes.code_bytes().len() >= PREFETCH_MIN_CODE_BYTES => Ahead::Rabitq,
+            _ => Ahead::No,
+        };
     }
     let codes = seg.sq8.as_ref().filter(|_| walks_on_codes(seg));
     match (codes, force) {

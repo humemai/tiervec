@@ -6,8 +6,9 @@
 /// the size of a cache line in bytes
 const LINE: usize = 64;
 
-/// the most lines of one row that are asked for: a row of fp32 at 768 dimensions is 48 lines, and the hardware streams on after a few
-const MAX_LINES: usize = 32;
+/// the most lines of one row that are asked for: a row of fp32 at 1,536 dimensions is 96 lines (the walk asks for four rows at a time, so a group is
+/// at most 384 lines, 24 KiB, which a core's L1d takes)
+const MAX_LINES: usize = 96;
 
 /// asks for the cache lines of `len` elements of `data` from element `start` on (at most `MAX_LINES` lines); an address outside the slice
 /// is harmless, the hint never faults

@@ -141,6 +141,12 @@ pub fn save(
     hook("snapshot-before-rename");
     fs::rename(&tmp, path)?;
     if let Some(dir) = path.parent() {
+        // the parent of a bare file name is the empty path
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         File::open(dir)?.sync_all()?;
     }
     Ok(bytes)

@@ -211,12 +211,19 @@ impl Index {
             [],
             |r| r.get(0),
         )?;
+        let path = PathBuf::from(format!("{}.dkindex", db.display()));
+        // remove the file before the triggers are back: a later open would see three triggers and trust it
+        if triggers != 3 {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         c.execute_batch(SCHEMA)?;
         // one log row always stays: it anchors a snapshot, and new rows get larger numbers
         c.execute_batch(
             "INSERT INTO dk_log(id, tag) SELECT NULL, random() WHERE NOT EXISTS (SELECT 1 FROM dk_log); COMMIT",
         )?;
-        let path = PathBuf::from(format!("{}.dkindex", db.display()));
         let mut snap = match triggers {
             3 => snapshot::load(&path, o.dim, o.l2, o.build),
             0 => Err("no triggers: the first open, or they were dropped".into()),
@@ -427,6 +434,12 @@ impl Shared {
         let half = if self.o.l2 { 1.0 } else { 0.5 };
         let d = |v: &[f32]| dist.evaluate_similarity(q.as_slice(), v) * half;
         let mut hits: Vec<(i64, f32)> = Vec::new();
+        // the log rows and their vectors have to come from one view: outside a transaction of the caller, open one
+        let _view = if c.is_autocommit() {
+            Some(c.unchecked_transaction()?)
+        } else {
+            None
+        };
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
         match g.as_ref() {
             None => {
@@ -458,6 +471,10 @@ impl Shared {
                 if cache.purged != after {
                     cache.rows.retain(|_, (seq, _)| *seq > after);
                     cache.purged = after;
+                }
+                // rolled-back rows leave entries behind: drop all when they outgrow the list
+                if cache.rows.len() > 4 * tail.len() + 1024 {
+                    cache.rows.clear();
                 }
                 for (&id, &(seq, tag)) in &tail {
                     let v = match cache.rows.get(&tag) {

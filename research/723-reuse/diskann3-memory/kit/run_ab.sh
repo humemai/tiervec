@@ -31,6 +31,7 @@ esac
 if [ "$OUT" = build ]; then
     [ -d "$SRC/.git" ] || git clone -q "$TIERVEC_REPO" "$SRC"
     git -C "$SRC" fetch -q origin; git -C "$SRC" checkout -q --detach "$TIERVEC_SHA"
+    [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || fail "edited files in $SRC: the build would not be the pin" 4
     # from the crate's folder: its rust-toolchain.toml names the compiler
     (cd "$C" && CARGO_TARGET_DIR="$C/target" KIT_PIN="$TIERVEC_SHA" cargo build --release --locked) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
     echo "$TIERVEC_SHA" > "$WORK/BUILT"; echo "FINAL PASS build" | tee -a "$R/console.txt"; exit 0
@@ -71,6 +72,8 @@ case "$OUT" in
         done
         [ "$(wc -l < "$R/result.jsonl")" = 4 ] || fail "smoke has not 4 rows"
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || fail "a deleted row came back"
+        ! grep -q '"probe_not_found":[1-9]' "$R/result.jsonl" || fail "a new row was not found"
+        [ "$(grep -c '"ops_done":'"$SMOKE_OPS"'[,}]' "$R/result.jsonl")" = 4 ] || fail "a smoke stream did not finish"
         ! grep -q '"errors":[1-9]' "$R/result.jsonl" || fail "the background thread had an error"
         rm -rf "$w" ;;
     summary)

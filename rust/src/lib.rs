@@ -75,6 +75,7 @@ mod quantkernel;
 mod rabitq;
 mod segment;
 mod source;
+mod sq8mean;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod sync;

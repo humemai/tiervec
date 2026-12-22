@@ -361,7 +361,7 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                     } else {
                         let mut with_codes = Segment::from_image(
                             big.segment
-                                .to_image_with(Some(&big.segment.quantized()), true),
+                                .to_image_with(Some(&big.segment.quantized(false)), true),
                             Path::new("<test>"),
                             SumOrder::Scalar,
                         )

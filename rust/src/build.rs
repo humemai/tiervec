@@ -13,11 +13,16 @@ use crate::graph::Heap;
 use crate::kernel::Kernel;
 use crate::quantkernel::QuantKernel;
 use crate::segment::{Metric, Segment, Sq8, f32_to_f16};
+use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+#[cfg(test)]
+#[path = "sq8mean_tests.rs"]
+mod sq8mean_tests;
 
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
@@ -197,6 +202,13 @@ pub(crate) struct GraphBuilder {
     qbase: Vec<f32>,
     qdelta: Vec<f32>,
     qnorm: Vec<f32>,
+    /// centered SQ8 codes (`graph.sq8Centered`, `sq8mean.rs`): the mean of the codes, empty for codes of the rows themselves
+    mean: Vec<f32>,
+    /// per row, the dot of the mean and the decoded centered row, what cosine and dot add to a code dot of two rows (empty without a mean and
+    /// for L2); filled before rows are inserted (`fill_shift`)
+    qshift: Vec<f64>,
+    /// the squared norm of the mean
+    mean_norm: f64,
     /// the precision that the distances of the insert read (`GraphParams::build_precision`)
     precision: BuildPrecision,
     qk: QuantKernel,
@@ -292,6 +304,8 @@ struct Probe {
     delta: f32,
     norm: f32,
     csum: i32,
+    /// `qshift` of the row, 0 without centering
+    shift: f64,
 }
 
 /// the sum of the codes of a row
@@ -395,6 +409,9 @@ impl GraphBuilder {
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
+            mean: Vec::new(),
+            qshift: Vec::new(),
+            mean_norm: 0.0,
             precision: p.build_precision.unwrap_or_default(),
             qk: QuantKernel::detect(),
             half: Vec::new(),
@@ -488,6 +505,18 @@ impl GraphBuilder {
             b.half.reserve_exact(n * dim);
             b.codes.reserve_exact(n * dim);
         }
+        if p.sq8 {
+            match &seg.sq8 {
+                // the codes are copied, so their mean comes with them, and the rows that are added later are coded about it
+                Some(q) => b.set_mean(q.mean.clone()),
+                None if p.sq8_centered => {
+                    let mut sum = MeanSum::new(dim);
+                    (0..n).for_each(|r| sum.add(&seg.row_vector(r)));
+                    b.set_mean(sum.mean());
+                }
+                None => {}
+            }
+        }
         let mut map = HashMap::with_capacity(n);
         for r in 0..n {
             let id = seg.ids[r];
@@ -523,7 +552,8 @@ impl GraphBuilder {
                     None => {
                         let at = b.codes.len();
                         b.codes.resize(at + dim, 0);
-                        let (base, delta, norm) = quantize(&v, &mut b.codes[at..]);
+                        let (base, delta, norm) =
+                            quantize_about(&b.mean, b.metric, &v, &mut b.codes[at..]);
                         b.qbase.push(base);
                         b.qdelta.push(delta);
                         b.qnorm.push(norm);
@@ -561,6 +591,7 @@ impl GraphBuilder {
         if b.precision == BuildPrecision::Sq8Sym {
             b.qsum = b.codes.chunks_exact(dim).map(code_sum).collect();
         }
+        b.fill_shift();
         *b.started.get_mut() = n;
         for r in 0..n {
             for &v in &b.links[r].get_mut().unwrap_or_else(PoisonError::into_inner)[0] {
@@ -574,6 +605,44 @@ impl GraphBuilder {
         }
         b.id_map = Some(map);
         Ok(b)
+    }
+
+    /// The mean that the codes are taken about, for a builder that is given codes (`add_many_codes`, `add_many_half`): set before the rows.
+    pub(crate) fn set_mean(&mut self, mean: Vec<f32>) {
+        self.mean_norm = mean.iter().map(|&m| f64::from(m) * f64::from(m)).sum();
+        self.mean = mean;
+    }
+
+    /// `qshift` for the rows that have none yet
+    fn fill_shift(&mut self) {
+        if self.mean.is_empty() || self.metric == Metric::L2 {
+            return;
+        }
+        for row in self.qshift.len()..self.codes.len() / self.dim {
+            let (base, delta) = (f64::from(self.qbase[row]), f64::from(self.qdelta[row]));
+            let codes = &self.codes[row * self.dim..(row + 1) * self.dim];
+            let shift: f64 = codes
+                .iter()
+                .zip(&self.mean)
+                .map(|(&c, &m)| (base + delta * f64::from(c)) * f64::from(m))
+                .sum();
+            self.qshift.push(shift);
+        }
+    }
+
+    /// The code dot `dv` of two rows made the dot of the reconstructed rows: with a mean `m` and `x = x' + m`, under cosine and dot it is
+    /// `x1'.x2' + m.x1' + m.x2' + m.m`. L2 does not change when both sides lose the same vector.
+    #[inline]
+    fn shifted(&self, dv: f64, shift: f64, x: usize) -> f64 {
+        if self.qshift.is_empty() {
+            dv
+        } else {
+            dv + shift + self.qshift[x] + self.mean_norm
+        }
+    }
+
+    fn shift_of(&self, row: u32) -> f64 {
+        self.qshift.get(row as usize).copied().unwrap_or(0.0)
     }
 
     /// `GraphIndex.delete`: the row of `id` leads walks as before, and is no hit and no neighbor after `finish`. False when the graph has no
@@ -618,6 +687,7 @@ impl GraphBuilder {
                     self.qnorm[a as usize],
                 ),
                 self.qsum[a as usize],
+                self.shift_of(a),
                 b,
             ),
             BuildPrecision::Fp16 | BuildPrecision::Sq8 => DECODED.with(|cell| {
@@ -631,7 +701,7 @@ impl GraphBuilder {
                 } else {
                     self.sum_and_norm(&buf)
                 };
-                self.dist_decoded(&buf, sumq, qq, b)
+                self.dist_decoded(&buf, sumq, qq, self.shift_of(a), b)
             }),
         }
     }
@@ -650,7 +720,7 @@ impl GraphBuilder {
     /// `dist_nodes(p.a, b)`
     fn dist_from(&self, p: &NodeProbe, b: u32) -> f32 {
         if self.precision == BuildPrecision::Fp16 {
-            self.dist_decoded(&p.f, 0.0, 0.0, b)
+            self.dist_decoded(&p.f, 0.0, 0.0, 0.0, b)
         } else {
             self.dist_nodes(p.a, b)
         }
@@ -684,11 +754,15 @@ impl GraphBuilder {
     }
 
     /// the distance of a decoded vector to row `x`, from the fp16 copy or the SQ8 codes (`GraphIndex.distDecoded`)
-    fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, x: u32) -> f32 {
+    /// With centered codes `q` is the decoded row less the mean, and `shift` is its `qshift`.
+    fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, shift: f64, x: u32) -> f32 {
         counted(1);
         if self.precision == BuildPrecision::Sq8 {
-            let dv = self.qbase[x as usize] * sumq
+            let mut dv = self.qbase[x as usize] * sumq
                 + self.qdelta[x as usize] * (self.kernel.dot_q8)(q, self.row_codes(x));
+            if !self.qshift.is_empty() {
+                dv = self.shifted(f64::from(dv), shift, x as usize) as f32;
+            }
             return match self.metric {
                 Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
                 Metric::Cosine => 1.0 - dv,
@@ -706,16 +780,24 @@ impl GraphBuilder {
     /// The symmetric SQ8 distance of a row given by its codes and `(base, delta, norm)` and the sum of its codes to row `x`. A value is
     /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
     /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
-    fn sym(&self, codes: &[i8], (base, delta, norm): (f32, f32, f32), csum: i32, x: u32) -> f32 {
+    fn sym(
+        &self,
+        codes: &[i8],
+        (base, delta, norm): (f32, f32, f32),
+        csum: i32,
+        shift: f64,
+        x: u32,
+    ) -> f32 {
         counted(1);
         let xi = x as usize;
         let dot = f64::from((self.qk.dot_i8)(codes, self.row_codes(x)));
         let (b2, d2) = (f64::from(self.qbase[xi]), f64::from(self.qdelta[xi]));
         let (b1, d1) = (f64::from(base), f64::from(delta));
-        let dv = (self.dim as f64 * b1 * b2
+        let dv = self.dim as f64 * b1 * b2
             + b1 * d2 * f64::from(self.qsum[xi])
             + b2 * d1 * f64::from(csum)
-            + d1 * d2 * dot) as f32;
+            + d1 * d2 * dot;
+        let dv = self.shifted(dv, shift, xi) as f32;
         match self.metric {
             Metric::L2 => norm - 2.0 * dv + self.qnorm[xi],
             Metric::Cosine => 1.0 - dv,
@@ -735,12 +817,15 @@ impl GraphBuilder {
     }
 
     /// `dist_decoded` on the SQ8 codes (precision `Sq8`) for four rows: the same terms in the same order, from one pass of the four-row kernel
-    fn dist_decoded4(&self, q: &[f32], sumq: f32, qq: f32, rows: [u32; 4]) -> [f32; 4] {
+    fn dist_decoded4(&self, q: &[f32], sumq: f32, qq: f32, shift: f64, rows: [u32; 4]) -> [f32; 4] {
         counted(4);
         let dots = (self.kernel.dot_q8_4)(q, rows.map(|r| self.row_codes(r)));
         let mut out = [0.0f32; 4];
         for (i, &x) in rows.iter().enumerate() {
-            let dv = self.qbase[x as usize] * sumq + self.qdelta[x as usize] * dots[i];
+            let mut dv = self.qbase[x as usize] * sumq + self.qdelta[x as usize] * dots[i];
+            if !self.qshift.is_empty() {
+                dv = self.shifted(f64::from(dv), shift, x as usize) as f32;
+            }
             out[i] = match self.metric {
                 Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
                 Metric::Cosine => 1.0 - dv,
@@ -765,7 +850,7 @@ impl GraphBuilder {
             if self.precision == BuildPrecision::Fp32 {
                 out.extend(self.dist4(&q.f, g));
             } else {
-                out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, g));
+                out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, q.shift, g));
             }
         }
         out.extend(rest.iter().map(|&x| self.dist_probe(q, x)));
@@ -798,6 +883,7 @@ impl GraphBuilder {
             delta: 0.0,
             norm: 0.0,
             csum: 0,
+            shift: self.shift_of(o),
         };
         match self.precision {
             BuildPrecision::Fp32 => p.f = self.vec(o).to_vec(),
@@ -823,8 +909,12 @@ impl GraphBuilder {
     fn dist_probe(&self, p: &Probe, x: u32) -> f32 {
         match self.precision {
             BuildPrecision::Fp32 => self.dist(&p.f, self.vec(x)),
-            BuildPrecision::Fp16 | BuildPrecision::Sq8 => self.dist_decoded(&p.f, p.sumq, p.qq, x),
-            BuildPrecision::Sq8Sym => self.sym(&p.codes, (p.base, p.delta, p.norm), p.csum, x),
+            BuildPrecision::Fp16 | BuildPrecision::Sq8 => {
+                self.dist_decoded(&p.f, p.sumq, p.qq, p.shift, x)
+            }
+            BuildPrecision::Sq8Sym => {
+                self.sym(&p.codes, (p.base, p.delta, p.norm), p.csum, p.shift, x)
+            }
         }
     }
 
@@ -923,7 +1013,7 @@ impl GraphBuilder {
     fn push_codes(&mut self, row: &[f32]) {
         let at = self.codes.len();
         self.codes.resize(at + self.dim, 0);
-        let (b, d, n) = quantize(row, &mut self.codes[at..]);
+        let (b, d, n) = quantize_about(&self.mean, self.metric, row, &mut self.codes[at..]);
         self.qbase.push(b);
         self.qdelta.push(d);
         self.qnorm.push(n);
@@ -979,6 +1069,19 @@ impl GraphBuilder {
             self.qdelta.reserve_exact(n);
             self.qnorm.reserve_exact(n);
         }
+        // the mean of a new segment is taken from all its rows before the first one is coded; a builder that has rows keeps the mean that it has
+        if self.p.sq8_centered && self.ids.is_empty() {
+            let mut sum = MeanSum::new(self.dim);
+            for i in 0..n {
+                let (_, v) = row(i);
+                if stored {
+                    sum.add(v.as_ref());
+                } else {
+                    sum.add(&graph_form(self.metric, v.as_ref()));
+                }
+            }
+            self.set_mean(sum.mean());
+        }
         for i in 0..n {
             let (id, v) = row(i);
             let v = v.as_ref();
@@ -1017,6 +1120,9 @@ impl GraphBuilder {
         }
         for row in vectors.chunks_exact_mut(self.dim.max(1)) {
             graph_form_in_place(self.metric, row);
+        }
+        if self.p.sq8_centered {
+            self.set_mean(mean_of(&vectors, self.dim));
         }
         self.vectors = vectors;
         self.ids.reserve_exact(n);
@@ -1176,6 +1282,7 @@ impl GraphBuilder {
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
+        self.fill_shift();
         let th = threads.clamp(1, n / 256 + 1);
         let result = if th == 1 {
             let mut work = std::mem::replace(&mut self.work, Work::new());
@@ -1992,6 +2099,7 @@ impl GraphBuilder {
                 base: self.qbase,
                 delta: self.qdelta,
                 norm: self.qnorm,
+                mean: self.mean,
             });
             (self.ids, self.vectors, sq8)
         } else {
@@ -2003,6 +2111,7 @@ impl GraphBuilder {
                 base: Vec::with_capacity(n),
                 delta: Vec::with_capacity(n),
                 norm: Vec::with_capacity(n),
+                mean: self.mean,
             });
             for o in 0..hi {
                 if map[o] == u32::MAX {

@@ -49,6 +49,9 @@ pub(crate) const VEC16: u16 = 13;
 pub(crate) const RABITQ_CODES: u16 = 14;
 pub(crate) const RABITQ_FACTORS: u16 = 15;
 pub(crate) const RABITQ_CENTROID: u16 = 16;
+/// the mean vector that the SQ8 codes are taken about (`dim` floats, `graph.sq8Centered`, issue #779): required, because a reader that ignored
+/// it would decode other rows (docs/SEGMENT-FORMAT.md, "Centered SQ8 codes")
+pub(crate) const SQ8_MEAN: u16 = 17;
 /// the seed of the rotation of the RaBitQ codes of a segment; fixed, so a file need not record it
 pub(crate) const RABITQ_SEED: u64 = 0x5242_5154_0001;
 const REQUIRED: [u16; 9] = [
@@ -56,7 +59,7 @@ const REQUIRED: [u16; 9] = [
 ];
 
 fn section_name(id: u16) -> String {
-    const NAMES: [&str; 16] = [
+    const NAMES: [&str; 17] = [
         "IDS",
         "VERS",
         "BYID",
@@ -73,6 +76,7 @@ fn section_name(id: u16) -> String {
         "RABITQ_CODES",
         "RABITQ_FACTORS",
         "RABITQ_CENTROID",
+        "SQ8_MEAN",
     ];
     match NAMES.get(usize::from(id).wrapping_sub(1)) {
         Some(name) => (*name).to_string(),
@@ -85,7 +89,7 @@ fn width_of(id: u16) -> Option<u32> {
     match id {
         IDS | VERS => Some(8),
         BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS
-        | RABITQ_FACTORS | RABITQ_CENTROID => Some(4),
+        | RABITQ_FACTORS | RABITQ_CENTROID | SQ8_MEAN => Some(4),
         LEVEL | SQ8_CODES | RABITQ_CODES => Some(1),
         VEC16 => Some(2),
         _ => None,
@@ -441,7 +445,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                     L0_OFF => Some(n + 1),
                     SQ8_PARAMS => Some(3 * n),
                     RABITQ_FACTORS => Some(5 * n),
-                    RABITQ_CENTROID => Some(dim),
+                    RABITQ_CENTROID | SQ8_MEAN => Some(dim),
                     _ => None,
                 };
                 if expected.is_some_and(|e| e != s.count) {
@@ -551,6 +555,12 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             "SQ8 codes and SQ8 parameters must both be present or both absent",
         ));
     }
+    if has(SQ8_MEAN) && !has(SQ8_CODES) {
+        return Err(Error::corrupt(
+            "SQ8_MEAN",
+            "a mean of SQ8 codes without the codes",
+        ));
+    }
     Ok(SegmentInfo {
         major,
         minor,
@@ -611,6 +621,8 @@ pub(crate) struct Sq8 {
     pub(crate) base: Vec<f32>,
     pub(crate) delta: Vec<f32>,
     pub(crate) norm: Vec<f32>,
+    /// the mean that the codes are taken about (`sq8mean.rs`), empty when they are of the rows themselves
+    pub(crate) mean: Vec<f32>,
 }
 
 /// The RaBitQ codes of the rows of a segment and the quantizer that made them.
@@ -711,7 +723,7 @@ impl Segment {
     /// vectors on the heap this is the sum of the lengths of the sections of its file.
     pub(crate) fn heap_bytes(&self) -> usize {
         let sq8 = self.sq8.as_ref().map_or(0, |q| {
-            q.codes.len() + 4 * (q.base.len() + q.delta.len() + q.norm.len())
+            q.codes.len() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())
         });
         8 * self.ids.len()
             + 8 * self.versions.as_ref().map_or(0, Vec::len)
@@ -908,7 +920,12 @@ impl Segment {
                 let mut base = read_array(f, path, params, f32::from_le_bytes)?;
                 let mut delta = base.split_off(n);
                 let norm = delta.split_off(n);
+                let mean = match section(SQ8_MEAN) {
+                    Some(s) => read_array(f, path, s, f32::from_le_bytes)?,
+                    None => Vec::new(),
+                };
                 Some(Sq8 {
+                    mean,
                     codes,
                     base,
                     delta,
@@ -1040,6 +1057,9 @@ impl Segment {
                 let (b, d) = (q.base[row], q.delta[row]);
                 buf.clear();
                 buf.extend(q.codes[at].iter().map(|&c| b + d * f32::from(c)));
+                for (x, &m) in buf.iter_mut().zip(&q.mean) {
+                    *x += m;
+                }
                 buf
             }
             v => &v.as_f32().unwrap_or_default()[at],

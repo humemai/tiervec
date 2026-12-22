@@ -547,7 +547,7 @@ impl TieredIndex {
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized());
+                    p.segment.sq8 = Some(p.segment.quantized(cfg.graph.sq8_centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -563,14 +563,18 @@ impl TieredIndex {
                         .sections
                         .iter()
                         .filter(|s| {
-                            s.id == crate::segment::SQ8_CODES || s.id == crate::segment::SQ8_PARAMS
+                            s.id == crate::segment::SQ8_CODES
+                                || s.id == crate::segment::SQ8_PARAMS
+                                || s.id == crate::segment::SQ8_MEAN
                         })
                         .map(|s| s.length)
                         .sum();
                     p.segment.sq8 = None;
                     p.segment.info.sq8 = false;
                     p.segment.info.sections.retain(|s| {
-                        s.id != crate::segment::SQ8_CODES && s.id != crate::segment::SQ8_PARAMS
+                        s.id != crate::segment::SQ8_CODES
+                            && s.id != crate::segment::SQ8_PARAMS
+                            && s.id != crate::segment::SQ8_MEAN
                     });
                 }
             }

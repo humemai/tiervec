@@ -594,7 +594,7 @@ fn exact_of(
         if !read(at, row) || row.len() != dim {
             return false;
         }
-        let (b, d, nn) = crate::build::quantize(row, &mut codes);
+        let (b, d, nn) = crate::sq8mean::quantize_about(&sq8.mean, metric, row, &mut codes);
         let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
             && b.to_bits() == sq8.base[at].to_bits()
             && d.to_bits() == sq8.delta[at].to_bits()
@@ -1007,7 +1007,7 @@ mod tests {
         );
         let heap = Segment::from_image(heap, Path::new("<heap>"), SumOrder::Scalar).unwrap();
         assert_eq!(heap.info.measured_effort, 0);
-        let plain = heap.to_image_with(Some(&heap.quantized()), true);
+        let plain = heap.to_image_with(Some(&heap.quantized(false)), true);
         assert_eq!(effort_of_image(&plain, false), 0);
         let bytes = measure_relayout(plain.clone(), &heap, 0, SumOrder::Scalar, 2);
         let e = effort_of_image(&bytes, false);

@@ -94,6 +94,31 @@ Both are Java libraries and sit behind the same C interface by starting a JVM in
 - The JIT needs warm-up: the driver's effort sweep and checkpoint 0 run many searches before the stream starts. `bk_stats` reports heap used and GC time, so the memory table can separate the Java heap (anonymous) from mapped index files (file-backed).
 - Java 22 or newer could replace JNI by the foreign function interface in the same shim; JNI works on every JDK and is the first choice.
 
+## The DiskANN3 adapter (`adapters/diskann3`)
+
+It drives `diskann_inmem::Index<_, u64>` (the library's own in-memory provider, no provider of ours) at the commit in `adapters/diskann3/PIN`, fetched by cargo and never copied. Written in the header of `src/lib.rs`: delete is the library's in-place two-hop repair, the slot comes back after `Index::try_reclaim` (`bk_maintain`, safe beside searches and writes), there is no public sweep for the dangling edges, no update and no save (`persist: false`), and the capacity is fixed when the index is made (`capacity` in `params`, else the driver's `capacity_hint`).
+
+| Setting | `params` | Why | Source |
+| --- | --- | --- | --- |
+| float32 graph | `{"repr":"full","R":64,"L_build":100,"alpha":1.2,"capacity":1300000}` | the library's own default form; `L_build` and `alpha` are the values of its streaming example, `R` 64 is a degree for 768 dimensions | `diskann-benchmark/example/inmem2-stream.json` in the pinned commit |
+| scalar 8 bit, float16 rerank | `{"repr":"scalar","bits":8,"rerank":"f16","capacity":1300000}` | its scalar quantizer (trained once on the first `train_rows` rows, default 100,000), candidates ranked with a float16 copy in RAM | `diskann-inmem/src/repr/quantized/mod.rs` (`Rerank`), `integration/index/factory.rs` (`create_scalar`) |
+| spherical 4 bit, float16 rerank | `{"repr":"spherical","bits":4,"rerank":"f16","capacity":1300000}` | random Hadamard rotation, no data-dependent codebook, so nothing goes stale under updates | `integration/index/factory.rs` (`create_spherical`) |
+
+`repr` also takes `product` (`pq_chunks`, k-means trained once; a codebook can go stale under updates) and `scalar`/`spherical` with `"rerank":"none"` (ranked by code distance). The live rows at the end of 600,000 operations are about 1.18 million, so a capacity of 1,300,000 leaves room for slots that wait for an epoch advance; the adapter returns `BK_E_FULL` when the slots are used up. Memory is about the capacity times the row size (100,000-row check, anonymous memory per slot: float32 3.5 kB, scalar 8 bit plus float16 2.8 kB, spherical 4 bit plus float16 2.4 kB), so roughly 4.5, 3.7 and 3.1 GB at 1,300,000 slots, plus the driver's mapped pool.
+
+The check at 100,000 vectors only shows that the adapter works under the stream; it says nothing about the library at 1,000,000. One run of each, write mix, the laptop busy (load average 15 to 20), 20,000 operations, `--cpus 0-3`, 3 threads:
+
+| Setting | Effort chosen | Recall min | Deleted ids returned | Probes not found | Meets limits | Note |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| float32, default effort rule (both mixes) | 24 | 0.934 (write), 0.929 (read) | 0 | 0 | no | the tuning queries gave 0.96, the scored ones 0.93: the rule took the first value above the target and the scored recall stays flat at 0.93 to 0.95 over the stream |
+| float32, `--effort 48` | 48 | 0.976 | 0 | 0 | yes | |
+| scalar 8 bit, float16 rerank | 24 | 0.931 | 0 | 0 | no | same tuning gap |
+| scalar 8 bit, no rerank | 256 | 0.902 | 0 | 0 | no | code distances alone do not reach 0.95 |
+| spherical 4 bit, float16 rerank | 24 | 0.934 | 0 | 0 | no | adds take 8 ms at p50 against 1.4 ms for float32, the stream fell 21 s behind (164 of 200 operations per second), load 215 s against 31 s |
+| product 96 x 8 bit, float16 rerank | 48 | 0.942 | 0 | 0 | no | load 228 s (k-means, one thread) |
+
+`bakeoff conformance` passes 14 of 14 for the default `params` (float32); `cargo test` in the adapter runs the other representations through the same C functions (self-search, removed ids never returned after maintenance, a new row found at once, both metrics).
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters are built and pass the conformance test.

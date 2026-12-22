@@ -80,9 +80,10 @@
 //! library never read them. `publish_merge` deletes them, four parts a transaction, after its own transaction has committed and only when the
 //! connection is idle (so every host gets it, not only `maintain`); the write lock is free between two transactions. Inside the host's
 //! transaction nothing is deleted (a rollback brings the segments back), and a crash between the publish and the cleanup leaves rows that the next
-//! staging deletes by its id rule. The merge also hands the new segment to the handle: the staging parses the image that the plan has in memory
-//! into a segment (a seal's staging too), and the publish keeps it with its `uid` where `segments` finds it, so the first search after the
-//! publish reads no image from the database. It is held apart from the cache, which a search on an older snapshot trims, it is taken only for
+//! staging deletes by its id rule. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
+//! time as they are written (issue #773). The merge hands the segment to the handle: the publish of a staged plan (a seal's too) keeps it with
+//! its `uid` where `segments` finds it, so the first search after the publish reads no image from the database. It is held apart from the cache,
+//! which a search on an older snapshot trims, it is taken only for
 //! the same `(id, uid)` (a rolled back publish leaves an entry that nothing matches), and the next publish of the same kind replaces what no
 //! search has taken. Other handles and processes read the image from the database as before.
 //!
@@ -2738,7 +2739,7 @@ impl SqliteIndex {
     /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
     /// transaction carries no image bytes (issue #735). The ids are taken first; a kill or a refused publish leaves rows that no segment
     /// names, which the next staging deletes, and a search never reads them. Then the WAL is checkpointed (PASSIVE) here, so that neither the
-    /// publish nor a commit of the host pays for it. The plan then holds no image bytes in memory.
+    /// publish nor a commit of the host pays for it. The parts are made from the plan's segment, so no image of the whole is held.
     ///
     /// Returns false, with nothing done, when the connection is inside a transaction (the staging would join it and be rolled back with
     /// it): `publish` then writes the image itself, as before. Call it outside a transaction.

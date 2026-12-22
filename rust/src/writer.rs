@@ -72,6 +72,22 @@ pub(crate) fn metric_code(m: Metric) -> u8 {
     }
 }
 
+/// The fp16 copy of `rows`, which are given back as it is filled: from the last block to the first, so that the pages of the copy (zeroed
+/// pages that are not there until written) come in as the pages of the rows go out, and the two arrays are not held whole together.
+fn halves_of(mut rows: Vec<f32>) -> Vec<u16> {
+    let mut half = vec![0u16; rows.len()];
+    let block = (rows.len() / 16).max(1 << 20);
+    while !rows.is_empty() {
+        let from = rows.len().saturating_sub(block);
+        for (h, &x) in half[from..].iter_mut().zip(&rows[from..]) {
+            *h = crate::segment::f32_to_f16(x);
+        }
+        rows.truncate(from);
+        rows.shrink_to_fit();
+    }
+    half
+}
+
 /// the rows in increasing id order; the ids of a graph are distinct
 pub(crate) fn rows_by_id(ids: &[i64]) -> Vec<u32> {
     let mut rows: Vec<u32> = (0..ids.len() as u32).collect();
@@ -487,10 +503,7 @@ impl Segment {
             half = Vec::new();
         } else if params.fp16 {
             if !packed {
-                half = vectors
-                    .iter()
-                    .map(|&x| crate::segment::f32_to_f16(x))
-                    .collect();
+                half = halves_of(std::mem::take(&mut vectors));
             }
             vectors = Vec::new();
         } else if packed {
@@ -805,6 +818,19 @@ mod tests {
                 assert!(read.to_image() == want, "{what}: read back");
             }
         }
+    }
+
+    /// more than one block, and a last one that is not full
+    #[test]
+    fn halves_are_those_of_every_row() {
+        let rows: Vec<f32> = (0..(1 << 20) * 2 + 77)
+            .map(|i| (i % 4093) as f32 / 977.0 - 2.0)
+            .collect();
+        let want: Vec<u16> = rows
+            .iter()
+            .map(|&x| crate::segment::f32_to_f16(x))
+            .collect();
+        assert!(halves_of(rows) == want);
     }
 
     /// every segment file of the conformance set (written by Java in the scalar twin execution)

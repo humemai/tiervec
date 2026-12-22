@@ -811,13 +811,18 @@ impl TieredIndex {
         let vectors = if how.mapped { 0 } else { full };
         let codes = if how.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
-        // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
+        // the file image, which only a mapped build makes (a heap build's arrays become the segment): the vectors and arrays, and the header,
+        // padding and footer of each file that the build writes
         let parts = if rows == 0 {
             0
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        let file = Self::file_image_bytes(n * full, arrays, parts);
+        let file = if how.mapped {
+            Self::file_image_bytes(n * full, arrays, parts)
+        } else {
+            0
+        };
         n * (4 * dim + 16) + n * full + arrays + file
     }
 
@@ -826,8 +831,8 @@ impl TieredIndex {
         vectors + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
     }
 
-    /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
-    /// the file, so this is counted in the Rust admission only (#466).
+    /// the file image that a mapped build of `rows` rows holds while it writes its file (the segment stays beside the bytes). Java streams the
+    /// file, so this is counted in the Rust admission only (#466).
     fn image_bytes(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
         let codes = if how.sq8 { dim + 12 } else { 0 };

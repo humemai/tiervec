@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::build::{GraphBuilder, Pace};
+use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
 use crate::effort::measured_image;
 use crate::error::Error;
@@ -126,6 +126,8 @@ fn mapping_of(cfg: &Config) -> Mapping {
 
 mod maintain;
 pub(crate) mod merge;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod packed_tests;
 mod persist;
 mod rebuild;
 #[cfg(not(any(loom, shuttle)))]
@@ -1227,6 +1229,7 @@ impl TieredIndex {
             self.seal_rate_per_sec(),
             false,
             None,
+            None,
         )?; // off the lock
         // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
         // it does not run for this seal
@@ -1346,6 +1349,9 @@ impl TieredIndex {
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
     /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
+    /// `ready` holds the rows of a packed build that were turned into codes and fp16 as they came in (a rebuild); `rows` then give only ids and
+    /// versions
+    #[allow(clippy::too_many_arguments)]
     fn build_segments<V: RowVector + Sync>(
         &self,
         rows: &[(i64, u64, V)],
@@ -1354,8 +1360,11 @@ impl TieredIndex {
         rate: u32,
         stored: bool,
         beside: Option<&merge::Beside>,
+        mut ready: Option<Packed>,
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
+        // an fp16 copy and codes: the build holds those, not the fp32 rows (issue #642)
+        let packed = packed_params(&graph);
         let mut pace = Pace::new();
         let threads = cfg.build_threads as usize;
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
@@ -1371,21 +1380,35 @@ impl TieredIndex {
         let cap = self.row_cap(cfg, how);
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
-            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+            let mut builder = match &packed {
+                Some(p) => GraphBuilder::new_packed(self.dim, self.metric, self.kernel, p)?,
+                None => GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?,
+            };
+            let tick = |p: &Pace, th: usize| {
+                self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
+            };
             // up to `build_threads` threads insert ranges of the rows (`GraphBuilder::add_many`); each is capped at its share of the rate, and
             // the last partial batch is looked at too, so that a small merge is capped
-            builder.add_many(
-                part.len(),
-                &|i| (part[i].0, part[i].2.vector()),
-                stored,
-                threads,
-                &mut pace,
-                &|p, th| {
-                    self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
-                },
-            )?;
+            match &mut ready {
+                Some(all) => {
+                    let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
+                    let these = all.take_front(part.len(), self.dim);
+                    builder.add_many_packed(&ids, these, threads, &mut pace, &tick)?;
+                }
+                None => builder.add_many(
+                    part.len(),
+                    &|i| (part[i].0, part[i].2.vector()),
+                    stored,
+                    threads,
+                    &mut pace,
+                    &tick,
+                )?,
+            }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
-            let built = builder.finish();
+            let mut built = builder.finish();
+            if !graph.sq8 {
+                built.sq8 = None; // the temporary codes of a build for a RaBitQ index
+            }
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
             let bytes = measured_image(
                 built,
@@ -1423,7 +1446,12 @@ impl TieredIndex {
         beside: Option<&merge::Beside>,
     ) -> Result<Built, Error> {
         let seg = &largest.segment;
-        let mut b = GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?;
+        let mut b = match packed_params(&params) {
+            Some(p) => {
+                GraphBuilder::from_segment_packed(self.dim, self.metric, self.kernel, &p, seg)?
+            }
+            None => GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?,
+        };
         let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
         for row in 0..largest.rows() {
             if seen[row >> 6] >> (row & 63) & 1 != 0 {
@@ -1450,7 +1478,10 @@ impl TieredIndex {
             &mut Pace::new(),
             &|p, th| self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th)),
         )?;
-        let built = b.finish();
+        let mut built = b.finish();
+        if !params.sq8 {
+            built.sq8 = None; // the temporary codes of a build for a RaBitQ index
+        }
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
         let spill = if how.mapped {
             {
@@ -2088,7 +2119,15 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&rows.refs(), &cfg, Layout::on_heap(&cfg), 0, false, None)
+            .build_segments(
+                &rows.refs(),
+                &cfg,
+                Layout::on_heap(&cfg),
+                0,
+                false,
+                None,
+                None,
+            )
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

@@ -312,10 +312,16 @@ pub(crate) fn built_image_with(
         built.vectors = Vec::new();
     }
     let by_id = rows_by_id(&built.ids);
+    // a packed build (issue #642) holds its rows as the fp16 copy alone
+    let packed = built.vectors.is_empty() && !built.half.is_empty();
     let rabitq = (params.rabitq_bits != 0 && !external)
         .then(|| {
             // a dimension of 1 has no RaBitQ code (the quantizer refuses it): the segment then walks on its vectors
-            RabitqSeg::make(&built.vectors, dim, params.rabitq_bits, metric).ok()
+            if packed {
+                RabitqSeg::make_half(&built.half, dim, params.rabitq_bits, metric).ok()
+            } else {
+                RabitqSeg::make(&built.vectors, dim, params.rabitq_bits, metric).ok()
+            }
         })
         .flatten();
     image(&Parts {
@@ -325,7 +331,11 @@ pub(crate) fn built_image_with(
         ids: &built.ids,
         vers: Some(vers),
         by_id: &by_id,
-        vectors: StoredVectors::F32(&built.vectors),
+        vectors: if packed {
+            StoredVectors::Half(&built.half)
+        } else {
+            StoredVectors::F32(&built.vectors)
+        },
         level: &built.level,
         off0: &built.off0,
         edges0: &built.edges0,
@@ -339,6 +349,20 @@ pub(crate) fn built_image_with(
         external,
         effort: 0,
     })
+}
+
+impl RabitqSeg {
+    /// `make` for the rows of an fp16 copy, which gives the codes of the widened rows without an array of them
+    fn make_half(half: &[u16], dim: usize, bits: u8, metric: Metric) -> Result<RabitqSeg, Error> {
+        let (rq, codes) = crate::rabitq::Rabitq::encode_half_rows(
+            half,
+            dim,
+            usize::from(bits),
+            metric,
+            crate::segment::RABITQ_SEED,
+        )?;
+        Ok(RabitqSeg { rq, codes })
+    }
 }
 
 impl Segment {

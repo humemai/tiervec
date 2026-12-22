@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use super::*;
+use crate::build::graph_form;
 use crate::host::RecordSource;
 
 /// The records a rebuild reads and the highest id they cover (`TieredIndex.Snapshot`): a write whose add has an id at or below `position` is in
@@ -165,16 +166,33 @@ impl TieredIndex {
         // one row per id, in the order of its first appearance and with its last vector, in stored form
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut rows: Vec<(i64, Vec<f32>)> = Vec::new();
+        // With an fp16 copy and codes, a rebuild that is large enough for a graph turns each row into those as it comes in (issue #642): the rows
+        // of `rows` then keep their ids and no vector. Whether it is such an index does not change while the tier is open
+        let packing = packed_params(&lock(&self.write).cfg.graph).is_some();
+        let small = (self.fixed.small_limit as usize).max(1);
+        let mut packed: Option<Packed> = None;
         for iv in snapshot.records {
             self.check_open()?; // a close that arrives while a long snapshot is read ends the rebuild between two records
             self.check_dim(&iv.v)?;
             let stored = stored_form(&self.kernel, self.metric, &iv.v);
-            match at.entry(iv.id) {
-                Entry::Occupied(e) => rows[*e.get()].1 = stored,
+            let i = match at.entry(iv.id) {
+                Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(e) => {
                     e.insert(rows.len());
-                    rows.push((iv.id, stored));
+                    rows.push((iv.id, Vec::new()));
+                    rows.len() - 1
                 }
+            };
+            match &mut packed {
+                Some(p) => p.put(i, &graph_form(self.metric, &stored)),
+                None => rows[i].1 = stored,
+            }
+            if packing && packed.is_none() && rows.len() >= small {
+                let mut p = Packed::default();
+                for (i, (_, v)) in rows.iter_mut().enumerate() {
+                    p.put(i, &graph_form(self.metric, &std::mem::take(v)));
+                }
+                packed = Some(p);
             }
         }
         drop(at);
@@ -212,7 +230,8 @@ impl TieredIndex {
                 .enumerate()
                 .map(|(i, (id, v))| (*id, base + 1 + i as u64, v.as_slice()))
                 .collect();
-            built = self.build_segments(&refs, &cfg, how, self.seal_rate_per_sec(), false, None)?;
+            let rate = self.seal_rate_per_sec();
+            built = self.build_segments(&refs, &cfg, how, rate, false, None, packed.take())?;
             reserved = base + n as u64;
             drop(permit);
         }

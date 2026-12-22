@@ -50,7 +50,7 @@
 )]
 
 use crate::error::Error;
-use crate::segment::Metric;
+use crate::segment::{Metric, f16_to_f32};
 
 /// the `kConstEpsilon` of the library: the number of standard deviations of the error that the bound covers
 const EPSILON: f64 = 1.9;
@@ -345,6 +345,36 @@ impl Rabitq {
         Ok((rq, codes))
     }
 
+    /// `encode_rows` of the rows of an fp16 copy (`dim` half words a row), widened one at a time: the same centroid and codes as for the widened
+    /// array, which is never made (issue #642)
+    pub(crate) fn encode_half_rows(
+        half: &[u16],
+        dim: usize,
+        bits: usize,
+        metric: Metric,
+        seed: u64,
+    ) -> Result<(Rabitq, RabitqCodes), Error> {
+        let mut row = vec![0.0f32; dim];
+        let widen = |row: &mut [f32], h: &[u16]| {
+            row.iter_mut().zip(h).for_each(|(x, &w)| *x = f16_to_f32(w));
+        };
+        let centroid = (!half.is_empty()).then(|| {
+            let mut sum = vec![0.0f64; dim];
+            for h in half.chunks_exact(dim) {
+                widen(&mut row, h);
+                add_to(&mut sum, &row);
+            }
+            average(&sum, half.len() / dim)
+        });
+        let rq = Rabitq::new(dim, bits, metric, centroid.as_deref(), seed)?;
+        let mut codes = RabitqCodes::new();
+        for h in half.chunks_exact(dim) {
+            widen(&mut row, h);
+            codes.push(&rq, &row);
+        }
+        Ok((rq, codes))
+    }
+
     /// the kernel form that scores the rows: `avx2`, `avxvnni`, `avx512vnni`, `neon`, `neon-dotprod` or `portable`
     pub fn kernel_name(&self) -> &'static str {
         self.form.name
@@ -420,10 +450,18 @@ pub fn mean(vectors: &[f32], dim: usize) -> Vec<f32> {
     let mut sum = vec![0.0f64; dim];
     let rows = vectors.len() / dim;
     for row in vectors.chunks_exact(dim) {
-        for (s, x) in sum.iter_mut().zip(row) {
-            *s += f64::from(*x);
-        }
+        add_to(&mut sum, row);
     }
+    average(&sum, rows)
+}
+
+fn add_to(sum: &mut [f64], row: &[f32]) {
+    for (s, x) in sum.iter_mut().zip(row) {
+        *s += f64::from(*x);
+    }
+}
+
+fn average(sum: &[f64], rows: usize) -> Vec<f32> {
     sum.iter()
         .map(|s| (s / rows.max(1) as f64) as f32)
         .collect()

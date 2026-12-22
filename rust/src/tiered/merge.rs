@@ -428,7 +428,7 @@ impl TieredIndex {
                     beside,
                 )?]
             }
-            None => self.build_segments(&rows, &cfg, how, rate, true, beside)?,
+            None => self.build_segments(&rows, &cfg, how, rate, true, beside, None)?,
         };
         // under the write lock: the swap
         let mut w = lock(&self.write);

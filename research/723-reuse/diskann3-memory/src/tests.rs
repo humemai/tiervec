@@ -1,8 +1,8 @@
-//! Correctness tests on real vectors: `test --pool P --work DIR --n N --kills K`, cosine or L2. `killer` is the child that gets SIGKILL.
-use crate::arms::{is_l2, options};
+//! Correctness tests on real vectors: `test --pool P --work DIR --n N --kills K --apply background|commit`, cosine or L2. `killer` is the child that gets SIGKILL.
+use crate::arms::{apply_of, is_l2, options};
 use crate::data::Bin;
 use crate::{Args, Res};
-use diskann3_memory_proto::{Index, Options, vector};
+use diskann3_memory_proto::{Apply, Index, Options, vector};
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +26,8 @@ struct T {
     n: usize,
     checks: usize,
     failed: usize,
+    /// how the runs that are not stepped by hand apply committed rows
+    apply: Apply,
 }
 impl T {
     fn check(&mut self, ok: bool, what: String) {
@@ -38,6 +40,7 @@ impl T {
         o.min_rows = 100;
         o.snapshot_share = 0.1;
         o.consolidate_share = 0.02;
+        o.apply = self.apply;
         o
     }
     fn open(&self, o: Options) -> Res<Index> {
@@ -45,7 +48,7 @@ impl T {
     }
     fn manual(&self) -> Res<Index> {
         let mut o = self.opts();
-        o.background = false;
+        o.apply = Apply::Manual;
         self.open(o)
     }
     fn conn(&self) -> Res<Connection> {
@@ -81,8 +84,8 @@ impl T {
         c.execute("DELETE FROM base WHERE id = ?1", [id])?;
         Ok(())
     }
-    /// Random committed and rolled-back transactions: adds, updates, deletes.
-    fn churn(&self, c: &Connection, r: &mut Rng, txns: usize) -> Res<()> {
+    /// Random committed and rolled-back transactions: adds, updates, deletes. `ix` is told of every commit.
+    fn churn(&self, c: &Connection, r: &mut Rng, txns: usize, ix: Option<&Index>) -> Res<()> {
         let pool = 8 * self.n as u64;
         for _ in 0..txns {
             c.execute_batch("BEGIN IMMEDIATE")?;
@@ -93,11 +96,14 @@ impl T {
                     _ => self.put(c, id, r.below(pool) as usize)?,
                 }
             }
-            c.execute_batch(if r.below(6) == 0 {
-                "ROLLBACK"
+            if r.below(6) == 0 {
+                c.execute_batch("ROLLBACK")?;
             } else {
-                "COMMIT"
-            })?;
+                c.execute_batch("COMMIT")?;
+                if let Some(ix) = ix {
+                    ix.committed();
+                }
+            }
         }
         Ok(())
     }
@@ -179,17 +185,13 @@ impl T {
         Ok(())
     }
 
-    fn transactions(&mut self, background: bool) -> Res<()> {
+    fn transactions(&mut self, apply: Apply) -> Res<()> {
         let n = self.n;
         let c = self.fresh(n)?;
         let mut o = self.opts();
-        o.background = background;
+        o.apply = apply;
         let ix = self.open(o)?;
-        let tag = if background {
-            "background on"
-        } else {
-            "nothing applied"
-        };
+        let tag = format!("apply {apply:?}");
         let (new, id, victim, upd) = (n + 1, n as i64 + 1, 7i64, 11i64);
 
         c.execute_batch("BEGIN IMMEDIATE")?;
@@ -222,6 +224,15 @@ impl T {
         self.put(&c, id, n + 3)?;
         let reused = self.is_at(&ix, &c, n + 3, id)? && !self.is_at(&ix, &c, new, id)?;
         c.execute_batch("COMMIT")?;
+        ix.committed();
+        if apply == Apply::Commit {
+            let left = ix.waiting(&c).map_err(|e| e.to_string())?;
+            let found = self.is_at(&ix, &c, n + 3, id)?;
+            self.check(
+                left == 0 && found,
+                format!("after `committed` ({tag}): {left} ids left in the list, the row is found in the graph {found}"),
+            );
+        }
         self.check(
             reused,
             format!(
@@ -240,8 +251,9 @@ impl T {
             && self.is_at(&ix, &c, 19, 20)?
             && !self.is_at(&ix, &c, n + 5, id + 2)?;
         c.execute_batch("COMMIT")?;
+        ix.committed();
         self.check(inside && after, format!("savepoint rollback ({tag}): seen inside {inside}, dropped and the earlier add kept {after}"));
-        if !background {
+        if apply == Apply::Manual {
             Self::settle(&ix)?;
         }
         self.state(&ix, &c, &format!("after the transactions ({tag})"))
@@ -249,7 +261,12 @@ impl T {
 
     fn churn_and_snapshots(&mut self) -> Res<()> {
         let c = self.fresh(self.n)?;
-        let ix = self.manual()?;
+        // with `commit` the churn goes through `committed`; otherwise it is stepped by hand, so that the counts are the same every run
+        let ix = if self.apply == Apply::Commit {
+            self.open(self.opts())?
+        } else {
+            self.manual()?
+        };
         let (_, _, _, _, degree) = ix.shape();
         println!(
             "NOTE mean degree after the build (alpha {}): {degree:.1}",
@@ -258,7 +275,7 @@ impl T {
         self.state(&ix, &c, "after the build")?;
         let mut r = Rng(11);
         for _ in 0..30 {
-            self.churn(&c, &mut r, self.n / 45)?;
+            self.churn(&c, &mut r, self.n / 45, Some(&ix))?;
             ix.step().map_err(|e| e.to_string())?;
         }
         Self::settle(&ix)?;
@@ -273,7 +290,7 @@ impl T {
         // a snapshot, then rows that only the log has
         ix.snapshot().map_err(|e| e.to_string())?;
         drop(ix);
-        self.churn(&c, &mut r, self.n / 20)?;
+        self.churn(&c, &mut r, self.n / 20, None)?;
         let ix = self.manual()?;
         let s = ix.stats();
         self.check(
@@ -324,11 +341,11 @@ impl T {
         let c = self.fresh(self.n)?;
         let ix = self.manual()?;
         let mut r = Rng(23);
-        self.churn(&c, &mut r, 20)?;
+        self.churn(&c, &mut r, 20, None)?;
         Self::settle(&ix)?;
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         let backup = std::fs::read(&self.db)?;
-        self.churn(&c, &mut r, 60)?;
+        self.churn(&c, &mut r, 60, None)?;
         Self::settle(&ix)?;
         ix.snapshot().map_err(|e| e.to_string())?;
         drop(ix);
@@ -343,7 +360,7 @@ impl T {
             let c = self.conn()?;
             if diverged {
                 // other writes reach the same log numbers as the snapshot and pass them
-                self.churn(&c, &mut Rng(99), 200)?;
+                self.churn(&c, &mut Rng(99), 200, None)?;
             }
             let ix = self.manual()?;
             let from = ix.stats().opened_from;
@@ -379,13 +396,22 @@ impl T {
         let c = self.fresh(self.n)?;
         drop(self.manual()?);
         let mut r = Rng(5);
-        let points = [
+        let mut points = vec![
             "snapshot-mid",
             "snapshot-before-rename",
             "snapshot-before-trim",
             "replay-mid",
             "replay-mid",
         ];
+        if self.apply == Apply::Commit {
+            // between the SQLite commit and the graph update
+            points.extend(["committed", "committed"]);
+        }
+        let apply = match self.apply {
+            Apply::Commit => "commit".to_string(),
+            Apply::Upto(n) => n.to_string(),
+            _ => "background".to_string(),
+        };
         for round in 0..kills + points.len() {
             let point = points
                 .get(round.wrapping_sub(kills))
@@ -393,10 +419,11 @@ impl T {
                 .unwrap_or("random");
             if point == "replay-mid" {
                 // writes while no index is open: only the triggers see them
-                self.churn(&c, &mut r, 200)?;
+                self.churn(&c, &mut r, 200, None)?;
             }
             let mut child = Command::new(std::env::current_exe()?)
                 .args(["killer", "--metric", if is_l2() { "l2" } else { "cos" }])
+                .args(["--apply", &apply])
                 .args(["--pool", &work.join("pool").display().to_string()])
                 .args(["--db", &self.db.display().to_string()])
                 .args([
@@ -447,6 +474,7 @@ pub fn killer_cmd(a: &Args) -> Res<()> {
         n: a.num("n", None),
         checks: 0,
         failed: 0,
+        apply: apply_of(&a.req("apply")),
     };
     let mut o = t.opts();
     o.snapshot_share = 0.02;
@@ -458,14 +486,14 @@ pub fn killer_cmd(a: &Args) -> Res<()> {
         }
     };
     let c = t.conn()?;
-    let _ix = t.open(o)?;
+    let ix = t.open(o)?;
     println!("WRITING");
     std::io::stdout().flush()?;
     let mut r = Rng(1000 + a.num::<u64>("seed", None));
     // ends by the parent's SIGKILL; the bound keeps a lost child from running on
     let end = std::time::Instant::now() + Duration::from_secs(300);
     while std::time::Instant::now() < end {
-        t.churn(&c, &mut r, 1)?;
+        t.churn(&c, &mut r, 1, Some(&ix))?;
         std::thread::sleep(Duration::from_millis(2));
     }
     Ok(())
@@ -485,18 +513,20 @@ pub fn test_cmd(a: &Args) -> Res<()> {
         n: a.num("n", Some(1500)),
         checks: 0,
         failed: 0,
+        apply: apply_of(&a.get("apply").unwrap_or_else(|| "background".into())),
     };
-    t.transactions(false)?;
-    t.transactions(true)?;
+    t.transactions(Apply::Manual)?;
+    t.transactions(t.apply)?;
     t.churn_and_snapshots()?;
     t.restored_backup()?;
     t.growing_from_empty()?;
     t.kills(&work, a.num("kills", Some(12)))?;
     println!(
-        "SUMMARY {} checks, {} failed ({})",
+        "SUMMARY {} checks, {} failed ({}, apply {:?})",
         t.checks,
         t.failed,
-        if is_l2() { "l2" } else { "cos" }
+        if is_l2() { "l2" } else { "cos" },
+        t.apply
     );
     if t.failed > 0 {
         return Err("a check failed".into());

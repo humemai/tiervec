@@ -1,9 +1,10 @@
 //! The arm `dkm` behind the interface that the harness of `../diskann3` calls. Same database settings as its arms (WAL, synchronous
 //! NORMAL, 256 MiB page cache or `DK_CACHE_MIB`, one transaction per write, a busy handler that polls every 250 us).
-//! Settings from the environment: `DKM_RERANK` (40), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200).
+//! Settings from the environment: `DKM_RERANK` (40), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
+//! `DKM_APPLY` (`background`, `commit`, or a number of rows up to which a commit applies them itself).
 use crate::data::{Bin, K};
 use crate::{Args, Res};
-use diskann3_memory_proto::{Index, Options};
+use diskann3_memory_proto::{Apply, Index, Options};
 use rusqlite::{Connection, params};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -31,8 +32,20 @@ pub fn mmap_mib() -> u64 {
 pub static WAIT_GATE_US: AtomicU64 = AtomicU64::new(0);
 pub static WAIT_LOCK_US: AtomicU64 = AtomicU64::new(0);
 
+pub fn apply_of(s: &str) -> Apply {
+    match s {
+        "commit" => Apply::Commit,
+        "background" => Apply::Background,
+        n => Apply::Upto(
+            n.parse()
+                .unwrap_or_else(|_| crate::die("apply is commit, background, or a number")),
+        ),
+    }
+}
+
 pub fn options(dim: usize) -> Options {
     let mut o = Options::new(dim, is_l2());
+    o.apply = apply_of(&env("DKM_APPLY", "background".to_string()));
     o.rerank = env("DKM_RERANK", o.rerank);
     o.snapshot_share = env("DKM_SNAPSHOT_SHARE", o.snapshot_share);
     o.build.alpha = env("DKM_ALPHA", o.build.alpha);
@@ -110,6 +123,19 @@ struct DkmArm {
     ix: Option<Index>,
     /// searches that ran while a snapshot was being written, and the slowest of them
     during_snapshot: Cell<(u64, u64)>,
+    /// the length of the exact list at every search, in the order of the searches
+    list: Vec<u32>,
+}
+/// Mean and largest list length in each tenth of the searches.
+fn by_tenth(v: &[u32]) -> String {
+    let parts: Vec<String> = v
+        .chunks(v.len().div_ceil(10).max(1))
+        .map(|p| {
+            let mean = p.iter().map(|x| *x as f64).sum::<f64>() / p.len() as f64;
+            format!("[{mean:.1},{}]", p.iter().max().copied().unwrap_or(0))
+        })
+        .collect();
+    format!("[{}]", parts.join(","))
 }
 
 fn tx<T>(c: &Connection, f: impl FnOnce() -> Res<T>) -> Res<T> {
@@ -180,6 +206,8 @@ impl Arm for DkmArm {
             self.during_snapshot
                 .set((n + 1, max.max(t.elapsed().as_micros() as u64)));
         }
+        let len = ix.pending_last() as u32;
+        self.list.push(len);
         Ok(r.into_iter().map(|x| x.0 as u32).collect())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
@@ -188,7 +216,9 @@ impl Arm for DkmArm {
                 .prepare_cached("INSERT INTO base(id, v) VALUES (?1, ?2)")?
                 .execute(params![id, bytes_of(v)])?;
             Ok(())
-        })
+        })?;
+        self.ix()?.committed();
+        Ok(())
     }
     fn update(&mut self, id: u32, v: &[f32]) -> Res<()> {
         tx(&self.c, || {
@@ -196,7 +226,9 @@ impl Arm for DkmArm {
                 .prepare_cached("UPDATE base SET v = ?2 WHERE id = ?1")?
                 .execute(params![id, bytes_of(v)])?;
             Ok(())
-        })
+        })?;
+        self.ix()?.committed();
+        Ok(())
     }
     fn delete(&mut self, id: u32) -> Res<()> {
         tx(&self.c, || {
@@ -204,7 +236,9 @@ impl Arm for DkmArm {
                 .prepare_cached("DELETE FROM base WHERE id = ?1")?
                 .execute(params![id])?;
             Ok(())
-        })
+        })?;
+        self.ix()?.committed();
+        Ok(())
     }
     fn conn(&self) -> &Connection {
         &self.c
@@ -225,7 +259,7 @@ impl Arm for DkmArm {
         let s = ix.stats();
         let (n, max) = self.during_snapshot.get();
         format!(
-            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"shape\":{}}}",
+            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
             s.opened_from,
             s.open_ms,
             s.snapshots,
@@ -239,6 +273,8 @@ impl Arm for DkmArm {
             s.last_error.replace(['"', '\\'], "'"),
             ix.pending_max(),
             options(1).rerank,
+            options(1).apply,
+            by_tenth(&self.list),
             self.shape()
         )
     }
@@ -269,6 +305,7 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
         db: db.to_path_buf(),
         ix: None,
         during_snapshot: Cell::default(),
+        list: Vec::new(),
     }))
 }
 
@@ -278,7 +315,7 @@ pub fn opentime_cmd(a: &Args) -> Res<()> {
     let c = open_db(&db)?;
     let bytes: i64 = c.query_row("SELECT length(v) FROM base LIMIT 1", [], |r| r.get(0))?;
     let mut o = options(bytes as usize / 4);
-    o.background = false;
+    o.apply = Apply::Manual;
     let ix = Index::open(&db, o).map_err(|e| e.to_string())?;
     let s = ix.stats();
     let size = |p: String| std::fs::metadata(p).map_or(0, |m| m.len());

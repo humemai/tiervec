@@ -545,7 +545,7 @@ fn assert_centered(seg: &Segment, mean: Option<&[f32]>, metric: Metric, what: &s
     let want = mean.map_or_else(|| mean_of(&wide, DIM), <[f32]>::to_vec);
     assert_eq!(bits(&q.mean), bits(&want), "{what}: mean");
     let mut codes = vec![0i8; DIM];
-    for (r, row) in wide.chunks_exact(DIM).enumerate() {
+    for (r, row) in wide.as_chunks::<DIM>().0.iter().enumerate() {
         let (base, delta, norm) = quantize_about(&q.mean, metric, row, &mut codes);
         assert!(
             codes == q.codes[r * DIM..(r + 1) * DIM],

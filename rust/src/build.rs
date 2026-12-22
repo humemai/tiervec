@@ -134,7 +134,7 @@ impl Packed {
         let widen = |row: &mut [f32], half: &[u16], span: Option<&(f32, f32)>| {
             let values = row.iter_mut().zip(half);
             match span {
-                Some(&(lo, step)) => values.for_each(|(x, &h)| *x = lo + step * f32::from(h)),
+                Some(&(lo, step)) => values.for_each(|(x, &h)| *x = level_value(lo, step, h)),
                 None => values.for_each(|(x, &h)| *x = f16_to_f32(h)),
             }
         };
@@ -206,12 +206,17 @@ pub(crate) fn levels16(row: &[f32], out: &mut [u16]) -> (f32, f32) {
     let step = ((f64::from(hi) - f64::from(lo)) / 65_535.0) as f32;
     for (o, &x) in out.iter_mut().zip(row) {
         *o = if step > 0.0 {
-            (f64::from(x - lo) / f64::from(step)).round() as u16 // saturates
+            ((f64::from(x) - f64::from(lo)) / f64::from(step)).round() as u16 // saturates
         } else {
             0
         };
     }
     (lo, step)
+}
+
+/// The value of level `h` of a row that `levels16` wrote; in f64 as there, for a row whose range exceeds fp32
+pub(crate) fn level_value(lo: f32, step: f32, h: u16) -> f32 {
+    (f64::from(lo) + f64::from(step) * f64::from(h)) as f32
 }
 
 /// The parameters of a build that holds the codes and no fp32 row, for an index of `p` that keeps the fp16 copy and has codes (issue #642: the

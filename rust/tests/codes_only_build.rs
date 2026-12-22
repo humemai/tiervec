@@ -11,7 +11,7 @@ use tiervec::{Config, IdVector, MergeMode, Metric, SumOrder, TieredIndex, Vector
 
 const DIM: usize = 1024;
 /// a power of two, so that the arrays that the builder grows end at their size and not above it
-const ROWS: usize = 4096;
+const ROWS: usize = 1024;
 /// the fp32 rows of one segment of `ROWS` rows
 const FP32: usize = 4 * DIM * ROWS;
 

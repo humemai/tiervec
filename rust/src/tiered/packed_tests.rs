@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
-use crate::build::{Built, Packed, graph_form, levels16, packed_params};
+use crate::build::{Built, Packed, graph_form, level_value, levels16, packed_params};
 use crate::config::{BuildPrecision, MergeMode};
 use crate::segment::{RabitqSeg, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{mean_of, quantize_about};
@@ -658,6 +658,18 @@ fn a_codes_only_index_is_built_from_its_codes_unless_a_precision_is_named() {
 }
 
 #[test]
+fn sixteen_bit_levels_hold_a_row_whose_range_exceeds_fp32() {
+    let row = [-3.0e38f32, -1.0, 0.0, 1.5e38, 3.0e38];
+    let mut levels = [0u16; 5];
+    let (lo, step) = levels16(&row, &mut levels);
+    for (&x, &l) in row.iter().zip(&levels) {
+        let off = (f64::from(level_value(lo, step, l)) - f64::from(x)).abs();
+        assert!(off <= 0.51 * f64::from(step), "{x}: off by {off}");
+    }
+    assert_eq!((levels[0], levels[4]), (0, 65_535));
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows() {
     for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
@@ -686,7 +698,7 @@ fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows(
                             if centered {
                                 let mut levels = vec![0u16; DIM];
                                 let (lo, step) = levels16(&row, &mut levels);
-                                row = levels.iter().map(|&l| lo + step * f32::from(l)).collect();
+                                row = levels.iter().map(|&l| level_value(lo, step, l)).collect();
                             }
                             (*id, row)
                         })

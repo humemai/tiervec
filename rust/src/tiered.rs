@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
-use crate::effort::measured_image;
+use crate::effort::measured_segment;
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -1423,7 +1423,7 @@ impl TieredIndex {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
-            let bytes = measured_image(
+            let segment = measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -1432,12 +1432,13 @@ impl TieredIndex {
                 false,
                 self.order,
                 threads,
-            );
+            )?;
             let Some(spill) = &spill else {
-                let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
                 out.push((segment, None));
                 continue;
             };
+            let bytes = segment.to_image();
+            drop(segment);
             out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
         }
         Ok(out)
@@ -1504,7 +1505,7 @@ impl TieredIndex {
         } else {
             None
         };
-        let bytes = measured_image(
+        let segment = measured_segment(
             built,
             self.dim,
             self.metric,
@@ -1513,11 +1514,12 @@ impl TieredIndex {
             false,
             self.order,
             threads,
-        );
+        )?;
         let Some(spill) = &spill else {
-            let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
             return Ok((segment, None));
         };
+        let bytes = segment.to_image();
+        drop(segment);
         let mapping = mapping_of(&lock(&self.write).cfg);
         self.spill_image(spill, &bytes, mapping)
     }

@@ -252,6 +252,49 @@ pub(crate) fn le_u64(b: &[u8], at: usize) -> u64 {
     u64::from(le_u32(b, at)) | u64::from(le_u32(b, at + 4)) << 32
 }
 
+/// a file of which the start and the end are held, and which reads as zeros between them: what `inspect` reads
+struct Framed {
+    frame: crate::writer::Frame,
+    at: u64,
+}
+
+impl Read for Framed {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let f = &self.frame;
+        let n = (out.len() as u64).min(f.len.saturating_sub(self.at)) as usize;
+        let tail_at = f.len - f.tail.len() as u64;
+        for (k, b) in out[..n].iter_mut().enumerate() {
+            let at = self.at + k as u64;
+            *b = if at >= tail_at {
+                f.tail[(at - tail_at) as usize]
+            } else {
+                f.head.get(at as usize).copied().unwrap_or(0)
+            };
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Framed {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(d) => self.frame.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+        };
+        self.at = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl SegmentInfo {
+    /// what `inspect` says of the file that `frame` is the start and the end of
+    pub(crate) fn of_frame(frame: crate::writer::Frame, path: &Path) -> Result<SegmentInfo, Error> {
+        inspect(&mut Framed { frame, at: 0 }, path)
+    }
+}
+
 fn read_at<R: Read + Seek>(
     file: &mut R,
     path: &Path,
@@ -798,7 +841,8 @@ impl Segment {
         )
     }
 
-    /// `from_image` over borrowed bytes (a build that measures its segment keeps the bytes to patch them), with external vectors when `hosted`
+    /// `from_image` over borrowed bytes (the tests read a segment from bytes that they keep), with external vectors when `hosted`
+    #[cfg(test)]
     pub(crate) fn from_image_ref(
         image: &[u8],
         path: &Path,

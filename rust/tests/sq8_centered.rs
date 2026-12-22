@@ -144,7 +144,9 @@ fn centered_code_scores_are_close_to_the_exact_ones() {
             let mut error = 0.0;
             for qid in 0..20 {
                 let q = vector(1_000_000 + qid);
-                for (id, bits) in hits(&t, &q, 50) {
+                let found = hits(&t, &q, 50);
+                assert_eq!(found.len(), 50, "{metric:?} centered={centered}");
+                for (id, bits) in found {
                     let want = exact(metric, &q, &vector(id));
                     error += (f64::from(f32::from_bits(bits)) - want).abs();
                 }

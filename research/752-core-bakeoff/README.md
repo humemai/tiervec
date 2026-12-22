@@ -9,6 +9,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | The stream, the exact answers, the pacing, the scorer | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
+| Adapter, Java via JNI: Lucene (and the shared JVM bridge for later Java adapters) | [`adapters/lucene`](adapters/lucene), [`adapters/jvm-bridge`](adapters/jvm-bridge) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | End-to-end check at 100,000 vectors | [`run_check.sh`](run_check.sh) |
 
@@ -86,7 +87,9 @@ The test is only as good as its power to fail: mutants of the hnswlib adapter (a
 7. `bakeoff conformance` until it passes (every line `PASS`). Then `run_check.sh` with the new adapter at 100,000 vectors, and read `meets_limits`, `violations_deleted_returned` (must be 0) and `probe_not_found` in the result line.
 8. Add a row to the table below and a short description of the adapter's choices (as the header of `adapters/hnswlib/adapter.cpp` does).
 
-### What a JVM adapter does (Lucene, JVector): described, not built
+### What a JVM adapter does (Lucene is built; JVector can reuse the bridge)
+
+The shared C half is [`adapters/jvm-bridge`](adapters/jvm-bridge) (its README has the contract of the Java shim); the Lucene shim is [`adapters/lucene`](adapters/lucene). The description below is the original plan, which the bridge follows except where the Lucene section says otherwise.
 
 Both are Java libraries and sit behind the same C interface by starting a JVM inside the process:
 
@@ -122,6 +125,57 @@ The check at 100,000 vectors only shows that the adapter works under the stream;
 
 `bakeoff conformance` passes 14 of 14 for the default `params` (float32); `cargo test` in the adapter runs the other representations through the same C functions (self-search, removed ids never returned after maintenance, a new row found at once, both metrics).
 
+## The Lucene adapter (`adapters/lucene`)
+
+Lucene 10.6.1 (Apache-2.0, the latest release; jar from Maven Central, hash in `adapters/lucene/PIN`) in one JVM inside the process, through [`adapters/jvm-bridge`](adapters/jvm-bridge). JDK: Eclipse Temurin 25.0.5.1 (the newest LTS; Lucene 10.6.1 is built for Java 21 and uses the Panama vector kernels on 21 and later), unpacked without root by `fetch.sh`, started with `--add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED`. Heap fixed (`-Xms` = `-Xmx` = `params.heap_mb`, default 4096), one collector (G1), `-XX:ActiveProcessorCount` = `--threads`. `bk_stats` records the JVM arguments, heap used, heap committed, GC time and count, the vector provider, segments, merges, refreshes and their time.
+
+```
+bash adapters/lucene/fetch.sh && make -C adapters/lucene     # JDK and jar, pinned; build/libbk_lucene.so and build/jars/
+TMPDIR=<a directory on the disk the index may use> ./target/release/bakeoff conformance --adapter adapters/lucene/build/libbk_lucene.so --work <dir>
+```
+
+Choices (each is a `params` key; the defaults are Lucene's own):
+
+- **Index**: `Lucene104Codec` with `Lucene99HnswVectorsFormat` (`format: "hnsw"`, float32, `M` 16, `beam_width` 100: its `DEFAULT_MAX_CONN` and `DEFAULT_BEAM_WIDTH`) or `Lucene104HnswScalarQuantizedVectorsFormat` (`format: "sq"`, `encoding`: `UNSIGNED_BYTE` 8 bit (the format's default), `SEVEN_BIT`, `PACKED_NIBBLE` 4 bit, `DIBIT_QUERY_NIBBLE` 2 bit, `SINGLE_BIT_QUERY_NIBBLE` 1 bit). The quantized formats keep the float32 vectors in the mapped index file beside the codes. One merge worker (`merge_workers`, the default): in 10.6.1 more workers insert the rows one by one. Lucene's vector formats take at most 1,024 dimensions, which holds for 768.
+- **Search**: `KnnFloatVectorQuery` with `k` = effort (the beam of every segment); the best `k` rows of the merged hits are returned. For the quantized formats the beam is rescored with the float32 vectors (`RescoreTopNQuery.createFullPrecisionRescorerQuery`, `rescore` true). Distances come back from Lucene's scores (`1/s - 1` for L2, `2 - 2s` for cosine). Search is single threaded.
+- **Delete and update**: a delete is `deleteDocuments(Term id)`, an update is `updateDocument(Term id, doc)`: native, one step. The adapter keeps a set of live ids only for `BK_E_EXISTS` and `BK_E_NOT_FOUND`; it never filters a result.
+- **Visibility**: a `SearcherManager` over the writer; after every write the adapter calls `maybeRefreshBlocking()` (a near-real-time reader), so a write is visible when the call returns (`refresh: "write"`; `"search"` refreshes on the first search after a write instead). `NRTCachingDirectory` over `MMapDirectory` (Lucene's recommendation for near-real-time use) keeps the tiny flushed segments in RAM. Lucene's "merge on refresh" wait is set to 0 (`full_flush_merge_wait_ms`): by default `getReader` waits up to 500 ms for merges, and at 100,000 rows every slow refresh was in that wait.
+- **Maintenance (`bk_maintain`)**: merging is Lucene's own `ConcurrentMergeScheduler` (merge threads = `--threads`, `maxMergeCount` = threads + 5, auto IO throttle off), which the `IndexWriter` starts after every flush with the default `TieredMergePolicy` (deletes allowed 20 percent). `IndexWriter` is thread safe (its javadoc: any method from any thread), so `bk_maintain` runs on the second thread (`maintain_concurrent: true`): it calls `maybeMerge()` and returns 1 only when it started a merge. It never waits for a merge, so no search is blocked by it. Running Lucene's serial scheduler on that thread instead would block the writer behind the scheduler's lock, and the concurrent scheduler is the documented form for indexing beside searching.
+- **Threads**: `--threads` indexing threads build, and the merge scheduler runs `merge_threads` (default `--threads`) merge threads beside them, so during the load and under writes up to twice `--threads` run; the stats say `build_threads` and `merge_threads`. A single merge thread would let one large merge hold back the tiny merges that every refresh creates.
+- **Bulk build**: `--threads` indexing threads share one `IndexWriter` (one segment per thread buffer, `ram_buffer_mb` 256), then the scheduler is left to settle (`build_merge`: `wait` default, `none`, `force` to one segment). The vectors are copied once into `float[]` (Lucene takes no external memory).
+- **JIT warm-up**: the driver warms only the search path, so the adapter runs 2,000 writes with refresh, updates, deletes, merges and searches on random vectors in a throwaway index inside the first `bk_open` (`warmup`, `warmup_ops`; `warmup_ms` in the stats). Without it the first seconds of the stream measured the JIT: a lag of 1.4 s at 100,000 rows. It happens before the load, outside the timed stream; it adds about 5 to 15 s to `bk_open`.
+- **Where the index lives**: a temporary directory under `$TMPDIR` (else `params.dir`, else the JVM's temp directory), removed at `bk_close`. Point `TMPDIR` at disk, never at RAM.
+- **Save and load**: `commit()`, then the files of the commit (a snapshot, so a merge cannot delete them) are copied to `path`; load opens an `IndexWriter` on `path` and checks the stored dimension and metric.
+
+### Settings to run at 1,000,000 vectors
+
+| Setting | `params` | Why | Source |
+| --- | --- | --- | --- |
+| float32 graph | `{"format":"hnsw","M":16,"beam_width":100,"heap_mb":10240}` | Lucene's default vector format with its default graph settings | `Lucene99HnswVectorsFormat.java` (`DEFAULT_MAX_CONN`, `DEFAULT_BEAM_WIDTH`) in the 10.6.1 sources |
+| 8 bit, rescored | `{"format":"sq","encoding":"UNSIGNED_BYTE","heap_mb":10240}` | the quantized format's default encoding; 4x smaller codes to walk, float32 only for the rescore | `Lucene104ScalarQuantizedVectorsFormat.java` ("Creates a new instance with UNSIGNED_BYTE encoding") |
+| 1 bit, rescored | `{"format":"sq","encoding":"SINGLE_BIT_QUERY_NIBBLE","heap_mb":10240}` | the format's binary quantization (query in 4 bits); smallest codes, needs the rescore | `QuantizedByteVectorValues.java` (`ScalarEncoding`: "the most space efficient encoding ... 8x smaller than UNSIGNED_BYTE") |
+
+`SEVEN_BIT` is listed in its javadoc as kept for compatibility and less accurate than `UNSIGNED_BYTE`, so it is not a setting to run. Expected memory at 1,000,000 rows (inferred from the 100,000-row run, not measured): the float32 vectors stay in the mapped index file (about 3 GB, file-backed) with the graph (a few hundred MB), plus the Java heap (fixed at `heap_mb`, anonymous; the 100,000-row run used 1 to 2 GB of a 4 GB heap), plus the driver's mapped pool. Expect an anonymous peak near the heap size and a file-backed peak near 4 GB. Build steps on a host (Ubuntu, x86-64, no root): `bash adapters/lucene/fetch.sh && make -C adapters/lucene`, and `TMPDIR` on a disk with room for about 8 GB (index files, merged copies of segments).
+
+### Check at 100,000 vectors (not a claim about Lucene)
+
+One run of each, 20,000 operations, `--cpus 0-3`, 3 threads, on the laptop while it ran other jobs (load average 10 to 16), so single stalls of 0.2 to 2 s from the machine appear in the tails. The write latency counts the refresh.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| float32 (default) | write | 48 | 0.965 | 70.6 | 314 | 0 | 0 | yes | 41 |
+| float32 (default) | read | 48 | 0.965 | 21.8 | 249 | 0 | 0 | yes | 45 |
+| 8 bit, rescored | write | 48 | 0.965 | 185.4 | 590 | 0 | 0 | no | 55 |
+| 8 bit, rescored | read | 48 | 0.965 | 1211.3 | 1883 | 0 | 0 | no | 49 |
+| 1 bit, rescored | write | 64 | 0.952 | 482.3 | 981 | 0 | 0 | no | 48 |
+| 1 bit, rescored | read | 64 | 0.951 | 60.2 | 428 | 0 | 0 | yes | 48 |
+
+The float32 setting met the limits in both mixes. The two quantized settings missed them in one mix each, from single stalls of 0.5 to 1.9 s in the writer thread (the same kinds as above) that put the stream behind by that much; recall, deleted ids returned and probes were fine. I did not find a cause that is Lucene's rather than the loaded laptop, so the quantized settings need a quiet host before anyone reads anything into these lines.
+
+What the 100,000-row measurement of the refresh showed: the refresh per write costs about 1.2 ms of a 5 ms budget on average (add p50 about 1.1 ms, update 1.2 ms, delete 0.2 ms, search 1.1 ms), so 200 operations per second are reachable. The first version had a 500 ms ceiling on writes from Lucene's merge-on-refresh wait (fixed above) and a cold JIT (fixed by the warm-up). What is left are rare stalls in the writer thread that the stacks showed to be file deletion (`unlink` of a merged-away segment), thread creation for a merge, and flushes, each 0.1 to 2 s on a loaded machine. They grow with segment size, so at 1,000,000 rows the slowest operation and the p99 are the numbers to watch, on a quiet host. Segments count stays between 5 and 13 with 2,500 merges per 20,000 operations: the per-write refresh makes one tiny segment per write, and the scheduler merges them.
+
+Not fitting: Lucene accepts only `float[]` (one copy of every vector at the boundary, so `borrows_vectors` is false and the mapped pool is read once); the scores of the quantized formats are approximate until rescored (the distances are only for ordering); `bk_maintain` does not do the merge work itself, the scheduler's threads do (counted in `bk_stats` as `merges`, `merge_ms`).
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters and the usearch adapter are built and pass the conformance test (usearch with `dtype` i8: the cosine tests only, since i8 refuses L2).
@@ -133,7 +187,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | FAISS | C++ with CMake, BLAS and OpenMP; the adapter links the C++ API (the C API is too small for these indexes) | MIT | IVF-PQ has `remove_ids` and `add`; HNSW has no delete (adapter filter plus rebuild in `bk_maintain`); RaBitQ index for binary codes with rerank; training needs `add_before_build: false` |
 | usearch | C++ header API (`index_dense_t`) with NumKong SIMD kernels (run-time dispatch); `adapters/usearch` (done); 2.26.6 pinned, not `main` (the 3.0 rewrite cannot delete) | Apache-2.0 | one HNSW graph; `dtype` f32, f16, i8 (i8 is cosine only and drops the length); native delete (slot on a free list, next add re-links it), no update of a live key (driver removes and adds); `compact` only reorders slots, `isolate` is `isolate_after_removes`; the bulk build is serial because concurrent adds strand nodes (usearch#735, open); two more recall losses on slot reuse are known upstream (see the adapter header) |
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
-| Lucene | Java, JVM in the process (see above), Maven jar | Apache-2.0 | HNSW with int4, int7 and binary quantization (`Lucene99HnswScalarQuantizedVectorsFormat` and the binary format); deletes are live-docs bits, space returns at merges; near-real-time refresh per write |
+| Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |
 | JVector | Java, JVM in the process (see above), Maven jar | Apache-2.0 | DiskANN-style graph with PQ and NVQ codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; on-disk graph for the save |
 | ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
 | Intel SVS | C++ templates with CMake, needs AVX2 or AVX-512 | Apache-2.0 | `DynamicVamana` takes adds and deletes with a `consolidate` step (`bk_maintain`); LVQ and LeanVec codes; check which of the compression pieces are in the open-source tree |

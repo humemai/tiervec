@@ -270,7 +270,8 @@ impl Arm for DkmArm {
             s.trim_busy,
             s.passes,
             s.errors,
-            s.last_error.replace(['"', '\\'], "'"),
+            s.last_error
+                .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'"),
             ix.pending_max(),
             options(1).rerank,
             options(1).apply,

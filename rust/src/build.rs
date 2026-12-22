@@ -69,6 +69,9 @@ struct Work {
     later: Vec<bool>,
     /// a copy of one list, taken under its lock
     nb: Vec<u32>,
+    /// the rows of one list that a walk scores, and their distances (scored four at a time, accepted in list order; issue #722)
+    pick: Vec<u32>,
+    dd: Vec<f32>,
 }
 
 impl Work {
@@ -86,6 +89,8 @@ impl Work {
             taken: Vec::new(),
             later: Vec::new(),
             nb: Vec::new(),
+            pick: Vec::new(),
+            dd: Vec::new(),
         }
     }
 
@@ -538,6 +543,67 @@ impl GraphBuilder {
             Metric::Cosine => 1.0 - dv,
             Metric::Dot => -dv,
         }
+    }
+
+    /// `dist(a, row)` for four rows through one pass of the four-row kernel: every score has the bits of the single-row form
+    fn dist4(&self, a: &[f32], rows: [u32; 4]) -> [f32; 4] {
+        let v = rows.map(|r| self.vec(r));
+        match self.metric {
+            Metric::L2 => (self.kernel.l2_4)(a, v),
+            Metric::Cosine => (self.kernel.dot4)(a, v).map(|d| 1.0 - d),
+            Metric::Dot => (self.kernel.dot4)(a, v).map(|d| -d),
+        }
+    }
+
+    /// `dist_decoded` on the SQ8 codes (precision `Sq8`) for four rows: the same terms in the same order, from one pass of the four-row kernel
+    fn dist_decoded4(&self, q: &[f32], sumq: f32, qq: f32, rows: [u32; 4]) -> [f32; 4] {
+        let dots = (self.kernel.dot_q8_4)(q, rows.map(|r| self.row_codes(r)));
+        let mut out = [0.0f32; 4];
+        for (i, &x) in rows.iter().enumerate() {
+            let dv = self.qbase[x as usize] * sumq + self.qdelta[x as usize] * dots[i];
+            out[i] = match self.metric {
+                Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
+                Metric::Cosine => 1.0 - dv,
+                Metric::Dot => -dv,
+            };
+        }
+        out
+    }
+
+    /// `dist_probe(q, x)` for every row of `rows`, in order, into `out` (cleared first): the fp32 and the SQ8 precisions score four rows at a
+    /// time, with the bits of the one-row form, so what the caller does with them in order is what it did with one call per row
+    fn dist_probe_rows(&self, q: &Probe, rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        // the other precisions have no four-row form here: every row goes one by one
+        let grouped = matches!(self.precision, BuildPrecision::Fp32 | BuildPrecision::Sq8);
+        let (quads, rest): (&[[u32; 4]], &[u32]) = if grouped {
+            rows.as_chunks::<4>()
+        } else {
+            (&[], rows)
+        };
+        for &g in quads {
+            if self.precision == BuildPrecision::Fp32 {
+                out.extend(self.dist4(&q.f, g));
+            } else {
+                out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, g));
+            }
+        }
+        out.extend(rest.iter().map(|&x| self.dist_probe(q, x)));
+    }
+
+    /// `dist_from(p, row)` for every row of `rows`, in order, into `out` (cleared first); the fp32 precision scores four rows at a time
+    fn dist_from_rows(&self, p: &NodeProbe, rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        if self.precision != BuildPrecision::Fp32 {
+            out.extend(rows.iter().map(|&x| self.dist_from(p, x)));
+            return;
+        }
+        let a = self.vec(p.a);
+        let (quads, rest) = rows.as_chunks::<4>();
+        for &g in quads {
+            out.extend(self.dist4(a, g));
+        }
+        out.extend(rest.iter().map(|&x| self.dist_from(p, x)));
     }
 
     /// the row `o` that is being inserted, in the form that its distances read
@@ -1102,17 +1168,23 @@ impl GraphBuilder {
             // the list of the row where the pass began: a move inside the pass does not change what the pass walks over
             self.list_into(cur, layer, &mut work.nb);
             let mut next = cur;
-            for &x in &work.nb {
-                if self.removed && self.dead[x as usize] {
-                    continue;
-                }
-                let d = self.dist_probe(q, x);
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
+            pick.extend(
+                work.nb
+                    .iter()
+                    .copied()
+                    .filter(|&x| !(self.removed && self.dead[x as usize])),
+            );
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
                 if d < cur_d {
                     cur_d = d;
                     next = x;
                     moved = true;
                 }
             }
+            work.pick = pick;
             cur = next;
         }
         cur
@@ -1135,15 +1207,20 @@ impl GraphBuilder {
                 break;
             }
             self.list_into(cn, layer, &mut nb);
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
             for &x in &nb {
                 if !work.visit(x) {
                     continue;
                 }
-                let gone = self.dead[x as usize];
-                if gone && self.removed {
+                if self.dead[x as usize] && self.removed {
                     continue;
                 }
-                let d = self.dist_probe(q, x);
+                pick.push(x);
+            }
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
+                let gone = self.dead[x as usize];
                 let worst = work.res.top().map_or(0.0, |t| -t.0);
                 if work.res.len() < ef || d < worst {
                     work.cand.push(d, x);
@@ -1156,6 +1233,7 @@ impl GraphBuilder {
                     }
                 }
             }
+            work.pick = pick;
         }
         work.nb = nb;
         let n = work.res.len();
@@ -1276,9 +1354,14 @@ impl GraphBuilder {
         work.cn.clear();
         work.cd.clear();
         let from_x = self.node_probe(x);
+        let mut rows = std::mem::take(&mut work.pick);
+        rows.clear();
+        rows.extend_from_slice(&cur);
+        rows.push(o);
+        self.dist_from_rows(&from_x, &rows, &mut work.dd);
         for i in 0..=cur.len() {
-            let v = if i < cur.len() { cur[i] } else { o };
-            let d = self.dist_from(&from_x, v);
+            let v = rows[i];
+            let d = work.dd[i];
             // insertion sort, ascending, a new entry after the equal ones
             let mut j = work.cn.len();
             work.cn.push(v);
@@ -1291,6 +1374,7 @@ impl GraphBuilder {
             work.cd[j] = d;
             work.cn[j] = v;
         }
+        work.pick = rows;
         let n = work.cn.len();
         let m = self.select(work, n, max_deg, true);
         if layer == 0 {
@@ -1549,10 +1633,8 @@ impl GraphBuilder {
         }
         let n = work.cn.len();
         let from_x = self.node_probe(x);
-        for i in 0..n {
-            let d = self.dist_from(&from_x, work.cn[i]);
-            work.cd.push(d);
-        }
+        self.dist_from_rows(&from_x, &work.cn, &mut work.dd);
+        work.cd.extend_from_slice(&work.dd);
         // insertion sort, ascending, stable
         for i in 1..n {
             let (d, v) = (work.cd[i], work.cn[i]);

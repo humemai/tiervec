@@ -490,8 +490,10 @@ impl TailRef {
         } else {
             0.0
         };
-        let mut row = vec![0.0f32; dim];
         let mut code = vec![0i8; if coded { dim } else { 0 }];
+        // the fp32 slots wait here until four of them can be scored in one pass of the four-row kernel (issue #722): the offers keep slot order
+        let mut rows: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0f32; dim]);
+        let mut waiting: Vec<(usize, i64)> = Vec::with_capacity(4);
         for chunk in self.chunks.iter() {
             if chunk.start >= self.slots {
                 break;
@@ -500,6 +502,7 @@ impl TailRef {
             for off in 0..lim {
                 // counted by the word of 64 slots, as `FlatIndex.scan` of Java does: the slots of the word that this version can see
                 if off % 64 == 0 {
+                    scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
                     let visible = (off..lim.min(off + 64))
                         .filter(|&o| {
                             let retired = chunk.retired[o].load(Ordering::Acquire);
@@ -518,7 +521,14 @@ impl TailRef {
                 if filter.is_some_and(|f| !f.allows(id)) {
                     continue;
                 }
-                let score = if coded {
+                if !coded {
+                    waiting.push((off, id));
+                    if waiting.len() == 4 {
+                        scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
+                    }
+                    continue;
+                }
+                let score = {
                     for (j, x) in code.iter_mut().enumerate() {
                         *x = chunk.code(off, cw, j);
                     }
@@ -530,12 +540,10 @@ impl TailRef {
                     } else {
                         a
                     }
-                } else {
-                    chunk.load_row(off, &mut row);
-                    scan.exact(query, &row)
                 };
                 top.offer(score, id, chunk.start + off);
             }
+            scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
         }
         false
     }
@@ -552,6 +560,40 @@ impl Chunk {
 }
 
 impl Scan<'_> {
+    /// scores the fp32 slots that wait (at most four, of `chunk`) and offers them to `top` in their order; four go through the four-row kernel
+    fn offer_waiting(
+        &self,
+        query: &[f32],
+        chunk: &Chunk,
+        waiting: &mut Vec<(usize, i64)>,
+        rows: &mut [Vec<f32>; 4],
+        top: &mut TopK,
+    ) {
+        if waiting.len() == 4 {
+            for (row, &(off, _)) in rows.iter_mut().zip(waiting.iter()) {
+                chunk.load_row(off, row);
+            }
+            let scores = self.exact4(query, [&rows[0], &rows[1], &rows[2], &rows[3]]);
+            for (&(off, id), score) in waiting.iter().zip(scores) {
+                top.offer(score, id, chunk.start + off);
+            }
+        } else {
+            for &(off, id) in waiting.iter() {
+                chunk.load_row(off, &mut rows[0]);
+                top.offer(self.exact(query, &rows[0]), id, chunk.start + off);
+            }
+        }
+        waiting.clear();
+    }
+
+    /// `exact` for four rows, each with the bits of the one-row form
+    fn exact4(&self, query: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        match self.metric {
+            Metric::L2 => (self.kernel.flat_l2_4)(query, rows).map(|d| -d),
+            Metric::Cosine | Metric::Dot => (self.kernel.flat_dot4)(query, rows),
+        }
+    }
+
     /// the fp32 score of a stored vector, higher is better
     fn exact(&self, query: &[f32], row: &[f32]) -> f32 {
         match self.metric {

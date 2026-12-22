@@ -282,6 +282,10 @@ pub struct Scratch {
     /// set by `set_prefetch` (a timing switch; the hits are the same): `None` is the automatic choice, `Some(false)` never asks for the rows of
     /// the neighbors before the walk scores them, `Some(true)` always does, for the rows that the walk reads
     prefetch: Option<bool>,
+    /// the unvisited neighbors of the candidate that the walk looks at, and their distances (issue #722: scored four at a time, then accepted in
+    /// list order)
+    pick: Vec<u32>,
+    dist: Vec<f32>,
 }
 
 impl Scratch {
@@ -513,6 +517,77 @@ impl Search<'_> {
         }
     }
 
+    /// `exact` for four rows at once: the same four scores, bit for bit, from one pass of the four-row kernel when the rows are plain fp32
+    fn exact4(&self, query: &[f32], rows: [usize; 4]) -> [f32; 4] {
+        let k = &self.seg.kernel;
+        let dim = self.seg.info.dim;
+        let Some(all) = self.seg.vectors.as_f32() else {
+            return rows.map(|row| self.exact(query, row));
+        };
+        self.fp32.set(self.fp32.get() + 4);
+        let v = rows.map(|row| &all[row * dim..(row + 1) * dim]);
+        match self.seg.info.metric {
+            Metric::L2 => (k.l2_4)(query, v),
+            Metric::Cosine => (k.dot4)(query, v).map(|d| 1.0 - d),
+            Metric::Dot => (k.dot4)(query, v).map(|d| -d),
+        }
+    }
+
+    /// `distance` for four rows at once, each with the bits of the single-row form (the four-row kernels keep each row's accumulators)
+    fn distance4(&self, query: &[f32], rows: [usize; 4]) -> [f32; 4] {
+        if self.seg.rabitq.is_some() && self.rabitq.is_some() {
+            return rows.map(|row| self.distance(query, row));
+        }
+        let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.q8) else {
+            return self.exact4(query, rows);
+        };
+        self.walked.set(self.walked.get() + 4);
+        let dim = self.seg.info.dim;
+        let codes = rows.map(|row| &sq8.codes[row * dim..(row + 1) * dim]);
+        let dots = (self.seg.kernel.dot_q8_4)(query, codes);
+        let mut out = [0.0f32; 4];
+        for (r, &row) in rows.iter().enumerate() {
+            let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r];
+            out[r] = match self.seg.info.metric {
+                Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
+                Metric::Cosine => 1.0 - dv,
+                Metric::Dot => -dv,
+            };
+        }
+        out
+    }
+
+    /// the distances of `rows`, in their order, into `out` (cleared first): groups of four through the four-row kernels, the rest one by one.
+    /// Each is the bits that `distance` gives, so what the caller does with them in list order is what it did with one call per row.
+    fn score_rows(&self, query: &[f32], rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        let (quads, rest) = rows.as_chunks::<4>();
+        for g in quads {
+            out.extend(self.distance4(query, g.map(|x| x as usize)));
+        }
+        for &x in rest {
+            out.push(self.distance(query, x as usize));
+        }
+    }
+
+    /// Takes the unvisited rows of `list` into `pick`, in list order: asks the context before each, and marks each as seen. True when the
+    /// context said stop (the rows before that one are in `pick`, and the walk scores them as it did one by one).
+    fn gather(&self, s: &mut Scratch, list: &[u32], pick: &mut Vec<u32>) -> bool {
+        pick.clear();
+        for &x in list {
+            let row = x as usize;
+            if s.stamp[row] == s.walk {
+                continue;
+            }
+            if self.stop(s, 1) {
+                return true;
+            }
+            s.stamp[row] = s.walk;
+            pick.push(x);
+        }
+        false
+    }
+
     /// the walk of layer 0; returns the rows that it looked at, and whether its budget of visits stopped it (0: no budget)
     fn beam(
         &self,
@@ -551,26 +626,24 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             self.warm(s, list);
-            for &x in list {
-                let row = x as usize;
-                if s.stamp[row] == s.walk {
-                    continue;
-                }
-                if self.stop(s, 1) {
-                    break 'walk; // the search is cancelled: do not pop the rest of the candidates
-                }
-                s.stamp[row] = s.walk;
-                visited += 1;
-                let d = self.distance(&s.query, row);
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
                     s.candidates.push(d, x);
-                    if self.passes(row) {
+                    if self.passes(x as usize) {
                         s.results.push(-d, x);
                         if s.results.len() > ef {
                             s.results.pop();
                         }
                     }
                 }
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break 'walk; // the search is cancelled: do not pop the rest of the candidates
             }
         }
         s.drain_results();
@@ -628,21 +701,15 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             self.warm(s, list);
-            for &x in list {
-                let row = x as usize;
-                if s.stamp[row] == s.walk {
-                    continue;
-                }
-                if self.stop(s, 1) {
-                    return None; // the caller sees the stop in the scratch
-                }
-                s.stamp[row] = s.walk;
-                visited += 1;
-                let d = self.distance(&s.query, row);
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
                     s.candidates.push(d, x);
                     asked += 1;
-                    if self.passes(row) {
+                    if self.passes(x as usize) {
                         s.results.push(-d, x);
                         if s.results.len() > ef {
                             s.results.pop();
@@ -650,9 +717,37 @@ impl Search<'_> {
                     }
                 }
             }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                return None; // the caller sees the stop in the scratch
+            }
         }
         s.drain_results();
         Some(visited + 1)
+    }
+
+    /// the fp32 distances of `rows`, in their order, four at a time
+    fn score_exact(&self, query: &[f32], rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        let (quads, rest) = rows.as_chunks::<4>();
+        for g in quads {
+            out.extend(self.exact4(query, g.map(|x| x as usize)));
+        }
+        for &x in rest {
+            out.push(self.exact(query, x as usize));
+        }
+    }
+
+    /// puts the rows at positions `from..` of `out` at their fp32 distances `dist`, each by insertion among the ones before it, in order
+    fn insert_rescored(&self, s: &mut Scratch, from: usize, rows: &[u32], dist: &[f32]) {
+        for (at, (&row, &d)) in (from..).zip(rows.iter().zip(dist)) {
+            let mut j = at;
+            while j > 0 && s.out[j - 1].0 > d {
+                s.out[j] = s.out[j - 1];
+                j -= 1;
+            }
+            s.out[j] = (d, row);
+        }
     }
 
     /// the first `k` rows of `out` as hits; with `rescore` they are put in the order of their fp32 distances first
@@ -677,19 +772,24 @@ impl Search<'_> {
                 s.out[j] = (d, row);
             }
         } else if rescore {
-            for i in 0..s.out.len() {
-                if self.stop(s, 1) {
-                    break;
+            // four rows at a time (issue #722): the rows of a group lie at positions that the insertions of the rows before them do not move
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let mut i = 0;
+            'rescore: while i < s.out.len() {
+                pick.clear();
+                for at in i..(i + 4).min(s.out.len()) {
+                    if self.stop(s, 1) {
+                        self.score_exact(&s.query, &pick, &mut dist);
+                        self.insert_rescored(s, i, &pick, &dist);
+                        break 'rescore;
+                    }
+                    pick.push(s.out[at].1);
                 }
-                let row = s.out[i].1;
-                let d = self.exact(&s.query, row as usize);
-                let mut j = i;
-                while j > 0 && s.out[j - 1].0 > d {
-                    s.out[j] = s.out[j - 1];
-                    j -= 1;
-                }
-                s.out[j] = (d, row);
+                self.score_exact(&s.query, &pick, &mut dist);
+                self.insert_rescored(s, i, &pick, &dist);
+                i += pick.len();
             }
+            (s.pick, s.dist) = (pick, dist);
         }
         let cosine = self.seg.info.metric == Metric::Cosine;
         s.out
@@ -714,26 +814,30 @@ impl Search<'_> {
         let on_codes = self.q8;
         let keep = if on_codes { k.max(SCAN_RESCORE) } else { k };
         s.results.clear();
-        for row in 0..self.seg.info.n {
-            // counted by the block of 64 rows, as `scanExact` of Java does
-            if row % 64 == 0 && self.stop(s, (self.seg.info.n - row).min(64)) {
+        let n = self.seg.info.n;
+        let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+        // counted by the block of 64 rows, as `scanExact` of Java does; the rows of a block that pass are scored four at a time and taken in order
+        for block in (0..n).step_by(64) {
+            if self.stop(s, (n - block).min(64)) {
                 break;
             }
-            if !self.passes(row) {
-                continue;
-            }
-            let d = if on_codes {
-                self.distance(&s.query, row)
-            } else {
-                self.exact(&s.query, row)
-            };
-            if s.results.len() < keep {
-                s.results.push(-d, row as u32);
-            } else if s.results.top().is_some_and(|(key, _)| d < -key) {
-                s.results.pop();
-                s.results.push(-d, row as u32);
+            pick.clear();
+            pick.extend(
+                (block..(block + 64).min(n))
+                    .filter(|&row| self.passes(row))
+                    .map(|row| row as u32),
+            );
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&row, &d) in pick.iter().zip(&dist) {
+                if s.results.len() < keep {
+                    s.results.push(-d, row);
+                } else if s.results.top().is_some_and(|(key, _)| d < -key) {
+                    s.results.pop();
+                    s.results.push(-d, row);
+                }
             }
         }
+        (s.pick, s.dist) = (pick, dist);
         s.drain_results();
         if on_codes && defer {
             return found_of(s);
@@ -1037,21 +1141,22 @@ fn walk_leaving_out<'a>(
             ) else {
                 break;
             };
-            for &x in seg
+            let list = seg
                 .up_edges
                 .get(from as usize..to as usize)
-                .unwrap_or_default()
-            {
-                if x as usize == left_out {
-                    continue;
-                }
-                let d = search.distance(&s.query, x as usize);
+                .unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
+            pick.extend(list.iter().copied().filter(|&x| x as usize != left_out));
+            search.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
                 if d < current_distance {
                     current_distance = d;
                     current = x as usize;
                     moved = true;
                 }
             }
+            (s.pick, s.dist) = (pick, dist);
             if !moved {
                 break;
             }
@@ -1141,20 +1246,31 @@ fn search_with(
             ) else {
                 break;
             };
-            for &x in seg
+            let list = seg
                 .up_edges
                 .get(from as usize..to as usize)
-                .unwrap_or_default()
-            {
+                .unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
+            let mut stopped = false;
+            for &x in list {
                 if search.stop(s, 1) {
-                    return Found::Hits(Vec::new());
+                    stopped = true;
+                    break;
                 }
-                let d = search.distance(&s.query, x as usize);
+                pick.push(x);
+            }
+            search.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
                 if d < current_distance {
                     current_distance = d;
                     current = x as usize;
                     moved = true;
                 }
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                return Found::Hits(Vec::new());
             }
             if !moved {
                 break;
@@ -1242,6 +1358,50 @@ mod tests {
         .unwrap();
         crate::writer::segment_of(b.finish(), dim, metric, p, &vec![0; n], SumOrder::Scalar)
             .unwrap()
+    }
+
+    /// Scoring rows four at a time gives, for every row, the bits of `distance` (issue #722): on the SQ8 codes and in fp32, for every metric and
+    /// every order of the kernels, with a list that is not a multiple of four.
+    #[test]
+    fn scoring_in_fours_gives_the_bits_of_scoring_one_by_one() {
+        use crate::kernel::SumOrder;
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let base = small_segment(metric);
+            for order in [
+                SumOrder::Scalar,
+                SumOrder::Lanes4,
+                SumOrder::Lanes8,
+                SumOrder::Lanes16,
+            ] {
+                let seg = Segment::from_image_ref(
+                    &base.to_image(),
+                    std::path::Path::new("<copy>"),
+                    order,
+                    false,
+                )
+                .unwrap();
+                let dim = seg.info.dim;
+                let query: Vec<f32> = (0..dim).map(|i| (i as f32 * 0.37).sin() + 0.1).collect();
+                let mut s = Scratch::new();
+                let mut search = prepare(&seg, &query, None, None, None, None, &mut s);
+                for codes in [true, false] {
+                    search.q8 = codes;
+                    for len in 0..=19usize {
+                        let rows: Vec<u32> = (0..len).map(|i| (i * 797 % 3000) as u32).collect();
+                        let mut got = Vec::new();
+                        search.score_rows(&s.query, &rows, &mut got);
+                        assert_eq!(got.len(), len);
+                        for (i, &row) in rows.iter().enumerate() {
+                            assert_eq!(
+                                got[i].to_bits(),
+                                search.distance(&s.query, row as usize).to_bits(),
+                                "{metric:?} {order:?} codes {codes} len {len} row {row}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// a copy of the segment in which no list leads to `row` (and `row`'s own lists are empty): the segment as it would be had the row been

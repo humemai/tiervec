@@ -17,3 +17,13 @@ build/libbk_faiss.so: adapter.cpp ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -I$(INST)/faiss/include -shared -o $@ adapter.cpp \
 	  $$(ls $(INST)/faiss/lib*/libfaiss_avx2.a | head -1) -L$(INST)/openblas/lib -lopenblas -Wl,-rpath,$(INST)/openblas/lib -pthread
+
+# The rebuild of the graph kinds under writes and searches, with ThreadSanitizer and AddressSanitizer. The saved indexes stay in a new folder under build/.
+.PHONY: stress
+STRESS = $(filter-out -O3,$(CXXFLAGS)) -g -I$(INST)/faiss/include -I../../include stress.cpp adapter.cpp \
+  $$(ls $(INST)/faiss/lib*/libfaiss_avx2.a | head -1) -L$(INST)/openblas/lib -lopenblas -Wl,-rpath,$(INST)/openblas/lib -pthread
+stress: check-pin
+	mkdir -p build
+	$(CXX) -O1 -fsanitize=thread -o build/stress-tsan $(STRESS)
+	$(CXX) -O2 -fsanitize=address,undefined -o build/stress-asan $(STRESS)
+	bash stress.sh

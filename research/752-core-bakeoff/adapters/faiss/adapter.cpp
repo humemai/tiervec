@@ -13,8 +13,8 @@
 // reaches the driver. HNSW has no delete (IndexHNSW does not override remove_ids): the adapter marks the row dead and excludes it with an
 // IDSelector in every search (SearchParametersHNSW::sel), so `native_delete` is false for those kinds; an update is a dead mark plus an add
 // under a new internal row. bk_maintain rebuilds the graph from the live rows when the dead share passes `rebuild_dead_frac` (default 0.1): on
-// the maintenance thread, in chunks of at most budget_us, with the writes that arrive meanwhile caught up before the swap (memory is about
-// doubled while it runs, and every rebuild is counted in bk_stats).
+// the maintenance thread, beside the searches and writes, with the writes that arrive meanwhile caught up before the swap. The swap exchanges
+// pointers under the lock and does no work per row. Memory is about doubled while a rebuild runs, and every rebuild is counted in bk_stats.
 //
 // Rerank. IndexRefine cannot remove rows (its flat refine index is addressed by position), so the code-based kinds keep a float32 copy of
 // each live row in the adapter (`rerank_k` > 0, "rerank": "fp32 in ram") and re-rank the `rerank_k` candidates of the code search exactly.
@@ -91,7 +91,7 @@ struct Params {
   size_t pq_m = 0;            // 0: d/4 for 4-bit, d/8 for 8-bit (largest divisor of d not above that)
   size_t pq_nbits = 0;        // 0: 4 for ivfpqfs, 8 for ivfpq
   size_t rabitq_bits = 1;
-  size_t rabitq_qb = 4;
+  size_t rabitq_qb = 0;       // query bits. 0: the library's default of the index (4 for ivfrabitq, 8 for ivfrabitqfs)
   size_t rerank_k = 100;      // 0: no rerank
   size_t M = 32, ef_construction = 200;
   double rebuild_dead_frac = 0.1;
@@ -107,7 +107,7 @@ struct Json {
     if (p >= end || *p != '"') return false;
     ++p;
     while (p < end && *p != '"') {
-      if (*p == '\\') ++p;
+      if (*p == '\\') return false;  // no key or value of ours needs an escape: refused, never read as another word
       if (p < end && out) out->push_back(*p);
       ++p;
     }
@@ -236,7 +236,9 @@ struct RowStore {
   size_t bytes() const { return blocks.size() * BLK * dim * 4; }
 };
 
-struct Live { uint32_t a; uint32_t b; };  // IVF: a = store slot (NOSLOT: none). HNSW: a = internal row.
+// at[h->side] is the row in use. IVF: store slot (NOSLOT: none), side stays 0. HNSW: internal row; the other entry is the row in the graph that is
+// being rebuilt, so a swap flips `side` and touches no row (it is valid only when rb_ext and rb_src agree, see rb_row).
+struct Live { uint32_t at[2]; };
 
 }  // namespace
 
@@ -264,11 +266,14 @@ struct bk_index {
   std::vector<uint64_t> int2ext;
   std::vector<uint8_t> dead;
   size_t n_dead = 0;
-  // rebuild state (maintenance thread only, plus the swap under the exclusive lock)
+  int side = 0;
+  // rebuild state. rb_index, rb_store and rb_next: maintenance thread only. The rest is written under the exclusive lock.
   bool rb_active = false;
   std::unique_ptr<faiss::IndexHNSW> rb_index;
   std::vector<uint64_t> rb_ext;
   std::vector<uint32_t> rb_src;
+  std::vector<uint8_t> rb_dead;
+  size_t rb_n_dead = 0;
   RowStore rb_store;
   size_t rb_next = 0;
   uint64_t rebuilds = 0, rb_rows_copied = 0;
@@ -371,7 +376,6 @@ void make_index(bk_index* h, size_t n) {
     h->ivf = ivf;
     h->index.reset(ivf);
     if (p.kind == Kind::IVFFlat || p.kind == Kind::IVFPQ || p.kind == Kind::IVFRaBitQ) ivf->set_direct_map_type(faiss::DirectMap::Hashtable);
-    if (auto* r = dynamic_cast<faiss::IndexIVFRaBitQ*>(ivf)) r->qb = (uint8_t)p.rabitq_qb;
   } else {
     h->hnsw->hnsw.efConstruction = (int)p.ef_construction;
     h->hnsw->use_visited_hashset = true;  // a single add would otherwise clear a ntotal-byte visited table
@@ -394,7 +398,7 @@ int parse_params(bk_index* h, const char* params_json) {
   if (!j.parse(&h->prm, &why)) return fail(nullptr, BK_E_ARG, why);
   Params& p = h->prm;
   if (p.rabitq_bits < 1 || p.rabitq_bits > 9) return fail(nullptr, BK_E_ARG, "rabitq_bits must be 1..9");
-  if (p.rabitq_qb < 1 || p.rabitq_qb > 8) return fail(nullptr, BK_E_ARG, "rabitq_qb must be 1..8");
+  if (p.rabitq_qb > 8) return fail(nullptr, BK_E_ARG, "rabitq_qb must be 0 (the library's default) to 8");
   if (p.M < 2 || p.M > 256) return fail(nullptr, BK_E_ARG, "M must be 2..256");
   if (p.pq_nbits != 0 && p.pq_nbits != 4 && p.pq_nbits != 8) return fail(nullptr, BK_E_ARG, "pq_nbits must be 4 or 8");
   return BK_OK;
@@ -417,6 +421,13 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   if (rc != BK_OK) return rc;
   *out = h.release();
   return BK_OK;
+}
+
+// the row of a live id in the graph being rebuilt, or NOSLOT when its current row is not copied yet
+uint32_t rb_row(const bk_index* h, uint64_t id, const Live& l) {
+  if (!h->rb_active) return NOSLOT;
+  uint32_t j = l.at[1 - h->side];
+  return j < h->rb_ext.size() && h->rb_ext[j] == id && h->rb_src[j] == l.at[h->side] ? j : NOSLOT;
 }
 
 struct WriterGate {
@@ -476,7 +487,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   }
   std::unordered_map<uint64_t, Live> live;
   live.reserve(n + n / 8);
-  for (uint64_t i = 0; i < n; ++i) if (!live.emplace(ids[i], Live{NOSLOT, 0}).second) return fail(h, BK_E_ARG, "duplicate id in build");
+  for (uint64_t i = 0; i < n; ++i) if (!live.emplace(ids[i], Live{{NOSLOT, NOSLOT}}).second) return fail(h, BK_E_ARG, "duplicate id in build");
   if (h->cosine) for (uint64_t i = 0; i < n; ++i) {
     double s = 0;
     for (uint32_t c = 0; c < d; ++c) s += (double)vectors[i * d + c] * vectors[i * d + c];
@@ -528,8 +539,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   if (uses_store(h) && !is_hnsw(h)) h->nslots = (uint32_t)n;
   for (uint64_t i = 0; i < n; ++i) {
     Live& l = live[ids[i]];
-    if (is_hnsw(h)) l.a = (uint32_t)i;
-    else if (uses_store(h)) l.a = (uint32_t)i;
+    if (is_hnsw(h) || uses_store(h)) l.at[0] = (uint32_t)i;
   }
   h->live = std::move(live);
   h->built = true;
@@ -550,9 +560,9 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   set_omp(1);
   WriterGate gate(h);
   std::unique_lock<std::shared_mutex> lk(h->mu);
-  Live l{NOSLOT, 0};
+  Live l{{NOSLOT, NOSLOT}};
   if (is_hnsw(h)) {
-    l.a = (uint32_t)h->hnsw->ntotal;
+    l.at[h->side] = (uint32_t)h->hnsw->ntotal;
     h->hnsw->add(1, h->scratch.data());
     h->int2ext.push_back(id);
     h->dead.push_back(0);
@@ -561,8 +571,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
     idx_t iid = (idx_t)id;
     h->ivf->add_with_ids(1, h->scratch.data(), &iid);
     if (uses_store(h)) {
-      l.a = alloc_slot(h);
-      std::memcpy(h->store.row(l.a), h->scratch.data(), sizeof(float) * h->dim);
+      l.at[0] = alloc_slot(h);
+      std::memcpy(h->store.row(l.at[0]), h->scratch.data(), sizeof(float) * h->dim);
     }
   }
   h->live.emplace(id, l);
@@ -579,14 +589,16 @@ int bk_remove(bk_index* h, uint64_t id) {
   WriterGate gate(h);
   std::unique_lock<std::shared_mutex> lk(h->mu);
   if (is_hnsw(h)) {
-    h->dead[it->second.a] = 1;
+    h->dead[it->second.at[h->side]] = 1;
     ++h->n_dead;
+    uint32_t j = rb_row(h, id, it->second);
+    if (j != NOSLOT) { h->rb_dead[j] = 1; ++h->rb_n_dead; }  // already copied into the new graph: dead there too
   } else {
     idx_t iid = (idx_t)id;
     faiss::IDSelectorArray sel(1, &iid);
     size_t removed = h->ivf->remove_ids(sel);
     if (removed != 1) return fail(h, BK_E_INTERNAL, "remove_ids removed " + std::to_string(removed) + " rows, expected 1");
-    if (it->second.a != NOSLOT) h->free_slots.push_back(it->second.a);
+    if (it->second.at[0] != NOSLOT) h->free_slots.push_back(it->second.at[0]);
   }
   h->live.erase(it);
   return BK_OK;
@@ -629,7 +641,8 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
     faiss::IVFSearchParameters sp;
     faiss::IVFRaBitQSearchParameters rsp;
     faiss::IVFSearchParameters* use = &sp;
-    if (dynamic_cast<faiss::IndexIVFRaBitQ*>(h->ivf)) { rsp.qb = (uint8_t)h->prm.rabitq_qb; use = &rsp; }
+    // both RaBitQ classes read these parameters; without them each uses its own default
+    if (h->prm.rabitq_qb > 0 && (h->prm.kind == Kind::IVFRaBitQ || h->prm.kind == Kind::IVFRaBitQFS)) { rsp.qb = (uint8_t)h->prm.rabitq_qb; use = &rsp; }
     use->nprobe = np;
     use->max_codes = 0;
     h->ivf->search(1, h->scratch.data(), (idx_t)kk, D.data(), I.data(), use);
@@ -650,8 +663,8 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
       if (uses_store(h)) {
         auto it = h->live.find(ext);
         // an id FAISS returned that the adapter holds no row for: reported, not hidden, so the driver counts it
-        dist = (it == h->live.end() || it->second.a == NOSLOT) ? 3.0e38f
-               : faiss::fvec_L2sqr(h->scratch.data(), h->store.row(it->second.a), h->dim);
+        dist = (it == h->live.end() || it->second.at[0] == NOSLOT) ? 3.0e38f
+               : faiss::fvec_L2sqr(h->scratch.data(), h->store.row(it->second.at[0]), h->dim);
       }
     }
     c.push_back({dist * scale, ext});
@@ -664,12 +677,16 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   GUARD_END(h)
 }
 
-// ---- HNSW rebuild, in steps of at most budget_us on the maintenance thread
+// ---- HNSW rebuild, in steps of about budget_us on the maintenance thread. The rows are copied and inserted into the new graph beside the searches and
+// writes; a short exclusive lock per REBUILD_STEP rows records where each row went. The swap itself waits for no row work.
+constexpr size_t REBUILD_STEP = 16;
 static void rebuild_reset(bk_index* h) {
   h->rb_active = false;
   h->rb_index.reset();
   h->rb_ext.clear(); h->rb_ext.shrink_to_fit();
   h->rb_src.clear(); h->rb_src.shrink_to_fit();
+  h->rb_dead.clear(); h->rb_dead.shrink_to_fit();
+  h->rb_n_dead = 0;
   h->rb_store.clear();
   h->rb_next = 0;
 }
@@ -702,13 +719,23 @@ static void rebuild_apply(bk_index* h, Gathered& g) {
   const uint32_t d = h->dim;
   std::vector<float>& buf = g.rows;
   std::vector<uint64_t>& ext = g.ext;
-  std::vector<uint32_t>& src = g.src;
   if (ext.empty()) return;
   h->rb_index->add((idx_t)ext.size(), buf.data());
-  h->rb_ext.insert(h->rb_ext.end(), ext.begin(), ext.end());
-  h->rb_src.insert(h->rb_src.end(), src.begin(), src.end());
   if (uses_store(h)) for (size_t r = 0; r < ext.size(); ++r) h->rb_store.append(buf.data() + r * d);
-  h->rb_rows_copied += ext.size();
+}
+
+// caller holds the exclusive lock: the copied rows become known; one that was removed since the copy is dead in the new graph
+static void rebuild_publish(bk_index* h, const Gathered& g) {
+  for (size_t i = 0; i < g.ext.size(); ++i) {
+    const uint32_t j = (uint32_t)h->rb_ext.size();
+    h->rb_ext.push_back(g.ext[i]);
+    h->rb_src.push_back(g.src[i]);
+    auto it = h->live.find(g.ext[i]);
+    const bool alive = it != h->live.end() && it->second.at[h->side] == g.src[i];
+    h->rb_dead.push_back(alive ? 0 : 1);
+    if (alive) it->second.at[1 - h->side] = j; else ++h->rb_n_dead;
+  }
+  h->rb_rows_copied += g.ext.size();
 }
 
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
@@ -720,7 +747,8 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   auto t0 = std::chrono::steady_clock::now();
   auto over = [&] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= budget_us; };
   if (!h->rb_active) {
-    std::shared_lock<std::shared_mutex> lk(h->mu);
+    WriterGate gate(h);
+    std::unique_lock<std::shared_mutex> lk(h->mu);
     size_t total = h->hnsw->ntotal;
     if (total < 1000 || (double)h->n_dead < h->prm.rebuild_dead_frac * (double)total) return BK_OK;
     if (h->prm.kind == Kind::HNSWFlat) h->rb_index.reset(new faiss::IndexHNSWFlat((int)h->dim, (int)h->prm.M, faiss::METRIC_L2));
@@ -736,56 +764,54 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     h->rb_index->hnsw.efConstruction = (int)h->prm.ef_construction;
     h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
+    const size_t room = total + total / 8;  // so that recording rows does not move the arrays under the lock
+    h->rb_ext.reserve(room); h->rb_src.reserve(room); h->rb_dead.reserve(room);
     h->rb_active = true;
     *did_work = 1;
     return BK_OK;
   }
   Gathered g;
-  while (!over()) {
+  bool caught_up = false;
+  while (!caught_up && !over()) {
     while (h->writers_waiting.load() > 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
-    size_t n_old, hi;
+    size_t hi;
     {
       std::shared_lock<std::shared_mutex> lk(h->mu);
-      n_old = h->hnsw->ntotal;
-      if (n_old - h->rb_next <= 64) break;  // close enough: the swap catches up under the exclusive lock
-      hi = std::min(n_old, h->rb_next + 64);
-      rebuild_gather(h, h->rb_next, hi, g);
+      const size_t n_old = h->hnsw->ntotal;
+      hi = std::min(n_old, h->rb_next + REBUILD_STEP);
+      caught_up = hi == h->rb_next;
+      if (!caught_up) rebuild_gather(h, h->rb_next, hi, g);
     }
+    if (caught_up) break;
     rebuild_apply(h, g);
+    {
+      std::unique_lock<std::shared_mutex> lk(h->mu);
+      rebuild_publish(h, g);
+    }
     h->rb_next = hi;
     *did_work = 1;
   }
-  size_t n_old_now;
-  {
-    std::shared_lock<std::shared_mutex> lk(h->mu);
-    n_old_now = h->hnsw->ntotal;
-  }
-  if (n_old_now - h->rb_next <= 64) {
-    std::unique_ptr<faiss::Index> old_index;  // declared before the lock, so the old graph and rows (gigabytes) are freed after it is released
+  if (caught_up) {
+    std::unique_ptr<faiss::Index> old_index;  // declared before the lock: the old graph and rows (gigabytes) are freed after it is released
     RowStore old_store;
+    std::vector<uint64_t> old_ext;
+    std::vector<uint8_t> old_dead;
     std::unique_lock<std::shared_mutex> lk(h->mu);
-    rebuild_gather(h, h->rb_next, h->hnsw->ntotal, g);
-    rebuild_apply(h, g);
-    h->rb_next = h->hnsw->ntotal;
-    // a copied row is alive in the new index iff its old internal row is still the live row of its id
-    const size_t m = h->rb_ext.size();
-    std::vector<uint8_t> ndead(m, 0);
-    size_t nd = 0;
-    for (size_t j = 0; j < m; ++j) {
-      auto it = h->live.find(h->rb_ext[j]);
-      if (it == h->live.end() || it->second.a != h->rb_src[j]) { ndead[j] = 1; ++nd; }
-      else it->second.a = (uint32_t)j;
-    }
+    if ((size_t)h->hnsw->ntotal != h->rb_next) return BK_OK;  // a write came in between: the next call copies it
     old_index = std::move(h->index);
+    old_ext = std::move(h->int2ext);
+    old_dead = std::move(h->dead);
     h->index.reset(h->rb_index.release());
     h->hnsw = static_cast<faiss::IndexHNSW*>(h->index.get());
     h->int2ext = std::move(h->rb_ext);
-    h->dead = std::move(ndead);
-    h->n_dead = nd;
+    h->dead = std::move(h->rb_dead);
+    h->n_dead = h->rb_n_dead;
+    h->side = 1 - h->side;
     if (uses_store(h)) {
       old_store = std::move(h->store);
       h->store = std::move(h->rb_store);
     }
+    h->rb_store = RowStore();
     h->rb_store.dim = h->dim;
     rebuild_reset(h);
     ++h->rebuilds;
@@ -808,7 +834,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     code_size = h->hnsw->storage->sa_code_size();
     bytes += (double)ntotal * code_size + (double)h->hnsw->hnsw.neighbors.size() * 4.0 + (double)ntotal * 8.0;
     bytes += (double)h->int2ext.size() * 9.0;
-    if (h->rb_active) bytes += (double)h->rb_ext.size() * (code_size + 12) + (double)h->rb_store.bytes();
+    if (h->rb_active) bytes += (double)h->rb_ext.size() * (code_size + 13 + (uses_store(h) ? h->dim * 4.0 : 0.0));  // rb_store itself belongs to the other thread
   }
   char tmp[1024];
   int n = std::snprintf(tmp, sizeof tmp,
@@ -825,7 +851,9 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
 }
 
 // ---- persistence: <path>/index.faiss (FAISS's own file) and <path>/adapter.bin (live ids, store, HNSW row maps)
-static const uint64_t META_MAGIC = 0x4246414953530001ull;
+static const uint64_t META_MAGIC = 0x4246414953530002ull;
+// what adapter.bin holds: the kind, and whether float32 rows are in it. A load with other params is refused, not misread.
+static uint64_t layout_of(const bk_index* h) { return ((uint64_t)h->prm.kind << 1) | (uses_store(h) ? 1u : 0u); }
 
 static void wr(std::ofstream& f, const void* p, size_t n) { f.write((const char*)p, (std::streamsize)n); if (!f) throw std::runtime_error("write failed"); }
 static void rd(std::ifstream& f, void* p, size_t n) { f.read((char*)p, (std::streamsize)n); if (!f) throw std::runtime_error("read failed"); }
@@ -841,10 +869,11 @@ int bk_save(bk_index* h, const char* path) {
   faiss::write_index(h->index.get(), (dir + "/index.faiss").c_str());
   std::ofstream f(dir + "/adapter.bin", std::ios::binary);
   uint64_t magic = META_MAGIC, nl = h->nlist_used, nlive = h->live.size(), dm = ((uint64_t)h->dim << 8) | (uint64_t)h->metric;
-  wr(f, &magic, 8); wr(f, &dm, 8); wr(f, &nl, 8); wr(f, &nlive, 8);
+  const uint64_t layout = layout_of(h);
+  wr(f, &magic, 8); wr(f, &layout, 8); wr(f, &dm, 8); wr(f, &nl, 8); wr(f, &nlive, 8);
   for (auto& kv : h->live) {
     uint64_t id = kv.first;
-    uint32_t a = kv.second.a;
+    uint32_t a = kv.second.at[h->side];
     wr(f, &id, 8); wr(f, &a, 4);
     if (uses_store(h)) {
       size_t row = a;  // IVF: slot; HNSW: internal row
@@ -865,7 +894,8 @@ int bk_save(bk_index* h, const char* path) {
 }
 
 int bk_load(const char* path, uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {
-  if (!path) return fail(nullptr, BK_E_ARG, "path is NULL");
+  if (!path || !out) return fail(nullptr, BK_E_ARG, "path or out is NULL");
+  *out = nullptr;
   bk_index* hp = nullptr;
   int rc;
   { GUARD_BEGIN rc = make(dim, metric, params_json, threads, &hp); GUARD_END(nullptr) }
@@ -875,9 +905,10 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     std::string dir = path;
     std::ifstream f(dir + "/adapter.bin", std::ios::binary);
     if (!f) return fail(nullptr, BK_E_IO, "cannot open adapter.bin");
-    uint64_t magic = 0, nl = 0, nlive = 0, dm = 0;
-    rd(f, &magic, 8); rd(f, &dm, 8); rd(f, &nl, 8); rd(f, &nlive, 8);
+    uint64_t magic = 0, layout = 0, nl = 0, nlive = 0, dm = 0;
+    rd(f, &magic, 8); rd(f, &layout, 8); rd(f, &dm, 8); rd(f, &nl, 8); rd(f, &nlive, 8);
     if (magic != META_MAGIC) return fail(nullptr, BK_E_IO, "bad adapter.bin");
+    if (layout != layout_of(h.get())) return fail(nullptr, BK_E_ARG, "params.index or rerank_k (zero or not) differs from what was saved");
     if (dm != (((uint64_t)dim << 8) | (uint64_t)metric)) return fail(nullptr, BK_E_ARG, "dim or metric differs from what was saved");
     h->index.reset(faiss::read_index((dir + "/index.faiss").c_str()));
     if (h->index->d != (int)dim) { h->index.reset(); *out = nullptr; return fail(nullptr, BK_E_ARG, "dim differs from the saved index"); }
@@ -888,7 +919,6 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     // the params must name the same kind as the file
     if ((h->hnsw != nullptr) != is_hnsw(h.get())) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
     if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; }
-    if (auto* r = dynamic_cast<faiss::IndexIVFRaBitQ*>(h->ivf)) r->qb = (uint8_t)h->prm.rabitq_qb;
     h->live.reserve(nlive + nlive / 8);
     std::vector<std::pair<uint64_t, uint32_t>> rows;
     std::vector<float> stored;
@@ -902,6 +932,8 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     if (is_hnsw(h.get())) {
       uint64_t nt;
       rd(f, &nt, 8);
+      if (nt != (uint64_t)h->hnsw->ntotal) return fail(nullptr, BK_E_IO, "adapter.bin does not match index.faiss");
+      for (auto& r : rows) if (r.second >= nt) return fail(nullptr, BK_E_IO, "adapter.bin has a row outside the index");
       h->int2ext.resize(nt); h->dead.resize(nt);
       rd(f, h->int2ext.data(), nt * 8);
       rd(f, h->dead.data(), nt);
@@ -910,15 +942,15 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
         h->store.ensure(nt);
         for (uint64_t i = 0; i < nlive; ++i) std::memcpy(h->store.row(rows[i].second), stored.data() + i * dim, sizeof(float) * dim);
       }
-      for (auto& r : rows) h->live.emplace(r.first, Live{r.second, 0});
+      for (auto& r : rows) h->live.emplace(r.first, Live{{r.second, NOSLOT}});
     } else {
       if (uses_store(h.get())) {
         h->store.ensure(nlive);
         for (uint64_t i = 0; i < nlive; ++i) std::memcpy(h->store.row(i), stored.data() + i * dim, sizeof(float) * dim);
         h->nslots = (uint32_t)nlive;
-        for (uint64_t i = 0; i < nlive; ++i) h->live.emplace(rows[i].first, Live{(uint32_t)i, 0});  // slots are renumbered in file order
+        for (uint64_t i = 0; i < nlive; ++i) h->live.emplace(rows[i].first, Live{{(uint32_t)i, NOSLOT}});  // slots are renumbered in file order
       } else {
-        for (auto& r : rows) h->live.emplace(r.first, Live{NOSLOT, 0});
+        for (auto& r : rows) h->live.emplace(r.first, Live{{NOSLOT, NOSLOT}});
       }
     }
     h->built = true;

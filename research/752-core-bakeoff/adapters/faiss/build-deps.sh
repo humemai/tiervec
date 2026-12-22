@@ -13,9 +13,12 @@ done
 CMAKE=(cmake); command -v cmake >/dev/null || CMAKE=(uvx cmake)
 INST="$ROOT/install"
 OBF=(DYNAMIC_ARCH=1 USE_OPENMP=1 NO_FORTRAN=1 NO_STATIC=1 NUM_THREADS=64)
-if [ ! -f "$INST/openblas/lib/libopenblas.so" ]; then
+STAMP="$INST/openblas/COMMIT"  # which revision is installed: an older one is built again
+if [ "$(cat "$STAMP" 2>/dev/null)" != "$OPENBLAS_COMMIT" ]; then
+  make -C "$ROOT/openblas" clean >/dev/null
   make -C "$ROOT/openblas" -j"$JOBS" "${OBF[@]}"
   make -C "$ROOT/openblas" "${OBF[@]}" PREFIX="$INST/openblas" install
+  echo "$OPENBLAS_COMMIT" > "$STAMP"
 fi
 OB="$INST/openblas/lib/libopenblas.so"
 test -f "$OB"

@@ -5,7 +5,7 @@
 - **wiki-cohere-768**: coding error 3.990e-04 to 1.778e-05; exact scan over the codes 0.9714 to 0.9944. `sq8Only` at `ef` 640 (fp32 build): 0.9568 to 0.9907. With the rescore, the largest change of the mean recall at any `ef` of either build is 0.0075.
 - **caselaw-1536**: coding error 9.187e-05 to 2.928e-05; exact scan over the codes 0.9938 to 0.9968. `sq8Only` at `ef` 640 (fp32 build): 0.9870 to 0.9928. With the rescore, the largest change of the mean recall at any `ef` of either build is 0.0034.
 
-Limits: two sets, both cosine, 100,000 rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
+Limits: two sets, both cosine, 100,000 rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. Three other model families of screen S33 (`gte-small` among them) ran as screen S48 on GitHub runners, below.
 
 Merges under `graph.sq8Only`: the rows exist as codes alone, so a merge that rebuilds codes them about the mean of its largest input, the mean that most of them were coded about. In the last offline table that keeps the error where one coding left it; with a new mean each round (drawn there from a random half of the rows, more drift than like data gives) it grows. The rows of the smaller inputs are coded a second time, once. The cost is that the kept mean is not updated while merges build from codes, so rows that differ from the older data are coded about its mean; how much that loses on drifting data was not measured. Where the vectors exist (fp32, fp16, a host column, the SQLite adapter) a merge that rebuilds takes a new mean from them.
 
@@ -110,3 +110,77 @@ Coded again about the kept mean, that of all rows:
 | 6 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
 | 7 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
 | 8 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+
+## Screen S48: the bars of S33 on three other model families
+
+GitHub runners, run `51151428345` at commit `f9c1f066`, 3 seeds; the later change to merges does not touch these arms, which seal one segment. A bar is met when the arm reaches the recall at some `ef` with at most 1.5 times the code distances of the rescored walk without the mean. `sq8Only`, fp32 build:
+
+| set | mean subtracted | largest recall@10, lowest to highest seed | seeds meeting 0.95 | seeds meeting 0.99 |
+|---|---:|---:|---:|---:|
+| gte-small | off | 0.9200 to 0.9201 | 0 of 3 | 0 of 3 |
+| gte-small | on | 0.9798 to 0.9798 | 3 of 3 | 0 of 3 |
+| mxbai-large | off | 0.9942 to 0.9943 | 3 of 3 | 2 of 3 |
+| mxbai-large | on | 0.9976 to 0.9979 | 3 of 3 | 3 of 3 |
+| minilm | off | 0.9947 to 0.9949 | 3 of 3 | 1 of 3 |
+| minilm | on | 0.9946 to 0.9948 | 3 of 3 | 1 of 3 |
+
+<details><summary>Every arm and seed (`report_screen.py raw/screen`)</summary>
+
+| set, seed | arm | largest recall@10 | ef for 0.95 | code distances | times `fp32` | ef for 0.99 | code distances | times `fp32` | largest score error |
+|---|---|---|---|---|---|---|---|---|---|
+| gte-small-seed-1 | sq8 with rescore, fp32 build | 1.0000 | 20 | 397 | 1.00 | 60 | 767 | 1.00 | 0.0000 |
+| gte-small-seed-1 | sq8 centered with rescore, fp32 build | 1.0000 | 20 | 397 | 1.00 | 60 | 766 | 1.00 | 0.0000 |
+| gte-small-seed-1 | sq8Only, fp32 build | 0.9201 | not reached | - | - | not reached | - | - | 0.0022 |
+| gte-small-seed-1 | sq8Only centered, fp32 build | 0.9798 | 30 | 499 | 1.26 | not reached | - | - | 0.0006 |
+| gte-small-seed-1 | sq8 with rescore, build on codes | 1.0000 | 20 | 399 | 1.00 | 60 | 766 | 1.00 | 0.0000 |
+| gte-small-seed-1 | sq8 centered with rescore, build on codes | 1.0000 | 20 | 398 | 1.00 | 60 | 767 | 1.00 | 0.0000 |
+| gte-small-seed-2 | sq8 with rescore, fp32 build | 0.9999 | 20 | 397 | 1.00 | 60 | 764 | 1.00 | 0.0000 |
+| gte-small-seed-2 | sq8 centered with rescore, fp32 build | 0.9999 | 20 | 397 | 1.00 | 60 | 765 | 1.00 | 0.0000 |
+| gte-small-seed-2 | sq8Only, fp32 build | 0.9200 | not reached | - | - | not reached | - | - | 0.0022 |
+| gte-small-seed-2 | sq8Only centered, fp32 build | 0.9798 | 20 | 397 | 1.00 | not reached | - | - | 0.0006 |
+| gte-small-seed-2 | sq8 with rescore, build on codes | 0.9999 | 20 | 398 | 1.00 | 60 | 766 | 1.00 | 0.0000 |
+| gte-small-seed-2 | sq8 centered with rescore, build on codes | 0.9999 | 20 | 397 | 1.00 | 60 | 766 | 1.00 | 0.0000 |
+| gte-small-seed-3 | sq8 with rescore, fp32 build | 0.9999 | 20 | 395 | 1.00 | 60 | 763 | 1.00 | 0.0000 |
+| gte-small-seed-3 | sq8 centered with rescore, fp32 build | 0.9999 | 20 | 396 | 1.00 | 60 | 765 | 1.00 | 0.0000 |
+| gte-small-seed-3 | sq8Only, fp32 build | 0.9200 | not reached | - | - | not reached | - | - | 0.0022 |
+| gte-small-seed-3 | sq8Only centered, fp32 build | 0.9798 | 30 | 497 | 1.26 | not reached | - | - | 0.0006 |
+| gte-small-seed-3 | sq8 with rescore, build on codes | 0.9999 | 20 | 397 | 1.01 | 60 | 765 | 1.00 | 0.0000 |
+| gte-small-seed-3 | sq8 centered with rescore, build on codes | 0.9999 | 20 | 396 | 1.00 | 60 | 765 | 1.00 | 0.0000 |
+| minilm-seed-1 | sq8 with rescore, fp32 build | 1.0000 | 60 | 1158 | 1.00 | 200 | 2926 | 1.00 | 0.0000 |
+| minilm-seed-1 | sq8 centered with rescore, fp32 build | 1.0000 | 60 | 1159 | 1.00 | 200 | 2927 | 1.00 | 0.0000 |
+| minilm-seed-1 | sq8Only, fp32 build | 0.9949 | 60 | 1158 | 1.00 | 400 | 5074 | 1.73 | 0.0014 |
+| minilm-seed-1 | sq8Only centered, fp32 build | 0.9948 | 60 | 1159 | 1.00 | 400 | 5075 | 1.73 | 0.0016 |
+| minilm-seed-1 | sq8 with rescore, build on codes | 1.0000 | 60 | 1157 | 1.00 | 200 | 2924 | 1.00 | 0.0000 |
+| minilm-seed-1 | sq8 centered with rescore, build on codes | 1.0000 | 60 | 1157 | 1.00 | 200 | 2926 | 1.00 | 0.0000 |
+| minilm-seed-2 | sq8 with rescore, fp32 build | 1.0000 | 60 | 1156 | 1.00 | 200 | 2931 | 1.00 | 0.0000 |
+| minilm-seed-2 | sq8 centered with rescore, fp32 build | 1.0000 | 60 | 1156 | 1.00 | 200 | 2931 | 1.00 | 0.0000 |
+| minilm-seed-2 | sq8Only, fp32 build | 0.9949 | 60 | 1156 | 1.00 | 280 | 3828 | 1.31 | 0.0014 |
+| minilm-seed-2 | sq8Only centered, fp32 build | 0.9948 | 60 | 1156 | 1.00 | 280 | 3829 | 1.31 | 0.0016 |
+| minilm-seed-2 | sq8 with rescore, build on codes | 1.0000 | 60 | 1156 | 1.00 | 200 | 2931 | 1.00 | 0.0000 |
+| minilm-seed-2 | sq8 centered with rescore, build on codes | 1.0000 | 60 | 1157 | 1.00 | 200 | 2931 | 1.00 | 0.0000 |
+| minilm-seed-3 | sq8 with rescore, fp32 build | 0.9998 | 60 | 1162 | 1.00 | 200 | 2932 | 1.00 | 0.0000 |
+| minilm-seed-3 | sq8 centered with rescore, fp32 build | 0.9998 | 60 | 1162 | 1.00 | 200 | 2932 | 1.00 | 0.0000 |
+| minilm-seed-3 | sq8Only, fp32 build | 0.9947 | 60 | 1162 | 1.00 | 400 | 5080 | 1.73 | 0.0014 |
+| minilm-seed-3 | sq8Only centered, fp32 build | 0.9946 | 60 | 1162 | 1.00 | 400 | 5080 | 1.73 | 0.0016 |
+| minilm-seed-3 | sq8 with rescore, build on codes | 0.9999 | 40 | 871 | 0.75 | 200 | 2932 | 1.00 | 0.0000 |
+| minilm-seed-3 | sq8 centered with rescore, build on codes | 0.9999 | 60 | 1162 | 1.00 | 200 | 2933 | 1.00 | 0.0000 |
+| mxbai-large-seed-1 | sq8 with rescore, fp32 build | 0.9998 | 20 | 491 | 1.00 | 60 | 1041 | 1.00 | 0.0000 |
+| mxbai-large-seed-1 | sq8 centered with rescore, fp32 build | 0.9997 | 20 | 491 | 1.00 | 60 | 1041 | 1.00 | 0.0000 |
+| mxbai-large-seed-1 | sq8Only, fp32 build | 0.9942 | 20 | 491 | 1.00 | 80 | 1298 | 1.25 | 0.0017 |
+| mxbai-large-seed-1 | sq8Only centered, fp32 build | 0.9976 | 20 | 491 | 1.00 | 80 | 1298 | 1.25 | 0.0008 |
+| mxbai-large-seed-1 | sq8 with rescore, build on codes | 0.9999 | 20 | 491 | 1.00 | 60 | 1041 | 1.00 | 0.0000 |
+| mxbai-large-seed-1 | sq8 centered with rescore, build on codes | 0.9998 | 20 | 490 | 1.00 | 60 | 1040 | 1.00 | 0.0000 |
+| mxbai-large-seed-2 | sq8 with rescore, fp32 build | 0.9999 | 20 | 493 | 1.00 | 60 | 1044 | 1.00 | 0.0000 |
+| mxbai-large-seed-2 | sq8 centered with rescore, fp32 build | 0.9999 | 20 | 493 | 1.00 | 60 | 1044 | 1.00 | 0.0000 |
+| mxbai-large-seed-2 | sq8Only, fp32 build | 0.9943 | 20 | 493 | 1.00 | 100 | 1548 | 1.48 | 0.0017 |
+| mxbai-large-seed-2 | sq8Only centered, fp32 build | 0.9978 | 20 | 493 | 1.00 | 60 | 1044 | 1.00 | 0.0008 |
+| mxbai-large-seed-2 | sq8 with rescore, build on codes | 1.0000 | 20 | 492 | 1.00 | 60 | 1043 | 1.00 | 0.0000 |
+| mxbai-large-seed-2 | sq8 centered with rescore, build on codes | 1.0000 | 20 | 492 | 1.00 | 60 | 1044 | 1.00 | 0.0000 |
+| mxbai-large-seed-3 | sq8 with rescore, fp32 build | 0.9999 | 20 | 492 | 1.00 | 40 | 775 | 1.00 | 0.0000 |
+| mxbai-large-seed-3 | sq8 centered with rescore, fp32 build | 1.0000 | 20 | 492 | 1.00 | 40 | 775 | 1.00 | 0.0000 |
+| mxbai-large-seed-3 | sq8Only, fp32 build | 0.9943 | 20 | 492 | 1.00 | 80 | 1298 | 1.67 | 0.0017 |
+| mxbai-large-seed-3 | sq8Only centered, fp32 build | 0.9979 | 20 | 492 | 1.00 | 60 | 1041 | 1.34 | 0.0008 |
+| mxbai-large-seed-3 | sq8 with rescore, build on codes | 1.0000 | 20 | 492 | 1.00 | 60 | 1043 | 1.34 | 0.0000 |
+| mxbai-large-seed-3 | sq8 centered with rescore, build on codes | 0.9999 | 20 | 493 | 1.00 | 60 | 1042 | 1.34 | 0.0000 |
+
+</details>

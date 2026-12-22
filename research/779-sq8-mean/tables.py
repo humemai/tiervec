@@ -3,6 +3,8 @@
 import contextlib
 import csv
 import io
+import sys
+import subprocess
 from pathlib import Path
 
 RAW = Path(__file__).resolve().parent / "raw"
@@ -100,7 +102,7 @@ INTRO = """# 8-bit codes about the mean of a segment (#779)
 
 {facts}
 
-Limits: two sets, both cosine, {rows} rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
+Limits: two sets, both cosine, {rows} rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. Three other model families of screen S33 (`gte-small` among them) ran as screen S48 on GitHub runners, below.
 
 Merges under `graph.sq8Only`: the rows exist as codes alone, so a merge that rebuilds codes them about the mean of its largest input, the mean that most of them were coded about. In the last offline table that keeps the error where one coding left it; with a new mean each round (drawn there from a random half of the rows, more drift than like data gives) it grows. The rows of the smaller inputs are coded a second time, once. The cost is that the kept mean is not updated while merges build from codes, so rows that differ from the older data are coded about its mean; how much that loses on drifting data was not measured. Where the vectors exist (fp32, fp16, a host column, the SQLite adapter) a merge that rebuilds takes a new mean from them.
 
@@ -138,12 +140,60 @@ def facts():
     return headline, "\n".join(lines)
 
 
+def screen():
+    root = RAW / "screen"
+    arms = {"off": "fp32-only", "on": "fp32-only-centered"}
+    out = []
+    for name in ("gte-small", "mxbai-large", "minilm"):
+        runs = sorted(root.glob(f"{name}-seed-*"))
+
+        def curve(run, arm):
+            with open(run / arm / "s33.tsv") as f:
+                return list(csv.DictReader(f, delimiter="\t"))
+
+        for flag, arm in arms.items():
+            best, met = [], {0.95: 0, 0.99: 0}
+            for run in runs:
+                mine, base = curve(run, arm), curve(run, "fp32")
+                best.append(max(float(r["recall"]) for r in mine))
+                for target in met:
+                    a = next((r for r in mine if float(r["recall"]) >= target), None)
+                    b = next((r for r in base if float(r["recall"]) >= target), None)
+                    met[target] += bool(a and b and float(a["codeDistances"]) <= 1.5 * float(b["codeDistances"]))
+            span = f"{min(best):.4f} to {max(best):.4f}"
+            out.append([name, flag, span, f"{met[0.95]} of {len(runs)}", f"{met[0.99]} of {len(runs)}"])
+    print("## Screen S48: the bars of S33 on three other model families\n")
+    print(
+        "GitHub runners, run `51151428345` at commit `f9c1f066`, 3 seeds; the later change to merges does not touch these arms, which seal one "
+        "segment. A bar is met when the arm reaches the recall at some `ef` with at most 1.5 times the code distances of the rescored walk "
+        "without the mean. `sq8Only`, fp32 build:\n"
+    )
+    table(
+        [
+            "set",
+            "mean subtracted",
+            "largest recall@10, lowest to highest seed",
+            "seeds meeting 0.95",
+            "seeds meeting 0.99",
+        ],
+        out,
+    )
+    full = subprocess.run(
+        [sys.executable, "-I", str(RAW.parent / "report_screen.py"), str(root)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    print(f"<details><summary>Every arm and seed (`report_screen.py raw/screen`)</summary>\n\n{full}\n</details>\n")
+
+
 def main():
     headline, lines = facts()
     n = int(rows(f"graph-{SETS[0]}.tsv")[0]["rows"])
     print(INTRO.format(headline=headline, facts=lines, rows=f"{n:,}"))
     graph()
     offline()
+    screen()
 
 
 buf = io.StringIO()

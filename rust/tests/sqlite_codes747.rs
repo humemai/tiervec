@@ -311,3 +311,70 @@ fn a_segment_built_on_codes_is_measured_without_holding_its_rows() {
     assert_eq!(one[0].0, MEASURE_MIN_ROWS);
     assert!(EFFORTS.contains(&(one[0].1 as usize)), "{one:?}");
 }
+
+/// issue #746: rows that are updated and deleted while a merge builds and measures do not take the measurement away: the merged segment
+/// keeps a measured effort (before, one changed row left it at the default, 0 in the footer)
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_merge_under_changes_is_still_measured() {
+    const DIM: usize = 8;
+    let n = 2 * MEASURE_MIN_ROWS;
+    let rows = clustered(21, n, DIM, false);
+    let dir = std::env::temp_dir().join(format!("tv746-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.db");
+    let c = Connection::open(&file).unwrap();
+    c.execute_batch("PRAGMA synchronous=OFF").unwrap();
+    c.busy_timeout(std::time::Duration::from_secs(60)).unwrap();
+    let ix = open_index(&c, DIM, Metric::L2, config(None, 2));
+    for half in 0..2 {
+        host(&c, &rows[half * n / 2..(half + 1) * n / 2], half * n / 2);
+        assert!(ix.seal(&c).unwrap());
+    }
+    assert!(
+        ix.segments_measured(&c)
+            .unwrap()
+            .iter()
+            .all(|s| s.1 > 0 && s.0 == n / 2)
+    );
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (stop, file) = (stop.clone(), file.clone());
+        std::thread::spawn(move || {
+            let w = Connection::open(file).unwrap();
+            w.busy_timeout(std::time::Duration::from_secs(60)).unwrap();
+            w.execute_batch("PRAGMA synchronous=OFF").unwrap();
+            let mut i = 0usize;
+            let mut changed = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let id = ((i * 7919) % n) as i64;
+                let done = if i.is_multiple_of(3) {
+                    w.execute("DELETE FROM h WHERE id = ?1", [id])
+                } else {
+                    w.execute(
+                        "UPDATE h SET v = ?2 WHERE id = ?1",
+                        params![id, blob(&[0.5; DIM])],
+                    )
+                };
+                changed += usize::from(done.unwrap_or(0) > 0);
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            changed
+        })
+    };
+    let plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let changed = writer.join().unwrap();
+    assert!(changed > 0, "the writer changed no row");
+    assert!(ix.publish_merge(&c, &plan).unwrap());
+    let after = ix.segments_measured(&c).unwrap();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(
+        EFFORTS.contains(&(after[0].1 as usize)),
+        "effort {} after {changed} changes",
+        after[0].1
+    );
+    drop((ix, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}

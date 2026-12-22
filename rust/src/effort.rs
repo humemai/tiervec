@@ -12,7 +12,7 @@
 use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
-use crate::graph::{Scratch, candidates_leaving_out, search_leaving_out};
+use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
 use crate::segment::{Metric, Segment, f16_to_f32};
 use crate::source::VectorSource;
@@ -32,6 +32,12 @@ pub const TARGET: f64 = 0.98;
 /// query are found or missed together), so this is a scale and not an upper bound, and the spread was not measured. The measurement costs time
 /// in proportion to `n`, and 100 rows took 0.4% to 2.3% of a build.
 pub const SAMPLE: usize = 200;
+/// The fewest sampled rows with which a build on codes is measured when rows changed between the two reads (the 100 rows of the estimate
+/// above, 0.0044 at `p` 0.98). Below it the estimate is too coarse to pick a beam by, and the segment takes the effort of its inputs.
+pub const MIN_SAMPLE: usize = SAMPLE / 2;
+/// The rows of the sample that are drawn beyond `SAMPLE`, to stand in for sampled rows that changed: `SAMPLE` more, so that the sample keeps its
+/// size up to half of the rows changing, and reaches `MIN_SAMPLE` up to three quarters.
+const RESERVE: usize = SAMPLE;
 const K: usize = 10;
 
 /// the rows of a segment as fp32, for the exact scan
@@ -105,16 +111,26 @@ fn splitmix(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// `count` distinct rows below `n`, a function of `seed` and `n` alone, in increasing order
-fn sample_rows(seed: i64, n: usize, count: usize) -> Vec<usize> {
+/// `count` distinct rows below `n` in the order in which they are drawn, a function of `seed` and `n` alone. The first `m` of them are the
+/// `m` distinct rows that a draw of `m` gives, so a longer list only adds rows behind the shorter one.
+fn draw_rows(seed: i64, n: usize, count: usize) -> Vec<usize> {
     let mut state = (seed as u64) ^ (n as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
     let mut rows: Vec<usize> = Vec::with_capacity(count);
+    let mut sorted: Vec<usize> = Vec::with_capacity(count);
     while rows.len() < count.min(n) {
         let r = (splitmix(&mut state) % n as u64) as usize;
-        if let Err(at) = rows.binary_search(&r) {
-            rows.insert(at, r);
+        if let Err(at) = sorted.binary_search(&r) {
+            sorted.insert(at, r);
+            rows.push(r);
         }
     }
+    rows
+}
+
+/// `count` distinct rows below `n`, a function of `seed` and `n` alone, in increasing order
+fn sample_rows(seed: i64, n: usize, count: usize) -> Vec<usize> {
+    let mut rows = draw_rows(seed, n, count);
+    rows.sort_unstable();
     rows
 }
 
@@ -289,9 +305,16 @@ fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
 
 /// The sampled rows of a segment of `n` rows that a build on codes measures: their positions in the order of the build (the row numbers of the
 /// segment), a function of the seed and `n` alone, so that the caller knows them before it reads a row. `None` below `MEASURE_MIN_ROWS`.
-#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+#[cfg(test)]
 pub(crate) fn sample_of(seed: i64, n: usize) -> Option<Vec<usize>> {
     (n >= MEASURE_MIN_ROWS).then(|| sample_rows(seed, n, SAMPLE))
+}
+
+/// The rows that a build on codes may use as queries, in the order of the draw: the `SAMPLE` rows of `sample_of` first, then the rows that
+/// stand in for any of them that has changed since the build. `None` below `MEASURE_MIN_ROWS`.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+fn candidates_of(seed: i64, n: usize) -> Option<Vec<usize>> {
+    (n >= MEASURE_MIN_ROWS).then(|| draw_rows(seed, n, SAMPLE + RESERVE))
 }
 
 /// The exact top `K` of the sampled rows of a build on codes (issue #747), collected while the rows go by, because the build holds no full
@@ -307,9 +330,13 @@ pub(crate) struct Exact {
     metric: Metric,
     dim: usize,
     threads: usize,
-    /// the row number of the first row of `block`
+    /// the row number of the next row that `push` or `skip` takes
     next: usize,
     block: Vec<f32>,
+    /// the row number of each row of `block` (rows that were left out are not in it)
+    block_rows: Vec<u32>,
+    /// the rows that were left out (they changed or went since the build): one bit each, as `graph::Hidden::Bits` reads it; empty when none
+    hidden: Vec<u64>,
 }
 
 /// the rows that are scored together
@@ -337,15 +364,28 @@ impl Exact {
             threads: threads.max(1),
             next: 0,
             block: Vec::new(),
+            block_rows: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 
     /// the next row of the segment
     pub(crate) fn push(&mut self, row: &[f32]) {
         self.block.extend_from_slice(row);
+        self.block_rows.push(self.next as u32);
+        self.next += 1;
         if self.block.len() >= BLOCK_ROWS * self.dim {
             self.flush();
         }
+    }
+
+    /// the next row of the segment of `n` rows is left out: it is in no exact answer, and `hidden` marks it for the walks
+    pub(crate) fn skip(&mut self, n: usize) {
+        if self.hidden.is_empty() {
+            self.hidden = vec![0; n.div_ceil(64)];
+        }
+        self.hidden[self.next >> 6] |= 1 << (self.next & 63);
+        self.next += 1;
     }
 
     /// scores the rows of the block against every query, the queries split over up to `threads` threads (each query sees the rows in order)
@@ -357,7 +397,7 @@ impl Exact {
             .queries
             .len()
             .div_ceil(self.threads.min(self.queries.len()).max(1));
-        let (block, first, dim) = (&self.block, self.next, self.dim);
+        let (block, block_rows, dim) = (&self.block, &self.block_rows, self.dim);
         let (kernel, metric) = (&self.kernel, self.metric);
         let (sample, queries) = (&self.sample, &self.queries);
         std::thread::scope(|scope| {
@@ -366,21 +406,21 @@ impl Exact {
                     for (j, list) in best.iter_mut().enumerate() {
                         let qi = c * per + j;
                         for (i, v) in block.chunks_exact(dim).enumerate() {
-                            if sample[qi] == first + i {
+                            if sample[qi] == block_rows[i] as usize {
                                 continue;
                             }
                             offer(
                                 list,
                                 distance(kernel, metric, &queries[qi], v),
-                                (first + i) as u32,
+                                block_rows[i],
                             );
                         }
                     }
                 });
             }
         });
-        self.next += self.block.len() / dim;
         self.block.clear();
+        self.block_rows.clear();
     }
 
     /// the rows of the exact top `K` of each sampled query, in the order of `truth`
@@ -404,6 +444,7 @@ impl Exact {
 fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> Measured {
     let top = exact.finish();
     let (sample, queries) = (&exact.sample, &exact.queries);
+    let hidden = (!exact.hidden.is_empty()).then_some(Hidden::Bits(exact.hidden.as_slice()));
     pick(all, |ef| {
         recall_over(sample.len(), threads, |qi, s| match candidates_leaving_out(
             seg,
@@ -411,6 +452,7 @@ fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> 
             sample[qi],
             K,
             ef,
+            hidden,
             s,
         ) {
             Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
@@ -495,9 +537,12 @@ pub(crate) fn measured_image(
 pub(crate) type ReadRow<'a> = &'a mut dyn FnMut(usize, &mut Vec<f32>) -> bool;
 
 /// The exact top 10 of the sampled rows of a build on codes, scored after the build and outside the read transaction that made the codes
-/// (issue #747): the rows are read from the host again, one at a time, and each is checked against the codes that the build holds, so a row
-/// that changed between the two reads is found and the build is not measured (it keeps the default effort). Memory: the queries, the lists
-/// and one block of rows, and no array of the rows.
+/// (issue #747): the rows are read from the host again, one at a time, and each is checked against the codes that the build holds. A row that
+/// changed or is gone since the build (issue #746) is left out, as a real search hides a row that is marked: it is not a query, it is in no
+/// exact answer (`Exact::skip`), and the walks never count it (`Exact::hidden`, read as `graph::Hidden::Bits`). A sampled row that is left out
+/// is replaced by the next row of the deterministic draw (`candidates_of`), so a build that no row changed under has exactly the sample of
+/// `sample_of`. `None` when fewer than `MIN_SAMPLE` rows could be used as queries. Memory: the queries, the lists, one block of rows, and one
+/// bit a row.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 fn exact_of(
     built: &Built,
@@ -509,16 +554,16 @@ fn exact_of(
     read: ReadRow<'_>,
 ) -> Option<Exact> {
     let n = built.ids.len();
-    let sample = sample_of(params.seed, n)?;
+    let candidates = candidates_of(params.seed, n)?;
     let sq8 = built.sq8.as_ref()?;
     let kernel = Kernel::of(order);
     let mut codes = vec![0i8; dim];
     let mut row = Vec::with_capacity(dim);
-    // the row as the build quantized it, and then in the form of the exact scan
-    let mut next = |at: usize, row: &mut Vec<f32>| -> Option<()> {
+    // the row as the build quantized it, and then in the form of the exact scan; false for a row that changed or cannot be read
+    let mut next = |at: usize, row: &mut Vec<f32>| -> bool {
         row.clear();
         if !read(at, row) || row.len() != dim {
-            return None;
+            return false;
         }
         let (b, d, nn) = crate::build::quantize(row, &mut codes);
         let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
@@ -526,28 +571,41 @@ fn exact_of(
             && d.to_bits() == sq8.delta[at].to_bits()
             && nn.to_bits() == sq8.norm[at].to_bits();
         if !same {
-            return None;
+            return false;
         }
         crate::view::normalize(&kernel, metric, row);
-        Some(())
+        true
     };
-    let mut queries = Vec::with_capacity(sample.len());
-    for &p in &sample {
-        next(p, &mut row)?;
-        queries.push(row.clone());
+    let mut chosen: Vec<(usize, Vec<f32>)> = Vec::with_capacity(SAMPLE);
+    for &p in &candidates {
+        if chosen.len() == SAMPLE {
+            break;
+        }
+        if next(p, &mut row) {
+            chosen.push((p, row.clone()));
+        }
     }
+    if chosen.len() < MIN_SAMPLE {
+        return None;
+    }
+    chosen.sort_unstable_by_key(|c| c.0);
+    let (sample, queries) = chosen.into_iter().unzip();
     let mut exact = Exact::new(sample, queries, kernel, metric, threads);
     for at in 0..n {
-        next(at, &mut row)?;
-        exact.push(&row);
+        if next(at, &mut row) {
+            exact.push(&row);
+        } else {
+            exact.skip(n);
+        }
     }
     Some(exact)
 }
 
 /// `built_image_with` for a build on codes over external vectors (issue #747), with the measured effort in its footer when the build is
 /// measured (see `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the image is written without any, and the
-/// walk of the measurement reads the codes and the links of the segment alone. Without `read`, or when a row cannot be read or has changed,
-/// the segment is not measured.
+/// walk of the measurement reads the codes and the links of the segment alone. A row that changed or cannot be read is left out of the
+/// measurement (see `exact_of`). Without `read`, or when fewer than `MIN_SAMPLE` rows are left to use as queries, the segment is not measured
+/// and takes `inherited`, the largest effort that the segments it was merged from measured (0 for none: the default effort of a search).
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn measured_image_on_codes(
@@ -559,15 +617,18 @@ pub(crate) fn measured_image_on_codes(
     order: SumOrder,
     threads: usize,
     read: Option<ReadRow<'_>>,
+    inherited: u32,
 ) -> Vec<u8> {
+    let is_wanted = wanted(&built, &params);
     let exact = match read {
-        Some(read) if wanted(&built, &params) => {
-            exact_of(&built, dim, metric, &params, order, threads, read)
-        }
+        Some(read) if is_wanted => exact_of(&built, dim, metric, &params, order, threads, read),
         _ => None,
     };
     let mut bytes = built_image_with(built, dim, metric, params, vers, true);
     let Some(exact) = exact else {
+        if is_wanted && inherited > 0 {
+            set_effort(&mut bytes, inherited);
+        }
         return bytes;
     };
     let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, true) else {
@@ -1188,37 +1249,232 @@ mod tests {
         }
     }
 
-    /// the rows are read again after the build, and a row that is not the one that the build quantized, or that cannot be read, stops the
-    /// measurement
-    #[test]
-    fn rows_that_changed_since_the_build_are_not_measured() {
-        let n = MEASURE_MIN_ROWS;
-        let v = rows(n);
-        let metric = Metric::L2;
+    /// a build on codes of `MEASURE_MIN_ROWS` rows of `v` (L2), and the parameters it was built with
+    fn code_build(v: &[f32]) -> (Built, GraphParams) {
+        let n = v.len() / DIM;
         let mut p = GraphParams::defaults();
         p.sq8 = true;
         p.build_precision = Some(crate::config::BuildPrecision::Sq8Sym);
         let ids: Vec<i64> = (0..n as i64).collect();
-        let mut b = GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
-        b.add_many_owned(&ids, v.clone(), 2, &mut Pace::new(), &|_, _| Ok(()))
+        let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        b.add_many_owned(&ids, v.to_vec(), 2, &mut Pace::new(), &|_, _| Ok(()))
             .unwrap();
-        let built = b.finish();
-        let read_of = |changed: Option<usize>, gone: Option<usize>| {
-            let v = &v;
-            move |at: usize, out: &mut Vec<f32>| {
-                out.extend_from_slice(&v[at * DIM..(at + 1) * DIM]);
-                if changed == Some(at) {
-                    out[0] += 0.25;
-                }
-                gone != Some(at)
+        (b.finish(), p)
+    }
+
+    /// the reader of a host whose rows `change` has changed (value moved) or `gone` has deleted since the build
+    fn reader<'a>(
+        v: &'a [f32],
+        changed: &'a dyn Fn(usize) -> bool,
+        gone: &'a dyn Fn(usize) -> bool,
+    ) -> impl FnMut(usize, &mut Vec<f32>) -> bool + 'a {
+        move |at: usize, out: &mut Vec<f32>| {
+            out.extend_from_slice(&v[at * DIM..(at + 1) * DIM]);
+            if changed(at) {
+                out[0] += 0.25;
             }
-        };
-        let run = |changed, gone| {
-            let mut read = read_of(changed, gone);
-            exact_of(&built, DIM, metric, &p, SumOrder::Scalar, 2, &mut read)
-        };
-        assert!(run(None, None).is_some());
-        assert!(run(Some(n - 1), None).is_none());
-        assert!(run(None, Some(n / 2)).is_none());
+            !gone(at)
+        }
+    }
+
+    fn footer_effort(bytes: &[u8]) -> u32 {
+        effort_of_image(bytes, true)
+    }
+
+    fn run_image(v: &[f32], read: ReadRow<'_>, inherited: u32) -> Vec<u8> {
+        let (b, p) = code_build(v);
+        let vers = vec![0i64; v.len() / DIM];
+        measured_image_on_codes(
+            b,
+            DIM,
+            Metric::L2,
+            p,
+            &vers,
+            SumOrder::Scalar,
+            2,
+            Some(read),
+            inherited,
+        )
+    }
+
+    /// issue #746, case (a): rows that were updated and rows that were deleted between the two reads, sampled ones among them, are left out
+    /// and do not end the measurement: the sample keeps its size, none of its rows is one that changed, the exact answers and the walks do
+    /// not see them (the segment is measured and not left at the default)
+    #[test]
+    fn rows_that_changed_since_the_build_are_left_out_of_the_measurement() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let (b, p) = code_build(&v);
+        let first = sample_of(p.seed, n).unwrap();
+        // every 7th row is updated and every 11th is deleted, and so are the first 30 sampled rows (updated and deleted by turns)
+        let changed = |at: usize| at % 7 == 3 || first[..30].iter().step_by(2).any(|&r| r == at);
+        let gone =
+            |at: usize| at % 11 == 5 || first[..30].iter().skip(1).step_by(2).any(|&r| r == at);
+        let mut read = reader(&v, &changed, &gone);
+        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        assert_eq!(exact.sample.len(), SAMPLE);
+        assert!(exact.sample.windows(2).all(|w| w[0] < w[1]));
+        assert!(exact.sample.iter().all(|&r| !changed(r) && !gone(r)));
+        // 29 or 30 of the sampled rows were replaced, by rows that follow the sample in the draw
+        assert!(first.iter().filter(|r| !exact.sample.contains(r)).count() >= 30);
+        let want_hidden = (0..n).filter(|&r| changed(r) || gone(r)).count();
+        let hidden: usize = exact.hidden.iter().map(|w| w.count_ones() as usize).sum();
+        assert_eq!(hidden, want_hidden);
+        // and the whole of it ends in a footer with a measured effort (before the fix: 0)
+        let mut read = reader(&v, &changed, &gone);
+        let bytes = run_image(&v, &mut read, 0);
+        let e = footer_effort(&bytes);
+        assert!(EFFORTS.contains(&(e as usize)), "effort {e}");
+        // an inherited effort is not used when the segment measures its own
+        let mut read = reader(&v, &changed, &gone);
+        assert_eq!(footer_effort(&run_image(&v, &mut read, 640)), e);
+    }
+
+    /// issue #746, case (b): every row of the sample changed. The sample is made of the rows that follow it in the draw, and is as big
+    #[test]
+    fn a_sample_whose_rows_all_changed_is_drawn_again() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let (b, p) = code_build(&v);
+        let first = sample_of(p.seed, n).unwrap();
+        let changed = |at: usize| first.binary_search(&at).is_ok();
+        let none = |_: usize| false;
+        let mut read = reader(&v, &changed, &none);
+        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        assert_eq!(exact.sample.len(), SAMPLE);
+        assert!(exact.sample.iter().all(|r| !first.contains(r)));
+        assert_eq!(
+            exact
+                .hidden
+                .iter()
+                .map(|w| w.count_ones() as usize)
+                .sum::<usize>(),
+            SAMPLE
+        );
+        let mut read = reader(&v, &changed, &none);
+        let e = footer_effort(&run_image(&v, &mut read, 0));
+        assert!(EFFORTS.contains(&(e as usize)), "effort {e}");
+    }
+
+    /// issue #746, case (c): too few rows are left, and the segment takes the largest effort of the segments it was merged from, else the
+    /// default (0: a search takes `compactEfSearch`). The threshold is `MIN_SAMPLE` usable rows of the `SAMPLE + RESERVE` that are drawn
+    #[test]
+    fn a_segment_with_too_few_rows_left_takes_the_effort_of_its_inputs() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let (b, p) = code_build(&v);
+        let draw = candidates_of(p.seed, n).unwrap();
+        assert_eq!(draw.len(), SAMPLE + RESERVE);
+        // all but MIN_SAMPLE - 1 of the drawn rows changed: too few
+        let keep: Vec<usize> = draw[..MIN_SAMPLE - 1].to_vec();
+        let changed = |at: usize| draw.contains(&at) && !keep.contains(&at);
+        let none = |_: usize| false;
+        let mut read = reader(&v, &changed, &none);
+        assert!(exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).is_none());
+        for (inherited, want) in [(0u32, 0u32), (320, 320)] {
+            let mut read = reader(&v, &changed, &none);
+            assert_eq!(footer_effort(&run_image(&v, &mut read, inherited)), want);
+        }
+        // one more usable row is enough
+        let keep: Vec<usize> = draw[..MIN_SAMPLE].to_vec();
+        let changed = |at: usize| draw.contains(&at) && !keep.contains(&at);
+        let mut read = reader(&v, &changed, &none);
+        assert_eq!(
+            exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read)
+                .unwrap()
+                .sample
+                .len(),
+            MIN_SAMPLE
+        );
+        // a row that cannot be read at all gives the same as a row that changed
+        let gone = |_: usize| true;
+        let mut read = reader(&v, &none, &gone);
+        assert_eq!(footer_effort(&run_image(&v, &mut read, 480)), 480);
+        // a segment that is not measured at all (too small) takes nothing, whatever its inputs had
+        let small = rows(MEASURE_MIN_ROWS - 1);
+        let mut read = reader(&small, &none, &gone);
+        assert_eq!(footer_effort(&run_image(&small, &mut read, 480)), 0);
+    }
+
+    /// issue #746, case (d): rows that did not change give the sample, the exact answers and the effort that they gave before (the scan of
+    /// every row, the walks that hide nothing)
+    #[test]
+    fn a_build_that_no_row_changed_under_is_measured_as_before() {
+        let n = MEASURE_MIN_ROWS;
+        let v = rows(n);
+        let (b, p) = code_build(&v);
+        let none = |_: usize| false;
+        let mut read = reader(&v, &none, &none);
+        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        let first = sample_of(p.seed, n).unwrap();
+        assert_eq!(exact.sample, first);
+        assert!(exact.hidden.is_empty());
+        // the same exact lists as a scan that is fed every row in turn with no skip
+        let queries: Vec<Vec<f32>> = first
+            .iter()
+            .map(|&r| v[r * DIM..(r + 1) * DIM].to_vec())
+            .collect();
+        let mut plain = Exact::new(
+            first.clone(),
+            queries,
+            Kernel::of(SumOrder::Scalar),
+            Metric::L2,
+            2,
+        );
+        for row in v.as_chunks::<DIM>().0 {
+            plain.push(row);
+        }
+        let mut exact = exact;
+        assert_eq!(exact.finish(), plain.finish());
+        // and the footer holds the effort that the measurement of that scan chooses
+        let mut read = reader(&v, &none, &none);
+        let bytes = run_image(&v, &mut read, 640);
+        let seg =
+            Segment::from_image_ref(&bytes, Path::new("<t>"), SumOrder::Scalar, true).unwrap();
+        let queries: Vec<Vec<f32>> = first
+            .iter()
+            .map(|&r| v[r * DIM..(r + 1) * DIM].to_vec())
+            .collect();
+        let mut exact = Exact::new(first, queries, seg.kernel, Metric::L2, 2);
+        for row in v.as_chunks::<DIM>().0 {
+            exact.push(row);
+        }
+        assert_eq!(
+            measure_codes(&seg, exact, 2, false).chosen as u32,
+            seg.info.measured_effort
+        );
+        // the draw behind it: a longer draw only adds rows behind the sample
+        assert_eq!(
+            draw_rows(42, n, SAMPLE + RESERVE)[..SAMPLE],
+            draw_rows(42, n, SAMPLE)[..]
+        );
+    }
+
+    /// a walk that hides rows is the walk of a real search: a hidden row is walked through and never a result, so the beam holds visible rows
+    /// only. With a share of the rows hidden, the candidates of a walk are visible rows (at least `K`), and the hidden rows are not among them
+    #[test]
+    fn a_walk_over_hidden_rows_returns_visible_rows_only() {
+        let n = 3000;
+        let v = rows(n);
+        let (bytes, _kept, _again) = on_codes(&v, Metric::L2);
+        let seg =
+            Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true).unwrap();
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        let hide = |r: usize| r.is_multiple_of(3);
+        for r in (0..n).filter(|&r| hide(r)) {
+            bits[r >> 6] |= 1 << (r & 63);
+        }
+        let mut s = Scratch::new();
+        for q in [5usize, 101, 2000] {
+            let query = v[q * DIM..(q + 1) * DIM].to_vec();
+            let rows =
+                candidates_leaving_out(&seg, &query, q, K, 80, Some(Hidden::Bits(&bits)), &mut s)
+                    .unwrap();
+            assert!(rows.len() >= K);
+            assert!(rows.iter().all(|&r| !hide(r as usize) && r as usize != q));
+            // the beam holds as many visible rows as it does with nothing hidden, so a hidden row does not shorten the walk
+            let plain = candidates_leaving_out(&seg, &query, q, K, 80, None, &mut s).unwrap();
+            assert_eq!(rows.len(), plain.len());
+        }
     }
 }

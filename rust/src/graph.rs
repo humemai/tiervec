@@ -966,7 +966,7 @@ pub(crate) fn search_leaving_out(
     if k == 0 || n < 2 {
         return Some(Vec::new());
     }
-    let (search, seen) = walk_leaving_out(seg, query, left_out, k, ef, vectors, s);
+    let (search, seen) = walk_leaving_out(seg, query, left_out, k, ef, vectors, None, s);
     let hits = search.collect(s, k, search.q8);
     s.fp32 = search.fp32.get();
     s.work += search.fp32.get() + search.walked.get();
@@ -989,20 +989,24 @@ pub(crate) fn candidates_leaving_out(
     left_out: usize,
     k: usize,
     ef: usize,
+    hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
 ) -> Option<Vec<u32>> {
     let n = seg.info.n;
     if k == 0 || n < 2 {
         return Some(Vec::new());
     }
-    let (_, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, s);
+    let (_, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
     if s.out.len() < k && seen + 1 < n {
         return None;
     }
     Some(s.out.iter().map(|&(_, row)| row).collect())
 }
 
-/// the walk of `search_leaving_out` up to the beam's end: the candidates are in `s.out`, and the number of rows that the walk saw is returned
+/// the walk of `search_leaving_out` up to the beam's end: the candidates are in `s.out`, and the number of rows that the walk saw is returned.
+/// A `hidden` row is walked through and never a candidate, as in a real search of a segment with marks (`Search::passes`: the beam of `ef`
+/// holds visible rows only, so the walk does not stop earlier for the hidden ones)
+#[allow(clippy::too_many_arguments)]
 fn walk_leaving_out<'a>(
     seg: &'a Segment,
     query: &[f32],
@@ -1010,10 +1014,11 @@ fn walk_leaving_out<'a>(
     k: usize,
     ef: usize,
     vectors: Option<&'a dyn VectorSource>,
+    hidden: Option<Hidden<'a>>,
     s: &mut Scratch,
 ) -> (Search<'a>, usize) {
     let n = seg.info.n;
-    let search = prepare(seg, query, None, None, None, vectors, s);
+    let search = prepare(seg, query, None, None, hidden, vectors, s);
     let mut current = seg.info.entry_row;
     let mut start = seg.info.max_level;
     if current == left_out {

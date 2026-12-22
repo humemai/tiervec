@@ -97,6 +97,7 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 14 | `RABITQ_CODES` | u8 | `n * code_bytes` | The RaBitQ codes of the rows (see "RaBitQ codes"). Required, and present only with sections 15 and 16. |
 | 15 | `RABITQ_FACTORS` | f32 | `5 * n` | The five factors of each row. Required. |
 | 16 | `RABITQ_CENTROID` | f32 | `dim` | The centre that the residuals were taken from. Required. |
+| 17 | `SQ8_MEAN` | f32 | `dim` | The mean that the SQ8 codes are taken about (`graph.sq8Centered`). Required when present. See "Centered SQ8 codes" below. |
 
 Section ids are never reused. The `REQUIRED` flag (bit 0 of the section flags) is set on the sections a reader cannot do without, and matters only for ids a reader does not know.
 
@@ -161,6 +162,15 @@ A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/
 - A row is decoded as `base + delta * code` in fp32 arithmetic (one multiply, one add, the code as a signed byte), with the `base` and `delta` of its `SQ8_PARAMS` entry. Both builds decode to the same bits, so the same segment answers with the same score bits in both. A merge reads the rows decoded and quantizes them again (the minimum and the step of a decoded row are those of the original), and a cosine row is stored as it is, not normalized again.
 - The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
 - The manifest records the mode as bit 1 of its SQ8 byte (bit 0 is the SQ8 flag; bit 1 without bit 0 is damage), so a checkpoint that holds only a tail, with no sealed segment to say it, still carries it. The fingerprint text of the configuration carries `;graph.sq8Only=true`. `open` refuses a manifest whose mode differs from the configuration, and a directory in which a segment is codes-only and the configuration is not, or the other way round, with a `Error::Mismatch` that names the stored mode: open with the stored setting, or rebuild. The fp32 vectors cannot be made back from the codes, and a seal under the wrong mode would drop the exact vectors of the tail.
+
+### Centered SQ8 codes
+
+With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779)) the codes of a segment are of `x - m`, where `m` is one vector of the segment, the mean of its rows when it was built from all of them.
+
+- The file has section 17, `SQ8_MEAN`, `dim` f32, marked required, and **minor version 4** (also when it has RaBitQ codes or external vectors, which would give it 3 or 2; those are told apart by their flags and sections). A reader that does not know the section refuses the file (`Error::Unsupported`), so it never decodes the codes as codes of the rows. `SQ8_MEAN` without `SQ8_CODES`, or with another count than `dim`, is `Error::Corrupt`. A file without the flag has no section 17 and is byte for byte what it was.
+- A row decodes as `base + delta * code + m` in fp32, in that order.
+- The third number of `SQ8_PARAMS` (`qnorm`) is the squared norm of `base + delta * code` under L2, which is what the distance to `q - m` reads, and the squared norm of the reconstructed row (with `m`) under cosine and dot.
+- Scores on the codes: L2 is `|q - m|^2 - 2 (q - m).x' + qnorm` with `x' = base + delta * code`; cosine and dot take `q.x' + q.m` as the dot.
 
 ### RaBitQ codes
 

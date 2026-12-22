@@ -365,9 +365,8 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   uint32_t n = 0;
   std::vector<std::pair<float, hnswlib::labeltype>> v;
   while (!res.empty()) { v.push_back(res.top()); res.pop(); }
+  // no filter here: hnswlib skips the rows marked deleted itself, and a row that it should not return has to be seen by the driver
   for (size_t i = v.size(); i-- > 0 && n < k;) {
-    // hnswlib filters rows marked deleted during the walk; this check keeps the rule of the header even if a mark is missed
-    if (!is_live(h, v[i].second)) continue;
     out_ids[n] = v[i].second;
     out_distances[n] = v[i].first;
     ++n;

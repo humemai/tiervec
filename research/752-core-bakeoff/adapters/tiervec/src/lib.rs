@@ -414,13 +414,9 @@ pub unsafe extern "C" fn bk_search(
             let mut sc = ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
             ix.tier.search(q, &params, &mut sc).map_err(lib_err)?
         };
-        let live = ix.live.lock().unwrap_or_else(|e| e.into_inner());
         let mut n = 0usize;
+        // no filter here: the library hides a deleted row itself, and a row that it should not return has to be seen by the driver
         for hit in hits.iter().take(k as usize) {
-            // the library hides a deleted row at once; the check keeps the rule of the header if that ever fails
-            if hit.id < 0 || !live.contains(&(hit.id as u64)) {
-                continue;
-            }
             let d = if ix.cosine {
                 1.0 - hit.score
             } else {

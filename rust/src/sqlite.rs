@@ -1158,9 +1158,10 @@ impl SqliteIndex {
         g
     }
 
-    /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (host rows, `Sq8Sym`)
+    /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (`Sq8Sym`, over host rows or under
+    /// `graph.sq8Only`, issue #784)
     fn codes_on_read(&self) -> bool {
-        self.external()
+        (self.external() || self.cfg.graph.sq8_only)
             && self.cfg.graph.sq8
             && self.build_graph().build_precision == Some(BuildPrecision::Sq8Sym)
     }
@@ -2032,7 +2033,7 @@ impl SqliteIndex {
         }
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
-        let image = if on_codes {
+        let image = if on_codes && self.external() {
             // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
             let mut reread = self.reread(conn, &ids)?;
             measured_image_on_codes(
@@ -2148,7 +2149,11 @@ impl SqliteIndex {
         if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.sq8_centered) {
             let mut sum = MeanSum::new(self.dim);
             let mut st = conn.prepare(&sql)?;
-            let mut it = st.query([watermark])?; // codes are read on read over a host column only
+            let mut it = if self.host.is_some() {
+                st.query([watermark])?
+            } else {
+                st.query([])?
+            };
             let mut cache_base = cache_used(conn);
             let mut stepped = 0usize;
             while let Some(r) = it.next()? {
@@ -3850,7 +3855,7 @@ impl SqliteIndex {
                 }
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
-            let image = if matches!(stored, MergeRows::Codes(..)) {
+            let image = if matches!(stored, MergeRows::Codes(..)) && self.external() {
                 // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
                 let mut reread = self.reread(conn, &ids)?;
                 measured_image_on_codes(

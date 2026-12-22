@@ -166,13 +166,15 @@ impl TieredIndex {
         // one row per id, in the order of its first appearance and with its last vector, in stored form
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut rows: Vec<(i64, Vec<f32>)> = Vec::new();
-        // With an fp16 copy and codes, a rebuild that is large enough for a graph turns each row into those as it comes in (issue #642): the rows
-        // of `rows` then keep their ids and no vector. Whether it is such an index does not change while the tier is open
-        let (packing, centered) = {
+        // With an fp16 copy and codes, or with codes only, a rebuild that is large enough for a graph turns each row into those as it comes in
+        // (issues #642 and #784): the rows of `rows` then keep their ids and no vector. Whether it is such an index does not change while the
+        // tier is open
+        let (packing, centered, codes_only) = {
             let graph = lock(&self.write).cfg.graph;
             (
                 packed_params(&graph).is_some(),
                 graph.sq8 && graph.sq8_centered,
+                graph.sq8_only,
             )
         };
         let small = (self.fixed.small_limit as usize).max(1);
@@ -194,7 +196,7 @@ impl TieredIndex {
                 None => rows[i].1 = stored,
             }
             if packing && packed.is_none() && rows.len() >= small {
-                let mut p = Packed::new(centered);
+                let mut p = Packed::new(centered, codes_only);
                 for (i, (_, v)) in rows.iter_mut().enumerate() {
                     p.put(i, &graph_form(self.metric, &std::mem::take(v)));
                 }
@@ -211,7 +213,15 @@ impl TieredIndex {
                 self.check_open()?;
                 let how = self.layout_of(&w);
                 let pinned = self.pinned(&w.cfg, how);
-                let input = 4 * self.dim as u64 * n as u64; // the rows that the build reads, beside the old state that is held until the swap
+                // the rows that the build reads, beside the old state that is held until the swap; codes only holds their codes, and for centered
+                // codes a 16-bit copy until the mean is known (issue #784)
+                let dim = self.dim as u64;
+                let per_row = if packing && codes_only {
+                    dim + 12 + if centered { 2 * dim + 8 } else { 0 }
+                } else {
+                    4 * dim
+                };
+                let input = per_row * n as u64;
                 if Self::budgeted(&pinned) {
                     // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
                     let needed = Self::held_by(&w)

@@ -798,6 +798,7 @@ impl TieredIndex {
             fp16: cfg.graph.fp16,
             half_mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             codes_only: cfg.graph.sq8_only,
+            from_codes: layout::builds_from_codes(&cfg.graph),
         };
         self.estimate_in(rows, cfg, how)
     }
@@ -805,7 +806,9 @@ impl TieredIndex {
     /// the estimate of a build in the layout `how`
     fn estimate_in(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
-        let vectors = if how.mapped { 0 } else { 4 * dim };
+        // a build from the codes holds no fp32 row, neither in the builder nor in its arrays and file (issue #784)
+        let full = if how.from_codes { 0 } else { 4 * dim };
+        let vectors = if how.mapped { 0 } else { full };
         let codes = if how.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
         // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
@@ -814,13 +817,13 @@ impl TieredIndex {
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        let file = Self::file_image_bytes(n, dim, arrays, parts);
-        n * (4 * dim + 16) + n * 4 * dim + arrays + file
+        let file = Self::file_image_bytes(n * full, arrays, parts);
+        n * (4 * dim + 16) + n * full + arrays + file
     }
 
     /// the bytes of the file image of a build: the vectors and the arrays, and the header, padding and footer of each of its `parts` files
-    fn file_image_bytes(n: u64, dim: u64, arrays: u64, parts: u64) -> u64 {
-        n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
+    fn file_image_bytes(vectors: u64, arrays: u64, parts: u64) -> u64 {
+        vectors + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
     }
 
     /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
@@ -834,7 +837,7 @@ impl TieredIndex {
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        Self::file_image_bytes(n, dim, arrays, parts)
+        Self::file_image_bytes(n * 4 * dim, arrays, parts)
     }
 
     /// Refuses a build of `rows` rows that does not fit, before the rows are copied, so a refused build allocates nothing (`doSeal` and

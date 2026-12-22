@@ -2,148 +2,17 @@
 //! recall@10 against an exact scan and the distances of each build. One JSON line per event. It times nothing that may be quoted.
 //!
 //! Arguments: `pool.bin queries.bin codes(sq8|rabitq4) mode(rebuild|insert) rows seed`. The pool and query files are `u32 n, u32 d`, then
-//! `n * d` little-endian f32. With `ACCOUNT=1` it also prints the live heap allocations at the peak of each build, by the place that made them
-//! (requested bytes, not resident ones); the backtraces cost time and memory, so do not read the other figures of such a run.
+//! `n * d` little-endian f32. Linux only: it reads `/proc/self/status`.
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
-use std::alloc::{GlobalAlloc, Layout as Alloc, System};
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tiervec::{Config, IdVector, MergeMode, Metric, Scratch, SearchParams, TieredIndex, distances};
-
-/// an allocation of at least this many bytes is listed with the place that made it
-const BIG: usize = 1 << 20;
-
-static TRACK: AtomicBool = AtomicBool::new(false);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static SNAPPED: AtomicUsize = AtomicUsize::new(0);
-/// live bytes and blocks of the small allocations, by the power of two above their size
-static SMALL: [(AtomicUsize, AtomicUsize); 21] =
-    [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 21];
-/// the live big allocations: address to size and place
-type Bigs = Option<HashMap<usize, (usize, Arc<str>)>>;
-static BIGS: Mutex<Bigs> = Mutex::new(None);
-/// place, requested bytes, blocks
-type Books = Vec<(String, usize, usize)>;
-static PEAK: Mutex<Books> = Mutex::new(Vec::new());
-
-thread_local! {
-    static INSIDE: Cell<bool> = const { Cell::new(false) };
-}
-
-struct Tracking;
-
-/// the frames of this crate that are on the stack, innermost first
-fn place() -> Arc<str> {
-    let text = std::backtrace::Backtrace::force_capture().to_string();
-    let mut frames: Vec<String> = Vec::new();
-    for l in text.lines() {
-        let l = l.trim();
-        let Some((_, name)) = l.split_once(": ") else {
-            continue;
-        };
-        if (name.contains("tiervec::") || name.contains("build_mem::"))
-            && !name.contains("Tracking")
-            && !name.contains("build_mem::place")
-            && !name.contains("build_mem::note")
-        {
-            frames.push(name.replace("tiervec::", ""));
-            if frames.len() == 3 {
-                break;
-            }
-        }
-    }
-    frames.join(" < ").into()
-}
-
-/// keeps the books of one allocation (`add`) or free, and copies the table of the live ones when the total is 32 MiB above the last copy
-fn note(ptr: usize, size: usize, add: bool) {
-    if !TRACK.load(Ordering::Relaxed) || INSIDE.with(Cell::get) {
-        return;
-    }
-    INSIDE.with(|c| c.set(true));
-    if size >= BIG {
-        let mut bigs = BIGS.lock().unwrap();
-        let map = bigs.get_or_insert_with(HashMap::new);
-        if add {
-            map.insert(ptr, (size, place()));
-            LIVE.fetch_add(size, Ordering::Relaxed);
-        } else if let Some((s, _)) = map.remove(&ptr) {
-            LIVE.fetch_sub(s, Ordering::Relaxed);
-        }
-    } else {
-        let class = (usize::BITS - size.max(1).leading_zeros()) as usize;
-        let (bytes, blocks) = &SMALL[class.min(20)];
-        if add {
-            bytes.fetch_add(size, Ordering::Relaxed);
-            blocks.fetch_add(1, Ordering::Relaxed);
-            LIVE.fetch_add(size, Ordering::Relaxed);
-        } else {
-            // a block from before the tracking began is not on the books
-            let known = bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                v.checked_sub(size)
-            });
-            if known.is_ok() {
-                blocks.fetch_sub(1, Ordering::Relaxed);
-                LIVE.fetch_sub(size, Ordering::Relaxed);
-            }
-        }
-    }
-    let now = LIVE.load(Ordering::Relaxed);
-    if add && now > SNAPPED.load(Ordering::Relaxed) + (32 << 20) {
-        SNAPPED.store(now, Ordering::Relaxed);
-        let mut by_place: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for (size, at) in BIGS.lock().unwrap().iter().flat_map(|m| m.values()) {
-            let e = by_place.entry(at.to_string()).or_default();
-            e.0 += size;
-            e.1 += 1;
-        }
-        for (class, (bytes, blocks)) in SMALL.iter().enumerate() {
-            let b = bytes.load(Ordering::Relaxed);
-            if b >= 16 << 20 {
-                by_place.insert(
-                    format!("small blocks under {} bytes", 1usize << class),
-                    (b, blocks.load(Ordering::Relaxed)),
-                );
-            }
-        }
-        *PEAK.lock().unwrap() = by_place.into_iter().map(|(k, v)| (k, v.0, v.1)).collect();
-    }
-    INSIDE.with(|c| c.set(false));
-}
-
-// SAFETY: every call goes to the system allocator with the same arguments; the books beside it do not touch the blocks
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, l: Alloc) -> *mut u8 {
-        let p = unsafe { System.alloc(l) };
-        note(p as usize, l.size(), true);
-        p
-    }
-    unsafe fn alloc_zeroed(&self, l: Alloc) -> *mut u8 {
-        let p = unsafe { System.alloc_zeroed(l) };
-        note(p as usize, l.size(), true);
-        p
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Alloc) {
-        note(p as usize, l.size(), false);
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Alloc, size: usize) -> *mut u8 {
-        note(p as usize, l.size(), false);
-        let q = unsafe { System.realloc(p, l, size) };
-        note(q as usize, size, true);
-        q
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Tracking = Tracking;
 
 struct Pool {
     file: File,
@@ -281,8 +150,8 @@ fn cpu_s() -> f64 {
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
 }
 
-/// runs a build and returns its figures as the body of a JSON object; prints the account when it is asked for
-fn measured(what: &str, account: bool, build: impl FnOnce()) -> String {
+/// runs a build and returns its figures as the body of a JSON object
+fn measured(build: impl FnOnce()) -> String {
     // SAFETY: no preconditions
     unsafe { libc::malloc_trim(0) };
     let before = anon_kib();
@@ -295,7 +164,6 @@ fn measured(what: &str, account: bool, build: impl FnOnce()) -> String {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     });
-    SNAPPED.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
     let (dist, cpu, wall) = (distances::total(), cpu_s(), std::time::Instant::now());
     build();
     let (dist, cpu, wall) = (
@@ -305,18 +173,6 @@ fn measured(what: &str, account: bool, build: impl FnOnce()) -> String {
     );
     stop.store(true, Ordering::Relaxed);
     sampler.join().unwrap();
-    if account {
-        let rows = std::mem::take(&mut *PEAK.lock().unwrap());
-        let mut rows = rows;
-        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
-        eprintln!(
-            "--- {what}: live heap at the peak, {} MiB over the start of the tracking",
-            SNAPPED.load(Ordering::Relaxed) >> 20
-        );
-        for (place, bytes, blocks) in rows.iter().take(14) {
-            eprintln!("{:>7} MiB {blocks:>9} blocks  {place}", bytes >> 20);
-        }
-    }
     format!(
         "\"anon_before_kib\":{before},\"anon_peak_kib\":{},\"anon_after_kib\":{},\"distances\":{dist},\"cpu_s\":{cpu:.1},\"wall_s\":{wall:.1}",
         peak.load(Ordering::Relaxed),
@@ -329,8 +185,6 @@ fn main() {
     let [pool_path, query_path, codes, mode, rows, seed] = &a[..] else {
         panic!("pool queries sq8|rabitq4 rebuild|insert rows seed");
     };
-    let account = std::env::var_os("ACCOUNT").is_some();
-    TRACK.store(account, Ordering::Relaxed);
     let n: usize = rows.parse().unwrap();
     let pool = Pool::open(pool_path);
     let query_pool = Pool::open(query_path);
@@ -364,7 +218,7 @@ fn main() {
     let t = TieredIndex::create(pool.dim, Metric::Cosine, cfg).unwrap();
     let tag = format!("\"codes\":\"{codes}\",\"mode\":\"{mode}\",\"rows\":{n},\"seed\":{seed}");
 
-    let load = measured("load", account, || {
+    let load = measured(|| {
         t.rebuild_from((0..n).map(|i| IdVector {
             id: i as i64,
             v: pool.rows(i, 1),
@@ -401,7 +255,7 @@ fn main() {
     assert!(t.seal_now().unwrap());
     assert_eq!(t.segment_count(), 2);
     let held_before = t.bytes_held();
-    let merge = measured("merge", account, || {
+    let merge = measured(|| {
         assert!(t.merge_now().unwrap());
     });
     assert_eq!((t.segment_count(), t.len()), (1, live.len()));

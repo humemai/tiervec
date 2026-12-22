@@ -420,6 +420,7 @@ fn deletes_and_updates_that_arrive_during_a_build_are_in_the_result() {
         for mode in [MergeMode::Rebuild, MergeMode::Insert] {
             let mut cfg = config(codes);
             cfg.merge_mode = mode;
+            cfg.merge_rate_per_sec = 300; // the merge below then lasts longer than the writes beside it
             let what = format!("{codes:?} {mode:?}");
             let t = std::sync::Arc::new(tier(Metric::Cosine, cfg));
             let mut model: BTreeMap<i64, u64> = (0..300).map(|i| (i, i as u64)).collect();
@@ -464,8 +465,13 @@ fn deletes_and_updates_that_arrive_during_a_build_are_in_the_result() {
             assert_model(&t, &model, &[5, 310, 12], &format!("{what} seal"));
             t.seal_now().unwrap();
             // during a merge: writes on this thread while another one merges
+            let segments = t.segment_count();
             let merger = std::sync::Arc::clone(&t);
             let merge = std::thread::spawn(move || merger.merge_now().unwrap());
+            while t.maint.merge_reserved.load(Ordering::Acquire) == 0 {
+                assert!(!merge.is_finished(), "{what}: the merge took no inputs");
+                std::thread::yield_now(); // set once the merge has read which rows are hidden
+            }
             let mut gone = vec![5, 310, 12];
             for i in 0..40i64 {
                 let (del, upd) = (20 + i * 3, 21 + i * 3);
@@ -475,6 +481,7 @@ fn deletes_and_updates_that_arrive_during_a_build_are_in_the_result() {
                 model.insert(upd, 20_000 + upd as u64);
                 gone.push(del);
             }
+            assert_eq!(t.segment_count(), segments, "{what}: the merge ended first");
             assert!(merge.join().unwrap(), "{what}");
             assert_model(&t, &model, &gone, &format!("{what} merge"));
         }

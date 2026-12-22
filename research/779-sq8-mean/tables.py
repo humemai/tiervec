@@ -95,7 +95,7 @@ INTRO = """# 8-bit codes about the mean of a segment (#779)
 
 {facts}
 
-Limits: two sets, both cosine, {rows} rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
+Limits: two sets, both cosine, {rows} rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
 
 Caveat for `graph.sq8Only`: a merge that rebuilds codes the decoded rows again about the mean of the new segment, so the error grows with each such merge (last table of the offline part, where each round takes the mean of a random half of the rows, more drift than like data gives). Without the flag it does not grow. An insert merge does not recode the rows of the segment that it copies.
 

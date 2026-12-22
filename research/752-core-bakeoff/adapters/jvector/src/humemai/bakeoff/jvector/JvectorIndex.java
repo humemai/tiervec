@@ -210,7 +210,20 @@ final class JvectorIndex {
         buildNs = System.nanoTime();
     }
 
+    /** A refused row leaves the handle empty, as it was: nothing is linked into the graph before endBuild. */
     void buildChunk(int count, ByteBuffer ids, ByteBuffer vecs) throws Bk {
+        try {
+            storeChunk(count, ids, vecs);
+        } catch (Bk e) {
+            live.clear();
+            store.count = 0;
+            pendingRows = 0;
+            built = false;
+            throw e;
+        }
+    }
+
+    private void storeChunk(int count, ByteBuffer ids, ByteBuffer vecs) throws Bk {
         ids.order(ByteOrder.nativeOrder());
         FloatBuffer fb = vecs.order(ByteOrder.nativeOrder()).asFloatBuffer();
         for (int i = 0; i < count; i++) {

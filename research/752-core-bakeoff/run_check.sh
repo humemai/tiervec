@@ -17,7 +17,10 @@ mkdir -p "$WORK"
 key="$(stat -c '%n %s %Y' "$POOL" "$QUERIES" | cksum | cut -d' ' -f1)"
 # per mix: the rows loaded, the operations, the pool file the stream reads, and the extra arguments of `gen`
 size_of() { if [ "$1" = aging ]; then echo "$AGING_N $AGING_OPS"; else echo "$N $OPS"; fi; }
-truth() { read -r n ops <<<"$(size_of "$1")"; echo "$WORK/truth-$METRIC-$1-$n-$ops-$key.bin"; }
+truth() {
+  read -r n ops <<<"$(size_of "$1")"
+  if [ "$1" = aging ]; then echo "$WORK/truth-$METRIC-aging-$n-$ops-s$AGING_SETTLE_OPS-$key.bin"; else echo "$WORK/truth-$METRIC-$1-$n-$ops-$key.bin"; fi
+}
 pool_of() {
   if [ "$1" != aging ]; then echo "$POOL"; return; fi
   echo "$WORK/aging-pool-$AGING_N-$AGING_OPS-$key.bin"

@@ -581,7 +581,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
         "target_met": target_met, "target": target, "tune_queries": tune_n,
         "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),
-        "stream_s": stream_s, "achieved_ops_s": done as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
+        "stream_s": stream_s, "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
         "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound,
         "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib,

@@ -66,6 +66,10 @@ impl AgingSpec {
             )
             .into());
         }
+        let ops: Vec<usize> = self.checkpoints().iter().map(|c| c.0).collect();
+        if ops.windows(2).any(|p| p[0] == p[1]) {
+            return Err(format!("aging: two checkpoints fall on one operation (--settle-ops {} with --ops {}): choose another wait", self.settle_ops, self.ops).into());
+        }
         Ok(())
     }
     /// The checkpoints after the first one (which is the load), in stream order: ten at each tenth, one directly after the burst and one
@@ -690,6 +694,17 @@ mod tests {
             .is_err()
         );
         assert!(spec(20_005).validate().is_err());
+        // settle 1900 puts the last checkpoint on the same operation as the sixth tenth
+        assert!(
+            AgingSpec {
+                n: 1000,
+                ops: 20_000,
+                settle_ops: 1900,
+                seed: 1
+            }
+            .validate()
+            .is_err()
+        );
         assert!(spec(20_000).validate().is_ok());
     }
 

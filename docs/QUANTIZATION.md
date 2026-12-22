@@ -24,7 +24,7 @@ The crate has no build setting tied to one CPU (no `target-cpu` flag). At first 
 | Portable | any CPU, and the form every test compares against | `rust/src/kernel.rs` |
 | AVX2 with FMA | x86-64 with AVX2 | `rust/src/kernel.rs` |
 | NEON | aarch64 | `rust/src/kernel.rs` |
-| AVX-VNNI int8 dot, AVX2 int8 dot, Arm `sdot` int8 dot, F16C fp16 | when the CPU has them, else the portable form | on `main` (`rust/src/quantkernel.rs`) |
+| AVX-512 VNNI and AVX-VNNI int8 dot (and the 2-bit and 4-bit RaBitQ sums), AVX2 int8 dot, Arm `sdot` int8 dot, F16C fp16 | when the CPU has them, else the portable form | on `main` (`rust/src/quantkernel.rs`) |
 
 The sum order of the float kernels is fixed per lane width and does not depend on the CPU that runs it, so the same files give the same answers on an old machine and a new one; the tests check every form the CPU has against the portable form. AVX-512 and SVE are not used ([#52](https://github.com/humemai/tiervec/issues/52)).
 

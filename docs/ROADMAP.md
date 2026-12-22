@@ -6,11 +6,11 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 1,000,000 vectors and reads their implementations; the best pieces are ported into the tiervec core, and work continues on one core. 10M is only the confirmation run of the winner. The order is a feasibility check of every tier 1 candidate, then the runs, then the port. The candidates, the harness, and the limits are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
 
-Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. Not paused: the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723) and the milestone `Ready for HumemDB`. If the update test meets its limits, tiervec replaces `vec1` in HumemDB through the SQLite adapter, which is separate from the core.
+Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs of the bake-off started on 2026-12-22, and there are no results yet. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
 
 ## The next release
 
-**Waits for the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)), decided 2026-12-21.** It was paused on 2026-12-18 for [#723](https://github.com/humemai/tiervec/issues/723), which tests whether an existing library can replace the index core. The bake-off picks the core, and this roadmap is rewritten if the winner changes it.
+**Waits for the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)), decided 2026-12-21.** The bake-off picks the core, and this roadmap is rewritten if the winner changes it.
 
 There is no further release until the gates of [#321](https://github.com/humemai/tiervec/issues/321) pass. The next one is `0.2.0`. The pass bars are written on the issue before the runs they apply to, and the issue holds the plan and the order of the steps. Today the gates do not pass, and nothing is measured at the gate sizes.
 
@@ -54,7 +54,7 @@ Decided 2026-12-17. The 0.2.0 gate stays at 10 million ([#321](https://github.co
 
 The order is fixed. SQLite and HumemDB first: the adapter is `rust/src/sqlite.rs`, with its design in `docs/SQLITE-ADAPTER-DESIGN.md` ([PR #663](https://github.com/humemai/tiervec/pull/663), [#499](https://github.com/humemai/tiervec/issues/499)). ArcadeDB second, through the C interface with FFM downcalls ([#649](https://github.com/humemai/tiervec/issues/649), packaging [#652](https://github.com/humemai/tiervec/issues/652), [PR #662](https://github.com/humemai/tiervec/pull/662)). Other databases later, as extensions (DuckDB, PostgreSQL-style), to learn how hosts differ ([#665](https://github.com/humemai/tiervec/issues/665)); that starts when the SQLite adapter slices are done and the numbers of [#628](https://github.com/humemai/tiervec/issues/628) are in hand. The core never syncs or owns transactions: index bytes go into the host's storage inside its transactions, and each vector is stored once, in the host's rows, at the user's precision (fp32 by default, fp16 as an option per column: [humemdb#658](https://github.com/humemai/humemdb/issues/658)). The terms (core, host, host contract, adapter, binding) are in the [host contract](HOST-CONTRACT.md).
 
-What tiervec offers over other vector libraries is the placement and the behavior, not a speed claim: in-database (stored once, durable through the host's log), churn, and one core for every host. Speed is to be shown by [#628](https://github.com/humemai/tiervec/issues/628) and [#502](https://github.com/humemai/tiervec/issues/502), and the math is borrowed from the best implementations ([host-integrated index survey](../research/host-integrated-index-survey-20261217.md)).
+What tiervec offers over other vector libraries is the placement and the behavior, not a speed claim: in-database (stored once, durable through the host's log), churn, and one core for every host. There is [one timed comparison with FAISS HNSW, on one machine and one data set](BENCHMARKS.md#timed-comparison-with-faiss-hnsw-rust-2026-12-22). More is to be shown by [#628](https://github.com/humemai/tiervec/issues/628) and [#502](https://github.com/humemai/tiervec/issues/502), and the math is borrowed from the best implementations ([host-integrated index survey](../research/host-integrated-index-survey-20261217.md)).
 
 ## What a host needs
 
@@ -115,12 +115,16 @@ The lists below follow the labels `now`, `next`, and `later` of the open issues,
 
 Being worked on now: an open pull request or a run in progress.
 
-- [#4](https://github.com/humemai/tiervec/issues/4): Choose the default merge policy: one large segment plus a small recent one (milestone: 0.2.0 release gates)
+- [#752](https://github.com/humemai/tiervec/issues/752): Core bake-off at 1M vectors: pick the best index and codes before release and integration (milestone: Core bake-off at 1M)
+- [#722](https://github.com/humemai/tiervec/issues/722): Search and build are slower than FAISS HNSW at the same recall: find out why and close the gap. [PR #760](https://github.com/humemai/tiervec/pull/760) is merged, and recall 0.99 and 1,536 dimensions are still to be measured (milestone: Core bake-off at 1M)
+- [#723](https://github.com/humemai/tiervec/issues/723): Can an existing vector library replace the tiervec core? (milestone: integration and upkeep)
+- [#747](https://github.com/humemai/tiervec/issues/747): SQLite adapter: build the first load from the 8-bit codes (milestone: Ready for HumemDB)
 
 ## Next
 
 After the Now items.
 
+- [#4](https://github.com/humemai/tiervec/issues/4): Choose the default merge policy: one large segment plus a small recent one (milestone: 0.2.0 release gates)
 - [#60](https://github.com/humemai/tiervec/issues/60): Scale target: one shared agent memory for a team (1M to 10M vectors, many concurrent writers and readers, crash safe) (milestone: 0.2.0 release gates)
 - [#164](https://github.com/humemai/tiervec/issues/164): Memory per vector: SQ8 codes on the heap with mapped fp32 vectors, then a decision on 1-bit codes with rerank (milestone: 0.2.0 release gates)
 - [#226](https://github.com/humemai/tiervec/issues/226): Unloading an idle tier takes about 26 ms, and an unchanged checkpoint costs as much (milestone: 0.2.0 release gates)
